@@ -115,26 +115,31 @@ def test_a_copy_set_aside_by_name_is_never_pruned(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-12-20T10-00-00Z-1", "before-first-rule-change"]
 
 
-def test_a_loss_juniper_accepted_does_not_block_later_copies(tmp_path):
+def test_a_loss_juniper_accepted_does_not_block_later_copies(tmp_path, monkeypatch):
     snapshots = tmp_path / "snapshots"
     _kept(snapshots, "2026-12-25T10-00-00Z-1", messages=100_000)
     small = {"messages": 2000}
     accept = tmp_path / town.LOSS_BASELINE
-    with pytest.raises(RuntimeError, match=f"date -u .* > {accept}"):
+    with pytest.raises(RuntimeError, match=f"date -u .*Z 2000' > {accept}"):
         town.check_against_kept_copies(small, snapshots, log=[])
-    accept.write_text("2026-12-26T09-00-00Z\n")
+    monkeypatch.setattr(town.dt, "datetime", type("Clock", (dt.datetime,), {
+        "now": classmethod(lambda cls, tz=None: dt.datetime(2026, 12, 27, tzinfo=dt.timezone.utc))}))
+    accept.write_text("2026-12-26T09-00-00Z 2000\n")
     town.check_against_kept_copies(small, snapshots, log=[])
-    _kept(snapshots, "2026-12-26T10-00-00Z-1", **small)
-    with pytest.raises(RuntimeError, match="fell from 2000 rows in 2026-12-26"):
+    with pytest.raises(RuntimeError, match="fell from 2000 rows in the loss accepted"):  # a second loss, before any new copy
         town.check_against_kept_copies({"messages": 900}, snapshots, log=[])
-    accept.write_text("yesterday")
-    with pytest.raises(RuntimeError, match="must hold a time"):
-        town.check_against_kept_copies(small, snapshots, log=[])
+    _kept(snapshots, "2026-12-26T10-00-00Z-1", messages=3000)
+    with pytest.raises(RuntimeError, match="fell from 3000 rows in 2026-12-26"):
+        town.check_against_kept_copies({"messages": 1200}, snapshots, log=[])
+    for wrong in ("yesterday", "2026-12-26T09-00-00Z", "2027-12-26T09-00-00Z 2000"):
+        accept.write_text(wrong)
+        with pytest.raises(RuntimeError, match="must hold a past time"):
+            town.check_against_kept_copies(small, snapshots, log=[])
 
 
-@pytest.mark.parametrize("processed, warned", [(8, True), (7, False)])
+@pytest.mark.parametrize("processed, warned", [(8, True), (7, False), (9, False)])
 def test_waiting_inputs_deleted_by_the_engine_recovery_only_warn(tmp_path, processed, warned):
-    """The recovery leaves nothing waiting. With input 8 still waiting, 9 was missed: refuse."""
+    """The recovery leaves nothing waiting. With 8 still waiting, or 9 already processed, 9 was missed: refuse."""
     with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
         z.writestr("inputs/documents.jsonl", '{"engineId": "g", "number": 7.0}\n{"engineId": "g", "number": 8.0}\n')
         z.writestr("inputCounters/documents.jsonl", '{"engineId": "g", "nextNumber": 10.0}\n')

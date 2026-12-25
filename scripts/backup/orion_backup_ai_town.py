@@ -17,6 +17,7 @@ Staging, retention, lock, status files and the failure card come from the databa
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -192,8 +193,8 @@ def check_same_moment(export: Path, *, log: list[str]) -> str:
             log.append(f"WARNING: no inputs in the export, though the counter says {following[engine]:.0f} comes next")
             continue
         upcoming = following.get(engine)
-        if upcoming is not None and upcoming > max(used) + 1 and max(used) <= done.get(engine, -1):
-            # recoverFrozenEngine deletes every waiting input and leaves the counter alone.
+        if upcoming is not None and upcoming > max(used) + 1 and max(used) == done.get(engine):
+            # recoverFrozenEngine deletes every input after the last processed one and leaves the counter alone.
             log.append(f"WARNING: the last {upcoming - max(used) - 1:.0f} input numbers are missing and none are waiting: "
                        "normal after recoverFrozenEngine, otherwise the export may have missed new inputs")
         elif upcoming != max(used) + 1:
@@ -215,15 +216,19 @@ def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: l
     left out. The kept copies are the outside reference. Refuse a town with under half the
     history of the fullest one (not the newest: a slow loss would drag that down with it),
     and warn about any single table that halved since the newest. After a loss Juniper meant,
-    the file LOSS_BASELINE beside the copies holds the time from which copies count."""
+    the file LOSS_BASELINE beside the copies holds when she accepted it and the rows left then:
+    only later copies count, and until there is one, that number does."""
     kept = {p.parent.name: json.loads(p.read_text())["tables"] for p in sorted(snapshots.glob("[0-9]*/checked.json"))}
     accept = snapshots.parent / LOSS_BASELINE
-    since = accept.read_text().strip() if accept.exists() else None
-    if since is not None:
-        if parse_snapshot_age_utc(since) is None:
-            raise RuntimeError(f"{accept} must hold a time like 2026-12-25T10-00-00Z, not {since!r}")
-        log.append(f"loss is measured only from copies taken since {since} ({accept})")
-        kept = {name: tables for name, tables in kept.items() if name >= since}
+    fullest, most = "the hand-made copy of 2026-12-24", FIRST_HISTORY
+    if accept.exists():
+        when, _, rows = accept.read_text().strip().partition(" ")
+        since = parse_snapshot_age_utc(when)
+        if since is None or since > dt.datetime.now(dt.timezone.utc) or not rows.isdigit():
+            raise RuntimeError(f"{accept} must hold a past time and a row count, like '2026-12-25T10-00-00Z 71667'")
+        fullest, most = f"the loss accepted at {when}", int(rows)
+        log.append(f"loss is measured from {most} rows and only from copies taken since {when} ({accept})")
+        kept = {name: tables for name, tables in kept.items() if parse_snapshot_age_utc(name) >= since}
 
     def history(tables: dict[str, int]) -> int:
         return sum(n for t, n in tables.items() if t not in TRIMMED_TABLES)
@@ -234,14 +239,10 @@ def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: l
                 log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
         fullest = max(kept, key=lambda name: history(kept[name]))
         most = history(kept[fullest])
-    elif since is None:
-        fullest, most = "the hand-made copy of 2026-12-24", FIRST_HISTORY
-    else:
-        return
     if history(counts) * 2 < most:
         raise RuntimeError(
             f"the town's history fell from {most} rows in {fullest} to {history(counts)}; "
-            f"if Juniper meant that loss: date -u +%Y-%m-%dT%H-%M-%SZ > {accept}"
+            f"if Juniper meant that loss: date -u '+%Y-%m-%dT%H-%M-%SZ {history(counts)}' > {accept}"
         )
 
 

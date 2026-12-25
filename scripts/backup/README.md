@@ -394,7 +394,8 @@ keeps running while it does. Each night it:
    counting the tables it trims on purpose) is refused. The first run compares with the count
    from the copy made by hand on 2026-12-24. Last, it refuses an export that mixes two moments:
    the town numbers its inputs, and the last one must match the town's own counter. (Only a
-   warning when no input is waiting: `recoverFrozenEngine` leaves it that way.);
+   warning when no input is waiting: `recoverFrozenEngine` leaves it that way. A new input the
+   export missed looks the same then.);
 4. keeps the copy, then writes its time to circe:
    `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
 
@@ -407,8 +408,8 @@ server version, because the registry no longer has it. The copy made by hand on 
 in `/mnt/storage-lukewarm/backups/ai-town/`, and nothing here deletes it.
 
 **When a loss was meant** (a reset, or a rule that trims history), every later copy is refused until
-Juniper accepts it. The refusal prints the command. It writes the time into `count-loss-from` beside
-`snapshots/`, and only copies from then on count. No code edit, and the older copies stay. A rule
+Juniper accepts it. The refusal prints the command. It writes the time and the rows left into `count-loss-from`
+beside `snapshots/`, and loss is measured from there. No code edit, and the older copies stay. A rule
 change that removes rows should say so in its pull request, so this is done with it.
 
 **Keep the world from before a rule change.** Retention only deletes folders named by date, so a

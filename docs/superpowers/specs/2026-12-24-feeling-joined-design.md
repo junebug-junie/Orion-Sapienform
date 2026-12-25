@@ -71,11 +71,14 @@ Half of the runs are held back, by a hash of the trigger that every version alre
 
 - On for half of the contest's ticks or more: remove it.
 - Never another winner in at least 100 ticks from at least 10 separate spells: remove it.
+- Both of these are also asked for engaged and strained each by itself. Engaged means that Juniper wrote in the last 45 minutes, so a long engaged spell is a long talk with her, and no split by her chat can separate them.
 - Not cited more by shown runs than by held-back ones: remove it. The sample is fixed at the first 40 runs of each half, a miss counts as a run that did not cite it, and one spell counts once. A shown run in which no arousal event had a seat is left out and counted. Fisher's exact test, p < 0.05. A use in 20 of 100 runs would be found 92 times in 100. A rarer use can be missed.
 
-At about two crossings a day, 80 runs take about six weeks or longer.
+At about two crossings a day, 80 runs take about six weeks or longer. The crossings set the pace, not the number of runs: the poll's rules, applied to the chat of the last 30 days, give about 600 runs, and 59 of them had a new crossing. A pause makes it longer and favors neither half, because the half is a hash of the trigger.
 
-A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, someone else won, or nobody. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
+A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
+
+Neither attention switch acts on a tick that writes no contest row, so what cannot be judged does not happen.
 
 The log that holds the contests is kept for 168 hours, and a week held 9 such spells, so a week can never reach the 10 needed. Whoever turns the attention switch on also sets `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` (45 days, about 135 MB at today's 21 MB a week) until the verdict is in.
 

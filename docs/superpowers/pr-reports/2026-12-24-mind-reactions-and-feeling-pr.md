@@ -59,7 +59,8 @@ It also adds a check that says when to remove Feeling again.
 1. The attention winner test (2026-12-h) has ended. This holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
 2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`.
 3. Juniper has said yes, one switch at a time.
-4. For `AROUSAL_SPELL_ATTENTION_ENABLED`: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The removal check needs 10 separate spells, the log keeps a week, and the last week had 9.
+4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z (issue #5919). The code enforces this one too: on a tick that writes no row, neither switch acts, and the log says `substrate_attention_switches_held`.
+5. For `AROUSAL_SPELL_ATTENTION_ENABLED`: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The removal check needs 10 separate spells, the log keeps a week, and the last week had 9.
 
 **On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
 
@@ -135,7 +136,10 @@ orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14
 ```text
 No model behavior changes, so no model was run.
 Replay of the feeling's attention rule on 3,846 stored contests (7 days, read-only):
-on in 183 (4.8%), from 9 spells; another winner, or none, in 37, from 7 spells.
+on in 183 (4.8%), from 9 spells; the result changed in 37, from 7 spells: nobody won in 35, another source in 2.
+By level: engaged 163 ticks, 7 spells, 33 changed. Strained 20 ticks, 2 spells, 4 changed.
+Reactions in the same contests: one was there in 8 of 3,846. Each of the 4 won once, where nobody else would have.
+With both switches: the same 4 wins. No reaction met a long spell, so holding one back has only been tested on made-up data.
 ```
 
 ## Docker/build/smoke checks
@@ -145,6 +149,27 @@ No image was built and no service was started. Not checked.
 ```
 
 ## Review findings fixed
+
+Orion's first review, 2026-12-25 (11 questions; the answer is on the pull request):
+
+- Finding: a switch could be on while its log is dark, so nothing could trace or judge what it did.
+  - Fix: on a tick that writes no row, neither attention switch acts, and an error line names the switch and the cause.
+  - Evidence: `test_neither_switch_acts_in_a_contest_that_leaves_no_row`
+- Finding: citing outputs that are no event of their own were dropped by the read and counted nowhere.
+  - Fix: one that cites a winner is counted as `no_event_of_its_own`. The service logs the counts when they change. In 8 days it is one chat decision.
+  - Evidence: `test_a_citing_output_that_is_no_event_is_counted_and_not_passed_over`, and the statement on Postgres
+- Finding: a new wording of a replicant's reply would have looked like no reaction.
+  - Fix: a reply that cannot be read is counted, and a test reads what orion-mind really writes.
+  - Evidence: `test_the_real_close_note_is_read`, `test_a_reply_sentence_nobody_can_read_is_counted_so_a_blind_lane_is_not_a_silent_one`
+- Finding: "wins once" was forgotten at a restart.
+  - Fix: the attention rows of the last 10 minutes say what won.
+  - Evidence: `test_a_reaction_that_an_attention_row_says_has_won_does_not_win_again_after_a_restart`
+- Finding: the two switches were never replayed together, and wins could only be read in the broadcast log.
+  - Fix: `mind_reactions_and_feeling.py reactions` replays both, and `trace` reads wins from `substrate_attention_schema` too. Orion can already read that table.
+  - Evidence: `test_the_joint_replay_lets_a_reaction_win_once_and_yields_to_chat`, `test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log`
+- Finding: engaged and strained spells were judged as one.
+  - Fix: a verdict for each level.
+  - Evidence: `test_each_level_is_judged_by_itself`
 
 Second review, 2026-12-25:
 
@@ -192,14 +217,21 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: two mechanisms carry the name Feeling. The design of 2026-12-21, with its approved good-to-bad axis, plans its own join to Attention and Understanding. This one reads only how long an arousal level has lasted.
   - Mitigation: this one's switches are now `AROUSAL_SPELL_ATTENTION_ENABLED` and `AROUSAL_SPELL_UNDERSTANDING_ENABLED`, so the other design's names stay free. It reads nothing from that shadow.
 - Severity: medium
-  - Concern: reactions are rare. In 8 days of live rows, 4 would have counted. The check of Feeling as evidence needs about six weeks or longer.
+  - Concern: reactions are rare, and narrow. In 8 days of live rows, 4 would have counted. All 4 are reveries about one subject, "Biometrics prediction error". The check of Feeling as evidence needs about six weeks or longer.
   - Mitigation: none. That is how much there is.
 - Severity: low
   - Concern: the agenda's echo rule follows stored links. A finding that reaches the thread through more steps than the explorer reads back would still count.
 - Severity: low
   - Concern: issue #5607, the silent replica. Its last act was on 2026-12-16 at 10:05Z, five minutes after Prime last asked curiosity to look at something. It answers only such an act, a signal, or a plan request. So it probably has had nothing to answer. I could not read the table of plan requests, so this is not proven.
 - Severity: medium, not from this change
-  - Concern: `substrate_attention_broadcast_log` had no row after 2026-12-24 18:20Z when checked at 00:17Z, while attention rows went on. The code skips that log when its graph copy is old (issue #5128). I did not confirm that this is the cause. The removal check and the trace read that log.
+  - Concern: `substrate_attention_broadcast_log` has no row after 2026-12-24 18:20Z (checked again at 05:53Z on 2026-12-25). The cause is known: one graph node that the reader refuses makes every reload fail (issue #5919), and no row is written on an old copy. Issue #5128 is about a copy's age in the row, and is not the cause.
+  - Mitigation: neither attention switch acts on a tick without a row. The repair belongs to issue #5919.
+- Severity: medium
+  - Concern: a long "engaged" spell means that Juniper has kept writing for longer than usual, by its definition (a turn of hers in the last 45 minutes). No split by her chat can take the two apart. 163 of the 183 replayed ticks were engaged, and in 35 of the 37 that changed, nobody won instead.
+  - Mitigation: the removal check now judges engaged and strained each by itself. Which of them the switch should cover is Juniper's choice. I recommend strained first.
+- Severity: low
+  - Concern: PR #5924 changes 13 of the same files. Three conflict: `.env_example`, `app/settings.py` and `docker-compose.yml` of orion-durable-runs. In each, both sides add lines at the same place, and keeping both is right.
+  - Mitigation: neither is stacked on the other. Whichever merges second takes main in and runs both test sets again.
 
 ## Choices made
 

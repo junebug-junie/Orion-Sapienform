@@ -40,11 +40,15 @@
   async function refresh(doc, fetchFn) {
     const btn = button(doc);
     if (!btn) return;
+    btn.disabled = true;
     try {
       paint(btn, await read(fetchFn || global.fetch.bind(global)));
+      btn.dataset.known = "1";
     } catch (e) {
+      btn.dataset.known = "0";
       btn.textContent = "Claude filling in reviews: could not read";
     }
+    btn.disabled = false;
   }
 
   function wire(doc, fetchFn) {
@@ -53,13 +57,20 @@
     const btn = button(doc);
     if (!btn || btn.dataset.wired === "1") return;
     btn.dataset.wired = "1";
+    btn.dataset.enabled = btn.getAttribute("aria-pressed") === "false" ? "0" : "1";
     btn.addEventListener("click", async function (ev) {
       ev.stopPropagation();
+      if (btn.dataset.known !== "1") {
+        await refresh(doc, fetchFn);
+        return;
+      }
       const next = btn.dataset.enabled !== "1";
       btn.disabled = true;
       try {
         paint(btn, await write(fetchFn, next));
+        btn.dataset.known = "1";
       } catch (e) {
+        btn.dataset.known = "0";
         btn.textContent = "Claude filling in reviews: could not change";
       }
       btn.disabled = false;

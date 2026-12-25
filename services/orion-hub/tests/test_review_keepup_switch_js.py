@@ -25,8 +25,9 @@ def _node(script: str):
     if not node:
         pytest.skip("node is not installed")
     wrapped = (
-        "const btn = {dataset: {}, attrs: {}, disabled: false, textContent: '',"
+        "const btn = {dataset: {}, attrs: {'aria-pressed': 'true'}, disabled: false, textContent: '',"
         " setAttribute(k, v) { this.attrs[k] = v; },"
+        " getAttribute(k) { return this.attrs[k]; },"
         " addEventListener(k, f) { this._click = f; }};\n"
         "const more = {addEventListener(k, f) { this._click = f; }};\n"
         "const doc = {getElementById(id) {"
@@ -48,7 +49,7 @@ def test_click_turns_keepup_off_then_on():
       const calls = [];
       let enabled = true;
       const fetchFn = async (url, opt) => {
-        calls.push([url, opt && opt.method || 'GET', opt && opt.body || '']);
+        calls.push([url, opt && opt.method || 'GET', opt && opt.body || '', opt && opt.headers || {}]);
         if (opt && opt.method === 'POST') enabled = JSON.parse(opt.body).enabled;
         return {ok: true, json: async () => ({enabled})};
       };
@@ -64,3 +65,5 @@ def test_click_turns_keepup_off_then_on():
     assert got["calls"][0][0] == "/api/review-keepup"
     assert json.loads(got["calls"][1][2]) == {"enabled": False}
     assert json.loads(got["calls"][2][2]) == {"enabled": True}
+    assert got["calls"][1][3]["X-Requested-With"] == "orion-hub"
+    assert got["calls"][1][3]["Content-Type"] == "application/json"

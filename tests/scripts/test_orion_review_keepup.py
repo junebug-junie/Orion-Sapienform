@@ -249,8 +249,26 @@ def test_hub_switch_off_starts_nothing(monkeypatch):
 
 def test_hub_switch_on_runs_the_sweep(monkeypatch):
     monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})
-    monkeypatch.setattr(ku, "sweep", lambda **kw: [])
+    ran = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: ran.append(1) or [])
     assert ku.main([]) == 0
+    assert ran == [1]
+
+
+def test_sweep_does_not_launch_after_the_hub_switch_turns_off(monkeypatch):
+    threads = {"th0": thread(thread_id="th0abcdef", pr_number=4200)}
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view",
+                        lambda tid: (threads["th0"], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
+    monkeypatch.setattr(ku, "hub_switch_allows", lambda: False)
+    started = []
+    monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
+    report = ku.sweep()
+    assert started == []
+    assert report[0]["skip"] == "hub_switch_off"
 
 
 def test_hub_without_the_switch_route_still_means_on(monkeypatch):

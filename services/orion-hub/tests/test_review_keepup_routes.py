@@ -79,3 +79,8 @@ def test_post_from_a_docker_caller_is_refused():
 
 def test_get_without_postgres_is_503():
     assert _client().get("/api/review-keepup").status_code == 503
+
+
+def test_hub_main_mounts_the_keepup_switch():
+    main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    assert "app.include_router(review_keepup_router)" in main

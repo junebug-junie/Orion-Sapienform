@@ -740,9 +740,12 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
                 else:
                     row["worktree"] = worktree
                     row["resume"] = transcript_exists(str(thread.get("session_id") or ""))
-                    if not dry_run:
-                        row["pid"] = launch(thread, turn, worktree)
-                    slots -= 1
+                    if not dry_run and not hub_switch_allows():
+                        row["skip"] = "hub_switch_off"
+                    else:
+                        if not dry_run:
+                            row["pid"] = launch(thread, turn, worktree)
+                        slots -= 1
             except Exception as exc:  # noqa: BLE001 -- one thread's failure never stops the sweep
                 row["skip"] = f"error:{type(exc).__name__}"
         if row["skip"] not in ("in_grace",):

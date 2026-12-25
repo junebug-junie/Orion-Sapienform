@@ -113,9 +113,10 @@ No env keys.
 
 ```text
 On a throwaway Postgres, after the last merge of feat/recognize-anyone:
-services/orion-durable-runs/tests/test_name_moments_postgres.py: 28 passed (told, cut, never told, corrected, withheld, taken back,
+services/orion-durable-runs/tests/test_name_moments_postgres.py: all passed, 61 with test_temporal_self_chronicle.py (told, cut, never told, corrected, withheld, taken back,
   tables missing, no grant, silent name)
-The chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
+After merging main again on 2026-12-25: situation, temporal_self, understanding, ladder watch and grant tests: 1111 passed
+Before that: the chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
 services/orion-sql-writer/tests/test_vision_belief.py: 27 passed
 orion/ neighbours (temporal_self, situational, sky_trail, understanding, schemas, integration, prime, hub, ...) and 10 root test
   files: 3165 passed, 20 skipped
@@ -174,6 +175,24 @@ A third review, of those fixes:
 - Finding: the hold on `play` was not enough, because a game turn has its own brief with the names line in it.
   - Fix: Hub leaves the names out of that brief, and it has its own place in the cache. Evidence: `test_a_turn_a_game_guest_can_read_gets_no_names_from_the_cameras`, `test_a_game_turn_gets_no_names_and_no_cached_brief_that_has_them`.
 
+A fourth review by a subagent, of the last three commits:
+
+- Finding: the new count for the log ran inside the chronicle's own read, so an error or a slow count would have stopped all of Orion's record.
+  - Fix: it has its own read of at most 5 seconds, and a failure is one log line. Evidence: `test_a_failed_count_costs_only_its_log_line`.
+- Finding: the count can repeat after a failed pass, and "proven" is not the same as "stored".
+  - Fix: the README and the comment say both.
+
+Orion's first review of this pull request:
+
+- Finding: a brief that named somebody and never got its proof was lost without a word.
+  - Fix: six hours after such a turn began, the log line `temporal_self_named_briefs` counts it and says which proof was missing. Evidence: `test_a_named_brief_without_its_proof_is_counted_in_the_log`.
+- Finding: no test had the name reach the brief through another line while the names line was cut.
+  - Fix: both tests have that case now. The code was already right: `test_a_cut_line_told_only_the_names_that_arrived_whole`, `test_a_name_that_never_reached_orion_is_no_moment`.
+- Finding: Orion's read grant said nothing about what to do when its older version was applied first.
+  - Fix: the file says so. Tried on a throwaway Postgres: the second apply stops with nothing changed; after the views are dropped it applies.
+- Finding: the note on typed names in that file was easy to read wrongly.
+  - Fix: it now says that `vision_name_correction.true_label` is empty for a name that is not in the people list.
+
 Orion's round 3 on PR #5913, question 5:
 
 - The keys to join on are in both moments. For a correction of a body match the visit's keys are empty, because such a match has no belief row.
@@ -193,6 +212,9 @@ Each step needs Juniper's yes. The order matters:
 
 - Severity: low. A correction made while the telling turn still runs is stored without its link, until she takes it back. She checks past visits in a sitting, so this should be rare.
 - Severity: low. A name told before the grant is applied never becomes a moment. The service logs that it waits.
+- Severity: low. The moments tie a name to a visit, not to a person's id, because the belief itself only has a name. Two people with one name would be two sets of visits under that one name. Today no two people in the table share a name, and nothing forbids it.
+- Severity: low. When a card in the people list is marked "not a person" or as a pet, its name is no longer checked for in Orion's public writes. A moment stored before that keeps the name. No code changes a name in the list, but a change by hand would do the same.
+- Severity: low. `orion_durable_runs` may read every stage of a stored turn, though it needs two. That role already reads all chat and all turn records, and other services have the same grant.
 - Severity: low. Any kind of turn counts, also the fixed self-sense questions. The words stay true, but the first turn is often not a chat.
 - Severity: medium, older than this change. Names in committed JSON or code are checked against the fixed list only.
 

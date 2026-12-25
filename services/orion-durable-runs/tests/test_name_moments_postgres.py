@@ -177,7 +177,21 @@ def test_a_name_that_never_reached_orion_is_no_moment(never):
     in_world(scenario)
 
 
-def test_a_named_brief_without_its_proof_is_counted_once_in_the_log(caplog):
+def test_a_failed_count_costs_only_its_log_line(caplog, monkeypatch):
+    from app import temporal_self_sources as sources
+
+    monkeypatch.setattr(sources, "NAMED_BRIEFS_SQL", "SELECT 1 / 0 AS named, %(lo)s::text, %(hi)s::text")
+
+    async def scenario(w):
+        await w.turn("t", T0 + 5 * MIN, [await w.belief()])
+        await w.run(T0 + 2 * HOUR)       # every step: no error
+        assert len(await w.rows()) == 1
+
+    in_world(scenario)
+    assert "temporal_self_named_briefs_unread err=division by zero" in caplog.text
+
+
+def test_a_named_brief_without_its_proof_is_counted_in_the_log(caplog):
     """No moment can mean "no camera named anybody" or "the proof never came". Only the second is a warning."""
     async def scenario(w):
         await w.turn("quiet", T0 + 4 * MIN)

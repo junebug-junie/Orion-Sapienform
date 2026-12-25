@@ -1431,7 +1431,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   A resumed attempt (`session_continuation.reason` = `resumed_after_*`) never counts: its new brief is stored but not sent to the model.
   The moment's id is the belief and the turn, never a name or a hash of one.
   "No camera named anybody" or "the proof never came"? Six hours after a turn began, a brief that named somebody is counted in the log line `temporal_self_named_briefs named= proven= no_record= no_model= resumed=`:
-  a warning when one had no proof. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
+  a warning when one had no proof. `proven` means a model read the brief, not that a moment was stored. A pass that is retried after an error logs its briefs again. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
   A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
   `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only
   then says Orion was told. When she takes it back, the same row says so and the old words go to `payload.supersedes`; `name_told` is never rewritten.

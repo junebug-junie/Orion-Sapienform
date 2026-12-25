@@ -844,7 +844,8 @@ WHERE n.was_told
 )
 
 # Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"
-# look the same: no moment. Read once per window, for the turns that began 6 hours before it: no later record of theirs is looked for.
+# look the same: no moment. Read with each window, for the turns that began 6 hours before it: no later record of theirs is looked for. A window
+# that is read again after an error is counted again. "Proven": a model read the brief. A belief silent since then still has no moment.
 NAMED_BRIEFS_SQL = """
 SELECT count(*) AS named, count(*) FILTER (WHERE t.correlation_id IS NULL) AS no_record,
   count(*) FILTER (WHERE t.correlation_id IS NOT NULL AND coalesce(t.run_artifact->>'fcc_served_model', '') = '') AS no_model,
@@ -991,8 +992,16 @@ class SourceReader:
                            table, q.kind)
         return without_surprise_kind(q.sql)
 
-    @staticmethod
-    def _log_named_briefs(n: dict) -> None:
+    async def _log_named_briefs(self, conn: Any, lo: datetime, hi: datetime) -> None:
+        """Only a log line, so in its own short transaction: when it fails or is slow, the record goes on without it."""
+        try:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute("SET LOCAL statement_timeout = '5s'")
+                n = (await _fetch(conn, NAMED_BRIEFS_SQL, {"lo": lo, "hi": hi}))[0]
+        except Exception as exc:  # noqa: BLE001 -- see above
+            logger.warning("temporal_self_named_briefs_unread err=%s", exc)
+            return
         unproven = n["no_record"] + n["no_model"] + n["resumed"]
         if n["named"]:
             logger.log(logging.WARNING if unproven else logging.INFO,
@@ -1046,6 +1055,7 @@ class SourceReader:
         want = set(kinds) if kinds is not None else None
         events: list[TemporalSelfEventV1] = []
         out_ticks: list[BroadcastTickView] = []
+        name_told_read = False
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
@@ -1071,8 +1081,7 @@ class SourceReader:
                         rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":
                         self._log_arm_guard_drops(rows)
-                    if q.kind == "name_told" and ticks:      # the main read only: its windows never overlap, so each brief counts once
-                        self._log_named_briefs((await _fetch(conn, NAMED_BRIEFS_SQL, {"lo": lo, "hi": hi}))[0])
+                    name_told_read = name_told_read or q.kind == "name_told"
                     if q.kind == "name_correction":
                         # A telling read in this same window is not stored yet: the query cannot link it.
                         told = {(e.payload["visit_id"], e.payload["said_label"]): e.event_id
@@ -1081,6 +1090,8 @@ class SourceReader:
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)
+            if name_told_read and ticks:      # the main read only: its windows do not overlap
+                await self._log_named_briefs(conn, lo, hi)
         kept = [e for e in events if e is not None and lo <= available_at(e) < hi]
         return out_ticks, kept
 

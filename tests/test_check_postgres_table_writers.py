@@ -244,6 +244,18 @@ def test_a_new_unattributed_entry_fails_against_the_base(tmp_path: Path) -> None
     assert _eval(root, reg, base=base_with).failures == []
 
 
+def test_only_the_named_table_may_join_the_operator_list(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    base = gate.load_registry_text(yaml.safe_dump(_base_registry()))
+    (root / "grant.py").write_text("INSERT INTO orion_read_grant_applied; INSERT INTO another_table", encoding="utf-8")
+    reg = _base_registry()
+    reg["operator_writes"] = [{"table": f"public.{t}", "ref": "grant.py", "why": "x"} for t in ("orion_read_grant_applied", "another_table")]
+    failed = [f for f in _eval(root, reg, base=base).failures if "rule 7" in f]
+    assert len(failed) == 1 and "public.another_table" in failed[0]
+    reg["operator_writes"], reg["unattributed"] = [], [{"table": "public.orion_read_grant_applied", "evidence": "x", "live_only": True}]
+    assert any("rule 7" in f for f in _eval(root, reg, base=base).failures)
+
+
 def test_a_new_operator_write_and_a_silently_dropped_table_fail(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     base = gate.load_registry_text(yaml.safe_dump(_base_registry()))

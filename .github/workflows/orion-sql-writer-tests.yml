@@ -48,6 +48,7 @@ on:
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"
@@ -99,6 +100,7 @@ on:
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"

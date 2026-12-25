@@ -80,9 +80,9 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    117 passed
-  (2026-12-25 14:16Z, after Orion's second review and the third code review)
-services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 14:08Z
+tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    118 passed
+  (2026-12-25 16:26Z, after Orion's third review and the fourth code review)
+services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 16:26Z
   It makes the table as it is live today, stores an old red row, then applies the new migration twice.
   It then runs every query of scripts/README.md word for word, on rows with a lost run, two overlapping runs,
   runs that could not be counted, a new counter and a watch that stopped.
@@ -185,11 +185,20 @@ A third independent review, of the changes made for Orion's second review. It fo
 - Finding: the read tool refuses the README's queries with their comment lines.
   - Fix: the README and the deploy proof say to leave those out.
 
+A fourth independent review, of the changes made for Orion's third review. It found nothing that blocks the merge.
+
+- Finding: rows from before the first number could be labelled as uncounted runs.
+  - Fix: the label starts at the first number. The Postgres test covers it.
+- Finding: the README claimed too much about repeated numbers, and about counting rows before the rebuild.
+  - Fix: it now says where numbers cannot show a loss, and to compare the 10-minute marks too.
+- Finding: no test covered writing the folder to disk.
+  - Fix: `test_the_new_number_and_its_folder_reach_the_disk`
+
 ## Restart required
 
 Needs Juniper's yes. The pull rebuilds two services: `orion-sql-writer` and `orion-bus-mirror`, by `scripts/rebuild_affected_services.py --base origin/main --plan`. The pull applies the migration first. While `orion-sql-writer` restarts, what is sent to it on channels that keep nothing is lost.
 
-Start the pull just after a 10-minute mark, so the restart does not fall on a run of the watch.
+Start the pull after the row of the last 10-minute mark is stored (about 30 seconds past it), so neither the pull nor the restart falls on a run of the watch.
 
 After it, a session with Juniper present applies Orion's read grant. An unattended session may not. Do this even if the earlier version of the grant was applied:
 
@@ -210,7 +219,7 @@ Then prove it, on athena:
 
 3. The cron line of the watch and the first `run_counter`, posted on this pull request, so a later counter can be explained.
 4. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
-5. The counters query of `scripts/README.md`: the first stored number N, and the times of the rows without one. From the pull on there should be N - 1 rows without a number. Fewer means a run was lost before the rebuild.
+5. The counters query of `scripts/README.md`: the first stored number N, and the times of the rows without one. From the pull on there should be N - 1 rows without a number, one for each 10-minute mark. A missing mark is a run lost before the rebuild.
 6. The holes query of `scripts/README.md`, with its output. `scripts/orion_sql_read.py` refuses the comment lines, so leave those out and change nothing else.
 7. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
 

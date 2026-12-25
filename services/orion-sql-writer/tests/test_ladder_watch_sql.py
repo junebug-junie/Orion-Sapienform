@@ -97,7 +97,7 @@ def _the_readme_queries_find_what_is_missing(engine):
     now = datetime.now(timezone.utc)
     ago = lambda minutes: now - timedelta(minutes=minutes)  # noqa: E731
     runs = [  # (minutes ago, counter, number)
-        (150, None, None),  # before the first number: not listed
+        (200, None, None), (150, None, None),  # before the first number: listed for the hole, not as uncounted
         (140, "a", 1), (130, "a", 2), (110, "a", 4),  # 3 was lost, and so was its row
         (100, "a", 6), (99, "a", 5),  # two runs that overlapped: nothing lost
         (90, None, None), (80, None, None),  # could not be counted
@@ -124,12 +124,12 @@ def _the_readme_queries_find_what_is_missing(engine):
     assert timedelta(minutes=29) < got["age"][0]["newest_row_age"] < timedelta(minutes=35)
     holes = [(round((now - r["checked_at"]).total_seconds() / 60), r["run_seq"], r["lost"],
               r["new_counter"], r["not_counted"]) for r in got["holes"]]
-    assert holes == [(140, 1, None, True, False), (110, 4, 1, False, False), (90, None, None, False, True),
+    assert holes == [(150, None, None, False, False), (140, 1, None, True, False), (110, 4, 1, False, False), (90, None, None, False, True),
                      (80, None, None, False, True), (70, 1, None, True, False), (40, 2, 0, False, False),
                      (30, 2, -1, False, False)]
     counters = [(r["run_counter"], r["first_number"], r["last_number"], r["stored_rows"], r["missing_numbers"])
                 for r in got["counters"]]
-    assert counters == [(None, None, None, 3, None), ("a", 1, 6, 5, 1), ("b", 1, 2, 3, 0)]
+    assert counters == [(None, None, None, 4, None), ("a", 1, 6, 5, 1), ("b", 1, 2, 3, 0)]
     assert [(r["partial"], r["sent"], r["stored"]) for r in got["bus"]] == [(True, 1, 0), (False, 0, 1)]
     assert got["closed"] == []
     assert dict(got["partial"][0]) == {"partial_buckets": 1, "buckets_with_no_row": 2013}

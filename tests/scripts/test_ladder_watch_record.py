@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import multiprocessing
+import os
+import stat
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -265,6 +267,15 @@ def test_a_write_that_fails_keeps_the_last_number(tmp_path, monkeypatch):
         with pytest.raises(OSError):
             rec.next_run_seq(str(tmp_path))
     assert rec.next_run_seq(str(tmp_path)) == ("athena:t", 42)
+
+
+def test_the_new_number_and_its_folder_reach_the_disk(tmp_path, monkeypatch):
+    done = []
+    fsync, replace = os.fsync, os.replace
+    monkeypatch.setattr(rec.os, "fsync", lambda fd: done.append("folder" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file") or fsync(fd))
+    monkeypatch.setattr(rec.os, "replace", lambda a, b: done.append("rename") or replace(a, b))
+    rec.next_run_seq(str(tmp_path))
+    assert done == ["file", "rename", "folder"]
 
 
 def test_a_lost_counter_starts_again_under_a_new_name(tmp_path):

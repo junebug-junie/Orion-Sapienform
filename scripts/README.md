@@ -183,19 +183,19 @@ FROM orion_ladder_watch_run ORDER BY checked_at DESC LIMIT 5;
 SELECT now() - max(checked_at) AS newest_row_age FROM orion_ladder_watch_run;
 
 -- Holes. lost > 0: that many rows were lost just before this number. hole with lost = 0: no run was counted.
--- lost < 0: a number was given out twice, so the counter file went back. No row was lost by that.
+-- lost < 0: a number was given out twice, so the counter file went back. Numbers cannot show
+-- a loss among repeated numbers: use hole and the bus query there.
 -- new_counter: the first row of a counter. lost cannot say then: a first number N above 1 means N - 1 earlier runs.
--- not_counted: the run could not be counted. Rows from before the first number are left out.
+-- not_counted: the run could not be counted. Rows from before the first number are listed only after a hole.
 SELECT * FROM (
   SELECT checked_at, run_seq, run_counter, checked_at - lag(checked_at) OVER t AS hole,
          run_seq - lag(run_seq) OVER n - 1 AS lost,
          run_counter IS NOT NULL AND row_number() OVER n = 1 AS new_counter,
-         run_counter IS NULL AS not_counted
+         run_counter IS NULL AND checked_at > (
+           SELECT min(checked_at) FROM orion_ladder_watch_run WHERE run_seq IS NOT NULL) AS not_counted
   FROM orion_ladder_watch_run
   WINDOW t AS (ORDER BY checked_at), n AS (PARTITION BY run_counter ORDER BY run_seq, checked_at)
-) h WHERE hole > interval '15 minutes' OR lost <> 0 OR new_counter
-   OR (not_counted
-       AND checked_at > (SELECT min(checked_at) FROM orion_ladder_watch_run WHERE run_seq IS NOT NULL))
+) h WHERE hole > interval '15 minutes' OR lost <> 0 OR new_counter OR not_counted
 ORDER BY checked_at;
 
 -- Counters: one line for each, and one with no name for the rows that have no number.
@@ -274,8 +274,9 @@ Rows with `run_seq`, `run_counter`, `red_checks` and `red_checks_total` all NULL
 columns were written. A red row with `red_checks` NULL means "not recorded", not "nothing was red".
 The first stored number may be above 1: counting starts at the pull, and until `orion-sql-writer` is
 rebuilt the old one stores the runs without the number. A first stored number N means N - 1 runs were
-counted before it, so N - 1 rows without a number should be there from the pull on. Fewer means a run was
-lost in between, which the holes query cannot show. A restart of `orion-sql-writer` can lose a
+counted before it, so N - 1 rows without a number should be there from the pull on, one for each 10-minute
+mark. Compare the marks too, not only the count: a run that could not be counted hides a lost one. The
+holes query cannot show a loss there unless it leaves a hole in time. A restart of `orion-sql-writer` can lose a
 run. That shows as `lost`, so compare its time with the deploy before you call it a fault.
 
 Read-only against Postgres, docker, and git. Cron, same shape as the other

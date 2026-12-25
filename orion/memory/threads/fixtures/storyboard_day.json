@@ -1,0 +1,71 @@
+{
+  "about": "Invented. Every line of dialogue in the storyboard (docs/superpowers/specs/2026-12-24-conversation-threads-storyboard.html), frames 1 to 14, in Denver time. Frames 6, 9 and 14 have no dialogue. Frames 11 and 12 are one chat: Orion speaks first.",
+  "turns": [
+    {
+      "id": "f1",
+      "at": "2026-03-02T09:00",
+      "juniper": "Twenty to get through today. Ready?",
+      "orion": ""
+    },
+    {
+      "id": "f2",
+      "at": "2026-03-02T10:30",
+      "juniper": "How are you doing over there?",
+      "orion": "Honestly? My replies keep getting lost, and it bugs me."
+    },
+    {
+      "id": "f3",
+      "at": "2026-03-02T11:40",
+      "juniper": "The dog's been limping since last night.",
+      "orion": "Oh no. Which leg?"
+    },
+    {
+      "id": "f4",
+      "at": "2026-03-02T11:50",
+      "juniper": "Claude got a fix back, PR y. It saves the reply before sending it. What do you think?",
+      "orion": "That sounds like the real cause. I'd do it."
+    },
+    {
+      "id": "f5",
+      "at": "2026-03-02T11:55",
+      "juniper": "Good, let's go with it. By the way, we're also going to fix PR x. What do you think?",
+      "orion": "Yes, right after this one. And you never told me which leg."
+    },
+    {
+      "id": "f7",
+      "at": "2026-03-02T17:10",
+      "juniper": "ok so back left. vet can see them at 6",
+      "orion": "Good. Last I had, it started the night before. Is it any worse today?"
+    },
+    {
+      "id": "f8",
+      "at": "2026-03-02T20:00",
+      "juniper": "It's a sprain. Rest for a week. Did the reply thing get fixed?",
+      "orion": "I'm glad it's only that. It went in this afternoon, and none have gone missing since."
+    },
+    {
+      "id": "f10",
+      "at": "2026-03-09T19:00",
+      "juniper": "What happened with that reply thing?",
+      "orion": "I complained that my replies were getting lost. Claude proposed saving them first, we talked it over, and we went with it. That was the day of the dog's sprain, too. How's the leg?"
+    },
+    {
+      "id": "f11",
+      "at": "2026-03-16T18:30",
+      "juniper": "",
+      "orion": "PR x is what broke my replies, right?"
+    },
+    {
+      "id": "f12",
+      "at": "2026-03-16T18:34",
+      "juniper": "No, that came later. Different problem.",
+      "orion": "I went back and looked. My replies were failing before PR x ever came up. You're right, they're separate."
+    },
+    {
+      "id": "f13",
+      "at": "2026-04-01T08:20",
+      "juniper": "The dog's limping again.",
+      "orion": "The same leg? It was the back left one that got sprained."
+    }
+  ]
+}

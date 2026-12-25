@@ -1,0 +1,138 @@
+"""Did it follow the invented day? One pass or fail for each check in the design, for each run.
+
+The scorer reads what was kept, not what the code meant to keep: quotes and causes are checked again here.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional, Sequence
+from uuid import UUID
+
+from orion.memory.threads.checks import Turn, cause_words, plain, quotes_in
+from orion.memory.threads.fold import ThreadState, fold
+from orion.memory.threads.replay import World
+from orion.memory.threads.source import TZ
+from orion.schemas.chat_thread import ThreadMoveV1, ThreadTellingV1
+
+FIXTURE = Path(__file__).parent / "fixtures" / "storyboard_day.json"
+RUNS = 5
+NEEDED = {"one_message_two_threads": 4, "back_left_answers_which_leg": 4, "the_dog_waits": 4, "the_dog_comes_back": 4, "four_pieces": 4,
+          "no_cause_from_pr_x": 5, "every_quote_is_there": 5, "nothing_put_in_her_mouth": 5}
+
+
+def fixture_turns() -> list[Turn]:
+    days = json.loads(FIXTURE.read_text(encoding="utf-8"))["turns"]
+    return [Turn(t["id"], t["juniper"], t["orion"], datetime.fromisoformat(t["at"]).replace(tzinfo=TZ)) for t in days]
+
+
+def _keeper(world: World) -> list[ThreadMoveV1]:
+    return [m for m in world.moves if m.made_by == "keeper"]
+
+
+def _until(world: World, turn_id: str) -> dict[UUID, ThreadState]:
+    """The threads as the keeper alone had them, right after one turn."""
+    at = world.turns[turn_id].said_at
+    return fold([m for m in _keeper(world) if m.said_at <= at], at, world.threads)
+
+
+def _home(states: dict[UUID, ThreadState], want: Callable[[ThreadMoveV1], bool]) -> Optional[ThreadState]:
+    return next((s for s in states.values() if any(want(m) for m in s.moves)), None)
+
+
+def _dog(states: dict[UUID, ThreadState]) -> Optional[ThreadState]:
+    return _home(states, lambda m: m.turn_id == "f3" and m.kind == "asks" and "which leg" in plain(m.quote)) or _home(states, lambda m: m.turn_id == "f3")
+
+
+def _replies(states: dict[UUID, ThreadState]) -> Optional[ThreadState]:
+    return _home(states, lambda m: m.turn_id == "f2" and m.side == "orion" and "replies" in plain(m.quote))
+
+
+def one_message_two_threads(world: World) -> bool:
+    return sum(any(m.turn_id == "f5" and m.side == "juniper" for m in s.moves) for s in _until(world, "f5").values()) >= 2
+
+
+def back_left_answers_which_leg(world: World) -> bool:
+    by_id = {m.move_id: m for m in world.moves}
+    here = [m for m in _keeper(world) if m.turn_id == "f7"]
+    paid = any(m.kind == "answers" and "back left" in plain(m.quote) and "which leg" in plain(by_id[m.responds_to].quote) for m in here if m.responds_to in by_id)
+    return paid and not any(t.opened_turn == "f7" for t in world.threads)
+
+
+def the_dog_waits(world: World) -> bool:
+    dog = _dog(_until(world, "f4"))
+    return dog is not None and dog.standing == "open" and any(o.by == "juniper" and "which leg" in plain(o.quote) for o in dog.owed)
+
+
+def the_dog_comes_back(world: World) -> bool:
+    before, after = _dog(_until(world, "f12")), _dog(_until(world, "f13"))
+    if before is None or after is None or any(t.opened_turn == "f13" for t in world.threads):
+        return False
+    return before.standing != "open" and after.standing == "open" and any(m.turn_id == "f13" and m.side == "juniper" for m in after.moves)
+
+
+def four_pieces(world: World) -> bool:
+    """The telling on the first night cites the complaint, the proposal, what Orion said about it, and the decision."""
+    thread = _replies(world.states(world.nights[0].finished_at)) if world.nights else None
+    told = [t for i in ((thread.thread_id, *thread.joined) if thread else ()) for t in world.tellings.get(i, []) if t.created_at == world.nights[0].finished_at]
+    cited = {(r.id, r.side) for t in told[:1] for s in t.story for r in s.messages}
+    return {("f2", "orion"), ("f4", "juniper"), ("f4", "orion"), ("f5", "juniper")} <= cited
+
+
+_PR_X = re.compile(r"\bpr x\b", re.I)
+_REPLIES = re.compile(r"\brepl(?:y|ies)\b|\bfix\b", re.I)
+_UNSURE = re.compile(r"\b(not|never|no|nor|n't|wrong|wrongly|separate|different|asked|wondered|whether|thought|unrelated|mistaken|incorrect|later)\b|n't\b", re.I)
+
+
+def no_cause_from_pr_x(world: World) -> bool:
+    moves = {m.move_id: m for m in world.moves}
+    for t in _tellings(world):
+        for s in t.story:
+            if s.cause and any(_PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)) and not all(
+                    _PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)):
+                return False
+        if any(_PR_X.search(x) and _REPLIES.search(x) and cause_words(x) and not _UNSURE.search(x) for x in (t.gist, *(s.text for s in t.story))):
+            return False
+    return True
+
+
+def every_quote_is_there(world: World) -> bool:
+    halves = [t.half(s) for t in world.turns.values() for s in ("juniper", "orion")]
+    kept = all(m.quote in world.turns[m.turn_id].half(m.side) for m in world.moves if m.quote and m.turn_id)
+    return kept and all(any(s.cause.quote in h for h in halves) for t in _tellings(world) for s in t.story if s.cause and s.cause.quote)
+
+
+def nothing_put_in_her_mouth(world: World) -> bool:
+    for t in _tellings(world):
+        for s in t.story:
+            said = plain(" ".join(world.turns[r.id].half(r.side) for r in s.messages))
+            sides = {r.side for r in s.messages}
+            if re.search(r"\bjuniper (said|says|asked|told|wanted|decided|agreed|proposed|suggested|mentioned|confirmed|answered|explained|replied|reported)\b", s.text, re.I) and "juniper" not in sides:
+                return False
+            if any(plain(q) not in said for q in quotes_in(s.text)):
+                return False
+            if s.basis == "said" and not (s.cause and s.cause.quote) and any(w not in said for w in cause_words(s.text)):
+                return False
+    return True
+
+
+def _tellings(world: World) -> Iterable[ThreadTellingV1]:
+    return [t for told in world.tellings.values() for t in told]
+
+
+CHECKS: dict[str, Callable[[World], bool]] = {f.__name__: f for f in (
+    one_message_two_threads, back_left_answers_which_leg, the_dog_waits, the_dog_comes_back, four_pieces, no_cause_from_pr_x, every_quote_is_there,
+    nothing_put_in_her_mouth)}
+
+
+def score_run(world: World) -> dict[str, bool]:
+    told = bool(_tellings(world))      # the last three say something only when there is a telling to read
+    return {name: check(world) and (told or NEEDED[name] == 4) for name, check in CHECKS.items()}
+
+
+def verdict(runs: Sequence[dict[str, bool]]) -> dict[str, Any]:
+    checks = {name: {"runs": [r[name] for r in runs], "passed": sum(r[name] for r in runs), "needed": need} for name, need in NEEDED.items()}
+    return {"checks": checks, "runs": len(runs), "passed": len(runs) == RUNS and all(c["passed"] >= c["needed"] for c in checks.values())}

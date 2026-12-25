@@ -118,7 +118,7 @@ def _look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, no
         if not answers[k]:
             out.moves.append(ThreadMoveV1(
                 move_id=move_id_for(m.turn_id, m.side, "doubts", m.quote, s.thread_id, responds_to=m.move_id), thread_id=s.thread_id, kind="doubts",
-                turn_id=m.turn_id, side=m.side, quote=m.quote, responds_to=m.move_id, made_by="night", by_model=reply.model, said_at=m.said_at, created_at=now))
+                turn_id=m.turn_id, side=m.side, quote=m.quote, responds_to=m.move_id, made_by="night", by_model=reply.model, said_at=now, created_at=now))
 
     for item in answer["joins"]:
         join = _one_join(item, labels, threads, messages, reply.model, now)

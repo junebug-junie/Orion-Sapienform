@@ -43,51 +43,63 @@ def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():
     assert posts == []
 
 
-def test_a_stray_command_flag_is_never_an_asked_picture():
-    """Live 2026-12-24: `dig paint --help` asked for a picture prompted `--help`. It spent one of the
-    six day slots and a diffusion run, and the picture was sent in chat and by email."""
-    posts = []
+def _through_the_parser(monkeypatch, tmp_path, *argv):
+    """Run the dig's real `main` with a recording Hub. Returns the prompts that reached it."""
+    from orion.dig import __main__ as dig
+    from orion.dig import paint
 
-    def post(*args):
-        posts.append(args)
-
-    leading = cmd_paint(["--help"], post=post, environ=ENV)
-    short = cmd_paint(["-h"], post=post, environ=ENV)
-    trailing = cmd_paint(["a blue stair", "--verbose"], post=post, environ=ENV)
-    assert leading == "\n".join([
-        "not queued: --help reads as a command flag, not the words of a picture",
-        'usage: python -P -m orion.dig paint "<words of the picture>"   or   paint last',
-    ])
-    assert "-h reads as a command flag" in short
-    assert "--verbose reads as a command flag" in trailing
-    assert posts == []
-
-
-def test_help_and_words_that_only_look_like_flags_are_not_refused():
-    """`paint help` asks how to paint. `-5`, a bare `-`, `--` alone, `-ish`, `-élan`, and a
-    mid-prompt `--help` are the picture's words, and they still reach the Hub."""
     seen = []
 
     def post(url, payload, timeout):
         seen.append(payload["prompt"])
-        return {
-            "status": "queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
-            "prompt": payload["prompt"],
-        }
+        return {"status": "queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
+                "prompt": payload["prompt"]}
 
-    usage = cmd_paint(["help"], post=post, environ=ENV)
-    assert usage.startswith("usage:")
-    assert seen == []
-    cmd_paint(["-5", "degrees", "under", "a", "streetlight"], post=post, environ=ENV)
-    cmd_paint(["-", "a", "cat"], post=post, environ=ENV)
-    cmd_paint(["a", "--help", "on", "the", "wall"], post=post, environ=ENV)
-    cmd_paint(["-ish", "light", "at", "dusk"], post=post, environ=ENV)
-    cmd_paint(["-élan", "in", "the", "snow"], post=post, environ=ENV)
-    cmd_paint(["--", "a", "cat"], post=post, environ=ENV)
-    assert seen == [
-        "-5 degrees under a streetlight", "- a cat", "a --help on the wall",
-        "-ish light at dusk", "-élan in the snow", "-- a cat",
-    ]
+    monkeypatch.setattr(paint, "_post_json", post)
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    assert dig.main(["--dig", "t", "paint", *argv]) == 0
+    return seen
+
+
+@pytest.mark.parametrize("argv, flag", [
+    (["--help"], "--help"),
+    (["-h"], "-h"),
+    (["a blue stair", "--verbose"], "--verbose"),
+    (["a cat", "--dig", "2026-12-25"], "--dig"),
+    (["a cat", "--dig=2026-12-25"], "--dig=2026-12-25"),
+    (["--dig", "2026-12-25", "a cat"], "--dig"),
+    (["a", "--help", "on", "the", "wall"], "--help"),
+    (["--", "--cat"], "--cat"),
+])
+def test_an_option_anywhere_is_never_an_asked_picture(monkeypatch, tmp_path, capsys, argv, flag):
+    """Live 2026-12-24: `dig paint --help` asked for a picture prompted `--help`. It spent one of the
+    six day slots and a diffusion run, and the picture was sent in chat and by email."""
+    assert _through_the_parser(monkeypatch, tmp_path, *argv) == []
+    out = capsys.readouterr().out
+    assert f"not queued: {flag} reads as a command flag, not the words of a picture" in out
+    assert "Quote the whole picture as one argument." in out
+
+
+@pytest.mark.parametrize("argv", [["help"], ["help", "me", "paint"]])
+def test_paint_help_prints_the_usage(monkeypatch, tmp_path, capsys, argv):
+    assert _through_the_parser(monkeypatch, tmp_path, *argv) == []
+    assert "usage: python -P -m orion.dig paint" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv, prompt", [
+    (["--cat in the snow"], "--cat in the snow"),
+    (["a --help on the wall"], "a --help on the wall"),
+    (["help arriving at a lighthouse"], "help arriving at a lighthouse"),
+    (["-5", "degrees", "under", "a", "streetlight"], "-5 degrees under a streetlight"),
+    (["a", "cat", "-", "asleep"], "a cat - asleep"),
+    (["a", "cat", "---", "asleep"], "a cat --- asleep"),
+    (["-ish", "light", "at", "dusk"], "-ish light at dusk"),
+    (["-élan", "in", "the", "snow"], "-élan in the snow"),
+])
+def test_quoted_words_and_plain_dashes_still_paint(monkeypatch, tmp_path, argv, prompt):
+    assert _through_the_parser(monkeypatch, tmp_path, *argv) == [prompt]
 
 
 def test_a_queued_receipt_quotes_the_hub_prompt_and_the_full_turn_id():

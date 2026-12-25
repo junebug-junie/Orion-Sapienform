@@ -10,7 +10,7 @@ The mind design (issue #5159). This is its step 4: read what came of a reply. Ju
 
 - The Understanding shadow (Step 1a, `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`) writes the picture. This reads its versions.
 - The act ledger already opens an act for each chat reply and closes it when Juniper writes again, or after half an hour. This only reads those acts.
-- PR #5885 is the design of step 3 (Expecting). Step 3 is not in this change, and this does not wait for it.
+- PR #5885 is step 3 (Expecting). It is merged and on by default. This change leaves it as it is: with this switch off, a run does what it does on main.
 
 ## Related tickets
 
@@ -33,7 +33,7 @@ Nothing while the switch is off. Turned on, each finished chat reply gets one ro
 
 - New switch `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, default `false`.
 - New loop `app/understanding_replies.py` in orion-durable-runs, every 60 s: one `understanding_reply` row per closed act of a chat reply. "expired" and void acts are `unknown`, never a miss.
-- One line in the next picture's prompt, in the "How things stand now" section that already existed and was always empty.
+- One line in the next picture's prompt, in the "How things stand now" section that already existed and was always empty. What Expecting adds ("Time is up", "Guesses that went wrong") has sections of its own. The two prompts that ask for guesses are not given the line.
 - `GET /understanding/replies?days=14`: counts per result, the mean gap to the usual rate, the last 50 rows, and how many closed replies have no row.
 - The usual rate is `grammar_acts.predicted`, stamped when the act opened. `usual_rule` is stored on each row, so rows of an old and a new rate are never averaged together.
 
@@ -47,7 +47,7 @@ The shadow stored versions and showed them to nobody. The act ledger stored whet
 
 ## Architecture touched
 
-orion-durable-runs only: the Understanding shadow's loops, its gather step and its routes. One new Postgres table. No new service, model call, bus channel or chronicle event.
+orion-durable-runs only: Understanding's loops, its gather step and its routes. One new Postgres table. No new service, model call, bus channel or chronicle event.
 
 ## Files changed
 
@@ -74,15 +74,14 @@ orion-durable-runs only: the Understanding shadow's loops, its gather step and i
 ## Tests run
 
 ```text
-services/orion-durable-runs, on a throwaway Postgres 16: test_understanding_replies_postgres, _run_postgres, _poll_postgres, _shadow_postgres,
-_health, _grade_postgres, test_admission_runtime_postgres
-117 passed (before Orion's review; test_understanding_replies_postgres has 10 tests after the second review, all pass)
-orion/understanding
-302 passed (one compares the prompt with the prompt.py of main, by hash)
-the whole services/orion-durable-runs suite, run again by the session that opened the pull request
-2181 passed, 3 skipped
-Static gates of CI (table writers, role files, migrations, env templates, integration seam, personal terms and others)
-352 passed, and scripts/check_attention_test_reads.py: ok, same experiment id
+After the merge of main of 2026-12-25 (with PR #5885), on a throwaway Postgres 16:
+services/orion-durable-runs, the whole suite
+2220 passed, 3 skipped
+orion/understanding and orion/expecting
+411 passed
+Static gates of CI (the python steps of orion-static-gates.yml)
+66 steps, 0 failed
+The switch forced on, the reply line left out, or Expecting's misses left out of the prompt: each makes tests fail
 ```
 
 ## Evals run
@@ -114,7 +113,7 @@ One review by a subagent: three low findings, all fixed, and no blocking one.
 - Finding (Orion's review): one reply was enough for the line, and a hole in the rows read as quiet.
   - Fix: three replies at least, and the route says how many closed replies have no row.
 - Finding (CI): a review note in `orion/sentience_striving_program/instruments.yaml` is 91 days old, which fails `Static repo gates` on every pull request.
-  - Fix: the same edit, byte for byte, as in PR #5911, PR #5898 and others, whose session read the note again against live frames. Any merge order works.
+  - Fix: the same edit as in PR #5911. That one is merged, so this change no longer differs from main there.
 
 - Finding (Orion's second review): the line said "since the last picture", but its rows are picked by when they were recorded, so it can count a reply that closed up to an hour before that picture.
   - Fix: the line says "recorded since the last picture".
@@ -127,12 +126,13 @@ Found while building: rows are picked for the prompt by when they were written, 
 
 orion-durable-runs, once, after the merge and with Juniper's yes. While the switch is off that restart changes nothing.
 
-**To turn it on**, in this order:
+Before that restart, also with the switch off: `manual_migration_understanding_reply_v1.sql` is applied and orion_durable_runs has its rights on the table. The pull should do both. The deploy checks it and refuses to start when the table is missing (`scripts/check_service_role_ready.py`).
+
+**To turn it on**, in this order. The attention winner test is no precondition: it closed on 2026-12-24, and this switch never waited for it.
 
 1. **Blocks the switch:** issue #5921 is closed and live. `understanding_version` stores when a version was saved (`stored_at`), and `STOOD_SQL` uses it. Without it, a reply written while a run waited for the GPU is credited to a picture that was not finished.
-2. The migration `manual_migration_understanding_reply_v1.sql` is applied, and orion_durable_runs has its rights on the table.
-3. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07).
-4. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
+2. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07). It also changes what Expecting's guesses are made from, so note the date: Expecting's figures from before and after it are not one series.
+3. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
 
 **To turn it off:** set it to `false` and restart. The rows stay.
 
@@ -142,7 +142,10 @@ orion-durable-runs, once, after the merge and with Juniper's yes. While the swit
 - Concern: a claim could repeat the context line in its own words while it cites other events. No check stops or finds that. Nothing compares a claim with the context line, and the judge is not shown that line. It only asks whether the cited events support the claim, and its answer removes nothing.
 - Mitigation: none for the claim itself. No line is shown under three replies, which only makes it rarer.
 - Severity: low
-- Concern: other work changes the same lines of `understanding_store.py`, `understanding_shadow.py` and `admission_runtime.py` (step 3 is paused on `feat/mind-expecting-loop`).
-- Mitigation: the changes here are small, and each is one optional argument.
+- Concern: other open branches change the same lines of `understanding_store.py`, `understanding_shadow.py` and `admission_runtime.py`.
+- Mitigation: the changes here are small, and each is one optional argument. The switch's lines stand before the Feeling settings, away from the lines the other branches add.
+- Severity: low, only when on
+- Concern: one prompt can hold two usual rates about Juniper's messages. This line says how often she writes within half an hour after a chat reply. A guess of Expecting that went wrong can say how often she writes within 3 or 12 hours, or within the time left after a message Orion sent her. That time can be close to half an hour. The model could mix them up.
+- Mitigation: each sentence says what it counts from, and they stand in different sections. Expecting makes no guess about the act of a chat reply, so no act has two expectations.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

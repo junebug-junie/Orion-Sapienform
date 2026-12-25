@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.chores.turn import last_line, read_carry_reply
+from orion.prime.found import FOUND_MARK, finding
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY
 from orion.schemas.prime_gate import GateState, PrimeGateRequestV1, PrimeGateTodayV1, PrimeGateWordsV1, storable
 
@@ -28,7 +29,8 @@ DENVER = ZoneInfo("America/Denver")
 # Curiosity runs Prime may start now in one Denver day (Juniper, 2026-12-23). Their other rules: orion/prime/run_now.py.
 CURIOSITY_NOW_PER_DAY = 2
 # More gate emails than this in one hour is a fault, not a talkative Prime: the rest of that hour goes in one email.
-EMAILS_PER_HOUR = 20
+# A run can send three: queued, starting, done.
+EMAILS_PER_HOUR = 40
 HOUR = timedelta(hours=1)
 # How long an email that surely did not go out is tried again, and how long the record of an unclear one is looked for.
 TRY_FOR = timedelta(hours=24)
@@ -60,6 +62,13 @@ NEEDS_INSTRUCTION = (
     "If this cannot be finished without something only Juniper can do (a deploy, a merge, a production write, a secret, "
     f"spending, something the Docker door refused), the reply ends with one line: {NEEDS_MARK} what is needed and why. That "
     "line is emailed to her. A reply without it says that nothing is needed from her.")
+
+# How the reply of a run ends. The finding comes first: only the reply's last line is read as a need.
+ENDING_INSTRUCTION = (
+    f"The reply ends with one line: {FOUND_MARK} in one or two sentences, what this was about and what came of it, in your own "
+    "words. Not that it is done, but what you know now or what is different. That line is what comes back to you: Prime sees it, "
+    "it stays in your event history, and Juniper reads it in an email. Nothing found, or it did not work, is a finding too.\n\n"
+    + NEEDS_INSTRUCTION.replace("the reply ends with one line:", "one more line comes after it:"))
 
 
 # --- ids and words ------------------------------------------------------------------------------------------------
@@ -176,11 +185,42 @@ class End:
     ask: Optional[str] = None
     # Something else already emails Juniper about this same end.
     told_by: Optional[str] = None
+    # What the run found, in Orion's words (orion/prime/found.py).
+    found: Optional[str] = None
 
 
 def carry_text(run: Mapping[str, Any]) -> str:
     step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
     return clean(step.get("text"))
+
+
+def asked_for_found(source: Optional[str]) -> bool:
+    """Whether a run of this source is asked for a FOUND line. The prompt and the close both ask this, so nobody is shown the start
+    of a reply as what a run found when the run was never asked."""
+    return source is not None and source not in OWN_LAST_LINE
+
+
+def run_found(source: Optional[str], run: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """What a finished take-on run found, or None. A chore, a letter fix and its check end with a line of their own, which their
+    record already carries."""
+    if not run or run.get("status") != "completed" or not asked_for_found(source):
+        return None
+    return finding(carry_text(run))
+
+
+GRANT_EVENT = "run.resource_granted"
+
+
+def gpu_at(run: Optional[Mapping[str, Any]]) -> Optional[datetime]:
+    """When the run first got the GPU, from its own history, or None while it has not."""
+    for event in (run or {}).get("history") or ():
+        if isinstance(event, Mapping) and event.get("event") == GRANT_EVENT:
+            try:
+                at = datetime.fromisoformat(str(event.get("generated_at")).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return at if at.tzinfo is not None else None
+    return None
 
 
 # The run did its work; only the saving of its reply is not known. It has a state of its own, so the email and the page
@@ -206,10 +246,11 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
     text = carry_text(run)
     if not text:
         return End("did_not_work", "the run finished with no reply")
+    found = run_found(source, run)
     if source not in OWN_LAST_LINE:
         ask = needs_juniper(text)
         if ask:
-            return End("needs_juniper", "the reply says it needs something from Juniper", ask=ask)
+            return End("needs_juniper", "the reply says it needs something from Juniper", ask=ask, found=found)
     answer, detail = delivered or ("", "")
     if source == "chore":
         said = read_carry_reply(text)
@@ -227,13 +268,13 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
     if source == "letter_chore" and answer and detail.startswith(("blocked:", "unclear:")):
         return End("did_not_work", detail)
     if answer == "already_delivered":
-        return End("done", detail or "the reply is where it belongs")
+        return End("done", detail or "the reply is where it belongs", found=found)
     if answer == "published":
         # On its way, and not proof (IntentionDeliverResultV1). Prime asks again until the row is there, and gives up at its deadline.
-        return End("not_confirmed", UNCONFIRMED) if late else None
+        return End("not_confirmed", UNCONFIRMED, found=found) if late else None
     # Finished, and Prime has not asked Hub to put the reply anywhere yet.
     # Never told as a failure: a delivery whose record was lost looks the same.
-    return End("done", "the run finished; there is no record of where its reply went") if late else None
+    return End("done", "the run finished; there is no record of where its reply went", found=found) if late else None
 
 
 # --- what Prime still has to tell Hub ------------------------------------------------------------------------------------
@@ -278,7 +319,7 @@ def frame_lines(today: Optional[PrimeGateTodayV1], error: Optional[str]) -> list
             f"chat messages that count on the daily limit: {today.chat_sends_on_the_cap}"]
 
 
-__all__ = ["BLOCK_TOLD", "CURIOSITY_NOW_PER_DAY", "DENVER", "DOUBT_AFTER", "EMAILS_PER_HOUR", "End", "FRAME_HEADER", "HOUR", "NEEDS_INSTRUCTION",
-           "NEEDS_MARK", "OWN_LAST_LINE", "PrimeGateStateV1", "STATE_KEY", "queue", "SAME_NEED", "STUCK_AFTER", "TERMINAL", "TRY_FOR", "UNCONFIRMED", "carry_text", "clean", "curiosity_now_wait",
-           "day_start", "denver", "end_of_run", "frame_lines", "needs_juniper", "next_try", "refused_id", "safe_to_retry",
+__all__ = ["BLOCK_TOLD", "CURIOSITY_NOW_PER_DAY", "DENVER", "DOUBT_AFTER", "EMAILS_PER_HOUR", "End", "ENDING_INSTRUCTION", "FRAME_HEADER", "GRANT_EVENT", "HOUR", "NEEDS_INSTRUCTION",
+           "NEEDS_MARK", "OWN_LAST_LINE", "PrimeGateStateV1", "STATE_KEY", "queue", "SAME_NEED", "STUCK_AFTER", "TERMINAL", "TRY_FOR", "UNCONFIRMED", "asked_for_found", "carry_text", "clean", "curiosity_now_wait",
+           "day_start", "denver", "end_of_run", "frame_lines", "gpu_at", "needs_juniper", "next_try", "refused_id", "run_found", "safe_to_retry",
            "status_after", "status_from_record", "tell_id"]

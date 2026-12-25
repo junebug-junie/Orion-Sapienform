@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).parent))
 
 from test_admission_runtime_postgres import DSN, InProcessPool, runtime, with_database
+from test_expecting_postgres import Prediction, guesses, went_wrong
 from test_harness_smoke_postgres import drive_until_terminal
 from test_understanding_run_postgres import request
 from understanding_world import MINUTE, ROOT, Model, add_turn, brief, bus, claim, counts, make_tables, now_utc, rows
@@ -251,5 +252,41 @@ def test_a_picture_did_not_stand_before_its_run_had_begun_and_the_model_had_answ
         await rt.understanding_replies.tick()
         got = {r["act_id"]: r["version_id"] for r in await rows(pool, "SELECT * FROM understanding_reply")}
         assert got["during"] is None and got["after"]
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@postgres
+@pytest.mark.parametrize("on", [True, False])
+def test_the_line_and_a_guess_that_went_wrong_stand_apart_and_no_guess_is_told_the_line(on):
+    """Expecting is on in both. The reply line is context for the picture only."""
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        await new_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t - 5 * HOUR)
+        model = Model({"claims": [claim()]})
+        rt = boot(pool, saver, store, gpu, model, **(ON if on else {}))
+        assert await run(rt, store, "mind-understanding-1", first, t - 5 * HOUR) == "completed"
+        await rows(pool, "UPDATE understanding_version SET created_at = %s RETURNING version_id", (t - 3 * HOUR,))
+        [old] = await rows(pool, "SELECT claim_id FROM understanding_claim")
+        await went_wrong(pool, "exp_a", old["claim_id"])
+        for i in range(3):
+            await add_reply(pool, f"r{i}", at=t - 2 * HOUR + i * MINUTE, value=1.0)
+        part = UnderstandingReplies(pool, now=lambda: now_utc() - 2 * MINUTE)
+        assert await part.tick() == 3
+        second = await add_turn(pool, "t2", at=now_utc())
+        model.answers = [{"claims": [claim("Juniper asked about the fan a second time.")], "answers": [{"miss": "M1", "why": "The wind held.", "answer": "bad_luck"}]},
+                         guesses("more", "as usual", claims=()), guesses("as usual", "as usual", claims=())]
+        rt.expecting_client = Prediction(pool)
+        assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"
+        picture, *guessing = model.calls[1:]
+        said = "Recorded since the last picture: 3 of Orion's chat replies."
+        now_part, wrong_part = (picture.prompt.split(title + ":\n")[1].split("\n\n")[0] for title in (CONTEXT[:-2], "Guesses that went wrong"))
+        assert now_part.startswith(said) if on else now_part == "none"
+        assert wrong_part.startswith("M1 (from P1)") and said not in wrong_part and picture.prompt.count(said) == int(on)
+        assert len(guessing) == 2 and all("Recorded since the last picture" not in c.prompt for c in guessing)
+        assert await rows(pool, "SELECT expectation_id, answer FROM understanding_miss_answer") == [{"expectation_id": "exp_a", "answer": "bad_luck"}]
+        assert await rows(pool, "SELECT count(*) AS n FROM mind_expectation WHERE with_picture AND expectation_id <> 'exp_a'") == [{"n": 1}]
         await rt.close()
     asyncio.run(with_database(scenario))

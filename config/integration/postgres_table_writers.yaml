@@ -325,6 +325,7 @@ services:
     - public.attention_salience_trace
     - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
+    - public.causal_geometry_snapshots
     - public.chat_history_log
     - public.chat_turn_path
     - public.closet_env_sample
@@ -359,6 +360,8 @@ services:
     - public.memory_page_veto
     - public.memory_supersede_eval_run
     - public.metacog_trigger
+    - public.mind_expectation
+    - public.mind_expectation_result
     - public.notify_requests
     - public.office_env_sample
     - public.orion_ask
@@ -670,6 +673,9 @@ services:
     - name: public.understanding_miss
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_miss_answer
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/expecting_store.py
     - name: public.understanding_reply
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_replies.py
@@ -950,6 +956,8 @@ services:
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
+    # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
+    #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
@@ -996,6 +1004,8 @@ services:
     - public.durable_admission_runs
     - public.durable_resource_events
     - public.durable_run_workflow
+    - public.embodied_action
+    - public.embodied_body_event
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1007,6 +1017,9 @@ services:
     - public.episode_memory_referent
     - public.experience_shown
     - public.experience_use
+    - public.exploration_finding
+    - public.field_dominance_run
+    - public.field_goal_episode
     - public.gpu_pool_events
     - public.grammar_acts
     - public.grammar_atoms
@@ -1019,11 +1032,13 @@ services:
     - public.harness_turn_trace
     - public.home_cooling_sample
     - public.journal_entries
+    - public.memory_consolidation_windows
     - public.memory_page_fold_attempt
     - public.memory_page_fold_guard
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
     - public.office_env_sample
@@ -1033,15 +1048,20 @@ services:
     - public.orion_docker_call
     - public.orion_energy_hourly
     - public.orion_host_reach_census
+    - public.orion_metacog
     - public.orion_turn_step
     - public.orion_want_event
     - public.person_link
     - public.personality_choice
+    - public.prediction_effect_estimate
+    - public.prediction_exceedance
     - public.prediction_turn_self_bet
     - public.prediction_weather_hourly
     - public.reverie_question
     - public.reverie_visual_artifact
+    - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.rhythm_clock_measure
     - public.self_answer_check_reading
     - public.self_knowledge_items
     - public.self_sense_eval_log
@@ -1075,6 +1095,7 @@ services:
     - public.vision_crop_observation
     - public.vision_events
     - public.vision_handoff
+    - public.vision_handoff_street_outbox
     - public.vision_individual
     - public.vision_individual_pair_verdict
     - public.vision_individual_sighting
@@ -1083,6 +1104,7 @@ services:
     - public.vision_percept_expectation
     - public.vision_person_attribution
     - public.vision_person_exemplar
+    - public.vision_presence_transition
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved
@@ -1645,6 +1667,9 @@ services:
     - public.curiosity_run_outcomes
     - public.energy_bill_actual
     - public.energy_usage_interval
+    - public.episode_memory
+    - public.episode_memory_referent
+    - public.equilibrium_service_transitions
     - public.gpu_pool_leases
     - public.grammar_acts
     - public.harness_turn_trace
@@ -1652,14 +1677,23 @@ services:
     - public.hub_attention_minute
     - public.juniper_affective_state_log
     - public.office_env_sample
+    - public.orion_ask
     - public.orion_biometrics_cluster
     - public.orion_biometrics_summary
     - public.self_answer_check
     - public.substrate_system_one_appraisal
+    - public.temporal_self_event
     - public.thought_decision
     - public.vision_individual_sighting
     - public.vision_percept_expectation
+    - public.vision_scene_inventory
     tables:
+    - name: public.mind_expectation
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/mind_expectations.py
+    - name: public.mind_expectation_result
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/mind_expectations.py
     - name: public.prediction_act_chain_forecast
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py
@@ -2075,6 +2109,10 @@ services:
     - name: public.orion_host_reach_census
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.orion_ladder_watch_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/ladder_watch.py
+      primary_basis: only writer
     - name: public.orion_metacog
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/metacog_entry.py

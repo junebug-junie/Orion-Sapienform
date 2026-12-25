@@ -1,8 +1,8 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
 -- Reply outcomes (mind design step 4, issue #5159). One row per closed act of a chat reply: the version of Orion's standing picture that stood
 -- when the reply was written, and whether Juniper wrote again, against the chance the act ledger stated for it.
--- Built switched off (UNDERSTANDING_REPLY_OUTCOMES_ENABLED=false). With the switch off nothing reads or writes this table, so the service
--- runs without it.
+-- Built switched off (UNDERSTANDING_REPLY_OUTCOMES_ENABLED=false). With the switch off nothing reads or writes this table, so the running
+-- service does not need it. The deploy does: scripts/check_service_role_ready.py refuses it while a table of the service is missing.
 --
 -- Single writer: orion-durable-runs (app/understanding_replies.py). Insert-only.
 -- usual_rule: which rule made "usual". Rows made by two rules are never averaged together.

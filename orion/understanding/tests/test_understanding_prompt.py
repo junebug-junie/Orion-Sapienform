@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from orion.expecting.misses import Miss
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
 from orion.understanding.gather import GatheredEvent
 from orion.understanding.prompt import Concern, UnderstandingReplyError, build_prompt, parse_reply
@@ -181,8 +181,8 @@ def test_the_prompt_asks_for_orions_first_person():
     assert '"I" and "me" are always Orion' in SHOWN.prompt
 
 
-EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}], '
-           '"dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
+EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null, "expects": "...", '
+           '"within_hours": 24, "ends_when": "..."}], "dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
 
 
 def test_the_prompts_example_is_never_an_answer():
@@ -338,10 +338,17 @@ def test_a_note_of_handles_is_cut_from_a_claim(note):
     assert parse({"claims": [{**ITEM, "text": f"The fan is late {note}, so the run waits for me too."}]}).candidates[0].text == NEW
 
 
-def test_a_prompt_with_no_situation_is_byte_for_byte_what_it_was_before_reply_outcomes():
-    """The hash was made by the prompt.py of 2026-12-24, before UNDERSTANDING_REPLY_OUTCOMES_ENABLED could fill ``situation``."""
-    plain = dict(as_of=NOW, concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
-                 standing={"ev-old": "an older\nthought, as it reads today"})
-    for more in ({}, {"situation": []}):
-        assert hashlib.sha256(build_prompt([shown_event("ev-a")], **plain, **more).prompt.encode()).hexdigest() == (
-            "46af8267fa822b2629601b3626c14207c453780b678490eaf81964b507d2adc2")
+def test_what_came_of_replies_and_a_guess_that_went_wrong_do_not_mix():
+    """``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED) fills its own section. Everything else of the prompt, and what can be cited or answered, is the same."""
+    miss = Miss(claim_id="uc_1", root_claim_id="uc_1", expectation_id="exp_a", shown_count=1, item_text="Juniper writes to me within 3 hours", word="more", usual=0.3,
+                usual_n=28, stated=0.6, happened=False, why="She said so.", record=-0.9, counted=1, better=0, thin=0, came_true=(), event_id="ev-result",
+                settled_at=NOW.isoformat(), size=1.0)
+    line = "Recorded since the last picture: 3 of Orion's chat replies."
+    head = "How things stand now (context only, not evidence):\n"
+    for misses in ([], [miss]):
+        same = dict(as_of=NOW, concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
+                    standing={"ev-old": "an older\nthought, as it reads today"}, misses=misses)
+        plain, off, told = (build_prompt([shown_event("ev-a")], **same, **more) for more in ({}, {"situation": []}, {"situation": [line]}))
+        assert off == plain and plain.prompt.count(head + "none\n") == 1 and ("Guesses that went wrong:\n" in plain.prompt) is bool(misses)
+        assert told.prompt == plain.prompt.replace(head + "none\n", head + line + "\n")
+        assert (told.events, told.misses, told.previous, told.due) == (plain.events, plain.misses, plain.previous, plain.due)

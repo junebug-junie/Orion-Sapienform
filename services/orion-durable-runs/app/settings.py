@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while attention winner test 2026-12-c is open so Prime's frame stays identical;
-    # raise to 32 after readers deploy and test 2026-12-c closes (issue #5637).
+    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
+    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
@@ -424,10 +424,11 @@ class Settings(BaseSettings):
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
-    # Mind design step 4 (app/understanding_replies.py): for each closed chat reply, the picture that stood, and whether Juniper wrote again,
-    # against the chance the act ledger stated for it when the act opened. The next picture is shown one line of it as context. "expired" is no miss.
-    # Needs manual_migration_understanding_reply_v1.sql. It changes the picture's prompt: wait until the shadow's own review is over.
-    understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
+    # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md; app/expecting_step.py): after a new picture Orion guesses
+    # what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it
+    # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
+    # and Prime's agenda gets no thread from it. The stored rows stay.
+    understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")
@@ -684,6 +685,10 @@ class Settings(BaseSettings):
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.
     rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Mind design step 4 (app/understanding_replies.py): for each closed chat reply, the picture that stood, and whether Juniper wrote again,
+    # against the chance the act ledger stated for it when the act opened. The next picture is shown one line of it as context. "expired" is no miss.
+    # Needs manual_migration_understanding_reply_v1.sql. It changes the picture's prompt: wait until the shadow's own review is over.
+    understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
     # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
     # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition

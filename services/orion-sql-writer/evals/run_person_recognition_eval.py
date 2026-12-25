@@ -144,6 +144,7 @@ def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_
             continue
         why, bar = bars[key]
         row = rows.setdefault(name, {"why": why, "group_days": 0, "held_against": 0})
+        row["why"] = why                       # their kind as of their newest judged day
         row["group_days"] += 1
         row["held_against"] += v < bar if why == "no_uniform" else v > bar
 
@@ -159,6 +160,7 @@ def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_
     n, lost = (sum(r[k] for r in rows.values()) for k in ("group_days", "held_against"))
     seen = {verdict(n, lost), *(r["verdict"] for r in rows.values())}
     return {"since": since, "group_days": n, "held_against_right_person": lost, "by_person": rows,
+            "over_the_limit": sorted(name for name, r in rows.items() if r["verdict"] == "costs too much"),
             "verdict": next(v for v in ("costs too much", "ok", "too few days") if v in seen)}
 
 
@@ -393,9 +395,9 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         held_days = [d for (p, c), ds in uniform_by_group.items() if c != cid
                      for d in ds if not (p == truth and d[2] in days)]
         why: Dict[str, Tuple[str, str]] = {}
-        g_uni = pm.attribute({cid: newest}, held, bars, {}, cfg, person_bands=person_bands, cluster_bands=cbands,
-                             uniforms=(guarded(lambda: uniform_reads({cid: newest}), {}), held_days), uniform_trace=why,
-                             scorer=scorer) if g_on else g_on
+        g_uni = guarded(lambda: pm.attribute(
+            {cid: newest}, held, bars, {}, cfg, person_bands=person_bands, cluster_bands=cbands,
+            uniforms=(uniform_reads({cid: newest}), held_days), uniform_trace=why, scorer=scorer), g_on) if g_on else g_on
         o_uni = outcome_of(g_uni, truth)
         if o_uni == "unsure":
             uni_counts["unsure_right_person"] += g_uni[0]["person_label"] == truth
@@ -451,16 +453,27 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
                  "street_clusters_with_band": len(street_bands),
                  # acceptance check: the veto must not cost right top guesses overall
                  "unsure_right_not_lower": on_counts["unsure_right_person"] >= counts["unsure_right_person"]})
-    street_why: Dict[str, Tuple[str, str]] = {}
-    street_uni = pm.attribute(street, album, full_bars, blocked or {}, cfg, person_bands=person_bands,
-                              cluster_bands=street_bands, uniforms=(guarded(lambda: uniform_reads(street), {}), uniform_all),
-                              uniform_trace=street_why, scorer=scorer)
-    standing = {g["individual_id"] for g in street_uni}
-    uni.update({"on": uni_counts, "people": pm.uniform_kinds(uniform_all),
+
+    def uniform_report() -> dict:
+        reads, street_why = uniform_reads(street), {}
+        guesses = pm.attribute(street, album, full_bars, blocked or {}, cfg, person_bands=person_bands,
+                               cluster_bands=street_bands, uniforms=(reads, uniform_all), uniform_trace=street_why,
+                               scorer=scorer)
+        standing = {g["individual_id"]: g["person_label"] for g in guesses}
+        streams = {c: pm.cluster_stream(cs) for c, cs in street.items()}
+        could = {c for c, s in streams.items() if s not in veto_exempt_streams}
+        named = {c: n for c, n in {**standing, **{c: n for c, (n, _w) in street_why.items()}}.items() if c in could}
+        return {"on": uni_counts, "people": pm.uniform_kinds(uniform_all),
+                # The live counts of the same names, in a row that outlives the container's log: guesses and none
+                # judged means blind, judged and none listed under "street" means nothing to say.
+                "street_groups": len(could), "street_unread": len(could - set(reads)), "street_guesses": len(named),
+                "street_judged": pm.uniform_judged(named.items(), reads, streams, uniform_all),
                 "street": [{"individual_id": c, "name": n, "why": w, "effect": "weakened" if c in standing else "dropped"}
                            for c, (n, w) in sorted(street_why.items())],
                 "bars": uniform_bars(uniform_all, veto_exempt_streams), "spread": uniform_spread(uniform_all),
-                "own_days_since": uniform_own_days(uniform_all, exempt_streams=veto_exempt_streams)})
+                "own_days_since": uniform_own_days(uniform_all, exempt_streams=veto_exempt_streams)}
+
+    uni.update(guarded(uniform_report, {}))
     return {
         "model_version": pm.MODEL_VERSION, "alpha": cfg.alpha, "top_k": cfg.top_k,
         "fallback_channel": cfg.fallback_channel, "people": len(album), "clusters": len(clusters),

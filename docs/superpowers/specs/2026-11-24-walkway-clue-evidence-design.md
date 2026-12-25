@@ -156,7 +156,7 @@ Read the same way as the age band: each stored SigLIP body vector against "a wor
   uniform wearers. Only two exist besides the person asked about, so that half never spoke. Now two are enough, and what is normal in a
   person's own album is never held against them.
 - **Held-out groups say it costs a little** (2026-12-25, nightly check with the rule on, 372 groups Juniper named, each guessed
-  as if unnamed): it drops 14 guesses, 11 wrong and 3 right. So it loses about 2 in 100 right questions, not 0.
+  as if unnamed): it drops 14 guesses, 11 wrong and 3 right. So it loses about 2 in 100 right questions, not 0. With own days from 5: 405 groups, 12 dropped, 9 wrong and 3 right.
 - **New answers cannot check it.** A question it drops is never asked. So the nightly check counts how often it speaks
   against the right person on album days from 2026-12-25 on, each judged only by the days before it, per person. It says "costs too
   much" when anybody with 20 or more is over 5% by more than luck explains. Tried on the days since 2026-12-01: 5 of 273, "ok".
@@ -171,7 +171,15 @@ Read the same way as the age band: each stored SigLIP body vector against "a wor
 - **A person near the line goes silent.** Above -0.02 is a uniform wearer, -0.03 or lower is not. One wearer reads -0.017, so
   without the gap a few odd days would have turned the rule around on them.
 - **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 35 for one
-  uniform wearer and 3 of 17 for another. The last has too few days on that camera for the guard.
+  uniform wearer and 3 of 17 for another. The last had too few days on that camera for the guard, which asked for 20.
+- **Own days now count from 5, not 20** (Orion's third review, 2026-12-25). Whoever the rule can speak about (5 album days) is
+  protected by what they have worn. The 3 of 17 becomes 1 of 17. The replay on 416 answers drops 23 with every album day, as before,
+  and 22 instead of 23 with only earlier days. All "no". Judged forward in time the cost is the same either way: 17 of 1,030.
+- **One picture is a noisier day.** Of those 17, 13 are days of a single picture (13 of 454), against 4 of 576 with more.
+- **Five days can be too few to know what somebody wears.** The third wearer read as street clothes on their first two such
+  days, then went silent, then read as a wearer from day 16. Nothing was held against them in that time. Asking for 10 days costs
+  3 of the 23 good drops, so it stays 5.
+- **The two lines belong to the committed text vectors.** A test fails when those change, and says to measure the lines again.
 - **Guesses standing on 2026-12-24:** it would drop 27 of 754. Nobody has judged those.
 
 Also measured the same day, with today's albums:

@@ -727,7 +727,7 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    group that reads more like one than 99% of the others' days is (`in_uniform`). An `unsure` guess is
    dropped (also one that is `unsure` because two people were accepted) and an `accept` becomes `unsure`. It never names anyone, and cannot tell one uniform from
    another. Silent with fewer than 2 other people of the same kind or 20 of their days on that camera,
-   and on a camera with a prior. The person's own days can only loosen the bar. Nothing new is stored: log
+   and on a camera with a prior. The person's own days can only loosen the bar, from 5 of them on that camera. Nothing new is stored: log
    `person_uniform_veto individual_id=.. name=.. why=..`, cycle stats `person_uniform_judged` (guesses the rule
    could speak about: above 0 with no vetoes means nothing to say; 0 means it is off, blind, or had no guess with a bar),
    `person_uniform_unread` (groups with no reading: 0 is normal, and it grows from the first new group after the body model changes), `person_uniform_vetoes`,
@@ -737,8 +737,11 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    somebody drift towards a line), each bar with whose days it rests on (`bars`), each person's own range per
    camera (`spread`), the unnamed groups it speaks against and why (`street`), and its cost on album
    days after it was tuned (`own_days_since`, per person, each day judged by the days before it: "ok", "costs too much"
-   or "too few days"). A failure there gives `{"error": ..}` and the rest of the row is written. "costs too much" means turn
-   the switch off. Nothing alerts on it. The clue veto is still not applied there.
+   or "too few days"). `street_guesses`, `street_judged` and `street_unread` are the live counts in a row that outlives the
+   container's log: guesses with none judged means blind, some judged and an empty `street` means nothing to say. A failure
+   there gives `{"error": ..}` and the rest of the row is written. "costs too much" names who in `over_the_limit`. If it is
+   the total, or several people, turn the switch off. If it is one person, look at their `bars` and `spread` first: the
+   switch is all or nothing, and there is no off switch per person. Nothing alerts on it. The clue veto is still not applied there.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,
    `source_ref=<individual_id>|<name>`) about the strongest unsure guesses of

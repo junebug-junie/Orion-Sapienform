@@ -1447,12 +1447,21 @@ def test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped(monkeypatch)
         street, album, pm.fit_all(album, CFG, street, street, frozenset()), {}, CFG)}
     assert {s["individual_id"] for s in u["street"]} == {c for c, n in guesses.items() if n != "B"} != set()
     assert all(s["why"] == "in_uniform" and s["effect"] in ("dropped", "weakened") for s in u["street"])
+    assert (u["street_groups"], u["street_unread"], u["street_guesses"]) == (len(street), 0, len(guesses))
+    assert len(u["street"]) <= u["street_judged"] <= u["street_guesses"]
+    # Blind is not the same as nothing to say.
+    whose_read = pm.uniform_mean
+    monkeypatch.setattr(pm, "uniform_mean", lambda cs: None if list(cs)[0].cluster in street else whose_read(cs))
+    blind = ev.evaluate(album, CFG, street)["uniform_veto"]
+    assert (blind["street_unread"], blind["street_judged"], blind["street"]) == (len(street), 0, [])
+    assert blind["street_guesses"] == len(guesses)
 
 
 def test_eval_uniform_arm_is_silent_on_a_camera_with_a_prior(monkeypatch) -> None:
     ev, album, street = _eval_with_reads(monkeypatch, 0.03)
     u = ev.evaluate(album, CFG, street, veto_exempt_streams=frozenset({"walkway"}))["uniform_veto"]
     assert u["street"] == [] and u["own_days_since"]["group_days"] == 0
+    assert u["street_groups"] == u["street_guesses"] == u["street_judged"] == 0
     assert u["held_against_right_guess"] == u["held_against_wrong_guess"] == 0
 
 
@@ -1474,6 +1483,30 @@ def test_eval_keeps_its_row_when_the_uniform_read_fails(monkeypatch) -> None:
     m = ev.evaluate(album, CFG, street)
     assert m["uniform_veto"] == {"error": "text vectors are stale"}
     assert all(m[k] == whole[k] for k in ("correct_accept", "wrong_accept", "unsure", "gate_passed", "age_veto"))
+
+
+@pytest.mark.parametrize("part", ["uniform_bars", "uniform_spread", "uniform_own_days", "pm.uniform_kinds",
+                                  "pm.uniform_bar", "pm.uniform_judged"])
+def test_eval_keeps_its_row_when_any_part_of_the_uniform_report_fails(monkeypatch, part) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    whole = ev.evaluate(album, CFG, street)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no such luck")
+
+    monkeypatch.setattr(pm if part.startswith("pm.") else ev, part.split(".")[-1], broken)
+    m = ev.evaluate(album, CFG, street)
+    assert m["uniform_veto"] == {"error": "no such luck"}
+    assert all(m[k] == whole[k] for k in ("correct_accept", "wrong_accept", "unsure", "gate_passed", "age_veto"))
+
+
+def test_five_own_days_on_a_camera_already_loosen_the_bar() -> None:
+    others = [d for n in ("v", "w") for d in _group_days(n, "2026-11", [0.03] * 15)]
+    mine = [("u", "walkway", f"2026-11-0{i}", v) for i, v in enumerate((-0.015, 0.01, 0.01, 0.01, 0.01), 1)]
+    assert pm.uniform_bar("u", "walkway", others + mine)[1] < 0.0 < pm.uniform_bar("v", "walkway", others + mine)[1]
+    # Four there and one elsewhere: they have a kind, and nothing of their own to go by on this camera.
+    moved = mine[:4] + [("u", "doorbell", "2026-11-05", 0.01)]
+    assert pm.uniform_bar("u", "walkway", others + moved)[1] == pytest.approx(0.03)
 
 
 def _group_days(name: str, month: str, reads) -> list:
@@ -1504,9 +1537,10 @@ def test_one_badly_hurt_person_is_not_hidden_by_the_others() -> None:
     old = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 60)]
     old += [d for n in ("u", "v", "w") for d in _group_days(n, "2026-11", [0.01] * 15)]
     many = [d for n in ("a", "b") for d in _group_days(n, "2027-01", [-0.05] * 80)]
-    out = uniform_own_days(old + many + _group_days("u", "2027-01", [-0.05] * 6 + [0.01] * 14))
+    out = uniform_own_days(old + many + _group_days("u", "2027-01", [-0.05] * 3 + [-0.07] * 3 + [0.01] * 14))
     assert out["by_person"]["u"]["why"] == "no_uniform" and out["by_person"]["u"]["held_against"] == 6
     assert out["held_against_right_person"] / out["group_days"] < 0.05 and out["verdict"] == "costs too much"
+    assert out["over_the_limit"] == ["u"]
     # Somebody the rule cannot speak about is not counted.
     assert "x" not in uniform_own_days(old + _group_days("x", "2027-01", [-0.025] * 30))["by_person"]
 
@@ -1797,8 +1831,8 @@ def test_uniform_bar_never_cuts_what_is_normal_for_the_person_and_own_days_never
     own = _days("a", [-0.040] * 9 + [0.01] * 11)
     assert pm.uniform_against("A", "walkway", -0.035, WORLD + own) is None
     assert pm.uniform_against("A", "walkway", -0.050, WORLD + own) == "no_uniform"
-    # The same days, too few of them to be trusted: the others' bar holds.
-    few = _days("a", [-0.040] * 4 + [0.01] * 6)
+    # Too few of their days on THIS camera: the others' bar holds.
+    few = _days("a", [-0.040, 0.01, 0.01, 0.01]) + _days("a", [0.01] * 6, stream="doorbell")
     assert pm.uniform_against("A", "walkway", -0.035, WORLD + few) == "no_uniform"
     # A very steady album does not make its own bar stricter than the others'.
     steady = _days("a", [0.019] * 20)

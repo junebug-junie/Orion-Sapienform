@@ -49,7 +49,9 @@ The 404 are the answered "Is this X?" cards. "Are these the same person?" cards 
 | Asked about a uniform wearer, group in street clothes | 11 (10 about one person, 1 about another) | 11 (9 and 2) |
 | Asked about somebody in street clothes, group in a uniform | 12 (six people, 1 to 3 each) | 12 (six people, 1 to 4 each) |
 
-Second measure, harder: the nightly check guesses each of 372 groups Juniper named as if unnamed. The rule drops 14 guesses: 11 wrong and 3 right.
+Second measure, harder: the nightly check guesses each of 405 groups Juniper named as if unnamed. The rule drops 12 guesses: 9 wrong and 3 right.
+
+After Orion's third review (own days count from 5): on 416 cards, 23 dropped with every album day and 22 with only days before the card. All "no".
 
 ## Current architecture
 
@@ -89,9 +91,8 @@ Second measure, harder: the nightly check guesses each of 372 groups Juniper nam
 ## Tests run
 
 ```text
-tests/test_vision_person_model.py with a throwaway Postgres: 112 passed, 0 skipped
-orion/vision/tests/test_uniform_read.py, test_age_band.py, tests/test_no_personal_terms.py: 15 passed
-evals/test_uniform_veto_replay_eval.py: 2 passed
+tests/test_vision_person_model.py with a throwaway Postgres: 120 passed, 0 skipped
+orion/vision/tests/test_uniform_read.py, tests/test_no_personal_terms.py, evals/test_uniform_veto_replay_eval.py: 14 passed
 Before the review fixes, 7 deliberate breaks of the rule: each turned at least one test red
 After Orion's review, 14 deliberate breaks of the new reporting: each turned a test red
 ```
@@ -101,7 +102,7 @@ After Orion's review, 14 deliberate breaks of the new reporting: each turned a t
 ```text
 PYTHONPATH=. python services/orion-sql-writer/evals/run_uniform_veto_replay_eval.py   (live database, read-only)  exit 0
 PYTHONPATH=. python services/orion-sql-writer/evals/run_person_recognition_eval.py --live ...   (read-only, no --write)  exit 1
-  2 wrong accepts, the same with the rule off and on. The check first failed on 2026-12-24 (1 wrong accept), before this change ran.
+  2 wrong accepts, the same with the rule off and on, again on 2026-12-25 with the last changes (405 groups). The check first failed on 2026-12-24 (1 wrong accept), before this change ran.
   The new cost measure, tried on album days since 2026-12-01: held against the right person on 5 of 273, "ok".
 Rerun the replay after Juniper's first sitting from feat/recognize-anyone, because her answers there join the albums this rule reads.
 ```
@@ -151,15 +152,26 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
   - Fix: every person and camera is listed; unread groups are counted from the first one.
   - Evidence: the same two tests
 
+- Finding (Orion, round 3): a person could be judged from 5 album days, but their own days protected them only from 20. One uniform wearer was held against on 3 of their 17 days.
+  - Fix: own days count from 5 on a camera. That is now 1 of 17.
+  - Evidence: `test_five_own_days_on_a_camera_already_loosen_the_bar`
+- Finding (Orion, round 3): an error in a later part of the nightly's uniform report would still have lost the whole row.
+  - Fix: every part is guarded.
+  - Evidence: `test_eval_keeps_its_row_when_any_part_of_the_uniform_report_fails`, six parts
+- Finding (Orion, round 3): the live counts are only in the container's log, which the deploy throws away.
+  - Fix: the nightly row has `street_groups`, `street_guesses`, `street_judged` and `street_unread`. Today: 450, 450, 426 and 0.
+  - Evidence: `test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped`
+- Finding (Orion, round 3): the two lines are plain numbers, and new text vectors could move the scale under them unseen.
+  - Fix: a test pins the committed vectors and says to measure the lines again.
+  - Evidence: `test_new_text_vectors_mean_measuring_the_two_lines_again`
+
 ## Restart required
+
+Save the old container's person-model log lines first: the restart throws them away, and they are the only "before".
 
 ```bash
 docker compose --env-file .env --env-file services/orion-sql-writer/.env -f services/orion-sql-writer/docker-compose.yml up -d --build
 ```
-
-## Also in this pull request
-
-- The overdue 90-day review of the recurrence instrument in `orion/sentience_striving_program/instruments.yaml`. It failed "Static repo gates" on every pull request from 2026-12-25. Same text as PR #5911, so they merge cleanly. That session did the review and its live numbers.
 
 ## Risks / concerns
 
@@ -167,6 +179,9 @@ docker compose --env-file .env --env-file services/orion-sql-writer/.env -f serv
 - Concern: the rule was tuned on the same answers it was tested on, and most "no uniform" drops are about one person.
 - Mitigation: the nightly row says "ok", "costs too much" or "too few days". The switch turns it off.
 - Concern: nothing alerts when that row says "costs too much". Somebody has to read it.
+- Concern: the switch is all or nothing. The row names who is over the limit, but there is no off switch per person.
+- Concern: a slow change in how one person dresses is accepted sooner now that their own days count from 5, so the cost check will notice it later.
+- Concern: what somebody wears is learned from as few as 5 days. One uniform wearer read as street clothes on their first two such days. Nothing was held against them then.
 - Concern: groups whose question was dropped are named less often, so the nightly cost may read a little low.
 - Concern: a dropped question leaves no row of its own at the moment it is dropped. The nightly row lists the groups once a day.
 - Concern: a red nightly check triggers nothing. Its exit code only reaches a log file. It is red since 2026-12-24 because a delivery person is taken for the mail carrier, which this rule cannot fix.

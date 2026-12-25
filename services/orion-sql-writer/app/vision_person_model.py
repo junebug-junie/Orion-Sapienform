@@ -858,12 +858,12 @@ UNIFORM_WEARER_AT = -0.02
 # At or below this they wear street clothes. Between the two nothing is claimed: a person who drifts over one line
 # goes silent, and is never suddenly held to the opposite rule. (One uniform wearer reads -0.017.)
 STREET_WEARER_AT = -0.03
-# Fewer album days than this: nothing is known about what this person wears.
+# Fewer album days than this: nothing is known about what this person wears. With this many on one camera, their
+# own days there also loosen the bar: whoever the rule can speak about is protected by what they have worn.
 UNIFORM_MIN_DAYS = 5
 # A bar needs this many OTHER people of the same kind on that camera, and this many of their days.
 # (Two, because Juniper has named three uniform wearers who are one person each.)
 UNIFORM_MIN_PEOPLE = 2
-# With this many own days on the camera, the bar also never cuts more than its share of those.
 UNIFORM_MIN_REFERENCE = 20
 # How often a right guess may be lost: 5% for a uniform wearer, 1% for everybody else (their guesses are the most).
 UNIFORM_WEARER_Q = 0.05
@@ -933,7 +933,7 @@ def uniform_bar(person: str, stream: str, days: Sequence[UniformDay]) -> Optiona
     if found is None:
         return None
     wears, ref, own = found
-    pools = [[v for _, v in ref]] + ([own] if len(own) >= UNIFORM_MIN_REFERENCE else [])
+    pools = [[v for _, v in ref]] + ([own] if len(own) >= UNIFORM_MIN_DAYS else [])
     if wears:
         return "no_uniform", min(float(np.quantile(p, UNIFORM_WEARER_Q)) for p in pools)
     return "in_uniform", max(float(np.quantile(p, UNIFORM_STREET_Q)) for p in pools)

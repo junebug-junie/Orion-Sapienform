@@ -30,7 +30,8 @@ It also adds a check that says when to remove Feeling again.
 
 ## What this does not do
 
-- It turns nothing on. Neither attention switch may go on while the attention winner test runs, because both change who wins.
+- It turns nothing on. The attention winner test closed on 2026-12-24, so it no longer stands in the way. Neither attention switch may be on during a new one, because both change who wins.
+- It does not change Expecting (PR #5885), which came in from main switched on and stays exactly as it is there.
 - It does not use the good-to-bad axis that Juniper approved on 2026-12-21, and names no emotions.
 - It says nothing about what a feeling is like.
 - It does not show Prime a reaction that won. That needs one more piece, in a file another change is working in.
@@ -56,7 +57,7 @@ It also adds a check that says when to remove Feeling again.
 
 **What has to be true first**
 
-1. The attention winner test (2026-12-h) has ended. This holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
+1. No attention winner test is open. The last one (2026-12-h) closed on 2026-12-24, so this is met today. It holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
 2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`.
 3. Juniper has said yes, one switch at a time.
 4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z (issue #5919). The code enforces this one too: neither switch acts on an old graph copy, or after a tick that left no row, and the log says `substrate_attention_switches_held`. When a write fails for another reason, one tick can act before that is known.
@@ -104,6 +105,22 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
+After main came in with Expecting on and the attention winner test closed (2026-12-25), whole suites, throwaway Postgres 16:
+
+```text
+orion/{attention,feeling,understanding,prime,temporal_self,expecting,reverie,schemas,exploration}, orion/substrate/tests and
+  the removal check: 4285 passed, 58 skipped
+orion-durable-runs: 2216 passed, 3 skipped
+orion-mind: 884 passed
+orion-explorer: 147 passed
+orion-thought: 690 passed, 32 skipped
+orion-substrate-runtime: 679 passed, 6 skipped, 14 failed, 9 errors. The same 14 and 9 fail on a clean copy of that main.
+  test_grammar_consumer_integration.py was left out, as before.
+orion-static-gates.yml, all 66 steps that run Python: none failed
+```
+
+New here: a run that a wrong guess started (`expectation_miss`) asks about that guess, and the long spell keeps its reserved seat. With the switch off, or in a held-back run, the prompt is the same as without this change (`test_a_run_for_a_guess_that_went_wrong_asks_about_it_and_the_spell_keeps_its_seat`). Taking the reserved seat away makes it fail.
+
 After the fixes for Orion's first review, with main merged in (2026-12-25):
 
 ```text
@@ -145,7 +162,7 @@ orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14
 - **Off is today's output:** the broadcast frame is compared as text with one built without the new argument, and the store is not read. Understanding's prompt is compared byte for byte with a held-back run's. The reverie readers are the same object.
 - **On, end to end:** the real broadcast tick, and the real Understanding graph, store and grade reader. The attention SQL ran on Postgres 16.
 - **Break the code:** 10 deliberate breaks, one at a time. Each failed a test.
-- **Gates:** `check_attention_test_reads.py` passes under the same test id. The other static gates pass. `check_sentience_instruments.py` failed at first, because the review of `rpt_lamme_recurrence` was overdue; main has renewed it, and that is merged in.
+- **Gates:** `check_attention_test_reads.py` passed under the test id of that day. The other static gates pass. `check_sentience_instruments.py` failed at first, because the review of `rpt_lamme_recurrence` was overdue; main has renewed it, and that is merged in.
 
 ## Evals run
 
@@ -153,7 +170,7 @@ orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14
 No model behavior changes, so no model was run.
 Replay of the feeling's attention rule on 3,846 stored contests (7 days, read-only):
 on in 183 (4.8%), from 9 spells; the result changed in 37, from 7 spells: nobody won in 35, another source in 2.
-By level: engaged 163 ticks, 7 spells, 33 changed. Strained 20 ticks, 2 spells, 4 changed.
+By level: engaged changed 33 results, strained 4.
 Reactions in the same contests: one was there in 8 of 3,846. Each of the 4 won once, where nobody else would have.
 With both switches: the same 4 wins. No reaction met a long spell, so holding one back has only been tested on made-up data.
 ```
@@ -245,11 +262,11 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: `substrate_attention_broadcast_log` has no row after 2026-12-24 18:20Z (checked again at 05:53Z on 2026-12-25). The cause is known: one graph node that the reader refuses makes every reload fail (issue #5919), and no row is written on an old copy. Issue #5128 is about a copy's age in the row, and is not the cause.
   - Mitigation: neither attention switch acts while no row is stored. The repair belongs to issue #5919.
 - Severity: medium
-  - Concern: a long "engaged" spell means that Juniper has kept writing for longer than usual, by its definition (a turn of hers in the last 45 minutes). No split by her chat can take the two apart. 163 of the 183 replayed ticks were engaged, and in 35 of the 37 that changed, nobody won instead.
+  - Concern: a long "engaged" spell means that Juniper has kept writing for longer than usual, by its definition (a turn of hers in the last 45 minutes). No split by her chat can take the two apart. Most of the replayed ticks were engaged, and in 35 of the 37 that changed, nobody won instead.
   - Mitigation: the removal check now judges engaged and strained each by itself. Which of them the switch should cover is Juniper's choice. I recommend strained first.
 - Severity: low
-  - Concern: PR #5924 changes 13 of the same files. Three conflict: `.env_example`, `app/settings.py` and `docker-compose.yml` of orion-durable-runs. In each, both sides add lines at the same place, and keeping both is right.
-  - Mitigation: neither is stacked on the other. Whichever merges second takes main in and runs both test sets again.
+  - Concern: other open pull requests change the same files. A dry merge of this branch's new head (2026-12-25) conflicts with PR #5924 in 17 files, PR #5920 in 11, PR #5916 in 8, PR #5929 in 6, and PR #5908 and PR #5927 in 3 each. Many of these come from what main itself just changed, because those branches had not taken it in yet. The one in `orion/prime/agenda.py` (PR #5927) is an import line; both sides stay.
+  - Mitigation: nothing is stacked. Our line for orion-durable-runs now stands at the end of the Understanding switches, right before the Hecate block, away from where the others add theirs. Whichever merges later takes main in and runs both test sets again.
 
 ## Choices made
 

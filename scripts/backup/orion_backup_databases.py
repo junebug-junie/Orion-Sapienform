@@ -13,6 +13,7 @@ running. See scripts/backup/README.md for the full per-target rationale.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import shutil
@@ -43,6 +44,10 @@ from scripts.backup.orion_backup_mnt_scripts import (
 
 DEFAULT_STORAGE_WARM = Path("/mnt/storage-warm")
 DEFAULT_KEEP_SUCCESSFUL = 14
+# The AI Town copy is made by its own job (orion_backup_ai_town.py, athena's crontab).
+# This job only checks its age: a job that never starts cannot report itself.
+TOWN_BACKUP_DISK = Path("/mnt/storage-lukewarm")
+TOWN_COPY_MAX_AGE_HOURS = 24
 DEFAULT_SUBPROCESS_TIMEOUT_SEC = 300
 # pg_dumpall duration grows with the live database's size (17GB and climbing as of
 # 2026-07-30; the last 5 nightly runs took 166s/168s/233s/266s/312s+, finally
@@ -558,17 +563,8 @@ def default_targets() -> list[Target]:
                 log=log,
             ),
         ),
-        # "convex" (orion-ai-town-backend-1) removed 2026-07-29: ai-town moved
-        # to atlas (docs/superpowers/specs/2026-07-29-aitown-atlas-migration-runbook.md).
-        # This tool assumes every target's container lives on the same host
-        # it runs on (systemd timer on athena) -- with the backend gone from
-        # athena, the old hardcoded container name/volume path would just
-        # fail every night rather than silently backing up stale data.
-        # UPDATE 2026-08-21: atlas itself is now decommissioned; ai-town's
-        # actual current host (if any) is unconfirmed -- see
-        # services/orion-ai-town/README.md. Follow-up needs a real host
-        # target, not a re-point at atlas. See "Known gaps" in
-        # scripts/backup/README.md.
+        # The AI Town (Convex, on circe) has its own job: orion_backup_ai_town.py.
+        # check_town_copy_age below alerts when that job stops producing copies.
     ]
 
 
@@ -580,6 +576,28 @@ def _last_good_utc(snapshots_dir: Path) -> str | None:
     times = [parse_snapshot_age_utc(p.name) for p in snapshots_dir.iterdir() if p.is_dir()]
     newest = max((t for t in times if t), default=None)
     return _utc_iso(newest) if newest else None
+
+
+def check_town_copy_age(
+    *, disk: Path = TOWN_BACKUP_DISK, node_name: str | None = None, now: dt.datetime | None = None
+) -> TargetOutcome:
+    """Fail when the newest checked AI Town copy is missing or over 24 hours old."""
+    snapshots = _target_root(disk, node_name or socket.gethostname(), "ai-town") / "snapshots"
+    newest = _last_good_utc(snapshots)
+    error = None
+    if newest is None:
+        error = f"no checked copy of the town under {snapshots}"
+    else:
+        age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(newest.replace("Z", "+00:00"))
+        if age > dt.timedelta(hours=TOWN_COPY_MAX_AGE_HOURS):
+            error = (
+                f"the newest checked copy of the town is {age.total_seconds() / 3600:.0f} hours old; "
+                "town deploys are refused until scripts/backup/orion_backup_ai_town.py passes"
+            )
+    return TargetOutcome(
+        name="ai-town", status="failure" if error else "success", snapshot_path=None,
+        error_summary=error, retention_actions=[], last_good_utc=newest,
+    )
 
 
 def _disk_is_tight(path: Path) -> bool:
@@ -721,6 +739,7 @@ def run_backup(
     notify_url: str | None = None,
     notify_token: str | None = None,
     require_mount: bool = True,
+    age_checks: tuple[Callable[[], TargetOutcome], ...] = (),
 ) -> RunOutcome:
     node_name = node_name or socket.gethostname()
     targets = targets if targets is not None else default_targets()
@@ -737,6 +756,8 @@ def run_backup(
             outcomes.append(outcome)
             run_log.append(f"=== {t.name} ===")
             run_log.extend(target_log)
+        for check in age_checks:
+            outcomes.append(check())
         log_path = base_root / "logs" / f"{run_id}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text("\n".join(run_log) + "\n")
@@ -789,6 +810,7 @@ def main(argv: list[str] | None = None) -> int:
             notify_url=args.notify_url,
             notify_token=args.notify_token,
             require_mount=not args.no_require_mount,
+            age_checks=() if args.only or args.no_require_mount else (check_town_copy_age,),
         )
     except Exception as exc:  # noqa: BLE001 - alert, then fail exactly as before
         send_crash_notification(

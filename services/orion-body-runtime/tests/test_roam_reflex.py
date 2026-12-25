@@ -221,3 +221,73 @@ def test_reflex_is_pure():
     assert reflex(state, seen, P) == reflex(state, seen, P)
     assert isinstance(reflex(state, seen, P)[1], Drive) and isinstance(P, Paces)
     assert roam.TICK_S * 1000 < roam.MOTOR_TTL_MS, "a motor line outlives two ticks, so one late tick does not stop the car"
+
+
+def test_a_turn_in_place_that_opens_no_floor_for_four_seconds_counts_as_an_escape():
+    """Boxed in: the car turns, the view moves, and the floor ahead never rises. Without a limit it would
+    spin until time_up. Four seconds of that is one escape, counted with the others."""
+    wall = (0.1,) * 9
+    state, d = step(Reflex(), now=0.0, free=wall)
+    assert d.phase == "avoiding"
+    t = 0.0
+    while t < 3.75:
+        t += 0.25
+        state, d = step(state, now=t, free=wall, shift_px=3.0, last_left=110, last_right=-110)
+        assert d.phase == "avoiding", t
+    state, d = step(state, now=4.0, free=wall, shift_px=3.0, last_left=110, last_right=-110)
+    assert d.phase == "escaping" and (d.left, d.right) == (-110, -110)
+    assert [w for w, _ in d.events] == ["stuck", "escape"] and state.escape_times == (4.0,)
+
+
+def test_a_turn_in_place_that_keeps_opening_the_floor_is_not_cut_short():
+    state, d = step(Reflex(), now=0.0, free=(0.1,) * 9)
+    t, ahead = 0.0, 0.10
+    for _ in range(4):                      # every 3 s the floor ahead rises by 0.06: the turn is working
+        for _ in range(12):
+            t += 0.25
+            state, d = step(state, now=t, free=(ahead,) * 9, shift_px=3.0, last_left=110, last_right=-110)
+            assert d.phase == "avoiding", (t, ahead)
+        ahead += 0.06
+    # Three such turns inside a minute end the roam like any three escapes.
+    state, t = Reflex(), 0.0
+    state, d = step(state, now=t, free=(0.1,) * 9)
+    ends = []
+    for _ in range(200):
+        t += 0.25
+        tell = (d.left, d.right)
+        state, d = step(state, now=t, free=(0.1,) * 9, shift_px=3.0, last_left=tell[0], last_right=tell[1])
+        if d.end:
+            ends.append((d.end, len(state.escape_times)))
+            break
+    assert ends == [("stuck", 3)] and t < 60.0
+
+
+def test_inside_one_roam_a_floor_rises_at_most_two_steps_then_stillness_is_stuck():
+    """A wedged car shows no shift at any speed. Its floor is not ramped to the window ceiling: two steps
+    above the stored value, then the stuck rule runs."""
+    from app.roam import learn_limits
+
+    assert learn_limits({}) == {"slow": 140, "cruise": 180, "fast": 230}
+    assert learn_limits({"cruise": 180}) == {"slow": 140, "cruise": 210, "fast": 230}
+    open_floor = (1.0,) * 9
+    two_up = paces_from({"slow": 140, "cruise": 180}, 255, stored={})     # this roam already tried two steps
+    assert two_up.learn_limit("cruise") == 180 and two_up.speed("cruise") == 180
+    state = Reflex(phase="cruising", hold_why=None)
+    seen_learn = []
+    t = 0.0
+    for _ in range(8):
+        t += 0.25
+        state, d = reflex(state, Seen(now=t, free=open_floor, shift_px=0.0, last_left=180, last_right=180), two_up)
+        seen_learn.append(d.learned)
+        if d.phase == "escaping":
+            break
+    assert seen_learn == [None] * len(seen_learn), "no third step"
+    assert d.phase == "escaping" and t <= 2.0
+    # One step below the limit it still learns, and never past the limit.
+    one_up = paces_from({"slow": 140, "cruise": 165}, 255, stored={})
+    state = Reflex(phase="cruising", hold_why=None)
+    for i in range(1, 6):
+        state, d = reflex(state, Seen(now=0.25 * i, free=open_floor, shift_px=0.0, last_left=165, last_right=165), one_up)
+    assert d.learned == ("cruise", 180)
+    # The ceiling still wins when it is lower.
+    assert paces_from({}, 170).learn_limit("cruise") == 170

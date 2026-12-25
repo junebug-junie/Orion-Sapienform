@@ -720,6 +720,45 @@ def test_after_the_remote_or_stop_orion_does_not_start_the_next_roam(rig):
     assert orion_start(rig, lease_2)["accepted"]
 
 
+def test_orions_single_moves_are_held_too_after_stop_or_the_remote(rig):
+    lease_id = rig.open_window()
+    assert rig.ask(lease_id)[0] == "admitted"
+    rig.finish_move()
+    rig.run(1.1)
+    assert rig.operator("stop")["ok"]                       # STOP with nothing running still holds
+    verdict, a = rig.ask(lease_id)
+    assert verdict == "admission:held_after_stopped_by_juniper"
+    assert rig.outcomes(a)[-1]["status"] == "rejected"
+    n = len(rig.motor_lines())
+    rig.run(1.0)
+    assert len(rig.motor_lines()) == n
+    # Her jog frees Orion's moves.
+    assert rig.operator("jog", left=150, right=150, duration_ms=300)["ok"]
+    assert rig.rt.lease.orion_hold is None
+    rig.finish_move()
+    rig.run(1.1)
+    verdict, _ = rig.ask(lease_id, duration_ms=1000)
+    assert verdict == "admitted"
+    # The remote takes that move: the next one waits for her.
+    rig.run(0.3)
+    rig.tr.set_rc(0, 60)
+    rig.run(0.2)
+    rig.tr.set_rc(0, 0)
+    rig.run(4.0)
+    assert rig.rt.pending is None and rig.rt.lease.status == "live" and rig.rt.lease.orion_hold == "rc_takeover"
+    assert rig.ask(lease_id)[0] == "admission:held_after_rc_takeover"
+    st = orion_start(rig, lease_id)
+    assert st["accepted"] is False and st["refuse_reason"] == "held_after_rc_takeover"
+    # Her roam start frees both.
+    rig.run(0.2)
+    st = rig.roam_req("start", lease_id=lease_id, intent="go on", why="fine")
+    assert st["accepted"] and rig.rt.lease.orion_hold is None
+    assert rig.operator("close_window")["ok"]
+    lease_2 = rig.open_window()
+    rig.run(1.1)
+    assert rig.ask(lease_2)[0] == "admitted", "a new window starts clean"
+
+
 # ------------------------------------------------------------------ the listeners that carry STOP
 class FakeListener:
     def __init__(self):
@@ -915,7 +954,7 @@ def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
         r.fake.nav_shift = 0.0                      # open floor, motors on, the view does not move
         r.start_roam()
         r.run(1.8)
-        assert r.rt.roam.run.trial == {"slow": 165, "cruise": 165}, "150 did not move it: one step up"
+        assert r.rt.roam.run.trial == {"slow": 140, "cruise": 165}, "150 did not move it: one step up"
         assert speeds(r)[-1] == (165, 165)
         r.run(1.6)
         assert speeds(r)[-1] == (180, 180), "still no shift a second later: one more step"
@@ -928,16 +967,16 @@ def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
         r.fake.nav_shift = 2.5                      # 180 moves the car: learning stops here
         r.run(4.0)
         assert r.rt.roam.run.trial == {}
-        assert r.rt.roam.floors == {"slow": 180, "cruise": 180} and speeds(r)[-1] == (180, 180)
-        assert store.roam_floors() == {"slow": 180, "cruise": 180}, "kept in the Pi store"
+        assert r.rt.roam.floors == {"slow": 140, "cruise": 180} and speeds(r)[-1] == (180, 180)
+        assert store.roam_floors() == {"slow": 140, "cruise": 180}, "kept in the Pi store"
         r.operator("stop")
         learned = [e for seg in r.segments() for e in seg["events"] if e[1] == "learned"]
         assert [e[2] for e in learned] == [["cruise", 165], ["cruise", 180]]
         # A new driver on the same store (a restart) starts from what was learned.
         again = RoamDriver(r.rt)
-        assert again.floors == {"slow": 180, "cruise": 180}
+        assert again.floors == {"slow": 140, "cruise": 180}
         p = again.paces(200)
-        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (180, 180, 200)
+        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (140, 180, 200)
         assert r.rt.roam.control({"do": "forget"}) == {"status": "ok", "cleared": 2}
         assert store.roam_floors() == {} and r.rt.roam.floors == {}
     finally:
@@ -950,7 +989,7 @@ def test_learning_stops_at_the_window_ceiling_then_the_car_is_stuck(rig):
     rig.start_roam(lease_id)
     rig.run(6.0)
     assert max(max(abs(l), abs(v)) for l, v in speeds(rig)) == 170, "never above the ceiling"
-    assert rig.rt.roam.run.trial == {"slow": 170, "cruise": 170}
+    assert rig.rt.roam.run.trial == {"slow": 140, "cruise": 170}, "slow keeps its own two-step limit"
     words = [e[1] for e in rig.rt.roam.run.seg.events]
     assert "stuck" in words and "escape" in words
 
@@ -967,6 +1006,8 @@ def test_a_car_held_off_the_floor_teaches_nothing(sim_exe):
         assert r.rt.roam.ended is not None and r.rt.roam.ended.reason == "stuck"
         learned = [e for seg in r.segments() for e in seg["events"] if e[1] == "learned"]
         assert learned, "the floors did rise while it ran"
+        assert max(max(abs(a), abs(b)) for a, b in speeds(r)) == 180, \
+            "two steps above the stored 150, not the window ceiling of 200: a wedged car is not driven flat out"
         assert r.rt.roam.floors == {} and store.roam_floors() == {}
         p = r.rt.roam.paces(200)
         assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (110, 150, 200)

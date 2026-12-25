@@ -89,6 +89,9 @@ ESCAPES_MAX = 3             # this many escapes ...
 ESCAPE_WINDOW_S = 60.0      # ... inside this long ends the roam "stuck"
 LEARN_AFTER_S = 1.0         # a speed that shows no shift this long is too slow to move the car
 LEARN_STEP = 15             # ... so its pace floor rises by this much, up to the window's ceiling
+LEARN_MAX_STEPS = 2         # inside one roam a floor rises at most this many steps above its stored value
+AVOID_MAX_S = 4.0           # turning in place this long with no rise in the free floor ahead counts as one escape
+AVOID_GAIN = 0.05           # ... a rise of at least this much starts that clock again
 LEARN_KEEP_TICKS = 4        # a raised floor is kept only after the camera saw the car move at it this many ticks running
 UNMEASURED_END_S = 3.0      # motors on and the camera shift not measured this long: nothing can say "stuck", so the roam ends
 LISTEN_LOST_S = 3.0         # a request listener off the bus this long: STOP could not arrive, so the roam ends
@@ -134,6 +137,16 @@ class Paces:
     cruise: int
     fast: int
     ceiling: int
+    # How far each pace may be raised inside this roam (LEARN_MAX_STEPS above its stored value).
+    # None: up to the ceiling.
+    slow_max: Optional[int] = None
+    cruise_max: Optional[int] = None
+    fast_max: Optional[int] = None
+
+    def learn_limit(self, pace: str) -> int:
+        """The highest speed learning may try for this pace in this roam. Never above the ceiling."""
+        top = getattr(self, f"{pace}_max", None)
+        return int(self.ceiling) if top is None else min(int(self.ceiling), int(top))
 
     def speed(self, pace: str) -> int:
         """A pace is never slower than the pace before it, and never above the ceiling."""
@@ -145,9 +158,16 @@ class Paces:
         return min(int(self.ceiling), v)
 
 
-def paces_from(floors: Mapping[str, int], ceiling: int) -> Paces:
-    """Table speeds, each raised to its learned floor when one is stored."""
-    return Paces(ceiling=int(ceiling),
+def learn_limits(stored: Mapping[str, int]) -> dict[str, int]:
+    """Per pace: its stored value (the table, or the stored floor) plus LEARN_MAX_STEPS steps."""
+    return {p: max(ROAM_PACE_SPEEDS[p], int(stored.get(p, 0))) + LEARN_MAX_STEPS * LEARN_STEP for p in ROAM_PACE_ORDER}
+
+
+def paces_from(floors: Mapping[str, int], ceiling: int, stored: Optional[Mapping[str, int]] = None) -> Paces:
+    """Table speeds, each raised to its learned floor when one is stored. stored is what the Pi store
+    holds (floors may also carry this roam's unproven raises); with none given, floors is taken as stored."""
+    lim = learn_limits(floors if stored is None else stored)
+    return Paces(ceiling=int(ceiling), **{f"{p}_max": lim[p] for p in ROAM_PACE_ORDER},
                  **{p: max(ROAM_PACE_SPEEDS[p], int(floors.get(p, 0))) for p in ROAM_PACE_ORDER})
 
 
@@ -162,6 +182,8 @@ class Reflex:
     escape_started: Optional[float] = None
     escape_dir: int = 0
     escape_times: tuple[float, ...] = ()   # when each recent escape started
+    avoid_since: Optional[float] = None    # turning in place since then with no rise in the free floor ahead
+    avoid_best: float = 0.0                # the most free floor ahead seen in that turn
 
 
 @dataclass(frozen=True)
@@ -210,7 +232,8 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     4. Motors on and the camera view still: after 1 s on open floor (or while turning in place) the
        speed is too slow to move the car, so that pace's floor rises a step. After 1.5 s: escape.
     5. Free floor ahead below the stop line -> avoid: no forward motion, turn in place toward the
-       freer side (a strong lean picks the side). It lasts until the floor ahead clears.
+       freer side (a strong lean picks the side). It lasts until the floor ahead clears. Turning for
+       4 s with no rise in the free floor ahead counts as one escape (so three in a minute end "stuck").
     6. Else cruise: forward speed from the pace word, scaled down as the floor ahead shrinks; turn
        toward the freest sector, leaned by the steer.
     """
@@ -220,13 +243,13 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         if not (state.phase == "holding" and state.hold_why == "blind"):
             ev.append(("blind", None))
         return (replace(state, phase="holding", hold_why="blind", still_since=None, escape_started=None,
-                        avoid_dir=0),
+                        avoid_dir=0, avoid_since=None),
                 Drive(0, 0, "holding", tuple(ev)))
     if seen.pace == "hold":
         if not (state.phase == "holding" and state.hold_why == "pace"):
             ev.append(("hold", "pace"))
         return (replace(state, phase="holding", hold_why="pace", still_since=None, escape_started=None,
-                        avoid_dir=0),
+                        avoid_dir=0, avoid_since=None),
                 Drive(0, 0, "holding", tuple(ev)))
     if state.phase == "holding":
         if state.hold_why != "start":
@@ -269,10 +292,12 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         told = max(abs(seen.last_left), abs(seen.last_right))
         turning_in_place = state.phase == "avoiding"
         on_open_floor = state.phase == "cruising" and ahead >= FULL_LINE and seen.last_left > 0 and seen.last_right > 0
-        if still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor) and told < paces.ceiling:
+        pace = "slow" if turning_in_place else seen.pace
+        limit = paces.learn_limit(pace)
+        if still_for >= LEARN_AFTER_S and (turning_in_place or on_open_floor) and told < limit:
             # This speed does not move the car. Raise the pace it belongs to and start the clock again.
-            pace = "slow" if turning_in_place else seen.pace
-            learned = (pace, min(paces.ceiling, told + LEARN_STEP))
+            # Past the limit (two steps in one roam, or the ceiling) stillness is stuck, not too slow.
+            learned = (pace, min(limit, told + LEARN_STEP))
             ev.append(("learned", [pace, learned[1]]))
             still_since = None
         elif still_for >= STUCK_AFTER_S:
@@ -280,15 +305,28 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
             ev.append(("stuck", round(still_for, 2)))
             ev.append(("escape", _side(freer)))
             return (replace(state, phase="escaping", escape_started=now, escape_dir=freer, escape_times=recent,
-                            still_since=None, avoid_dir=0),
+                            still_since=None, avoid_dir=0, avoid_since=None),
                     Drive(-slow, -slow, "escaping", tuple(ev)))
 
     if ahead < STOP_LINE or (state.phase == "avoiding" and ahead < CLEAR_LINE):
         d = state.avoid_dir if state.phase == "avoiding" and state.avoid_dir else (
             (-1 if seen.bias < 0 else 1) if abs(seen.bias) >= BIAS_PICKS_SIDE else freer)
+        avoid_since, avoid_best = state.avoid_since, state.avoid_best
         if state.phase != "avoiding":
             ev.append(("avoid", _side(d)))
-        return (replace(state, phase="avoiding", avoid_dir=d, still_since=still_since),
+            avoid_since, avoid_best = now, ahead
+        elif avoid_since is None or ahead >= avoid_best + AVOID_GAIN:
+            avoid_since, avoid_best = now, max(ahead, avoid_best)   # the turn is opening the floor: keep going
+        elif now - avoid_since >= AVOID_MAX_S:
+            # Boxed in: the turn shows nothing new. One escape, counted with the others.
+            recent = tuple(x for x in state.escape_times if now - x <= ESCAPE_WINDOW_S) + (now,)
+            ev.append(("stuck", round(now - avoid_since, 2)))
+            ev.append(("escape", _side(freer)))
+            return (replace(state, phase="escaping", escape_started=now, escape_dir=freer, escape_times=recent,
+                            still_since=None, avoid_dir=0, avoid_since=None),
+                    Drive(-slow, -slow, "escaping", tuple(ev)))
+        return (replace(state, phase="avoiding", avoid_dir=d, still_since=still_since, avoid_since=avoid_since,
+                        avoid_best=avoid_best),
                 Drive(d * slow, -d * slow, "avoiding", tuple(ev), learned=learned))
 
     base = paces.speed(seen.pace)
@@ -304,7 +342,7 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     # ever told more than the pace speed (which is already under the ceiling).
     inner = fwd * (1 - TURN_CUT * abs(turn))
     left, right = (fwd, inner) if turn >= 0 else (inner, fwd)
-    return (replace(state, phase="cruising", avoid_dir=0, still_since=still_since),
+    return (replace(state, phase="cruising", avoid_dir=0, still_since=still_since, avoid_since=None),
             Drive(int(round(left)), int(round(right)), "cruising", tuple(ev), learned=learned))
 
 
@@ -524,7 +562,8 @@ class RoamDriver:
 
     def paces(self, ceiling: int) -> Paces:
         trial = self.run.trial if self.run is not None else {}
-        return paces_from({p: max(self.floors.get(p, 0), trial.get(p, 0)) for p in ROAM_PACE_ORDER}, ceiling)
+        return paces_from({p: max(self.floors.get(p, 0), trial.get(p, 0)) for p in ROAM_PACE_ORDER}, ceiling,
+                          stored=self.floors)
 
     def _listening(self, now: float) -> bool:
         """False when a request listener (they carry STOP and close_window) has been off the bus for
@@ -668,6 +707,7 @@ class RoamDriver:
         adm = self.rt.request_motion(req)
         if not adm.ok:
             return False, f"gate:{adm.reason}", {"action_id": action_id}
+        self.window().orion_hold = None   # she is driving again: Orion's moves and roam starts are free
         return True, None, {"action_id": action_id}
 
     def label(self, action_id: str, label: str, by: object) -> Answer:
@@ -1007,10 +1047,12 @@ class RoamDriver:
         """A speed showed no camera shift. That pace and every slower pace are tried at least at the
         new speed for the rest of this roam. Nothing is stored yet: a car held off the floor, or
         pinned against a thing, shows no shift at any speed (_prove_learning stores it)."""
-        speed = min(int(speed), int(ceiling))
+        lim = learn_limits(self.floors)
         for name in ROAM_PACE_ORDER:
-            if max(ROAM_PACE_SPEEDS[name], self.floors.get(name, 0), r.trial.get(name, 0)) < speed:
-                r.trial[name] = speed
+            # Each pace keeps its own limit: two steps above what is stored for it, under the ceiling.
+            want = min(int(speed), int(ceiling), lim[name])
+            if max(ROAM_PACE_SPEEDS[name], self.floors.get(name, 0), r.trial.get(name, 0)) < want:
+                r.trial[name] = want
             if name == pace:
                 break
         r.moving_ticks = 0

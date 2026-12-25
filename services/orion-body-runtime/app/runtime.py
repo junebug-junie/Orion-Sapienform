@@ -813,6 +813,8 @@ class Runtime:
         if ls.is_window:
             # A roam window stays open through a failed move or a takeover: closing it is Juniper's call,
             # from the panel. E_STOP, a lost link and a new Uno session still end it (telemetry rules).
+            if status == "interrupted_manual_takeover":
+                ls.orion_hold = "rc_takeover"   # the remote took a move of Orion's: the next one waits for her
             return
         if status in ("failed", "timeout"):
             self.end_session(f"trouble:{status}")
@@ -1004,6 +1006,10 @@ class Runtime:
                 wait = max(wait, MIN_GAP_S - (now_m - ls.last_rc_mono))
             if wait > 0:
                 return self._refuse_admission(req, "too_soon", retry_after_s=round(max(0.1, wait), 1))
+            if ls.orion_hold:
+                # Juniper stopped the car by hand (STOP or the remote). Orion's single moves wait, like
+                # a roam start, until she starts a roam, jogs, or opens a new window.
+                return self._refuse_admission(req, f"held_after_{ls.orion_hold}")
             # Effort: the window's speed ceiling is the limit, not the witness calibration.
             if max(abs(left), abs(right)) > int(ls.speed_ceiling or 0):
                 return self._refuse_admission(req, "above_speed_ceiling")

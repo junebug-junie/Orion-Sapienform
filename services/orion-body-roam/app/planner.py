@@ -24,7 +24,8 @@ are checked again just before the steer. The row's intent is the one the
 options and Kev's question were made for.
 
 timings_ms holds one entry per stage that finished. A stage that is missing
-from it is the one that failed. A frame_too_old row also holds frame_age: how
+from it is the one that failed. save_place is there only when the place reached
+its table, so a row without it says the place memory was not stored. A frame_too_old row also holds frame_age: how
 old the frame was when the steer would have been sent.
 
 This module does no I/O of its own: the service passes in the calls (deps).
@@ -292,7 +293,9 @@ class Planner:
                                              timings=timings, look_sha=sha, look_taken_at=frame.taken_at, caption=caption), None)
         if self.deps.save_place is not None:
             try:
+                save_from = self._mono()
                 await asyncio.wait_for(self.deps.save_place(seen.place), self.cfg.save_place_timeout_s)
+                timings["save_place"] = (self._mono() - save_from) * 1000.0
             except Exception as exc:  # noqa: BLE001 - the place stays in memory; the store is told again next visit
                 logger.warning("roam_place_not_saved place_id=%s err=%s", seen.place.place_id,
                                f"{type(exc).__name__}: {exc}"[:200])

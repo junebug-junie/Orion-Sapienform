@@ -42,13 +42,13 @@ ROOM = "node:substrate.perception"
 _SOURCE = ServiceRef(name="vision-retina", version="0.1.0", node="athena")
 
 
-def _message(stream: str) -> dict:
+def _message(stream: str, stream_id: str | None = None) -> dict:
     payload = {
         "artifact_id": "a1",
         "correlation_id": "c1",
         "task_type": "retina_fast",
         "device": "cuda:0",
-        "inputs": {"camera_id": stream, "stream_id": stream},
+        "inputs": {"camera_id": stream, "stream_id": stream_id or stream},
         "outputs": {"embedding": {"ref": "e", "path": "/tmp/e.npy", "dim": 2, "vector": [0.0, 1.0]}},
         "timing": {"latency_s": 0.1},
         "model_fingerprints": {},
@@ -171,5 +171,8 @@ def test_the_body_cars_view_feeds_no_node_by_default() -> None:
     worker._handle_perception_prediction_error_message(_message("body_car"))
     assert worker._last_perception_stream_id is None
     worker._scene_change_observe.assert_not_called()
+    # The car's retina: a plain camera_id beside stream_id orion-body.
+    worker._handle_perception_prediction_error_message(_message("hermes-c920", "orion-body"))
+    assert worker._last_perception_stream_id is None
     worker._handle_perception_prediction_error_message(_message("cam0"))
     assert worker._last_perception_stream_id == "cam0"

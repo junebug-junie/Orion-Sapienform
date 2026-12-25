@@ -23,7 +23,7 @@ def seg(n, *, dur=20, share=1.0, shift=10.0, stuck=0, escapes=0, ended=None, **o
 def dec(n, *, by="kev", chosen="left", outcome="chose", place="p1", new=False, things=("door",)):
     return dict(decision_id=f"d{n}", roam_id="roam-1", decided_at=(T0 + timedelta(seconds=3 * n)).isoformat(),
                 chosen_by=by, chosen=chosen if by == "kev" else None, outcome=outcome, place_id=place,
-                place_is_new=new,
+                place_is_new=new, timings_ms={"fetch": 90.0, "save_place": 4.0} if place else {"fetch": 90.0},
                 options=[{"option_id": "left", "summary": "x", "things": list(things)},
                          {"option_id": "hold", "summary": "y", "things": []}])
 
@@ -51,7 +51,7 @@ def test_summary_of_three_segments_and_four_decisions():
     assert s["things_seen"] == ["door", "chair", "plant"]
     label = roam_label(s)
     assert label == ("I chose to roam for 50 s (find the door); motors on 60% of the time, camera shift 30.5 px; "
-                     "stuck 3 times, 3 escapes; 4 looks, 3 chosen by Kev; 2 new places, 0 known; "
+                     "stuck 3 times, 3 escapes; the car steered itself: 4 looks, Kev picked the way 3 times; 2 new places, 0 known; "
                      "saw door, chair, plant; ended: stuck")
     assert "moved" not in label and "drove" not in label
 
@@ -80,6 +80,18 @@ def test_a_missing_segment_is_counted_and_a_missing_end_is_said():
     s = roam_summary([seg(0), seg(2)], [])
     assert s["segments_missing"] == 1 and s["ended_reason"] is None
     assert roam_label(s).endswith("no end recorded")
+    assert "; 1 stretch of it not stored when this was written; motors on" in roam_label(s)
+    assert "not stored" not in roam_label(roam_summary([seg(0), seg(1)]))
+
+
+def test_nothing_new_and_a_place_memory_that_was_down_read_differently():
+    known = roam_summary([seg(0, ended="time_up")], [dec(1, place="p9")])
+    assert known["places_unsaved"] == 0 and "0 new places, 1 known; saw" in roam_label(known)
+    lost = roam_summary([seg(0, ended="time_up")], [dict(dec(1, new=True), timings_ms={"fetch": 90.0}), dec(2)])
+    assert lost["places_unsaved"] == 1
+    assert "1 new place, 0 known; place memory not saved on 1 look; saw" in roam_label(lost)
+    blind = roam_summary([seg(0, ended="time_up")], [dec(1, by="reflex_only", outcome="vision_down", place=None, things=())])
+    assert blind["reflex_only"] == {"vision_down": 1} and "Kev picked the way 0 times; no place was read" in roam_label(blind)
 
 
 def test_every_intent_wording_is_kept_in_order():

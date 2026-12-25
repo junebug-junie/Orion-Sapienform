@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Is the mind side of the body car's free roam deployed, or half-on? One line per part. Read only.
+
+    ORION_BUS_URL=redis://<host>:6379/0 python3 scripts/check_body_roam_ready.py
+
+Exit 0: every part is there. Exit 1: a part is missing, and its line names the step. Exit 2: nothing is known to be
+missing, but a part could not be read. No answer is not ready.
+
+Deploy order (each step needs Juniper's yes): the migration, the role files, Orion's read grant, the readers,
+orion-sql-writer, then orion-body-roam. Database facts come through scripts/orion_sql_read.py as orion_readonly.
+The car side (PR #5943) and the Hub side (PR #5939) are not checked here, and neither is a real roam.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Callable, Optional
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+from orion_sql_read import argv as sql_argv  # noqa: E402
+
+TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
+# role -> table -> privileges. A test keeps the service rows equal to config/integration/postgres_table_writers.yaml.
+NEEDS = {
+    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT",)},
+    "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
+                        "body_roam_motion_model": ("INSERT",)},
+    "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
+    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
+}
+# Every service this change touches that a pull must have rebuilt.
+SERVICES = ("orion-thought", "orion-hub", "orion-mind", "orion-prediction", "orion-sql-writer", "orion-cortex-exec",
+            "orion-durable-runs", "orion-substrate-runtime", "orion-vision-window", "orion-vision-council",
+            "orion-signal-gateway", "orion-field-digester")
+# channel -> how many must listen: orion-sql-writer and the planner on segments, one of them on each other channel.
+LISTENERS = {"orion:physical_body:roam:segment": 2, "orion:body_roam:decision": 1, "orion:physical_body:roam:status": 1}
+HEALTH_URL = os.environ.get("BODY_ROAM_HEALTH_URL", "http://localhost:8134/health")
+DEPLOYED_HEAD = Path.home() / ".orion" / "post_pull_deployed_head"
+Line = tuple[Optional[bool], str]  # True there, False missing, None could not be read
+
+
+def facts_sql() -> str:
+    """One row of JSON: which tables exist, which role privileges are missing, whether Orion can read each table."""
+    want = [(r, t, p) for r, tabs in NEEDS.items() for t, privs in tabs.items() for p in privs]
+    values = ", ".join(f"('{r}', '{t}', '{p}')" for r, t, p in want)
+    tables = ", ".join(f"('{t}')" for t in TABLES)
+    return (
+        "SELECT json_build_object("
+        f"'tables', (SELECT json_object_agg(t, to_regclass(t) IS NOT NULL) FROM (VALUES {tables}) v(t)), "
+        "'role', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_body_roam' AND rolcanlogin), "
+        "'missing', (SELECT coalesce(json_agg(w.r || ' ' || w.p || ' ' || w.t), '[]'::json) "
+        f"FROM (VALUES {values}) w(r, t, p) LEFT JOIN pg_roles g ON g.rolname = w.r "
+        "WHERE NOT coalesce(has_table_privilege(g.oid, to_regclass(w.t), w.p), false)), "
+        "'orion', (SELECT json_object_agg(t, coalesce(has_any_column_privilege('orion_readonly', to_regclass(t), "
+        f"'SELECT'), false)) FROM (VALUES {tables}) v(t)))"
+    )
+
+
+def _run(cmd: list[str]) -> str:
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
+    if done.returncode != 0:
+        raise RuntimeError((done.stderr or done.stdout).strip()[:200] or f"exit {done.returncode}")
+    return done.stdout
+
+
+def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
+    try:
+        got = json.loads(run(sql_argv(facts_sql())))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return [(None, f"database not read: {exc}")]
+    no_table = [t for t, there in got["tables"].items() if not there]
+    closed = [t for t, can in got["orion"].items() if not can]
+    return [
+        (not no_table, "tables" + (f" missing: {', '.join(no_table)}. Apply manual_migration_body_roam_v1.sql" if no_table else "")),
+        (bool(got["role"]), "role orion_body_roam" + ("" if got["role"] else " cannot log in or does not exist. Run its role file")),
+        (not got["missing"], "service grants" + (f" missing: {'; '.join(got['missing'])}. Re-apply the role files" if got["missing"] else "")),
+        (not closed, "Orion's read grant" + (f" missing on {', '.join(closed)}" if closed else "")),
+    ]
+
+
+def readers(path: Path = DEPLOYED_HEAD, run: Callable[[list[str]], str] = _run) -> Line:
+    """The last finished deploy run holds this change, and it left none of the services behind."""
+    try:
+        lines = path.read_text().split("\n")
+        head = lines[0].strip()
+        run(["git", "-C", str(ROOT), "cat-file", "-e", f"{head}^{{commit}}"])
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return None, f"last deployed commit not read: {exc}"
+    try:
+        run(["git", "-C", str(ROOT), "cat-file", "-e", f"{head}:services/orion-body-roam/app/main.py"])
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return False, f"readers: the last deployed commit {head[:10]} does not hold free roam"
+    pending = " ".join(x.removeprefix("pending=") for x in lines[1:]).replace(",", " ").split()
+    left = [s for s in SERVICES if s in pending]
+    return not left, f"readers deployed at {head[:10]}" + (f", but these failed: {', '.join(left)}" if left else "")
+
+
+def bus(url: str, run: Callable[[list[str]], str] = _run) -> list[Line]:
+    if not url:
+        return [(None, "bus not read: set ORION_BUS_URL")]
+    try:
+        out = run(["redis-cli", "-u", url, "PUBSUB", "NUMSUB", *LISTENERS]).split()
+        counts = {ch: int(n) for ch, n in zip(out[::2], out[1::2])}
+        return [(counts[ch] >= need, f"{ch}: {counts[ch]} listening, {need} needed") for ch, need in LISTENERS.items()]
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        return [(None, f"bus not read: {type(exc).__name__}")]  # never the URL: it can hold a password
+
+
+def _get(url: str) -> dict:
+    with urllib.request.urlopen(url, timeout=5) as answer:  # noqa: S310 - a fixed local http address
+        return json.load(answer)
+
+
+def planner(get: Callable[[str], dict] = _get) -> list[Line]:
+    try:
+        h = get(HEALTH_URL)
+    except (OSError, ValueError) as exc:
+        return [(False, f"orion-body-roam does not answer at {HEALTH_URL}: {exc}")]
+    return [(h.get("planner_enabled") is True, f"orion-body-roam planner_enabled={h.get('planner_enabled')}"),
+            (h.get("place_store") == "up", f"orion-body-roam place_store={h.get('place_store')}")]
+
+
+def verdict(lines: list[Line]) -> int:
+    for ok, text in lines:
+        print(f"{'ok     ' if ok else 'UNKNOWN' if ok is None else 'MISSING'} {text}")
+    code = 1 if any(ok is False for ok, _ in lines) else 2 if any(ok is None for ok, _ in lines) else 0
+    print({0: "READY (mind side)", 1: "NOT READY", 2: "NOT KNOWN"}[code])
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(verdict([*database(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

@@ -42,7 +42,6 @@ services:
       - BODY_ROAM_CAPTION_TIMEOUT_S=${BODY_ROAM_CAPTION_TIMEOUT_S:-4}
       - BODY_ROAM_CAPTION_PROMPT=${BODY_ROAM_CAPTION_PROMPT:-You are a small robot car on the floor. In one sentence, say what is in front of you.}
       - BODY_ROAM_DETECT_PROMPTS=${BODY_ROAM_DETECT_PROMPTS:-person,door,screen,laptop,keyboard,desk,table,chair,whiteboard,guitar,backpack,bag,box,bin,book,lamp,window,plant,cup,bottle,shoe,clothing,cable,phone,package}
-      - BODY_ROAM_VISION_STREAM_ID=${BODY_ROAM_VISION_STREAM_ID:-body_car}
       - BODY_ROAM_KEV_URL=${BODY_ROAM_KEV_URL:-http://100.112.254.99:8009}
       - BODY_ROAM_KEV_MODEL=${BODY_ROAM_KEV_MODEL:-jaredpalmer/kev-0.8b}
       - BODY_ROAM_KEV_TIMEOUT_S=${BODY_ROAM_KEV_TIMEOUT_S:-2}

@@ -62,6 +62,8 @@ each time, up to every 5 minutes. When it answers, the stored places are read an
 
 ## Before the first start
 
+`python3 scripts/check_body_roam_ready.py` says what is still missing, one line each. Exit 0 is ready.
+
 1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`.
 2. Make the role: `scripts/sql/2026-12-11_create_role_orion_body_roam.sql` (its header has the one-line command).
    Put the password in `BODY_ROAM_PG_DSN` in the local `.env`.
@@ -74,6 +76,11 @@ each time, up to every 5 minutes. When it answers, the stored places are read an
 |---|---|---|
 | `BODY_ROAM_PLANNER_ENABLED` | `true` | no looks, no steers. The Pi roams by reflex alone. |
 | `BODY_ROAM_LEARN_ON_ROAM_END` | `true` | no speed table is fitted. |
+
+Neither is a stop. Stopping this service in the middle of a roam does not stop the car: the last steer runs out within
+`BODY_ROAM_STEER_TTL_S`, and the Pi drives on by reflex until the roam ends. To stop the car: STOP or close the window
+in the Hub panel. To forbid roaming: `ORION_BODY_ROAM_ENABLED=0` in the `.env` of orion-body-runtime on Hermes
+(PR #5943), then a restart of that service.
 
 Every other key is in `.env_example` with what it does. The four thresholds (place distance, blocked, slow, fast
 floor) are hand-set and UNVERIFIED until real car frames exist.
@@ -88,7 +95,7 @@ since start, the place store's state, and the last fit.
 Kev and the vision hosts are called directly, many times a minute, while the car moves. This is a decided entry in
 `config/integration/cortex_routing.yaml`. Every answer is stored whole in `body_roam_decision`. All models are local.
 
-Every vision task carries `meta.stream_id = body_car` (`BODY_ROAM_VISION_STREAM_ID`), because the vision host also
+Every vision task carries `meta.stream_id = body_car` (a constant, `orion/vision/stream_ids.py`), because the vision host also
 broadcasts its results on `orion:vision:artifacts`.
 
 ## Tests

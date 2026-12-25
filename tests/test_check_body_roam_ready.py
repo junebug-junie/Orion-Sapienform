@@ -1,0 +1,76 @@
+"""scripts/check_body_roam_ready.py: ready only when every part is there, and no answer is never ready."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import check_body_roam_ready as ready  # noqa: E402
+import orion_sql_read  # noqa: E402
+
+from orion.postgres.role_sql import grants_for  # noqa: E402
+
+
+def _facts(**over) -> str:
+    base = {"tables": dict.fromkeys(ready.TABLES, True), "role": True, "missing": [],
+            "orion": dict.fromkeys(ready.TABLES, True)}
+    return json.dumps({**base, **over})
+
+
+def test_the_needed_grants_are_the_registrys():
+    reg = yaml.safe_load((ROOT / "config/integration/postgres_table_writers.yaml").read_text())
+    for role, tables in ready.NEEDS.items():
+        grants = grants_for(reg, role.replace("_", "-"))
+        got = {t: grants[f"public.{t}"] for t in ready.TABLES if f"public.{t}" in grants}
+        assert got == {t: set(p) for t, p in tables.items()}, role
+
+
+def test_the_query_passes_the_read_only_door():
+    assert orion_sql_read.check(ready.facts_sql()) == ready.facts_sql()
+
+
+def test_everything_there_is_ready():
+    lines = ready.database(lambda _cmd: _facts())
+    lines += ready.bus("redis://x", lambda _cmd: "\n".join(f"{c}\n2" for c in ready.LISTENERS))
+    lines += ready.planner(lambda _u: {"planner_enabled": True, "place_store": "up"})
+    assert len(lines) == 9 and ready.verdict(lines) == 0
+
+
+@pytest.mark.parametrize("over,word", [
+    ({"tables": {"body_place": False}}, "body_place"), ({"role": False}, "role file"),
+    ({"missing": ["orion_hub SELECT body_roam_decision"]}, "orion_hub"), ({"orion": {"body_place": False}}, "read grant"),
+])
+def test_one_missing_part_is_named_and_not_ready(over, word, capsys):
+    assert ready.verdict(ready.database(lambda _cmd: _facts(**over))) == 1
+    assert any(line.startswith("MISSING") and word in line for line in capsys.readouterr().out.splitlines())
+
+
+def test_no_answer_is_not_ready_and_the_bus_url_is_not_printed(capsys):
+    def boom(_cmd):
+        raise RuntimeError("redis://user:secret@host refused")
+
+    assert ready.verdict(ready.bus("redis://user:secret@host", boom)) == 2
+    assert "secret" not in capsys.readouterr().out
+    assert ready.verdict(ready.bus("")) == 2
+    down = ready.planner(lambda _u: {"planner_enabled": True, "place_store": "down: no database URL"})
+    assert ready.verdict(down) == 1
+
+
+def test_a_deploy_run_that_left_a_reader_behind_is_not_ready(tmp_path):
+    head = tmp_path / "head"
+    head.write_text("abc123\npending=orion-hub,orion-other\n")
+    ok, text = ready.readers(head, lambda _cmd: "")
+    assert ok is False and "orion-hub" in text and "orion-other" not in text
+
+    def old(cmd):
+        if "main.py" in cmd[-1]:
+            raise RuntimeError("no such path")
+        return ""
+
+    assert ready.readers(head, old)[0] is False
+    assert ready.readers(tmp_path / "none", lambda _cmd: "")[0] is None

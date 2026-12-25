@@ -79,7 +79,7 @@ def test_loader_sql_pins_the_queries_that_run_live() -> None:
 
 def test_the_body_cars_view_is_not_a_world_channel() -> None:
     """What the car sees changes because Orion drives. Rows with no stream id are still counted."""
-    assert cgch.SQL_VISION.endswith("AND stream_id IS DISTINCT FROM 'body_car'")
+    assert cgch.SQL_VISION.endswith("AND (stream_id IS NULL OR stream_id NOT IN ('body_car', 'orion-body'))")
     assert cgch.SQL_VISION.count("%s") == 1  # psycopg2 gets one parameter
 
 

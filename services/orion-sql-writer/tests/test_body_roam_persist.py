@@ -309,7 +309,30 @@ def _trace(speed: int, shift_x10: int, n: int = 41) -> list[list[int]]:
     return [[i * 250, speed, speed, 80, shift_x10, 0] for i in range(n)]
 
 
-def test_roam_act_grade_comes_from_camera_shift_per_driven_second():
+def test_no_roam_is_graded_while_the_shift_is_not_calibrated():
+    """A car that shakes in place shifts the picture too. Until a labeled run sets the number, nothing is a success."""
+    from orion.grammar.promise_acts import is_void_note
+
+    assert roam_acts.ROAM_MOVED_SHIFT_PER_S is None
+    for shift in (2, 12, 200):
+        out = roam_acts.roam_act_outcome([{"trace": _trace(150, shift), "events": []}], ended_reason="stuck", at=T0)
+        assert is_void_note(out.note) and "shift_uncalibrated" in out.note and out.source == "expired"
+        assert f"{shift * 0.4:.2f} px per driven second" in out.note  # what was measured is kept
+
+
+def test_a_roam_cut_by_a_dead_program_is_void_also_once_calibrated(monkeypatch):
+    """The closing row the Pi writes at its next start: runtime_restart, with the event end_not_observed."""
+    from orion.grammar.promise_acts import is_void_note
+
+    monkeypatch.setattr(roam_acts, "ROAM_MOVED_SHIFT_PER_S", 2.0)
+    out = roam_acts.roam_act_outcome(
+        [{"trace": _trace(150, 12), "events": []}, {"trace": [], "events": [[0, "end_not_observed", "restarted"]]}],
+        ended_reason="runtime_restart", at=T0)
+    assert is_void_note(out.note) and "roam_cut runtime_restart" in out.note
+
+
+def test_roam_act_grade_comes_from_camera_shift_per_driven_second(monkeypatch):
+    monkeypatch.setattr(roam_acts, "ROAM_MOVED_SHIFT_PER_S", 2.0)
     # 40 samples of 0.25 s at shift 1.2 px each: 10 s driven, 48 px, 4.8 px per driven second.
     moved = roam_acts.roam_act_outcome([{"trace": _trace(150, 12), "events": []}], ended_reason="time_up", at=T0)
     assert moved.value == 1.0 and moved.source == "resolver" and "4.80 px per driven second over 10.0 s" in moved.note
@@ -333,8 +356,10 @@ def test_roam_act_is_censored_when_cut_from_outside_or_too_short():
     assert is_void_note(held.note)
 
 
-def test_a_shift_the_pi_did_not_measure_is_not_a_shift_of_zero():
+def test_a_shift_the_pi_did_not_measure_is_not_a_shift_of_zero(monkeypatch):
     from orion.grammar.promise_acts import is_void_note
+
+    monkeypatch.setattr(roam_acts, "ROAM_MOVED_SHIFT_PER_S", 2.0)
 
     # Nothing measured: not graded, never a 0.
     blind = roam_acts.roam_act_outcome([{"trace": _trace(150, -1), "events": []}], ended_reason="time_up", at=T0)

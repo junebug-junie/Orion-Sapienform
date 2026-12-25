@@ -68,8 +68,6 @@ class Settings(BaseSettings):
     caption_timeout_s: float = Field(4.0, gt=0, alias="BODY_ROAM_CAPTION_TIMEOUT_S")
     caption_prompt: str = Field(DEFAULT_CAPTION_PROMPT, alias="BODY_ROAM_CAPTION_PROMPT")
     detect_prompts: str = Field(DEFAULT_DETECT_PROMPTS, alias="BODY_ROAM_DETECT_PROMPTS")
-    # Put on every vision task, so what the vision host broadcasts is marked as the car's view.
-    vision_stream_id: str = Field("body_car", alias="BODY_ROAM_VISION_STREAM_ID")
 
     # --- Kev on circe ---
     kev_url: str = Field("http://100.112.254.99:8009", alias="BODY_ROAM_KEV_URL")

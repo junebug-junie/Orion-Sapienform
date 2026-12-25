@@ -99,6 +99,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
     decs = sorted((dict(d) for d in decisions if d.get("decision_id")), key=lambda d: str(d.get("decided_at") or ""))
     chosen = Counter(str(d["chosen"]) for d in decs if d.get("chosen_by") == "kev" and d.get("chosen"))
     reflex = Counter(str(d.get("outcome") or "no_reason") for d in decs if d.get("chosen_by") == "reflex_only")
+    # The planner writes a save_place time only when the place reached its table. Without the table, a place it
+    # knew from an earlier start can count as new.
+    places_unsaved = sum(1 for d in decs if d.get("place_id") and "save_place" not in (_json(d.get("timings_ms")) or {}))
     new_places: list[str] = []
     known_places: list[str] = []
     for d in decs:
@@ -152,6 +155,7 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "steers_refused": steers_refused,
         "places_new": new_places,
         "places_known": known_places,
+        "places_unsaved": places_unsaved,
         "things_seen": [t for t, _ in things.most_common(THINGS_KEPT)],
     }
 
@@ -175,6 +179,8 @@ def roam_label(summary: Mapping[str, Any]) -> str:
     parts = [f"{who} for {'at least ' if not seen and duration else ''}{length}"]
     if summary.get("intent"):
         parts[0] += f" ({summary['intent']})"
+    if summary.get("segments_missing"):
+        parts.append(f"{_count(int(summary['segments_missing']), 'stretch', 'stretches')} of it not stored when this was written")
     share = summary.get("driven_share")
     drive = f"motors on {round(share * 100)}% of the time" if share is not None else "motor time not recorded"
     shift = summary.get("shift_px_total")
@@ -185,12 +191,17 @@ def roam_label(summary: Mapping[str, Any]) -> str:
     n_dec = len(summary.get("decision_ids") or [])
     if n_dec:
         kev = sum((summary.get("kev_choices") or {}).values())
-        parts.append(f"{_count(n_dec, 'look', 'looks')}, {kev} chosen by Kev")
+        # Orion chose to roam and why. The turns are the car's reflex and Kev, and the line says so.
+        parts.append(f"the car steered itself: {_count(n_dec, 'look', 'looks')}, Kev picked the way {_count(kev, 'time', 'times')}")
         if summary.get("steers_refused"):
             parts.append(f"the car refused {_count(int(summary['steers_refused']), 'steer', 'steers')}")
         new, known = len(summary.get("places_new") or []), len(summary.get("places_known") or [])
         if new or known:
             parts.append(f"{_count(new, 'new place', 'new places')}, {known} known")
+            if summary.get("places_unsaved"):
+                parts.append(f"place memory not saved on {_count(int(summary['places_unsaved']), 'look', 'looks')}")
+        else:
+            parts.append("no place was read")
         if summary.get("things_seen"):
             parts.append("saw " + ", ".join(summary["things_seen"]))
     else:

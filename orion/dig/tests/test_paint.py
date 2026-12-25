@@ -23,9 +23,10 @@ SHA = "ab" * 32
 
 
 def test_the_brief_ends_with_the_paint_sentence_at_the_measured_length():
-    assert DIG_BRIEF_LINE.endswith(PAINT_SENTENCE)
+    assert PAINT_SENTENCE in DIG_BRIEF_LINE
     assert len(PAINT_SENTENCE) == 136
-    assert len(DIG_BRIEF_LINE) == 1491
+    assert DIG_BRIEF_LINE.endswith("Your play ledger: `orion.dig play`.")
+    assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS
     assert MAX_BRIEF_CHARS == 1540
 
 

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
+      - "tests/test_orion_readonly_prediction_action_bet_grant_sql.py"
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"
@@ -55,6 +56,7 @@ on:
     branches: [main]
     paths:
       - "scripts/sql/**"   # a new orion_scope view must be in SCOPED_VIEWS (issue #5711)
+      - "tests/test_orion_readonly_prediction_action_bet_grant_sql.py"
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "config/grammar/**"
       - "orion/dig/**"
@@ -134,6 +136,8 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests orion/wants/tests
+      - name: Play ledger grant shape (named columns, no write)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_prediction_action_bet_grant_sql.py
       - name: Self-report turns check their own record first, with the same tools as any chat turn
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/harness/tests/test_self_report_instruction.py
       - name: Orion's wants (issue #4693; the event schema and the emergence-turn offer to keep a want)

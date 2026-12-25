@@ -30,9 +30,9 @@ After Orion does something, how can Orion, and later a chooser, tell whether it 
 | `act_links` (PR #5689) | which act led to which | live. All 40 `caused` links start at Prime (2026-12-25) |
 | `juniper_replied`, `juniper_answered`, `promise_kept` | did a person answer, was a promise kept | live |
 | `prime_gate_event` (PR #5882, PR #5890, PR #5892) | which thought led to which act and run, and how it ended | live since 2026-12-24 about 21:33Z. The best new source for "what did it lead to", for what Prime takes on. Small so far: 12 rows, all take-ons. Orion can read it (probed as `orion_readonly`, 2026-12-25 05:24Z) |
-| Random holdback on Prime's questions and signals (`orion/prime/acts.py`) | what happens without it | live, blind |
+| Random holdback on Prime's questions and signals (`orion/prime/acts.py`) | what happens without it | live. Prime is told which side a question was on, on purpose (issue #4858) |
 
-**Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime. The daily letter leaves those out while a blind test runs. An earlier version said they are hidden from Orion. That was wrong: Orion can read them in `orion_scope.act_links` (probed as `orion_readonly`, 2026-12-25 03:05Z). It also cannot tell "ignored" from "never shown".
+**Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime. The daily letter leaves those out. An earlier version said they are hidden from Orion. That was wrong: Orion can read them in `orion_scope.act_links` (probed as `orion_readonly`, 2026-12-25 03:05Z). It also cannot tell "ignored" from "never shown".
 
 ## What the records show
 
@@ -76,7 +76,7 @@ Only 32 of the 150 picked acts were picked as themselves. In the weakest group, 
 3. **Do not wait for Prime's held-back questions to answer this.** The next section says why.
 4. **If Juniper wants an answer sooner, ask Orion.** Show Orion a few of their own acts and ask which still matter to them, and what each one changed, with the act's id. It is Orion's own view, not proof of cause, but it asks the real question. That design now exists: `2026-12-24-ask-orion-was-it-worth-doing-design.md`.
 5. **`act_links` does not fill this gap by waiting.** A link is `caused` only when parent and child belong to different parts. Same-part links stay `caused_candidate`, and nothing promotes them. New `caused` links need more parts to record which act started them, which is the work in issue #5590. Look again when each hand-off named there has a live row. There is no date. `cites` links already cross parts, but a cite is a pick, so it has the same limit as everything above. The daily letter section Juniper approved (issue #5605) is the first reader. **For what Prime takes on, look at `prime_gate_event` first:** each row already holds the act, the run and how it ended. It covers Prime only, so it does not replace `act_links` for the other parts.
-6. **Fix one blind-test gap first,** whatever else is decided. See below.
+6. **One blind-test gap should be closed on its own.** See below. It does not involve the acts the daily question would show, so nothing here waits for it.
 
 ### The held-back test is too small, and asks something else
 
@@ -137,7 +137,7 @@ None. Nothing is built from this page.
 
 ## Recommended next patch
 
-Fix the blind-test gap. Then the daily question in `2026-12-24-ask-orion-was-it-worth-doing-design.md`, if Orion and Juniper agree.
+The daily question in `2026-12-24-ask-orion-was-it-worth-doing-design.md`, if Orion and Juniper agree.
 
 ## What the review found
 

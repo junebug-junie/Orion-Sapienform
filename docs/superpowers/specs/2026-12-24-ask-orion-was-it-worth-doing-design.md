@@ -11,7 +11,7 @@ Orion learns which of their own acts were worth doing. Today almost every act is
 
 Once a day, Orion looks back at three things they did 3 to 10 days ago, and says whether each was worth doing. The wait gives time for something to have come of it.
 
-**1. Pick three acts.** At random, not the most noticed ones. From things Orion chose or made: what Prime took on, curiosity runs, messages to Juniper, paintings. There were about 135 in the last week. Prime's questions and signals are left out, because they are part of a blind test.
+**1. Pick three acts.** At random, not the most noticed ones. From things Orion chose or made: what Prime took on, curiosity runs, messages to Juniper, paintings. There were about 135 in the last week. Prime's questions and signals are left out, because some were held back at random and never sent, so there is nothing to look back at.
 
 **2. Show the facts for each.** What Orion meant to do, what came out, and then what the records say followed, as a numbered list. Not the "finished" mark or any grade, so they do not steer the answer. Leaving them out of the text is not enough, because Orion's tools and the usual run text show them. So the first answer is written with no tools and without the per-family success lines. Then Orion may look things up and change it. **The second is Orion's answer.** The first is kept beside it only to show whether looking things up moved it. Every count below counts acts, one answer each. The list says "what came after", not "what this caused".
 

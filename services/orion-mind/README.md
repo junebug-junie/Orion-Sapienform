@@ -384,6 +384,7 @@ for slack by design.
 | `PRIME_HUNGER_DAILY_BUDGET` | `24` | thoughts in any 24 h before only a change wakes Prime |
 | `PRIME_HUNGER_READ_SEC` | `300` | how often surprise and connection are read from durable-runs |
 | `PRIME_PREDICTION_URL` | `http://orion-athena-prediction:8132` | orion-prediction, for the learning need (`GET /learning-progress`, on the hunger clock); empty = off |
+| `ORION_NEED_REACH_ENABLED` | `false` | a need can bring a want Orion named for it, or come as an open need; `orion-durable-runs` has the same switch and both must be true; false = the frame and the prompt are as before |
 | `PRIME_EXPLORER_URL` | `http://orion-athena-explorer:8133` | orion-explorer, for the work agenda; empty = no agenda, no section in the frame |
 | `AGENDA_WAKES` | `true` | a ripe thread may start a thought |
 | `AGENDA_DAILY_BUDGET` | `8` | thoughts the agenda may start in any 24 h, beside hunger's 24 |
@@ -724,6 +725,15 @@ take it on, ask Juniper, wait, or let it go. A plan to wait is stored by a short
 of Orion's writes a want. The take-on goes through `own_choice` and its act carries `goal_ref = want:<want_id>`. Its turn stores what it
 expects before it acts (`dig want try`). At the end it compares, answers met, changed, still open or no longer wanted, and marks the
 touches that have no mark yet. A dropped or undecided concern leaves the want held, and a finished run never marks it met.
+
+**A need that reaches for a want** (`ORION_NEED_REACH_ENABLED`, off; design
+`docs/superpowers/specs/2026-12-25-need-reaches-want-design.md`; rules `orion/wants/needs.py`, words `orion/prime/wants.py`). When a
+connection, surprise or learning need rises, orion-durable-runs offers one held want that Orion named for it (`want.touched`, its label
+says `for a need:`), or, when no held want is named for it, the open need (`need.open`, ref `need:<need>:<reach_id>`). One rise is one
+thought: such a need waits up to 6 minutes for its offer, does not wake Prime by itself while the offer is open, and counts as fired
+with it (guard 6 in `orion/prime/hunger.py`). With no offer it wakes Prime as before. An open need that Prime takes on becomes one turn
+that opens the wants and holds one for the need, says a new one, or says that nothing is wanted. Its act names no goal, because
+there is no want yet; the want it ends in names the need (`from_need`).
 
 **A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs to cancel it, also when the order's
 answer was lost (the run may exist) and when the run could not be read 30 times in a row. Not when the run ended, when Hub

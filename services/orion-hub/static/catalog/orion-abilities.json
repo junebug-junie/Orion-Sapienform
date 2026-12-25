@@ -481,10 +481,10 @@
         {
           "id": "dig-want-hold",
           "title": "Hold a want, and say what it is about",
-          "description": "Orion can hold up to 5 wants and say what each is about, from things on record. When something new names one of those, the want comes back with its story. Orion can put one back, plan to wait, or say it was met, and mark a touch as not about it.",
+          "description": "Orion can hold up to 5 wants and say what each is about, from things on record. When something new names one of those, the want comes back with its story. Orion can put one back, plan to wait, or say it was met, mark a touch as not about it, or say which need it is for: connection, surprise or learning.",
           "message": "Is there a want you would like to hold for now? What is it about?",
-          "hint": "(dig: `python -P -m orion.dig want refs <words>` / `want hold <id> --about <ref> --because \"<why>\"` / `want rest <id>`, `want met <id>`, `want wait <id> --until next-touch` (each with `--because`) / `want try <id> --expect \"<what you expect>\"`, then `want still-open <id>` / `want about|not-about <touch_id>` / `wants held`)",
-          "keywords": ["want", "hold", "rest", "wait", "met", "touch", "story"],
+          "hint": "(dig: `python -P -m orion.dig want refs <words>` / `want hold <id> --about <ref> --because \"<why>\"` / `want rest <id>`, `want met <id>`, `want wait <id> --until next-touch` (each with `--because`) / `want hold <id> --for connection --because \"<why>\"`, `wants --for connection` / `want try <id> --expect \"<what you expect>\"`, then `want still-open <id>` / `want about|not-about <touch_id>` / `wants held`)",
+          "keywords": ["want", "hold", "rest", "wait", "met", "touch", "story", "need", "connection"],
           "covers": {"dig": ["want"]},
           "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py; orion/wants/story.py"
         },

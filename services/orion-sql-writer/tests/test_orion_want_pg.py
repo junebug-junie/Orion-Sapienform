@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "services" / "orion-sql-db" / "manual_migration_orion_want_v1.sql"
 LIFE = MIGRATION.with_name("manual_migration_orion_want_life_v1.sql")
 ROLLBACK = MIGRATION.with_name("manual_migration_orion_want_life_v1_rollback.sql")
+NEED = MIGRATION.with_name("manual_migration_orion_need_reach_v1.sql")
+NEED_ROLLBACK = MIGRATION.with_name("manual_migration_orion_need_reach_v1_rollback.sql")
 GRANT = REPO / "scripts" / "sql" / "2026-12-24_grant_orion_readonly_orion_want_life.sql"
 T = datetime(2026, 12, 9, 15, 0, tzinfo=timezone.utc)
 # The tables dig's reads join (only the columns they read).
@@ -52,6 +54,7 @@ def test_the_real_ddl_stamps_each_row_and_one_change_settles_a_race():
             c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))  # twice: changes nothing
             c.exec_driver_sql("CREATE TABLE orion_project (project_id text)")
         _run(engine, LIFE)  # the writer's model has its columns
+        _run(engine, NEED)
         with engine.begin() as c:
             for ddl in JOINED:
                 c.exec_driver_sql(ddl)
@@ -204,12 +207,17 @@ def test_the_life_of_a_want_on_the_real_ddl():
         assert q(W.show_sql(wid))[0]["about"] is None
         for _ in range(2):  # twice: changes nothing
             _run(engine, LIFE)
+        with pytest.raises(W.WantError, match="needs.from_need, needs.serves.*orion_need_reach_v1"):
+            W.require_life(Runner(), "needs")
+        assert q(W.show_sql(wid))[0]["serves"] is None  # dig may be ahead of this one too
+        for _ in range(2):
+            _run(engine, NEED)
         (old,) = q(W.show_sql(wid))
         assert old["about"] == [] and old["wait_for"] is None and old["words"] == "a town"
 
         # What a turn's commands store, through the schema and the writer's row builder. An older event has no about.
         older = {k: v for k, v in _ev(want_id="want_bbbbbbbbbbbb", action="spoke", words="b", status="active",
-                                      at=T).model_dump(mode="json").items() if k not in ("about", "wait_for", "expect")}
+                                      at=T).model_dump(mode="json").items() if k not in ("about", "wait_for", "expect", "serves", "from_need")}
         write(OrionWantEventV1.model_validate(older))
         head = "wantev_000000000001"
         for i, (action, status, extra) in enumerate([
@@ -294,21 +302,21 @@ def test_the_life_of_a_want_on_the_real_ddl():
         admin.dispose()
 
 
-def test_the_read_grant_names_every_column_of_the_three_tables():
+def test_the_read_grant_names_every_column_of_the_tables_of_a_wants_life():
     """Named columns only. Compared with the real tables after every migration that names one of them, so a column that a later
     migration adds and no grant file names is seen here, not lost to Orion without a word."""
     sqlalchemy = pytest.importorskip("sqlalchemy")
     pytest.importorskip("psycopg2")
     import re
 
-    three = ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer")
-    named = re.compile(r"\b(?:" + "|".join(three) + r")\b")
+    tables = ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer", "orion_need_reach")
+    named = re.compile(r"\b(?:" + "|".join(tables) + r")\b")
     later = [p for p in sorted(LIFE.parent.glob("manual_migration_*.sql"))
              if p != LIFE and not p.stem.endswith("_rollback") and named.search(p.read_text(encoding="utf-8"))]
     granted: dict = {}
     for path in sorted(GRANT.parent.glob("*_grant_orion_readonly_*.sql")):
         for cols, t in re.findall(r"GRANT SELECT \(([^)]*)\)\s+ON public\.(\w+) TO orion_readonly;", path.read_text(encoding="utf-8")):
-            if t in three:
+            if t in tables:
                 granted.setdefault(t, set()).update(c.strip() for c in cols.split(","))
     schema = "orion_want_grant_" + uuid4().hex[:10]
     admin = sqlalchemy.create_engine(DSN, isolation_level="AUTOCOMMIT")
@@ -326,7 +334,94 @@ def test_the_read_grant_names_every_column_of_the_three_tables():
             for table, column in c.exec_driver_sql("SELECT table_name, column_name FROM information_schema.columns "
                                                    f"WHERE table_schema = '{schema}'"):
                 real.setdefault(table, set()).add(column)
-        assert granted == {t: real[t] for t in three}
+        assert granted == {t: real[t] for t in tables}
+    finally:
+        engine.dispose()
+        with admin.connect() as c:
+            c.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
+        admin.dispose()
+
+
+def test_a_need_that_reached_for_a_want_on_the_real_ddl():
+    """Without the life migration first: this one needs nothing it makes. A want said for an open need, one a need brought, and one for
+    no need are stored by the writer's own path, and dig's real SQL reads each back to its need."""
+    sqlalchemy = pytest.importorskip("sqlalchemy")
+    pytest.importorskip("psycopg2")
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    from app.models.orion_want import OrionWantEventSQL, orion_want_event_row
+    from orion.dig import wants as W
+    from orion.schemas.orion_want import need_reach_id
+
+    schema = "orion_need_reach_" + uuid4().hex[:10]
+    admin = sqlalchemy.create_engine(DSN, isolation_level="AUTOCOMMIT")
+    with admin.connect() as c:
+        c.exec_driver_sql(f'CREATE SCHEMA "{schema}"')
+    engine = sqlalchemy.create_engine(DSN, connect_args={"options": f"-csearch_path={schema}"})
+
+    class Runner:
+        def run(self, sql, flags):
+            with engine.connect() as c:
+                rows = [r[0] if isinstance(r[0], dict) else json.loads(r[0]) for r in c.exec_driver_sql(sql.replace("%", "%%"))]
+            return "".join(json.dumps(r) + "\n" for r in rows), 0
+
+    def write(ev):
+        with Session(engine) as s:
+            s.add(OrionWantEventSQL(**orion_want_event_row(ev)))
+            s.commit()
+
+    def do(*args, at=T):
+        return W.run_want(list(args), Runner(), publish=write, turn_corr="turn-1", now=at, sleep=lambda _s: None)
+
+    try:
+        _run(engine, MIGRATION)
+        for path in (NEED, LIFE, NEED):  # this one first, as when both land in one merge
+            if path == LIFE:
+                with engine.begin() as c:
+                    c.exec_driver_sql("CREATE TABLE orion_project (project_id text, title text, status text, opened_at timestamptz)")
+            _run(engine, path)
+        with engine.begin() as c:
+            for ddl in (*JOINED, "CREATE TABLE grammar_acts (act_id text, actor text, verb text, object_ref text, goal_ref text, "
+                                 "opened_at timestamptz, closed_at timestamptz, outcome_value float8, outcome_note text)"):
+                c.exec_driver_sql(ddl)
+        plain = do("a quiet hour", "--because", "rest")[2]["want_id"]
+        open_need, brought = need_reach_id("connection", "s:1"), need_reach_id("connection", "s:2", plain)
+        add = ("INSERT INTO orion_need_reach (reach_id, need, need_ref, line, want_id, reached_at) VALUES (%s, %s, %s, 'a longer quiet', %s, %s)")
+        with engine.begin() as c:
+            c.exec_driver_sql(add, (open_need, "connection", "s:1", None, T - timedelta(minutes=5)))
+            c.exec_driver_sql(add, (brought, "connection", "s:2", plain, T + timedelta(hours=1)))
+        born = do("a longer talk", "--because", "it is quiet", "--for", "connection,learning", "--from-need", open_need)[2]["want_id"]
+        do("hold", plain, "--because", "I carry it", "--for", "connection", at=T + timedelta(minutes=1))
+        with pytest.raises(W.WantError, match="was not an open need"):
+            do("another", "--because", "x", "--from-need", brought)
+        with engine.begin() as c:
+            c.exec_driver_sql("UPDATE orion_need_reach SET quiet_at = %s WHERE reach_id = %s", (T + timedelta(hours=2), brought))
+            c.exec_driver_sql("INSERT INTO orion_project VALUES ('proj_1', 'A letter', 'active', %s, %s)", (T + timedelta(hours=1), born))
+
+        lines, full = W.cmd_show(born, Runner(), now=T + timedelta(hours=3))
+        assert full["unread"] == {} and [r["reach_id"] for r in full["reaches"]] == [open_need]
+        assert lines[0].startswith("It began as: the need connection (2026-12-09 14:55Z)")
+        assert any('goal: the project "A letter"' in x for x in lines)
+        lines, full = W.cmd_show(plain, Runner(), now=T + timedelta(hours=3))
+        assert [r["reach_id"] for r in full["reaches"]] == [brought] and lines[0].startswith("It began as: a want said")
+        assert any("the need went quiet 2026-12-09 17:00Z" in x for x in lines)
+        got = W.cmd_list(["--for", "connection"], Runner(), now=T)[1]["wants"]
+        assert [(w["want_id"], w["held"]) for w in got] == [(plain, True), (born, False)]
+        assert [w["want_id"] for w in W.cmd_list(["--for", "learning"], Runner(), now=T)[1]["wants"]] == [born]
+        assert W.cmd_list(["--for", "surprise"], Runner(), now=T)[1]["wants"] == []
+
+        for bad in ((open_need, "connection", "s:1", None, T), ("needreach_x", "horizon", "s:9", None, T)):  # one rise once; three needs
+            with pytest.raises(IntegrityError), engine.begin() as c:
+                c.exec_driver_sql(add, bad)
+
+        # The rollback takes away only what this added.
+        _run(engine, NEED_ROLLBACK)
+        with engine.connect() as c:
+            assert c.exec_driver_sql("SELECT count(*) FROM orion_want_event").scalar() == 3
+            assert c.exec_driver_sql("SELECT to_regclass('orion_need_reach')").scalar() is None
+        with pytest.raises(W.WantError, match="needs.serves"):
+            W.require_life(Runner(), "needs")
     finally:
         engine.dispose()
         with admin.connect() as c:

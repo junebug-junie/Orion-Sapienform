@@ -263,6 +263,7 @@ from orion.prime.state import (
 )
 from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
+from orion.prime.wants import without_need_offers
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     CommissionLookMoveV1,
@@ -281,6 +282,7 @@ from orion.prime.thought import (
     shown_experience_ids,
     shows_now,
     shows_organ_replies,
+    shows_needs,
     shows_want,
     summary_note,
     woke_note,
@@ -655,6 +657,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         # thought being built (set by _woke_note, cleared after the thought); ``_shown_needs``: what its frame showed.
         self._hunger_inputs: Optional[dict[str, Any]] = None
         self._hunger_error: Optional[str] = None
+        # Guard 6 (ORION_NEED_REACH_ENABLED): the open offer each need has, and since when each is over the bar. In memory only:
+        # after a restart a need waits its few minutes again.
+        self._need_offers: dict[str, str] = {}
+        self._risen_at: dict[str, datetime] = {}
         # orion-prediction GET /learning-progress (the learning need), on the hunger read's clock. Same rule as the
         # hunger read: one failure keeps the last good read, a second drops it (unknown, never flat).
         self._learning: Optional[dict[str, Any]] = None
@@ -1320,6 +1326,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
     def _hunger_on(self) -> bool:
         return bool(getattr(self.s, "PRIME_HUNGER_NEEDS_ENABLED", False))
 
+    def _need_reach_on(self) -> bool:
+        """A need can bring a want (orion/prime/wants.py). Off: no such event reaches the frame, whatever orion-durable-runs offers."""
+        return bool(getattr(self.s, "ORION_NEED_REACH_ENABLED", False))
+
     async def _read_hunger_inputs(self) -> None:
         """durable-runs GET /temporal-self/hunger?organ=prime (TemporalHungerInputsV1). A failed read keeps the last
         good one for one more read interval, then drops it: surprise and connection are then unknown (no need from
@@ -1393,7 +1403,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                       events_read=not inputs.event_mode or inputs.events is not None,
                                       hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
                                       learning_read=self._learning is not None and self._learning_error is None)
-        wake = hg.pick_wake(self._needs, self.state, now,
+        held: set[str] = set()
+        if self._need_reach_on():
+            self._need_offers = hg.offers_of_needs(self._needs, inputs.events if inputs.event_mode else None)
+            held, self._risen_at = hg.held_back(self._needs, self._need_offers, self._risen_at, now)
+        wake = hg.pick_wake(self._needs, self.state, now, held=held,
                             threshold=float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD)),
                             budget=int(getattr(self.s, "PRIME_HUNGER_DAILY_BUDGET", hg.DAILY_BUDGET)))
         if (wake.key if wake else None) != (self._wake_need.key if self._wake_need else None):
@@ -1423,7 +1437,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if self._hunger_on() or self._thought_thread is not None:
             # Guards 4 and 5: the thought counts for the budget; its content line is recorded as having fired.
             # One a ripe thread started is on the agenda's own list (8 a day), never on both.
-            self.state = hg.note_thought(self.state, started_at, self._thought_need, agenda=self._thought_thread is not None)
+            woke = self._thought_need
+            with_it = [n for n in self._needs if woke is not None and self._need_offers.get(n.key) == woke.ref]
+            self.state = hg.note_thought(self.state, started_at, woke, agenda=self._thought_thread is not None, with_it=with_it)
 
     def _pending_count(self) -> int:
         return len(self.state.pending_changes)
@@ -2540,7 +2556,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
-                                                    wants=shows_want(self.state, inputs),
+                                                    wants=shows_want(self.state, inputs), **shows_needs(self.state, inputs),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
@@ -2669,6 +2685,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                     events = FundedEventWantsV1.model_validate(events).model_dump(mode="json")
                 except Exception as exc:  # noqa: BLE001
                     events, events_err = None, f"not a funded event wants payload ({type(exc).__name__})"
+                else:
+                    events = events if self._need_reach_on() else without_need_offers(events)
             snap = PrimeSnapshotV1(binding=self._binding(body), body_ok=body is not None)
             inputs = FrameInputs(now=self.clock(), body=body, body_error=body_err, events=events,
                                  events_error=events_err, event_mode=True, bid_lane=self.s.PRIME_BID_LANE)

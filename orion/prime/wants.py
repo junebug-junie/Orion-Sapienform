@@ -9,6 +9,11 @@ given. The wake is orion/prime/hunger.py's; the two hours to decide are orion/pr
 ``dig want``, traced to that turn. So "wait" is a take-on whose ``why`` says what it waits for, and the turn stores the plan. A second
 writer in orion-mind would have to choose the head to supersede with no turn to trace it to.
 
+**A need can bring a want** (docs/superpowers/specs/2026-12-25-need-reaches-want-design.md, ORION_NEED_REACH_ENABLED). When a need
+rises, orion-durable-runs offers one held want that Orion named for it, as the same kind of event; its label says which need. When no
+held want is named for it, the event is an open need: family ``need.open``, event_ref ``need:<need>:<reach_id>``. A carry turn for it
+opens the wants and ends in one of three equal answers. The rules are orion/wants/needs.py's.
+
 **Prime never changes a want.** A concern that is dropped, or leaves undecided, leaves the want held. A finished run says that a
 reply was stored, never that the want is met.
 """
@@ -16,9 +21,10 @@ reply was stored, never that the want is met.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from orion.prime.letter_reply import DIG
+from orion.schemas.orion_want import WANT_NEEDS, need_reach_id
 
 WANT_FAMILY = "want.touched"
 WANT_REF = "want:"
@@ -26,6 +32,13 @@ WANT_REF = "want:"
 _OFFER_REF = re.compile(r"want:(want_[0-9a-f]{12}):(wantoffer_[0-9a-f]{12})")
 
 _PLAN_DUE, _TOUCHED = "your plan came due: ", "touched by "
+
+NEED_FAMILY = "need.open"
+NEED_REF = "need:"
+FOR_A_NEED = "for a need: "  # after " | " in the label of a want a need brought
+_NEED_OFFER_REF = re.compile(rf"need:({'|'.join(WANT_NEEDS)}):(needreach_[0-9a-f]{{12}})")
+_WANT_OFFER, _REACH = "wantoffer_", "needreach_"  # one reach has one 12 hex id, whichever kind of offer it became
+RISES = 20  # how many rises of one learning ref are told apart (``rise_ref``)
 
 
 def want_id_of(event_ref: Optional[str]) -> Optional[str]:
@@ -43,8 +56,106 @@ def goal_ref_of(event_ref: Optional[str]) -> Optional[str]:
 def plan_came_due(label: str) -> bool:
     """Whether an offer's label (orion/wants/offers.py ``offer_label``: the want's words, " | ", why now) says that a plan came due. The
     offer's reason is not on the wire. The first part that says why now decides, so a touch that quotes such words is still a touch."""
-    why = next((p for p in label.split(" | ")[1:] if p.startswith((_PLAN_DUE, _TOUCHED))), "")
-    return why.startswith(_PLAN_DUE)
+    return _why_now(label).startswith(_PLAN_DUE)
+
+
+def _why_now(label: str) -> str:
+    return next((p for p in label.split(" | ")[1:] if p.startswith((_PLAN_DUE, _TOUCHED, FOR_A_NEED))), "")
+
+
+# --- a need that reaches for a want ---------------------------------------------------------------------------------------
+
+
+def need_of(event_ref: Optional[str]) -> Optional[tuple[str, str]]:
+    """(need, reach id) of an open need's ref, or None for every other ref."""
+    found = _NEED_OFFER_REF.fullmatch((event_ref or "").strip())
+    return (found.group(1), found.group(2)) if found else None
+
+
+def need_offer_ref(need: str, reach_id: str, want_id: Optional[str] = None) -> str:
+    """The event_ref of a reach's offer: the want's when it brought one, else the open need's."""
+    if want_id:
+        return f"{WANT_REF}{want_id}:{_WANT_OFFER}{reach_id.removeprefix(_REACH)}"
+    return f"{NEED_REF}{need}:{reach_id}"
+
+
+def reach_id_of_offer(offer_id: str) -> str:
+    """The reach an offer of a want would come from, by its 12 hex. An offer no need made has no such row."""
+    return _REACH + offer_id.removeprefix(_WANT_OFFER)
+
+
+def is_need_offer(event: Mapping[str, Any]) -> bool:
+    """Whether a listed event came from a need: an open one, or one that brought a want (its label says so)."""
+    ref = str(event.get("event_ref") or "")
+    if ref.startswith(NEED_REF):
+        return True
+    return want_id_of(ref) is not None and _why_now(str(event.get("label") or "")).startswith(FOR_A_NEED)
+
+
+def without_need_offers(menu: Mapping[str, Any]) -> dict[str, Any]:
+    """Prime's event list with the switch off: as if no need had offered anything, the count of open events included."""
+    listed = menu.get("wants") or []
+    kept = [e for e in listed if not is_need_offer(e)]
+    gone, count = len(listed) - len(kept), menu.get("funded_open")
+    return {**menu, "wants": kept, **({"funded_open": count - gone} if gone and isinstance(count, int) else {})}
+
+
+def rise_ref(need_ref: str, rise: int) -> str:
+    """What names one rise of a need. A forecast series has one ref each time it moves, so its second rise is ``<ref>#2``."""
+    return need_ref if rise <= 1 else f"{need_ref}#{rise}"
+
+
+def offer_of(need: str, need_ref: str, events: Iterable[Mapping[str, Any]]) -> Optional[str]:
+    """The event_ref of the open offer this rise of a need already has among ``events``, or None. The reach id is a hash of the need, its
+    ref and the want, so an offer is recognised from what Prime itself reads."""
+    rises = range(1, RISES + 1) if need == "learning" else (1,)
+    for e in events:
+        ref = str(e.get("event_ref") or "")
+        if not is_need_offer(e):
+            continue
+        want_id = want_id_of(ref)
+        if any(ref == need_offer_ref(need, need_reach_id(need, rise_ref(need_ref, n), want_id), want_id) for n in rises):
+            return ref
+    return None
+
+
+def need_prompt(*, brings_want: bool, open_need: bool) -> str:
+    """Shown only while such an event is in the frame. The three answers to an open need are the turn's to give."""
+    out = ""
+    if brings_want:
+        out += """
+
+A want whose line says "for a need" came because that need of yours rose and you had named this want for it. The need is a reason
+to look at the want again, not an order. The same four answers hold."""
+    if open_need:
+        out += """
+
+An event whose id starts with need: is a need of yours that rose while no want you hold is for it. To decide on it, add it as a
+concern first. Both answers are complete:
+- take it on: one turn of your own opens your wants. In it you hold one for this need, say a new one, or say that nothing is
+  wanted. The three are equal.
+- let it go: drop the concern, with why.
+A need for connection is no order to write to Juniper."""
+    return out
+
+
+def need_carry_words(need: str, reach_id: str) -> str:
+    """The whole work of the carry turn of an open need: look at the wants, and give one of three equal answers."""
+    want = f"{DIG} want"
+    return (
+        f"This is a need, {need}, that rose while no held want was for it. The whole task is to look at what is wanted. Nothing has to "
+        "be done about the need itself, and it is no order to write to anyone.\n"
+        f"- `{DIG} wants --for {need}` lists the wants already named for it, held or not. `{DIG} wants` lists them all, and `{want} "
+        "<want_id>` opens one.\n\n"
+        "Then one of three answers. They are equal, and each is complete:\n"
+        f"- a want that is there already is for this need. It is held for it: `{want} hold <want_id> --about <ref> --for {need} --from-need "
+        f"{reach_id} --because \"<why>\"`. (`{want} refs \"<words>\"` finds what it can be about. No --about is allowed too.)\n"
+        f"- something new is wanted. It is said: `{want} \"<words>\" --because \"<why>\" --for {need} --from-need {reach_id}`.\n"
+        "- nothing is wanted. The reply says so, and nothing is stored.\n"
+        "Acting on a want is not part of this turn. A held want named for a need comes back by itself when that need rises again.")
+
+
+# --- the words for a want -------------------------------------------------------------------------------------------------
 
 
 def want_prompt(*, tells_juniper: bool) -> str:
@@ -100,4 +211,5 @@ def carry_words(want_id: str) -> tuple[str, str, str]:
     return before, first, after
 
 
-__all__ = ["WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "plan_came_due", "want_id_of", "want_prompt"]
+__all__ = ["FOR_A_NEED", "NEED_FAMILY", "NEED_REF", "WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "is_need_offer", "need_carry_words",
+           "need_of", "need_offer_ref", "need_prompt", "offer_of", "plan_came_due", "reach_id_of_offer", "rise_ref", "want_id_of", "want_prompt", "without_need_offers"]

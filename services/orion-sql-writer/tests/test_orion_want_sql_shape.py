@@ -18,6 +18,7 @@ from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1  # n
 
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_orion_want_v1.sql"
 LIFE = REPO / "services/orion-sql-db/manual_migration_orion_want_life_v1.sql"
+NEED = REPO / "services/orion-sql-db/manual_migration_orion_need_reach_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql"
 
 
@@ -86,7 +87,7 @@ def test_migration_matches_the_model_and_fits_the_allowlist():
     assert drift.auto_apply_refusals(sql, set()) == []
     rb = drift.parse_required_by(sql)
     assert rb is not None and not rb.errors
-    both = sql + LIFE.read_text(encoding="utf-8")
+    both = sql + LIFE.read_text(encoding="utf-8") + NEED.read_text(encoding="utf-8")
     for col in OrionWantEventSQL.__table__.columns:
         assert col.name in both
     assert "GRANT SELECT ON public.orion_want_event TO orion_readonly" in GRANT.read_text(encoding="utf-8")
@@ -108,6 +109,7 @@ def test_row_keeps_orions_words_exactly():
     assert row["also_supersedes"] == []
     # An event published before the life of a want has neither field, and is stored with none.
     assert row["about"] == [] and row["wait_for"] is None and row["expect"] is None
+    assert row["serves"] == [] and row["from_need"] is None
 
 
 def test_a_mark_and_a_hold_become_rows():
@@ -134,3 +136,33 @@ def test_the_migration_takes_every_action_the_schema_has():
 
     check = re.search(r"CHECK \(action IN \(([^)]*)\)", LIFE.read_text(encoding="utf-8")).group(1)
     assert set(re.findall(r"'(\w+)'", check)) == set(get_args(WantAction))
+
+
+def test_the_need_migration_is_applied_by_the_pull_and_waits_for_the_life_of_a_want():
+    import re
+
+    from orion import sql_migration_drift as drift
+    from orion.schemas.orion_want import WANT_NEEDS
+
+    sql = NEED.read_text(encoding="utf-8")
+    rb = drift.parse_required_by(sql)
+    assert rb is not None and not rb.errors
+    assert set(rb.services) == {"orion-sql-writer", "orion-hub", "orion-durable-runs", "orion-harness-governor"}
+    assert drift.auto_apply_refusals(sql, {"orion_want_event"}) == []  # nothing for a person to run
+    assert set(re.findall(r"'(\w+)'", re.search(r"CHECK \(need IN \(([^)]*)\)", sql).group(1))) == set(WANT_NEEDS)
+    # The pull's own rule: files run in the order they landed on main. While the earlier one is not applied, this one is held.
+    sys.path.insert(0, str(REPO / "scripts"))
+    import apply_post_pull_migrations as pull
+
+    life, need = (pull.Item(rel=p.name, name=p.name, text=p.read_text(encoding="utf-8")) for p in (LIFE, NEED))
+    assert pull.hold_reason(life, need) == "this file names it"
+    # Its rollback is never run by a pull.
+    rollback = NEED.with_name(NEED.stem + "_rollback.sql")
+    assert drift.is_rollback_file(rollback.name) and drift.is_destructive(rollback.read_text(encoding="utf-8"))
+
+
+def test_the_needs_a_want_is_for_become_columns():
+    ev = OrionWantEventV1(want_id="want_0123456789ab", action="spoke", words="w", because="b", status="active",
+                          at=datetime(2026, 12, 25, tzinfo=timezone.utc), serves=["connection", "learning"], from_need="needreach_0123456789ab")
+    row = orion_want_event_row(ev)
+    assert (row["serves"], row["from_need"]) == (["connection", "learning"], "needreach_0123456789ab")

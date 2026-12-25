@@ -173,6 +173,7 @@ const tick = () => new Promise(r => setTimeout(r, 0));
     text: cards.map(c => c.textContent),
     origin: cards.map(c => (find(c, "data-want-origin") || {textContent: ""}).textContent),
     history: cards.map(c => !!find(c, "data-want-history")),
+    need: cards.map(c => (find(c, "data-want-need") || {textContent: ""}).textContent),
     held: cards.map(c => (find(c, "data-want-held") || {textContent: ""}).textContent),
     story: cards.map(c => (find(c, "data-want-story") || {children: []}).children.map(x => x.textContent)),
     faded: cards.map(c => c.className.indexOf("opacity-60") >= 0),
@@ -368,3 +369,35 @@ def test_a_link_orion_made_reaches_its_want_before_its_touch_row_exists():
             "record_ref": "act:a1", "at": T + timedelta(hours=1), "stored_at": T + timedelta(hours=1)}
     (town, *_rest) = asyncio.run(wr.list_wants(_request(rows=LIFE_ROWS[:3], life={"marks": [link]})[0]))["wants"]
     assert town["story"][-1]["what"] == "linked" and "act:a1" in town["story"][-1]["text"]
+
+
+def test_a_want_a_need_reached_for_says_what_it_began_as_and_what_it_is_for():
+    rows = [LIFE_ROWS[0], {**LIFE_ROWS[1], "serves": ["connection"]}, *ROWS[:1]]
+    reaches = [{"want_id": HELD_WANT, "reach_id": "needreach_00000000000a", "need": "connection", "need_ref": "s:1", "line": "a longer quiet",
+                "reached_at": T + timedelta(hours=1), "quiet_at": T + timedelta(hours=5)}]
+    goal = {"want_id": HELD_WANT, "project_id": "proj_1", "title": "My town", "status": "active", "opened_at": T + timedelta(hours=2)}
+    body = json.loads(json.dumps(asyncio.run(wr.list_wants(_request(rows=rows, life={"reaches": reaches, "projects": [goal]})[0]))))
+    town, plain = body["wants"]
+    assert town["serves"] == ["connection"] and town["began_as"].startswith("a want said") and "a longer quiet" in town["began_as"]
+    assert [x["what"] for x in town["story"]] == ["said", "held", "need", "goal", "need quiet"]
+    assert plain["serves"] == [] and plain["began_as"] is None and plain["story"] == []
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = DRIVER.replace("__BODY__", json.dumps(body)).replace("__JS__", json.dumps(str(JS)))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert "It began as: a want said" in got["need"][0] and "For: connection (Orion's word)" in got["need"][0] and got["need"][1] == ""
+    assert any("the need went quiet 2026-12-09 20:00Z" in x for x in got["story"][0])
+
+
+def test_a_missing_need_table_is_named_on_the_status_line():
+    body = json.loads(json.dumps(_life_body(life_missing=("reaches",))))
+    assert body["notes"] == ["want_reaches_unavailable"]
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = f"const a = require({json.dumps(str(JS))}); process.stdout.write(a.statusLine({json.dumps(body)}));"
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert "Not read: reaches, so a story may be missing them." in proc.stdout, proc.stderr

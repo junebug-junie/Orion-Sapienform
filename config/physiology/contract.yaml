@@ -227,8 +227,8 @@ readers:
     note: 2026-12-16, docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md patch 3
   - module: services/orion-durable-runs/app/want_life.py
     role: bidder
-    reason: "posts the want.touched event want for a want Orion holds, when a new record touched it or its plan came due, and stores a funded offer. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again on the next pass; it never reaches Prime unfunded."
-    note: 2026-12-24, docs/superpowers/specs/2026-12-24-life-of-a-want-design.md
+    reason: "posts the want.touched event want for a want Orion holds, when a new record touched it, its plan came due, or a need Orion named it for rose, and the need.open event want for such a need with no want. Stores a funded offer. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again on the next pass; it never reaches Prime unfunded."
+    note: 2026-12-24, docs/superpowers/specs/2026-12-24-life-of-a-want-design.md; needs 2026-12-25, docs/superpowers/specs/2026-12-25-need-reaches-want-design.md
 
   # --- display: reads the state, gates nothing. ---
   - module: scripts/check_priority_one_scale.py

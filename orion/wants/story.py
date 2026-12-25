@@ -7,7 +7,9 @@ Rows are dicts with the column names of their table; a time may be a datetime or
 
 * ``fold_wants``: events -> one entry per want, with the event that counts now (its head).
 * ``held_wants``: the wants Orion holds, what each is about, and its waiting plan.
-* ``fold_story``: what was said, held, touched, offered, tried and came back, in time order.
+* ``fold_story``: what was said, held, touched, offered, tried and came back, in time order, with the needs that reached for the
+  want and the projects it became (design 2026-12-25-need-reaches-want).
+* ``serves_in_force`` / ``began_as``: the needs Orion says it is for, and what it began as.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-from orion.schemas.orion_want import WAIT_AT_PREFIX, WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH
+from orion.schemas.orion_want import WAIT_AT_PREFIX, WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH, WANT_NEEDS
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 ENDS_HOLD = frozenset({"rested", "dropped", "met"})
@@ -100,6 +102,55 @@ def fold_wants(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+# --- needs -------------------------------------------------------------------------------------
+
+def _spoke_and_held(events: Iterable[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]]]:
+    """One want's spoke event, and its newest held event."""
+    evs = sorted(events, key=_stored_key)
+    return (next((e for e in evs if e.get("action") == "spoke"), None),
+            next((e for e in reversed(evs) if e.get("action") == "held"), None))
+
+
+def serves_in_force(events: Iterable[dict[str, Any]]) -> tuple[str, ...]:
+    """The needs one want is for, in Orion's word: the newest held event's, or the spoke's when that names none."""
+    spoke, held = _spoke_and_held(events)
+    for e in (held, spoke):
+        named = {str(x) for x in as_list((e or {}).get("serves"))}
+        if named:
+            return tuple(n for n in WANT_NEEDS if n in named)
+    return ()
+
+
+def from_need_of(events: Iterable[dict[str, Any]]) -> Optional[str]:
+    """The open need one want answers: the newest held event's, else the spoke's."""
+    spoke, held = _spoke_and_held(events)
+    return str((held or {}).get("from_need") or (spoke or {}).get("from_need") or "") or None
+
+
+def began_as(events: Iterable[dict[str, Any]], reaches: Iterable[dict[str, Any]] = ()) -> Optional[str]:
+    """What the want began as, when a need is part of its story; else None. A want said before any need reached for it began as a
+    want, and this says so: only one said in answer to an open need began as that need."""
+    events, reaches = list(events), sorted(reaches, key=lambda r: as_time(r.get("reached_at")) or _EPOCH)
+    spoke, _held = _spoke_and_held(events)
+    born = str((spoke or {}).get("from_need") or "")
+
+    if born:
+        mine = next((r for r in reaches if str(r.get("reach_id")) == born), None)
+        if mine is None:
+            return f"an open need ({born}; its words could not be read)"
+        return f'the need {mine.get("need")} ({stamp(mine.get("reached_at"))}): "{_one_line(mine.get("line"))}"'
+    if not reaches:
+        return None
+    first = reaches[0]
+    how = (f"It was held later for the need {first.get('need')}" if str(first.get("reach_id")) in _answers_to(events)
+           else f"Later the need {first.get('need')} reached for it")
+    return f'a want said {stamp((spoke or {}).get("at"))}. {how} ({stamp(first.get("reached_at"))}): "{_one_line(first.get("line"))}"'
+
+
+def _answers_to(events: Iterable[dict[str, Any]]) -> set[str]:
+    return {str(e["from_need"]) for e in events if e.get("from_need")}
+
+
 # --- held --------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -112,6 +163,8 @@ class HeldWant:
     plan_event_id: Optional[str] = None
     wait_for: Optional[str] = None
     plan_at: Optional[datetime] = None
+    serves: tuple[str, ...] = ()  # the needs Orion says it is for
+    from_need: Optional[str] = None  # the open need (a reach id) it was said or held in answer to
 
     @property
     def touchable(self) -> bool:
@@ -147,7 +200,8 @@ def held_wants(events: Iterable[dict[str, Any]], offers: Iterable[dict[str, Any]
             held_at=as_time(held.get("at")),
             plan_event_id=str(plan["event_id"]) if plan else None,
             wait_for=str(plan.get("wait_for") or "") or None if plan else None,
-            plan_at=as_time(plan.get("at")) if plan else None))
+            plan_at=as_time(plan.get("at")) if plan else None,
+            serves=serves_in_force(evs), from_need=from_need_of(evs)))
     out.sort(key=lambda h: (h.held_at or _EPOCH, h.want_id))
     return out
 
@@ -158,7 +212,7 @@ def held_wants(events: Iterable[dict[str, Any]], offers: Iterable[dict[str, Any]
 class StoryLine:
     at: Optional[datetime]
     # said | changed | held | waiting | rested | met | dropped | expected | still open | touched | linked | offered |
-    # tried | came back
+    # tried | came back | need | need quiet | goal
     what: str
     text: str
     ref: str  # the row it was read from
@@ -214,6 +268,8 @@ def unmarked_touches(touches: Iterable[dict[str, Any]], marks: Iterable[dict[str
 
 def _event_text(e: dict[str, Any]) -> str:
     action, because = e.get("action"), f'because "{_one_line(e.get("because"))}"'
+    if as_list(e.get("serves")):
+        because = f"for {', '.join(map(str, as_list(e['serves'])))}; {because}"
     if action in ("spoke", "changed"):
         return f'"{_one_line(e.get("words"))}" {because}'
     if action == "held":
@@ -228,11 +284,16 @@ def _event_text(e: dict[str, Any]) -> str:
 
 def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any]] = (),
                marks: Iterable[dict[str, Any]] = (), offers: Iterable[dict[str, Any]] = (),
-               acts: Iterable[dict[str, Any]] = ()) -> list[StoryLine]:
+               acts: Iterable[dict[str, Any]] = (), reaches: Iterable[dict[str, Any]] = (),
+               projects: Iterable[dict[str, Any]] = ()) -> list[StoryLine]:
     """One want's rows -> its story, oldest first. A touch Orion marked as not about this want stays, and says so.
     An act that finished is "came back", never "met": only Orion's own met event says that. When the result is also
-    stored as a touch, the touch says it once (it is the line Orion can mark)."""
-    marks, touches = list(marks), list(touches)
+    stored as a touch, the touch says it once (it is the line Orion can mark).
+
+    ``reaches``: rows of orion_need_reach for this want, and the open need it answers. That a need went quiet is told by its time
+    alone, never as caused by the want. ``projects``: those opened from it, which are its goals."""
+    marks, touches, events = list(marks), list(touches), list(events)
+    answers_to = _answers_to(events)
     marked, stored = newest_marks(marks), {str(t.get("touch_id")) for t in touches}
     came_home = {str(t.get("record_ref")) for t in touches}
     rows: list[tuple[StoryLine, tuple]] = []
@@ -269,6 +330,15 @@ def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any
             value = a.get("outcome_value")
             add(a.get("closed_at"), None, 4, "came back",
                 note or (f"outcome {value}" if value is not None else "closed with no result"), ref)
+    for r in reaches:
+        ref, need = r.get("reach_id"), r.get("need")
+        how = "was open, and no held want was for it" if str(ref) in answers_to else "reached for this want, and brought it to Prime"
+        add(r.get("reached_at"), None, -1, "need", f'{need} {how}: "{_one_line(r.get("line"))}"', ref)
+        if r.get("quiet_at"):
+            add(r.get("quiet_at"), None, 5, "need quiet", f"{need}: the need went quiet {stamp(r['quiet_at'])}", ref)
+    for p in projects:
+        add(p.get("opened_at"), None, 3, "goal", f'the project "{_one_line(p.get("title"))}" was opened from it ({p.get("status")})',
+            p.get("project_id"))
     return [line for line, _key in sorted(rows, key=lambda r: r[1])]
 
 

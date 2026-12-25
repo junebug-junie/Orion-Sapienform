@@ -36,6 +36,7 @@ class Store:
         self.refs: list[dict] = []
         self.denied: set[str] = set()
         self.ready = True  # False: the live tables from before the migration
+        self.needs_ready = True  # False: the life of a want is live, the needs of a want are not
         self.records: set[str] = set()
 
     def publish(self, ev, *_channel) -> None:
@@ -53,10 +54,12 @@ class Store:
         if "pg_get_constraintdef" in sql:
             old = {"events": ["event_id", "want_id"], "marks": [], "projects": [], "checks": "CHECK (action IN ('spoke', 'changed', 'dropped'))"}
             new = {k: sorted(v) for k, v in W.LIFE_COLUMNS.items()} | {"checks": " ".join(f"'{a}'" for a in W.LIFE_ACTIONS)}
+            if not self.needs_ready:
+                new |= {"needs": ["event_id", "want_id"], "reaches": []}
             return json.dumps(new if self.ready else old) + "\n", 0
         if "SELECT 1 AS stored" in sql:
             return ('{"stored":1}\n' if any(f"'{r}'" in sql for r in self.records) else ""), 0
-        table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|grammar_acts|orion_project)\b", sql)
+        table = re.search(r"FROM (orion_want_touch_mark|orion_want_touch|orion_want_offer|orion_need_reach|grammar_acts|orion_project)\b", sql)
         if table and table.group(1) in self.denied:
             return f'ERROR:  relation "{table.group(1)}" does not exist', 1
         if table:
@@ -66,6 +69,9 @@ class Store:
             joined = table.group(1) == "orion_want_touch_mark" and key == "want_id"
             ids |= {r["touch_id"] for r in rows if joined and r.get("want_id") == value}
             rows = [r for r in rows if (r["touch_id"] in ids if joined else r.get(key) == value)]
+            if table.group(1) == "orion_need_reach" and key == "want_id":
+                answered = {e.get("from_need") for e in self.events if e["want_id"] == value} - {None}
+                rows += [r for r in self.life["orion_need_reach"] if r["reach_id"] in answered] if answered else []
             if "record_ref IS NOT NULL" in sql:
                 rows = [r for r in rows if r.get("record_ref")]
         elif "episode_memory_referent" in sql:
@@ -73,6 +79,9 @@ class Store:
         elif "x.action = 'held'" in sql:
             ever = {e["want_id"] for e in self.events if e["action"] == "held"}
             rows = [e for e in self.events if e["want_id"] in ever]
+        elif m := re.search(r"WHERE '(\w+)' = ANY \(x.serves\)", sql):
+            named = {e["want_id"] for e in self.events if m.group(1) in e["serves"]}
+            rows = [e for e in self.events if e["want_id"] in named]
         elif m := re.search(r"FROM orion_want_event WHERE event_id = '([^']+)'", sql):
             rows = [e for e in self.events if e["event_id"] == m.group(1)]
         elif m := re.search(r"FROM heads h WHERE h.want_id = '([^']+)'", sql):

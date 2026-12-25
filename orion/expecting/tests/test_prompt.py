@@ -116,3 +116,5 @@ def test_what_is_placed_and_its_comparison():
         (True, "much more", 0.8, ["uc_1"], ["root_1"]), (False, "as usual", 0.5, [], [])]
     assert [r.expectation_id for r in rows] == [expectation_id("run", "thing:1", p) for p in (True, False)]
     assert rows == rows_to_place(["thing:1"], ITEMS, said, plain, **kw), "a second try places the same rows"
+    silent = read_guesses(reply(("X2", "", [], "more")), ITEMS)
+    assert [r.with_picture for r in rows_to_place(["thing:1"], ITEMS, said, silent, **kw)] == [True], "silence is not stored as a comparison"

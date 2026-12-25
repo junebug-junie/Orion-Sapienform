@@ -295,6 +295,21 @@ def test_a_comparison_without_its_words_is_read_from_its_reasons_or_counted_as_u
     go(scenario)
 
 
+def test_a_comparison_by_another_model_is_not_counted_as_asked():
+    class Two(Model):
+        async def __call__(self, verb, metadata, route, **kw):
+            got = await super().__call__(verb, metadata, route, **kw)
+            return {**got, "model": f"model {len(self.calls)}"}
+
+    async def scenario(pool, saver, store, gpu, first, t):
+        rt = boot(pool, saver, store, gpu, Two({"claims": [claim()]}, guesses("more", "as usual", why=""), guesses("more", "more", why="")), Prediction(pool))
+        assert await run(rt, store, FIRST, first, t) == "completed"
+        got = (await ended(rt))["expecting"]
+        assert (got["placed"], got["compared"], got["asked"], got["plain_asked"], got["plain_unread"]) == (1, 0, 2, 0, 0)
+        await rt.close()
+    go(scenario)
+
+
 async def first_picture(pool, saver, store, gpu, first, t):
     model = Model({"claims": [claim()]})
     rt = boot(pool, saver, store, gpu, model, Prediction(pool, error=RuntimeError("no guesses in this test")))

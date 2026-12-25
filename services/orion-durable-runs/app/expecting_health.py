@@ -120,7 +120,8 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
                                "share": _share(int(claims["with_expects"]), int(claims["claims"])), "older_not_counted": int(claims["older"])},
         "score": _scores((g for g in fair if not g["orion_can_cause"]), from_reason),
         "score_orion_can_cause": _scores((g for g in fair if g["orion_can_cause"]), from_reason),
-        "word_left_out": {side: {"answers": total[f"{at}word_from_reason"], "of": total[f"{at}asked"], "share": _share(total[f"{at}word_from_reason"], total[f"{at}asked"])}
+        "word_left_out": {side: {"read_from_reason": total[f"{at}word_from_reason"], "unread": total[f"{at}unread"], "of": total[f"{at}asked"],
+                                 "share": _share(total[f"{at}word_from_reason"] + total[f"{at}unread"], total[f"{at}asked"])}
                           for side, at in (("with_picture", ""), ("without", "plain_"))},
         "left_out_thin": sum(g["with_picture"] for g in known) - sum(g["with_picture"] for g in fair),
         "word_against_its_reason": {"first_time": total["contradicted"], "after_asking_again": total["contradicted_left"],
@@ -152,7 +153,7 @@ def bad_signs(got: Mapping[str, Any]) -> list[str]:
     for side, words in (("with_picture", "with the picture"), ("without", "without it")):
         left = got["word_left_out"][side]
         if left["of"] >= ENOUGH_ASKED and left["share"] > NO_WORD_MAX:
-            out.append(f"Over half of the answers {words} left their word out. Look at how the guess is asked: a pair with one such side is not scored.")
+            out.append(f"Over half of the answers {words} had no word that could be read. Look at how the guess is asked: a pair with one such side is not scored.")
     n = sum(answers.values())
     if n >= ENOUGH_ANSWERS and (answers["bad_luck"] + answers["not_answered"]) / n >= SHRUGGED_MAX:
         out.append("Nearly all misses end as bad luck or not answered. Fix the miss text.")

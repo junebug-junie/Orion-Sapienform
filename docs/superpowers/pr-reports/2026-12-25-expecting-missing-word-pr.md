@@ -59,7 +59,7 @@ The reply reader (`orion/expecting/prompt.py`) and two counters in orion-durable
 
 - Added to `detail.expecting` of the run's last event: `word_from_reason`, `word_from_reason_ids`, and for the reply without the picture `plain_asked`, `plain_unread`, `plain_word_from_reason`
 - Added to the health page's `expecting`: `word_left_out` (for each reply, with its total), `word_against_its_reason.could_not_be_checked`, `score.one_word_from_a_reason`, `claims_that_expect.older_not_counted`
-- Behavior changed: a pair where only one side's word came from its reason is shown apart and is out of `score.against_no_picture`; `unread` is about the reply with the picture only; `as_usual` leaves out things the model did not answer
+- Behavior changed: a thing the comparison did not answer gives no stored row (it was stored as "as usual"); a pair where only one side's word came from its reason is shown apart and is out of `score.against_no_picture`; `unread` is about the reply with the picture only; `as_usual` leaves out things the model did not answer
 - Compatibility notes: runs from before this read as 0
 
 ## Env/config changes
@@ -71,7 +71,7 @@ None.
 ```text
 pytest -q orion/expecting orion/understanding: 423 passed
 On a throwaway Postgres 16, services/orion-durable-runs:
-  tests/test_expecting_postgres.py test_expecting_health.py test_expecting_threads_postgres.py test_expecting_end_to_end_postgres.py: 35 passed
+  tests/test_expecting_postgres.py test_expecting_health.py test_expecting_threads_postgres.py test_expecting_end_to_end_postgres.py: 36 passed
 ```
 
 The whole orion-durable-runs folder was not run here. CI runs its own set.
@@ -132,6 +132,15 @@ Orion's second review, fixed here:
   - Fix: each reply has its own count and total, and the health page warns when over half of the words are missing, from 40 answers.
 - Finding: a slow settler would show up in the end-to-end test as a wrong list.
   - Fix: the test says so.
+
+Orion's third review, fixed here:
+
+- Finding: a thing the comparison left out was stored as "as usual" and scored against the picture.
+  - Fix: it gives no row, so no pair.
+  - Evidence: `test_what_is_placed_and_its_comparison`
+- Finding: a comparison thrown away because another model answered counted as 8 asked and none missing. Unread answers also made the missing-word share look calm.
+  - Fix: the first is not counted as asked. Unread answers count in that share.
+  - Evidence: `test_a_comparison_by_another_model_is_not_counted_as_asked`, `test_a_pair_with_one_word_from_a_reason_is_shown_apart_and_decides_nothing`
 
 ## Restart required
 

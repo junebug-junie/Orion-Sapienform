@@ -203,7 +203,9 @@ def choose(guesses: Guesses, items: Sequence[ExpectationMenuItemV1], roots: Mapp
 
 def rows_to_place(keys: Sequence[str], items: Sequence[ExpectationMenuItemV1], with_picture: Guesses, without: Optional[Guesses], *,
                   run_id: str, version_id: str, roots: Mapping[str, str], at: datetime) -> list[MindExpectationV1]:
-    """The chosen guesses and, for the same things, what the model said without the picture. The comparison may be "as usual"."""
+    """The chosen guesses and, for the same things, what the model said without the picture. The comparison may be "as usual".
+
+    A comparison that said nothing readable about a thing gives no row: silence is not "as usual"."""
     item_of = {i.key: i for i in items}
     out = []
     for key in keys:
@@ -211,6 +213,8 @@ def rows_to_place(keys: Sequence[str], items: Sequence[ExpectationMenuItemV1], w
             if said is None:
                 continue
             guess, item = said.by_key[key], item_of[key]
+            if guess.unread:
+                continue
             ids = list(guess.claim_ids) if shown else []
             out.append(MindExpectationV1(
                 expectation_id=expectation_id(run_id, key, shown), version_id=version_id, run_id=run_id, with_picture=shown, claim_ids=ids,

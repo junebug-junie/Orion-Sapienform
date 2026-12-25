@@ -198,8 +198,9 @@ def expecting_nodes(deps: Optional[ExpectingDeps], admission: AdmissionDeps, *, 
                              roots=got["roots"], at=admission.now())
         counts = dict(asked=len(items), as_usual=sum(g.word == "as usual" and not g.unread for g in shown.by_key.values()),
                       unread=shown.unread, word_from_reason=shown.from_reason,
-                      # The reply without the picture has its own counts. One that could not be read at all is unread throughout.
-                      plain_asked=len(items), plain_unread=said["unread"] if said["unread"] is not None else plain.unread if plain else 0,
+                      # The reply without the picture has its own counts. One that could not be read at all is unread
+                      # throughout. One by another model is not compared, so it was not asked.
+                      plain_asked=len(items) if plain or said["unread"] else 0, plain_unread=said["unread"] if said["unread"] is not None else plain.unread if plain else 0,
                       plain_word_from_reason=plain.from_reason if plain else 0,
                       word_from_reason_ids=[r.expectation_id for r in rows if (shown if r.with_picture else plain).by_key[r.item.key].from_reason],
                       contradicted=said["was"], contradicted_left=left, chosen=len(chosen))

@@ -58,6 +58,7 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
       - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
       - "orion/attention/tests/test_win_*.py"
@@ -298,6 +299,7 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
       - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
       - "orion/attention/tests/test_win_*.py"

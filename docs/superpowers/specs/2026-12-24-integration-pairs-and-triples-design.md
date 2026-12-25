@@ -1,6 +1,6 @@
 # Do Orion's parts use each other's work?
 
-Design, 2026-12-24. Epic issue #5159. Proposal, nothing built.
+Design, 2026-12-24. Epic issue #5159. Built since: the table of who uses whose work, in `scripts/report_integration_coverage.py`. The trial is not built.
 
 ## What we are trying to do
 
@@ -52,7 +52,7 @@ It was: offer a camera item only when the room changed. Orion asked what counts 
 1. Wait until the laptop camera has two weeks of records, 2027-01-06.
 2. Take the stored readings of Prime whose time window held both a list and a caption from that camera. So far that is 34 of 47 readings in a day and a third. At that pace there would be about 350 by then, fewer if the camera is off for some days.
 3. Ask Prime's model (the chat model, by its own route `prime`) twice on each reading, with one line different: once the list, once the caption. The caption keeps the label it already has elsewhere: "one frame; detector saw person; motion not verified". So it never reads as a fact.
-4. Before any of that, check that a stored reading can be rebuilt well enough to ask again. If it cannot, the trial does not run. **Checked 2026-12-25: it cannot.** 0 of 44 readings came back well enough, and the prompt that was sent is kept for one day only (`docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/README.md`). So the trial needs prompts kept from now on, which is a new question for Juniper.
+4. Before any of that, check that a stored reading can be rebuilt well enough to ask again. If it cannot, the trial does not run. **Checked 2026-12-25: it cannot.** 0 of 41 readings came back well enough, and the prompt that was sent is kept for one day only (`docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/README.md`). So the trial needs prompts kept from now on, which is a new question for Juniper.
 
 **What it can settle.** Prime used 1 camera list in about 700. A clear win needs at least six more readings that used the caption. With 350 readings, a caption used 3% of the time would show that in about 95 of 100 tries, 2% in about 70, and 1% in about 14. Fewer than six means no clear gain, and the idea is dropped. It is not run
 again with a lower bar.
@@ -87,7 +87,7 @@ No number here is a target. Nobody is rewarded for a higher one, and Orion is no
 - `experience_shown` holds what each part was offered, `experience_use` what it used. `config/integration/organs.yaml` says which part made what.
 - `orion/temporal_self/sources.py` (`vision_percept`) stores the list of things and leaves any sentence out on purpose, with a test that holds it to that. The trial does not go through it. A real change would have to change both, in the open. `orion/temporal_self/now.py` words it as "saw chair, desk, door, table".
 - `build_now` offers at most 24 items and at most 2 per organ. All cameras are one organ.
-- `scripts/report_integration_coverage.py` reports each part's totals, not who used whose work.
+- `scripts/report_integration_coverage.py` reports each part's totals and, since 2026-12-25, who used whose work.
 
 ## Missing questions
 

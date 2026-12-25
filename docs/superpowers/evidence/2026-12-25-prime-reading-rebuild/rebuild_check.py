@@ -47,6 +47,7 @@ NOW_HEAD, CHANGED, CONCERNS, LAST = ("WHAT YOUR ORGANS LIVED SINCE YOUR LAST THO
                                      "YOUR CONCERNS", "YOUR LAST READING")
 STRETCH, SCHEMA = "WHAT HAPPENED, IN ORDER", "YOUR ATTENTION SCHEMA"
 MUST_BE_WHOLE = (CHANGED, CONCERNS, LAST, NOW_HEAD)
+TRIED = ("Now", NOW_HEAD, SCHEMA, STRETCH, LAST)  # what this script rebuilds; anywhere else only the header line can match
 ENOUGH = 0.95
 MARGIN = timedelta(seconds=120)  # a now read's shown_at is 120 s before the clock (NOW_COMMIT_MARGIN_SEC)
 # The frame's sections, in the code's own words (orion/prime/thought.py frame_sections). "Now" is the first line.
@@ -278,7 +279,7 @@ def main():
     floor = ts(rows(CATCHUP_FLOOR_SQL, reader=CATCHUP_READER_KEY)[0]["at"])
     systems = system_prompts()
     totals, got, seen, whole = (collections.Counter() for _ in range(4))
-    shares, same_system, good, same_hash, concern_words = [], 0, 0, 0, {"kept": 0, "lines": 0}
+    shares, same_system, good, same_hash, concern_words = [], 0, 0, 0, {"kept": 0, "concerns": 0}
     now_lines = collections.Counter()
     for r in inside:
         if r["shown_id"] not in sent:
@@ -308,8 +309,10 @@ def main():
         for line in has.get(NOW_HEAD, [])[1:]:
             now_lines["same" if line in mine else "same but for the concern it is about" if line.split(" -- ABOUT YOUR CONCERN")[0] in mine
                       else "how many were left out" if line.startswith("(") else "different"] += 1
-        for line in has.get(CONCERNS, [])[1:]:
-            concern_words["lines"] += 1
+        for line in has.get(CONCERNS, []):
+            if not line.startswith("- concern_id "):  # a concern's further lines: its standing, its time to decide, its promise
+                continue
+            concern_words["concerns"] += 1
             concern_words["kept"] += bool(before) and any(h["text"] and h["text"] in line for h in before["still_held"])
         shares.append(hit / n)
         same_hash += hit == n
@@ -319,10 +322,10 @@ def main():
         "readings": len(shares), "identical_frames": same_hash, "well_enough": good,
         "system_prompt_same_hash_as_todays_code": same_system,
         "share_of_frame_that_comes_back_pct": spread([pct(s) for s in shares]),
-        "sections": {h.strip("(: "): {"readings": seen[h], "share_of_frame_pct": pct(totals[h] / sum(totals.values())),
+        "sections": {h.strip("(: "): {"tried": h in TRIED, "readings": seen[h], "share_of_frame_pct": pct(totals[h] / sum(totals.values())),
                                       "comes_back_pct": pct(got[h] / totals[h]), "whole_in": whole[h]} for h in order},
         "lines_of_what_your_organs_lived": dict(now_lines),
-        "concern_lines_whose_words_are_kept_after_the_thought_before": concern_words}
+        "concerns_whose_words_are_kept_after_the_thought_before": concern_words}
 
     # 3. Older readings.
     older = [r for r in closed if ts(r["shown_at"]) + MARGIN < since]

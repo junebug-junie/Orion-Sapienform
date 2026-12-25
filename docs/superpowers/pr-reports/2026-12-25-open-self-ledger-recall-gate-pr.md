@@ -121,14 +121,7 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
 
 ## Restart required
 
-After merge, Juniper's yes, then the usual recall rebuild:
-
-```bash
-# name the services, what stops, and for how long, then:
-# ORION_DEPLOY_ASK="<that>" <deploy command>
-```
-
-No restart from this session.
+No restart from this session. After merge, recall needs a recreate so the read-only self mount and the two new keys reach the container. That deploy waits for Juniper.
 
 ## Risks / concerns
 

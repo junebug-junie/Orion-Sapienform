@@ -15,6 +15,7 @@ import asyncio
 import fcntl
 import os
 import socket
+import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -35,24 +36,29 @@ PRODUCER_VERSION = "ladder-watch-record/1"
 PUBLISH_TIMEOUT_SEC = 10.0
 BUS_URL_KEY = "ORION_BUS_URL"
 RUN_SEQ_FILE = "run_seq"
+MAX_RUN_SEQ = 2**31 - 1  # the column is an integer; a bigger number would lose every row
 
 
 def next_run_seq(state_dir: str) -> int:
-    """Count this run on the host. Raises when the counter cannot be used.
+    """Count this run on the host. Raises when the counter cannot be used, and then leaves it as it was.
 
-    A missing file starts at 1. A file that is not a number raises: starting over would hide the loss.
+    A missing file starts at 1. A file that is empty or not a number raises: starting over would hide the
+    loss. The new number replaces the file in one step, so a full disk or a kill cannot empty it.
     """
     os.makedirs(state_dir, exist_ok=True)
-    with open(Path(state_dir) / RUN_SEQ_FILE, "a+", encoding="utf-8") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        fh.seek(0)
-        text = fh.read().strip()
-        seq = (int(text) if text else 0) + 1
-        if seq < 1:
+    path = Path(state_dir) / RUN_SEQ_FILE
+    with open(f"{path}.lock", "a", encoding="utf-8") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        text = path.read_text(encoding="utf-8").strip() if path.exists() else "0"
+        seq = int(text) + 1
+        if not 1 <= seq <= MAX_RUN_SEQ:
             raise ValueError(f"run counter holds {text!r}")
-        fh.seek(0)
-        fh.truncate()
-        fh.write(f"{seq}\n")
+        fresh = Path(f"{path}.new")
+        with open(fresh, "w", encoding="utf-8") as fh:
+            fh.write(f"{seq}\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(fresh, path)
     return seq
 
 
@@ -171,6 +177,8 @@ def record(
         said = f"run_seq={seq}"
     except Exception as exc:  # noqa: BLE001 - an uncounted row is better than no row
         seq, said = None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
+        print(f"LADDER WATCH COUNTER FAILED: {exc.__class__.__name__}: {exc}. "
+              "Rows have no run_seq until it is fixed, so a lost row cannot be seen.", file=sys.stderr)
     try:
         row = build_watch_run(report, checked_at, seq)
         bus_url = read_bus_url(repo)

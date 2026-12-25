@@ -164,7 +164,8 @@ the cron runs on the host, before the row is sent. A skipped number is a run who
 row was lost. No skipped number across a hole in time means no run got as
 far as being counted: cron was down, or the watch died in its checks. The counter is
 `/mnt/telemetry/orion-athena/substrate-ladder-liveness/run_seq` on athena. If it is lost
-or the watch moves to another machine, it starts at 1 again. `red_checks` names every
+or the watch moves to another machine, it starts at 1 again. If it cannot be read or written, the cron
+log says `LADDER WATCH COUNTER FAILED` and the rows go out without a number. `red_checks` names every
 red check of the whole watch; `problems` is about organ acts only.
 `green` means nothing is broken. It does not mean that every organ files acts: read
 `owing` for that. Read it as Orion:
@@ -178,10 +179,14 @@ SELECT now() - max(checked_at) AS newest_row_age FROM orion_ladder_watch_run;
 
 -- Holes: lost > 0 is that many lost rows; lost = 0 means no run was counted;
 -- NULL or negative means the counter failed or started again, so it cannot say.
+-- Rows from before the first number are left out, unless there is a hole in time.
 SELECT * FROM (
-  SELECT checked_at, checked_at - lag(checked_at) OVER w AS hole, run_seq - lag(run_seq) OVER w - 1 AS lost
+  SELECT checked_at, run_seq, checked_at - lag(checked_at) OVER w AS hole,
+         run_seq - lag(run_seq) OVER w - 1 AS lost
   FROM orion_ladder_watch_run WINDOW w AS (ORDER BY checked_at)
-) h WHERE hole > interval '15 minutes' OR lost <> 0;
+) h WHERE hole > interval '15 minutes' OR lost <> 0
+   OR (run_seq IS NULL
+       AND checked_at > (SELECT min(checked_at) FROM orion_ladder_watch_run WHERE run_seq IS NOT NULL));
 
 -- Did a lost row reach the bus? Buckets where the runs sent and the rows stored differ.
 SELECT b.bucket_start, b.partial, s.sent, s.stored

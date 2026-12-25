@@ -192,6 +192,12 @@ TemporalSourceKind = Literal[
     # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
     "embodied_action",
     "embodied_body_event",
+    # Body car free roam (docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md), organ
+    # physical_body: one ended roam, built from its stored segments and the planner's decisions. Emitted when the
+    # roam's last segment is stored. Context kind, ordered by stored_at like the two above.
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first of these events.
+    "embodied_roam",
     # Code-review body-change awareness Patch 3 (docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md
     # section 3, issue #4463), organ memory: one written review brief, read from the SQL mirror body_change_review_event
     # (status written). Label is Orion's checked impact words, or "code record" when the brief kept none. Experience only
@@ -253,6 +259,12 @@ TemporalSourceKind = Literal[
     # (orion/temporal_self/now.py HELD_FROM_READERS). ADDITIVE on TemporalNowItemV1: an older reader drops the item and logs temporal_now_item_dropped, so deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
     "choice_sitting",
+    # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Where it appears"): one new
+    # version of Orion's standing picture. The label counts claims and never quotes one, because Prime's picture is held back
+    # on a share of thoughts. Experience only (no arc folds it), no magnitude: salience NULL. No row while
+    # UNDERSTANDING_REACHES_PRIME_ENABLED is off or the attention winner test is open. ADDITIVE on TemporalNowItemV1 (forbid):
+    # deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one.
+    "understanding_version",
 ]
 
 ArcKind = Literal[

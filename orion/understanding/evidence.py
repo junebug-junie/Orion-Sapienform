@@ -81,6 +81,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "visual_run": _NONE,  # renders as "visual run" until issue #3892 gives it words
     "embodied_action": EvidenceRule("template", ("status",)),
     "embodied_body_event": EvidenceRule("template", ("kind",)),
+    "embodied_roam": EvidenceRule("template", ("ended_reason",)),
     # body and reliability
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
@@ -106,6 +107,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
+    "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "reverie_chain", "expectation_verdict",  # retired
 })
 
@@ -193,7 +195,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     """The words of one stored event, and whether they can support a claim.
 
     ``body`` is the row the caller read by ``source_ref`` for a ``body`` kind: {prompt, response}, {statement, invalid_at},
-    {body} or {per_prior}. For an exploration_finding: {words}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
+    {body} or {per_prior}. For an exploration_finding: {words}. For an ``arousal_transition`` it may be {shift}. The caller checks
+    ALLOWED_KINDS first; a kind with no rule raises KeyError."""
     kind = str(event["source_kind"])
     rule = EVIDENCE_RULES[kind]
     payload = event_payload(event)
@@ -216,6 +219,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("fields_missing")  # a label does not make up for it: "room presence None -> home" can be a label too
     if rule.source == "label" and rule.fields:
         text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
+    if kind == "arousal_transition" and (shift := _clean((body or {}).get("shift"))):
+        text = f"{text} | {shift}"  # only when AROUSAL_SPELL_UNDERSTANDING_ENABLED: orion/feeling/shift.py
     if rule.source == "body":
         words = _BODY_WORDS[kind](body or {})
         if not any(ch.isalpha() for ch in words):

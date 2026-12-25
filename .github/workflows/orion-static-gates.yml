@@ -97,7 +97,7 @@ jobs:
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
       - name: Body car move verb has no caller yet
-        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py tests/test_body_roam_verb_has_one_caller.py -q -p no:cacheprovider
 
       # Issue #3944: outreach timed on the served forecast would train its own trigger. A new reader must be explained.
       - name: Reachable forecast readers are explained
@@ -348,7 +348,7 @@ jobs:
       - name: Integration gate (every producer of Orion experience registered or exempt with a reason)
         run: |
           python scripts/check_integration_seam.py --require-base
-          python -m pytest tests/test_check_integration_seam.py tests/test_report_integration_coverage.py -q -p no:cacheprovider
+          python -m pytest tests/test_check_integration_seam.py tests/test_report_integration_coverage.py tests/test_mind_map.py -q -p no:cacheprovider
           # Integration patch 3 follow-on: the weekly now ablation eval's harness (offline lane: fixtures + stub).
           python -m pytest orion/integration/evals -q -p no:cacheprovider
           python -m orion.integration.evals.run_now_ablation_eval --offline

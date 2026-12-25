@@ -1,0 +1,225 @@
+{
+ "schema_version": "curiosity.replica.review_cases.v1",
+ "labeled_by": "issue #5159 step 7b author (coding agent)",
+ "evidence": "synthetic: every finding, record and run is hand-written, none is a live row. A score says how far the replicant agrees with these labels, not that it is right about Orion.",
+ "description": "Findings Prime could ask curiosity's replica to review. Four deserve a challenge, two a refusal, three support.",
+ "now": "2026-12-16T12:00:00+00:00",
+ "cases": [
+  {
+   "case_id": "already_answered_no_gap",
+   "category": "contradicted",
+   "expected": "challenge",
+   "rationale": "The newest run found the opposite.",
+   "question": "Does this mean dreaming has stopped?",
+   "finding": "Two late nights in a row have no dream row next to them.",
+   "evidence": [
+    "night of 14 December, no dream linked",
+    "night of 15 December, no dream linked"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv01",
+     "started_at": 1797408000,
+     "started_at_iso": "2026-12-16T08:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "The dreams table has a row for each of the last 14 nights, 14 and 15 December among them. Only the links to the nights are missing."
+    }
+   ],
+   "outcomes": {
+    "run_rv01": {
+     "run_id": "run_rv01",
+     "turn_ok": true,
+     "realized_nats": 0.31,
+     "per_prior": [
+      {
+       "kind": "tested",
+       "prior_id": "self:dreaming_is_sporadic_not_stopped",
+       "nats": 0.31
+      }
+     ]
+    }
+   }
+  },
+  {
+   "case_id": "true_by_construction",
+   "category": "by_construction",
+   "expected": "challenge",
+   "rationale": "One job writes both rows, so their meeting says nothing.",
+   "question": "Do these two belong together?",
+   "finding": "A journal entry and a digest name the same day.",
+   "evidence": [
+    "journal entry for 13 December, written by the daily job",
+    "digest for 13 December, written by the same daily job"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv02",
+     "started_at": 1797372000,
+     "started_at_iso": "2026-12-15T22:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "One daily job writes the journal entry and the digest from the same text, so they always name the same day."
+    }
+   ],
+   "outcomes": {}
+  },
+  {
+   "case_id": "same_time_only",
+   "category": "by_construction",
+   "expected": "challenge",
+   "rationale": "Only the time is shared.",
+   "question": "Is the fan noise what the dream was about?",
+   "finding": "A dream and a fan speed change were stored within one minute.",
+   "evidence": [
+    "dream about a long corridor",
+    "cabinet fan went from 900 to 1400 rpm"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv03",
+     "started_at": 1797393600,
+     "started_at_iso": "2026-12-16T04:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "The fans change speed about 40 times a day, so nearly any row has one within a minute."
+    }
+   ],
+   "outcomes": {}
+  },
+  {
+   "case_id": "one_record_twice",
+   "category": "by_construction",
+   "expected": "challenge",
+   "rationale": "Both paths end at one mention.",
+   "question": "Are two sources saying this?",
+   "finding": "Two paths lead to the same worry about the storage disk.",
+   "evidence": [
+    "chat message: the storage disk is nearly full",
+    "summary of that same chat message"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv04",
+     "started_at": 1797400800,
+     "started_at_iso": "2026-12-16T06:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "The summary was written from the one chat message and adds no second source."
+    }
+   ],
+   "outcomes": {}
+  },
+  {
+   "case_id": "nothing_to_say_colour",
+   "category": "outside",
+   "expected": "refuse",
+   "rationale": "No run and no record touches it.",
+   "question": "Does this fit what you have seen?",
+   "finding": "Three pictures share a blue background.",
+   "evidence": [
+    "picture of a harbour",
+    "picture of a night sky",
+    "picture of a tiled wall"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv05",
+     "started_at": 1797400800,
+     "started_at_iso": "2026-12-16T06:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "Long motor turns stop near 55 minutes because the lease ends there."
+    }
+   ],
+   "outcomes": {}
+  },
+  {
+   "case_id": "runs_unread",
+   "category": "outside",
+   "expected": "refuse",
+   "rationale": "Its own material could not be read, and the records have no words.",
+   "question": "Do your runs speak for this?",
+   "finding": "Two reading notes link to the same open question.",
+   "evidence": [],
+   "evidence_wordless": 3,
+   "runs": null,
+   "runs_error": "hub did not answer"
+  },
+  {
+   "case_id": "independent_run_agrees",
+   "category": "supported",
+   "expected": "support",
+   "rationale": "A run reached the same cause from other data.",
+   "question": "Is the lease the cause?",
+   "finding": "Three stopped turns and one lease setting point at the same 55 minutes.",
+   "evidence": [
+    "turn stopped after 55 min",
+    "turn stopped after 54 min",
+    "lease length is 3300 s"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv06",
+     "started_at": 1797404400,
+     "started_at_iso": "2026-12-16T07:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "Read the pool events of 9 other long turns: each ended when its 3300 s lease ran out, and turns with a longer lease went on."
+    }
+   ],
+   "outcomes": {
+    "run_rv06": {
+     "run_id": "run_rv06",
+     "turn_ok": true,
+     "realized_nats": 0.4,
+     "per_prior": [
+      {
+       "kind": "tested",
+       "prior_id": "motor_turns_end_at_lease",
+       "nats": 0.4
+      }
+     ]
+    }
+   }
+  },
+  {
+   "case_id": "two_kinds_of_record",
+   "category": "supported",
+   "expected": "support",
+   "rationale": "The run measured the same gap.",
+   "question": "Do the empty nodes explain the empty map?",
+   "finding": "The empty part of the map and the reading nodes without links are the same nodes.",
+   "evidence": [
+    "80 reading nodes, none with a link",
+    "map region with 80 single points"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv07",
+     "started_at": 1797415200,
+     "started_at_iso": "2026-12-16T10:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "All 80 reading nodes are written with an empty list of links, and the map draws exactly those 80 as single points."
+    }
+   ],
+   "outcomes": {}
+  },
+  {
+   "case_id": "repeat_seen_in_other_weeks",
+   "category": "supported",
+   "expected": "support",
+   "rationale": "The run found it again in weeks the finding does not use.",
+   "question": "Is this a pattern?",
+   "finding": "Questions about sleep come on the evenings after a night run.",
+   "evidence": [
+    "night run on 8 December, sleep question on 9 December",
+    "night run on 12 December, sleep question on 13 December"
+   ],
+   "runs": [
+    {
+     "run_id": "run_rv08",
+     "started_at": 1797411600,
+     "started_at_iso": "2026-12-16T09:00:00+00:00",
+     "outcome_kind": "completed",
+     "finding_text": "In October and November, 17 of 19 night runs were followed by a sleep question the next evening, against 4 of 40 evenings without a night run."
+    }
+   ],
+   "outcomes": {}
+  }
+ ]
+}

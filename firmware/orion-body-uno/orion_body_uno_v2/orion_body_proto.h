@@ -11,8 +11,8 @@
 //     stop
 //     m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>
 //   Uno -> Pi
-//     boot orion-body-uno v2.0 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
-//     hello proto=2 fw=v2.0 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
+//     boot orion-body-uno v2.1 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
+//     hello proto=2 fw=v2.1 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
 //     ok stop
 //     ack m <seq> <cmd_id> <left> <right> <ttl_ms>
 //     nak m <seq> <cmd_id> <parse|no_session|session|estop|replay|range>
@@ -26,6 +26,10 @@
 //   * Pi motion needs "hello" first for the current session.
 //   * seq must strictly increase within a session (replay / duplicate refused).
 //   * Speeds and TTL are range-checked; out of range is refused, never clamped.
+//     v2.1: the speed cap is the full analogWrite range (255). v2.0 capped at
+//     120, and full stick at 120 barely moved the car (2026-12-25). The Pi
+//     reads the cap from the fw version in the hello reply. The RC sticks
+//     have their own scale, RC_MAX_SPEED (180).
 //   * Commands expire at their TTL; expiry -> stop.
 //   * RC sticks outside the deadzone always win and clear any Pi command.
 //   * E_STOP latched (fitted sense only) -> STBY low, Pi command cleared,
@@ -43,8 +47,15 @@
 namespace obp {
 
 static const int PROTO_VERSION = 2;
-static const char FW_VERSION[] = "v2.0";
-static const int MAX_SPEED = 120;
+static const char FW_VERSION[] = "v2.1";
+// Raw analogWrite value. v2.0 was 120. The Pi runtime keeps 120 for a v2.0 Uno.
+static const int MAX_SPEED = 255;
+// Full RC stick, as a raw analogWrite value. Its own number, not MAX_SPEED:
+// what the Pi may ask for and what the remote gives are set apart.
+// v2.0 was 120, and Juniper reported that full stick "barely moved" the car
+// (2026-12-25), so v2.1 gives 180. UNVERIFIED on the car until it is flashed
+// and driven.
+static const int RC_MAX_SPEED = 180;
 static const long MIN_TTL_MS = 100;
 static const long MAX_TTL_MS = 1000;
 static const int CMD_ID_MAX = 16;
@@ -223,7 +234,7 @@ inline void handle_line(State &s, const char *line_in, uint32_t now_ms, char *ou
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// One control-loop step. steer/throttle are already scaled to +-MAX_SPEED
+// One control-loop step. steer/throttle are already scaled to +-RC_MAX_SPEED
 // with deadzone applied; rc_lost when either pulse is missing/out of range.
 inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_ms) {
   if (rc_lost) { steer = 0; throttle = 0; }
@@ -251,8 +262,8 @@ inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_m
   }
   if (rc_active) {
     clear_pi(s);
-    s.left = clampi(throttle + steer, -MAX_SPEED, MAX_SPEED);
-    s.right = clampi(throttle - steer, -MAX_SPEED, MAX_SPEED);
+    s.left = clampi(throttle + steer, -RC_MAX_SPEED, RC_MAX_SPEED);
+    s.right = clampi(throttle - steer, -RC_MAX_SPEED, RC_MAX_SPEED);
     s.mode = MODE_RC;
     return;
   }

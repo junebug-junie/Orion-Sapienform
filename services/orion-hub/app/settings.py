@@ -1241,6 +1241,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_FOCUS_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_FOCUS_ENABLED"
     )
+    # A curiosity run that began from a reverie question may end in one card for Juniper, at most one a day
+    # (scripts/curiosity_ask_juniper.py). Off = no run is told it can ask and no card opens; answers to cards
+    # already opened still come back.
+    HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
+    )
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
@@ -1408,8 +1414,8 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition with change_note and structured cite checks; anatomy.made_of writes self:body.
-    # Off parks self.now (never picked) and leaves the last self:definition current.
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.made_of
+    # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )
@@ -1993,6 +1999,12 @@ class Settings(BaseSettings):
     # Production sets this to the Hermes Pi's address.
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+    # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
+    # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
+    # for GET /api/embodiment/camera.jpg and /nav.
+    HUB_BODY_RETINA_URL: str = Field(
+        default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
     )
 
     @model_validator(mode="after")

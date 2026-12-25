@@ -340,6 +340,13 @@ class Settings(BaseSettings):
     # without it in this sitting (orion.attention.world_first.play_hunger, tau PLAY_HUNGER_TAU_SEC), not on the
     # top tenth of its own week; a win resets it. false = the band rule exactly. Ships on (Juniper's rule).
     attention_world_play_hunger_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_HUNGER_ENABLED")
+    # Mind design step 5 (orion/attention/reactions.py): what an organ or replicant made of a thought that won attention
+    # competes as one candidate, thought:reaction, and names the thought it answers. OFF until Juniper says yes, and
+    # never on during an attention winner test: it adds a source to the contest. Needs the 2026-12-24 read grant. false = not read.
+    attention_reactions_enabled: bool = Field(False, alias="ATTENTION_REACTIONS_ENABLED")
+    # Mind design step 6 (orion/feeling/shift.py): while Orion has been strained or engaged for longer than is usual for
+    # them, a source that is only "high" for itself does not get in. OFF for the same reason. false = not read.
+    arousal_spell_attention_enabled: bool = Field(False, alias="AROUSAL_SPELL_ATTENTION_ENABLED")
     # Event-written body nodes (glossary semantics: one reading per event,
     # carried forward) compete only for 300 s after the event that wrote
     # them, fading in rank (orion.attention.world_first.
@@ -747,10 +754,12 @@ class Settings(BaseSettings):
     # baseline row) but feeding no node: neither the room node nor the
     # walkway node (2026-10-17, the Ring doorbell -- event bursts would
     # overwrite the walkway node's score and warm-up count). Checked before
-    # the walkway list. compose's ${...:-doorbell} turns an empty value back
-    # into "doorbell"; set a name no camera uses (e.g. "none") to disable.
+    # the walkway list. compose's ${...:-doorbell,body_car} turns an empty
+    # value back into the default; set a name no camera uses (e.g. "none") to
+    # disable. body_car (2026-12-25): the roaming car's own view. Its scene
+    # changes because Orion drives, so it must not read as a change in the room.
     perception_log_only_stream_ids: str = Field(
-        "doorbell", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
+        "doorbell,body_car", alias="SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS"
     )
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.

@@ -23,9 +23,10 @@ from zoneinfo import ZoneInfo
 
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
+from orion.prime.agenda_acts import work_ran
 from orion.prime.found import split_found
 from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
-from orion.prime.state import COULD_NOT_END, UNDECIDED_END
+from orion.prime.state import COULD_NOT_END, UNCONFIRMED, UNDECIDED_END
 from orion.prime.wake import split_wake
 from orion.schemas.orion_day import (
     BuiltDayV1, OrionDayMaterialV1, PrimeDayV1, PrimeEventDayV1, PrimeThoughtDayV1, ReminiscenceDayV1,
@@ -53,22 +54,24 @@ PROMISE_CHARS = 600  # orion/prime/state.py PROMISE_TEXT_CAP
 
 # Thoughts, the things Prime made or took on, and held things that closed. ``ask`` and ``regulate`` carry test arms and
 # ``test_before`` names them: neither is selected. ``asked_refs``, the same on every row, says only which held things a question
-# was about, in either group. Permission answers to Claude (``claude_tools:``) are not thoughts.
+# was about, in either group. ``look`` is what a thought asked an explorer or a replicant for: only whether it ran is read from it.
+# Permission answers to Claude (``claude_tools:``) are not thoughts.
 PRIME_DAY_SQL = """
-SELECT act_id, verb, object_ref, outcome_note, opened_at, closed_at,
+SELECT act_id, verb, object_ref, outcome_note, opened_at, closed_at, parent_act_id,
        ARRAY(SELECT DISTINCT q.goal_ref FROM grammar_acts q WHERE q.actor = 'prime' AND q.verb IN ('ask', 'regulate')
              AND q.goal_ref LIKE 'prime_concern:%' AND q.opened_at < $2) AS asked_refs
 FROM grammar_acts
 WHERE actor = 'prime' AND (
      (verb = 'infer' AND object_ref LIKE 'prime_thought:%' AND opened_at >= $1 AND opened_at < $2)
   OR (verb = 'make' AND object_ref LIKE 'intention:%' AND opened_at >= $1 AND opened_at < $2)
+  OR (verb = 'look' AND object_ref LIKE 'prime_request:%' AND opened_at >= $1 AND opened_at < $2)
   OR (verb = 'predict' AND object_ref LIKE 'prime_concern:%' AND closed_at >= $1 AND closed_at < $2))
 ORDER BY CASE WHEN verb = 'predict' THEN closed_at ELSE opened_at END, act_id
 """
 
 SELF_DESCRIPTION_SQL = """
 SELECT version, created_at, content FROM self_concept_history
-WHERE concept_id = 'self:definition' AND created_at < $1
+WHERE concept_id = 'self:definition' AND created_at < $1 AND withdrawn_at IS NULL
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 50
 """
 
@@ -186,18 +189,22 @@ def _changed_something(segments: Sequence[str]) -> bool:
     return bool(m and m.group(0) != "concerns +0 -0") or any(s.startswith("move ") and not s.startswith("move refused") for s in segments)
 
 
-def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callable[[str], str], made: set[str]) -> str | None:
-    """One thought can take on several things beside its one move: each is said, in the note's order."""
+def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callable[[str], str], made: set[str], ran: bool | None = None) -> str | None:
+    """One thought can take on several things beside its one move: each is said, in the note's order. ``ran``: what the act of an investigation or a
+    review says about whether it ever started. None: it does not say, and then the note does. One that is not known to have started is not told as asked for."""
     said: list[str] = []
     for seg in segments:
-        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
+        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer|investigate|request_review)\b(.*)", seg, re.DOTALL)
         if m and m.group(1) == "take_on":
             cid = m.group(2).strip().split(" ", 1)[0].rstrip(":")
             what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
             said.append(f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started.")
+        elif m and m.group(1) in ("investigate", "request_review") and not (ran if ran is not None else not m.group(2).startswith(UNCONFIRMED)):
+            pass
         elif m:
             said.append({"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
-                         "steer": "I changed a look under way."}[m.group(1)])
+                         "steer": "I changed a look under way.", "investigate": "I asked for one of my threads to be investigated.",
+                         "request_review": "I asked my replicant to review a finding."}[m.group(1)])
         elif seg.startswith("move refused:"):
             if not seg.startswith(("move refused: curiosity already has a focus", "move refused: one of my questions")):  # only a queue that was full
                 refused = refused_words(seg)
@@ -240,6 +247,10 @@ def _made_words(note: str) -> str:
 def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeReadingV1],
                     readings_error: str | None = None) -> PrimeDayV1 | None:
     """``rows``: ``PRIME_DAY_SQL``. ``readings``: every kept record; matched by the thought's act, so other days fall out."""
+    # A commissioned look has the same verb and kind of ref as an investigation. It says nothing about work that ran, so it never stands in its place.
+    ran = {row.get("parent_act_id"): said for row in rows if row["verb"] == "look"
+           and (said := work_ran(split_wake(row["outcome_note"])[0].removeprefix(f"{RESTING_VOID_NOTE}: "))) is not None}
+    rows = [row for row in rows if row["verb"] != "look"]
     by_act = {r.act_id: r for r in readings}
     asked = {ref for row in rows for ref in row.get("asked_refs") or ()}
     hidden = {r.act_id for r in readings if r.test_in_view} | {
@@ -298,7 +309,7 @@ def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeR
             reading=(unblinded(rec.reading) or None) if rec else None,
             took_up=[f'"{_held_words(h)}"{became(h.concern_id)}' for h in rec.took_up] if rec else [],
             let_go=[_held_words(h) for h in gone], let_go_why=[_plain(unblinded(h.why or "")) for h in gone],
-            did=_did_words(segments[1:], texts, became, made), changed=_changed_something(segments[1:])))
+            did=_did_words(segments[1:], texts, became, made, ran.get(row["act_id"])), changed=_changed_something(segments[1:])))
 
     events: list[PrimeEventDayV1] = []
     for row in rows:

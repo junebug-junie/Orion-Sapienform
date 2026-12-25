@@ -60,6 +60,7 @@ from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW, SessionR
 from orion.schemas.dream_day import DREAM_DAY_WORKFLOW, DreamDayBriefV1
 from orion.schemas.resource_admission import ResourceRequirementV1
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW, UnderstandingRunBriefV1
+from orion.schemas.exploration_commission import EXPLORATION_COMMISSION_WORKFLOW, ExplorationCommissionBriefV1, commission_run_id
 
 DURABLE_RUN_REQUEST_CHANNEL = "orion:durable:run:request"
 DURABLE_RUN_STATE_CHANNEL = "orion:durable:run:state"
@@ -150,6 +151,10 @@ DurableWorkflowV1 = Literal[
     # poller. ADDITIVE on Literal/forbid, consumer-first: deploy orion-sql-writer, orion-hub, orion-actions and
     # orion-cortex-orch before orion-durable-runs.
     "mind.understanding",
+    # Work Prime commissions (issue #5159, step 7b, orion/schemas/exploration_commission.py): submitted by orion-durable-runs' own
+    # POST /exploration/commissions, off by default. ADDITIVE on Literal/forbid, consumer-first: deploy orion-sql-writer, orion-hub,
+    # orion-actions and orion-cortex-orch before orion-durable-runs.
+    "exploration.commission",
 ]
 
 # The runner's node names, in order. `attention_reason` on the surface lane
@@ -177,7 +182,7 @@ DurableRunStatusV1 = Literal[
 # Additive optional keys an older `forbid` reader would reject even as null.
 _OPTIONAL_ADDITIVE_KEYS = (
     "retrieval_query", "focus", "parent_act_id", "require_lookup", "workdir", "rendered_prior_run_id",
-    "self_question_id", "shown_day_correction_ids",
+    "self_question_id",
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
     "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
@@ -275,12 +280,6 @@ class CuriosityRunBriefV1(BaseModel):
     # if Orion omitted s.question_id on :SelfDefinition. Omitted when None.
     # ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before orion-hub.
     self_question_id: str | None = Field(default=None, max_length=120)
-    # Additive, self.now only: orion_day_correction ids shown in this sitting's
-    # prompt, so Hub's cite check can verify that an ungranted table cite was
-    # actually shown to Orion during this sitting (survives Hub restart). Omitted
-    # when None. ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before
-    # orion-hub.
-    shown_day_correction_ids: list[str] | None = None
     # Additive, investigate only: the curiosity focus this run took (orion/schemas/curiosity_focus.py),
     # forwarded on CuriosityTurnRequestV1 so the governor anchors it through compaction. ADDITIVE ON
     # A `forbid` MODEL: deploy orion-cortex-orch and orion-durable-runs before orion-hub.
@@ -308,7 +307,7 @@ class DurableRunRequestV1(BaseModel):
     workflow: DurableWorkflowV1
     correlation_id: str
     requested_at: datetime = Field(default_factory=_utc_now)
-    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | UnderstandingRunBriefV1 | IntegrationMeasureRunBriefV1
+    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | UnderstandingRunBriefV1 | IntegrationMeasureRunBriefV1 | ExplorationCommissionBriefV1
     admission: ResourceRequirementV1 | None = None
 
     @model_validator(mode="after")
@@ -355,6 +354,13 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError(f"integration.measure run_id must be {integration_measure_run_id(self.brief.window_end)}")
         if (self.workflow == UNDERSTANDING_WORKFLOW) != isinstance(self.brief, UnderstandingRunBriefV1):
             raise ValueError("mind.understanding requires UnderstandingRunBriefV1")
+        if (self.workflow == EXPLORATION_COMMISSION_WORKFLOW) != isinstance(self.brief, ExplorationCommissionBriefV1):
+            raise ValueError("exploration.commission requires ExplorationCommissionBriefV1")
+        if self.workflow == EXPLORATION_COMMISSION_WORKFLOW:
+            if self.run_id != commission_run_id(self.brief.request.request_id):
+                raise ValueError(f"exploration.commission run_id must be {commission_run_id(self.brief.request.request_id)}")
+            if self.admission is not None and self.admission.deadline_at is None:
+                raise ValueError("exploration.commission runs require admission.deadline_at")
         if self.workflow == CHAT_ORION_TURN_WORKFLOW:
             expected_run_id = chat_turn_run_id(self.brief.chat_correlation_id)
             if self.run_id != expected_run_id:
@@ -365,7 +371,7 @@ class DurableRunRequestV1(BaseModel):
         if self.admission is not None and (self.admission.lease_scope == "call") != (self.workflow == CHAT_ORION_TURN_WORKFLOW):
             # Every other graph reads its hold's ref; a chat run that held a seat would wait behind a round-up's.
             raise ValueError("admission.lease_scope is 'call' for chat.orion_turn, and 'run' for every other workflow")
-        if self.workflow in (INTEGRATION_MEASURE_WORKFLOW, UNDERSTANDING_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
+        if self.workflow in (EXPLORATION_COMMISSION_WORKFLOW, INTEGRATION_MEASURE_WORKFLOW, UNDERSTANDING_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
 

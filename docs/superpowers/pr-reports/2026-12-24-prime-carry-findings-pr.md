@@ -94,6 +94,7 @@ UNVERIFIED until then: whether the model writes a useful `FOUND:` line every tim
 ## Risks
 
 - **A line that says little.** "The run is complete" counts as a finding. The check after ten runs is there to see that.
+- **A run that is open during the deploy can get the time of a later GPU grant.** Hub sees the newest 200 events of a run. No take-on run has had more than 53 so far. A new run is looked at every minute, so its first grant is seen.
 - **A failed run has no finding.** 1 of the 50 take-on runs that ended so far failed, and it had no reply to take one from. A run that finished and says "it did not work" does carry its line.
 - **More email.** Seven runs in one evening are 21 emails. Up to 40 an hour go out one by one.
 - **The attention test 2026-12-h.** Two sections Prime already read get longer lines. Both arms get them from the same moment, and it is noted in `config/attention_win_test.json`.

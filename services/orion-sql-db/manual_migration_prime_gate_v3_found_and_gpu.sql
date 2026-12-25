@@ -17,3 +17,4 @@ ALTER TABLE prime_gate_event ADD COLUMN IF NOT EXISTS found text;
 ALTER TABLE prime_gate_email DROP CONSTRAINT IF EXISTS prime_gate_email_step_check;
 ALTER TABLE prime_gate_email ADD CONSTRAINT prime_gate_email_step_check
   CHECK (step IN ('starting', 'waiting', 'working', 'needs_juniper', 'did_not_work', 'done', 'message')) NOT VALID;
+COMMENT ON COLUMN prime_gate_email.step IS 'Which email this is, not how the act ended. How it ended is prime_gate_event.state: did_not_work here is also the email for not_confirmed (it may have worked) and lost (nobody knows).';

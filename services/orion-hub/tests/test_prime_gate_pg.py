@@ -700,6 +700,8 @@ async def test_a_reply_with_no_found_line_is_not_passed_off_as_a_finding(w):
     assert "What Orion found" not in w.notify.got[1].body_text
 
 
+VIEW_COLUMNS = ["day", "thoughts", "acts_started", "moves_refused", "messages_alone", "messages_beside_a_move", "emails_sent", "emails_by_status",
+                "chat_sends_on_the_cap", "left_undecided", "left_choice_refused"]
 GRANTED = [{"event": "run.accepted", "generated_at": T0.isoformat()}, {"event": rules.GRANT_EVENT, "generated_at": (T0 + timedelta(minutes=7)).isoformat()}]
 
 
@@ -1087,6 +1089,8 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
         await conn.execute("SET LOCAL ROLE orion_readonly")
         assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 6 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
         [row] = await conn.fetch("SELECT * FROM prime_gate_daily")   # fails when the view runs as its reader (security_invoker)
+    # The view reads tables that Orion cannot open, so what it shows is a list to choose from on purpose: counts and the day, no content.
+    assert list(row.keys()) == VIEW_COLUMNS
     assert (row["thoughts"], row["acts_started"], row["moves_refused"], row["messages_alone"], row["messages_beside_a_move"]) == (2, 1, 1, 1, 2)
     assert (row["left_undecided"], row["left_choice_refused"]) == (1, 1) and (await w.row("undecided_2"))["state"] == "refused"
     assert row["emails_sent"] == 3 and json.loads(row["emails_by_status"]) == {"sent": 3} and row["chat_sends_on_the_cap"] == 1

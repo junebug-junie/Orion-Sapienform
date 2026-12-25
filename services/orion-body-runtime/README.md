@@ -151,7 +151,7 @@ python -m app.cli roam start --intent "look around the room" --why "first roam" 
 python -m app.cli roam-status
 python -m app.cli roam stop
 python -m app.cli window close
-python -m app.cli roam forget      # clear the learned pace floors
+python -m app.cli roam forget      # clear the learned pace floors (--pace slow: only that one)
 ```
 
 | env key | default | meaning |

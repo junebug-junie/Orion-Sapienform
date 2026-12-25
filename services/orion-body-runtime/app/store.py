@@ -169,8 +169,11 @@ class BodyStore:
     def save_roam_floor(self, pace: str, speed: int) -> None:
         self.meta_set(self._ROAM_FLOOR_PREFIX + pace, str(int(speed)))
 
-    def clear_roam_floors(self) -> int:
+    def clear_roam_floors(self, pace: Optional[str] = None) -> int:
+        """Drop one learned floor, or all of them. Returns how many there were."""
         with self._lock:
+            if pace is not None:
+                return max(0, self._db.execute("DELETE FROM meta WHERE k = ?", (self._ROAM_FLOOR_PREFIX + pace,)).rowcount)
             cur = self._db.execute("DELETE FROM meta WHERE substr(k, 1, ?) = ?",
                                    (len(self._ROAM_FLOOR_PREFIX), self._ROAM_FLOOR_PREFIX))
             return max(0, cur.rowcount)

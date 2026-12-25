@@ -1005,7 +1005,10 @@ def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
         assert again.floors == {"slow": 140, "cruise": 180}
         p = again.paces(200)
         assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (140, 180, 200)
-        assert r.rt.roam.control({"do": "forget"}) == {"status": "ok", "cleared": 2}
+        assert r.rt.roam.control({"do": "forget", "pace": "warp"}) == {"status": "rejected", "reason": "unknown_pace"}
+        assert r.rt.roam.control({"do": "forget", "pace": "cruise"}) == {"status": "ok", "cleared": 1}
+        assert store.roam_floors() == {"slow": 140} and r.rt.roam.floors == {"slow": 140}, "one pace, not the others"
+        assert r.rt.roam.control({"do": "forget"}) == {"status": "ok", "cleared": 1}
         assert store.roam_floors() == {} and r.rt.roam.floors == {}
     finally:
         r.kill()

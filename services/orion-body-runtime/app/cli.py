@@ -349,6 +349,8 @@ def cmd_roam(args: argparse.Namespace) -> int:
                "max_seconds": args.seconds}
     else:
         req = {"op": "roam", "do": args.action, "who": who}
+        if args.action == "forget" and args.pace:
+            req["pace"] = args.pace
     try:
         res = control_call(req)
     except (OSError, ValueError) as exc:
@@ -768,6 +770,8 @@ def main(argv: list[str] | None = None) -> int:
     p_roam = sub.add_parser("roam", help="Free roam: start or stop a roam in the open window, or forget the "
                                          "learned pace speeds.")
     p_roam.add_argument("action", choices=["start", "stop", "forget"])
+    p_roam.add_argument("--pace", choices=["slow", "cruise", "fast"], default=None,
+                        help="With forget: only this pace. Without it, all of them.")
     p_roam.add_argument("--intent", default="look around", help="What the roam is for, in words.")
     p_roam.add_argument("--why", default="started at the Pi", help="Why now, in words.")
     p_roam.add_argument("--seconds", type=int, default=None, help="Roam length, 10 to 3600 (default 600).")

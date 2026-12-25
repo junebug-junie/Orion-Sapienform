@@ -1114,12 +1114,21 @@ class RoamDriver:
                 self.rt.store.save_roam_floor(name, speed)
         log(f"roam learned: the car moves at {told}; floors stored={self.floors}")
 
-    def forget_learning(self) -> Answer:
-        n = self.rt.store.clear_roam_floors()
-        self.floors = {}
+    def forget_learning(self, pace: Optional[str] = None) -> Answer:
+        """Forget one pace's learned speed, or all of them."""
+        if pace is not None and pace not in ROAM_PACE_SPEEDS:
+            return False, "unknown_pace", {}
+        n = self.rt.store.clear_roam_floors(pace)
+        if pace is None:
+            self.floors = {}
+        else:
+            self.floors.pop(pace, None)
         if self.run is not None:
-            self.run.trial.clear()
-        log(f"roam learning forgotten ({n} pace floors cleared)")
+            if pace is None:
+                self.run.trial.clear()
+            else:
+                self.run.trial.pop(pace, None)
+        log(f"roam learning forgotten pace={pace or 'all'} ({n} pace floors cleared)")
         return True, None, {"cleared": n}
 
     def _flush(self, r: Run, now: float, ended_reason: Optional[str]) -> None:
@@ -1406,7 +1415,10 @@ class RoamDriver:
         elif do == "stop":
             ok, why, detail = self.stop_now()
         elif do == "forget":
-            ok, why, detail = self.forget_learning()
+            pace = msg.get("pace")
+            if pace is not None and not isinstance(pace, str):
+                return {"status": "rejected", "reason": "bad_request"}
+            ok, why, detail = self.forget_learning(pace)
         else:
             return {"status": "rejected", "reason": "unknown_op"}
         return dict(detail, status="ok") if ok else dict(detail, status="rejected", reason=why)

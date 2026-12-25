@@ -59,6 +59,14 @@ def test_a_thing_is_not_offered_again_while_a_guess_about_it_runs():
     assert len(m.build_menu(p, T, open_until={"street_24h": T})) == 1
 
 
+def test_the_usual_rate_waits_for_a_late_row_as_long_as_the_result_does():
+    """An event stored after its window, but within the wait, happened. Leaving it out of the usual rate only would make every "more" look right."""
+    late = sorted((T - k * D + 23.8 * H, T - k * D + 25 * H) for k in range(2, 28, 2))
+    (item,) = m.build_menu(past(streams={"street_event": late}), T, open_until={})
+    assert (item.usual_n, item.usual) == (27, pytest.approx(13.5 / 28))
+    assert m.seen_in_past(past(streams={"street_event": [(T + 23.8 * H, T + 25 * H)]}), item).happened is True
+
+
 def test_an_open_act_keeps_its_id_and_its_own_deadline():
     history = [act(opened=T - k * D, closed=T - k * D + 72 * H, value=float(k % 2), act_id=f"h{k}") for k in range(4, 24)]
     now = act(act_id="open")

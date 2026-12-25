@@ -24,6 +24,9 @@ HISTORY = timedelta(days=45)  # what a live menu reads: 28 days of windows, thei
 
 MEMORY_WAIT = timedelta(hours=14)  # 95% of memories are stored within this of the event
 STREAM_WAIT = timedelta(hours=2)
+# A visit to the office is one event, stored after it is over and quiet. In the 30 days to 2026-12-25 every fifth visit on the office
+# camera was stored more than 2 hours after it began, and 99 in 100 within 4.5 hours.
+OFFICE_WAIT = timedelta(hours=6)
 MESSAGE_WAIT = timedelta(minutes=300)  # orion-prediction's reachable.SETTLE_GRACE; a test there keeps them equal
 GIVE_UP = timedelta(days=7)  # after the deadline, how long something nobody could settle is waited for
 # A thing could not have been seen when its sensor or service was up for less than this share of the window. Half a
@@ -127,6 +130,8 @@ def wait_for(key: str) -> timedelta:
         return MESSAGE_WAIT
     if key.startswith("topic:"):
         return MEMORY_WAIT
+    if key == "office_24h":
+        return OFFICE_WAIT
     if key in STREAM_KINDS or key.startswith(("act:", "forecast:")):
         return STREAM_WAIT
     raise ValueError(f"no way to check {key.split(':', 1)[0]!r}")
@@ -177,7 +182,7 @@ def build_menu(past: Past, at: datetime, *, open_until: Mapping[str, datetime], 
         can = kind in STREAM_CAN_CAUSE
         began = max(past.streams_began, times[0][0]) if times and can else past.streams_began
         offer(own if can else main, key, kind, f"{words} within 24 hours",
-              clock_rate(known(times), at=at, length=day, began=began), at + day, can_cause=can)
+              clock_rate(known(times), at=at, length=day, began=began, wait=wait_for(key)), at + day, can_cause=can)
 
     offered: Counter[str] = Counter()
     for act in reversed(past.acts):  # newest first, one per kind

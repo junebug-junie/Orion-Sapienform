@@ -345,12 +345,30 @@ def test_a_quiet_window_with_the_camera_watching_did_not_happen_and_in_the_dark_
         clock.at = NOW + 25 * H
         assert m.settle_due()["counts"] == {"waiting": 4}, "a late row may still come"
         clock.at = NOW + 26 * H
-        assert m.settle_due()["counts"] == {"did_not_happen": 2, "unknown": 2} and m.settle_due()["due"] == 0
+        assert m.settle_due()["counts"] == {"unknown": 2, "waiting": 2}, "a visit to the office is stored hours after it began"
+        clock.at = NOW + 30 * H
+        assert m.settle_due()["counts"] == {"did_not_happen": 2} and m.settle_due()["due"] == 0
         got = results(q)
         assert got["office_24h"]["weight"] < 0 and got["office_24h"]["surprise_nats"] == pytest.approx(1.0986, abs=1e-3)
         assert got["street_24h"]["unknown_reason"] == "the walkway camera watched 8% of the window"
         assert got["street_24h"]["weight"] is None and got["street_24h"]["surprise_nats"] is None
         assert m.summary["unknown_when_more"] == {"settled": 2, "unknown": 1}
+
+
+@postgres
+def test_a_visit_to_the_office_that_is_stored_when_it_is_over_still_happened():
+    """One visit is one event, written after its end: it began inside the window and reached the timeline four hours later."""
+    with world() as (m, clock, q):
+        alive(q)
+        watch(q, "carbon", 24)
+        m.place(pair(item("office_24h", hours=24)))
+        for hours in (24, 25, 26, 27):
+            clock.at = NOW + hours * H
+            assert m.settle_due()["counts"] == {"waiting": 2}
+        q("INSERT INTO temporal_self_event VALUES ('office_session:1', 'office_session', %s, %s, NULL)", NOW + 23 * H, NOW + 27.5 * H)
+        clock.at = NOW + 30 * H
+        m.settle_due()
+        assert (results(q)["office_24h"]["result"], results(q)["office_24h"]["seen_ref"]) == ("happened", "office_session:1")
 
 
 @postgres
@@ -370,9 +388,9 @@ def test_nothing_reaching_the_timeline_after_the_window_is_unknown():
         alive(q, until=NOW + 24 * H)
         watch(q, "carbon", 24)
         m.place(pair(item("office_24h", hours=24)) + pair(item("step_24h", hours=24, orion_can_cause=True), claim="c2"))
-        clock.at = NOW + 27 * H
+        clock.at = NOW + 31 * H
         m.settle_due()
-        assert {r["result"] for r in results(q).values()} == {"unknown"}
+        assert [r["result"] for r in results(q).values()] == ["unknown", "unknown"]
 
 
 @postgres

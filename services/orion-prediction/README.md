@@ -431,8 +431,8 @@ usual. This service says what can be asked, keeps the guesses, and checks them. 
 - **Placing** is all or nothing for a bad request (422), and safe to repeat. At most 3 things in one run, one open guess about a thing, and
   one open guess that names a claim. What is left out is counted by reason in `refused`. The same guess made without the picture is stored
   beside it (`with_picture` false).
-- **Settling**, once a minute: after the deadline, plus the time a late row may still need (5 h for a message, 2 h for the timeline, 14 h
-  for a memory). Acts are settled by the act ledger and forecasts by their own grader. A quiet window means that it did not happen. It is
+- **Settling**, once a minute: after the deadline, plus the time a late row may still need (5 h for a message, 2 h for the timeline, 6 h
+  for a visit to the office, which is stored when it is over, 14 h for a memory). Acts are settled by the act ledger and forecasts by their own grader. A quiet window means that it did not happen. It is
   unknown only when something else proves that it could not have been seen: Hub up, or the camera watching, for under 20% of the window,
   nothing at all reaching the timeline afterwards, no memory of anything, or an act closed as void. What nobody could settle in 7 days is unknown.
 - **What comes out:** one `mind_expectation_result` row for each guess, with its surprise and its weight against the usual rate. The chronicle

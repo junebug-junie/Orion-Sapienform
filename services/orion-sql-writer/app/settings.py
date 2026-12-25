@@ -16,6 +16,9 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     # state with change_kind -> embodied_body_event, then a stored ack to the Pi.
     "physical_body.outcome.v1": "EmbodiedActionSQL",
     "physical_body.state.v1": "EmbodiedBodyEventSQL",
+    # Free roam (app/body_roam_persist.py): a stored stretch of driving (acked to the Pi), and a planner decision.
+    "physical_body.roam_segment.v1": "EmbodiedRoamSegmentSQL",
+    "body_roam.decision.v1": "BodyRoamDecisionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -307,6 +310,8 @@ class Settings(BaseSettings):
             "orion:town:sim:prediction:scored",
             "orion:physical_body:outcome",
             "orion:physical_body:state",
+            "orion:physical_body:roam:segment",
+            "orion:body_roam:decision",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -1227,7 +1232,9 @@ class Settings(BaseSettings):
                 channels.append(project_channel)
         # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
         # without the channels the Pi outbox never gets a stored ack and republishes forever).
-        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
+        # Free roam (2026-12-25): the same guarantee for roam segments (the Pi waits for the ack) and decisions.
+        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state",
+                             "orion:physical_body:roam:segment", "orion:body_roam:decision"):
             if body_channel not in channels:
                 channels.append(body_channel)
         if "orion:dig:want" not in channels:

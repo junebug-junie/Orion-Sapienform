@@ -27,6 +27,9 @@ A session end arrives as a state row with change_kind "session_ended" and is sto
 change (to_value = the ended reason, detail = lease id, who, moves used, moves max).
 traverse_acts and retry_after_s are message fields only, never columns (MESSAGE_ONLY_FIELDS).
 
+Free roam (2026-12-25): physical_body.roam_segment.v1 is handed to app/body_roam_persist.py, which stores it
+in embodied_roam_segment and acks it here as pbr-<segment_id>.
+
 A payload that does not validate, or an unknown physical_body.* kind, is dead-lettered
 (bus_fallback_log) and acked as rejected {event_id: reason} when an event id can be read, so the Pi
 stops retrying and the reject stays visible. A database error is dead-lettered and NOT acked: the Pi
@@ -45,6 +48,7 @@ from pydantic import ValidationError
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.grammar.body_act_build import TRAVERSE_ACTOR, build_traverse_acts
 from orion.schemas.grammar import ActV1
+from orion.schemas.physical_body_roam import PHYSICAL_BODY_ROAM_SEGMENT_KIND
 from orion.schemas.physical_body import (
     ADMISSION_REASON_PREFIX,
     PHYSICAL_BODY_OUTCOME_KIND,
@@ -461,6 +465,7 @@ async def handle_physical_body_envelope(
     insert_event: Callable[[dict[str, Any]], bool] = db_insert_body_event,
     mark_written: Optional[Callable[[bool, Optional[str]], None]] = None,
     mark_failed: Optional[Callable[[Any], None]] = None,
+    store_segment: Optional[Callable[..., bool]] = None,
 ) -> Optional[PhysicalBodyStoredV1]:
     """Store one body envelope and ack it. Returns the ack sent (None when no ack is due)."""
     payload = env.payload
@@ -480,6 +485,13 @@ async def handle_physical_body_envelope(
         await _publish_ack(bus, env, ack, service=service)
         return ack
 
+    if env.kind == PHYSICAL_BODY_ROAM_SEGMENT_KIND:
+        # Free roam (2026-12-25): one stored stretch of driving. Its own module, the same ack channel.
+        from app import body_roam_persist
+
+        return await body_roam_persist.handle_roam_segment_envelope(
+            env, bus=bus, service=service, dead_letter=dead_letter, mark_written=mark_written,
+            mark_failed=mark_failed, **({"store_segment": store_segment} if store_segment is not None else {}))
     if env.kind not in HANDLED_KINDS:
         return await _reject(f"unknown_kind:{env.kind}")
     if not isinstance(payload, dict):

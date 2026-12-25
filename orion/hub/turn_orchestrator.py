@@ -263,6 +263,7 @@ def _cockpit_ingress_payload(
     user_message: str,
     session_id: str | None,
     payload: dict[str, Any],
+    utterance_origin: str | None = None,
 ) -> dict[str, Any]:
     """Build the Soft HUD ingress bead payload from turn intake facts."""
     raw_attachments = payload.get("attachments") or []
@@ -298,6 +299,10 @@ def _cockpit_ingress_payload(
     attachment_meta = _attachment_meta_for_cockpit(raw_attachments)
     if attachment_meta:
         ingress["attachments"] = attachment_meta
+    # Hub's own word that the harness may pick up an old session here (orion/harness/fcc_motor.py; never for a typed reply).
+    # temporal_self's name_told holds it against the harness's word: a record without its reason is then no proof.
+    if payload.get("resume_key") and utterance_origin != "juniper":
+        ingress["may_resume"] = True
     return ingress
 
 
@@ -1426,8 +1431,8 @@ async def _execute_unified_turn_body(
         begin_cockpit_timeline(
             correlation_id,
             ingress={
-                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload),
-                # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
+                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload,
+                                           utterance_origin=utterance_origin),                # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
                 **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
                    if persist_correlation_id else {}),
             },

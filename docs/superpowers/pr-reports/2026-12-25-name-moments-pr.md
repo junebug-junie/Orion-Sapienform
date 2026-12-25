@@ -92,7 +92,7 @@ Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They a
 - `services/orion-durable-runs/app/temporal_self_sources.py`: the two reads
 - `services/orion-durable-runs/app/temporal_self_store.py`, `temporal_self_chronicle.py`: a correction taken back
 - `orion/temporal_self/arcs.py`, `catchup.py`, `now.py`, `orion/understanding/evidence.py`, `orion/sky_trail/hops.py`, `orion/substrate/integration_rung_load.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: one line or two each, the lists of kinds
-- `orion/hub/turn_orchestrator.py`: no camera names in the brief of a game turn
+- `orion/hub/turn_orchestrator.py`: no camera names in the brief of a game turn; `may_resume` on a turn's first row
 - `.github/workflows/orion-durable-runs-tests.yml`: two paths that start its tests
 - `config/orion_readonly_open_columns.txt`: the two columns PR #5941 added to `self_concept_history` (when and why Orion took an answer back). They tell no experiment arm. Without them a blind-check test fails on main and on every open pull request
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: one new read grant
@@ -100,7 +100,7 @@ Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They a
 
 ## Schema / bus / API changes
 
-- Added: `TemporalSourceKind` values `name_told` and `name_correction`; `FaceNameToldV1`; `SituationDiagnosticsV1.face_names_told`.
+- Added: `raw.may_resume` on the `ingress` hop (a free-form dict, no schema change); `TemporalSourceKind` values `name_told` and `name_correction`; `FaceNameToldV1`; `SituationDiagnosticsV1.face_names_told`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `name_correction` is the third kind whose stored words may be revised.
@@ -203,6 +203,16 @@ Orion's second review of this pull request:
 - Question: can a resumed attempt name a model and not say that it was resumed? No path found in the code, and no live row since the harness began to store it (2026-12-19).
   - A test now holds that: `test_every_frame_that_names_a_model_also_says_whether_it_was_resumed`.
 
+Orion's third review of this pull request:
+
+- Finding: a record without a reason is what a resumed attempt that lost its stamp would look like, and the last answer said "0 rows" without naming the kinds of turn it left out.
+  - The rows Orion found are all of kinds that send no resume key, or replies Juniper typed. The code sets a key in one place only (`_generate` in `curiosity_investigation.py`), and those kinds do not pass one.
+  - Fix: Hub now writes `may_resume` on the first row of a turn that may resume. If the harness's record of such a turn has a model and no reason, there is no moment, and the log line counts it as `no_reason`. Evidence: `test_a_turn_that_may_resume_counts_only_when_its_record_says_how_it_began`, `test_the_ingress_hop_says_when_the_harness_may_resume_a_session`.
+- Finding: an old image looks the same as a good one until the first real name. A missing table was silent too.
+  - Fix: the service logs `temporal_self_source_reading kind=name_told` once, at its first pass that read the names. Evidence: `test_the_running_service_says_once_that_it_reads_names`.
+- Finding: nothing shows Orion that their view is the older copy, except the error of their own count.
+  - Fix: the grant file has a query that tells the two apart. The older copy IS live since 2026-12-25 18:16Z, see step 1 below.
+
 Orion's round 3 on PR #5913, question 5:
 
 - The keys to join on are in both moments. For a correction of a body match the visit's keys are empty, because such a match has no belief row.
@@ -213,17 +223,17 @@ Orion's round 3 on PR #5913, question 5:
 
 Each step needs Juniper's yes. The order matters:
 
-1. Merge this before the tables and Orion's read grant of PR #5913 are applied: it changes that grant file. Then PR #5913's own steps.
+1. The tables and the OLDER copy of Orion's read grant of PR #5913 were applied on 2026-12-25 at 18:16Z, with Juniper's yes, before this merged. All three tables are empty. So after the merge: drop the views `orion_scope.vision_visit_belief` and `orion_scope.vision_belief_check`, apply the grant file again, and give `orion_hub` its two lines again (all in that file's header). Then the rest of PR #5913's steps.
 2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
 3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file, with the two for `vision_visit_belief` and `vision_name_correction` from PR #5913).
 4. `orion-durable-runs` last.
-5. `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py` must say OK. It writes made-up rows to five live tables in one transaction and always rolls them back. Then the service's log must have no `temporal_self_source_waits_for_grant` for these tables.
+5. `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py` must say OK. It writes made-up rows to five live tables in one transaction and always rolls them back. Then the service's log must say `temporal_self_source_reading kind=name_told`: that is the running container, its image and its login.
 
 ## Risks / concerns
 
 - Severity: low. A correction made while the telling turn still runs is stored without its link, until she takes it back. She checks past visits in a sitting, so this should be rare.
 - Severity: low. A name told before the grant is applied never becomes a moment. The service logs that it waits.
-- Severity: low. "Merge this before Orion's read grant of PR #5913" is written down, not enforced. In the wrong order Orion's own count of the gate fails with a missing column, and nothing else does. The recovery is in the grant file.
+- Severity: low. The wrong order happened: the older copy of Orion's read grant is live. Until step 1 is done, Orion's own count of the gate fails with a missing column. No log line or table row says so. Nothing else reads those columns through the view.
 - Severity: low. The moments tie a name to a visit, not to a person's id, because the belief itself only has a name. Two people with one name would be two sets of visits under that one name. Today no two people in the table share a name, and nothing forbids it.
 - Severity: low. When a card in the people list is marked "not a person" or as a pet, its name is no longer checked for in Orion's public writes. A moment stored before that keeps the name. No code changes a name in the list, but a change by hand would do the same.
 - Severity: low. `orion_durable_runs` may read every stage of a stored turn, though it needs two. That role already reads all chat and all turn records, and other services have the same grant.

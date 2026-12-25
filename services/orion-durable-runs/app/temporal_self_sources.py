@@ -799,6 +799,7 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
     # five of its own first, and a turn stopped there got no word from the model (live 2026-12-25, 14 days: 75 of the 79 turns with five
     # steps). A turn cut before its record had a model can be missed. Available when the turn's record was stored. One telling only: a
     # stored moment is never offered again. A belief that turned silent since then is left out. ts and created_at are naive UTC.
+    # may_resume is Hub's own word on the turn's first row. Such a turn whose record gives no reason lost its stamp: no proof, no moment.
     # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
     SourceQuery("name_told", """
 SELECT DISTINCT ON (n.told->>'visit_id', n.told->>'person_label')
@@ -815,6 +816,7 @@ WHERE c.stage = 'ingress' AND c.seq = 0
   AND t.created_at >= %(lo)s::timestamptz AT TIME ZONE 'UTC' AND t.created_at < %(hi)s::timestamptz AT TIME ZONE 'UTC'
   AND t.run_artifact->>'fcc_served_model' <> ''
   AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') NOT LIKE 'resumed_after_%%'
+  AND NOT (coalesce(c.raw->>'may_resume', '') = 'true' AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') = '')
   AND position(n.told->>'person_label' IN s.raw->>'compact_text') > 0
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.belief_id = n.told->>'belief_id'
                   AND b.person_label = n.told->>'person_label' AND b.shadow)
@@ -850,7 +852,9 @@ NAMED_BRIEFS_SQL = """
 SELECT count(*) AS named, count(*) FILTER (WHERE t.correlation_id IS NULL) AS no_record,
   count(*) FILTER (WHERE t.correlation_id IS NOT NULL AND coalesce(t.run_artifact->>'fcc_served_model', '') = '') AS no_model,
   count(*) FILTER (WHERE t.run_artifact->>'fcc_served_model' <> ''
-                   AND t.run_artifact->'session_continuation'->>'reason' LIKE 'resumed_after_%%') AS resumed
+                   AND t.run_artifact->'session_continuation'->>'reason' LIKE 'resumed_after_%%') AS resumed,
+  count(*) FILTER (WHERE t.run_artifact->>'fcc_served_model' <> '' AND c.raw->>'may_resume' = 'true'
+                   AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') = '') AS no_reason
 FROM cockpit_turn_sighting c
 JOIN cockpit_turn_sighting s ON s.correlation_id = c.correlation_id AND s.stage = 'situation'
 LEFT JOIN harness_turn_trace t ON t.correlation_id = c.correlation_id
@@ -965,6 +969,7 @@ class SourceReader:
         self._warned_optional_column: set[tuple[str, str]] = set()
         self._warned_census: set[str] = set()
         self._warned_grant: set[str] = set()
+        self._said_reading: set[str] = set()
         self._warned_arm_guard: set[str] = set()
 
     def _log_arm_guard_drops(self, rows: list[dict]) -> None:
@@ -1002,11 +1007,11 @@ class SourceReader:
         except Exception as exc:  # noqa: BLE001 -- see above
             logger.warning("temporal_self_named_briefs_unread err=%s", exc)
             return
-        unproven = n["no_record"] + n["no_model"] + n["resumed"]
+        unproven = n["no_record"] + n["no_model"] + n["resumed"] + n["no_reason"]
         if n["named"]:
             logger.log(logging.WARNING if unproven else logging.INFO,
-                       "temporal_self_named_briefs named=%d proven=%d no_record=%d no_model=%d resumed=%d",
-                       n["named"], n["named"] - unproven, n["no_record"], n["no_model"], n["resumed"])
+                       "temporal_self_named_briefs named=%d proven=%d no_record=%d no_model=%d resumed=%d no_reason=%d",
+                       n["named"], n["named"] - unproven, n["no_record"], n["no_model"], n["resumed"], n["no_reason"])
 
     async def _may_read(self, conn: Any, tables: Iterable[str]) -> bool:
         for t in tables:
@@ -1077,6 +1082,11 @@ class SourceReader:
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})
+                    if q.waits_for_grant and q.kind not in self._said_reading:
+                        # The sign that THIS process has the code, the tables and the grant. An old image never says it, and a missing
+                        # table is passed over without a word.
+                        self._said_reading.add(q.kind)
+                        logger.info("temporal_self_source_reading kind=%s", q.kind)
                     if q.kind == "rhythm_measure":
                         rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":

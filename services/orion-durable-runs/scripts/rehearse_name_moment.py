@@ -8,7 +8,8 @@ rolls everything back. All in one transaction that is never committed: no other 
   /mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py [--dsn DSN]
 
 Needs a login that may write these tables and take that role (default: like the other host checks, $POSTGRES_URI, else localhost:55432).
-Not covered: the running container, its image, its login, and the reader's own checks before a read. The log line temporal_self_source_waits_for_grant is the sign for those.
+Not covered: the running container, its image, its login, and the reader's own checks before a read. The service's log line
+"temporal_self_source_reading kind=name_told" is the sign for those: only a process with this code, the tables and the grant writes it.
 Exit 0: both moments were read and stored. Exit 1: the step that failed.
 """
 from __future__ import annotations
@@ -34,11 +35,11 @@ def _made_up_rows(conn: Any, key: str, now: datetime) -> None:
     told = {"belief_id": key, "visit_id": key, "visit_kind": "story", "person_label": NAME, "stream_id": "walkway", "top_clue": "face",
             "last_seen_at": seen.isoformat()}
     brief = {"compact_text": f"People your cameras knew by their face: {NAME}", "diagnostics": {"face_names_told": [told]}}
-    for seq, stage, raw in ((0, "ingress", {}), (1, "situation", brief)):
+    for seq, stage, raw in ((0, "ingress", {"may_resume": True}), (1, "situation", brief)):
         conn.execute("INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, visor_line, status, summary, raw, producer, created_at)"
                      " VALUES (%s, %s, %s, %s, '', 'ok', '{}', %s::jsonb, 'rehearsal', %s)", (key, seq, naive, stage, json.dumps(raw), naive))
     conn.execute("INSERT INTO harness_turn_trace (correlation_id, created_at, updated_at, run_artifact) VALUES (%s, %s, %s, %s::jsonb)",
-                 (key, naive, naive, json.dumps({"fcc_served_model": "rehearsal"})))
+                 (key, naive, naive, json.dumps({"fcc_served_model": "rehearsal", "session_continuation": {"reason": "first_attempt"}})))
     conn.execute("INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, answer_kind, person_label, top_clue, model_version,"
                  " shadow, started_at, ended_at, decided_at) VALUES (%s, %s, 'story', 'walkway', 'known', %s, 'face', 'rehearsal', false, %s, %s, %s)",
                  (key, key, NAME, seen, seen, now))

@@ -7,6 +7,9 @@
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
 -- An older copy of this file was applied before? Then the views exist and this one stops with nothing changed. Drop both views (the Undo line at
 -- the end), apply this file again, and give orion_hub its two lines again: a dropped view takes its grants with it.
+-- Which copy is live? SELECT count(*) FROM information_schema.columns WHERE table_schema = 'orion_scope' AND table_name = 'vision_belief_check'
+-- AND column_name IN ('source', 'clue', 'model_version'): 3 is this one, 0 an older one. No log or table says it. CHECKS_SQL on an older one
+-- stops with "column ... does not exist"; when no camera has passed yet it runs, and gives few rows or none.
 -- Then the orion_hub lines for these two views in scripts/sql/2026-12-11_create_role_orion_hub.sql: Hub answers some of Orion's lookups
 -- with its own login (orion/sky_trail/relations.py). They need the views, so this file comes first, and Hub's rebuild after both.
 --

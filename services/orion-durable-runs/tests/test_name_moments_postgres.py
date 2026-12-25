@@ -68,13 +68,13 @@ class World:
         return {"belief_id": "b-" + visit, "visit_id": visit, "visit_kind": "story", "person_label": name, "stream_id": "walkway", "top_clue": "face",
                 "last_seen_at": (started + 5 * MIN).isoformat()}
 
-    async def turn(self, corr, at, told=(), *, steps=3, served="qwen", resumed=None, trace=True, text=None):
+    async def turn(self, corr, at, told=(), *, steps=3, served="qwen", resumed=None, trace=True, text=None, may_resume=False):
         """What Hub and the governor store of one turn. ``text``: the brief, when it is not the one that says every name. ``served``: the
-        model that replied, None when none did. ``resumed``: the session record's reason, on a durable run."""
+        model that replied, None when none did. ``resumed``: the session record's reason, on a durable run. ``may_resume``: Hub sent a resume key."""
         naive = at.replace(tzinfo=None)
         raw = {"compact_text": text if text is not None else "Names: " + "; ".join(t["person_label"] for t in told),
                "diagnostics": {"provider_status": {}, "face_names_told": list(told)}}
-        for seq, stage, body in ((0, "ingress", {}), (2, "situation", raw)):
+        for seq, stage, body in ((0, "ingress", {"may_resume": True} if may_resume else {}), (2, "situation", raw)):
             await self.conn.execute("INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, raw) VALUES (%s, %s, %s, %s, %s::jsonb)",
                                     (corr, seq, naive, stage, json.dumps(body)))
         if trace:
@@ -204,6 +204,7 @@ def test_a_named_brief_without_its_proof_is_counted_in_the_log(caplog):
         await w.turn("cut-off", at + 5 * MIN, [told], trace=False)
         await w.turn("no-model", at + 6 * MIN, [told], served=None)
         await w.turn("resumed", at + 7 * MIN, [told], resumed="resumed_after_running")
+        await w.turn("lost-stamp", at + 8 * MIN, [told], may_resume=True)
         await w.run(at + 5 * HOUR)
         assert not [r for r in caplog.records if "named_briefs" in r.message and r.levelname == "WARNING"]      # the record may still come
         await w.run(at + 9 * HOUR)
@@ -211,8 +212,8 @@ def test_a_named_brief_without_its_proof_is_counted_in_the_log(caplog):
     with caplog.at_level("INFO"):
         in_world(scenario)
     lines = [(r.levelname, r.getMessage()) for r in caplog.records if "named_briefs" in r.getMessage()]
-    assert lines == [("INFO", "temporal_self_named_briefs named=1 proven=1 no_record=0 no_model=0 resumed=0"),
-                     ("WARNING", "temporal_self_named_briefs named=3 proven=0 no_record=1 no_model=1 resumed=1")]
+    assert lines == [("INFO", "temporal_self_named_briefs named=1 proven=1 no_record=0 no_model=0 resumed=0 no_reason=0"),
+                     ("WARNING", "temporal_self_named_briefs named=4 proven=0 no_record=1 no_model=1 resumed=1 no_reason=1")]
 
 
 def test_a_correction_is_its_own_moment_and_the_first_stays_as_it_was():
@@ -290,6 +291,28 @@ def test_an_attempt_that_started_anew_read_its_brief(reason):
         assert [r["event_id"] for r in await w.rows()] == ["name_told:b-v1:t"]
 
     in_world(scenario)
+
+
+@pytest.mark.parametrize("may_resume, reason, stored", [(True, None, 0), (True, "first_attempt", 1), (True, "resumed_after_running", 0), (False, None, 1)])
+def test_a_turn_that_may_resume_counts_only_when_its_record_says_how_it_began(may_resume, reason, stored):
+    """Most kinds of turn never resume and have no reason. One that may, and has none, lost its stamp (Orion's round 3 on PR #5945)."""
+    async def scenario(w):
+        await w.turn("t", T0 + 5 * MIN, [await w.belief()], resumed=reason, may_resume=may_resume)
+        await w.run(T0 + HOUR)
+        assert len(await w.rows()) == stored
+
+    in_world(scenario)
+
+
+@pytest.mark.parametrize("there, said", [({}, 1), ({"beliefs": False}, 0)])
+def test_the_running_service_says_once_that_it_reads_names(there, said, caplog):
+    """No wait line can also mean an old image or a missing table. This line can not."""
+    async def scenario(w):
+        await w.run(T0 + HOUR)
+
+    with caplog.at_level("INFO"):
+        in_world(scenario, **there)
+    assert [r.getMessage() for r in caplog.records].count("temporal_self_source_reading kind=name_told") == said
 
 
 def test_the_words_a_resumed_attempt_starts_with_are_the_ones_the_harness_writes():

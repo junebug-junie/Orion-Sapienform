@@ -10,6 +10,7 @@ import asyncio
 import logging
 import re
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -216,8 +217,11 @@ async def exploration_chain(chain_id: str) -> dict[str, Any]:
         raise HTTPException(404, "no such chain")
     hide = await c.store.hiding()
     chain, work, found = got
-    return {"chain": chain.model_dump(mode="json"), "work": [public_work(w.model_dump(mode="json"), HIDDEN_WORK_FIELDS, hide=hide) for w in work],
-            "findings": [f.model_dump(mode="json") for f in found], "fields_hidden": list(HIDDEN_WORK_FIELDS) if hide else []}
+    out = {"chain": chain.model_dump(mode="json"), "work": [public_work(w.model_dump(mode="json"), HIDDEN_WORK_FIELDS, hide=hide) for w in work],
+           "findings": [f.model_dump(mode="json") for f in found], "fields_hidden": list(HIDDEN_WORK_FIELDS) if hide else []}
+    if c.s.words_enabled:       # finding_id -> its sentence or why it has none, and each thing with its ref beside its words
+        out["finding_words"] = {i: asdict(w) for i, w in (await c.readers.fresh().finding_words(found)).items()}
+    return out
 
 
 # --- investigations Prime asked for (app/investigations.py). Only orion-durable-runs calls these ------------------------------------------

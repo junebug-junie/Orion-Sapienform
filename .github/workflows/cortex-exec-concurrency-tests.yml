@@ -18,7 +18,6 @@ on:
       - "services/orion-cortex-exec/app/durable_kickoff.py"
       - "services/orion-cortex-exec/app/actions_skill_registry.py"
       - "services/orion-cortex-exec/tests/test_commission_verbs.py"   # investigate_thread and review_finding (issue #5159, step 7b)
-      - "services/orion-cortex-exec/app/executor.py"
       - "orion/cognition/prompts/investigate_thread.j2"
       - "orion/cognition/prompts/review_finding.j2"
       - "orion/cognition/verbs/investigate_thread.yaml"
@@ -27,6 +26,13 @@ on:
       - "orion/cognition/skill_markers.py"
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
+      # What a pick's prompt leaves in the log (tests/test_explore_pick_log_head.py).
+      - "services/orion-cortex-exec/tests/test_explore_pick_log_head.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "orion/cognition/prompts/explore_next_step.j2"
+      - "orion/cognition/verbs/explore_next_step.yaml"
+      - "orion/cognition/plan_loader.py"
+      - "orion/cognition/prompt_render.py"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
   push:
     branches: [main]
@@ -41,7 +47,6 @@ on:
       - "services/orion-cortex-exec/app/durable_kickoff.py"
       - "services/orion-cortex-exec/app/actions_skill_registry.py"
       - "services/orion-cortex-exec/tests/test_commission_verbs.py"   # investigate_thread and review_finding (issue #5159, step 7b)
-      - "services/orion-cortex-exec/app/executor.py"
       - "orion/cognition/prompts/investigate_thread.j2"
       - "orion/cognition/prompts/review_finding.j2"
       - "orion/cognition/verbs/investigate_thread.yaml"
@@ -50,6 +55,13 @@ on:
       - "orion/cognition/skill_markers.py"
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
+      # What a pick's prompt leaves in the log (tests/test_explore_pick_log_head.py).
+      - "services/orion-cortex-exec/tests/test_explore_pick_log_head.py"
+      - "services/orion-cortex-exec/app/executor.py"
+      - "orion/cognition/prompts/explore_next_step.j2"
+      - "orion/cognition/verbs/explore_next_step.yaml"
+      - "orion/cognition/plan_loader.py"
+      - "orion/cognition/prompt_render.py"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
 
 permissions:
@@ -85,3 +97,6 @@ jobs:
       - name: An investigation or a review sends its prompt or nothing, and the review eval makes the same call
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_commission_verbs.py
+      - name: No word of a record is in the logged start of an explorer's pick prompt
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_explore_pick_log_head.py

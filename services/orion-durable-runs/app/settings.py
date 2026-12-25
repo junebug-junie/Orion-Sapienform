@@ -432,6 +432,9 @@ class Settings(BaseSettings):
     # 20% of wants are a binding holdback arm (care 0, no (c)). Embeddings: PERSONALITY_EMBED_URL. "off" -> no
     # read, no term, decided exactly as before (kill switch).
     physiology_personality_values: str = Field("on", alias="PHYSIOLOGY_PERSONALITY_VALUES")
+    # Lets the picture rest on what the explorers found, said in the words of the stored things a finding is about (issue #5744). false:
+    # a finding supports no claim, and nothing is read for it. A claim that rests on one leaves the picture at the next run.
+    understanding_findings_enabled: bool = Field(False, alias="UNDERSTANDING_FINDINGS_ENABLED")
     # Understanding Step 1a (shadow, issue #5159; app/understanding_shadow.py): Orion's standing picture between chat turns, as
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
@@ -697,6 +700,10 @@ class Settings(BaseSettings):
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.
     rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Mind design step 4 (app/understanding_replies.py): for each closed chat reply, the picture that stood, and whether Juniper wrote again,
+    # against the chance the act ledger stated for it when the act opened. The next picture is shown one line of it as context. "expired" is no miss.
+    # Needs manual_migration_understanding_reply_v1.sql. It changes the picture's prompt: wait until the shadow's own review is over.
+    understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
     # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
     # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition

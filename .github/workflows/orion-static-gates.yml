@@ -88,6 +88,11 @@ jobs:
       - name: The ticket sweep spares what it must, the ticket count is whole
         run: python -m pytest tests/test_park_stale_tickets.py tests/test_session_start_open_tickets.py -q -p no:cacheprovider
 
+      # A new random draw, or a new column on a table Orion reads whole, needs a decision (issues #5248, #5869). Either can
+      # land in any file, so this runs on every pull request.
+      - name: Randomized experiments and open columns are written down
+        run: python -m pytest tests/test_blind_registry.py -q -p no:cacheprovider
+
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).

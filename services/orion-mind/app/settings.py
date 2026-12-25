@@ -238,6 +238,13 @@ class Settings(BaseSettings):
     # chore adapter (turn_timeout_sec). The ceiling stays 3600 so an env bump cannot make every carry two hours.
     PRIME_INTENTION_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                     alias="PRIME_INTENTION_TURN_TIMEOUT_SEC")
+    # Projects (issue #4524, orion/prime/project_concerns.py): how many attempts ONE active project may use
+    # on a UTC day before Prime stops opening its concern again. An attempt is a finished step, a finished
+    # project_step intention that wrote no step, or a concern that got its answer. 2 = a project can take a
+    # second step the same day. A concern Prime let go of (dropped, faded) still closes the day at any value:
+    # asked again the same way at once, a no would mean nothing. 1 is the pace before this key existed.
+    # The ceiling is 6, the widest attempt count the step read can see; past it the count would understate.
+    PRIME_PROJECT_ATTEMPTS_PER_DAY: int = Field(default=2, ge=1, le=6, alias="PRIME_PROJECT_ATTEMPTS_PER_DAY")
     # Game company patch 4 (orion/prime/sitting.py): a game sitting wakes Prime twice at most (open past 3 min, end),
     # at most 2 thoughts name one sitting, and the frame shows one line while someone plays. false = no wake, no line.
     PRIME_SITTING_WAKE_ENABLED: bool = Field(default=True, alias="PRIME_SITTING_WAKE_ENABLED")

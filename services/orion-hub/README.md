@@ -1783,6 +1783,8 @@ they were lived, not lists by store and not counts:
   identity block. Orion writes. Then they see their earlier answer (only of this kind) and choose which one says who they
   are, or neither. Then they mark the records the answer rests on. If they find that a record says a fact differently, they
   keep or change their words themselves. Nothing rewrites an answer. An answer that rests on no shown record is kept on the sitting and not used.
+  Every reply after the first text is kept whole in `replies`, unclear ones too, so the reasons Orion gives are not lost.
+  A mark shows that a record was in front of Orion. It does not show that the record supports the answer: no code judges that.
 - **A stop.** Every step is saved on `self_now_sitting` before the next, and a step only fills an empty column. A run that
   stops goes on at the first unsaved step. The version's key is the sitting's run id, so there is exactly one.
 - **The first answer is a draft** (`draft_state = 'waiting'`, no `outcome`). `reread_due_at` is six hours later. When it is
@@ -4991,7 +4993,9 @@ on `orion:introspect:daydream_pictures:request`
 - **What Orion sends.** `entry_id` (a `self:definition` row of `self_concept_history`) and `reason`, in their own words.
   Extra fields are rejected (`WithdrawSelfAnswerArguments`).
 - **The write.** One UPDATE of that row: `withdrawn_at` and `withdrawn_reason`. The words are never changed. A row already
-  taken back is left as it is, and the reply says when that was. Any other concept is refused.
+  taken back is left as it is, and the reply says when that was. Any other concept is refused. An older answer may be
+  taken back too. `was_in_use` says whether it was the one chat shows; if so, chat may show it for up to five more minutes
+  (each service keeps its last read that long, `orion/self_state/reader.py`).
 - **Who honours it.** Every reader of the current answer skips the row: chat, the harness, reveries, the Orion's Day
   letter, the origin page (which names it as taken back), the self panel, the self-sense check, the next sitting and the
   trial check. `orion/self_state/tests/test_withdrawn_rule.py` fails for a new reader that does not.

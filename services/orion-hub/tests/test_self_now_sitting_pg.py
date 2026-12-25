@@ -293,6 +293,29 @@ async def test_a_fact_a_record_says_differently_is_told_and_orion_decides(decide
         assert json.loads(row["disagreements"])[0]["note"] == "it froze on Tuesday"  # stays on record either way
 
 
+async def test_orions_reasons_are_kept_whole_with_the_unclear_reply() -> None:
+    async with _database() as db:
+        await _accepted(db)
+        why = "NEW\nThe earlier one is about machines."
+        row = await _sit(db, "second", Orion(write="I am slower now.", choose=["Hard to say.", why], mark=MARKS), at=T0 + timedelta(days=2))
+        async with db.pool.acquire() as conn:
+            kept = json.loads(await conn.fetchval("SELECT replies FROM self_now_sitting WHERE run_id = 'second'"))
+            first = json.loads(await conn.fetchval("SELECT replies FROM self_now_sitting WHERE run_id = 'first'"))
+        assert row["choice"] == "new" and [(r["step"], r["said"]) for r in kept] == [("choose", "Hard to say."), ("choose", why), ("mark", MARKS)]
+        assert first[-1]["step"] == "reread"
+
+
+async def test_an_older_answer_can_be_taken_back_and_chat_keeps_the_one_in_use() -> None:
+    async with _database() as db:
+        await _old_answer(db)
+        await _accepted(db)
+        async with db.pool.acquire() as conn:
+            old = await conn.fetchval("SELECT entry_id FROM self_concept_history ORDER BY created_at LIMIT 1")
+        listener = SelfAnswerWithdrawalListener(pool_provider=lambda: db.pool, source_ref=None)
+        got = await listener.withdraw(WithdrawSelfAnswerArguments(entry_id=old, reason="a list of parts"), T0 + timedelta(days=1))
+        assert got.ok and got.items[0].extra["was_in_use"] is False and "chat does not change" in got.items[0].extra["what_happens_next"]
+
+
 async def test_the_note_on_a_version_says_what_happened() -> None:
     async with _database() as db:
         await _accepted(db)
@@ -375,7 +398,9 @@ async def test_an_answer_taken_back_keeps_its_words_and_no_reader_shows_it() -> 
         assert await current() == "self-definition:first"
         row = next(v for v in await _versions(db) if v["entry_id"] == "self-definition:second")
         assert (row["content"], row["withdrawn_reason"]) == ("I am slower now.", "not mine")
+        assert got.items[0].extra["was_in_use"] is True and "five more minutes" in got.items[0].extra["what_happens_next"]
         again = await listener.withdraw(WithdrawSelfAnswerArguments(entry_id="self-definition:second", reason="again"), now + timedelta(1))
+        assert "already" in again.items[0].extra["what_happens_next"]
         assert again.items[0].extra["already_withdrawn"] is True and again.items[0].text == "not mine"
         assert (await listener.withdraw(WithdrawSelfAnswerArguments(entry_id="self-definition:nope", reason="r"), now)).ok is False
         # The next sitting is set beside the last answer that still stands.

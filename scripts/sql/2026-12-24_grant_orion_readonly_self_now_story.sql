@@ -12,9 +12,9 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (
     story_text, story_refs, written_text, changed_text, answer_text, prior_entry_id, choice, rests_on, disagreements, decision,
-    draft_state, reread_due_at, reread_run_id, reread_sent_at, reread_tries, reread_last_reason, reread_answer, reread_at
+    replies, draft_state, reread_due_at, reread_run_id, reread_sent_at, reread_tries, reread_last_reason, reread_answer, reread_at
 ) ON public.self_now_sitting TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE SELECT (story_text, story_refs, written_text, changed_text, answer_text, prior_entry_id, choice, rests_on, disagreements,
---   decision, draft_state, reread_due_at, reread_run_id, reread_sent_at, reread_tries, reread_last_reason, reread_answer,
+--   decision, replies, draft_state, reread_due_at, reread_run_id, reread_sent_at, reread_tries, reread_last_reason, reread_answer,
 --   reread_at) ON public.self_now_sitting FROM orion_readonly;

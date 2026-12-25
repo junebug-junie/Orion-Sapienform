@@ -1406,7 +1406,7 @@ services:
       # withdrawn_reason when Orion takes an answer back
       # (services/orion-hub/scripts/self_answer_withdrawal_listener.py), in addition
       # to the one-shot backfill script services/orion-hub/scripts/backfill_self_answer_full_text.py.
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
       primary_basis: direct code write
       shared_writers:
       - service: orion-sql-writer

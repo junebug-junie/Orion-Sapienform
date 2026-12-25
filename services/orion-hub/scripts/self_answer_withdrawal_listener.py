@@ -31,6 +31,12 @@ UPDATE self_concept_history SET withdrawn_at = $2, withdrawn_reason = $3
 WHERE entry_id = $1 AND concept_id = 'self:definition' AND withdrawn_at IS NULL
 RETURNING entry_id
 """
+# The same order as orion/self_state/reader.py: is this the answer chat shows?
+IN_USE_SQL = """
+SELECT entry_id FROM self_concept_history
+WHERE concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry' AND withdrawn_at IS NULL
+ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1
+"""
 # withdrawn-rule-exempt: reads the one row it was asked about, taken back or not
 READ_SQL = """
 SELECT entry_id, version, withdrawn_at, withdrawn_reason FROM self_concept_history
@@ -77,6 +83,7 @@ class SelfAnswerWithdrawalListener:
         if pool is None:
             raise RuntimeError("no memory pool")
         async with pool.acquire() as conn:
+            in_use = await conn.fetchval(IN_USE_SQL)
             done = await conn.fetchval(WITHDRAW_SQL, args.entry_id, now, args.reason)
             stored = await conn.fetchrow(READ_SQL, args.entry_id)
         if stored is None:
@@ -87,7 +94,12 @@ class SelfAnswerWithdrawalListener:
             extra={
                 "entry_id": stored["entry_id"], "version": stored["version"], "withdrawn_at": stored["withdrawn_at"].isoformat(),
                 "already_withdrawn": done is None,
-                "what_happens_next": "its words stay in your record; your last answer that you did not take back is used from now on",
+                "was_in_use": args.entry_id == in_use,
+                "what_happens_next": (
+                    "its words stay in your record; chat uses your last answer that you did not take back, and may show this one "
+                    "for about five more minutes" if args.entry_id == in_use else
+                    "nothing changed now: you had taken it back already" if done is None else
+                    "its words stay in your record, marked as taken back; it was not the answer in use, so chat does not change"),
             },
         )
         return IntrospectResultV1(ok=True, operation=OPERATION, as_of=now, total_available=1, items=[item])

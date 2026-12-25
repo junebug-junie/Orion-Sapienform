@@ -67,6 +67,13 @@ SAVE_CHANGE_SQL = (
     f"UPDATE self_now_sitting SET decision = 'change', changed_text = $2, answer_text = NULL, rests_on = NULL {_OPEN} AND decision IS NULL"
 )
 
+# What Orion replied at each step after the first, whole and in order, with any reply that was unclear. The columns hold
+# what code read from it; this holds why, in Orion's words. It is only ever added to.
+SAVE_REPLY_SQL = """
+UPDATE self_now_sitting SET replies = coalesce(replies, '[]'::jsonb)
+  || jsonb_build_array(jsonb_build_object('step', $2::text, 'at', $3::timestamptz, 'said', $4::text))
+WHERE run_id = $1
+"""
 # For the end of a run that did not end the sitting itself. An older row with no story is closed too.
 FINISH_SITTING_SQL = f"""
 UPDATE self_now_sitting SET finished_at = $2, outcome = $3, outcome_reason = $4, entry_id = $5, draft_state = $6 {_OPEN}

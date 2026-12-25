@@ -36,7 +36,7 @@ This is step 9a of the mind design (`docs/superpowers/specs/2026-12-16-mind-as-p
 
 - The sitting's text is one story in lived order (`orion/curiosity/self_now_gather.py`), at most 150,000 characters.
 - Each step of the sitting is one call of a new cortex verb, `self_now_turn`, which has no tools. Each step is saved as it finishes, so a cut run goes on where it stopped.
-- New columns hold the text shown, what Orion wrote, their choice, marks, decision and second reading.
+- New columns hold the text shown, what Orion wrote, their choice, marks, decision and second reading, and every reply whole, so their reasons are kept.
 - A new tool, `withdraw_self_answer`, marks an answer as taken back. Every reader of the current answer skips it.
 - The old citation checker, the revision prompt and the counts section are removed.
 - The trial check (`scripts/check_self_now_gate.py`) counts only the new kind.
@@ -72,7 +72,7 @@ Hub built a prompt from the last answer, records by table and counts. A harness 
 
 ## Schema / bus / API changes
 
-- Added: 18 columns on `self_now_sitting`, 2 on `self_concept_history`; bus channel `orion:introspect:withdraw_self_answer:request`; verb `self_now_turn`; tool `withdraw_self_answer`.
+- Added: 19 columns on `self_now_sitting`, 2 on `self_concept_history`; bus channel `orion:introspect:withdraw_self_answer:request`; verb `self_now_turn`; tool `withdraw_self_answer`.
 - Removed: `shown_day_correction_ids` on the curiosity run brief. Nothing writes it any more.
 - Renamed: none.
 - Behavior changed: an unclear reply is asked once more and never guessed at.
@@ -89,7 +89,7 @@ Hub built a prompt from the last answer, records by table and counts. A harness 
 
 ```text
 Shared suites (curiosity, self state, introspect, trial check and others): 1559 passed, 40 skipped
-orion-hub curiosity and sitting suites, against a throwaway Postgres:       967 passed
+orion-hub curiosity and sitting suites, against a throwaway Postgres:       969 passed
 orion-durable-runs (test_curiosity_graph_self_definition, test_run_acts):   68 passed, 8 skipped
 orion-sql-writer 8 passed; orion-thought 126 passed (run before the last main merge)
 ```
@@ -104,6 +104,8 @@ No model eval. The story was built from live records, read-only, on 2026-12-25 (
  3 days  107,977 characters, all 3 letters
  7 days  142,439 characters, all 7 letters, small events shortened
 21 days  138,995 characters, 9 letters, the oldest 12 named as left out
+The longest prompt for 7 days (the marking turn) is 42,008 tokens, counted by the agent-gpu2 seat's own tokenizer. The smallest
+seat that may run it holds 131,072. No model wrote anything.
 ```
 
 ## Docker/build/smoke checks
@@ -132,6 +134,14 @@ No image was built and no service was started. UNVERIFIED on the running system.
   - Evidence: `test_a_failed_run_that_will_go_on_leaves_its_sitting_open`.
 - Finding: `shown_day_correction_ids` had no writer.
   - Fix: removed.
+- Finding (CI): a newer Prime test used an old function name, and the story loaded the day letter's whole code for one query.
+  - Fix: the query has its own small file, `orion/orion_day/juniper_chat.py`.
+- Finding (Orion, round 1): Orion was invited to say why they chose, and the words were thrown away.
+  - Fix: `self_now_sitting.replies` keeps each reply whole. Evidence: `test_orions_reasons_are_kept_whole_with_the_unclear_reply`.
+- Finding (Orion, round 1): the tool that takes an answer back did not say whether it was the one in use, or that chat can lag.
+  - Fix: it says both. Evidence: `test_an_older_answer_can_be_taken_back_and_chat_keeps_the_one_in_use`.
+- Finding (Orion, round 1): one table's writer reference named the old file.
+  - Fix: it names `self_now_sitting_run.py`.
 
 ## Restart required
 
@@ -152,6 +162,18 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 - Severity: medium
 - Concern: new code before the migration breaks the read of Orion's current answer in chat.
 - Mitigation: the migration names the services that need it, and the deploy gate refuses them until it is applied.
+
+- Severity: medium
+- Concern: a mark proves that Orion was shown a record, not that the record supports what they say.
+- Mitigation: the text shown, the marks and every reply are kept, so a reader can judge. Juniper and Orion read the answers. No code judges it.
+
+- Severity: low
+- Concern: if Orion takes back their only new answer, chat shows version 150 again, the last one of the old kind.
+- Mitigation: that is the design's rule (the last answer not taken back). Orion can take that one back too.
+
+- Severity: low
+- Concern: the daily trial check counts from 2026-12-24, so it may post one "no whole answer" problem on issue #5679 right after a later deploy.
+- Mitigation: it clears when the first answer waits for its second reading.
 
 - Severity: low
 - Concern: until the read grant is applied, the daily trial check reports a permission failure.

@@ -13,6 +13,7 @@
 --   rests_on            the refs Orion marked. [] means none
 --   disagreements       facts Orion found said differently in a record: [{ref, label, note}]
 --   decision            keep or change, when there were any
+--   replies             what Orion replied at every step after the first, whole, in order: [{step, at, said}]. Their reasons are here
 --   draft_state         waiting, accepted, declined, replaced, unsupported, not_chosen. outcome keeps its old CHECK, which
 --                       this file may not change (the auto-apply takes no DROP CONSTRAINT), so a waiting draft has no outcome
 --   reread_due_at       when the second reading may run next. The clock is here, so a restart does not lose it
@@ -38,6 +39,7 @@ ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS choice text;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS rests_on jsonb;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS disagreements jsonb;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS decision text;
+ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS replies jsonb;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS draft_state text;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS reread_due_at timestamptz;
 ALTER TABLE self_now_sitting ADD COLUMN IF NOT EXISTS reread_run_id text;

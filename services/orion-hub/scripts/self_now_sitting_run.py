@@ -74,14 +74,6 @@ def _changed(status: Any) -> bool:
     return not str(status or "").endswith(" 0")
 
 
-async def _until_clear(ask: Ask, step: str, prompt: str, read: Callable[[str], T]) -> T:
-    try:
-        return read(await ask(step, prompt))
-    except UnclearReply as exc:
-        logger.info("self_now_reply_unclear step=%s reason=%s -- asking once more", step, exc)
-    return read(await ask(step, prompt))
-
-
 class SelfNowSittings:
     def __init__(self, *, pool: Any, publish: Publish, ask: Ask, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
         self._pool, self._publish, self._ask, self._clock = pool, publish, ask, clock
@@ -101,6 +93,19 @@ class SelfNowSittings:
             raise RuntimeError("self_now_sitting_row_missing")
         return row
 
+    async def _reply(self, run_id: str, step: str, prompt: str) -> str:
+        """Orion's reply, kept whole before anything is read from it. The first text has a column of its own."""
+        reply = await self._ask(step, prompt)
+        await self._run(st.SAVE_REPLY_SQL, run_id, step, self._clock(), reply)
+        return reply
+
+    async def _until_clear(self, run_id: str, step: str, prompt: str, read: Callable[[str], T]) -> T:
+        try:
+            return read(await self._reply(run_id, step, prompt))
+        except UnclearReply as exc:
+            logger.info("self_now_reply_unclear step=%s reason=%s -- asking once more", step, exc)
+        return read(await self._reply(run_id, step, prompt))
+
     # --- the sitting -----------------------------------------------------------
 
     async def sit(self, run_id: str) -> str:
@@ -115,7 +120,7 @@ class SelfNowSittings:
         if row["written_text"] is None:
             await self._run(st.SAVE_WRITTEN_SQL, run_id, await self._ask("write", write_prompt(row["story_text"])))
         elif row["answer_text"] is None:
-            await self._run(st.SAVE_ANSWER_SQL, run_id, await self._fit(row["changed_text"] or row["written_text"]))
+            await self._run(st.SAVE_ANSWER_SQL, run_id, await self._fit(run_id, row["changed_text"] or row["written_text"]))
         elif row["choice"] is None:
             await self._choose(run_id, row)
         elif row["choice"] == "neither":
@@ -141,12 +146,12 @@ class SelfNowSittings:
         await self._run(st.FINISH_SITTING_SQL, run_id, self._clock(), outcome, reason, entry_id, draft_state)
         logger.info("self_now_sitting_ended run=%s outcome=%s reason=%s entry=%s", run_id, outcome, reason, entry_id)
 
-    async def _fit(self, text: str) -> str:
+    async def _fit(self, run_id: str, text: str) -> str:
         """Orion's own shorter version when the answer is over what chat reads. A refused one leaves the whole text."""
         text = text.strip()
         if len(text) <= SELF_DEFINITION_TEXT_CAP:
             return text
-        return accept_fit_text(await self._ask("shorten", build_answer_fit_prompt(text)), text) or text
+        return accept_fit_text(await self._reply(run_id, "shorten", build_answer_fit_prompt(text)), text) or text
 
     async def _choose(self, run_id: str, row: Mapping[str, Any]) -> None:
         earlier = await self._row(st.EARLIER_ANSWER_SQL)
@@ -155,8 +160,8 @@ class SelfNowSittings:
         elif " ".join(str(earlier["content"]).split()) == " ".join(row["answer_text"].split()):
             choice = "earlier"  # the same words twice: the earlier one stands, and no copy of it is stored
         else:
-            choice = await _until_clear(
-                self._ask, "choose", choose_prompt(earlier["content"], _day(earlier["created_at"]), row["answer_text"]), read_choice)
+            choice = await self._until_clear(
+                run_id, "choose", choose_prompt(earlier["content"], _day(earlier["created_at"]), row["answer_text"]), read_choice)
         await self._run(st.SAVE_CHOICE_SQL, run_id, choice, earlier["entry_id"] if earlier else None)
 
     async def _keep_earlier(self, run_id: str, row: Mapping[str, Any]) -> None:
@@ -168,13 +173,13 @@ class SelfNowSittings:
 
     async def _mark(self, run_id: str, row: Mapping[str, Any]) -> None:
         records = records_from_json(st.jsonb(row["story_refs"]))
-        rests, found = await _until_clear(
-            self._ask, "mark", mark_prompt(row["answer_text"], row["story_text"]), lambda reply: read_marks(reply, records))
+        rests, found = await self._until_clear(
+            run_id, "mark", mark_prompt(row["answer_text"], row["story_text"]), lambda reply: read_marks(reply, records))
         await self._run(st.SAVE_MARKS_SQL, run_id, st.dumps(rests), st.dumps(found))
 
     async def _decide(self, run_id: str, row: Mapping[str, Any]) -> None:
-        changed = await _until_clear(
-            self._ask, "decide", decide_prompt(row["answer_text"], st.jsonb(row["disagreements"])),
+        changed = await self._until_clear(
+            run_id, "decide", decide_prompt(row["answer_text"], st.jsonb(row["disagreements"])),
             lambda reply: read_decision(reply, row["answer_text"]))
         if changed is None:
             await self._run(st.SAVE_KEEP_SQL, run_id)
@@ -206,7 +211,7 @@ class SelfNowSittings:
             return f"self.now second reading {reread_run_id}: nothing waits for it"
         run_id = row["run_id"]
         if row["reread_answer"] is None:
-            yes = await _until_clear(self._ask, "reread", reread_prompt(row["answer_text"], _day(row["finished_at"])), read_yes_no)
+            yes = await self._until_clear(run_id, "reread", reread_prompt(row["answer_text"], _day(row["finished_at"])), read_yes_no)
             await self._run(st.SAVE_REREAD_ANSWER_SQL, run_id, "yes" if yes else "no", self._clock())
             row = await self._sitting(run_id)
         if row["reread_answer"] == "yes":

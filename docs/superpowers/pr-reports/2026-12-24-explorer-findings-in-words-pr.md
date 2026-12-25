@@ -77,6 +77,8 @@ A second agent reviewed the diff. All eight findings were real. Fixed:
 7. Hashes and dates in a belief's id were shown as words.
 8. On is stricter for a reading without journal words. That is meant, and the README says so.
 
+Found after the review, by running one test file alone: the switch was read from the service-wide settings, so nine existing Understanding tests failed unless another file had set the environment first. The runtime sets it once now, for the run, the grader and the routes together.
+
 ## Choices made
 
 - Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and never logged or stored by this change. A memory's own statement is shown on that route.
@@ -105,4 +107,4 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 
 ## Shared files touched
 
-`config/integration/postgres_table_writers.yaml`, `orion/understanding/evidence.py`, `scripts/analysis/benchmark_understanding_prompt.py`, `services/orion-durable-runs/{app/settings.py,.env_example,docker-compose.yml,README.md}`, `.github/workflows/orion-durable-runs-tests.yml`, `.github/workflows/orion-explorer-tests.yml`.
+`config/integration/postgres_table_writers.yaml`, `orion/understanding/evidence.py`, `scripts/analysis/benchmark_understanding_prompt.py`, `services/orion-durable-runs/{app/settings.py,app/admission_runtime.py,.env_example,docker-compose.yml,README.md}`, `.github/workflows/orion-durable-runs-tests.yml`, `.github/workflows/orion-explorer-tests.yml`.

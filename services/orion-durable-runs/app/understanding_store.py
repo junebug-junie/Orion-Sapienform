@@ -14,7 +14,6 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from psycopg import OperationalError
 
-from app.settings import get_settings
 from orion.exploration.words import read_finding_words
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
@@ -29,6 +28,10 @@ from orion.understanding.sql import (
 from orion.understanding.verify import claim_id_for, standing_text
 
 logger = logging.getLogger("orion-durable-runs.understanding.store")
+
+# UNDERSTANDING_FINDINGS_ENABLED, set where the service builds its runs (AdmissionRuntime._understanding_deps). One value for the run, the grader
+# and the routes: were they to differ, the grader would call evidence gone that the run had read.
+findings_on = False
 
 PRIME_STATE_KEY = "orion:prime:state"
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -113,7 +116,7 @@ async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[st
             found[kind] = await _all(conn, sql, {k: v for k, v in params.items() if f"%({k})s" in sql})
     bodies = bodies_by_event(events, found)
     # Off: no read and no body, so evidence_text finds no words in a finding, as before.
-    return bodies | await read_findings(conn, events) if get_settings().understanding_findings_enabled else bodies
+    return bodies | await read_findings(conn, events) if findings_on else bodies
 
 
 async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:

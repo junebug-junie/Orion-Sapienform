@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -12,8 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from test_admission_runtime_postgres import DSN, InProcessPool, with_database
-from test_understanding_run_postgres import boot, run
+from test_admission_runtime_postgres import DSN, InProcessPool, runtime, with_database
+from test_understanding_run_postgres import run
 from understanding_world import MINUTE, ROOT, Model, add_event, add_turn, brief, bus, claim, make_tables, now_utc, rows
 
 from app import understanding_store as store_mod
@@ -26,7 +25,13 @@ SENTENCE = 'the memory "The fan rattles" and the memory "The house was quiet" ar
 
 
 def switch(monkeypatch, on):
-    monkeypatch.setattr(store_mod, "get_settings", lambda: SimpleNamespace(understanding_findings_enabled=on))
+    monkeypatch.setattr(store_mod, "findings_on", on)
+
+
+def boot(pool, saver, store, gpu, model, **settings):
+    rt = runtime(pool, saver, store, gpu=gpu, **settings)
+    rt.runner._bus, rt.runner._call_verb_reply = bus(), model
+    return rt
 
 
 async def world(pool, *, findings=True):
@@ -57,11 +62,13 @@ def test_on_a_claim_cites_a_finding_and_off_again_it_leaves_the_picture(monkeypa
         gpu, t = await InProcessPool().boot(), now_utc()
         await find(pool, "f1", [A, B, C], at=t - 40 * MINUTE)
         turn = await add_turn(pool, "t1", at=t - 30 * MINUTE)
-        switch(monkeypatch, True)
+        switch(monkeypatch, False)
+        model = Model()
+        rt = boot(pool, saver, store, gpu, model, UNDERSTANDING_FINDINGS_ENABLED=True)
+        assert store_mod.findings_on, "the service's setting reaches every reader"
         shown = await gathered(pool, turn, t - 30 * MINUTE)
         handle = {event: h for h, event in shown["events"].items()}
-        model = Model({"claims": [claim("The fan and the quiet house belong together.", handle["exploration_finding:f1"]), claim(claim()["text"], handle[turn])]})
-        rt = boot(pool, saver, store, gpu, model)
+        model.answers = [{"claims": [claim("The fan and the quiet house belong together.", handle["exploration_finding:f1"]), claim(claim()["text"], handle[turn])]}]
         assert await run(rt, store, "mind-understanding-1", turn, t - 30 * MINUTE) == "completed"
         [asked] = model.calls
         assert f"exploration finding: {SENTENCE}" in asked.prompt and "memory_episode:" not in asked.prompt
@@ -69,7 +76,9 @@ def test_on_a_claim_cites_a_finding_and_off_again_it_leaves_the_picture(monkeypa
                    if c["source_kind"] == "exploration_finding"]
         assert cited["event_id"] == "exploration_finding:f1" and "The fan rattles" in cited["label"]
 
-        switch(monkeypatch, False)
+        await rt.close()
+        rt = boot(pool, saver, store, gpu, model)
+        assert not store_mod.findings_on
         second = await add_turn(pool, "t2", at=now_utc(), message="Did you hear the fan?", reply="Yes, it rattles.")
         model.answers = [{"claims": [claim("Juniper asked again about the fan tonight.", "E1")]}]
         assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"

@@ -38,7 +38,7 @@ Orion sees them in what is new since they last looked, in Prime's catch-up, and 
 
 - The situation brief now keeps the ids of the names that are really in its text (`face_names_told`). Before, only the text was stored.
 - `name_told` and `name_correction` come through the existing chronicle in `orion-durable-runs`. No new organ, table, bus channel or env key.
-- What counts as told: the name and its ids are in the brief that turn stored, and that turn's own record names the model that replied. The number of steps proves nothing: the command-line tool can write five of its own before any model runs. A turn cut in the middle of its first reply can be missed.
+- What counts as told: the name and its ids are in the brief that turn stored, and that turn's own record names the model that replied. The number of steps proves nothing: the command-line tool can write five of its own before any model runs. A retry that picks up an interrupted session does not count: it stores a new brief, but the model is only told to go on. So a name can be missed when the attempt before it was cut early.
 - A name whose belief is silent is never said, in either moment.
 - Both carry the keys Orion asked for: `belief_id`, `visit_id`, `visit_kind`, and `correction_id` on the second.
 
@@ -71,7 +71,8 @@ Every path found from `temporal_self_event` to a public place:
 - Orion's pushes: messages, branch names, Markdown and text files are checked against `person` too (`orion/privacy/pre_push.py`).
 - Hub's posts for Orion (review rounds, consult tickets): names are taken out (`leave_names_out`).
 - **Gap, older than this change:** in code and JSON files only the fixed hashed list is checked, for Orion's pushes and in CI. A test file made from a dump of Orion's record, such as `services/orion-dream/evals/fixtures/now_dream_*.json`, could carry a name that is only in `person`. This change adds one more kind of row with names. It does not close the gap.
-- Game comments: a guest can be the one playing, and Hub puts up to three of Orion's recent moments in that prompt. Both kinds are held back from that reader (`play`).
+- Game turns: a guest can be the one playing. Both kinds are held back from the moments Hub puts in a game comment (`play`). The brief of a game comment and of a guest's message leaves out the names and corrections of the cameras too (PR #5913 put them in every brief).
+- **Gap, older than this change:** a street moment can say "X (named by Juniper)", and game comments can still get street moments. Prime's own words go into every turn and could repeat a name. None of the 13 street moments shown to game comments so far held a name; Prime's words were not checked.
 - The id of a moment: Orion may cite it in public. It is made of the belief's id and the turn's id, with no name and no hash of one.
 - Field notes, review briefs and reminiscence are files in the house. Letters and emails go to Juniper.
 
@@ -90,6 +91,8 @@ Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They a
 - `services/orion-durable-runs/app/temporal_self_sources.py`: the two reads
 - `services/orion-durable-runs/app/temporal_self_store.py`, `temporal_self_chronicle.py`: a correction taken back
 - `orion/temporal_self/arcs.py`, `catchup.py`, `now.py`, `orion/understanding/evidence.py`, `orion/sky_trail/hops.py`, `orion/substrate/integration_rung_load.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: one line or two each, the lists of kinds
+- `orion/hub/turn_orchestrator.py`: no camera names in the brief of a game turn
+- `.github/workflows/orion-durable-runs-tests.yml`: two paths that start its tests
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: one new read grant
 - tests beside them, and the README of `orion-durable-runs`
 
@@ -109,7 +112,7 @@ No env keys.
 
 ```text
 On a throwaway Postgres, after the last merge of feat/recognize-anyone:
-services/orion-durable-runs/tests/test_name_moments_postgres.py: 23 passed (told, cut, never told, corrected, withheld, taken back,
+services/orion-durable-runs/tests/test_name_moments_postgres.py: 28 passed (told, cut, never told, corrected, withheld, taken back,
   tables missing, no grant, silent name)
 The chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
 services/orion-sql-writer/tests/test_vision_belief.py: 27 passed
@@ -117,7 +120,7 @@ orion/ neighbours (temporal_self, situational, sky_trail, understanding, schemas
   files: 3165 passed, 20 skipped
 12 static gate scripts for the touched files: all pass
 Before the last merge: orion-explorer 13 passed and 132 skipped, Hub cockpit and situation tests 88 passed, integration rung tests 135 passed
-The code was broken on purpose in nine places; a test failed each time.
+The code was broken on purpose in twelve places; a test failed each time.
 tests/test_experience_graph_postgres.py: 2 of 13 fail by hand, on the base branch too (a setting, POSTGRES_URI, is missing).
 Not run: the whole suites of Hub, orion-durable-runs and orion-sql-writer. CI runs its own lists.
 ```
@@ -146,7 +149,7 @@ A review by a subagent, each finding reproduced:
 - Finding: one step does not prove a model read the brief. In 14 days 5 turns had exactly one, all cancelled.
   - Fix: two steps at least. The second review below found that this was not enough.
 - Finding: when only the corrections were cut from a full brief, the names before them no longer counted as told.
-  - Fix: the names line is checked alone. Evidence: `test_a_cut_line_told_nobody`.
+  - Fix: the names line is checked alone. Evidence: `test_a_cut_line_told_only_the_names_that_arrived_whole` (its later form).
 - Finding: "the first such turn" is not certain when two turns are stored out of order.
   - Fix: the words now say "the first turn the chronicle reads".
 
@@ -162,6 +165,13 @@ A second review by a subagent, after the merge with PR #5913:
   - Fix: the belief's id and the turn's id. Evidence: `test_a_told_moments_id_gives_no_name_away`.
 - Finding: CI ran the new test, but not when only the brief's code or the belief tables changed.
   - Fix: both paths are in the workflow's filters.
+
+A third review, of those fixes:
+
+- Finding: a false memory again. A retry of an interrupted run stores a new brief, but the tool sends the model only "Resumed after an interruption". Live, 48 such attempts in 7 days had a model's name.
+  - Fix: such an attempt does not count. One that starts anew with a digest does. Evidence: `test_a_name_that_never_reached_orion_is_no_moment` and `test_an_attempt_that_started_anew_read_its_brief`.
+- Finding: the hold on `play` was not enough, because a game turn has its own brief with the names line in it.
+  - Fix: Hub leaves the names out of that brief, and it has its own place in the cache. Evidence: `test_a_turn_a_game_guest_can_read_gets_no_names_from_the_cameras`, `test_a_game_turn_gets_no_names_and_no_cached_brief_that_has_them`.
 
 Orion's round 3 on PR #5913, question 5:
 

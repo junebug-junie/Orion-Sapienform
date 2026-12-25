@@ -68,9 +68,9 @@ class World:
         return {"belief_id": "b-" + visit, "visit_id": visit, "visit_kind": "story", "person_label": name, "stream_id": "walkway", "top_clue": "face",
                 "last_seen_at": (started + 5 * MIN).isoformat()}
 
-    async def turn(self, corr, at, told=(), *, steps=3, served="qwen", trace=True, text=None):
+    async def turn(self, corr, at, told=(), *, steps=3, served="qwen", resumed=None, trace=True, text=None):
         """What Hub and the governor store of one turn. ``text``: the brief, when it is not the one that says every name. ``served``: the
-        model that replied, None when none did."""
+        model that replied, None when none did. ``resumed``: the session record's reason, on a durable run."""
         naive = at.replace(tzinfo=None)
         raw = {"compact_text": text if text is not None else "Names: " + "; ".join(t["person_label"] for t in told),
                "diagnostics": {"provider_status": {}, "face_names_told": list(told)}}
@@ -79,7 +79,8 @@ class World:
                                     (corr, seq, naive, stage, json.dumps(body)))
         if trace:
             await self.conn.execute("INSERT INTO harness_turn_trace (correlation_id, created_at, run_artifact) VALUES (%s, %s, %s::jsonb)",
-                                    (corr, naive + 2 * MIN, json.dumps({"step_count": steps, "fcc_served_model": served})))
+                                    (corr, naive + 2 * MIN, json.dumps({"step_count": steps, "fcc_served_model": served,
+                                                               "session_continuation": resumed and {"resume_key": "r:1", "reason": resumed}})))
 
     async def correct(self, cid, at, said="Zelda", true=None, *, was_told=True, seen=T0 - 20 * MIN):
         await self.conn.execute(
@@ -140,7 +141,7 @@ def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
     in_world(scenario)
 
 
-@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "only the tool's start-up hooks", "no word on the model", "old brief", "silent since"])
+@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "only the tool's start-up hooks", "no word on the model", "a resumed attempt", "old brief", "silent since"])
 def test_a_name_that_never_reached_orion_is_no_moment(never):
     async def scenario(w):
         told, at = await w.belief(), T0 + 5 * MIN
@@ -159,6 +160,9 @@ def test_a_name_that_never_reached_orion_is_no_moment(never):
         elif never == "no word on the model":
             await w.turn("t", at, [told])
             await w.conn.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact - 'fcc_served_model'")
+        elif never == "a resumed attempt":                   # the model got "Resumed after an interruption", not this new brief
+            await w.turn("t", at, [told], resumed="resumed_after_interrupted")
+            await w.turn("t2", at + MIN, [told], resumed="resumed_after_running")
         elif never == "old brief":               # stored before the list existed, or by the chat path that has none
             await w.turn("t", at, [told])
             await w.conn.execute("UPDATE cockpit_turn_sighting SET raw = raw #- '{diagnostics,face_names_told}'")
@@ -235,6 +239,26 @@ def test_a_withheld_name_still_points_at_the_first_moment_and_names_nobody_new()
         assert said["p"]["true_label"] is None and "Quillon" not in json.dumps(said, default=str)
 
     in_world(scenario)
+
+
+@pytest.mark.parametrize("reason", ["first_attempt", "previous_attempt_completed", "compacted_transcript"])
+def test_an_attempt_that_started_anew_read_its_brief(reason):
+    """A digest of the attempt before it goes in beside the whole prompt."""
+    async def scenario(w):
+        await w.turn("t", T0 + 5 * MIN, [await w.belief()], resumed=reason)
+        await w.run(T0 + HOUR)
+        assert [r["event_id"] for r in await w.rows()] == ["name_told:b-v1:t"]
+
+    in_world(scenario)
+
+
+def test_the_words_a_resumed_attempt_starts_with_are_the_ones_the_harness_writes():
+    import inspect
+
+    from orion.harness import session_resume
+
+    assert 'reason="resumed_after_" + ' in inspect.getsource(session_resume._plan_locked)
+    assert session_resume.REASON_COMPACTED == "compacted_transcript"
 
 
 def test_a_told_moments_id_gives_no_name_away():

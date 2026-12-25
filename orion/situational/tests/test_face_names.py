@@ -134,3 +134,28 @@ def test_a_cut_line_told_only_the_names_that_arrived_whole():
         assert told(f"Situation:\n- {line[:cut]}…") == ([p for p, end in zip(labels, whole) if end <= cut], "names=3 cut"), line[:cut]
     # only the corrections after it were cut: every name did arrive
     assert told(f"- {line} Names your cam", f"{line} {fn.WRONG}at 7:00 pm.") == (labels, "names=3 cut")
+
+
+def test_a_game_turn_gets_no_names_and_no_cached_brief_that_has_them(monkeypatch):
+    """Whoever plays reads the reply (orion/hub/turn_orchestrator.py sets leave_names_out)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from orion.situational import context as situation
+    from orion.situational.tests.test_camera_eyes import _stub
+
+    _stub(monkeypatch, None)
+    monkeypatch.setattr(situation, "fetch_face_names", lambda *a, **k: fn.FaceNames(("Names line.",), "names=1 corrections=0"))
+    monkeypatch.setattr(situation, "_SITUATION_CACHE", {})
+    cfg = situation.hub_settings_to_runtime_namespace(SimpleNamespace(**{
+        f"ORION_SITUATION_{k}_ENABLED": False for k in ("WEATHER", "AFFECT", "CURIOSITY", "REVERIE", "CABINET")}))
+    cfg.orion_situation_runtime_enabled = False
+
+    def build(**ctx):
+        return asyncio.run(situation.build_situation_for_ctx({"session_id": "s", **ctx}, cfg))
+
+    assert "Names line." in build()[1]["compact_text"]
+    brief, fragment = build(leave_names_out=True)
+    assert "Names line." not in fragment["compact_text"] and not brief["perception"]["face_names"]
+    assert brief["diagnostics"]["provider_status"]["perception_face_names"] == "left out" and brief["diagnostics"]["face_names_told"] == []
+    assert "Names line." in build()[1]["compact_text"]

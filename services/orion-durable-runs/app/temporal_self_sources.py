@@ -793,10 +793,11 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
                 waits_for_grant=True),
     # A camera's name for somebody that a turn carried to Orion (name_told in orion/temporal_self/sources.py says what proves it).
     # Found through the turn's first row: cockpit_turn_sighting is large and only that row has a time index (live 2026-12-25: 6 hours
-    # in 27 ms; the longest turn of 3 days took 2 h 18 min). Any kind of turn counts, not only chat. fcc_served_model proves
-    # that a model read the brief: it is taken from the model's own reply. The number of steps does not: with start-up hooks the tool writes
+    # in 27 ms; the longest turn of 3 days took 2 h 18 min). Any kind of turn counts, not only chat. Two things prove
+    # that a model read the brief: fcc_served_model, taken from the model's own reply, and that the turn is no resumed attempt. Such an attempt
+    # stores a new brief, but the tool then sends only "Resumed after an interruption" (orion/harness/session_resume.py; live, 48 of them with a model in 7 days). The number of steps does not: with start-up hooks the tool writes
     # five of its own first, and a turn stopped there got no word from the model (live 2026-12-25, 14 days: 75 of the 79 turns with five
-    # steps). A turn cut in the middle of its first reply can be missed. Available when the turn's record was stored. One telling only: a
+    # steps). A turn cut before its record had a model can be missed. Available when the turn's record was stored. One telling only: a
     # stored moment is never offered again. A belief that turned silent since then is left out. ts and created_at are naive UTC.
     # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
     SourceQuery("name_told", """
@@ -813,6 +814,7 @@ WHERE c.stage = 'ingress' AND c.seq = 0
   AND c.ts >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours' AND c.ts < %(hi)s::timestamptz AT TIME ZONE 'UTC'
   AND t.created_at >= %(lo)s::timestamptz AT TIME ZONE 'UTC' AND t.created_at < %(hi)s::timestamptz AT TIME ZONE 'UTC'
   AND t.run_artifact->>'fcc_served_model' <> ''
+  AND coalesce(t.run_artifact->'session_continuation'->>'reason', '') NOT LIKE 'resumed_after_%%'
   AND position(n.told->>'person_label' IN s.raw->>'compact_text') > 0
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.belief_id = n.told->>'belief_id'
                   AND b.person_label = n.told->>'person_label' AND b.shadow)

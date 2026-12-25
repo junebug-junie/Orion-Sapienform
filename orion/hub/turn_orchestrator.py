@@ -54,6 +54,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunRequestV1,
     HarnessRunV1,
 )
+from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
     PreTurnAppraisalRequestV1,
@@ -1064,6 +1065,9 @@ async def _build_situation_prompt_fragment(
                 presence_context = None
         if isinstance(presence_context, dict):
             situation_ctx["presence_context"] = presence_context
+        # A game line, or a guest's message on the game page: whoever plays reads the reply, so no names from the cameras.
+        if payload.get("source") == PLAY_LINE_SOURCE or payload.get("chat_history_source") == PLAY_GUEST_SOURCE:
+            situation_ctx["leave_names_out"] = True
         gpu_placement = _turn_gpu_placement(payload)
         if gpu_placement is not None:
             situation_ctx["gpu_placement"] = gpu_placement

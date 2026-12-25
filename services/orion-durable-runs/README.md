@@ -1428,6 +1428,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - **A name Orion was told, and a name that was wrong** (`name_told`, `name_correction`; needs PR #5913's tables). `name_told`: one moment per
   person and visit, at the first turn of any kind the chronicle reads that carried a camera's name for them. Proof: the name and its ids are in that turn's stored brief
   (`cockpit_turn_sighting`, stage `situation`, `raw.diagnostics.face_names_told`), and its `harness_turn_trace` row names the model that replied (`fcc_served_model`). Steps prove nothing: the tool's own start-up can write five.
+  A resumed attempt (`session_continuation.reason` = `resumed_after_*`) never counts: its new brief is stored but not sent to the model.
   The moment's id is the belief and the turn, never a name or a hash of one.
   A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
   `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only

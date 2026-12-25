@@ -16,5 +16,9 @@ def test_migration_declares_hub_and_creates_the_table():
 
 def test_grant_is_select_only():
     text = GRANT.read_text(encoding="utf-8")
-    assert "GRANT SELECT ON public.orion_dev_arc_roundup TO orion_readonly;" in text
+    assert (
+        "GRANT SELECT (day_id, written_at, payload, sources) "
+        "ON public.orion_dev_arc_roundup TO orion_readonly;"
+    ) in text
+    assert "GRANT SELECT ON public.orion_dev_arc_roundup TO orion_readonly;" not in text
     assert "INSERT" not in text and "UPDATE" not in text and "DELETE" not in text

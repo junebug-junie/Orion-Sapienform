@@ -13,9 +13,9 @@ from uuid import UUID
 
 from orion.memory.threads.checks import (
     Checked, Person, Turn, Unreadable, check_moves, check_telling, message_labels, move_labels, plain, read_answer)
-from orion.memory.threads.fold import TELLING_REF, ThreadState, move_id_for
+from orion.memory.threads.fold import TELLING_REF, ThreadState, counting, move_id_for
 from orion.memory.threads.keeper import PROMPTS, Ask, CallFailed, ask_labels, ask_view, clip, prompt_version, render, when
-from orion.schemas.chat_thread import FIX_KINDS, ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadTellingV1
+from orion.schemas.chat_thread import FIX_KINDS, TALK_KINDS, ChatThreadV1, CheckedMoveV1, DroppedV1, ThreadMoveV1, ThreadTellingV1
 
 LOOK_PROMPT = PROMPTS / "chat_thread_second_look.j2"
 TELL_PROMPT = PROMPTS / "chat_thread_tell.j2"
@@ -80,6 +80,7 @@ def second_look(day_turns: Sequence[Turn], threads: Mapping[UUID, ThreadState], 
             out.turns_read += len(part)
         except (Unreadable, CallFailed) as exc:
             out.turns_skipped += len(part)
+            out.latency_ms.append(getattr(exc, "latency_ms", 0))
             out.refused.append(DroppedV1(reason=f"piece_not_read:{exc}"))
     return out
 
@@ -145,7 +146,9 @@ def _look_at(part: list[Turn], threads: Mapping[UUID, ThreadState], ask: Ask, no
 
 
 def _same_words(a: ThreadMoveV1, b: ThreadMoveV1) -> bool:
-    return (a.turn_id, a.side) == (b.turn_id, b.side) and (plain(a.quote) in plain(b.quote) or plain(b.quote) in plain(a.quote))
+    """The same part again. The same words as another kind, or on another subject, is the night putting something right."""
+    same = (a.turn_id, a.side, a.thread_id) == (b.turn_id, b.side, b.thread_id) and (plain(a.quote) in plain(b.quote) or plain(b.quote) in plain(a.quote))
+    return same and a.kind in (b.kind, "adds")
 
 
 def _one_join(item: Any, labels: Mapping[str, UUID], threads: Mapping[UUID, ThreadState], messages: Mapping[str, Turn], model: str, now: datetime
@@ -197,7 +200,9 @@ def excerpt(text: str, quotes: Iterable[str], limit: int) -> str:
 
 def corrections_of(thread: ThreadState, moves: Iterable[ThreadMoveV1]) -> list[str]:
     """What Orion put right in this thread, in plain words, for the next telling."""
+    moves = list(moves)
     all_moves = {m.move_id: m for m in moves}
+    counts = {m.move_id for m in counting(moves)}      # a correction that was taken back is not one
 
     def words(i: Optional[UUID]) -> str:
         return f'"{all_moves[i].quote}"' if i in all_moves and all_moves[i].quote else "that part"
@@ -206,7 +211,9 @@ def corrections_of(thread: ThreadState, moves: Iterable[ThreadMoveV1]) -> list[s
     said = {"cut": lambda m: f"{words(m.responds_to)} does not belong to this subject.",
             "cut_cause": lambda m: f"{words(m.responds_to)} did not cause {words(m.other_move)}. They are separate.",
             "stands": lambda m: "Orion looked again, and remembers it this way.", "split": lambda m: f"{words(m.responds_to)} is a subject of its own."}
-    return [said[m.kind](m) + (f" Orion's reason: {m.because}" if m.because else "") for m in all_moves.values() if m.thread_id in mine and m.kind in said]
+    return [said[m.kind](m) + (f" Orion's reason: {m.because}" if m.because else "") for m in all_moves.values()
+            if m.move_id in counts and m.thread_id in mine and m.kind in said
+            and not (m.kind == "cut" and m.responds_to in all_moves and all_moves[m.responds_to].kind not in TALK_KINDS)]      # taking back a fix is not news
 
 
 def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str], earlier: Sequence[ThreadTellingV1], ask: Ask, *, people: Sequence[Person] = (),
@@ -235,6 +242,7 @@ def tell(thread: ThreadState, turns: Sequence[Turn], corrections: Sequence[str],
         answer = read_answer(reply.text, "story")
     except (Unreadable, CallFailed) as exc:
         out.refused = f"not_read:{exc}"
+        out.latency_ms = out.latency_ms or getattr(exc, "latency_ms", 0)
         return out
     got = check_telling(answer, thread, turns, (), people)
     out.dropped, out.relabelled = got.dropped, got.relabelled

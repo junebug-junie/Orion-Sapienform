@@ -189,7 +189,7 @@ def test_it_waits_for_a_seat_and_asks_again_after_a_recall():
     pool = Pool(LaneUnavailable("hot"), [said("one"), LaneRecalled("back")], [said("two")])
     with LeasedAsk("metacog", open_lane=pool, sleep=naps.append) as ask:
         assert [ask("p", OPTIONS).text, ask("p", OPTIONS).text] == ["one", "two"]
-    assert pool.most == 1 and pool.open == 0 and naps == [60.0] and pool.asked[0] == ("metacog", "operator:chat-threads-replay")
+    assert pool.most == 1 and pool.open == 0 and naps == [60.0, 15.0] and pool.asked[0] == ("metacog", "operator:chat-threads-replay")
     assert ask.models == {"local.gguf": 2} and ask.calls["seat_taken_back"] == 1
 
 

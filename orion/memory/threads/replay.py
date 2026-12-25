@@ -43,6 +43,7 @@ class World:
     refused_tellings: Counter = field(default_factory=Counter)
     tell_ms: list[int] = field(default_factory=list)
     prompts_rebuilt: int = 0
+    waiting: list[UUID] = field(default_factory=list)                # to be told the next night
     raw: list[str] = field(default_factory=list)
 
     def add(self, moves: Iterable[ThreadMoveV1], threads: Iterable[ChatThreadV1] = ()) -> int:
@@ -69,7 +70,7 @@ class World:
             "threads": [one(t) for t in self.threads], "moves": [one(m) for m in self.moves], "keeps": [one(k) for k in self.keeps],
             "tellings": {str(k): [one(t) for t in v] for k, v in self.tellings.items()}, "nights": [one(n) for n in self.nights], "unanswered": self.unanswered,
             "relabelled": self.relabelled, "refused_tellings": self.refused_tellings, "tell_ms": self.tell_ms, "prompts_rebuilt": self.prompts_rebuilt,
-            "raw": self.raw}, ensure_ascii=False)
+            "waiting": [str(t) for t in self.waiting], "raw": self.raw}, ensure_ascii=False)
 
     @classmethod
     def load(cls, text: str) -> "World":
@@ -80,7 +81,7 @@ class World:
             keeps=[ThreadKeepV1.model_validate(k) for k in d["keeps"]],
             tellings={UUID(k): [ThreadTellingV1.model_validate(t) for t in v] for k, v in d["tellings"].items()},
             nights=[ThreadNightV1.model_validate(n) for n in d["nights"]], unanswered=d["unanswered"], relabelled=Counter(d["relabelled"]),
-            refused_tellings=Counter(d["refused_tellings"]), tell_ms=d["tell_ms"], prompts_rebuilt=d["prompts_rebuilt"], raw=d["raw"])
+            refused_tellings=Counter(d["refused_tellings"]), tell_ms=d["tell_ms"], prompts_rebuilt=d["prompts_rebuilt"], waiting=[UUID(t) for t in d.get("waiting", [])], raw=d["raw"])
 
 
 def run_days(turns: Sequence[Turn], ask: Ask, *, people: Sequence[Person] = (), embed: Optional[Embed] = None, run_id: str = "replay",
@@ -125,6 +126,10 @@ def night(world: World, day: date, today: Sequence[Turn], ask: Ask, people: Sequ
     ids = {t.turn_id for t in today}
     touched = sorted((s for s in states.values() if s.standing != "not_kept" and any(m.turn_id in ids and m.kind in RETURNS for m in s.moves)),
                      key=lambda s: (s.came_back == 0, s.opened_at, str(s.thread_id)))
+    waited = [s for s in states.values() if s.standing != "not_kept" and set(world.waiting) & {s.thread_id, *s.joined}]      # these go first
+    touched = waited + [s for s in touched if s not in waited]
+    world.waiting = [s.thread_id for s in touched[MAX_TOLD:]]
+    not_read = 0
     told, refused, models = 0, list(looked.refused), list(looked.models)
     ms = sum(looked.latency_ms)
     for state in touched[:MAX_TOLD]:
@@ -141,14 +146,16 @@ def night(world: World, day: date, today: Sequence[Turn], ask: Ask, people: Sequ
             models.append(got.model)
         if got.telling is None:
             world.refused_tellings[str(got.refused)] += 1
+            world.waiting.append(state.thread_id)
+            not_read += str(got.refused).startswith("not_read")
             continue
         world.tellings.setdefault(state.thread_id, []).append(got.telling)
         world.add([got.owed] if got.owed else [])
         told += 1
     world.nights.append(ThreadNightV1(
-        day=day, outcome="failed" if today and not looked.turns_read else "partly_read" if looked.turns_skipped else "done", turns_read=looked.turns_read,
+        day=day, outcome="failed" if today and not looked.turns_read else "partly_read" if looked.turns_skipped or not_read else "done", turns_read=looked.turns_read,
         turns_skipped=looked.turns_skipped, moves_added=len(added), joins=looked.joins, joins_doubted=looked.doubted, told=told,
-        waiting=max(0, len(touched) - MAX_TOLD), checked=looked.checked, refused=refused, model=models[0] if models else None,
+        waiting=max(0, len(touched) - MAX_TOLD), untold=min(len(touched), MAX_TOLD) - told, checked=looked.checked, refused=refused, model=models[0] if models else None,
         prompt_version=prompt_version(LOOK_PROMPT), latency_ms=ms, finished_at=at))
 
 
@@ -215,7 +222,7 @@ def totals(world: World) -> dict[str, Any]:
         "threads": len(states), "threads_by_standing": dict(Counter(s.standing for s in states.values())), "in_doubt": sum(s.in_doubt for s in states.values()),
         "messages_on_two_or_more_threads": sum(len({s.thread_id for s in states.values() if any(m.turn_id == t for m in s.moves)}) > 1 for t in world.turns),
         "nights": [{"outcome": n.outcome, "read": n.turns_read, "skipped": n.turns_skipped, "added": n.moves_added, "joins": n.joins, "doubted": n.joins_doubted,
-                    "told": n.told, "waiting": n.waiting, "seconds": round(n.latency_ms / 1000, 1)} for n in world.nights],
+                    "told": n.told, "waiting": n.waiting, "untold": n.untold, "seconds": round(n.latency_ms / 1000, 1)} for n in world.nights],
         "night_checks": {"yes": answers.count(True), "no": answers.count(False), "not_answered": world.unanswered},
         "night_refused": dict(Counter(_reason(d.reason) for n in world.nights for d in n.refused)), "tellings": sum(len(v) for v in world.tellings.values()),
         "tellings_refused": dict(world.refused_tellings), "sentences_made_orions_reading": dict(world.relabelled), "tell_times": _times([x for x in world.tell_ms if x]),
@@ -294,6 +301,8 @@ class LeasedAsk:
             except LaneRecalled:
                 self.calls["seat_taken_back"] += 1
                 self.release()
+                self.sleep(15.0)      # somebody live wants it
+                self.waited += 15.0
                 continue
             except LaneCallError as exc:
                 text = f"{exc} {exc.body}"       # it can quote the prompt, so only our own words leave here
@@ -307,39 +316,49 @@ class LeasedAsk:
                     continue
                 if "finish_reason=length" in text:
                     self.calls["cut_off"] += 1
-                    raise Unreadable("cut_off") from None
+                    raise _took(Unreadable("cut_off"), self.clock() - began) from None
                 why = "timeout" if "Timeout" in str(exc) else f"http_{exc.status}"
                 self.calls[why] += 1
-                raise CallFailed(why) from None
+                raise _took(CallFailed(why), self.clock() - began) from None
             choice, used = (got.get("choices") or [{}])[0], got.get("usage") or {}
             text, model = str((choice.get("message") or {}).get("content") or ""), str(got.get("model") or "")
             self.models[model] += 1
             if choice.get("finish_reason") == "length":
                 self.calls["cut_off"] += 1
-                raise Unreadable("cut_off", text, model)
+                raise _took(Unreadable("cut_off", text, model), self.clock() - began)
             return Reply(text, model, int((self.clock() - began) * 1000), int(used.get("prompt_tokens") or 0), int(used.get("completion_tokens") or 0))
 
 
-def host_embed(url: str = "http://127.0.0.1:8320/embedding") -> Optional[Embed]:
-    """The embedding server that recall uses, on this host. It only computes. None when it does not answer: then words only."""
-    import httpx
+def _took(exc: Exception, seconds: float) -> Exception:
+    exc.latency_ms = int(seconds * 1000)
+    return exc
 
-    known: dict[str, list[float]] = {}
 
-    def embed(text: str) -> Optional[list[float]]:
+class HostEmbed:
+    """The embedding server that recall uses, on this host. It only computes. When it does not answer the search goes by words only,
+    and ``missed`` counts how often."""
+
+    def __init__(self, url: str = "http://127.0.0.1:8320/embedding", post: Any = None):
+        import httpx
+
+        self.url, self.post, self.known, self.asked, self.missed = url, post or httpx.post, {}, 0, 0
+
+    def __call__(self, text: str) -> Optional[list[float]]:
         if not text.strip():
             return None
-        if text not in known:
-            reply = httpx.post(url, json={"doc_id": "chat-threads-replay", "text": text}, timeout=20.0)
-            reply.raise_for_status()
-            known[text] = reply.json()["embedding"]
-        return known[text]
+        if text not in self.known:
+            self.asked += 1
+            try:
+                reply = self.post(self.url, json={"doc_id": "chat-threads-replay", "text": text}, timeout=20.0)
+                reply.raise_for_status()
+                self.known[text] = [float(x) for x in reply.json()["embedding"]]
+            except Exception:      # any failure at all is "by words only", never a lost run
+                self.missed += 1
+                return None
+        return self.known[text]
 
-    try:
-        embed("ready")
-    except (httpx.HTTPError, KeyError, ValueError):
-        return None
-    return embed
+    def report(self) -> dict[str, int]:
+        return {"asked": self.asked, "not_answered": self.missed}
 
 
-__all__ = ["GaveUp", "LeasedAsk", "NotAsked", "World", "host_embed", "one_chat_one_thread", "run_days", "totals"]
+__all__ = ["GaveUp", "LeasedAsk", "NotAsked", "World", "HostEmbed", "one_chat_one_thread", "run_days", "totals"]

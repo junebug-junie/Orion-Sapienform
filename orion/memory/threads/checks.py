@@ -92,10 +92,22 @@ def read_answer(text: Optional[str], *lists: str) -> dict[str, Any]:
         raise Unreadable(f"not_json:{exc.msg}") from None
     if not isinstance(data, dict):
         raise Unreadable("not_an_object")
+    data = _whole_letters(data)
     for name in lists:
         if not isinstance(data.get(name), list):
             raise Unreadable(f"no_list:{name}")
     return data
+
+
+def _whole_letters(value: Any) -> Any:
+    """Half an emoji cannot be saved. It becomes "?", and then no quote with it matches."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(value, list):
+        return [_whole_letters(v) for v in value]
+    if isinstance(value, dict):
+        return {_whole_letters(k): _whole_letters(v) for k, v in value.items()}
+    return value
 
 
 # --- moves -------------------------------------------------------------------------------------
@@ -139,16 +151,20 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
     label = str(item.get("thread") or "").strip()
     target = str(item.get("answers") or "").strip()
     asked = open_asks.get(target)
+    owes: Optional[str] = None
     thread_id: Optional[UUID] = None
     responds_to: Optional[UUID] = None
     if target:
         if asked is not None:
-            responds_to, thread_id = asked.move_id, asked.thread_id
+            responds_to, thread_id, owes = asked.move_id, asked.thread_id, asked.by
         elif target in here and here[target].kind in ("asks", "proposes"):
-            responds_to, thread_id = here[target].move_id, here[target].thread_id
+            first = here[target]      # a question asked again is one debt, held by the first time it was asked
+            responds_to, thread_id, owes = first.responds_to or first.move_id, first.thread_id, first.owed_by
     if kind in ("answers", "decides"):
         if responds_to is None:
             return "nothing_like_that_was_asked"
+        if kind == "answers" and owes in ("juniper", "orion") and side != owes:
+            return "not_theirs_to_answer"
     elif responds_to is not None and kind != "asks":      # only a question asked again may point back
         responds_to = thread_id = None
 
@@ -165,7 +181,7 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
         else:
             return "unknown_thread"
 
-    closes = bool(item.get("closes")) if kind == "happens" else None
+    closes = item.get("closes") is True if kind == "happens" else None
     owed_by = item.get("owed_by") if kind in ("asks", "proposes") else None
     try:
         return ThreadMoveV1(
@@ -178,11 +194,19 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
 
 # --- a telling ---------------------------------------------------------------------------------
 
-_CAUSE_WORDS = re.compile(r"\b(because|caused?|causing|due to|led to|leading to|as a result|resulted in|thanks to|so that|that is why|that's why|"
-                          r"broke|triggered|made (?:it|them|him|her|the)|after which it)\b", re.I)
-_SAID = r"(?:said|says|asked|asks|told|wanted|decided|agreed|proposed|suggested|mentioned|reported|confirmed|answered|explained|replied|complained|admitted|noted)"
-_SPEAKS = {side: re.compile(rf"\b{side}\s+(?:also\s+|then\s+|later\s+)?{_SAID}\b", re.I) for side in ("juniper", "orion")}
-_QUOTED = re.compile(r'"([^"]+)"')
+_CAUSE_WORDS = re.compile(r"\b(because|caus(?:e|es|ed|ing)|reasons? (?:for|why|that)|the reason|behind it|to blame|fault of|due to|led to|leading to|as a result|resulted in|thanks to|so that|that is why|that's why|"
+                          r"br(?:oke|oken|eaks|eaking)|trigger(?:s|ed)|made (?:it|them|him|her|the)|after which it)\b", re.I)
+# Any verb in the past, so that no list has to grow: "promised", "clarified", and the ones that do not end in -ed.
+_DID = (r"(?:(?:also|then|later|first|again|\w+ly)\s+)*(?:\w+ed|says?|said|asks|tells|told|wants|thinks|thought|felt|feels|knew|knows|gave|made|wrote|chose|spoke|meant|"
+        r"went|brought|found|saw|heard|took|kept|got|had|has|was|is|did|came|began|put|let)")
+_SPEAKS = {side: re.compile(rf"\b{side}(?:\s+and\s+(?:juniper|orion))?\s+{_DID}\b", re.I) for side in ("juniper", "orion")}
+_BOTH = re.compile(rf"\b(?:juniper\s+and\s+orion|orion\s+and\s+juniper)\s+(?:both\s+)?{_DID}\b", re.I)
+_SAYS = re.compile(rf"\b(juniper|orion)\b\s+{_DID}\b", re.I)
+_STARTS_A_NAME = re.compile(rf"(?:^|[.!?:]\s+)([^\W\d_][\w'-]*)\s+(?:said|says|asked|told|wanted|decided|agreed|proposed|suggested|mentioned|reported|confirmed|answered|"
+                            r"explained|replied|complained|admitted|noted|promised|fixed|thought|helped|joined|called|came|went|found)\b")
+_NOT_NAMES = frozenset("he she they it we you i both this that these those everyone everybody nobody someone somebody each neither all one another others who which what "
+                       "later then finally eventually and but so".split())
+_QUOTED = re.compile(r'"([^"]+)"' + r"|(?<!\w)'(\S.*?)'(?!\w)")
 _WORD = re.compile(r"[^\W\d_][\w'-]*")
 _KNOWN_CAPITALS = {"i", "i'd", "i'm", "i'll", "i've", "pr", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
                    "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "juniper", "orion"}
@@ -207,13 +231,34 @@ def cause_words(text: str) -> list[str]:
 
 
 def quotes_in(text: str) -> list[str]:
-    return [q.strip(" .,!?") for q in _QUOTED.findall(str(text).translate(_STRAIGHT)) if q.strip(" .,!?")]
+    return [q for q, _ in _quotes_with_speaker(text)]
 
 
-def text_problem(text: str, said: str, all_said: str, people: Iterable[Person]) -> Optional[str]:
-    """``said`` is what the sentence cites, ``all_said`` everything in the thread."""
-    if any(plain(q) not in plain(said) for q in quotes_in(text)):
-        return "quoted_words_not_in_the_message"
+def _quotes_with_speaker(text: str) -> list[tuple[str, Optional[str]]]:
+    """Each quote, and who the sentence says said it: the last name with a verb before the quote, in the same sentence."""
+    straight, found = str(text).translate(_STRAIGHT), []
+    for m in _QUOTED.finditer(straight):
+        quote = (m.group(1) or m.group(2)).strip(" .,!?")
+        before = re.split(r"[.!?]\s", straight[:m.start()])[-1]
+        speakers = _SAYS.findall(before)
+        if quote:
+            found.append((quote, speakers[-1].casefold() if speakers else None))
+    return found
+
+
+def quote_problem(text: str, said_by: Mapping[str, str]) -> Optional[str]:
+    """Quoted words must be in what the named speaker said. With no speaker named, in either half."""
+    for quote, side in _quotes_with_speaker(text):
+        where = [said_by.get(side, "")] if side else list(said_by.values())
+        if not any(plain(quote) in plain(w) for w in where):
+            return "quoted_words_not_in_the_message"
+    return None
+
+
+def text_problem(text: str, said_by: Mapping[str, str], all_said: str, people: Iterable[Person]) -> Optional[str]:
+    """``said_by`` is what the sentence cites, for each half. ``all_said`` is everything in the thread."""
+    if why := quote_problem(text, said_by):
+        return why
     people = list(people)
     known = plain(all_said + " " + " ".join(n for p in people for n in (p.name, *p.aliases)))
     known_words = set(_WORD.findall(known)) | _KNOWN_CAPITALS
@@ -223,12 +268,27 @@ def text_problem(text: str, said: str, all_said: str, people: Iterable[Person]) 
         word = re.sub(r"'s$", "", m.group(0)).casefold()
         if m.group(0)[0].isupper() and not starts and word not in known_words:
             return "unknown_name"
+    for m in _STARTS_A_NAME.finditer(straight):      # "Marta agreed": a first word that does what people do
+        if (word := m.group(1)).casefold() not in known_words | _NOT_NAMES and word[0].isupper():
+            return "unknown_name"
     return _pronoun_problem(straight, known_words, people)
+
+
+def _all_forms(pronouns: str) -> set[str]:
+    said = set(re.findall(r"[a-z]+", pronouns.casefold()))
+    return said | ({"his"} if "he" in said else set()) | ({"her", "hers"} if "she" in said else set()) | ({"its"} if "it" in said else set())
 
 
 def _pronoun_problem(text: str, known_words: set[str], people: list[Person]) -> Optional[str]:
     from orion.person_model.person import _FORMS, normalize_pronouns
 
+    for p in people:      # "Orion said his replies", when they are they, and nobody else named here is he
+        others = " ".join(str(o.pronouns or "").casefold() for o in people if o.name != p.name and o.name.casefold() in text.casefold())
+        anyone = " ".join(str(o.pronouns or "").casefold() for o in people if o.name != p.name)      # "Orion said she had a fix" is about somebody else
+        wrong = [w for w in ("his", "her", "he", "she", "its")
+                 if p.pronouns and w not in _all_forms(p.pronouns) | _all_forms(anyone if w in ("he", "she") else others)]
+        if wrong and re.search(rf"\b{re.escape(p.name)}\s+{_DID}\s+(?:that\s+)?(?:{'|'.join(wrong)})\b", text, re.I):
+            return "wrong_pronoun"
     words = set(_WORD.findall(text.casefold()))
     named = [p for p in people if any(set(n.casefold().split()) <= words for n in (p.name, *p.aliases) if n)]
     stated = {normalize_pronouns(p.pronouns) for p in named}
@@ -248,6 +308,7 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
         return out
     messages, moves, people = message_labels(turns), move_labels(thread), list(people)
     all_said = "\n".join(x for t in turns for x in (t.juniper, t.orion))
+    each_said = {side: "\n".join(t.half(side) for t in turns) for side in ("juniper", "orion")}
     cut_pairs = set(cuts) | set(thread.cut_causes)
     out.offered = len(raw["story"])
     out.title = " ".join(str(raw.get("title") or thread.title).split())[:TITLE_CHARS]
@@ -259,7 +320,10 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
     if len(parts) > MAX_GIST_SENTENCES:
         out.drop("gist_too_long", gist)
         gist = " ".join(parts[:MAX_GIST_SENTENCES])
-    if (why := text_problem(gist, all_said, all_said, people)) or (why := text_problem(out.title, all_said, all_said, people)):
+    if text_problem(out.title, each_said, all_said, people):      # the keeper's title is still good
+        out.drop("title_not_kept", out.title)
+        out.title = thread.title[:TITLE_CHARS]
+    if why := text_problem(gist, each_said, all_said, people) or text_problem(out.title, each_said, all_said, people):
         out.refused = why
         out.drop(why, gist)
         return out
@@ -281,6 +345,9 @@ def check_telling(raw: Any, thread: ThreadState, turns: Sequence[Turn], cuts: It
             out.kept.append(sentence)
     if not out.kept:
         out.refused = "no_story"
+    elif any(w not in plain(all_said) for w in cause_words(gist)) and not any(s.cause and s.cause.quote for s in out.kept):
+        out.refused = "gist_says_a_cause_nobody_said"      # a gist has no place to say that it is Orion's own reading
+        out.drop(out.refused, gist)
     return out
 
 
@@ -300,18 +367,22 @@ def _one_sentence(item: Any, messages: Mapping[str, Turn], pair: list[Optional[T
     if not refs:
         return "no_message"
     by_id = {t.turn_id: t for t in messages.values()}
-    said = "\n".join(by_id[r.id].half(r.side) for r in refs)
+    said_by = {side: "\n".join(by_id[r.id].half(r.side) for r in refs if r.side == side) for side in ("juniper", "orion")}
+    said = "\n".join(said_by.values())
+    unquoted = _QUOTED.sub('""', text.translate(_STRAIGHT))
     for side, speaks in _SPEAKS.items():
-        if speaks.search(text) and not any(r.side == side for r in refs):
+        if (speaks.search(unquoted) or _BOTH.search(unquoted)) and not any(r.side == side for r in refs):
             return "wrong_side"
-    if why := text_problem(text, said, all_said, people):
+    if why := text_problem(text, said_by, all_said, people):
         return why
 
     basis: Literal["said", "orion_reading"] = "orion_reading" if item.get("basis") == "orion_reading" else "said"
     cause = None
     if pair[0] and pair[1] and pair[0].move_id != pair[1].move_id:
         quote = str((item.get("cause") or {}).get("quote") or "")
-        words = quote if quote.strip() and any(quote in t.half(s) for t in messages.values() for s in ("juniper", "orion")) else None
+        cited = [by_id[r.id].half(r.side) for r in refs]
+        cited += [by_id[m.turn_id].half(str(m.side)) for m in pair if m.turn_id in by_id]
+        words = quote if cause_words(quote) and any(quote in c for c in cited) else None      # words that say a cause, from what this rests on
         cause = CauseV1(from_move=pair[0].move_id, to_move=pair[1].move_id, quote=words)
         if words is None and basis == "said":
             basis = "orion_reading"

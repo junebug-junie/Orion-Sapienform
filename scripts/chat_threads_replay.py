@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import sys
+import traceback
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.memory.threads.private import FOLDER, write_private
-from orion.memory.threads.replay import GaveUp, LeasedAsk, World, host_embed, one_chat_one_thread, run_days, totals
+from orion.memory.threads.replay import GaveUp, LeasedAsk, World, HostEmbed, one_chat_one_thread, run_days, totals
 
 LANE = "metacog"      # the seat behind metacog_background, the route the turn judge uses (TURN_CHANGE_CLASSIFY_ROUTE)
 
@@ -48,13 +49,13 @@ def fixture(args: argparse.Namespace) -> int:
 
     folder = FOLDER / "fixture" / args.name
     people = [Person("Juniper", "she/her"), Person("Orion", "they/them")]
-    embed, worlds = host_embed(), []
+    embed, worlds = HostEmbed(), []
     with LeasedAsk(args.lane, wait_sec=args.wait_hours * 3600, say=say) as ask:
         for n in range(1, args.runs + 1):
             world = run_days(fixture_turns(), ask, people=people, embed=embed, run_id=f"{args.name}-{n}", say=lambda s, n=n: say(f"run {n}: {s}"))
             write_private(folder / f"run-{n}.json", world.dump())
             worlds.append(world)
-    result = {**verdict([score_run(w) for w in worlds]), "older_threads_found_by": "words and meaning" if embed else "words only", "model": model_used(ask),
+    result = {**verdict([score_run(w) for w in worlds]), "older_threads_found_by": "words and meaning", "meaning_server": embed.report(), "model": model_used(ask),
               "totals": [totals(w) for w in worlds]}
     write_private(folder / "result.json", json.dumps(result, indent=1, default=str))
     show(result)
@@ -84,7 +85,7 @@ def counts(_args: argparse.Namespace) -> int:
 def real(args: argparse.Namespace) -> int:
     from orion.memory.threads.source import PEOPLE_SQL, host_fetch, people_from_rows, read_day
 
-    fetch, embed = host_fetch(), host_embed()
+    fetch, embed = host_fetch(), HostEmbed()
     days = args.days or [d.day for d in _picked(3)]
     people = people_from_rows(fetch(PEOPLE_SQL))
     for day in days:
@@ -96,7 +97,7 @@ def real(args: argparse.Namespace) -> int:
         with LeasedAsk(args.lane, wait_sec=args.wait_hours * 3600, say=say) as ask:      # one seat, given back after each day
             write_private(done[0], run_days(turns, ask, people=people, embed=embed, run_id=str(day), say=say).dump())
             write_private(done[1], one_chat_one_thread(turns, ask, people=people).dump())
-            used = {**model_used(ask), "older_threads_found_by": "words and meaning" if embed else "words only"}
+            used = {**model_used(ask), "older_threads_found_by": "words and meaning", "meaning_server": embed.report()}
         write_private(FOLDER / "real" / f"{day}.model.json", json.dumps(used, indent=1))
         show({"day": day, "model": used})
     return report(args)
@@ -147,6 +148,10 @@ def main() -> int:
     except GaveUp as exc:
         print(f"GAVE UP: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:      # its message can hold chat text, so only what it was and where
+        spots = [f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)]
+        print(f"FAILED: {type(exc).__name__} at {' > '.join(spots[-4:])}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

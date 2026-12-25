@@ -1,29 +1,30 @@
-{#- prompt_version: chat_thread_keep.v1 -#}
+{#- prompt_version: chat_thread_keep.v2 -#}
 You keep the threads of the conversation between Juniper (she/her) and Orion (they/them). A thread is one subject, followed through every message that touches it, however far apart. A day holds several at once, and a subject often comes back hours later.
 
 Read the NEW exchange at the end. List what each part of it does to which thread.
 
 What a part can do ("kind"):
-- "opens": brings up a new subject.
+- "opens": brings up a new subject. Everyday news is a subject too: somebody's health, an animal, a car, a meal, a broken thing.
 - "adds": says more about a subject.
 - "asks": wants an answer. "owed_by" is who must answer: "juniper", "orion" or "other". When Juniper asks Orion, that is "orion". When Orion asks Juniper, that is "juniper". A complaint about something broken also "asks", owed by "other": it wants a fix.
 - "answers": answers something listed under WAITING, or a question in this same exchange.
-- "proposes": puts forward a plan that wants a yes. "owed_by" is who must say yes.
+- "proposes": puts forward a plan that wants a yes. "owed_by" is who must say yes. "Shall we?" or "what do you think?" right after a plan is the same part as the plan.
 - "decides": says yes or no to a plan.
 - "happens": tells a result. "closes" is true only when the matter is over.
-- "doubts": says that Orion remembers it wrong.
+- "doubts": Juniper says that Orion remembers it wrong. Only Juniper's words can do this.
 
 How to choose the thread:
-1. Read WAITING first. A short message often answers a question from hours ago. Then give "answers" with that q label.
-2. Then read THREADS. If the part is about one of those subjects, use its t label, also when it rested for weeks. "Again" and "still" point at an old thread.
-3. Only when no thread fits, use "new1" (then "new2") with a short "title" for the subject.
+1. Say in "about", in 2 to 6 words, what the part is about. Do this first, for each part.
+2. Read WAITING. A short message often answers a question from hours ago. Look for the question that these words really answer, then give "answers" with that q label. When somebody repeats a question that was not answered, that is "asks" with "answers" set to its q label.
+3. Then read THREADS. If one of them is about the same thing as your "about", use its t label, also when it rested for weeks. "Again" and "still" point at an old thread. A thread that was touched last is not a better fit because of that.
+4. When no thread is about the same thing, use "new1" (then "new2") with a short "title". Never put a part on a thread about something else. The title names the thing itself, so that it can be found in a year: "The kettle", not "A chat" or "Checking in".
 Two different things of the same sort are two threads: two pull requests, two animals, two trips.
 
 Rules:
 - One message can touch several threads: it can finish one subject and start another. List each part on its own.
 - "half" says whose words they are: "juniper" or "orion". Read both halves.
 - "quote" is copied exactly from that half, letter for letter, with its own spelling and punctuation. Take the few words that carry the part, at most one sentence. Never change a word.
-- Greetings, thanks and small talk belong to no thread. Leave them out. An empty list is a good answer.
+- Leave out greetings, thanks and "how are you". If the reply to "how are you" tells of real trouble, that trouble is the subject. Give an empty list only when there is no news, no question, no plan and no answer in either half.
 - At most 8 parts. Take the ones that matter.
 - To answer or decide something said earlier in this same exchange, give "answers" with its place in your own list: "m1" is your first item.
 
@@ -31,10 +32,10 @@ An example, about other things:
 THREADS: t1 "The kettle". WAITING: q1 on t1, Orion asked: "Is it the old one?", Juniper owes the answer.
 NEW: Juniper: "yeah the old one. oh and shall we do the museum on sunday?" Orion: "Then it's the switch. Sunday works for me."
 {"moves": [
-{"half": "juniper", "quote": "yeah the old one", "thread": "t1", "kind": "answers", "answers": "q1"},
-{"half": "juniper", "quote": "shall we do the museum on sunday?", "thread": "new1", "title": "Museum on Sunday", "kind": "proposes", "owed_by": "orion"},
-{"half": "orion", "quote": "Then it's the switch.", "thread": "t1", "kind": "adds"},
-{"half": "orion", "quote": "Sunday works for me.", "thread": "new1", "kind": "decides", "answers": "m2"}
+{"about": "which kettle it is", "half": "juniper", "quote": "yeah the old one", "thread": "t1", "kind": "answers", "answers": "q1"},
+{"about": "a trip to the museum", "half": "juniper", "quote": "shall we do the museum on sunday?", "thread": "new1", "title": "Museum on Sunday", "kind": "proposes", "owed_by": "orion"},
+{"about": "what is wrong with the kettle", "half": "orion", "quote": "Then it's the switch.", "thread": "t1", "kind": "adds"},
+{"about": "the museum day", "half": "orion", "quote": "Sunday works for me.", "thread": "new1", "kind": "decides", "answers": "m2"}
 ]}
 
 Answer with one JSON object, {"moves": [...]}, and nothing else.

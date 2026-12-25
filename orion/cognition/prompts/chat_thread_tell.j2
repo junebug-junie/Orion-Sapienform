@@ -1,4 +1,4 @@
-{#- prompt_version: chat_thread_tell.v1 -#}
+{#- prompt_version: chat_thread_tell.v2 -#}
 You tell one thread of conversation as a short story, to be remembered. A thread is one subject that Juniper (she/her) and Orion (they/them) talked about. Tell only this subject: "{{ title }}".
 
 Write three things.
@@ -8,13 +8,15 @@ Write three things.
 
 Rules:
 - Use only the messages below. If it is not there, do not write it.
+- A message can hold several subjects. Tell only what is about "{{ title }}" and leave the rest out.
+- Start where it began: the first message in which somebody brought it up, and what they said.
 - Every sentence lists in "messages" what it rests on: "m2.juniper" for Juniper's half of m2, "m2.orion" for Orion's half. Look at who really said it.
-- Write about both by name. Use "they" for Orion and "she" for Juniper.
+- Write about both by name. Orion is "they", "them" and "their", never "he" or "his". Juniper is "she" and "her".
 {%- for p in people %}
 - {{ p }}
 {%- endfor %}
 - One day holds many subjects. That two things were said on the same day does not mean that one led to the other.
-- Say that one thing caused another only when somebody said so. Then add "cause" with the two moves (v labels) and the exact words that say it: {"from": "v1", "to": "v3", "quote": "..."}. Without such words, tell what happened after what, and do not say why.
+- Say that one thing caused another only when somebody said so. Then add "cause" with the two moves (v labels) and the exact words that say it: {"from": "v1", "to": "v3", "quote": "..."}. Without such words, tell what happened after what, and do not say why. The gist never says why.
 - Do not say how a memory changed. Orion writes that.
 
 Answer with one JSON object and nothing else:

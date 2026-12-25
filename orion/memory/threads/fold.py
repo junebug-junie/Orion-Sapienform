@@ -116,7 +116,13 @@ def counting(moves: Iterable[ThreadMoveV1]) -> list[ThreadMoveV1]:
 
 def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThreadV1] = ()) -> dict[UUID, ThreadState]:
     """Every thread that still has something in it, as it stands at ``now``. A joined thread is under the older one's id."""
-    live = [m for m in counting(moves) if m.thread_id is not None]
+    counted = counting(moves)
+    by_id, counts = {m.move_id: m for m in moves}, {m.move_id for m in counted}
+    # A doubt about a move that was cut is over, also when the cut said it belongs to no thread.
+    live = [m for m in counted if m.thread_id is not None and not (m.kind == "doubts" and m.responds_to in by_id and m.responds_to not in counts)]
+    # Two threads that Orion took apart stay apart. Only Orion can join them again.
+    apart = {frozenset((x.thread_id, x.other_thread)) for m in counted if m.kind == "cut" and m.made_by == "orion"
+             and (x := by_id.get(m.responds_to)) is not None and x.kind == "join"}
     titles = {t.thread_id: t.title for t in threads}
     placed = {m.move_id: m.thread_id for m in live}
     for m in live:
@@ -135,7 +141,7 @@ def fold(moves: Sequence[ThreadMoveV1], now: datetime, threads: Iterable[ChatThr
         return t
 
     for m in live:
-        if m.kind == "join":
+        if m.kind == "join" and (m.made_by == "orion" or frozenset((m.thread_id, m.other_thread)) not in apart):
             a, b = home(m.thread_id), home(m.other_thread)
             if a != b and a in opened and b in opened:
                 old, new = sorted((a, b), key=lambda t: (opened[t], str(t)))
@@ -185,7 +191,7 @@ def _apply(b: _Building, m: ThreadMoveV1) -> None:
     elif m.kind == "doubts":
         b.doubts[m.move_id] = m.responds_to
         b.doubted += 1
-        if m.made_by == "keeper" and m.side == "juniper":
+        if m.side == "juniper" and m.responds_to is None:      # she said it. With a target, it is the night doubting where a move belongs
             b.her_doubts.add(m.move_id)
     elif m.kind == "stands":
         b.stood += 1

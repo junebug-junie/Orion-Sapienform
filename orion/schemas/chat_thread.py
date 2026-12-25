@@ -213,7 +213,8 @@ class ThreadNightV1(_Model):
     joins: int = 0
     joins_doubted: int = 0
     told: int = 0
-    waiting: int = 0
+    waiting: int = 0          # over the limit of the night, for the next one
+    untold: int = 0           # asked for and refused, or not read. They wait too
     checked: list[CheckedMoveV1] = Field(default_factory=list)
     refused: list[DroppedV1] = Field(default_factory=list)
     model: Optional[str] = None

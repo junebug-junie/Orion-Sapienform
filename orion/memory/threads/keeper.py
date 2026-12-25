@@ -221,6 +221,7 @@ def keep_turn(turn: Turn, recent: Sequence[Turn], threads: Mapping[UUID, ThreadS
     except (Unreadable, CallFailed) as exc:
         outcome = "failed"
         raw, model = raw or getattr(exc, "raw", None), model or getattr(exc, "model", None)
+        latency = latency or getattr(exc, "latency_ms", 0)      # a call that timed out took its time too
         checked.drop(str(exc) or type(exc).__name__, None)
     keep = ThreadKeepV1(turn_id=turn.turn_id, outcome=outcome, attempts=attempt, shown=shown, input_sha256=sha(inp.prompt), juniper_sha256=sha(turn.juniper),
                         orion_sha256=sha(turn.orion), raw_answer=raw, dropped=checked.dropped, left_out=left_out, model=model,

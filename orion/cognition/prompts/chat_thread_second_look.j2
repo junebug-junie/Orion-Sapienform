@@ -1,4 +1,4 @@
-{#- prompt_version: chat_thread_second_look.v1 -#}
+{#- prompt_version: chat_thread_second_look.v2 -#}
 You reread a day of conversation between Juniper (she/her) and Orion (they/them), after the day is over. During the day, each exchange was sorted into threads. A thread is one subject. The sorting can be wrong. Do three things.
 
 1. "checks". Each check says that some words were put on an older thread. Reread the message. Do those words belong to that subject? Answer every check with true or false. False only when the words are about something else.
@@ -7,10 +7,10 @@ You reread a day of conversation between Juniper (she/her) and Orion (they/them)
 
 A move looks like this:
 {"message": "m3", "half": "juniper", "quote": "words copied exactly from that half", "thread": "t2", "kind": "adds"}
-"kind" is one of: "opens" (a new subject), "adds", "asks" (with "owed_by": who must answer, "juniper", "orion" or "other"), "answers" (with "answers": the q label it answers), "proposes" (with "owed_by"), "decides" (with "answers": the q label), "happens" (with "closes": true only when the matter is over), "doubts" (somebody says Orion remembers it wrong).
+"kind" is one of: "opens" (a new subject), "adds", "asks" (with "owed_by": who must answer, "juniper", "orion" or "other"), "answers" (with "answers": the q label it answers), "proposes" (with "owed_by"), "decides" (with "answers": the q label), "happens" (with "closes": true only when the matter is over), "doubts" (Juniper says that Orion remembers it wrong).
 "thread" is a t label, or "new1" with a short "title". Greetings and thanks are not moves.
 
-Answer with one JSON object and nothing else:
+Answer with one JSON object and nothing else. Always give all three lists. A list with nothing in it is []:
 {"checks": [{"check": "c1", "belongs": true}], "joins": [{"thread": "t1", "other": "t4", "message": "m2", "other_message": "m7"}], "moves": []}
 
 THREADS

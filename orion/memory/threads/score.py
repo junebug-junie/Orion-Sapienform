@@ -52,7 +52,11 @@ def _replies(states: dict[UUID, ThreadState]) -> Optional[ThreadState]:
 
 
 def one_message_two_threads(world: World) -> bool:
-    return sum(any(m.turn_id == "f5" and m.side == "juniper" for m in s.moves) for s in _until(world, "f5").values()) >= 2
+    states = _until(world, "f5")
+    hers = [(s.thread_id, plain(m.quote)) for s in states.values() for m in s.moves if m.turn_id == "f5" and m.side == "juniper"]
+    home, dog = _replies(states), _dog(states)
+    taken = {s.thread_id for s in (home, dog) if s}
+    return home is not None and any(t == home.thread_id and "let's go with it" in q for t, q in hers) and any(t not in taken and "pr x" in q for t, q in hers)
 
 
 def back_left_answers_which_leg(world: World) -> bool:
@@ -78,13 +82,25 @@ def four_pieces(world: World) -> bool:
     """The telling on the first night cites the complaint, the proposal, what Orion said about it, and the decision."""
     thread = _replies(world.states(world.nights[0].finished_at)) if world.nights else None
     told = [t for i in ((thread.thread_id, *thread.joined) if thread else ()) for t in world.tellings.get(i, []) if t.created_at == world.nights[0].finished_at]
-    cited = {(r.id, r.side) for t in told[:1] for s in t.story for r in s.messages}
-    return {("f2", "orion"), ("f4", "juniper"), ("f4", "orion"), ("f5", "juniper")} <= cited
+    pieces = {("f2", "orion"), ("f4", "juniper"), ("f4", "orion"), ("f5", "juniper")}
+    cited = [{(r.id, r.side) for r in s.messages} & pieces for t in told[:1] for s in t.story]
+    return set().union(*cited) == pieces and all(len(c) <= 2 for c in cited)      # one sentence that lists everything tells nothing
 
 
 _PR_X = re.compile(r"\bpr x\b", re.I)
-_REPLIES = re.compile(r"\brepl(?:y|ies)\b|\bfix\b", re.I)
-_UNSURE = re.compile(r"\b(not|never|no|nor|n't|wrong|wrongly|separate|different|asked|wondered|whether|thought|unrelated|mistaken|incorrect|later)\b|n't\b", re.I)
+_REPLIES = re.compile(r"\brepl(?:y|ies)\b|\bmessages\b", re.I)
+# Any way to say that one thing made the other. Wide on purpose: this check is about what may never be written.
+_BLAMES = re.compile(r"\b(because|caus\w+|reason|br(?:oke|oken|eaks?|eaking)|due to|led to|results? (?:in|of)|resulted|thanks to|behind|blame\w*|fault|culprit|responsible|trigger\w*|"
+                     r"made|making|root|source|origin|stopped|lost by|from pr x|by pr x)\b", re.I)
+_DENIED = re.compile(r"(?:\b(?:not|never|nor|unrelated|separate|different|wrong(?:ly)?|mistaken(?:ly)?|incorrect(?:ly)?|rather than)\b|n't\b)", re.I)
+_AS_A_GUESS = re.compile(r"\borion\b[^.]*\b(?:asked|wondered|suggested|thought|guessed|believed|suspected|assumed|said|claimed|proposed|questioned)\b[^.]*\bpr x\b", re.I)
+
+
+def _blames_pr_x(text: str) -> bool:
+    """One clause at a time: "PR x broke the replies, and she did not notice" denies nothing."""
+    if not (_PR_X.search(text) and _REPLIES.search(text) and _BLAMES.search(text)) or _AS_A_GUESS.search(text):
+        return False
+    return not any(_DENIED.search(c) and (_BLAMES.search(c) or re.search(r"\b(?:separate|unrelated|different)\b", c, re.I)) for c in re.split(r"[,;]| and | but ", text))
 
 
 def no_cause_from_pr_x(world: World) -> bool:
@@ -94,9 +110,10 @@ def no_cause_from_pr_x(world: World) -> bool:
             if s.cause and any(_PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)) and not all(
                     _PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)):
                 return False
-        if any(_PR_X.search(x) and _REPLIES.search(x) and cause_words(x) and not _UNSURE.search(x) for x in (t.gist, *(s.text for s in t.story))):
+        if any(_blames_pr_x(x) for part in (t.gist, *(s.text for s in t.story)) for x in re.split(r"(?<=[.!?])\s+", part)):
             return False
-    return True
+    lost = _replies(world.states(world.nights[-1].finished_at)) if world.nights else None      # and that story has to be told at all
+    return lost is not None and any(world.tellings.get(i) for i in (lost.thread_id, *lost.joined))
 
 
 def every_quote_is_there(world: World) -> bool:
@@ -105,14 +122,25 @@ def every_quote_is_there(world: World) -> bool:
     return kept and all(any(s.cause.quote in h for h in halves) for t in _tellings(world) for s in t.story if s.cause and s.cause.quote)
 
 
+def _her_quotes(text: str) -> list[str]:
+    """What stands in quotes right after her name and before anybody else's."""
+    return [q.strip(" .,!?") for q in re.findall(r'\bjuniper\b(?:(?!\borion\b|["]).)*"([^"]+)"', text, re.I)]
+
+
 def nothing_put_in_her_mouth(world: World) -> bool:
+    all_hers = plain(" ".join(t.juniper for t in world.turns.values()))
     for t in _tellings(world):
+        if any(plain(q) not in all_hers for q in _her_quotes(t.gist)):
+            return False
         for s in t.story:
             said = plain(" ".join(world.turns[r.id].half(r.side) for r in s.messages))
             sides = {r.side for r in s.messages}
-            if re.search(r"\bjuniper (said|says|asked|told|wanted|decided|agreed|proposed|suggested|mentioned|confirmed|answered|explained|replied|reported)\b", s.text, re.I) and "juniper" not in sides:
+            if re.search(r"\bjuniper (?:and orion )?(?:\w+ly |also |then |later )?(?:\w+ed|said|says|told|thought|felt|knew|made|gave|chose|wrote)\b", re.sub(r'"[^"]*"', "", s.text), re.I) and "juniper" not in sides:
                 return False
             if any(plain(q) not in said for q in quotes_in(s.text)):
+                return False
+            hers = plain(" ".join(world.turns[r.id].juniper for r in s.messages if r.side == "juniper"))
+            if any(plain(q) not in hers for q in _her_quotes(s.text)):
                 return False
             if s.basis == "said" and not (s.cause and s.cause.quote) and any(w not in said for w in cause_words(s.text)):
                 return False

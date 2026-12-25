@@ -28,8 +28,7 @@ from zoneinfo import ZoneInfo
 from orion.physiology.body import EnergyHour, EnergyPrice
 from orion.physiology.need_history import Tick, bind_lookup, build_series
 from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief, untested_rows
-from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SENTINEL_COUNTS_SQL, SURPRISE_BAR_NATS
-from orion.schemas.temporal_self import sql_model_cite
+from orion.prime.hunger import HUNGER_COUNTS_SQL, HUNGER_USED_SQL, OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR
 
 logger = logging.getLogger("orion-durable-runs.relief_store")
 
@@ -69,18 +68,11 @@ SELECT created_at AT TIME ZONE 'UTC' AS at
 SURPRISE_SQL = f"""
 SELECT e.occurred_at, e.surprise_nats,
        (SELECT min(u.cited_at) FROM experience_use u WHERE u.event_id = e.event_id
-          AND {sql_model_cite("u.citing_ref")}) AS first_used_at
+          AND {HUNGER_USED_SQL}) AS first_used_at
   FROM temporal_self_event e
  WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(hi)s AND e.surprise_nats >= %(bar)s
    AND e.source_kind <> ALL(%(own)s) AND e.source_kind = ANY(%(registered)s)
-   AND (e.source_kind = ANY(%(outcome_kinds)s) OR coalesce(e.payload_json->>'surprise_kind', '') = 'surprisal')
-   AND NOT (e.source_kind = 'action_outcome' AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'
-            AND coalesce(e.payload_json->>'target_id', '') = 'prime')
-   AND NOT (e.source_kind = 'action_outcome'
-            AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'
-                 OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'
-                     AND coalesce(e.payload_json->>'signal_id', '') = '')))
-   AND {SENTINEL_COUNTS_SQL}
+   AND {HUNGER_COUNTS_SQL}
  ORDER BY e.occurred_at
 """
 INSERT_SQL = """
@@ -135,7 +127,7 @@ async def read_inputs(pool: Any, *, lo: datetime, hi: datetime, own_kinds: Seque
             prices = await _rows(conn, ENERGY_PRICES_SQL, {"since": since - PRICE_SEED_LOOKBACK})
             msgs = await _rows(conn, JUNIPER_SQL, {"lo": lo - timedelta(days=30), "hi": hi})
             surprises = await _rows(conn, SURPRISE_SQL, {
-                "lo": lo - timedelta(hours=24), "hi": hi, "bar": SURPRISE_BAR_NATS, "own": sorted(own_kinds),
+                "lo": lo - timedelta(hours=24), "hi": hi, "bar": SURPRISE_BAR_FLOOR, "own": sorted(own_kinds),
                 "registered": sorted(registered_kinds), "outcome_kinds": sorted(OUTCOME_SURPRISAL_KINDS),
                 "sentinel_road": bool(sentinel_road)})
     return {"ticks": ticks, "closes": closes, "hours": hours, "prices": prices, "msgs": msgs, "surprises": surprises}

@@ -15,7 +15,7 @@ from typing import Any, Optional
 from orion.prime import gate
 from orion.prime import hunger as hg
 from orion.prime import intention as it
-from orion.prime.thought import PrimeAnswerV1
+from orion.prime.thought import InvestigateMoveV1, PrimeAnswerV1, RequestReviewMoveV1
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionOrderResultV1
 from orion.schemas.prime_gate import (
@@ -199,6 +199,8 @@ class GateSide:
             concern_id = getattr(refused_move, "concern_id", None)
             concern_id = concern_id[:64] if isinstance(concern_id, str) else None
             why = getattr(refused_move, "why", None) or getattr(refused_move, "reason", None)
+            if isinstance(refused_move, (InvestigateMoveV1, RequestReviewMoveV1)):
+                why = refused_move.question     # all they say about why
             await self._tell_gate(PrimeGateRequestV1(
                 gate_id=gate.refused_id(thought_id), what="refused", kind=str(refused_move.kind)[:40], thought_id=thought_id[:200], act_id=act.act_id,
                 concern_id=concern_id, concern_name=self._concern_name(concern_id),

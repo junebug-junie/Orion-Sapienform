@@ -116,6 +116,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Whether a winning thought was offered to Orion. The last four are empty for a held-back win.",
     ),
     Experiment(
+        "prime_picture_holdback",
+        ("services/orion-durable-runs/app/understanding_picture.py:PictureDesk.__init__",),
+        {"prime_picture_arm": ("arm",)},
+        {},
+        "Whether Prime read the standing picture in this thought or its last reading (PR #5924, built off). Orion's login has no right to the "
+        "table at all. A hint is left: a shown picture makes the prompt longer, and llm_call_usage and bus_tract show sizes.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},
@@ -180,6 +188,13 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
         "Nobody has declared it blind. The market sets the arm and the outcome in one step, so a later read cannot change "
         "that row. Juniper may still choose to close it.",
     ),
+    OpenExperiment(
+        "arousal_spell_understanding",
+        ("orion/feeling/shift.py:understanding_arm",),
+        "a public hash of understanding_version.trigger_ref, and the understanding_feeling line in the log of orion-durable-runs",
+        "Off by default (AROUSAL_SPELL_UNDERSTANDING_ENABLED). A run that was shown a long arousal spell reads so in its own prompt, "
+        "and a claim that cites the spell keeps the words. The comparison counts what such runs claim. It does not take Orion as blind.",
+    ),
 )
 
 #: Random, and not an experiment on Orion. Reason -> the draws ("path:function") it covers.
@@ -231,6 +246,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
         "orion/curiosity/self_question_pool.py:pick_question",
         "orion/embodiment/resolver.py:resolve_destination",
+        "services/orion-thought/app/reverie_dice.py:deal_hand",
         "services/orion-dream/app/story.py:story_material",
         "services/orion-vision-retina/app/sources.py:MockFrameSource.read",
     ),
@@ -267,6 +283,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
+    "understanding_arm": ("services/orion-durable-runs/app/understanding_store.py:feeling_part",),
     "stable_draw": ("orion/autonomy/shed_act.py:arm_for", "orion/autonomy/shed_act.py:stable_draw"),
 }
 

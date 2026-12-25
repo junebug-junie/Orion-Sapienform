@@ -283,6 +283,18 @@ class Settings(BaseSettings):
     # How many of the 600 daily model calls explorers and investigations may use, 0 to 120. Juniper raises it.
     # orion/exploration/call_budget.py reads the same key from the environment; this field checks it at boot.
     exploration_call_share: int = Field(0, ge=0, le=120, alias="MODEL_CALL_EXPLORATION_SHARE")
+    # Work Prime asks for on a thread of its agenda (app/commissions.py, issue #5159 step 7b), one durable run each. orion-explorer needs
+    # EXPLORER_INVESTIGATIONS_ENABLED for either. An investigation opens up to 12 records to test one claim: one at a time, at most 4 a day.
+    # Its model calls come out of the share above, so none starts while that is 0. false: refused, and a run under way ends.
+    exploration_investigations_enabled: bool = Field(False, alias="EXPLORATION_INVESTIGATIONS_ENABLED")
+    # Curiosity's replica supports, challenges or refuses one finding. Off until a replicant is shown to disagree (issue #5099).
+    exploration_reviews_enabled: bool = Field(False, alias="EXPLORATION_REVIEWS_ENABLED")
+    exploration_explorer_url: str = Field("http://orion-athena-explorer:8133", alias="EXPLORATION_EXPLORER_URL")
+    # Hub, for curiosity's recent runs (/curiosity/api/runs): what a review reads.
+    exploration_hub_url: str = Field("http://100.92.216.81:8080", alias="EXPLORATION_HUB_URL")
+    # Rule R33 (orion/exploration/lane_rule.py) for an explorer's model pick: none while a lane it could use is full. Investigations and
+    # reviews always keep that rule.
+    exploration_pick_lane_rule_enabled: bool = Field(False, alias="EXPLORATION_PICK_LANE_RULE_ENABLED")
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")
@@ -432,6 +444,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Mind design step 6 (orion/feeling/shift.py): when Orion has been at one arousal level for longer than is usual for them,
+    # the stored event that opened it says so, and Understanding may cite it. Half of the runs are held back, to compare.
+    # false: no spell is read and no evidence text changes.
+    arousal_spell_understanding_enabled: bool = Field(False, alias="AROUSAL_SPELL_UNDERSTANDING_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")
@@ -442,6 +458,15 @@ class Settings(BaseSettings):
         "http://orion-athena-notify:7140", alias="ORION_HECATE_SESSION_NOTIFY_URL")
     hecate_session_notify_api_token: str = Field(
         "", alias="ORION_HECATE_SESSION_NOTIFY_API_TOKEN")
+    # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
+    # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
+    # While config/attention_win_test.json says a test is open, on does nothing here.
+    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
+    understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
+    # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
+    # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
+    understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

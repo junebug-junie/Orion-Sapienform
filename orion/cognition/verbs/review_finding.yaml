@@ -1,0 +1,35 @@
+name: review_finding
+label: Review Finding
+description: >
+  Curiosity's replica supports, challenges or refuses one finding on Prime's agenda, with a reason
+  (docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md; issue #5159, step 7b; issue #5099). It reads the
+  finding, the words of its records and curiosity's recent runs. The answer changes nothing by itself. Read-only.
+
+category: ExecutiveControl
+priority: normal
+
+requires_gpu: true
+requires_memory: false
+# It sees the prompt and nothing else: no recall.
+recall_enabled: false
+timeout_ms: 120000
+
+services:
+  - LLMGatewayService
+
+prompt_template: review_finding.j2
+
+steps:
+  - name: llm_review_finding
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: review_finding.j2
+    requires_gpu: true
+
+# The prompt is built in orion/curiosity/replica/review.py. Called only by durable-runs (exploration.commission).
+# Body economy: mirrors explore.investigation in config/physiology/families.yaml. Its bids bind.
+physiology:
+  tier: 2
+  family: explore.investigation
+  lanes: [fast, agent, agent-gpu2]
+  deferrable_window_s: 21600

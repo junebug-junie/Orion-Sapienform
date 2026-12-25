@@ -96,6 +96,8 @@ CONCERN_OUTCOME_FADED_PREFIX = "faded:"
 UNDECIDED_END = "with no decision"
 UNDECIDED_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + UNDECIDED_END
 # Orion did decide in that time, and what they chose was refused.
+# On the note of a thought whose investigation or review was sent, and no answer said that it started (orion/orion_day/whole_self.py reads it).
+UNCONFIRMED = ", no answer that it started,"
 COULD_NOT_END = "and what I chose for it was refused"
 COULD_NOT_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + COULD_NOT_END
 CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (

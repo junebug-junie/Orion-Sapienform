@@ -111,6 +111,7 @@ from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, Prime
                                is_promise_concern)
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
+from orion.schemas.temporal_self import sql_model_cite
 
 NeedName = Literal["horizon", "surprise", "connection", "learning"]
 NEED_NAMES: tuple[str, ...] = ("horizon", "surprise", "connection", "learning")
@@ -371,6 +372,27 @@ SENTINEL_KIND = "exploration_finding"
 # app/relief_store.py SURPRISE_SQL). Alias e; %(sentinel_road)s is the setting. Its tests/test_exploration_finding_postgres.py holds the three together.
 SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
                        " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
+
+
+# The whole rule in SQL, for the reads that repeat it: orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL (what makes Prime
+# hungry), app/relief_store.py SURPRISE_SQL (what the relief learner counts) and scripts/analysis/prime_picture_holdback.py --hunger.
+# One text, so they can not disagree. Alias e. coalesce: a row with no surprise_kind key must read FALSE, not NULL.
+HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
+                  " OR coalesce(e.payload_json->>'surprise_kind', '') = 'surprisal')")
+# is_own_thought_act: Prime's own thought act (action_outcome act:infer by prime) never wakes it.
+HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
+                      " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
+                      " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
+# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
+HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
+                           " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                           " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                           " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+HUNGER_COUNTS_SQL = f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}"
+# Which use ends a surprise's pull (alias u). A cite that code expanded does not: a stance arc cite ('...|arc:<id>', #4097) and a
+# reverie seed cite ('...|seed:<ref>', #4090), #4186. A cite by any organ does, Understanding's too.
+HUNGER_USED_SQL = sql_model_cite("u.citing_ref")
 
 
 def sentinel_counts(source_kind: Any, payload: Any, road: bool) -> bool:

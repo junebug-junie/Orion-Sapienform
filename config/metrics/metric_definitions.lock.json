@@ -1,6 +1,6 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 778,
+  "metric_count": 785,
   "_last_change": {
     "change_count": 1,
     "high_severity_count": 0,
@@ -540,6 +540,42 @@
       "notes": "kind=telemetry stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-body-roam/orion:body_roam:decision": {
+      "schema_id": "BodyRoamDecisionV1",
+      "all_producers": [
+        "orion-body-roam"
+      ],
+      "declared_consumers": [
+        "orion-hub",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-roam/orion:physical_body:roam:request": {
+      "schema_id": "PhysicalBodyRoamRequestV1",
+      "all_producers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:operator_reply": {
+      "schema_id": "PhysicalBodyOperatorReplyV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-body-runtime/orion:physical_body:outcome": {
       "schema_id": "PhysicalBodyOutcomeV1",
       "all_producers": [
@@ -548,6 +584,31 @@
       "declared_consumers": [
         "orion-hub",
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:segment": {
+      "schema_id": "PhysicalBodyRoamSegmentV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-body-runtime/orion:physical_body:roam:status": {
+      "schema_id": "PhysicalBodyRoamStatusV1",
+      "all_producers": [
+        "orion-body-runtime"
+      ],
+      "declared_consumers": [
+        "orion-body-roam",
+        "orion-cortex-exec",
+        "orion-hub"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2217,6 +2278,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:withdraw_self_answer:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:prime:consent:request": {
       "schema_id": "PrimeConsentRequestV1",
       "all_producers": [
@@ -2673,6 +2745,17 @@
       ],
       "declared_consumers": [
         "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-hub/orion:physical_body:operator_request": {
+      "schema_id": "PhysicalBodyOperatorRequestV1",
+      "all_producers": [
+        "orion-hub"
+      ],
+      "declared_consumers": [
+        "orion-body-runtime"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -4697,7 +4780,7 @@
       "registry_source": "orion/metrics/coupling_rules.py"
     },
     "metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling": {
-      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics, except those left out below. Mind: every other bus channel, and the rows of attention_salience_trace, grammar_acts, cockpit_turn_sighting, curiosity_run_outcomes. Names the bus catalog pools, such as orion:vision:reply:*, count as one channel. World channels (chat_message(user), vision_events, hub_attention_minute, world:cooling_watts) are on neither side, but they enter the copy merge and the shifted copies. A merged copy takes the group of its alphabetically first member. Left out, because they carry both body and mind messages: bus:orion:signals:*, bus:orion:spark:signal. A count channel must be nonzero in 90% of its covered buckets; body:* and world:cooling_watts are levels and need not. Span: 7 days. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
+      "meaning": "How much the body group and the mind group move together: Gaussian mutual information in nats. Body: body:* channels, bus channels starting with orion:biometrics, and orion:spark:signal, orion:telemetry:biometrics, except those left out below. Mind: every other bus channel, and the rows of attention_salience_trace, grammar_acts, cockpit_turn_sighting, curiosity_run_outcomes. Names the bus catalog pools, such as orion:vision:reply:*, count as one channel. World channels (chat_message(user), vision_events, hub_attention_minute, world:cooling_watts) are on neither side, but they enter the copy merge and the shifted copies. vision_events of the body car's own view are not read at all. A merged copy takes the group of its alphabetically first member. Left out, because they carry both body and mind messages: bus:orion:signals:*, bus:orion:spark:signal. A count channel must be nonzero in 90% of its covered buckets; body:* and world:cooling_watts are levels and need not. Span: 7 days. Input: 5-minute surprise of athena's readings and the mesh's counts (bus counts as log1p; bus buckets the mirror marked partial are missing), each value minus its own UTC hour-of-day mean over the previous 14 days (at least 3). Window: the last 288 buckets. A channel counts when it is not constant and its surprise is present in 90% of the span and 75% of the window. Copies with |r| >= 0.95 are merged. Correlations are shrunk by 0.1. Compared with 20 copies in which every channel is shifted in time.",
       "schema_id": "WholeBodyStructureV1",
       "value_kind": "level",
       "rest": "z near 0: no more coupling than channels shifted apart in time. observed itself never rests at 0.",

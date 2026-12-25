@@ -51,7 +51,9 @@ pictures as (
     union all
     select pic->>'sha256', btrim(coalesce(pic->>'caption', '')), 'file', null, null, c.created_at at time zone 'UTC', 4
     from chat_history_log c
-    cross join lateral jsonb_array_elements(c.client_meta->'attachments') pic
+    cross join lateral jsonb_array_elements(
+      case when jsonb_typeof(c.client_meta->'attachments') = 'array' then c.client_meta->'attachments'
+           else '[]'::jsonb end) pic
     where c.client_meta @> '{"attachments": [{"origin": "file"}]}' and pic->>'origin' = 'file'
   ) rows
   where sha ~ '^[0-9a-f]{64}$'

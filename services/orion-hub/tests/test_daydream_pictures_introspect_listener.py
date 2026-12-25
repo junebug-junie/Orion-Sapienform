@@ -626,6 +626,17 @@ def test_a_file_from_orions_folder_is_shown_and_kept(house) -> None:
     assert chat_attachments.load_bytes(sha) == (_png(99), "image/png")
 
 
+def test_a_page_cannot_plant_a_picture_as_orions(house) -> None:
+    """The finder trusts origin "file" on a saved row, because only Hub writes it, when Orion shows a file."""
+    planted = {"attachments": [{"origin": "file", "sha256": "ab" * 32, "caption": "planted.png"}]}
+
+    async def use_tool(call):
+        await call(picture=house.shas[0], show_juniper=True)
+
+    turn = _run_turn(house, use_tool, payload={**HUB_PAGE, **planted, "client_meta": planted})
+    assert [[p["sha256"] for p in e.payload.client_meta["attachments"]] for e in turn.history] == [[house.shas[0]]] * 2
+
+
 def test_a_file_that_may_not_be_shown_is_refused_and_not_kept(house, monkeypatch) -> None:
     outside = house.sandbox.parent / "outside.png"
     outside.write_bytes(_png(98))

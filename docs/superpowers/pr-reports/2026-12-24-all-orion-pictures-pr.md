@@ -84,6 +84,13 @@ A separate review agent read the change and ran it.
   - Fix: the tool's description says a miss does not prove that.
   - Evidence: `orion/introspect/tools.py`.
 
+- Finding (Orion, round 2): the chat part of the search did not check that `attachments` is a list.
+  - Fix: it does now, like the dream part. The existing filter already dropped such rows first, but Postgres does not promise that order.
+  - Evidence: the Postgres test has a row with an object and a row with a string there. It passes with and without the check.
+- Finding (Orion, round 2): the search trusts `origin: "file"` on any chat row.
+  - Fix: no filter. Only Hub writes that field, and a test shows that a page cannot plant one.
+  - Evidence: `test_a_page_cannot_plant_a_picture_as_orions`.
+
 ## Hub's access to Orion's folder
 
 Hub mounts `/mnt/orion-fcc` read-only, on purpose. Showing a file by path never writes into Orion's folder: the copy goes only to `/mnt/orion-chat-attachments`. The one place Hub writes for this tool is `/mnt/orion-fcc/attachments`, through its own mount, when Orion opens a painting to look at it. That is unchanged from PR #5798.

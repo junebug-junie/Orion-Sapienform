@@ -68,7 +68,8 @@ async def _other_kinds(conn):
         "VALUES ($1, $1, $2, $3, $4, gen_random_uuid(), $5)", [
             ("r1", "a machine mind from inside", ASKED, "A server rack.", T0 + timedelta(days=20)),
             ("r2", "still being painted", None, None, T0 + timedelta(days=21))])
-    await conn.execute("INSERT INTO chat_history_log VALUES ('m', $1::jsonb, $2), ('n', '{}'::jsonb, $2), ('o', null, $2)",
+    await conn.execute("INSERT INTO chat_history_log VALUES ('m', $1::jsonb, $2), ('n', '{}'::jsonb, $2), ('o', null, $2), "
+                       "('p', '{\"attachments\": {\"origin\": \"file\"}}'::jsonb, $2), ('q', '{\"attachments\": \"x\"}'::jsonb, $2)",
                        json.dumps({"attachments": [{"origin": "file", "sha256": DRAWN, "caption": "orbit.png"},
                                                    {"sha256": UPLOAD, "filename": "me.png"}]}), naive + timedelta(days=1))
 

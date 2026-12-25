@@ -9,7 +9,8 @@
 The removal rule: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
 the picture does not use, does nothing. Either way it goes. Each figure waits for enough separate spells or runs, because the
 ticks of one spell are one event seen many times. ``understanding`` reads the first RUNS_AN_ARM runs of each half and no more, so
-asking again never gives another answer. Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
+asking again gives the same answer. One exception: a spell that an outage cut later has no known end and leaves both halves alike
+(3 of the 105 cut spells stored by 2026-12-25 were cut after their line at the earliest). Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
 unblinded contest, so run ``attention`` for a decision only when the attention winner test has ended.
 
 ``attention`` reads a log that is kept for ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS, 168 by default. A week held 9 spells, and a

@@ -49,12 +49,12 @@ def test_an_organ_speaks_once_about_a_thought_and_naming_the_first_one_too_start
     assert len(other.found) == 2  # another thought is another chain
 
 
-def test_one_thought_in_many_rows_is_one_thought_for_a_day():
+def test_one_thought_in_many_rows_is_one_thought_for_two_hours():
     """The same loop wins in row after row, and is raised as an event of its own too. Another organ may still speak."""
-    hour = timedelta(hours=1)
+    hour = timedelta(minutes=30)
     many = [cited("reverie", "reverie_question:0", "attention_row:a", about="loop1"),
             cited("reverie", "reverie_question:1", "attention_row:b", at=T0 + hour, about="loop1"),
-            cited("reverie", "reverie_question:2", "attention_loop_raised:c", at=T0 + 23 * hour, kind="attention_loop_raised", about="loop1"),
+            cited("reverie", "reverie_question:2", "attention_loop_raised:c", at=T0 + 3.9 * hour, kind="attention_loop_raised", about="loop1"),
             cited("dream", "dream_day:1", "attention_row:b", at=T0 + 2 * hour, about="loop1"),
             cited("dream", "dream_day:2", "reverie_question:0", None, at=T0 + 3 * hour, kind="reverie_question"),
             cited("reverie", "reverie_question:3", "attention_row:x", at=T0 + 4 * hour, about="loop2")]
@@ -63,6 +63,19 @@ def test_one_thought_in_many_rows_is_one_thought_for_a_day():
     assert got.left_out == {"same_organ_again": 3}
     later = rx.build_reactions([*many, cited("reverie", "reverie_question:4", "attention_row:d", at=T0 + rx.ONE_THOUGHT_FOR, about="loop1")])
     assert later.found[-1].reaction_ref == "reverie_question:4" and later.found[-1].root_ref == "attention_row:d"
+
+
+def test_chat_in_the_morning_and_chat_in_the_evening_are_two_thoughts():
+    """Every chat win has the same attended_id, because its label is fixed."""
+    from orion.attention.world_first import chat_candidate
+
+    now = T0 + timedelta(days=8)
+    label = lambda at: chat_candidate([at - MIN], now=at).label
+    assert label(now) == label(now + timedelta(hours=11))
+    same = open_loop_id(label(now))
+    got = rx.build_reactions([cited("reverie", "reverie_question:am", "attention_row:am", at=now, about=same),
+                              cited("reverie", "reverie_question:pm", "attention_row:pm", at=now + timedelta(hours=11), about=same)])
+    assert len(got.found) == 2 and got.left_out == {}
 
 
 @pytest.mark.parametrize("bad, why", [

@@ -143,8 +143,8 @@ Second review, 2026-12-25:
   - Fix: a row after a gap starts a new spell. The one before it has no known end and counts for nothing.
   - Evidence: `test_an_outage_cuts_a_spell_and_the_time_without_readings_is_nobodys_length`
 - Finding: an organ could react several times to one thought, through the different rows of the same loop.
-  - Fix: a thought is told by what was attended to, for 24 hours.
-  - Evidence: `test_one_thought_in_many_rows_is_one_thought_for_a_day`
+  - Fix: a thought is told by what was attended to, for 2 hours. The first try used 24 hours, and a third review showed that this merges separate thoughts, because many subjects have a fixed name.
+  - Evidence: `test_one_thought_in_many_rows_is_one_thought_for_two_hours`, `test_chat_in_the_morning_and_chat_in_the_evening_are_two_thoughts`
 - Finding: the attention check needs more spells than its log can hold.
   - Fix: named in the turn-on steps, the design and the script, which now prints how far back it reads.
 - Finding: the text called the good-to-bad axis unsettled. Juniper approved it on 2026-12-21.

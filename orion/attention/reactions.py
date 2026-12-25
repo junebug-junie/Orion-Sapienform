@@ -13,7 +13,8 @@ Prime is not an organ here. What Prime makes of a winner is what Prime decides.
 Guards against an echo:
 
 * a chain ends at REACTION_MAX_DEPTH, and an organ speaks once in ONE_THOUGHT_FOR about the thought that began it. The same thought
-  can hold attention in many rows, so it is told by what was attended to, not by the row;
+  can hold attention in many rows, so it is told by what was attended to, not by the row. That id is a hash of the subject's label,
+  and many labels are fixed ("Juniper is talking"), so the time is short: two subjects in one conversation do count as one here;
 * the reaction competes under its own source id, and ``evidence_refs`` holds nothing of the thought it answers. So it adds
   nothing to that thought's score, its dwell or its coalition. The parent is named in ``evidence`` only;
 * it yields to Juniper: while her chat is eligible it does not win (``YIELDS_TO_CHAT``);
@@ -39,7 +40,7 @@ REACTION_EVIDENCE_KIND = "reaction"
 REACTION_MAX_DEPTH = 2
 READ_BACK = timedelta(days=8)  # the contest judges a source against its own 7 days
 REACTION_RATE_WINDOW = timedelta(seconds=EVENT_ORIENTING_WINDOW_SEC)
-ONE_THOUGHT_FOR = timedelta(hours=24)  # after this the same subject winning again is a new thought
+ONE_THOUGHT_FOR = timedelta(hours=2)  # after this the same subject winning again is a new thought
 WORDS_MAX = 200
 THOUGHT_KINDS = frozenset({"attention_row", "attention_loop_raised"})
 NOT_AN_ORGAN = frozenset({"prime"})

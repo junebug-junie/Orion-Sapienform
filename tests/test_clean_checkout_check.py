@@ -92,7 +92,7 @@ def test_the_check_runs_before_and_after_every_job_that_runs_tests() -> None:
     steps = yaml.safe_load((ROOT / SETUP / "action.yml").read_text())["runs"]["steps"]
     assert [s.get("if") for s in steps if s.get("uses") == GUARD] == [None]
 
-    without, seen = [], 0
+    without, early, seen = [], [], 0
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
         for name, spec in (yaml.safe_load(path.read_text()).get("jobs") or {}).items():
             steps = spec.get("steps") or []
@@ -101,5 +101,9 @@ def test_the_check_runs_before_and_after_every_job_that_runs_tests() -> None:
             seen += bool(tests)
             if tests and not (setup and setup[0] < tests[0]):
                 without.append(f"{path.name}: {name}")
+            if setup and any("actions/checkout@" not in str(s.get("uses")) for s in steps[:setup[0]]):
+                early.append(f"{path.name}: {name}")
     assert seen > 100
     assert not without, f"these jobs run tests before, or without, {SETUP}: {without}"
+    # What a step writes before the setup counts as already there. This one only runs git fetch.
+    assert early == ["session-threads-tests.yml: session-threads"], f"put {SETUP} right after the checkout: {early}"

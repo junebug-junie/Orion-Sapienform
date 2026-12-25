@@ -55,6 +55,7 @@ The CI setup action and the rebuild planner. The action is JavaScript because a 
 - `scripts/rebuild_affected_services.py`, `scripts/service_rebuild_paths.yaml`: the planner rule and its exception
 - `tests/test_clean_checkout_check.py`, `tests/scripts/test_rebuild_affected_services.py`: tests
 - `.github/workflows/retro-preflight.yml`, `.github/workflows/dev-universe-tests.yml`, `.gitignore`: jobs that wrote into the repo folder on purpose
+- `scripts/rebuild_services_from_git_diff.sh`, `tests/scripts/test_rebuild_services_from_git_diff.py`: the `TESTS_ONLY` log line
 - `.agents/wiki/deployments.md`, `.agents/wiki/testing.md`: the rules in words
 - `orion/sentience_striving_program/instruments.yaml`: not part of this work. A 90-day review ran out on 2026-12-25 and failed "Static repo gates" on this pull request. The review text is copied unchanged from PR #5911, which made the live reading.
 
@@ -70,7 +71,8 @@ None.
 
 ```text
 planner, clean-checkout and pip-cache tests: 131 passed
-planner and clean-checkout tests again, after Orion's first review: 125 passed
+planner and clean-checkout tests again, after Orion's second review: 126 passed
+deploy script, catch-up and rebuild-log tests: 167 passed
 ```
 
 ## Evals run
@@ -113,9 +115,37 @@ substrate_attention_frames, whole table (2026-12-22 02:40Z to 2026-12-25 03:03Z)
          count(*) filter (where exists (select 1 from jsonb_array_elements(frame_json->'dominant_targets') t
                                         where (t->>'novelty_score')::float > 0))
   from substrate_attention_frames;
-last 30 minutes, each target scored by novelty, paired with the same target in the frame before:
-  11,564 of 11,564 pairs: novelty_score = |pressure_score - pressure_score one frame earlier|; 331 of them above zero
+6 hours to 03:28Z, each novelty-scored target paired with the same target in the frame before.
+These targets are in suppressed_targets, not dominant_targets:
+  137,214 pairs; 137,214 where novelty_score = |pressure_score - pressure_score one frame earlier|; 4,593 above zero
+  with f as (
+    select frame_json j, lag(frame_json) over (order by generated_at) p
+    from substrate_attention_frames where created_at > now() - interval '6 hours'
+  ), c as (
+    select t->>'target_id' id, (t->>'pressure_score')::float pr, (t->>'novelty_score')::float nv, p
+    from f, jsonb_array_elements(j->'suppressed_targets') t
+    where p is not null and (t->'reasons')::text like '%Candidate B%'
+  ), d as (
+    select c.*, (select (x->>'pressure_score')::float
+                 from jsonb_array_elements((p->'dominant_targets') || (p->'suppressed_targets')) x
+                 where x->>'target_id' = c.id limit 1) pp
+    from c
+  )
+  select count(*) filter (where pp is not null) pairs,
+         count(*) filter (where abs(nv - abs(pr - pp)) < 1e-6) equal,
+         count(*) filter (where nv > 0) above_zero
+  from d;
 ```
+
+- Finding (Orion, round 2): the reader gate compared service names, so a second test file read by a listed service would pass unseen, and the list named a folder.
+  - Fix: it compares file paths, and the list names the one file, `rss_items.json`.
+  - Evidence: `test_every_service_that_reads_its_tests_live_is_listed`.
+- Finding (Orion, round 2): a step before the Python setup could write a file that then counts as already there.
+  - Fix: a gate refuses any step between the checkout and the setup. One job is allowed by name, and it only runs `git fetch`.
+  - Evidence: `test_the_check_runs_before_and_after_every_job_that_runs_tests`.
+- Finding (Orion, round 2): nothing recorded that a deploy skipped a service.
+  - Fix: one line in the deploy log, `TESTS_ONLY not_rebuilt=<services>`.
+  - Evidence: `test_the_log_names_services_whose_tests_alone_changed`, `test_the_plan_names_services_whose_tests_alone_changed`.
 
 ## Restart required
 
@@ -128,7 +158,7 @@ None.
 - Mitigation: the scan covers Python, settings, compose and shell files in every service on every pull request.
 - Severity: low
 - Concern: an eval run by hand inside an image that was not rebuilt can use older test helpers.
-- Mitigation: rebuild the service first when an eval needs new helpers.
+- Mitigation: rebuild the service first when an eval needs new helpers. The deploy log's `TESTS_ONLY` line names the services this applies to.
 - Severity: low
 - Concern: a test that leaves a file only on some runs turns its job red.
 - Mitigation: the error names the file.

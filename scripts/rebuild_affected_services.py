@@ -63,6 +63,8 @@ _DEP_SOURCE_EXCLUDED_TOPS = frozenset({"", _ORION_DIR})
 # image never runs them).
 _SERVICE_OFFLINE_DIRS = frozenset({"tests", "evals"})
 
+_SERVICE_TESTS = "service tests (no auto rebuild)"
+
 MODE_BUILD = "build"
 MODE_RECREATE = "recreate"
 
@@ -951,7 +953,7 @@ def resolve_affected_services(
             d.service == owner and _is_test_path(tuple(d.prefix.split("/")))
             for d in dependency_hits(path, own_dep_sources)
         ):
-            note("service tests (no auto rebuild)", skip=True)
+            note(_SERVICE_TESTS, skip=True)
             continue
         is_migration = any(_glob_match(path, g) for g in migration_globs)
         only = rebuild_only.get(owner or "")
@@ -1453,6 +1455,12 @@ def _emit_host_summary(result: ResolveResult) -> None:
         )
 
 
+def tests_only_services(result: ResolveResult) -> list[str]:
+    """Services whose tests changed and that nothing else in the change rebuilds."""
+    owners = {_service_from_path(p) for p in result.skipped if result.reasons.get(p) == _SERVICE_TESTS}
+    return sorted(o for o in owners if o and o not in {*result.services, *result.host_filtered_out})
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Git ref before the merge/pull (default: ORIG_HEAD, MERGE_HEAD, …)")
@@ -1659,6 +1667,9 @@ def main(argv: list[str] | None = None) -> int:
         recreate = set(result.recreate)
         for svc in result.services:
             print(f"{svc}\t{MODE_RECREATE if svc in recreate else MODE_BUILD}")
+        # For the deploy log: which services keep an image with older tests in it.
+        if os.environ.get("ORION_PLAN_TESTS_ONLY_FILE"):
+            Path(os.environ["ORION_PLAN_TESTS_ONLY_FILE"]).write_text(" ".join(tests_only_services(result)))
     elif args.list_only:
         for svc in result.services:
             print(svc)

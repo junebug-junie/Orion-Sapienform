@@ -20,6 +20,8 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--plan" in args and os.environ.get("FAKE_TESTS_ONLY"):
+    open(os.environ["ORION_PLAN_TESTS_ONLY_FILE"], "w").write(os.environ["FAKE_TESTS_ONLY"])
 if "--predecessor-block" in args:
     rc = os.environ.get("FAKE_BLOCK_RC", "")
     if rc:
@@ -1484,6 +1486,15 @@ def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run
     assert "not a reason to stop" in completed.stderr and stray in completed.stderr
     [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
     assert "count=1 files=" in line and stray in line
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+@pytest.mark.parametrize("plan", ["", "orion-a,build"])
+def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: str) -> None:
+    completed, _ = _run(tmp_path, plan=plan, init_git=True, env_extra={"FAKE_TESTS_ONLY": "orion-b orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln]
+    assert line.endswith(" TESTS_ONLY not_rebuilt=orion-b orion-c")
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
 
 

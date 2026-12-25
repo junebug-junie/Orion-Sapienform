@@ -34,7 +34,7 @@ contract_paths:
 # Files under a service's tests/ that its running code opens. They rebuild it; the rest of tests/ never does.
 # tests/scripts/test_rebuild_affected_services.py fails when a service starts to read its tests and is not here.
 service_tests_read_live:
-  - services/orion-world-pulse/tests/fixtures/  # app/routers/runs.py, a run with fixtures
+  - services/orion-world-pulse/tests/fixtures/rss_items.json  # app/routers/runs.py, a run with fixtures
 
 # Files every bus service reads at runtime (one edit would rebuild the whole
 # fleet). Never auto-rebuilt; the producer/consumer services changed in the

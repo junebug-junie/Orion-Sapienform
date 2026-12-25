@@ -354,10 +354,16 @@ if [ -n "$ONLY_SERVICES" ]; then
     done)
     PY_RC=0
 else
+    _tests_only=$(mktemp 2>/dev/null) || _tests_only=""
     set +e
-    PLAN=$(python3 "$PY" --plan "$@")
+    PLAN=$(ORION_PLAN_TESTS_ONLY_FILE="$_tests_only" python3 "$PY" --plan "$@")
     PY_RC=$?
     set -e
+    # Only their tests changed: not restarted, and their images keep the older tests until the next real change.
+    if [ -s "$_tests_only" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+        rebuild_log "TESTS_ONLY not_rebuilt=$(cat "$_tests_only")"
+    fi
+    [ -z "$_tests_only" ] || rm -f "$_tests_only"
 fi
 if [ "$PY_RC" -ne 0 ]; then
     if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then

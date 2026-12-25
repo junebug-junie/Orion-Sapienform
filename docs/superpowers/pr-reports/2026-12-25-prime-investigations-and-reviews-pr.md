@@ -232,6 +232,6 @@ git pull   # in the primary checkout on athena, after Juniper's yes. Consumers o
 
 ## PR link
 
-Not opened. Juniper has not asked for a pull request yet.
+A draft, opened with Juniper's yes of 2026-12-25 to one draft for each finished part. She merges, deploys and switches on.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

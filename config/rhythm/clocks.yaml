@@ -972,6 +972,7 @@ exemptions:
   temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
+  temporal_kind:embodied_roam: "one ended free roam of the body car (its last segment stored); event-driven, not a period loop. The planner's 3 s look is the car's steering, not a mind clock"
   temporal_kind:exploration_finding: "one finding of the explorers that came on Prime's agenda; event-driven, the explorers' own turn is the clock (issue #5158)"
   temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:letter_chore: "one moment of a fix picked from a daily letter (offered, refused, taken, review, nothing_to_fix, blocked, unclear, never_ran); event-driven, not a period loop"

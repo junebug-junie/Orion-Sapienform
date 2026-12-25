@@ -702,6 +702,7 @@ GENERIC_OK: dict[str, str] = {
     "room_arrival": _GENERIC,
     "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
     "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "embodied_roam": "source rows are embodied_roam_segment by roam_id and body_roam_decision by decision_id (the event carries both id lists); same-correlation and arc hops cover it",
     "rest_transition": "the row itself (temporal_self_event) holds the host, the change and who asked",
     "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,

@@ -33,7 +33,7 @@ from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
-from orion.vision.stream_ids import safe_camera_name
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID, safe_camera_name
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
 from orion.substrate.biometrics_loop.constants import (
@@ -419,7 +419,8 @@ _DEFAULT_PERCEPTION_WALKWAY_STREAM_IDS = "walkway"
 # Ring doorbell (2026-10-17): sharing the walkway node let a doorbell burst
 # overwrite the walkway's score/warm-up count and keep a dead walkway from
 # reading stale; the room node is worse. Its own node needs the metric gate.
-_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = "doorbell"
+# The body car's view (2026-12-25) is the other one: it changes because Orion drives.
+_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = f"doorbell,{BODY_CAR_STREAM_ID}"
 
 
 def _parse_stream_ids(raw: Any, default: str) -> frozenset[str]:
@@ -2088,10 +2089,11 @@ class BiometricsSubstrateWorker:
         return status
 
     def _street_camera_stream_ids(self) -> frozenset[str]:
-        return self._perception_walkway_stream_ids() | _parse_stream_ids(
+        # The log-only list is the doorbell plus the body car. A car frame says nothing about the street.
+        return (self._perception_walkway_stream_ids() | _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
-        )
+        )) - {BODY_CAR_STREAM_ID}
 
     async def _street_events_listener_loop(self) -> None:
         await run_subscription(
@@ -2703,7 +2705,8 @@ class BiometricsSubstrateWorker:
             retention_days=self._settings.perception_baseline_retention_days,
         )
         now = datetime.now(timezone.utc)
-        if stream_id in _parse_stream_ids(
+        # The car's view is left out even when a live .env still holds the older list.
+        if stream_id == BODY_CAR_STREAM_ID or stream_id in _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
         ):
@@ -3902,6 +3905,8 @@ class BiometricsSubstrateWorker:
         if store is None:
             return
 
+        winner_stored = "unconfirmed"  # the write may have failed, and then the winner never stood
+        acted_unlogged: str | None = None  # what the reactions and feeling switches did, while no contest row says it
         try:
             from orion.substrate.attention_broadcast import (
                 broadcast_projection_from_frame,
@@ -3911,6 +3916,7 @@ class BiometricsSubstrateWorker:
             state = store.snapshot()
             if tick_abandoned():
                 return
+            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
             tick_now = datetime.now(timezone.utc)
             magnitudes = None
             if s.pe_history_enabled:
@@ -3924,15 +3930,18 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_tick_failed")
                     magnitudes = None
             world_first = bool(getattr(s, "attention_world_first_enabled", False))
+            mind_joins = world_first and self._mind_joins_may_act(contest_is_logged=graph_ok)
+            self._contest_row_missing = True  # until this tick's row is stored: a tick that fails or is abandoned leaves none
+            external = self._world_first_external_candidates(tick_now) if world_first else None
+            if mind_joins and bool(getattr(s, "attention_reactions_enabled", False)):
+                external = [*external, self._reaction_candidate(tick_now)]
             frame = build_substrate_attention_frame(
                 nodes=list(state.nodes.values()),
                 min_salience=float(s.attention_broadcast_min_salience),
                 now=tick_now,
                 magnitude_by_node_id=magnitudes,
                 world_first=world_first,
-                external_candidates=(
-                    self._world_first_external_candidates(tick_now) if world_first else None
-                ),
+                external_candidates=external,
                 rank_percentile_by_node_id=(
                     getattr(self, "_pe_rank_percentiles", None) if magnitudes else None
                 ),
@@ -3943,8 +3952,12 @@ class BiometricsSubstrateWorker:
                     getattr(self, "_pe_history_cache", None) if magnitudes else None
                 ),
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
+                feeling=self._feeling_for_attention(tick_now) if mind_joins else None,
             )
+            if world_first and self._mind_joins_held:
+                frame.debug["world_first"]["mind_joins_held"] = self._mind_joins_held
             projection = broadcast_projection_from_frame(frame)
+            acted = self._mind_joins_trace(frame) if mind_joins else None  # None: held, or both switches off
             if tick_abandoned():
                 # The loop gave up on this tick and a newer one may have run. An
                 # old win must not reset hunger or count as a win either.
@@ -3958,6 +3971,7 @@ class BiometricsSubstrateWorker:
                     sitting_id=next((r.removeprefix("retro_sitting:") for r in attended_refs
                                      if str(r).startswith("retro_sitting:")), None),
                 )
+                self._note_reaction_winner(attended_refs)
             try:
                 from orion.substrate.street_attention import STREET_NODE_ID
 
@@ -3992,10 +4006,11 @@ class BiometricsSubstrateWorker:
                     include_hold = False
             if tick_abandoned():
                 return
+            acted_unlogged = acted  # from here the winner may stand, and it has no contest row yet
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
-            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
+            winner_stored = "no" if stored is False else "yes"  # no: a newer winner was already there
             if stored is not False and graph_ok:
                 # Neither a skipped older write nor a round on an old graph copy
                 # is progress: the contest would look alive while it is frozen.
@@ -4015,6 +4030,8 @@ class BiometricsSubstrateWorker:
                         retention_hours=s.attention_broadcast_log_retention_hours,
                         include_world_body_hold=include_hold,
                     )
+                    self._contest_row_missing = False
+                    acted_unlogged = None
                 except Exception:
                     logger.exception("substrate_attention_broadcast_history_persist_failed")
             else:
@@ -4046,6 +4063,9 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_system_one_appraisal_tick_failed")
         except Exception:
             logger.exception("substrate_attention_broadcast_failed")
+        finally:
+            if acted_unlogged:
+                logger.error("substrate_attention_switches_acted_without_row winner_stored=%s %s", winner_stored, acted_unlogged)
 
     def _apply_cached_world_body_hold(self, projection: Any, *, now: datetime) -> bool:
         """Copy a live car session onto the projection. Does not edit the contest.
@@ -4166,6 +4186,92 @@ class BiometricsSubstrateWorker:
                 self._world_reading_link_events_cache_at = now
         candidates.append(reading_candidate(events, now=now))
         return candidates
+
+    # Mind design step 5 and step 6 (orion/attention/reactions.py, orion/feeling/shift.py). Both off by default. Both read
+    # rows that other services wrote, at most once a minute. A failed read is kept for that minute too.
+    _MIND_JOIN_CACHE = timedelta(minutes=1)
+    _mind_joins_held: str | None = None  # why this tick's switches did not act; None: they did, or both are off
+
+    def _mind_joins_may_act(self, *, contest_is_logged: bool) -> bool:
+        """Neither switch goes on changing who wins while no contest row is stored: nobody could trace a reaction or judge the feeling
+        (24 Dec 2026: 11 hours without a row, issue #5919). No row is written on an old graph copy, which is known beforehand. A new
+        process does not know what the last one left, so its first tick is held too. Any other missing row is known only afterwards, so
+        there one tick can act first. A row is still tried each tick, so this ends by itself. A held tick says why in its own row."""
+        self._mind_joins_held = None
+        on = self._mind_joins_on()
+        if not on:
+            return True
+        missing = getattr(self, "_contest_row_missing", None)  # None: this process has not finished a tick yet
+        why = ("old_graph_copy" if not contest_is_logged else "first_tick_of_this_process" if missing is None
+               else "last_tick_left_no_row" if missing else None)
+        self._mind_joins_held = why
+        if why:
+            logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
+        return why is None
+
+    def _mind_joins_on(self) -> list[str]:
+        return [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
+                if bool(getattr(self._settings, name, False))]
+
+    def _mind_joins_trace(self, frame: Any) -> str | None:
+        """What the two switches did in this contest, in one line. It is logged only when the tick leaves no contest row: with a row,
+        ``frame.debug`` says it. None: both are off."""
+        on = self._mind_joins_on()
+        if not on:
+            return None
+        contest = frame.debug["world_first"]
+        felt = contest.get("feeling") or {}
+        lane = next((c for c in contest.get("candidates") or () if c.get("source_id") == "thought:reaction"), None)
+        reaction = ("off" if "attention_reactions_enabled" not in on else "not_in_contest" if lane is None else "unread" if lane.get("absent")
+                    else getattr(self, "_last_reaction", None) or "none")
+        return (f"switches={','.join(on)} winner={contest.get('winner')} feeling_on={felt.get('on')} level={felt.get('level')} "
+                f"winner_without={felt.get('winner_without')} held={','.join(felt.get('held') or ()) or 'none'} reaction={reaction} "
+                f"why={felt.get('why')!r}")
+
+    def _mind_join_rows(self, name: str, now: datetime, read: Any) -> Any:
+        cache = self.__dict__.setdefault("_mind_join_cache", {})
+        at, rows = cache.get(name, (None, None))
+        if at is None or not timedelta(0) <= now - at < self._MIND_JOIN_CACHE:
+            try:
+                rows = read()
+            except Exception as exc:  # noqa: BLE001 -- unread, which is not the same as nothing there
+                logger.warning("substrate_%s_read_failed err=%s", name, type(exc).__name__)
+                rows = None
+            cache[name] = (now, rows)
+        return rows
+
+    def _reaction_candidate(self, now: datetime) -> Any:
+        from orion.attention.reactions import reaction_candidate
+
+        won = self.__dict__.setdefault("_reactions_won", deque(maxlen=200))
+        found = self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now))
+        if found is not None and (len(found.found), found.left_out) != getattr(self, "_reactions_said", None):
+            self._reactions_said = (len(found.found), found.left_out)  # said when it changes, so a silent lane shows its reason
+            logger.info("substrate_reactions_read found=%d left_out=%s read=%s", len(found.found), found.left_out, found.read)
+        candidate = reaction_candidate(found, now=now, won=won)
+        self._last_reaction = (candidate.evidence or {}).get("reaction_ref")
+        return candidate
+
+    def _note_reaction_winner(self, attended_refs: list[Any]) -> None:
+        """A reaction wins once. This memory is for the first minute; after a restart the attention rows say what won (WON_SQL)."""
+        from orion.attention.reactions import REACTION_SOURCE_ID
+
+        ref = getattr(self, "_last_reaction", None)
+        if ref and REACTION_SOURCE_ID in attended_refs:
+            self._reactions_won.append(ref)
+            logger.info("substrate_reaction_won reaction=%s", ref)
+
+    def _feeling_for_attention(self, now: datetime) -> Any:
+        """None: the switch is off, and the contest never hears of it."""
+        if not bool(getattr(self._settings, "arousal_spell_attention_enabled", False)):
+            return None
+        from orion.feeling.shift import FeelingNow, feeling_now
+
+        _, view = self._read_regulation_reading(now)
+        rows = self._mind_join_rows("arousal_spells", now, lambda: self._store.fetch_arousal_spell_rows(now=now))
+        if rows is None:
+            return FeelingNow(None, "the stored arousal spells could not be read")
+        return feeling_now(rows, live_level=view.level if view.known else None, now=now)
 
     # world:play (game company patch 4): the sitting table, the open sitting's watch and newest note, read
     # at most every 30 s (the field of play moves on minutes; a note goes stale after 180 s).

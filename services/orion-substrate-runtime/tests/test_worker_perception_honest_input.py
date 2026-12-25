@@ -149,3 +149,27 @@ def test_missing_reason_constants_stay_stable() -> None:
     assert PERCEPTION_MISSING_STALE == "stale"
     assert PERCEPTION_MISSING_WARMING == "warming"
     assert PERCEPTION_MISSING_NO_FRAME == "no_scored_frame_since_last_tick"
+
+
+def test_the_body_cars_view_feeds_no_node_by_default() -> None:
+    """orion-body-roam tags its vision tasks stream_id body_car. Orion's own driving is not a change in the room."""
+    from app.settings import Settings
+
+    default = Settings.model_fields["perception_log_only_stream_ids"].default
+    assert default == worker_mod._DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS == "doorbell,body_car"
+    here = Path(__file__).resolve().parents[1]
+    assert "SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS=doorbell,body_car\n" in (here / ".env_example").read_text()
+    assert "${SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS:-doorbell,body_car}" in (here / "docker-compose.yml").read_text()
+
+    worker = _worker()
+    worker._settings.perception_log_only_stream_ids = default
+    worker._scene_change_observe = MagicMock()
+    worker._handle_perception_prediction_error_message(_message("body_car"))
+    assert worker._last_perception_embedding_vector is None and worker._last_perception_stream_id is None
+    worker._scene_change_observe.assert_not_called()
+    worker._settings.perception_log_only_stream_ids = "doorbell"  # a live .env that was never updated
+    worker._handle_perception_prediction_error_message(_message("body_car"))
+    assert worker._last_perception_stream_id is None
+    worker._scene_change_observe.assert_not_called()
+    worker._handle_perception_prediction_error_message(_message("cam0"))
+    assert worker._last_perception_stream_id == "cam0"

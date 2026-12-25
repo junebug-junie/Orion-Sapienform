@@ -42,6 +42,7 @@ How to find out what really happened. The rule behind this page is in [standards
 |---|---|
 | What happened in one chat turn? | Postgres `cockpit_turn_sighting`, by `correlation_id` |
 | Is a long run stuck? | Hub's log, `curiosity_turn_request run=<id>`. `updated_at` is not last activity. |
+| Which parts of the mind did one correlation id pass through? | Hub, Inner Sky, Mind, paste the id. Or `GET /api/mind-view/replay/<id>` |
 | What did the last pull deploy? | `~/.orion/post_pull_rebuild.log` |
 | Who asked to deploy? | `~/.orion/deploy_permission.jsonl` |
 | Is this text a model answer or an error? | `looks_like_error_text()` in `orion/cognition/cortex_payload_extract.py` |

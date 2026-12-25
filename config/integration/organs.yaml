@@ -372,22 +372,30 @@ organs:
     reads_now: null
     exempt_read: "the daily pass counts clock rows, and the weekly integration measure counts rows per hour; neither chooses from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
-    acts: [orion-body-runtime]
+    # body.roam: one act per roam Orion started and one per stop Orion asked for (orion/grammar/body_roam_acts.py).
+    # orion-sql-writer opens and closes them when it stores the roam's segments.
+    acts: [orion-body-runtime, body.roam]
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
     # Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3): orion-sql-writer
     # stores embodied_action / embodied_body_event rows; orion-durable-runs adapts the consequential ones
     # (orion/temporal_self/sources.py embodied_action / embodied_body_event). Rollback: drop the two kinds here
     # (rows stay in their tables).
-    temporal_sources: [embodied_action, embodied_body_event]
-    # Both magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
+    # Free roam (docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md): orion-sql-writer
+    # stores embodied_roam_segment and body_roam_decision rows; orion-durable-runs makes one embodied_roam event per
+    # ended roam (orion/temporal_self/sources.py embodied_roam). Rollback: drop the kind here (rows stay).
+    temporal_sources: [embodied_action, embodied_body_event, embodied_roam]
+    # All magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
     salience_magnitude:
       embodied_action: action_outcome_magnitude
       embodied_body_event: body_event_magnitude
+      embodied_roam: roam_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
-    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the two verbs and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request",
+               "orion:physical_body:roam:request", "orion:physical_body:roam:status", "orion:physical_body:roam:segment",
+               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply"]
   exploration:
     owed_acts: "goes and looks along stored links. Its family explore.step closes no act (config/physiology/families.yaml)"
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
@@ -445,6 +453,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: if Orion has had windows and chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
   vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
 
@@ -472,6 +481,7 @@ exempt_channels:
   "orion:prime:agenda": "transport, not a new experience: a nudge that the saved work agenda changed (issue #5158). What Orion lived is the finding (organ exploration) and the thought that answered it (prime_thought); the items are the bookkeeping between them"
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:introspect:daydream_pictures:request": "a question, not a new experience: Orion asks to find, open or show a picture they already made and recorded, or an image file from their own folder (issue #5432). It writes no organ row. What came of it is the chat turn, which is chat's own experience and keeps the picture's hash when she was shown it"
+  "orion:introspect:withdraw_self_answer:request": "an act inside a turn that is itself already recorded: Orion takes back their own answer to who they are. Hub stamps that answer's row in self_concept_history with the time and their reason, and page:origin tells it back to them as taken back. The request carries no experience of its own."
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:vision:saved_pictures:delete": "Juniper's delete request for saved pictures (issue #5753), and the expiry's files. It removes rows and files and makes no experience; no organ reads it to decide."
   "orion:vision:saved_pictures:delete:reply:*": "reply to the delete request above: counts for the page she is looking at. Not an experience."

@@ -52,6 +52,7 @@ SEED_WORDS = {
     "rehearse": "an open thread with Juniper",
     "body_change": "a change to my own code",
     "contradiction": "my self-description beside my record",
+    "agenda_thread": "an open thread on my agenda",
 }
 
 

@@ -83,7 +83,7 @@ PROCESS_KINDS = {
 }
 # embodied_action / embodied_body_event: body car Phase 4 (spec 2026-12-08 section 4.3, parent section 15.1).
 CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row",
-                 "embodied_action", "embodied_body_event"}
+                 "embodied_action", "embodied_body_event", "embodied_roam"}
 CONSTRAINT_KINDS = {"visual_deferral", "gpu_wait"}
 SELF_CHANGE_KINDS = {"action_outcome", "expectation_verdict"}
 
@@ -265,8 +265,8 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A finding is ordered by when its agenda item was first stored: it can wait on the list for as long as Prime is off.
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
-                                "embodied_action", "embodied_body_event", "body_change_review",
-                                "exploration_finding", "integration_measure", "choice_sitting"})
+                                "embodied_action", "embodied_body_event", "embodied_roam",
+                                "body_change_review", "exploration_finding", "integration_measure", "choice_sitting"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

@@ -1,0 +1,101 @@
+# orion-body-roam
+
+The planner of the body car's free roam. While a roam runs, it looks at one frame from the car every 3 seconds, asks
+Kev where to go, and sends the Pi a steer. The Pi drives. This service only leans it.
+
+Spec: `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`.
+
+Runs on athena, port 8134. It never starts or stops a roam. Orion does that with the verb `skills.body.roam.v1`, and
+Juniper from the Hub.
+
+## One step, in order
+
+1. Take the newest roam status from `orion:physical_body:roam:status`. No roam running: do nothing. A status older
+   than 5 s: send no steer (`stale_roam`, said once).
+2. Fetch `GET /frame.jpg` and `GET /nav` from the Pi (orion-body-retina, `BODY_ROAM_PI_URL`). `/nav` holds the free
+   floor in 9 sectors.
+3. Store the frame in the percept store. Ask the vision hosts for a caption, the things in view, and an embedding.
+4. Find the place: the nearest stored embedding by cosine distance. Under `BODY_ROAM_PLACE_DISTANCE_THRESHOLD` it is
+   a place seen before. Else it is a new place.
+5. Build at most five options: left, ahead, right, turn around (only when all three are blocked), hold. Each carries
+   its free floor, the things seen there, and whether it holds what the roam's intent names.
+6. Ask Kev (`POST /v1/systemone`, one choice question) which option. Kev also sees the intent, the last choices, the
+   caption and how long the roam has run.
+7. Turn the choice into a steer: a bias from -1 (left) to +1 (right) and a pace (hold, slow, cruise, fast). Publish it
+   on `orion:physical_body:roam:request` as `op: steer`, `chooser: planner`. It lives `BODY_ROAM_STEER_TTL_S` on the Pi.
+8. Publish the whole step on `orion:body_roam:decision`. orion-sql-writer stores it in `body_roam_decision`.
+
+How an intent word is matched to a detector word: the detector's label must be made of words of the intent ("door" in
+"find the door"). When none is, Kev is asked once per intent wording which detector word the intent means, or none.
+There is no word list for meaning.
+
+## When something is missing
+
+Nothing is made up. The step is stored with `chosen_by: reflex_only`, no choice, no steer, and the reason:
+
+| outcome | what failed | what is stored |
+|---|---|---|
+| `no_frame` | the Pi gave no frame or no `/nav`, or the frame is older than `BODY_ROAM_FRAME_MAX_AGE_MS` | only "hold" |
+| `vision_down` | the percept store, the caption, the detector or the embedding failed | options from the free floor alone, no caption, no place |
+| `kev_down` | Kev did not answer in time, or answered off contract | everything seen, no choice |
+| `stale_roam` | the status is old, or the roam ended while the step ran | what was seen, no steer |
+| `intent_changed` | the roam was given a new intent while the step ran | what was seen, and the intent the step began with |
+| `frame_too_old` | the models took so long that the frame passed `BODY_ROAM_STEER_FRAME_MAX_AGE_S` | what was seen, and the frame's age as `frame_age` in `timings_ms` |
+
+One more: `steer_unconfirmed` (`chosen_by: kev`). Kev chose, but the bus did not confirm the steer within 2 s. The row
+keeps the choice and claims no steer. The Pi's segments name the decisions whose steer they took.
+
+No single answer is waited for longer than `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, and a place save no longer than 1 s.
+
+The Pi's own reflex keeps driving in every one of these. A steer that is not renewed runs out by itself.
+
+## What it keeps
+
+- `body_place`: one row per place (mean embedding, visits, first and last seen, one caption, one sample frame).
+- `body_roam_motion_model`: after each roam's last segment, a table per speed bin: camera shift per second and the
+  share of samples followed by a stuck event within 2 s. It is a report. Nothing reads it to drive yet.
+  By hand: `python -m orion.embodiment.roam.learn --dsn <url>` (`--no-store` only prints).
+
+It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers, and `/health`
+says why under `place_store`. A database that was down at the start is tried again after 5 s, then twice as long
+each time, up to every 5 minutes. When it answers, the stored places are read and the ones made meanwhile are saved.
+
+## Before the first start
+
+1. Apply `services/orion-sql-db/manual_migration_body_roam_v1.sql`.
+2. Make the role: `scripts/sql/2026-12-11_create_role_orion_body_roam.sql` (its header has the one-line command).
+   Put the password in `BODY_ROAM_PG_DSN` in the local `.env`.
+3. orion-sql-writer must be running the build that stores `orion:physical_body:roam:segment` and
+   `orion:body_roam:decision`.
+
+## Switches
+
+| key | default | off means |
+|---|---|---|
+| `BODY_ROAM_PLANNER_ENABLED` | `true` | no looks, no steers. The Pi roams by reflex alone. |
+| `BODY_ROAM_LEARN_ON_ROAM_END` | `true` | no speed table is fitted. |
+
+Every other key is in `.env_example` with what it does. The four thresholds (place distance, blocked, slow, fast
+floor) are hand-set and UNVERIFIED until real car frames exist.
+
+## Health
+
+`GET /health`: the switches, the roam it is following, the last step's outcome and timings, counts of each outcome
+since start, the place store's state, and the last fit.
+
+## Model calls outside cortex
+
+Kev and the vision hosts are called directly, many times a minute, while the car moves. This is a decided entry in
+`config/integration/cortex_routing.yaml`. Every answer is stored whole in `body_roam_decision`. All models are local.
+
+Every vision task carries `meta.stream_id = body_car` (`BODY_ROAM_VISION_STREAM_ID`), because the vision host also
+broadcasts its results on `orion:vision:artifacts`.
+
+## Tests
+
+```
+cd services/orion-body-roam && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
+```
+
+The planner loop runs against a fake Pi, fake vision and a fake Kev. `tests/test_place_store_postgres.py` needs
+`BODY_ROAM_TEST_ADMIN_DSN` (a disposable database); it logs in as the role with the grants of the real role file.

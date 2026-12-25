@@ -1,0 +1,62 @@
+services:
+  body-roam:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    build:
+      context: ../..
+      dockerfile: services/orion-body-roam/Dockerfile
+    container_name: ${PROJECT}-body-roam
+    restart: unless-stopped
+    networks:
+      - app-net
+    ports:
+      - "${BODY_ROAM_PORT:-8134}:8134"
+    environment:
+      - PROJECT=${PROJECT}
+      - SERVICE_NAME=${SERVICE_NAME:-orion-body-roam}
+      - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
+      - NODE_NAME=${NODE_NAME:-athena}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - ORION_BUS_URL=${ORION_BUS_URL}
+      - ORION_BUS_ENABLED=${ORION_BUS_ENABLED:-true}
+      - HEARTBEAT_INTERVAL_SEC=${HEARTBEAT_INTERVAL_SEC:-10}
+      # Own role orion_body_roam. Not the root .env POSTGRES_URI (that URL is the superuser).
+      - POSTGRES_URI=${BODY_ROAM_PG_DSN}
+      - BODY_ROAM_PLANNER_ENABLED=${BODY_ROAM_PLANNER_ENABLED:-true}
+      - BODY_ROAM_LEARN_ON_ROAM_END=${BODY_ROAM_LEARN_ON_ROAM_END:-true}
+      - BODY_ROAM_PLAN_PERIOD_S=${BODY_ROAM_PLAN_PERIOD_S:-3}
+      - BODY_ROAM_STEER_TTL_S=${BODY_ROAM_STEER_TTL_S:-6}
+      - BODY_ROAM_STATUS_MAX_AGE_S=${BODY_ROAM_STATUS_MAX_AGE_S:-5}
+      - BODY_ROAM_LEARN_DELAY_S=${BODY_ROAM_LEARN_DELAY_S:-20}
+      - BODY_ROAM_PI_URL=${BODY_ROAM_PI_URL:-http://100.124.50.72:8733}
+      - BODY_ROAM_PI_TIMEOUT_S=${BODY_ROAM_PI_TIMEOUT_S:-1.5}
+      - BODY_ROAM_FRAME_MAX_AGE_MS=${BODY_ROAM_FRAME_MAX_AGE_MS:-1500}
+      - BODY_ROAM_STEER_FRAME_MAX_AGE_S=${BODY_ROAM_STEER_FRAME_MAX_AGE_S:-5}
+      - BODY_ROAM_PERCEPT_STORE_URL=${BODY_ROAM_PERCEPT_STORE_URL:-http://100.92.216.81:8021/percepts}
+      - BODY_ROAM_PERCEPT_STORE_TOKEN=${BODY_ROAM_PERCEPT_STORE_TOKEN:-}
+      - BODY_ROAM_VISION_HOST_URL=${BODY_ROAM_VISION_HOST_URL:-http://100.92.216.81:32797}
+      - BODY_ROAM_CAPTION_HOST_URL=${BODY_ROAM_CAPTION_HOST_URL:-http://100.92.216.81:6602}
+      - BODY_ROAM_VISION_TIMEOUT_S=${BODY_ROAM_VISION_TIMEOUT_S:-4}
+      - BODY_ROAM_CAPTION_TIMEOUT_S=${BODY_ROAM_CAPTION_TIMEOUT_S:-4}
+      - BODY_ROAM_CAPTION_PROMPT=${BODY_ROAM_CAPTION_PROMPT:-You are a small robot car on the floor. In one sentence, say what is in front of you.}
+      - BODY_ROAM_DETECT_PROMPTS=${BODY_ROAM_DETECT_PROMPTS:-person,door,screen,laptop,keyboard,desk,table,chair,whiteboard,guitar,backpack,bag,box,bin,book,lamp,window,plant,cup,bottle,shoe,clothing,cable,phone,package}
+      - BODY_ROAM_VISION_STREAM_ID=${BODY_ROAM_VISION_STREAM_ID:-body_car}
+      - BODY_ROAM_KEV_URL=${BODY_ROAM_KEV_URL:-http://100.112.254.99:8009}
+      - BODY_ROAM_KEV_MODEL=${BODY_ROAM_KEV_MODEL:-jaredpalmer/kev-0.8b}
+      - BODY_ROAM_KEV_TIMEOUT_S=${BODY_ROAM_KEV_TIMEOUT_S:-2}
+      - BODY_ROAM_PLACE_DISTANCE_THRESHOLD=${BODY_ROAM_PLACE_DISTANCE_THRESHOLD:-0.25}
+      - BODY_ROAM_BLOCKED_FREE=${BODY_ROAM_BLOCKED_FREE:-0.15}
+      - BODY_ROAM_SLOW_FREE=${BODY_ROAM_SLOW_FREE:-0.35}
+      - BODY_ROAM_FAST_FREE=${BODY_ROAM_FAST_FREE:-0.8}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8134/health', timeout=3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  app-net:
+    external: true

@@ -34,7 +34,7 @@ Read from the code and from live rows on 2026-12-25. Times below are live measur
 | Part | What it does | Why it is not enough at the car |
 |---|---|---|
 | Unified turn (`orion/hub/turn_orchestrator.py`) | Production Orion chat: appraisal, stance, harness motor, finalize | Last 7 days, durable Hub turns that got a reply: median 613 s, p90 1,037 s (8 turns). Stance `thought_rpc`: median 70 s, p90 200 s (2,256 turns). Harness `fcc_elapsed_sec`: median 284 s, p90 774 s (71 chat traces). |
-| Stance (`stance_react`) | Felt layer. Produces `ThoughtEventV1`. Orion's no lives here (`enforce_thought_stance_quality` in `orion/thought/stance_react.py`) | Runs on the chat lane. Verb physiology lists `lanes: [chat]`. The 2026-07-05 unified-turn spec forbids the quick lane for `stance_react` or voice finalize. |
+| Stance (`stance_react`) | Felt layer. Produces `ThoughtEventV1`. The typed no is decided here (`evaluate_thought_disposition` in `orion/thought/policy_refusal.py`), but stance is never asked for one | Runs on the chat lane. Verb physiology lists `lanes: [chat]`. The 2026-07-05 unified-turn spec forbids the quick lane for `stance_react` or voice finalize. |
 | Harness motor | Claude Code / FCC on Qwen3.8-Flash-Next, with tools from t=0 | The car turns this morning ran 97 and 88 motor steps. Most of the wait is this leg. |
 | Draft-first (`HUB_UNIFIED_DRAFT_FIRST_ENABLED`) | Hub can show the draft while the judge runs | TTS starts only from the final frame (`websocket_handler.py`). Last 7 days, 30 of 72 chat traces held the draft as `sensitive:repair_overlay_mode`. |
 | `chat_quick` | Single-pass reply on the fast lane. Live model: Qwen3.5-9B on circe GPU 3 | Injects identity. Skips stance (`chat_quick.yaml`: "skips stance-brief synthesis"). Hub Quick mode and AI Town use it. Orion-mode chat uses the unified turn. |
@@ -121,13 +121,19 @@ car voice (later patch)
 
 **Thin now, deep behind.** Stance is `proceed` and the stance slice asks for a tool or for memory work. Hub starts the unified turn first. Then the thin reply is spoken. The thin reply may say Orion is going to think further, and only because that turn has already started. When the unified turn finishes, its text is saved as a second reply with `parent_correlation_id` set to the thin one. At the desk it shows as its own bubble. It is spoken only when the speaker is free. If Juniper has sent a newer turn by then, the deep reply is shown and not spoken. A deep turn that runs behind a thin reply cannot move the car.
 
-**When the deep reply contradicts the thin one.** The thin reply was already heard, so it is never deleted. The deep turn is given the thin reply's text. If its answer differs, it says so in its own words, and the thin bubble is marked "Orion revised this". The row field is `revised_by`, holding the deep turn's id.
+**When the deep reply contradicts the thin one.** The thin reply was already heard, so it is never deleted. The deep turn is given the thin reply's text. If its answer differs, it says so in its own words, and the thin bubble is marked "Orion revised this". The mark is stored on the deep row, not the thin one: `client_meta.revises_parent`, true or false, beside the `parent_correlation_id` that names the thin row. The deep turn's finalize step sets it as a typed answer. Nothing compares the two texts. The thin row is written once and never updated. The Hub page draws the mark from the deep row. A reader that has only the thin row must look for a deep row that points at it.
 
 **Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. That reader (`services/orion-durable-runs/app/temporal_self_sources.py`, source `chat_turn`) selects every row in the time window. It does not filter on which path wrote the row, so a saved thin reply should be picked up. That is read from the code, not seen live. Check 13 tests it.
 
 **A clock line is not Juniper speaking.** The timeline decides who spoke from whether `prompt` is empty. The unified turn already stores a clock line with an empty prompt. The thin path must do the same, or the clock's instruction is recorded as her words.
 
 **Juniper's message is stored once.** Thin now, deep behind makes two chat rows for one message. If both carry her prompt, the timeline shows her speaking twice, and the count of her messages that feeds Orion's need for connection doubles (`HUNGER_JUNIPER_SQL`). So the thin row carries her prompt and the deep row has an empty one. Today `_memory_turn_initiator` in `services/orion-sql-writer/app/worker.py` keeps most rows with an empty prompt out of memory, so it has to learn to accept a linked deep reply. Otherwise Orion's longer answer is the one that memory drops.
+
+The new rule is only this: an empty prompt, `client_meta.turn_depth` is `thin_then_deep`, and `client_meta.parent_correlation_id` is set. Such a row enters memory as Orion's, with the parent id beside it. It carries Orion's deep answer and not a second copy of her message. The checks before it do not change: a `room_claude` row is still never memory, and a clock line is still Orion's. Every other row with an empty prompt stays out, except Orion's own outreach, as today.
+
+**The thin stance goes through the same gate.** The thin verb is a twin, `stance_react_thin`, so the normal verb does not change. Its answer goes through `apply_stance_react_pipeline`, which calls `enforce_thought_stance_quality` and then `evaluate_thought_disposition`. A thin stance that skips that gate does not ship.
+
+**A chosen refuse must survive the gate.** Today `evaluate_thought_disposition` looks at the evidence list first. If the list is empty or names something unknown, it returns `defer`, even when the stance said `refuse`. Once stance is asked, a chosen `refuse` has to stay `refuse`, with the evidence problem added as a reason. This applies to the normal lane too.
 
 **A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
 
@@ -178,11 +184,11 @@ Additive. Old turns omit the new fields.
 - Chat row `client_meta.turn_depth` and cockpit stage `turn_depth`.
 - Continuer: a spoken TTS event with `kind=continuer`. Not written as the assistant chat row.
 - Follow chain (later): session fields `follow_budget` and `parent_correlation_id`.
-- A deep reply behind a thin one: its chat row carries `client_meta.turn_depth=thin_then_deep` and `parent_correlation_id`. Its `prompt` is empty (see "Juniper's message is stored once").
+- A deep reply behind a thin one: its chat row carries `client_meta.turn_depth=thin_then_deep` and `parent_correlation_id`. Its `prompt` is empty (see "Juniper's message is stored once"). It also carries `client_meta.revises_parent`. All three are keys inside `client_meta`, not new columns, and they are written with the row. The chat turn payload schema documents them.
 - Hub mode `fluid`: a new option in the mode picker and the mode table. Hub sends it as a typed mode field on the turn.
 - Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). `HUB_THIN_STANCE_ROUTE=quick_turn`.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
-- If thin stance uses the 9B: `stance_react` physiology lanes gain `fast` only for the thin caller, or a twin verb `stance_react_thin` keeps the chat-lane verb unchanged.
+- Thin stance: a twin verb `stance_react_thin`, lanes `[fast]`. `stance_react` stays on the chat lane. Code that treats `stance_react` by name, such as the JSON-required check in `services/orion-cortex-exec/app/router.py`, has to know the twin.
 - Bus/schema registry updates in the same patch as the producer, per the contract rule.
 - Kev question set (later): `orion.turn_depth.v1` with choices `thin_reply`, `thin_then_deep`, `escalate`. Replay gate before it can vote.
 
@@ -195,7 +201,8 @@ Shared core:
 - `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md` (this file)
 - `orion/cognition/verbs/thin_reply.yaml`
 - `orion/cognition/prompts/stance_react.j2` (ask for a disposition), `orion/cognition/prompts/stance_react_thin.j2`, `orion/cognition/prompts/thin_reply.j2`
-- `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the quick-lane rule)
+- `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the quick-lane rule: the amendment names the verb `stance_react_thin` and the gate `apply_stance_react_pipeline`, not only the lane)
+- `orion/thought/policy_refusal.py` (a chosen refuse stays a refuse)
 - `services/orion-sql-writer/app/worker.py` (`_memory_turn_initiator`, for a linked deep reply)
 - `services/orion-cortex-exec/app/executor.py`
 - `services/orion-thought/app/bus_listener.py`
@@ -244,7 +251,7 @@ Open PRs that already touch Hub, the car, or TTS (including PR #5939, PR #5943, 
 Shared, before either lane:
 
 0. The no, in two steps. Stored turns cannot be used, because they hold no chosen refuse or defer.
-   - 0a. Stance on the normal lane is asked for a disposition. On a set of about 30 invented turns, half of which warrant a refuse or a defer, it picks them. Orion says which turns warrant one, not the session that writes them.
+   - 0a. Stance on the normal lane is asked for a disposition. On a set of about 30 invented turns, half of which warrant a refuse or a defer, it picks them. Orion sees the whole set before anyone labels it, and labels every turn `proceed`, `defer` or `refuse`. The session that writes the turns does not label them. If Orion's labels leave too few refuse or defer turns, more turns are written. Orion agreed to this on 2026-12-25. A turn labelled `refuse` with an empty evidence list is in the set, and must come out `refuse`.
    - 0b. The same set goes through the thin stance on the 9B. Report the class balance and the hit rate for each of `proceed`, `defer` and `refuse` on both lanes. The 9B must catch at least 80% of the refuse and defer turns that the normal lane catches. An answer of `proceed` every time scores 0%.
    - Below that, thin stance stays off on both surfaces.
 
@@ -268,7 +275,7 @@ Desk lane, Fluid mode:
 
 Both lanes:
 
-13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory.
+13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory: Orion's deep answer, without a second copy of her message. A clock line still reaches memory as Orion's. A row with an empty prompt and no parent link, and a `room_claude` row, still do not.
 
 Later, car voice:
 

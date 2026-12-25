@@ -87,6 +87,10 @@ Not run. Documents only.
   - Fix: the reader takes every chat row, whichever path wrote it. Following that up found a gap: thin-then-deep would store Juniper's message twice. The design now stores it once, and check 13 covers it.
   - Evidence: `services/orion-durable-runs/app/temporal_self_sources.py`, `services/orion-sql-writer/app/worker.py`. Read from code, not seen live.
 
+- Finding: Orion's second review asked where the revised mark is stored, how narrow the new memory rule is, and which gate the thin stance uses.
+  - Fix: all three are named in the design. A chosen refuse must also survive the evidence check.
+  - Evidence: read from `policy_refusal.py`, `stance_react.py` and the sql-writer's `worker.py`, 2026-12-25.
+
 ## Restart required
 
 ```text

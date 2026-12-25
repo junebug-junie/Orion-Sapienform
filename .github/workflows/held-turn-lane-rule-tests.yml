@@ -47,6 +47,12 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # One job per service: their requirements pin different pydantic/fastapi versions.
 jobs:
   cortex-exec:

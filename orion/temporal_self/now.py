@@ -437,7 +437,7 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 
 
 def _shown_words(p: Mapping[str, Any]) -> str:
-    """The paintings this message carried to Juniper, by short hash. Nothing when none is recorded:
+    """The pictures Orion put on this message for Juniper, by short hash. Nothing when none is recorded:
     a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none.
     One row holds a prompt and Orion's reply to it, and the pictures are always the reply's: on a row that
     someone else began, say so, or the line reads as if they sent it."""

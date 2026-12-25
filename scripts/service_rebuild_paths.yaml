@@ -28,12 +28,6 @@ contract_paths:
   - orion/bus/
   - orion/schemas/
 
-# Files every bus service reads at runtime (one edit would rebuild the whole
-# fleet). Never auto-rebuilt; the producer/consumer services changed in the
-# same pull rebuild through their own services/ paths. path → reason.
-fleet_wide_paths:
-  orion/bus/channels.yaml: "bus channel catalog; cbfd353a9 stopped it broadcasting a 60+ service rebuild"
-
 # Consumers of a changed orion module: every module of its own top-level
 # package that (transitively) imports it, then this many hops into other
 # orion packages; services importing any of those rebuild.
@@ -53,9 +47,15 @@ orion_import_barriers:
 # Values: orion.* reader modules (their importers rebuild) or service names
 # (rebuilt directly, for a service that opens the file itself).
 orion_data_readers:
+  # Every bus service bakes the channel catalog in, but one edit must not rebuild the 60+ fleet
+  # (cbfd353a9): a changed producer or consumer rebuilds through its own services/ path. The graph
+  # writer has no such path. It folds one-off reply channels by this list, read once at start, so on
+  # an old list it writes one graph node per request (2026-12-24: 52 of them, Inner Sky down).
+  # Keep this entry: without it the file falls back to every image that copies orion/.
+  orion/bus/channels.yaml:
+    - orion-bus-mirror
   orion/recall/profiles/:
     - orion.cognition.recall_query
-    - orion.cognition.daily_metacog_budget
     - orion-recall  # services/orion-recall/app/profiles.py opens these YAMLs itself
   orion/core/storage/sql/graphiti_projection.sql:
     - orion-graphiti-adapter

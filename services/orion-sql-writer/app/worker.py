@@ -91,6 +91,7 @@ from app.models import (
     WantLedgerSQL,
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
+    LadderWatchRunSQL,
     OrionProjectSQL,
     OrionProjectIdeaSQL,
     OrionProjectChoiceSQL,
@@ -167,7 +168,9 @@ from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
 from app.models.orion_want import orion_want_event_row, orion_want_touch_mark_row
+from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
+from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
 from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
@@ -324,6 +327,7 @@ INSERT_ONLY_MODELS = {
     JournalEntrySQL,
     OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
     OrionWantTouchMarkSQL,  # a second mark on one touch is a new row; the newest counts
+    LadderWatchRunSQL,  # one row per watch run; a redelivery is skipped
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
@@ -642,6 +646,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
+    "LadderWatchRunSQL": (LadderWatchRunSQL, LadderWatchRunV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
     "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
@@ -2622,6 +2627,7 @@ async def _write(
                 orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
+                ladder_watch_run_row(obj) if sql_model_cls is LadderWatchRunSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
                 orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else

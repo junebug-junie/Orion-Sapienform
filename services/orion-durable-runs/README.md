@@ -1433,7 +1433,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   "No camera named anybody" or "the proof never came"? Six hours after a turn began, a brief that named somebody is counted in the log line `temporal_self_named_briefs named= proven= no_record= no_model= resumed=`:
   a warning when one had no proof. `proven` means a model read the brief, not that a moment was stored. A pass that is retried after an error logs its briefs again. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
   A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
-  To see on a real database that both would be stored, before any camera may say a name: `python3 services/orion-durable-runs/scripts/rehearse_name_moment.py`
+  To see on a real database that both would be stored, before any camera may say a name: `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py`
   (made-up rows, read and stored as `orion_durable_runs`, in one transaction that is always rolled back).
   `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only
   then says Orion was told. When she takes it back, the same row says so and the old words go to `payload.supersedes`; `name_told` is never rewritten.

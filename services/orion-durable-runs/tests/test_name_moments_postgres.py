@@ -415,7 +415,7 @@ def test_without_the_read_grant_the_chronicle_goes_on():
 def test_every_frame_that_names_a_model_also_says_whether_it_was_resumed():
     """name_told takes a named model as proof that the brief was read, unless session_continuation says "resumed". A frame of the harness with the
     model and without that record would be a false memory."""
-    import ast
+    import ast      # it sees dict literals, the only way the harness writes this key today (2026-12-25)
 
     tree = ast.parse((REPO_ROOT / "orion/harness/fcc_motor.py").read_text(encoding="utf-8"))
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]

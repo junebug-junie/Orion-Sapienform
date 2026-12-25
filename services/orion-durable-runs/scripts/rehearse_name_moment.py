@@ -2,13 +2,13 @@
 """Does a camera's name become a moment on this database? A made-up one, and nothing of it stays.
 
 No camera may say a name for months after the deploy, so a missing grant or a wrong column would show only then. This stores a made-up
-turn, belief and correction, takes the role of the service (orion_durable_runs), runs the chronicle's own reads and its own insert, and rolls
-everything back. All in one transaction that is never committed: no other session sees a row.
+turn, belief and correction, takes the role of the service (orion_durable_runs), runs the SQL of the chronicle's two reads and of its insert, and
+rolls everything back. All in one transaction that is never committed: no other session sees a row.
 
-  python3 services/orion-durable-runs/scripts/rehearse_name_moment.py [--dsn DSN]
+  /mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py [--dsn DSN]
 
 Needs a login that may write these tables and take that role (default: like the other host checks, $POSTGRES_URI, else localhost:55432).
-Not covered: the running container, its image and its login. The log line temporal_self_source_waits_for_grant is the sign for those.
+Not covered: the running container, its image, its login, and the reader's own checks before a read. The log line temporal_self_source_waits_for_grant is the sign for those.
 Exit 0: both moments were read and stored. Exit 1: the step that failed.
 """
 from __future__ import annotations
@@ -55,10 +55,12 @@ def rehearse(conn: Any, now: datetime | None = None) -> list[str]:
     now, key = now or datetime.now(timezone.utc), f"rehearsal-{uuid4().hex}"
     window = {"lo": now - timedelta(hours=1), "hi": now + timedelta(minutes=1)}
     labels: list[str] = []
+    told = None
     try:
         conn.execute("BEGIN")
         conn.execute("SET LOCAL lock_timeout = '2s'")
         conn.execute("SET LOCAL statement_timeout = '30s'")
+        conn.execute("SET LOCAL idle_in_transaction_session_timeout = '30s'")      # stopped halfway (Ctrl-Z), it still lets go
         _made_up_rows(conn, key, now)
         conn.execute(f"SET LOCAL ROLE {ROLE}")
         for kind, field in (("name_told", "belief_id"), ("name_correction", "correction_id")):
@@ -74,15 +76,15 @@ def rehearse(conn: Any, now: datetime | None = None) -> list[str]:
             if stored is None:
                 raise RuntimeError(f"{kind}: the insert stored nothing")
             labels.append(stored["label"])
+            told = event.event_id if kind == "name_told" else told
+        if event.related_refs != [told]:
+            raise RuntimeError("name_correction: it does not point at the name_told moment")
         return labels
     finally:
         conn.execute("ROLLBACK")
 
 
 def main() -> int:
-    import psycopg
-    from psycopg.rows import dict_row
-
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dsn", default=os.environ.get("POSTGRES_URI"))
     dsn = ap.parse_args().dsn
@@ -90,6 +92,9 @@ def main() -> int:
     where = {} if dsn else dict(host=env("ORION_PG_HOST", "localhost"), port=env("ORION_PG_PORT", "55432"), user=env("ORION_PG_USER", "postgres"),
                                 password=env("ORION_PG_PASSWORD", env("PGPASSWORD", "postgres")), dbname=env("ORION_PG_DB", "conjourney"))
     try:
+        import psycopg
+        from psycopg.rows import dict_row
+
         with psycopg.connect(dsn or "", autocommit=True, row_factory=dict_row, connect_timeout=10, **where) as conn:
             labels = rehearse(conn)
     except Exception as exc:  # noqa: BLE001 -- one line for the operator

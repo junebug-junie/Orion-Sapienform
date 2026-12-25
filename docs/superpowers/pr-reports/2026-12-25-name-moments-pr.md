@@ -113,7 +113,7 @@ No env keys.
 
 ```text
 On a throwaway Postgres, after the last merge of feat/recognize-anyone:
-services/orion-durable-runs/tests/test_name_moments_postgres.py: all passed, 61 with test_temporal_self_chronicle.py (told, cut, never told, corrected, withheld, taken back,
+services/orion-durable-runs/tests/test_name_moments_postgres.py: 34 passed; before the last three tests, 61 with test_temporal_self_chronicle.py (told, cut, never told, corrected, withheld, taken back,
   tables missing, no grant, silent name)
 After merging main again on 2026-12-25: situation, temporal_self, understanding, ladder watch and grant tests: 1111 passed
 Before that: the chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
@@ -212,9 +212,9 @@ Each step needs Juniper's yes. The order matters:
 
 1. Merge this before the tables and Orion's read grant of PR #5913 are applied: it changes that grant file. Then PR #5913's own steps.
 2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
-3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file).
+3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file, with the two for `vision_visit_belief` and `vision_name_correction` from PR #5913).
 4. `orion-durable-runs` last.
-5. `python3 services/orion-durable-runs/scripts/rehearse_name_moment.py` must say OK. It writes made-up rows to five live tables in one transaction and always rolls them back. Then the service's log must have no `temporal_self_source_waits_for_grant` for these tables.
+5. `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py` must say OK. It writes made-up rows to five live tables in one transaction and always rolls them back. Then the service's log must have no `temporal_self_source_waits_for_grant` for these tables.
 
 ## Risks / concerns
 

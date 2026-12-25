@@ -116,6 +116,48 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
     with_db(run)
 
 
+def test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_the_same_use():
+    """Orion's second review of PR #5924, question 1: one rule for all three (orion/prime/hunger.py), on rows of every sort. A cite that code
+    expanded ends nothing; a cite by any organ does, Understanding's too."""
+    import importlib.util
+
+    from app.relief_store import SURPRISE_SQL
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS
+
+    spec = importlib.util.spec_from_file_location("holdback", REPO_ROOT / "scripts/analysis/prime_picture_holdback.py")
+    report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(report)
+    act = {"dispatch_kind": "act:make", "target_id": "x", "signal_id": "artifact_produced", "surprise_kind": "surprisal"}
+
+    async def run(pool):
+        async with pool.connection() as conn:
+            for name, kind, s, payload in [
+                    ("nobody", "action_outcome", 4.0, act), ("understanding", "action_outcome", 4.1, act), ("prime", "prediction_surprise", 4.2, {}),
+                    ("both", "prediction_surprise", 4.3, {}), ("then_dream", "prediction_surprise", 4.5, {}), ("arc", "prediction_surprise", 4.4, {}), ("dream", "prediction_surprise", BAR, {}),
+                    ("no_kl", "action_outcome", 5.0, {**act, "surprise_kind": "kl"}), ("no_own", "action_outcome", 5.1, {**act, "dispatch_kind": "act:infer", "target_id": "prime"}),
+                    ("no_used", "action_outcome", 5.2, {**act, "signal_id": "output_used"}), ("no_low", "prediction_surprise", 2.0, {}),
+                    ("no_thought", "prime_thought", 5.3, {"surprise_kind": "surprisal"})]:
+                await add_event(conn, name, kind, s, payload)
+            for i, (event_id, organ, ref) in enumerate([
+                    ("understanding", "understanding", "uv_1"), ("prime", "prime", "prime_thought:1"), ("both", "understanding", "uv_1"),
+                    ("both", "prime", "prime_thought:2"), ("arc", "chat", "thought_decision:1|arc:a"), ("dream", "dream", "dream:1"),
+                    ("then_dream", "understanding", "uv_1"), ("then_dream", "dream", "dream:2")]):
+                await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) VALUES (%s, %s, %s, %s, 's', %s)",
+                                   (f"u{i}", event_id, organ, ref, AS_OF + timedelta(minutes=i)))
+            relief = await (await conn.execute(SURPRISE_SQL, {
+                "lo": AS_OF - timedelta(hours=24), "hi": AS_OF, "bar": BAR, "own": ["prime_thought"], "sentinel_road": False,
+                "registered": ["prediction_surprise", "action_outcome"], "outcome_kinds": sorted(OUTCOME_SURPRISAL_KINDS)})).fetchall()
+            [said] = await (await conn.execute(report.hunger_sql(36500))).fetchall()
+        rows, *_ = await hunger(pool)
+        assert sorted(r["surprise_nats"] for r in rows) == sorted(r["surprise_nats"] for r in relief if r["first_used_at"] is None) == [4.0, 4.4]
+        [day] = said["coalesce"]
+        assert len(relief) == day["surprises"] == 7
+        assert {k: day[k] for k in ("prime", "understanding", "only_understanding", "prime_never", "others", "unused")} == {
+            "prime": 1, "understanding": 3, "only_understanding": 1, "prime_never": 2, "others": 1, "unused": 2}
+
+    with_db(run)
+
+
 def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
     """A database without manual_migration_act_surprise_kind_v1.sql: the act reads go on (surprise_kind read as
     NULL), so one missing column never stops the whole chronicle window."""
@@ -191,6 +233,39 @@ def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
         assert [r["event_id"] for r in rows] == [miss.event_id]
         assert rows[0]["surprise_nats"] == pytest.approx(math.log(20))
         assert rows[0]["source_kind"] == "finding_bet"
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
+
+    with_db(run)
+
+
+def test_one_miss_about_an_act_feeds_hunger_one_surprise_and_a_miss_about_nothing_else_feeds_its_own():
+    """Expecting, part 5: a guess about an act settles as an expectation_result with no surprise, because the act's own close has
+    it. The same for a forecast. A guess about anything else has no other row, so its own surprise is read. The rows go through the
+    real adapter and the chronicle's own INSERT."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, ExperienceStore, event_row
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS
+    from orion.temporal_self import sources as S
+
+    def guess(eid: str, nats: float, **kw):
+        return S.expectation_result({**{
+            "expectation_id": eid, "with_picture": True, "result": "did_not_happen", "stated": 0.95, "usual": 0.8, "usual_n": 28, "word": "more",
+            "usual_kind": "daily", "weight": -1.0, "surprise_nats": nats, "family": "office_session", "act_id": None, "run_id": "r1",
+            "item_text": "someone comes into the office", "claim_ids": ["c1"], "settled_at": AS_OF - timedelta(minutes=20),
+            "opened_at": AS_OF - timedelta(hours=5), "deadline": AS_OF - timedelta(hours=1)}, **kw})
+
+    async def run(pool):
+        async with pool.connection() as conn:
+            await add_event(conn, "action_outcome:a1", "action_outcome", 3.2,
+                            {"dispatch_kind": "act:make", "target_id": "actions.journal", "signal_id": "juniper_replied",
+                             "surprise_kind": "surprisal"})
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (
+                    guess("exp_a1", 3.0, act_id="a1"), guess("exp_f1", 3.0, usual_kind="forecast", family="forecast:finding"),
+                    guess("exp_o1", 3.0), guess("exp_low", 1.2))])
+        rows, skipped, _, _ = await ExperienceStore(pool).hunger_inputs(
+            lo=AS_OF - timedelta(hours=24), as_of=AS_OF, own_kinds=["prime_thought"], bar=BAR,
+            outcome_kinds=OUTCOME_SURPRISAL_KINDS, juniper_lo=AS_OF - timedelta(days=30))
+        assert [r["event_id"] for r in rows] == ["action_outcome:a1", "expectation_result:exp_o1"]
         assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
 
     with_db(run)

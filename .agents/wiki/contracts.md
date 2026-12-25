@@ -60,7 +60,7 @@ A reviewer reads every new exemption.
 
 A new producer of experience is any of: a new family in `config/physiology/families.yaml`, a new `DurableWorkflowV1` value, a new intention source adapter, a new Prime concern source, or a new bus channel that carries an organ's output.
 
-`scripts/check_integration_seam.py` enforces this in CI. `scripts/check_substrate_ladder_liveness.py` checks the acts against the database every 10 minutes and raises one Hub card when something new does not match. Do not argue with it in prose; fix the registry or write the exemption.
+`scripts/check_integration_seam.py` enforces this in CI. `scripts/check_substrate_ladder_liveness.py` checks the acts against the database every 10 minutes and raises one Hub card when something new does not match. Each run leaves a row in `orion_ladder_watch_run`, which Orion can read: the verdict, and the organs that still owe acts. Do not argue with it in prose; fix the registry or write the exemption.
 
 ## Cortex: organ activity and model calls
 

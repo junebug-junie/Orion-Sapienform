@@ -66,6 +66,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from orion.curiosity.register import judge_messages, parse_judge_reply, run_question_and_answer  # noqa: E402
+from orion.graph.compact_reply import read_rows  # noqa: E402
 from orion.evals.leased_llm import (EXIT_RECALLED, EXIT_UNAVAILABLE, OPERATOR_LANES, LaneCallError,  # noqa: E402
                                     LaneRecalled, LaneUnavailable, operator_lane_sync)
 
@@ -91,7 +92,7 @@ def graph(cypher: str) -> list[list]:
     import redis
 
     r = redis.Redis(host="localhost", port=6380, decode_responses=True)
-    return r.execute_command("GRAPH.RO_QUERY", "orion_worldview", cypher)[1]
+    return [list(row.values()) for row in read_rows(r, "orion_worldview", cypher)]
 
 
 def prior_claims() -> dict[str, str]:

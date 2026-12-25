@@ -530,6 +530,13 @@
             title="Put circe or hecate to rest, or wake them"
             aria-haspopup="dialog"
           >Rest mode <span id="restModePill" class="rounded-full bg-indigo-600 px-1.5 text-[10px] text-white" hidden></span></button>
+              <button
+            type="button"
+            id="embodimentOpenBtn"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="Watch and steer Orion's car body: camera, sensors, moves, roam, talk"
+            aria-haspopup="dialog"
+          >Embodiment <span id="embodimentPill" class="rounded-full bg-emerald-600 px-1.5 text-[10px] text-white" hidden></span></button>
             </div>
           </div>
           <div id="hubChatMenu" class="hub-chat-menu" hidden>
@@ -819,6 +826,8 @@
           <h2 class="text-xl font-bold text-white inline">People Orion knows</h2>
           <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
+        <!-- The sitting (scripts/sitting_routes.py): past camera visits, one card at a time, was it who Orion thinks it was. -->
+        <a id="sittingLink" href="/sitting" class="inline-block text-sm text-sky-300 underline">Check who Orion saw: one card at a time</a>
         <!-- Issue #5753: saved pictures of people nobody named, by camera, with delete. Wired by static/js/saved-pictures.js. -->
         <div id="unnamedPeople" class="space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
@@ -4318,7 +4327,6 @@
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <button id="selfExperimentsTriggerPulse" type="button" class="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-emerald-200 hover:bg-emerald-500/20">Trigger Pulse</button>
-              <button id="selfExperimentsTriggerMetacog" type="button" class="rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-cyan-200 hover:bg-cyan-500/20">Trigger Metacog</button>
               <span id="selfExperimentsActionStatus" class="text-[10px] text-gray-400">Idle.</span>
             </div>
             <div id="selfExperimentsDebugOverview" class="rounded-xl border border-gray-700 bg-gray-900/50 p-3 text-[11px] space-y-2">--</div>
@@ -4623,6 +4631,21 @@
         <div id="restModeHosts" class="space-y-2"></div>
         <div id="restModeNotice" class="text-[11px] text-amber-200" role="status" aria-live="polite"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Embodiment panel: watch and steer Orion's car body. static/js/embodiment-panel.js builds the inside. -->
+  <div id="embodimentModalRoot" class="hidden" aria-hidden="true">
+    <div id="embodimentModalBackdrop"></div>
+    <div id="embodimentModalDialog" role="dialog" aria-modal="true" aria-labelledby="embodimentModalTitle">
+      <div class="emb-head">
+        <div>
+          <div id="embodimentModalTitle" class="emb-title">Embodiment</div>
+          <div class="emb-muted">Orion's car body: where it is in time, what it sees, what it did, and the buttons to steer it.</div>
+        </div>
+        <button id="embodimentModalClose" class="emb-btn" type="button">Close</button>
+      </div>
+      <div id="embodimentPanelBody" style="display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto;"></div>
     </div>
   </div>
 
@@ -5248,6 +5271,7 @@
   <script src="/static/js/cabinet-sonification-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/rest-mode.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/embodiment-panel.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/prime-presence.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/prime-agenda.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-sonification-pill.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

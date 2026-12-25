@@ -108,6 +108,57 @@ class CrashLoopTracker:
         return alerts
 
 
+# A FalkorDB crash report lists every client. The one it was answering has nothing left to send
+# (oll=0) and a byte count that is not zero: the mark of the one-byte overflow (issue #5896).
+_CRASH_REASON = re.compile(r"==> (.+? is not true)|crashed by signal: (\d+)")
+_CRASHED_READER = re.compile(r"\bid=\d+ addr=(\S+) .*\boll=0 omem=[1-9]\d* .*\bcmd=(\S+) user=(\S*) .*\blib-name=(\S*) lib-ver=(\S*)")
+
+
+def falkordb_crash_alert(container: str, before: int, count: int, log: str | None) -> list[StabilityAlert]:
+    """A card for a crash restart, naming whose query FalkorDB was answering. The container's log
+    is gone within a day, so this is the record. ``container`` is "<host>/<name>@<id12>"; ``log`` is
+    None when it could not be read."""
+    name = container.split("@", 1)[0]
+    if count <= before:
+        return []
+    report = (log or "").rpartition("REDIS BUG REPORT START")[2] if "REDIS BUG REPORT START" in (log or "") else ""
+    found = _CRASH_REASON.search(report)
+    reason = (found.group(1) or f"signal {found.group(2)}") if found else None
+    readers = sorted(set(_CRASHED_READER.findall(report)))  # a report can list its clients twice
+    context: dict[str, Any] = {"restart_count": count, "restarts": count - before, "reason": reason}
+    if log is None:
+        who = "Its log could not be read, so the cause is not known."
+    elif not report:
+        who = "There is no crash report in its log, so something else restarted it."
+    elif len(readers) != 1:
+        who = f"The crash report does not name one reader ({len(readers)} fit)."
+    else:
+        addr, cmd, user, lib, version = readers[0]
+        context.update(reader_addr=addr, reader_command=cmd, reader_user=user, reader_library=f"{lib} {version}".strip())
+        if user == "orion_curiosity":
+            who = f"It was answering a query sent with Orion's own graph login (orion_curiosity, from {addr})."
+        elif not lib:
+            who = f"It was answering a query typed by hand (no client library, login {user}, from {addr})."
+        else:
+            who = f"It was answering a program ({lib} {version}, login {user}, from {addr})."
+    return [
+        StabilityAlert(
+            # With the container id: a deploy starts the count at 0 again, and count 1 is then a new crash.
+            key=f"falkordb_crash:{container}:{count}",
+            subject=name,
+            kind="falkordb_crash",
+            severity="error",
+            message=(
+                f"{name} restarted by itself (total {count}). Graph writes since its last save are lost. "
+                + (f"It did so {count - before} times since the last look; this is the last one. " if count - before > 1 else "")
+                + who
+                + (f" Reason: {reason}." if reason else "")
+            ),
+            context=context,
+        )
+    ]
+
+
 def qualify(host: str, counts: dict[str, int]) -> dict[str, int]:
     """{"<name>@<id12>": n} -> {"<host>/<name>@<id12>": n}: one host's containers never share a
     history or a card with another host's container of the same name."""
@@ -318,6 +369,51 @@ def graph_inflation_alert(graph: str, channel_nodes: int, catalog_size: int) -> 
     ]
 
 
+DAMAGE_SCAN_FAILURES = 3  # cycles in a row; one restart costs one or two
+
+
+def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:
+    """The damaged-edge scan keeps failing. Silence would read as a healthy graph."""
+    if failures < DAMAGE_SCAN_FAILURES:
+        return []
+    return [
+        StabilityAlert(
+            key=f"graph_damage_unwatched:{graph}",
+            subject=graph,
+            kind="graph_damage_unwatched",
+            severity="error",
+            message=(
+                f"The check for damaged edges in {graph} failed {failures} times in a row ({error}). "
+                f"Nothing is watching that graph for damage, and the Inner Sky may be blank."
+            ),
+            context={"failures": failures, "error": error},
+        )
+    ]
+
+
+def damaged_edge_alert(graph: str, by_type: dict[str, int]) -> list[StabilityAlert]:
+    """An edge with no properties whose properties cannot be read: any read of them fails the whole
+    query (2026-12-24: Inner Sky lost every service). The caller has ruled out ordinary empty edges."""
+    damaged_edges = sum(by_type.values())
+    if damaged_edges <= 0:
+        return []
+    kinds = ", ".join(f"{name} {n}" for name, n in sorted(by_type.items()))
+    return [
+        StabilityAlert(
+            key=f"graph_damaged_edge:{graph}",
+            subject=graph,
+            kind="graph_damaged_edge",
+            severity="error",
+            message=(
+                f"Graph {graph} has {damaged_edges} damaged edge(s) ({kinds}). Reads that touch one "
+                f"fail, and the Inner Sky shows no services. Do not delete the edge or its nodes: that can "
+                f"crash FalkorDB, on 4.18.11 and on 4.24.1. Rebuild the graph without it and swap the names."
+            ),
+            context={"damaged_edges": damaged_edges, "by_type": by_type},
+        )
+    ]
+
+
 SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2, "critical": 3}
 
 
@@ -327,6 +423,10 @@ class AlertGate:
 
     def __init__(self) -> None:
         self._last_sent: dict[str, tuple[float, int]] = {}
+
+    def forget(self, key: str) -> None:
+        """For a one-time event whose card was not delivered: let the same card through again."""
+        self._last_sent.pop(key, None)
 
     def admit(self, alerts: list[StabilityAlert], now: float) -> list[StabilityAlert]:
         out = []

@@ -674,11 +674,11 @@
         },
         {
           "id": "daydream-pictures",
-          "title": "Show me one of your paintings",
-          "description": "Orion finds an old picture from their daydreams by what it shows, looks at it, and puts it under the reply for you.",
-          "message": "Please find one of your daydream pictures, look at it, and show it to me. It should show: ",
+          "title": "Show me one of your pictures",
+          "description": "Orion finds a picture they made in a daydream, in a dream, or because they wanted one, looks at it, and puts it under the reply for you. They can also show an image they drew or saved in their own folder.",
+          "message": "Please find one of your pictures, look at it, and show it to me. It should show: ",
           "hint": "(tool: `mcp__orion-introspect__daydream_pictures`)",
-          "keywords": ["picture", "painting", "daydream", "image", "show"],
+          "keywords": ["picture", "painting", "daydream", "dream", "image", "show"],
           "covers": {"mcp": ["mcp__orion-introspect__daydream_pictures"]},
           "source": "orion/introspect/brief.py:DAYDREAM_PICTURES"
         },
@@ -721,6 +721,16 @@
           "keywords": ["correction", "wrong", "mistake"],
           "covers": {"mcp": ["mcp__orion-introspect__record_correction"]},
           "source": "orion/introspect/brief.py:RECORD_CORRECTION"
+        },
+        {
+          "id": "withdraw-self-answer",
+          "title": "Take back an answer about yourself",
+          "description": "Orion can take back an answer they gave to who they are. The words stay on record, and their last answer that stands is used instead. Only Orion decides.",
+          "message": "Do you still stand by your current answer to who you are? If not, you can take it back yourself.",
+          "hint": "(tool: `mcp__orion-introspect__withdraw_self_answer`)",
+          "keywords": ["identity", "take back", "withdraw", "self-definition"],
+          "covers": {"mcp": ["mcp__orion-introspect__withdraw_self_answer"]},
+          "source": "orion/introspect/brief.py:WITHDRAW_SELF_ANSWER"
         },
         {
           "id": "node-history",

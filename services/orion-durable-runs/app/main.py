@@ -18,6 +18,7 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.schemas.chat_history import CHAT_HISTORY_TURN_KIND
 from orion.schemas.claude_limit import CLAUDE_LIMIT_KIND
 from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
+from orion.schemas.exploration_commission import REPORTS_MAX, CommissionReceiptV1, CommissionReportsV1, CommissionRequestV1
 from orion.schemas.durable_run import (
     DURABLE_RUN_RECEIPT_KIND,
     DURABLE_RUN_REQUEST_KIND,
@@ -74,6 +75,7 @@ _act_links_sync_task: asyncio.Task | None = None
 call_budget_sweeper: Any = None  # app.call_budget_sweeper.CallBudgetSweeper while MODEL_CALL_SWEEPER_ENABLED
 _call_budget_sweeper_task: asyncio.Task | None = None
 exploration_picker: Any = None  # app.exploration_pick.ExplorationPicker: the model call for an explorer's tied next steps
+commissions: Any = None  # app.commissions.Commissions: investigations and reviews Prime asks for
 presence_recorder: Any = None  # app.prime_presence.PresenceRecorder: stores each change of Prime's presence
 _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
@@ -810,6 +812,7 @@ def _build_chronicle():
     from app.temporal_self_chronicle import ChronicleConfig, Chronicler
     from app.temporal_self_sources import SourceReader
     from app.temporal_self_store import ChronicleStore
+    from app.understanding_picture import reaches_prime
     from orion.temporal_self import ReducerConfig
 
     s = _settings
@@ -834,7 +837,8 @@ def _build_chronicle():
                                             ("faculty_status_changed", s.self_monitor_enabled),
                                             ("rhythm_measure", s.rhythm_census_emit_enabled),
                                             ("body_change_review", s.body_change_review_temporal_enabled),
-                                            ("feeling_transition", s.feeling_shadow_enabled))
+                                            ("feeling_transition", s.feeling_shadow_enabled),
+                                            ("understanding_version", reaches_prime(s)))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
                       committed=_chronicle_committed)
@@ -886,7 +890,7 @@ async def lifespan(app: FastAPI):
     global project_sessions, _project_sessions_task
     global experience_graph, _experience_graph_task
     global act_links_sync, _act_links_sync_task
-    global call_budget_sweeper, _call_budget_sweeper_task, exploration_picker
+    global call_budget_sweeper, _call_budget_sweeper_task, exploration_picker, commissions
     global presence_recorder, _presence_recorder_task, surprise_nudge, agenda_recorder, _agenda_recorder_task
     from app.runner import DurableRunner
 
@@ -915,6 +919,7 @@ async def lifespan(app: FastAPI):
             # Fail startup if it has not been applied; never accept into memory.
             await admission.store.list_pending(limit=1)
             await admission.store.pending_outbox(limit=1)
+            commissions = admission.commissions()
         if _settings.resume_on_boot:
             try:
                 counts = await runner.resume_unfinished()
@@ -971,7 +976,7 @@ async def lifespan(app: FastAPI):
 
         exploration_picker = ExplorationPicker(_checkpoint_dsn, _settings.exploration_call_share, market=lambda: market,
                                                call=lambda *a, **kw: runner.verb_payload(*a, **kw),
-                                               prime_no=lambda: pick_refusal_now(lambda: rpc_bus.redis))
+                                               prime_no=lambda: pick_refusal_now(lambda: rpc_bus.redis), lane_full=_pick_lane_rule(_settings))
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -1031,15 +1036,15 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
-                from orion.prime.reads import expected_reads, open_test_id
+                from orion.prime.reads import expected_reads, open_test_id, test_is_open
 
                 try:
-                    test_id, expects = open_test_id(), expected_reads()
+                    test_id, expects, is_open = open_test_id(), expected_reads(), test_is_open()
                 except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
                     logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
                 else:
                     attention_wins = AttentionWinOffers(
-                        test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
+                        test_id=test_id, expects=expects, is_open=is_open, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
@@ -1114,9 +1119,15 @@ async def lifespan(app: FastAPI):
 
                 understanding = UnderstandingShadow(
                     pool=admission.pool, redis_getter=lambda: rpc_bus.redis, submit=admission.submit, judge=runner.verb_payload,
-                    notify=hub_notifier(_settings))
+                    notify=hub_notifier(_settings), expecting=_settings.understanding_expecting_enabled,
+                    replies=admission.understanding_replies)
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
+                if _settings.understanding_reaches_prime_enabled:
+                    # With an open attention winner test the switch does nothing yet; this line says so once.
+                    from app.understanding_picture import reaches_prime
+
+                    logger.info("understanding_reaches_prime switch=on acting=%s", reaches_prime(_settings))
         if _settings.hecate_project_sessions_enabled:
             from app.project_session_loop import ProjectSessionLoop
             from app.project_session_store import ProjectSessionStore
@@ -1377,6 +1388,10 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
+from app.expecting_threads import build_expecting_router
+app.include_router(build_expecting_router(lambda: _checkpointer_cm, lambda: _settings.understanding_expecting_enabled))
+from app.understanding_picture import PictureDesk, build_picture_router
+app.include_router(build_picture_router(lambda: PictureDesk(understanding.pool, _settings) if understanding is not None else None))
 
 
 @app.get("/health")
@@ -1408,7 +1423,7 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
-        # Understanding Step 1a (shadow): are its three loops alive. The figures are at GET /understanding/health.
+        # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
@@ -1418,6 +1433,7 @@ async def health() -> dict[str, Any]:
                                 else {"enabled": False}),
         "model_call_exploration_share": _settings.exploration_call_share,
         "exploration_pick": exploration_picker.health() if exploration_picker is not None else None,
+        "exploration_commissions": commissions.health() if commissions is not None else None,
         "prime_presence": presence_recorder.health() if presence_recorder is not None else None,
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
@@ -1697,12 +1713,46 @@ async def physiology_bid(want: dict, object_text: Optional[str] = Query(default=
     return decision.model_dump(mode="json")
 
 
+def _pick_lane_rule(settings: Any) -> Any:
+    """Rule R33 for an explorer's pick, or None while it is switched off: then the pool's table is not read."""
+    if not settings.exploration_pick_lane_rule_enabled:
+        return None
+    from app.commission_calls import lane_full
+    from app.exploration_pick import ROUTE
+    from orion.exploration.lane_rule import lane_rule
+
+    rule = lane_rule(ROUTE)
+    return lambda conn: lane_full(conn, rule)
+
+
 @app.post("/exploration/pick", response_model=ExplorationPickAnswerV1)
 async def exploration_pick(ask: ExplorationPickRequestV1) -> ExplorationPickAnswerV1:
     """Which of an explorer's tied next steps to take (issue #5619). Always answers: a refusal names its reason."""
     if exploration_picker is None:
         raise HTTPException(503, "not started")
     return await exploration_picker.pick(ask)
+
+
+@app.post("/exploration/commissions", response_model=CommissionReceiptV1)
+async def exploration_commission(ask: CommissionRequestV1) -> CommissionReceiptV1:
+    """Start the work Prime asks for on a thread, or say why not (app/commissions.py). 503: it is not known whether it started; ask again."""
+    return await _commissions(lambda c: c.ask(ask))
+
+
+@app.get("/exploration/commissions", response_model=CommissionReportsV1)
+async def exploration_commissions(request_id: list[str] = Query(min_length=1, max_length=REPORTS_MAX)) -> CommissionReportsV1:
+    """How each piece of work stands: running and what it waits for, done with its answer, or failed with the reason."""
+    return await _commissions(lambda c: c.reports(request_id))
+
+
+async def _commissions(call: Any) -> Any:
+    if commissions is None:
+        raise HTTPException(503, "durable admission is not running")
+    try:
+        return await call(commissions)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("commission_failed err=%s", f"{type(exc).__name__}: {str(exc)[:300]}")
+        raise HTTPException(503, f"the runs could not be read or stored: {type(exc).__name__}") from exc
 
 
 @app.get("/physiology/relief")
@@ -2353,12 +2403,27 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so these
+# two fields read the same for each side of that blind test (issue #4858).
+REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
+
+
+def _blind_replica_act(row: dict) -> dict:
+    """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's.
+    By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
+    apart. Every other actor's row is returned as stored."""
+    from orion.temporal_self.sources import REPLICA_ACTORS
+
+    if row.get("actor") not in REPLICA_ACTORS:
+        return row
+    return {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
 
 
 @app.get("/acts/{act_id}")
 async def act_by_id(act_id: str):
     """One act ledger row (grammar_acts) by id, or 404. Read-only. The resolver for reference kind
-    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``."""
+    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
+    curiosity-replica act two fields are covered (``_blind_replica_act``)."""
     from orion.refs import KINDS
 
     if not KINDS["act"].id_re.fullmatch(act_id):
@@ -2369,7 +2434,7 @@ async def act_by_id(act_id: str):
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
     if row is None:
         raise HTTPException(404, f"act {act_id} is not on the act ledger")
-    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(row).items()}
+    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 
 @app.get("/temporal-self/threads")

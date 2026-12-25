@@ -203,6 +203,9 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
 
 - **Read.** `GET /exploration/findings` on orion-explorer, at once after `orion:exploration:finding` and every minute, always from 72 h back.
   What Orion holds comes from orion-durable-runs `GET /working-context`. When that can not be read, Prime's own concerns and open questions count.
+- **Guesses that keep going wrong.** In the same minute, `GET /expecting/findings` on orion-durable-runs: three misses on one thing with no known
+  cause come as three findings of one thread, so Prime is asked once. When that can not be read, the log says `prime_misses_unread` and the
+  explorers' findings go on.
 - **An agenda that can not be read is never replaced.** Nothing is admitted, answered or saved, `GET /agenda` answers 503 with the reason, and
   the frame says so. A value that does not parse stays until someone repairs or removes the key.
 - **Wakes.** Hunger goes first, then a change, then a ripe thread. At most `AGENDA_DAILY_BUDGET` (8) in 24 h on a list of its own. Also held by the
@@ -227,6 +230,13 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
   larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
 - **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
   the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.
+- **`investigate` and `request_review`** (issue #5159, step 7b) exist only while `PRIME_INVESTIGATIONS_ENABLED` or `PRIME_REVIEW_REQUESTS_ENABLED` is on. Both
+  ship off. Off, neither is in the prompt, and an answer that names one is told what it is told of any unknown move. On: Prime asks a question about one thread; for a
+  review it also names one finding. The request is saved on the agenda (`PrimeAgendaV1.work`), then sent through cortex (`skills.exploration.commission_work.v1`)
+  to orion-durable-runs, which runs it for up to a day. orion-mind reads how it stands once a minute from `GET /exploration/commissions`, so a restart or a lost
+  reply loses nothing: work nobody knows after 5 minutes has failed, and says so. The answer is shown under WHAT YOU ASKED ABOUT A THREAD. A finished investigation makes its
+  thread ripe once (`thread:investigation_closed`), so it can start one thought; a review, a refusal and a failure wait for the next one. An answer never counts
+  as support for a thread. The act (verb `look`) closes as produced when an answer came back, whatever it says.
 - **Accept** is also told to orion-prediction (`POST /scouts/regions/{id}/accept`), for up to 2 h until it has it.
 - **`POST /agenda/{id}/answer`** is Juniper's: `{action, reason, item_ids, with_thread_id, prefer_refs, avoid_refs, domains}`, where the id is a thread or the
   `request_id` of a look. Other containers get 403 (`app/caller.py`). Hub runs on the host and reaches it at `http://127.0.0.1:6611`: the port is
@@ -377,6 +387,7 @@ for slack by design.
 | `PRIME_REFRACTORY_SEC` | `300` | least time between thoughts (at most 12 an hour while E9 is measured) |
 | `PRIME_HUNGER_NEEDS_ENABLED` | `true` | hunger needs wake Prime (off: changes only; the quiet floor is deleted) |
 | `PRIME_CATCHUP_ENABLED` | `true` | each thought shows up to 12 unread episodes in lived order and marks them read; off: no read, no close, no section, no block line |
+| `PRIME_PROJECT_ATTEMPTS_PER_DAY` | `2` | how many attempts ONE active project may use on a UTC day before Prime stops opening its concern again (issue #4524; `orion/prime/project_concerns.py`): an attempt is a step closed today, a finished `project_step` intention that wrote no step, or a project concern that got its answer, and the count is the largest of those three, never the sum; a concern Prime dropped or let fade waits out the rest of the day at any value; range 1-6, where 6 is the widest attempt count the step read can see |
 | `PRIME_SITTING_WAKE_ENABLED` | `true` | a game sitting wakes Prime when it passes 3 min and when it ends; at most 2 thoughts name one sitting; the frame shows one sitting line (`orion/prime/sitting.py`; reads `orion:retro:sitting` and `orion:retro:watch` on the bus Redis) |
 | `PRIME_ATTENTION_SCHEMA_LINE_ENABLED` | `true` | the frame shows YOUR ATTENTION SCHEMA: one line from the newest `substrate_attention_self_model` row (what is salient, top-down or bottom-up, its confidence or "unknown"); older than 10 min reads as absent (`orion/prime/attention_line.py`); false = no read, no section |
 | `PRIME_ATTENTION_SCHEMA_PG_DSN` | empty | read-only Postgres for that line; empty = the line says the read is not configured |
@@ -395,6 +406,7 @@ for slack by design.
 | `PRIME_MAX_TOKENS` | `1800` | answer budget. Without threads to answer: 317 tokens at the middle, 626 at most (439 thoughts, 2026-12). Raised from 700 for the answers to the agenda, at about 80 tokens a second |
 | `PRIME_LLM_TIMEOUT_SEC` | `60` | model call timeout |
 | `PRIME_HOLDBACK_FRACTION` | `0.2` | narrator arm share |
+| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `false` | on: a thought asks orion-durable-runs for the standing picture and reads it in place of its last reading. Held back at random from a share, and while an attention winner's test is open (none is since 2026-12-24). A thought that got none because of a failure logs `prime_picture_not_offered reason=...`; one from the held-back share logs nothing. `POST /turns/live` is the other half of Step 2: a turn of Juniper's that skipped its Mind run is marked there, and Prime yields to it as to one that runs Mind |
 | `PRIME_DURABLE_RUNS_URL` | `http://orion-athena-durable-runs:8121` | body + attention |
 | `PRIME_HUB_URL` | `http://100.92.216.81:8080` | curiosity runs + pending focus |
 | `PRIME_CURIOSITY_DASHBOARD_TIMEOUT_SEC` | `30` | timeout for the curiosity dashboard read (settling only); the move check reads `/curiosity/api/focus/pending` with 4 s (#3366) |

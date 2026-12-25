@@ -470,9 +470,18 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name == "curiosity_compactor_digest_v1":
         return 3000, requested, "curiosity_compactor_digest_budget"
 
-    # Orion's standing picture and its grader (orion/understanding): the budget the prompt was benchmarked with.
-    if step.verb_name in {"mind_understanding_v1", "understanding_grade_v1"}:
+    # Orion's standing picture (orion/understanding): up to 8 claims, each with what it expects and what ends it, and up to 6
+    # answers to guesses that went wrong. A reply that is cut off is lost whole.
+    if step.verb_name == "mind_understanding_v1":
+        return 2400, requested, "understanding_budget"
+
+    # Its grader, and the guesses made from it (orion/expecting): the budget they were benchmarked and replayed with.
+    if step.verb_name in {"understanding_grade_v1", "mind_expecting_v1"}:
         return 1600, requested, "understanding_budget"
+
+    # Work Prime commissions (orion/exploration/investigation.py, orion/curiosity/replica/review.py): one small JSON object.
+    if step.verb_name in {"investigate_thread", "review_finding"}:
+        return 1200, requested, "commission_budget"
 
     if step.verb_name == "chat_history_compactor_digest_v1":
         return int(settings.llm_chat_general_max_tokens), requested, "settings.llm_chat_general_max_tokens_chat_history_compactor_digest"
@@ -1227,34 +1236,6 @@ def _format_message_history_for_chat_prompt(messages: Any) -> str:
     return "\n".join(lines)
 
 
-def _estimate_prompt_tokens(text: str) -> int:
-    stripped = (text or "").strip()
-    if not stripped:
-        return 0
-    return max(len(stripped.split()), (len(stripped) + 3) // 4, 1)
-
-
-_PROMPT_BLOAT_CTX_KEYS = frozenset(
-    {
-        "recall_memory_bundle_debug",
-        "recall_fragments",
-    }
-)
-
-
-def _prompt_render_ctx(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip debug-only recall blobs for prompt-safe metacog lanes only."""
-    render_ctx = ctx.copy()
-    if not bool(ctx.get("recall_prompt_safe_ctx")):
-        return render_ctx
-    for key in _PROMPT_BLOAT_CTX_KEYS:
-        render_ctx.pop(key, None)
-    bundle = render_ctx.get("memory_bundle")
-    if isinstance(bundle, dict) and set(bundle.keys()) - {"rendered"}:
-        render_ctx["memory_bundle"] = {"rendered": str(bundle.get("rendered") or "")}
-    return render_ctx
-
-
 def _metacog_ctx_section_sizes(ctx: Dict[str, Any], keys: tuple[str, ...]) -> Dict[str, int]:
     sizes: Dict[str, int] = {}
     for key in keys:
@@ -1524,53 +1505,12 @@ async def _publish_metacog_firebreak_diagnostic(
         )
 
 
-def _enforce_daily_metacog_prompt_budget(
-    *,
-    prompt: str,
-    ctx: Dict[str, Any],
-    correlation_id: str,
-    verb_name: str,
-    step_name: str,
-) -> None:
-    if verb_name != "daily_metacog_v1":
-        return
-    section_keys = (
-        "memory_digest",
-        "skills_catalog_compact",
-        "context_summary",
-        "spark_state_json",
-        "collapse_json",
-    )
-    section_sizes = {
-        key: len(value)
-        for key in section_keys
-        if isinstance((value := ctx.get(key)), str)
-    }
-    total_chars = len(prompt or "")
-    est_tokens = _estimate_prompt_tokens(prompt)
-    logger.info(
-        "daily_metacog_prompt_preflight corr_id=%s step=%s section_sizes=%s total_prompt_chars=%s estimated_prompt_tokens=%s limit_chars=%s",
-        correlation_id,
-        step_name,
-        section_sizes,
-        total_chars,
-        est_tokens,
-        settings.daily_metacog_prompt_max_chars,
-    )
-    if total_chars > int(settings.daily_metacog_prompt_max_chars):
-        raise RuntimeError(
-            "daily_metacog_prompt_over_limit "
-            f"chars={total_chars} limit={settings.daily_metacog_prompt_max_chars} "
-            f"section_sizes={section_sizes} estimated_prompt_tokens={est_tokens}"
-        )
-
-
 def _render_prompt(template_str: str, ctx: Dict[str, Any]) -> str:
     # Dicts and lists print as JSON (orion/cognition/prompt_render.py, issue #3289).
     env = prompt_environment()
 
     # [FIX] Defensive coding: Prevent Jinja crash on missing globals
-    render_ctx = _prompt_render_ctx(ctx)
+    render_ctx = ctx.copy()
     defaults = {
         "prompt_templates": {},
         "collapse_entry": {"event_id": "unknown_missing_draft"},
@@ -1849,13 +1789,24 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
     """Fail the hop before any gateway call when a verbatim-only verb lost its flag."""
     if str(verb_name or "") in VERBATIM_ONLY_VERBS and not _caller_messages_verbatim(ctx):
         raise ValueError(f"verbatim_flag_missing:{verb_name}")
+
+
+# Verbs whose template holds nothing but ``metadata.commission_prompt`` (issue #5159, step 7b). Without it the model would be asked with the guardrail line
+# alone, and what it says could be read as an answer.
+METADATA_PROMPT_VERBS = frozenset({"investigate_thread", "review_finding"})
+
+
+def require_metadata_prompt(verb_name: Any, prompt: Any) -> None:
+    """Fail the hop before any gateway call when the caller's prompt did not arrive."""
+    if str(verb_name or "") in METADATA_PROMPT_VERBS and not str(prompt or "").strip():
+        raise ValueError(f"commission_prompt_missing:{verb_name}")
 
 
 def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
@@ -2896,17 +2847,12 @@ async def run_recall_step(
                     pcr_dbg = recall_dbg.get("pcr")
                     if isinstance(pcr_dbg, dict) and isinstance(pcr_dbg.get("continuity_authorship"), dict):
                         debug["continuity_authorship"] = pcr_dbg["continuity_authorship"]
-        from orion.cognition.recall_query import recall_ctx_merge_from_reply, recall_profile_prompt_flags
+        from orion.cognition.recall_query import recall_ctx_merge_from_reply
 
         memory_digest = bundle.rendered if hasattr(bundle, "rendered") else ""
         debug["memory_digest"] = memory_digest
         debug["memory_digest_chars"] = len(memory_digest or "")
-        profile_flags = recall_profile_prompt_flags(req.profile)
-        recall_merge = recall_ctx_merge_from_reply(
-            res,
-            prompt_safe_ctx=bool(profile_flags.get("prompt_safe_ctx")),
-        )
-        ctx.update(recall_merge)
+        ctx.update(recall_ctx_merge_from_reply(res))
         ctx["recall_fragments"] = [i.model_dump(mode="json") for i in bundle.items]
         ctx["memory_used"] = True
         recall_fragments = list((ctx.get("recall_bundle") or {}).get("fragments") or [])
@@ -4622,13 +4568,6 @@ async def call_step_services(
                 req_model = ctx.get("model") or ctx.get("llm_model") or None
                 memory_digest = memory_digest_for_prompt(ctx)
                 prompt = _append_memory_digest(prompt, memory_digest)
-                _enforce_daily_metacog_prompt_budget(
-                    prompt=prompt,
-                    ctx=ctx,
-                    correlation_id=correlation_id,
-                    verb_name=str(step.verb_name or ""),
-                    step_name=str(step.step_name or ""),
-                )
                 effective_max_tokens, max_tokens_source, requested_max_tokens = _resolve_llm_max_tokens(ctx=ctx, step=step)
                 if diagnostic:
                     logger.info(
@@ -4637,6 +4576,7 @@ async def call_step_services(
                         len(memory_digest),
                     )
                 require_caller_messages_verbatim(step.verb_name, ctx)
+                require_metadata_prompt(step.verb_name, prompt)
                 if _caller_messages_verbatim(ctx):
                     messages_payload = _verbatim_caller_messages(ctx.get("messages"))
                 else:
@@ -5323,6 +5263,9 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "topic_foundry_extract",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
+        # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.
+        "investigate_thread",
+        "review_finding",
     }
 )
 

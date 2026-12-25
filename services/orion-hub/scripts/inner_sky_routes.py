@@ -58,7 +58,7 @@ UNREGISTERED = "unregistered"
 # /api/bus-synaptic-graph/anomalies (slower only: a faster hop is not a failure).
 LINK_SLOW_Z = 3.0
 LINK_MIN_COUNT = 5
-# latency_zscore is the link's LATEST hop: a hop from hours ago must not keep the link red all evening.
+# latency_zscore is the link's LATEST hop: a hop from hours ago must not keep the link amber all evening.
 LINK_SLOW_RECENT_SEC = 600
 
 
@@ -200,7 +200,8 @@ def _graph_client() -> RedisGraphQueryClient:
     uri = (settings.FALKORDB_URI or "").strip()
     if not uri:
         raise RuntimeError("falkordb_uri_not_configured")
-    return RedisGraphQueryClient(uri=uri, graph_name=getattr(settings, "FALKORDB_BUS_GRAPH", "") or "orion_bus_synapse")
+    return RedisGraphQueryClient(uri=uri, graph_name=getattr(settings, "FALKORDB_BUS_GRAPH", "") or "orion_bus_synapse",
+                                 socket_timeout=10.0, socket_connect_timeout=2.0)  # a hung graph must not hold a Hub thread
 
 
 def read_body(client: Any, now: float) -> dict[str, Any]:
@@ -217,7 +218,8 @@ def read_body(client: Any, now: float) -> dict[str, Any]:
         """
         MATCH (a:Organ)-[r:CAUSALLY_FOLLOWED_BY]->(b:Organ)
         WHERE r.last_seen_epoch > $cut
-        RETURN a.organ_id AS a, b.organ_id AS b, r.count AS n, r.last_seen_epoch AS last, r.latency_zscore AS z
+        RETURN a.organ_id AS a, b.organ_id AS b, r.count AS n, r.last_seen_epoch AS last, r.latency_zscore AS z,
+               r.latency_ewma_sec AS usual_sec
         """,
         {"cut": now - LINK_WINDOW_SEC},
     )
@@ -231,7 +233,8 @@ def read_body(client: Any, now: float) -> dict[str, Any]:
             {"a": str(r["a"]), "b": str(r["b"]), "n": int(r["n"] or 0), "last": float(r["last"] or 0),
              "slow": (r.get("z") is not None and float(r["z"]) > LINK_SLOW_Z and int(r["n"] or 0) > LINK_MIN_COUNT
                       and now - float(r["last"] or 0) < LINK_SLOW_RECENT_SEC),
-             "z": float(r["z"]) if r.get("z") is not None else None}
+             "z": float(r["z"]) if r.get("z") is not None else None,
+             "usual_sec": float(r["usual_sec"]) if r.get("usual_sec") is not None else None}
             for r in links
             if r.get("a") and r.get("b") and r["a"] != r["b"]
         ],

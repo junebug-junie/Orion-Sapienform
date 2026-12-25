@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
 from orion.curiosity.value import ARM_SELF_INQUIRY
+from orion.embodiment.roam.experience import ROAM_CUT_REASONS
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
 from orion.schemas.temporal_self import (
     ARC_CITE_MARK,
@@ -226,6 +227,18 @@ def _body_event_magnitude(p: Mapping[str, Any]) -> Optional[float]:
         return 1.0
     return None
 
+def _roam_magnitude(p: Mapping[str, Any]) -> Optional[float]:
+    """An ended roam. HAND-SET, UNVERIFIED (0 roams stored on 2026-12-25); inert under 20 past events.
+    Cut short by the body (fault, e-stop, lost link, blind camera, RC takeover) 3, got stuck at least once 2,
+    any other roam whose motors ran 1. A roam whose motors never ran has no magnitude."""
+    if str(p.get("ended_reason") or "") in ROAM_CUT_REASONS:
+        return 3.0
+    if _num(p.get("stuck_count")):
+        return 2.0
+    share = _num(p.get("driven_share"))
+    return 1.0 if share else None
+
+
 MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     # dream: hypotheses the cycle formed (dream_cycle.hypothesis_count)
     "dream_hypothesis_count": lambda r: _num((r.get("payload") or {}).get("hypothesis_count")),
@@ -258,6 +271,8 @@ MAGNITUDE_RULES: dict[str, Callable[[Mapping[str, Any]], Optional[float]]] = {
     "action_outcome_magnitude": lambda r: _action_outcome_magnitude(r.get("payload") or {}),
     # embodied_body_event: fault (incl. a faulted power-on) or E_STOP 3, RC takeover 2, link_lost / link_restored 1.
     "body_event_magnitude": lambda r: _body_event_magnitude(r.get("payload") or {}),
+    # embodied_roam: cut short by the body 3, stuck at least once 2, motors ran 1.
+    "roam_magnitude": lambda r: _roam_magnitude(r.get("payload") or {}),
 }
 
 
@@ -326,6 +341,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
     "choice_sitting": lambda p: (f"declined every option in one {p.get('lane') or 'unnamed'} sitting" if p.get("declined_all")
                                  else f"chose {p.get('picked') or 'something'} in one {p.get('lane') or 'unnamed'} sitting"),
+    # Used only when a stored version has an empty label, which the adapter never writes. Counts, never a claim.
+    "understanding_version": lambda p: (f"the standing picture changed: {p['claims']} claims" if p.get("claims") is not None
+                                        else "the standing picture changed"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -335,9 +353,15 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      and p.get("witness_reason") == "witnessed" else "motion not observed")),
     "embodied_body_event": lambda p: f"car {str(p.get('kind') or 'change').replace('_', ' ')}"
                                      + (f" -> {p['to_value']}" if p.get("to_value") else ""),
+    # Free roam: used only when a stored row carries no label of its own. Says only how it ended.
+    "embodied_roam": lambda p: "car roam " + (f"ended: {str(p['ended_reason']).replace('_', ' ')}"
+                                              if p.get("ended_reason") else "with no end recorded"),
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Expecting: used only when a stored guess carries no label of its own.
+    "expectation_result": lambda p: (f"a guess of mine at {float(p['stated_p']):.0%}, answered" if p.get("stated_p") is not None
+                                     else "a guess of mine, answered"),
     # Body-change Patch 3: used only when a stored brief event carries no label of its own. Never "noticed".
     "body_change_review": lambda p: (f"reviewed PR #{p['pr_number']}" if p.get("pr_number") is not None
                                      else "reviewed a PR"),
@@ -350,27 +374,20 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
-# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
-# winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after
+# issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-# integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
-# move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 
-# Kinds one reader is not shown yet; every other reader of the now sees them. choice_sitting (issue #5348, about 25 a day):
-#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS,
-#              orion-explorer's SKIP_KINDS and dig/organs.EXCLUDED_KINDS (the letter). tests/test_choice_sitting_hold.py fails when the
-#              test closes and a hold is still here.
-#   dream, memory, reverie  the same test: a day dream, a memory or a reverie's question made from them goes into Prime's catch-up.
-#              Painting and play still see them: a painting's experience carries only its theme, picked before it reads the now.
-#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
+# Kinds one reader is not shown yet; every other reader of the now sees them.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt showed curiosity's now, and it must see
+#              the same kinds of material on every day. So a kind that starts during the trial goes here too. All of them are the
+#              trial's to lift. Since Rev 11 the sitting is a story without curiosity's now, so the trial may not need this any more.
+#              scripts/post_self_now_gate_changes.py says to lift it when the trial passes, and once more if the issue closes first.
+# The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "prime": frozenset({"choice_sitting"}),
-    "dream": frozenset({"choice_sitting"}),
-    "memory": frozenset({"choice_sitting"}),
-    "reverie": frozenset({"choice_sitting"}),
-    "curiosity": frozenset({"choice_sitting"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "understanding_version"}),
 }
 
 
@@ -434,7 +451,7 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 
 
 def _shown_words(p: Mapping[str, Any]) -> str:
-    """The paintings this message carried to Juniper, by short hash. Nothing when none is recorded:
+    """The pictures Orion put on this message for Juniper, by short hash. Nothing when none is recorded:
     a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none.
     One row holds a prompt and Orion's reply to it, and the pictures are always the reply's: on a row that
     someone else began, say so, or the line reads as if they sent it."""

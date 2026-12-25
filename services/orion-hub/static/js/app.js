@@ -444,7 +444,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const selfExperimentsFilterSkill = document.getElementById('selfExperimentsFilterSkill');
   const selfExperimentsApplyFilters = document.getElementById('selfExperimentsApplyFilters');
   const selfExperimentsTriggerPulse = document.getElementById('selfExperimentsTriggerPulse');
-  const selfExperimentsTriggerMetacog = document.getElementById('selfExperimentsTriggerMetacog');
   const selfExperimentsActionStatus = document.getElementById('selfExperimentsActionStatus');
   const selfExperimentsModalRoot = document.getElementById('selfExperimentsModalRoot');
   const selfExperimentsModalBackdrop = document.getElementById('selfExperimentsModalBackdrop');
@@ -8130,8 +8129,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      // Orion's own pictures live in another store; orion-picture.js draws them.
-      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
+      // orion-picture.js draws the pictures Orion put on a message.
+      if (!ref || !ref.sha256 || window.OrionPicture?.isOrions(ref)) return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -8416,6 +8415,8 @@ document.addEventListener("DOMContentLoaded", () => {
       headerRow.appendChild(msgActions);
     }
     conversationDiv.appendChild(div);
+    // Other panels that mirror the thread listen for this (embodiment-panel.js). They read #conversation again.
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender } }));
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
@@ -11400,15 +11401,6 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     });
   }
-  if (selfExperimentsTriggerMetacog) {
-    selfExperimentsTriggerMetacog.addEventListener('click', async () => {
-      try {
-        await triggerSelfExperimentsDaily('metacog');
-      } catch (err) {
-        if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
-      }
-    });
-  }
   if (autonomyReadinessToggle) {
     autonomyReadinessToggle.addEventListener('click', toggleAutonomyReadinessPanel);
   }
@@ -12773,6 +12765,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (chatInput) chatInput.value = draft;
       await sent;
     },
+    // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
+    startTalking: () => startRecording(),
+    stopTalking: () => stopRecording(),
   };
 
   // --- Audio ---

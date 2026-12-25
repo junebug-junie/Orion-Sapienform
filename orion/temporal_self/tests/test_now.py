@@ -69,7 +69,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                       "camera_switch", "integration_measure", "choice_sitting"}
+                                       "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                       "understanding_version"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -95,6 +96,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "actor": "curiosity.replica", "outcome_note": "plan for run r1",
             # exploration_finding (issue #5158)
             "finding_id": "f1", "label": "a gap", "found_at": T}
+    version_row = {"version_id": "uv_1", "created_at": T, "available_at": T, "claims": 3, "claims_before": 2, "dropped": 1,
+                   "trigger_kind": "chat_turn"}
 
     # rest_transition reads the same event-table columns as hub_browse with its own id prefix and payload.
     rest = {**base, "event_id": "rest_transition:circe:resting:t", "payload_json": {"host": "circe", "to": "resting"}}
@@ -130,10 +133,15 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
         if kind == "camera_switch":
             return {**base, "event_id": "camera_switch:carbon:off:20261223T210000",
                     "payload_json": {"stream_id": "carbon", "state": "off"}}
+        if kind == "understanding_version":
+            return version_row
         if kind == "choice_sitting":
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":
             return feeling_row
+        if kind == "expectation_result":
+            return {"expectation_id": "exp_1", "with_picture": True, "item_text": "a kite is seen", "stated": 0.7, "usual": 0.5,
+                    "result": "happened", "settled_at": T}
         if kind == "integration_measure":  # a whole row: its adapter refuses a half-filled one
             from datetime import date
 

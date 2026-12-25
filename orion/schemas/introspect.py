@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -47,15 +47,21 @@ CURIOSITY_RUN_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 
 IntrospectBusOperation = Literal[
     "dreams", "curiosity", "orion_day", "record_correction", "node_history", "queue_curiosity_focus",
-    "power_attribution", "daydream_pictures",
+    "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
 IntrospectOperation = Literal[
     "reading_result", "dreams", "curiosity", "orion_day", "record_correction", "node_history",
-    "queue_curiosity_focus", "power_attribution", "daydream_pictures",
+    "queue_curiosity_focus", "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
 
 # daydream_pictures: a picture is named by its content hash or the start of it. The now line prints 12.
 DAYDREAM_PICTURE_PATTERN = r"^[0-9a-f]{12,64}$"
+# Where a picture came from: painted from a waking daydream, painted inside a dream, painted because Orion asked
+# for it (`dig paint`), or an image file from Orion's own folder that they put on a reply.
+# The same word is the ``origin`` of a picture on a message (``client_meta.attachments``). Juniper's uploads carry
+# no origin. static/js/orion-picture.js has the address for each.
+PictureKind = Literal["daydream", "dream", "asked", "file"]
+PICTURE_ORIGINS: tuple[str, ...] = get_args(PictureKind)
 
 # power_attribution: heat archaeology over hourly watts (orion.physiology.heat_archaeology).
 # Raw per-node watts (orion_biometrics_cluster) are kept ~30 days, so the window may not start
@@ -103,6 +109,8 @@ CORRECTION_EVIDENCE_MAX = 10
 CORRECTION_EVIDENCE_CAP = 500
 CORRECTION_PRIORS_MAX = 10
 CORRECTION_PRIOR_ID_PATTERN = r"^[^\s\"'\\`]{1,200}$"
+# withdraw_self_answer: why Orion takes an answer about themself back, in their own words.
+WITHDRAW_REASON_CAP = 1000
 
 # queue_curiosity_focus: one question for Orion's next regular investigate run, and why.
 FOCUS_TEXT_CAP = 500
@@ -421,6 +429,23 @@ class RecordCorrectionArguments(BaseModel):
         return self
 
 
+class WithdrawSelfAnswerArguments(BaseModel):
+    """Model-supplied arguments for the ``withdraw_self_answer`` tool.
+
+    Orion takes back an answer to "who am I" that they gave before. Its words stay on record; nothing shows it as their
+    answer any more. ``entry_id`` is the ``self_concept_history`` id of a ``self:definition`` row.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    entry_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
+    reason: str = Field(min_length=1, max_length=WITHDRAW_REASON_CAP)
+
+    @field_validator("entry_id", "reason", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any, info) -> Any:
+        return _strip_required(value, info.field_name)
+
+
 class QueueCuriosityFocusArguments(BaseModel):
     """Model-supplied arguments for the ``queue_curiosity_focus`` tool.
 
@@ -523,12 +548,15 @@ class PowerAttributionArguments(BaseModel):
 class DaydreamPicturesArguments(BaseModel):
     """Model-supplied arguments for the ``daydream_pictures`` tool.
 
-    Without ``picture`` it lists pictures; with it, it opens that one for the turn that is running.
+    Without ``picture`` or ``path`` it lists pictures. ``picture`` opens that one for the turn that is running.
+    ``path`` shows Juniper an image file from Orion's own folder.
     """
 
     model_config = ConfigDict(extra="forbid")
     query: str | None = Field(default=None, min_length=1, max_length=QUERY_CAP)
+    kind: PictureKind | None = None
     picture: str | None = Field(default=None, pattern=DAYDREAM_PICTURE_PATTERN)
+    path: str | None = Field(default=None, min_length=2, max_length=1000, pattern=r"^/")
     show_juniper: bool = False
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_ITEMS)
     since: datetime | None = None
@@ -546,8 +574,13 @@ class DaydreamPicturesArguments(BaseModel):
     @model_validator(mode="after")
     def _selectors(self):
         _require_tz(self.since, "since")
-        if self.picture is not None and (self.query is not None or self.since is not None):
-            raise ValueError("picture opens one picture; it cannot be combined with query or since")
-        if self.show_juniper and self.picture is None:
-            raise ValueError("show_juniper needs picture=<id>: find the picture first, then show that one")
+        listing = self.query is not None or self.since is not None or self.kind is not None
+        if self.picture is not None and self.path is not None:
+            raise ValueError("picture and path each name one picture; give only one of them")
+        if (self.picture is not None or self.path is not None) and listing:
+            raise ValueError("picture and path name one picture; they cannot be combined with query, since or kind")
+        if self.show_juniper and self.picture is None and self.path is None:
+            raise ValueError("show_juniper needs picture=<id> or path=<file>: find the picture first, then show that one")
+        if self.path is not None and not self.show_juniper:
+            raise ValueError("path is only for showing Juniper: add show_juniper=true. To look at the file yourself, use Read")
         return self

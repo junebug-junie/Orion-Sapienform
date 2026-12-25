@@ -34,6 +34,9 @@ filed an act, or has an ``unproven_acts`` entry whose date has not passed. An ac
 that no code builds any more keeps its old rows under its organ's ``retired_acts``.
 The code half is ``scripts/check_integration_seam.py`` rule 7. Warning, never critical.
 
+Visit writers: everybody who came on the office or laptop camera has a session, and every camera visit
+with a readable face has an answer about who it was, even "unclear". Warning, never critical.
+
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
 disk-threshold-watchdog and postgres-headroom-watch already use from host cron,
@@ -46,6 +49,13 @@ no dedupe (one card per tick) -- repeated cards beat silence. That was the
 2026-09-26 incident: a root-owned state dir failed every run, 204 red runs
 (~34h) raised zero cards, and the only trace was a log line nobody read.
 
+Record (``--record``, cron only): one row per run on ``orion:record:ladder_watch_run``, which
+orion-sql-writer stores in ``orion_ladder_watch_run`` for Orion to read: the result, what organ
+acts said, which organs still owe acts. This script's Postgres session stays read-only. A failed
+publish prints ``LADDER WATCH RECORD FAILED`` on stderr and changes no exit code. Each run is counted
+in ``run_seq`` beside the state file, so a lost row leaves a skipped number. Logic:
+``orion/ladder_watch_record.py``.
+
 Exit codes: 0 green, 1 at least one red rung or skewed consumer,
 2 could not complete a check (DB or docker unreachable) and nothing was red,
 4 --notify could not escalate: dedupe state unusable, or orion-notify did not
@@ -56,6 +66,7 @@ Usage:
     python scripts/check_substrate_ladder_liveness.py
     python scripts/check_substrate_ladder_liveness.py --json
     python scripts/check_substrate_ladder_liveness.py --notify
+    python scripts/check_substrate_ladder_liveness.py --notify --record   # what cron runs
     python scripts/check_substrate_ladder_liveness.py --list-consumers
     python scripts/check_substrate_ladder_liveness.py --test-escalation   # ONE labelled test card
 """
@@ -160,6 +171,20 @@ def read_organ_acts(conn, repo: str, now: datetime) -> tuple[Optional[ll.OrganAc
             return ll.evaluate_organ_acts(cur.fetchall(), registry, now.date()), []
     except Exception as exc:  # noqa: BLE001 - must not hide the rungs
         return None, [f"{ll.ORGAN_ACTS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
+
+
+def read_visit_writers(conn) -> tuple[list[ll.VisitWriterResult], list[str]]:
+    """Camera visits against the rows that should follow them. A failed read is CANNOT CHECK, never green."""
+    results, errors = [], []
+    with conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        for name, sql in ll.VISIT_WRITER_SQL:
+            try:
+                cur.execute(sql)
+                results.append(ll.VisitWriterResult(name, *cur.fetchone()))
+            except Exception as exc:  # noqa: BLE001 - one must not hide the other
+                errors.append(f"{ll.VISIT_WRITER_KEY}:{name}: {exc.__class__.__name__}: {str(exc).strip()}")
+    return results, errors
 
 
 def read_detection_rates(
@@ -588,6 +613,8 @@ def build_report(args) -> ll.LadderReport:
                 report.cannot_check += absence_errors
                 report.organ_acts, act_errors = read_organ_acts(conn, args.repo, now)
                 report.cannot_check += act_errors
+                report.visit_writers, visit_errors = read_visit_writers(conn)
+                report.cannot_check += visit_errors
                 camera_fresh = {
                     r.rung.split(":", 1)[1]: not r.red
                     for r in report.rungs if r.rung.startswith("camera_input:")
@@ -719,6 +746,8 @@ def print_human(report: ll.LadderReport, verbose: bool = False) -> None:
         print(f"{'RED ' if report.organ_acts.red else 'ok  '}{report.organ_acts.summary()}")
         for p in report.organ_acts.problems:
             print(f"     {p.text}")
+    for v in report.visit_writers:
+        print(f"{'RED ' if v.red else ('ok  ' if v.green else 'note')}{v.summary()}")
     for name, retired_on, replaced_by in ll.RETIRED_RUNGS:
         print(f"retired {name} ({retired_on}): {replaced_by}")
     for d in report.detection_rates:
@@ -779,6 +808,22 @@ def report_escalation(esc: Escalation, *, red: bool) -> bool:
     return esc.failed
 
 
+def record_run(report: ll.LadderReport, checked_at: datetime, repo: str, state_dir: str) -> None:
+    """Publish this run's row, and say on stderr whether it went out. Never raises.
+
+    Imported here, not at the top: the row needs pydantic and the bus client, and a host python
+    without them must still run the watch and raise its card.
+    """
+    try:
+        from orion import ladder_watch_record
+
+        ok, detail = ladder_watch_record.record(report, checked_at, repo, state_dir)
+    except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
+        ok, detail = False, f"{exc.__class__.__name__}: {exc}"
+    print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
+          "This run has no row in orion_ladder_watch_run.", file=sys.stderr)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dsn", default=None, help="Postgres DSN (default $POSTGRES_URI, else localhost:55432)")
@@ -804,6 +849,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--notify-base-url", default=DEFAULT_NOTIFY_BASE_URL)
     ap.add_argument("--notify-api-token", default=os.getenv("NOTIFY_API_TOKEN"))
     ap.add_argument("--state-file", default=None)
+    ap.add_argument("--record", action="store_true",
+                    help="publish one row for this run (orion_ladder_watch_run); cron only, not for hand runs")
     ap.add_argument("--test-escalation", action="store_true",
                     help=f"send ONE card titled '{TEST_CARD_TITLE}' through orion-notify and exit (no checks run)")
     args = ap.parse_args(argv)
@@ -840,6 +887,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         print_human(report, verbose=args.verbose)
 
+    # Clock after the reads: the row says when the verdict was known, not when the card went out.
+    checked_at = datetime.now(timezone.utc)
+
     escalation_failed = False
     if args.notify:
         try:
@@ -856,6 +906,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 base_url=args.notify_base_url, token=args.notify_api_token, client=None,
             )
         escalation_failed = report_escalation(esc, red=report.red)
+
+    if args.record:
+        # After the card, so a bus that does not answer cannot delay a red one.
+        record_run(report, checked_at, args.repo, os.path.dirname(args.state_file or default_state_file()) or ".")
 
     if escalation_failed:
         return EXIT_ESCALATION_FAILED

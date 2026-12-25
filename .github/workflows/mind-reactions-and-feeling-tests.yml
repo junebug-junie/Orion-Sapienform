@@ -1,0 +1,123 @@
+name: mind-reactions-and-feeling-tests
+
+# Mind design steps 5 and 6, all switches off: reactions rise, reveries from open agenda threads, Feeling joined to Attention.
+# Design: docs/superpowers/specs/2026-12-24-feeling-joined-design.md. The Understanding half runs in orion-durable-runs-tests,
+# the agenda's echo rule in orion-prime-tests, and the explorer's half in orion-explorer-tests.
+# This is not orion-substrate-runtime's own suite, which is red on main (issue #5944). Green here means these files only.
+on:
+  pull_request:
+    paths:
+      - "orion/attention/reactions.py"
+      - "orion/attention/world_first.py"
+      - "orion/attention/tests/test_reactions.py"
+      - "orion/feeling/shift.py"
+      - "orion/feeling/tests/test_shift.py"
+      - "orion/understanding/evidence.py"
+      - "orion/schemas/attention_candidate.py"
+      - "orion/schemas/reverie.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "orion/substrate/attention_broadcast.py"
+      - "orion/substrate/attention_self_model.py"
+      - "scripts/analysis/mind_reactions_and_feeling.py"
+      - "tests/test_mind_reactions_and_feeling_analysis.py"
+      - "services/orion-substrate-runtime/app/worker.py"
+      - "services/orion-substrate-runtime/app/store.py"
+      - "services/orion-substrate-runtime/tests/test_mind_reactions_and_feeling.py"
+      - "services/orion-thought/app/reverie.py"
+      - "services/orion-thought/app/reverie_seeds.py"
+      - "services/orion-thought/tests/test_reverie_agenda_threads.py"
+      - ".github/workflows/mind-reactions-and-feeling-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/attention/reactions.py"
+      - "orion/attention/world_first.py"
+      - "orion/attention/tests/test_reactions.py"
+      - "orion/feeling/shift.py"
+      - "orion/feeling/tests/test_shift.py"
+      - "orion/understanding/evidence.py"
+      - "orion/schemas/attention_candidate.py"
+      - "orion/schemas/reverie.py"
+      - "orion/schemas/agenda.py"
+      - "orion/prime/agenda.py"
+      - "orion/substrate/attention_broadcast.py"
+      - "orion/substrate/attention_self_model.py"
+      - "scripts/analysis/mind_reactions_and_feeling.py"
+      - "tests/test_mind_reactions_and_feeling_analysis.py"
+      - "services/orion-substrate-runtime/app/worker.py"
+      - "services/orion-substrate-runtime/app/store.py"
+      - "services/orion-substrate-runtime/tests/test_mind_reactions_and_feeling.py"
+      - "services/orion-thought/app/reverie.py"
+      - "services/orion-thought/app/reverie_seeds.py"
+      - "services/orion-thought/tests/test_reverie_agenda_threads.py"
+      - ".github/workflows/mind-reactions-and-feeling-tests.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  mind-reactions-and-feeling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: mindtest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: |
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-substrate-runtime/requirements.txt
+          python -m pip install -r requirements-dev.txt
+          python -m pip install pytest-asyncio httpx scipy
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: |
+            services/orion-substrate-runtime/requirements.txt
+            requirements-dev.txt
+      - name: The chains, the feeling, and the removal check (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            orion/attention/tests/test_reactions.py \
+            orion/feeling/tests/test_shift.py \
+            tests/test_mind_reactions_and_feeling_analysis.py
+      - name: The broadcast tick, off and on, and its SQL on a real Postgres
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-substrate-runtime
+          MIND_JOIN_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/mindtest
+        run: cd services/orion-substrate-runtime && python -m pytest -q -p no:cacheprovider tests/test_mind_reactions_and_feeling.py
+      - name: A reverie from an open agenda thread
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_reverie_agenda_threads.py

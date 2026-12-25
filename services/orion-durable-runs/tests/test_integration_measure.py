@@ -75,7 +75,7 @@ def test_the_real_command_starts_and_a_database_that_is_away_is_a_failure_not_a_
 def gone(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # the second: it ended between the open and the read
         return True
 
 
@@ -466,8 +466,8 @@ def test_the_settings_ship_on_and_low_in_every_place():
 # --- Prime's frame ---------------------------------------------------------------------------------------
 
 
-def test_primes_frame_is_the_same_with_and_without_the_row(monkeypatch):
-    """Acceptance 9. With the exclusion switched off the frame does change, so the comparison means something."""
+def test_primes_frame_shows_the_row_now_that_the_attention_test_is_closed(monkeypatch):
+    """Acceptance 9 kept it out while the attention winner test ran; that ended on 2026-12-24."""
     monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
     from fastapi.testclient import TestClient
     from test_experience_now import MemDB, World
@@ -476,7 +476,6 @@ def test_primes_frame_is_the_same_with_and_without_the_row(monkeypatch):
     from app import main
     from orion.prime.state import PrimeStateV1
     from orion.prime.thought import FrameInputs, build_frame
-    from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
 
     now = datetime.now(timezone.utc)
 
@@ -492,6 +491,5 @@ def test_primes_frame_is_the_same_with_and_without_the_row(monkeypatch):
         return build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now={**body, "shown_id": "s", "as_of": now.isoformat()}))
 
     monkeypatch.setattr(main, "_checkpointer_cm", object())
-    assert "words of reading_turn" in frame(True) and frame(True) == frame(False)
-    monkeypatch.setattr(main, "SHADOW_NOW_EXCLUDED_KINDS", SHADOW_NOW_EXCLUDED_KINDS - {"integration_measure"})
+    assert "words of reading_turn" in frame(False) and "words of integration_measure" not in frame(False)
     assert "words of integration_measure" in frame(True)

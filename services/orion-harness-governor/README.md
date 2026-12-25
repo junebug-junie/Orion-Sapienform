@@ -393,17 +393,18 @@ Rebuild this service and Hub after applying the additive queue migration. See th
 
 **What it is.** A tool server Orion gets during a harness turn. With
 it, Orion can look up what actually happened to them instead of reconstructing
-it from impression. Every tool but two is read-only; `record_correction` and
-`queue_curiosity_focus` each write one row (see their rows below) and change no
-belief.
+it from impression. Every tool but three is read-only; `record_correction`,
+`withdraw_self_answer` and `queue_curiosity_focus` each write one row (see their
+rows below) and change no belief.
 - Live today: what they learned from reading (`reading_results`), their
   dreams (`dreams`), their curiosity runs (`curiosity`), their Orion's Day
   letters with the records behind them (`orion_day`), recording a
-  correction to a letter claim (`record_correction`), queueing one question for
+  correction to a letter claim (`record_correction`), taking back an answer to
+  who they are (`withdraw_self_answer`), queueing one question for
   their next curiosity run (`queue_curiosity_focus`), a substrate node's
   prediction-error history (`node_history`), where their machines' power
   (and so the cabinet's heat) went and since when (`power_attribution`), and
-  their old daydream pictures: find, look at, show (`daydream_pictures`).
+  the pictures they made: find, look at, show (`daydream_pictures`).
 - Planned for later slices: reveries and memories.
 
 Every answer comes from the service that owns the data, over the bus, under a
@@ -424,10 +425,11 @@ Search by meaning: [`2026-09-28-orion-introspect-slice1b-semantic-search.md`](..
 | `curiosity` | Their curiosity runs (failed ones included) and open self-questions: recent / one by `run_id` with the full write-up / by meaning | orion-hub ([responder](../orion-hub/README.md#introspect-responder-curiosity)) | `orion:introspect:curiosity:request` | Live (slice 3) |
 | `orion_day` | Their Orion's Day letters: outline, a note paragraph with a claim check, a carry item with its citations resolved, one day section's records, or parts by meaning | orion-hub ([responder](../orion-hub/README.md#introspect-responder-orion_day)) | `orion:introspect:orion_day:request` | Live (letter reread, patch 2) |
 | `record_correction` | Record a correction to a letter claim that a conversation with Juniper, or Orion's own check on any other turn, showed was wrong, with its evidence and the priors it rested on. Writes one `orion_day_correction` row (ref and prior ids validated first); the next curiosity run re-tests the priors itself | orion-hub ([responder](../orion-hub/README.md#introspect-responder-record_correction)) | `orion:introspect:record_correction:request` | Live (letter reread, patch 3) |
+| `withdraw_self_answer` | Take back an answer they gave to who they are, by its `entry_id`, with a reason. Its words stay on record; no reader shows it as their answer any more | orion-hub ([responder](../orion-hub/README.md#introspect-responder-withdraw_self_answer)) | `orion:introspect:withdraw_self_answer:request` | Live once orion-hub and the governor are redeployed and the migration is applied, Hub first (bus path UNVERIFIED until then) |
 | `queue_curiosity_focus` | Queue one question (and why) for their next regular curiosity investigate run, from a chat with Juniper. One pending slot: a new focus replaces it (the reply names what it replaced), except Orion's own choice never replaces a focus Juniper asked for. Starts nothing; the run is shown it and records explored / set aside. `curiosity` with `kind=focus` reads back what happened | orion-hub ([responder](../orion-hub/README.md#introspect-responder-queue_curiosity_focus)) | `orion:introspect:queue_curiosity_focus:request` | Live once orion-hub and the governor are redeployed and the migration is applied (bus path UNVERIFIED until then) |
 | `node_history` | One substrate node's prediction-error readings over up to the last 7 days: count, min/median/max, first/last, a series of at most 48 buckets, and the largest changes; or which nodes have readings | orion-hub ([responder](../orion-hub/README.md#introspect-responder-node_history)) | `orion:introspect:node_history:request` | Live once orion-hub is redeployed (PE history read; bus path UNVERIFIED until then) |
 | `power_attribution` | Heat archaeology: per machine (circe, athena, hecate, cooling), the steps in hourly wall watts over 2-30 days, each split into GPU/CPU/rest watts and attributed by least squares to GPU-pool workloads and a CPU-load regime (R2 reported), plus CPU-load shifts and the SQL behind every number. Correlational; never verified | orion-hub ([responder](../orion-hub/README.md#introspect-responder-power_attribution)) | `orion:introspect:power_attribution:request` | Live once orion-hub and the governor are redeployed (analysis smoked on live Postgres 2026-10-23; bus path UNVERIFIED until then) |
-| `daydream_pictures` | Their old daydream pictures: newest or by caption words; open one by its id (or the 12 characters the now line prints) and look at it with Read; show it to Juniper under the reply with `show_juniper`. At most 4 opened per turn | orion-hub ([responder](../orion-hub/README.md#introspect-responder-daydream_pictures)) | `orion:introspect:daydream_pictures:request` | Live once orion-hub and the governor are redeployed, Hub first (bus path and a real look UNVERIFIED until then) |
+| `daydream_pictures` | The pictures they made, from daydreams, inside dreams, or asked for with `dig paint`: newest or by caption words; open one by its id (or the 12 characters the now line prints) and look at it with Read; show it to Juniper under the reply with `show_juniper`. `path` shows her an image file from their own folder. At most 4 per turn | orion-hub ([responder](../orion-hub/README.md#introspect-responder-daydream_pictures)) | `orion:introspect:daydream_pictures:request` | Live once orion-hub and the governor are redeployed, Hub first (bus path and a real look UNVERIFIED until then) |
 | `memories` | Memory cards by meaning, with sensitivity labels | orion-recall | `orion:introspect:memory:request` | Planned; never listed when an outward-facing tool is attached |
 
 `orion/introspect/tests/test_readme_coverage.py` fails when a tool the server

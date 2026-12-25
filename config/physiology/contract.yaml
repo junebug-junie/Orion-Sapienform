@@ -171,6 +171,10 @@ readers:
     role: bidder
     reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). After the bid it also obeys pick_refusal (orion/exploration/rules.py), which refuses unless the body in Prime's saved presence is engaged or idle."
     note: "2026-12-22, already the Patch D shape (stricter: any deferral and no answer keep code's step)"
+  - module: services/orion-durable-runs/app/commission_calls.py
+    role: bidder
+    reason: "A model call of an investigation or a review Prime asked for BINDS (issue #5159 step 7b, explore.investigation) -- only a funded bid runs it (orion.physiology.binding names the producer). Before the bid it also obeys pick_refusal (orion/exploration/rules.py), as an explorer's pick does."
+    note: "2026-12-24, already the Patch D shape (stricter: any deferral and no answer make the run wait)"
   - module: orion/exploration/rules.py
     role: bidder
     reason: "pick_refusal, the rule for an explorer's model pick (issue #5707) -- no pick unless the body in Prime's saved presence reads engaged or idle. Strained, unknown, blank and any new word are a no. Read by orion-explorer before it asks and by orion-durable-runs after the bid. The pick is optional, and code's step stands without it."
@@ -256,6 +260,10 @@ readers:
     role: display
     reason: SHADOW event wants (one per office visit with a story, salience = activity novelty) posted to the market; nothing in Hub obeys the decision. The visit's chat message does not read it (Juniper 2026-11-05).
     note: office camera design step C; Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
+  - module: orion/curiosity/self_now_gather.py
+    role: display
+    reason: puts a recorded arousal change into words for the text Orion reads before answering "Who am I now?" (the transition's from and to). It reads history, not the current state, and gates nothing.
+    note: 2026-12-24, evolving self Rev 11
   - module: services/orion-hub/scripts/retro_sitting.py
     role: display
     reason: SHADOW event want (one per finished sitting of 2 min or more, salience = its minutes against the last 30 days of sittings) posted to the market; nothing in Hub obeys the decision.
@@ -402,6 +410,9 @@ readers:
   - module: scripts/analysis/body_economy_binding_replay.py
     role: display
     reason: "read-only Patch D replay: re-bids each real run of a binding family with the live Choice code and app.run_bids.bind_verdict; reports holds and extra delay. Gates nothing"
+  - module: scripts/analysis/prime_picture_holdback.py
+    role: display
+    reason: "read-only comparison of what Prime picked with and without the standing picture; imports only the separator of an option key. Gates nothing"
   - module: scripts/analysis/outreach_binding_replay.py
     role: display
     reason: "read-only Patch D replay for hub.outreach: re-bids each real outreach compose attempt with the live Choice code and orion.physiology.binding.bind_verdict; reports holds per door. Gates nothing"

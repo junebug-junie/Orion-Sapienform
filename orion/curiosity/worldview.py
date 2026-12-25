@@ -61,6 +61,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from orion.curiosity.returned_bets import BeliefBets
 from orion.curiosity.value import valid_confidence
+from orion.graph.compact_reply import read_rows
 
 logger = logging.getLogger("orion.curiosity.worldview")
 
@@ -118,6 +119,13 @@ def _as_float(value: Any) -> Optional[float]:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def flat_text(value: Any) -> str:
+    """One line for a property that may hold a list: Orion writes this graph by hand."""
+    if isinstance(value, (list, tuple)):
+        value = "; ".join(str(item) for item in value if item)
+    return str(value or "").strip()
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -521,31 +529,9 @@ class WorldviewReader:
     def query(self, cypher: str) -> list[dict[str, Any]]:
         """Run one read-only Cypher and return rows as name-keyed dicts."""
         try:
-            reply = self._redis().execute_command(
-                "GRAPH.RO_QUERY", self.graph_name, cypher
-            )
+            return read_rows(self._redis(), self.graph_name, cypher)
         except Exception as exc:  # noqa: BLE001 -- surfaced as a typed failure
             raise WorldviewUnavailable(f"{type(exc).__name__}: {exc}") from exc
-        return rows_from_reply(reply)
-
-
-def rows_from_reply(reply: Any) -> list[dict[str, Any]]:
-    """`[header, rows, stats]` -> `[{col: value}]`. Empty on any other shape.
-
-    Kept a module-level function rather than a method so the reply parsing is
-    testable without a Redis at all -- the shape is the contract with FalkorDB,
-    and it is the part most likely to change under us.
-    """
-    if not isinstance(reply, (list, tuple)) or len(reply) < 2:
-        return []
-    header = reply[0] if isinstance(reply[0], (list, tuple)) else []
-    names = [str(h[-1]) if isinstance(h, (list, tuple)) and h else str(h) for h in header]
-    out: list[dict[str, Any]] = []
-    for row in reply[1] or []:
-        if not isinstance(row, (list, tuple)):
-            continue
-        out.append({names[i]: row[i] for i in range(min(len(names), len(row)))})
-    return out
 
 
 # --- Cypher. Static except for a validated run_id. --------------------------
@@ -740,11 +726,9 @@ def build_concepts(
 # `written_at` is sorted in PYTHON, not here: run `32b42392f495` wrote an ISO
 # string where the prompt asks for `timestamp()`, so a Cypher ORDER BY mixes a
 # string and an integer and the oldest run sorts first.
-# NO `collect()`. With `decode_responses=True` FalkorDB hands a collected list
-# back as one flat STRING -- `'[claim one, claim two]'` -- and claims contain
-# commas, so there is nothing reliable to split on. Same family as the
-# floats-come-back-as-strings note at the top of this module. One row per
-# (run, claim), grouped in Python where the types are real.
+# NO `collect()`: it was written when this reader got a list as one flat string.
+# The reader has had real lists since issue #5896. One row per (run, claim),
+# grouped in Python, still works and is kept.
 # TWO reads, not one join (#3398). The old query joined every TurnOutcome to its
 # priors and took `LIMIT 200` with no ORDER BY. Once the graph held 752 joined
 # rows the 200 kept were the oldest, so "your last runs" stayed frozen near
@@ -1000,7 +984,7 @@ def build_prior(row: dict[str, Any]) -> Optional[Prior]:
         confidence=_as_float(row.get("confidence")),
         status=str(row.get("status") or STATUS_OPEN).strip() or STATUS_OPEN,
         times_tested=_as_int(row.get("times_tested"), 0),
-        formed_from=str(row.get("formed_from") or "").strip(),
+        formed_from=flat_text(row.get("formed_from")),
         last_tested_at=str(row.get("last_tested_at") or "").strip(),
     )
 
@@ -1603,10 +1587,9 @@ def read_finding_connectivity(
     real ROW, verified against the live graph: a run_id with no findings at
     all returns `(total=0, connected=0)`, not an empty result.
 
-    Which is why NO ROWS is `None` and not `(0, 0)`. `rows_from_reply` returns
-    `[]` only when the reply does not have the shape it expects -- a driver or
-    protocol change under us -- so an empty list here is an INSTRUMENT
-    FAILURE, and the first version of this function rendered it as the benign
+    Which is why NO ROWS is `None` and not `(0, 0)`. This query always yields
+    one row, so an empty list here is an INSTRUMENT FAILURE (a reply with no
+    rows part at all raises in `rows_from_reply`), and the first version of this function rendered it as the benign
     `no findings`. That is the unreadable-vs-empty conflation this module
     refuses everywhere else, arriving in the one reader built to keep those
     apart: every run would have logged a healthy-looking string while the

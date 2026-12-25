@@ -12,7 +12,12 @@ import re
 from dataclasses import dataclass
 from typing import Optional, Union
 
+# Speed is the raw analogWrite value. Firmware v2.0 caps it at 120; v2.1 at 255.
+# The runtime reads the build from the hello reply (fw=) and uses that build's cap,
+# so nothing above 120 is ever sent to a v2.0 Uno.
 MAX_SPEED = 120
+MAX_SPEED_V21 = 255
+_FW_RE = re.compile(r"^v(\d+)\.(\d+)")
 DEFAULT_TTL_MS = 200
 MAX_TTL_MS = 1000
 # Firmware loop is two pulseIn(25ms) + delay(20) ~ 70ms+; shorter TTLs can expire unread.
@@ -155,16 +160,27 @@ def format_hello() -> bytes:
     return b"hello\n"
 
 
-def check_motor(left: int, right: int, ttl_ms: int) -> None:
-    """Range check shared by gate and formatter. Raises ValueError (no silent clamp)."""
-    if not (-MAX_SPEED <= int(left) <= MAX_SPEED and -MAX_SPEED <= int(right) <= MAX_SPEED):
-        raise ValueError(f"motor speed out of range [{-MAX_SPEED}, {MAX_SPEED}]: {left} {right}")
+def speed_cap_for(fw: Optional[str]) -> int:
+    """The speed cap of a firmware build, from its version word. v2.1 and newer: 255.
+    Anything older, unknown or unreadable: 120 (the v2.0 cap)."""
+    m = _FW_RE.match(fw or "")
+    if m and (int(m.group(1)), int(m.group(2))) >= (2, 1):
+        return MAX_SPEED_V21
+    return MAX_SPEED
+
+
+def check_motor(left: int, right: int, ttl_ms: int, max_speed: int = MAX_SPEED) -> None:
+    """Range check shared by gate and formatter. Raises ValueError (no silent clamp).
+    max_speed is the cap of the firmware on the car (speed_cap_for)."""
+    if not (-max_speed <= int(left) <= max_speed and -max_speed <= int(right) <= max_speed):
+        raise ValueError(f"motor speed out of range [{-max_speed}, {max_speed}]: {left} {right}")
     if not (MIN_TTL_MS <= int(ttl_ms) <= MAX_TTL_MS):
         raise ValueError(f"ttl_ms out of range [{MIN_TTL_MS}, {MAX_TTL_MS}]: {ttl_ms}")
 
 
-def format_motor_v2(session: str, seq: int, cmd_id: str, left: int, right: int, ttl_ms: int) -> bytes:
-    check_motor(left, right, ttl_ms)
+def format_motor_v2(session: str, seq: int, cmd_id: str, left: int, right: int, ttl_ms: int,
+                    max_speed: int = MAX_SPEED) -> bytes:
+    check_motor(left, right, ttl_ms, max_speed)
     if not re.fullmatch(r"[0-9a-f]{8}", session or ""):
         raise ValueError(f"bad session {session!r}")
     if int(seq) <= 0:

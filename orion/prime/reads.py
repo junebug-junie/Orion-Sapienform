@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 
 from orion.prime.intention import ADAPTERS, FALLBACK
 from orion.prime.state import MAX_CONCERNS, PrimeStateV1
-from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
+from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections, work_moves
 
 # name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
 SWITCHES = {
@@ -64,6 +64,11 @@ def open_test_id() -> str:
     """The attention winner test now running. This file is the only place its id is set, so a new test can start only with the code
     that is deployed beside it."""
     return json.loads(TEST_FILE.read_text())["test_id"]
+
+
+def test_is_open() -> bool:
+    """False once the test was closed by hand (``open`` in the file). orion-durable-runs then judges no win and makes no offer."""
+    return bool(json.loads(TEST_FILE.read_text())["open"])
 
 
 def expected_reads() -> list[str]:
@@ -139,7 +144,7 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
         if _on(settings, switch):
             names.update(headers)
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
-    names.update(f"move: {kind}" for kind in MOVE_KINDS)
+    names.update(f"move: {kind}" for kind in (*MOVE_KINDS, *work_moves(settings)))
     if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
         names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
         names.add(f"take on: {FALLBACK.SOURCE}")  # every concern no prefix claims

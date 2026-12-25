@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"
@@ -23,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"
@@ -38,6 +40,12 @@ on:
       - "services/orion-durable-runs/.env_example"
       - "services/orion-durable-runs/docker-compose.yml"
       - "services/orion-durable-runs/app/settings.py"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   body-atlas:

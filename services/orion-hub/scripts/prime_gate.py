@@ -2,7 +2,10 @@
 
 Design: docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md. The rules are pure, in orion/prime/gate.py; the words
 are in scripts/prime_gate_email.py; the pages and routes in scripts/prime_gate_routes.py. Tables:
-services/orion-sql-db/manual_migration_prime_gate_v1.sql.
+services/orion-sql-db/manual_migration_prime_gate_v1.sql, _v2_run_now.sql and _v3_found_and_gpu.sql.
+
+**A run is told three times.** Accepted ("queued"), on the GPU ("starting"), and finished, with what Orion found ("done"). orion-durable-runs
+announces only the end, so the minute's pass asks it whether a queued run has the GPU.
 
 **The gate never stands in front of an act.** A take-on is recorded right after its order was answered
 (``IntentionDesk.order``), so nothing here can keep a run from starting or start it twice: the same run id is what
@@ -25,11 +28,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from orion.hub.runtime_activity import get_runtime_activity
 from orion.physiology.attention_pacing import CAP_EXEMPT_DOOR_POLICIES, CAP_EXEMPT_SOURCES
 from orion.prime import gate
 from orion.prime.intention import adapter_for
 from orion.schemas.intention import (
-    INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
+    INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_TAG, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
 )
 from orion.schemas.prime_gate import (
     CURIOSITY_NOW, GATE_KINDS, PROMISE, TAKE_ON, TELL_JUNIPER, UNDECIDED, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
@@ -47,6 +51,7 @@ DB_WAIT_SEC = 5.0
 # A row that never got a deadline from an order (a promise says none until Hub accepts it): its concern's life, and room.
 NO_DEADLINE = timedelta(hours=80)
 STOPPED = "Juniper stopped it"
+NAMED_FOR = timedelta(days=7)
 
 _OPEN = "ended_at IS NULL AND state IN ('waiting', 'starting')"
 
@@ -65,12 +70,20 @@ UPDATE prime_gate_event
  WHERE gate_id = $1 AND {_OPEN}
 """
 CLOSE_SQL = f"""
-UPDATE prime_gate_event SET state = $2, reason = $3, ask = $4, door_fact = $5, ended_at = $6
+UPDATE prime_gate_event SET state = $2, reason = $3, ask = $4, door_fact = $5, ended_at = $6, found = $7
  WHERE gate_id = $1 AND {_OPEN} RETURNING *
 """
 # A block the chore's own email told stays told, whatever the rest of that delivery answers.
 DELIVERY_SQL = f"""
 UPDATE prime_gate_event SET delivery = $2, delivery_detail = $3 WHERE run_id = $1 AND {_OPEN} AND delivery IS DISTINCT FROM '{gate.BLOCK_TOLD}'
+"""
+GPU_SQL = f"UPDATE prime_gate_event SET gpu_at = $2 WHERE gate_id = $1 AND gpu_at IS NULL AND {_OPEN} RETURNING gate_id"
+# A run that was stopped is not told as starting afterwards.
+STOPPED_SQL = "UPDATE prime_gate_email SET status = 'already_told', detail = 'it was stopped first' WHERE gate_id = $1 AND step = 'working' AND status = 'pending'"
+QUEUED_SQL = f"SELECT * FROM prime_gate_event WHERE {_OPEN} AND run_id IS NOT NULL AND started_at IS NOT NULL AND gpu_at IS NULL ORDER BY decided_at"
+# Runs a page may show: every open one, and the ones of the last days.
+NAMES_SQL = f"""
+SELECT * FROM prime_gate_event WHERE run_id IS NOT NULL AND kind <> '{TELL_JUNIPER}' AND (ended_at IS NULL OR ended_at > $1) ORDER BY decided_at
 """
 EMAIL_SQL = """
 INSERT INTO prime_gate_email (gate_id, step, status, created_at, detail) VALUES ($1, $2, $3, $4, $5)
@@ -95,10 +108,11 @@ STOP_ASKED_SQL = "SELECT stop_asked_at IS NOT NULL AS stopped FROM prime_gate_ev
 # the act was accepted, so the later one says it all.
 FOLD_SQL = """
 UPDATE prime_gate_email m SET status = 'already_told', detail = 'the email about the next step carries this'
- WHERE m.status = 'pending' AND m.step IN ('waiting', 'starting') AND EXISTS (
+ WHERE m.status = 'pending' AND m.step IN ('waiting', 'starting', 'working') AND EXISTS (
    SELECT 1 FROM prime_gate_email n WHERE n.gate_id = m.gate_id AND n.status IN ('pending', 'sending', 'sent', 'unknown')
-      AND (n.step IN ('needs_juniper', 'did_not_work')
-           OR (n.step IN ('waiting', 'starting') AND n.step <> m.step
+      AND (n.step IN ('needs_juniper', 'did_not_work', 'done')
+           OR (n.step = 'working' AND m.step <> 'working')
+           OR (n.step IN ('waiting', 'starting') AND n.step <> m.step AND m.step <> 'working'
                AND (n.created_at > m.created_at OR (n.created_at = m.created_at AND n.step = 'starting')))))
 """
 EXPIRE_SQL = """
@@ -116,8 +130,8 @@ SELECT count(*) AS n, min(claimed_at) AS oldest FROM (
   SELECT notification_ids[cardinality(notification_ids)] AS nid, min(claimed_at) AS claimed_at
     FROM prime_gate_email WHERE claimed_at > $1 AND status IN ('sending', 'sent', 'unknown') GROUP BY 1) t
 """
-HOLD_SQL = """
-UPDATE prime_gate_email SET combined = true, next_try_at = $1, detail = 'held: more than 20 emails in one hour'
+HOLD_SQL = f"""
+UPDATE prime_gate_email SET combined = true, next_try_at = $1, detail = 'held: more than {gate.EMAILS_PER_HOUR} emails in one hour'
  WHERE status = 'pending' AND (combined = false OR next_try_at IS NULL OR next_try_at <= $2)
 """
 CLAIM_SQL = """
@@ -201,6 +215,7 @@ class PrimeGate:
             if due:
                 last_sweep = now
             await self._quietly("sweep" if due else "send", self.sweep() if due else self.send_due())
+            await self._quietly("look", self.look())
             await asyncio.sleep(TICK_SEC)
 
     async def _quietly(self, what: str, work: Any) -> None:
@@ -271,6 +286,7 @@ class PrimeGate:
         logger.info("prime_gate_take_on gate=%s run=%s order=%s state=%s to_juniper_chars=%d", order.prime_act_id, order.run_id,
                     result.status, state, chars)
         self._later("send", self.send_due())
+        self._later("names", self.show_names())
         if result.status == "exists":  # it may have ended while nobody listened
             self._later("check", self.check_run(order.run_id))
         return PrimeGateAnswerV1(stored=True, state=state, to_juniper_chars=chars)
@@ -383,10 +399,12 @@ class PrimeGate:
 
     async def _close(self, conn: Any, row: Mapping[str, Any], end: gate.End, now: datetime, *, door: Optional[str] = None) -> Any:
         """The first end wins. Writes the end and, when Juniper should hear of it, its email row, in the caller's transaction."""
-        closed = await conn.fetchrow(CLOSE_SQL, row["gate_id"], end.state, end.reason, end.ask, door, now)
-        if closed is None or end.state not in ("needs_juniper", "did_not_work", "not_confirmed", "lost"):
+        closed = await conn.fetchrow(CLOSE_SQL, row["gate_id"], end.state, end.reason, end.ask, door, now, end.found)
+        if closed is not None and end.state == "stopped":
+            await conn.execute(STOPPED_SQL, row["gate_id"])
+        if closed is None or end.state not in ("needs_juniper", "did_not_work", "not_confirmed", "lost", "done"):
             return closed
-        step = "needs_juniper" if end.state == "needs_juniper" else "did_not_work"
+        step = end.state if end.state in ("needs_juniper", "done") else "did_not_work"
         status, detail = "pending", None
         if end.told_by is not None:
             status, detail = "already_told", f"told by {end.told_by}"
@@ -439,7 +457,7 @@ class PrimeGate:
         if row["kind"] == CURIOSITY_NOW and row["started_at"] is None:
             return self.run_now.kick(row["gate_id"])
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
-        now = self._clock()
+        now, on_gpu, over = self._clock(), gate.gpu_at(run), str((run or {}).get("status") or "") in gate.TERMINAL
         if row["delivery"] == gate.BLOCK_TOLD:
             delivered = None  # the row knows better than a later answer
         delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
@@ -455,11 +473,22 @@ class PrimeGate:
             if run is not None and row["started_at"] is None:  # it runs, and the answer that said so was lost
                 async with self._pool().acquire() as conn:
                     await conn.execute(FOLLOW_SQL, row["gate_id"], "starting", "orion-durable-runs has the run", now, row["run_id"], None, None, None, None)
+            if on_gpu is not None and row["gpu_at"] is None and not over:
+                async with self._pool().acquire() as conn, conn.transaction():
+                    first = await conn.fetchval(GPU_SQL, row["gate_id"], on_gpu)
+                    if first is not None and row["stop_asked_at"] is None:
+                        await conn.execute(EMAIL_SQL, row["gate_id"], "working", "pending", now, None)
+                if first is not None:
+                    self._later("send", self.send_due())
             return
         door = await self._door_fact(run) if end.state == "needs_juniper" else None
         async with self._pool().acquire() as conn, conn.transaction():
+            if on_gpu is not None:  # a short run can end between two looks
+                await conn.fetchval(GPU_SQL, row["gate_id"], on_gpu)
             closed = await self._close(conn, row, end, now, door=door)
         if closed is not None:
+            if on_gpu is None and end.state in ("done", "needs_juniper"):  # it did run, so its history should have the event
+                logger.warning("prime_gate_no_gpu_time run=%s: no %s in its history, so no starting email", row["run_id"], gate.GRANT_EVENT)
             self._later("send", self.send_due())
 
     async def _door_fact(self, run: Optional[Mapping[str, Any]]) -> Optional[str]:
@@ -511,6 +540,33 @@ class PrimeGate:
         async with self._pool().acquire() as conn, conn.transaction():
             closed = await self._close(conn, row, gate.End("stopped", STOPPED), self._clock())
         return "stopped", "Stopped." if closed is not None else "It had already ended."
+
+    # --- what the pages show, and who has the GPU ------------------------------------------------------------------------
+
+    async def look(self) -> None:
+        """Every minute: which queued run has the GPU now. One that cannot be read ends this pass: the next would wait as long."""
+        async with self._pool().acquire() as conn:
+            rows = await conn.fetch(QUEUED_SQL)
+        try:
+            for row in rows:
+                await self._check(row)
+        finally:
+            await self.show_names()
+
+    async def names(self) -> dict[str, dict[str, str]]:
+        """run id -> what the run is, in words, and the page about it."""
+        async with self._pool().acquire() as conn:
+            rows = await conn.fetch(NAMES_SQL, self._clock() - NAMED_FOR)
+        return {str(r["run_id"]): {"name": mail.run_name(r), "url": f"/prime/gate/{r['gate_id']}"} for r in rows}
+
+    async def show_names(self) -> None:
+        """The words for the strip at the top of Hub, which knows a carried run only by its concern's id. Kept in memory there, so
+        they are said again every minute: a Hub that was restarted has them back."""
+        async with self._pool().acquire() as conn:
+            rows = await conn.fetch(NAMES_SQL, self._clock())
+        for row in rows:
+            if row["kind"] == TAKE_ON and row["concern_id"]:
+                get_runtime_activity().set_source_label(f"{INTENTION_CARRY_TAG}:{row['concern_id']}", mail.run_name(row), url=f"/prime/gate/{row['gate_id']}")
 
     # --- the sweep ------------------------------------------------------------------------------------------------------
 

@@ -16,6 +16,9 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     # state with change_kind -> embodied_body_event, then a stored ack to the Pi.
     "physical_body.outcome.v1": "EmbodiedActionSQL",
     "physical_body.state.v1": "EmbodiedBodyEventSQL",
+    # Free roam (app/body_roam_persist.py): a stored stretch of driving (acked to the Pi), and a planner decision.
+    "physical_body.roam_segment.v1": "EmbodiedRoamSegmentSQL",
+    "body_roam.decision.v1": "BodyRoamDecisionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -90,6 +93,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "docker.door.call.v1": "OrionDockerCallSQL",
     "harness.run.step.v1": "OrionTurnStepSQL",
     "host.reach.census.v1": "OrionHostReachCensusSQL",
+    # One row per substrate ladder watch run (host cron), for Orion to read.
+    "ladder.watch.run.v1": "LadderWatchRunSQL",
     "orion.project.v1": "OrionProjectSQL",
     "orion.project_idea.v1": "OrionProjectIdeaSQL",
     "orion.project_choice.v1": "OrionProjectChoiceSQL",
@@ -305,6 +310,8 @@ class Settings(BaseSettings):
             "orion:town:sim:prediction:scored",
             "orion:physical_body:outcome",
             "orion:physical_body:state",
+            "orion:physical_body:roam:segment",
+            "orion:body_roam:decision",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -646,6 +653,9 @@ class Settings(BaseSettings):
     # Stroller / dog next to the person drops a guess its album says is unlikely
     # (docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md, patch 3).
     vision_person_clue_veto_enabled: bool = Field(True, alias="VISION_PERSON_CLUE_VETO_ENABLED")
+    # Somebody in street clothes is not asked about as a person who wears a work uniform in their album, and
+    # the other way round (orion/vision/uniform_read.py). Drops or weakens a guess only; never names anyone.
+    vision_person_uniform_veto_enabled: bool = Field(True, alias="VISION_PERSON_UNIFORM_VETO_ENABLED")
     # Each picture Juniper confirmed is the named person (a "same" picture verdict,
     # e.g. "Yes, that's X" on a walkway story card) teaches the person model as a
     # positive example, even when its group looks like two people. False = only
@@ -1216,6 +1226,8 @@ class Settings(BaseSettings):
             channels.append("orion:harness:run:step")
         if "orion:record:host_reach_census" not in channels:
             channels.append("orion:record:host_reach_census")
+        if "orion:record:ladder_watch_run" not in channels:
+            channels.append("orion:record:ladder_watch_run")
         if "orion:dig:project" not in channels:
             channels.append("orion:dig:project")
         for project_channel in ("orion:dig:project_idea", "orion:dig:project_choice"):
@@ -1223,7 +1235,9 @@ class Settings(BaseSettings):
                 channels.append(project_channel)
         # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
         # without the channels the Pi outbox never gets a stored ack and republishes forever).
-        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
+        # Free roam (2026-12-25): the same guarantee for roam segments (the Pi waits for the ack) and decisions.
+        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state",
+                             "orion:physical_body:roam:segment", "orion:body_roam:decision"):
             if body_channel not in channels:
                 channels.append(body_channel)
         if "orion:dig:want" not in channels:

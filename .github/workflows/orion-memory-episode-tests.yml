@@ -39,6 +39,12 @@ on:
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
@@ -90,6 +96,12 @@ on:
       - "services/orion-hub/scripts/ask_routes.py"
       - "services/orion-hub/tests/test_ask_resolve_pg.py"
       - "services/orion-hub/tests/test_ask_names_pg.py"
+      - "services/orion-hub/scripts/curiosity_ask_juniper.py"
+      - "services/orion-hub/tests/test_curiosity_ask_juniper_pg.py"
+      - "services/orion-thought/app/store.py"
+      - "services/orion-thought/app/reverie_dice.py"
+      - "services/orion-thought/tests/test_reverie_store_pg.py"
+      - "scripts/sql/2026-12-11_create_role_orion_thought.sql"
       - "services/orion-hub/scripts/motion_story_routes.py"
       - "services/orion-hub/tests/test_motion_story_routes.py"
       - "services/orion-hub/static/js/walkway-stories.js"
@@ -118,6 +130,12 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql"
       - ".github/workflows/orion-memory-episode-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   memory-episode:
@@ -197,10 +215,15 @@ jobs:
             services/orion-durable-runs/tests/test_episode_distill_graph.py \
             services/orion-durable-runs/tests/test_episode_distill_referent_policy.py \
             | tee -a pytest.out
-          # Third process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
+          # orion-thought's package is named `app` too.
+          PYTHONPATH=.:services/orion-thought python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-thought/tests/test_reverie_store_pg.py \
+            | tee -a pytest.out
+          # Its own process: the Hub's resolve bridge end to end (its `scripts` package shadows the repo's).
           PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
             services/orion-hub/tests/test_ask_resolve_pg.py \
             services/orion-hub/tests/test_ask_names_pg.py \
+            services/orion-hub/tests/test_curiosity_ask_juniper_pg.py \
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \

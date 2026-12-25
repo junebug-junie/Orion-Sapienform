@@ -24,7 +24,13 @@ SHA = "ab" * 32
     {"query": "  "},
     {"since": "2026-12-01T00:00:00"},
     {"limit": 6},
-    {"path": "/etc/passwd"},
+    {"path": "/mnt/orion-fcc/a.png"},
+    {"path": "a.png", "show_juniper": True},
+    {"path": "/mnt/orion-fcc/a.png", "show_juniper": True, "picture": SHA},
+    {"path": "/mnt/orion-fcc/a.png", "show_juniper": True, "query": "orrery"},
+    {"picture": SHA, "kind": "dream"},
+    {"show_juniper": True, "kind": "dream"},
+    {"kind": "upload"},
 ])
 def test_bad_arguments_are_refused(args):
     with pytest.raises(ValidationError):

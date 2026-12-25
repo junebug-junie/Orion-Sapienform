@@ -12,6 +12,7 @@ import pytest
 
 from orion.dig import __main__ as dig
 from orion.dig import mind
+from orion.schemas.agenda import AgendaWorkV1
 from orion.prime.tests.agenda_world import DOCK, T0, WORDS, busy, long_one, upstream
 
 PRESENCE = {"presence": "present", "activation": "low_activity", "reason": "thought_ended", "cause_ref": None, "body": "idle",
@@ -154,6 +155,16 @@ def test_a_full_agenda_still_says_what_was_dropped_and_refused(out):
     assert "and 33 more threads in the file." in text and "the rest is in the file)" not in text
 
 
+def test_work_prime_asked_for_is_shown_only_when_there_is_any(out):
+    assert "Prime asked for: Are the two" not in dig.cmd_mind_now(out, Psql(), get)
+    asked = {"ask": "investigate", "thread_id": THREAD, "question": "Are the two one thing?", "finding_ids": ["f1"], "thought_id": "th1", "asked_at": T0}
+    work = [AgendaWorkV1(request_id="w1", state="done", outcome="not_connected", words="They share nothing.", ended_at=T0, **asked),
+            AgendaWorkV1(request_id="w2", state="refused", reason="four were started today", **asked)]
+    text = dig.cmd_mind_now(out, Psql(), lambda path: PRESENCE if path == "/presence" else upstream(AGENDA.model_copy(update={"work": work})))
+    assert re.search(r"investigation Prime asked for: Are the two one thing\?: .+: They share nothing\.", text)
+    assert re.search(r"investigation Prime asked for: Are the two one thing\?: .+, four were started today", text)
+
+
 def test_names_over_the_limit_are_said(out, monkeypatch):
     monkeypatch.setattr(mind.av, "WORDS_REFS_MAX", 2)
     assert "too many for one read" in dig.cmd_mind_now(out, Psql(), get)
@@ -176,6 +187,10 @@ def test_a_thread_shows_evidence_shared_sources_and_answers(out):
     assert "refused: Prime, join it with another thread: the thread to join it with is not open" in text
     answered = dig.cmd_thread(AGENDA.threads[1].thread_id, out, Psql(), get)
     assert 'Prime said: keep it, because "the runs stopped after the update" (2026-12-16 13:00Z)' in answered
+
+
+def test_a_guess_that_went_wrong_names_its_result_and_is_not_called_missing():
+    assert mind._evidence_lines({}, "miss-exp_1", {}) == ["    evidence: expectation_result:exp_1"]
 
 
 def test_evidence_that_cannot_be_read_is_not_missing_evidence(out):

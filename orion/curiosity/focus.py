@@ -727,7 +727,27 @@ def is_letter_verify_focus(focus: FocusRow) -> bool:
     return str(focus.chat_correlation_id or "").startswith(LETTER_VERIFY_CORRELATION_PREFIX)
 
 
-def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
+# Hub (services/orion-hub/scripts/curiosity_focus_listener.py) stores "reverie:<question_id>" when a quiet-stretch
+# reverie (orion-thought) left the question: Orion chose it alone, not in a conversation.
+REVERIE_CORRELATION_PREFIX = "reverie:"
+
+
+def is_reverie_focus(focus: FocusRow) -> bool:
+    return str(focus.chat_correlation_id or "").startswith(REVERIE_CORRELATION_PREFIX)
+
+
+BEFORE_YOU_LOOK = [
+    "",
+    "Before you look, say to yourself in a sentence or two:",
+    "    - Why does this matter to you?",
+    "    - Who or what could know the answer: a record, something you can go and see, or a person?",
+    "Then look. If the answer is in no record and Juniper would know it, you may ask her; you do not have to. "
+    "How is under LAST below.",
+]
+
+
+def format_focus_section(focus: Optional[FocusRow], *, can_ask_juniper: bool = False) -> list[str]:
+    """``can_ask_juniper``: a question from a reverie may end as a card for her (orion.curiosity.ask_juniper)."""
     if focus is None:
         return []
     header = LETTER_VERIFY_HEADER if is_letter_verify_focus(focus) else FOCUS_HEADER
@@ -746,6 +766,8 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
     elif is_letter_verify_focus(focus):
         who = ("You checked a merged fix on the running system and found that it works. Hub put this here because of "
                "that; you did not choose the question")
+    elif is_reverie_focus(focus):
+        who = "Alone, in a quiet stretch (a reverie), you left this question for your next curiosity run"
     else:
         who = "In a conversation with Juniper you chose this as what your next curiosity run should look at"
     return [
@@ -765,17 +787,18 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
         "Hub reads that back onto the focus, and Juniper and your curiosity tool show it. If you "
         "write no focus_disposition, it is recorded as unknown, not as explored.",
         *_needs_lines(focus),
+        *(BEFORE_YOU_LOOK if can_ask_juniper and is_reverie_focus(focus) else []),
         "",
     ]
 
 
 def _needs_lines(focus: FocusRow) -> list[str]:
-    """How a run Prime asked for says that it needs Juniper (orion/prime/gate.py). Only these runs have a gate record to read it."""
+    """How a run Prime asked for says what it found and that it needs Juniper (orion/prime/gate.py). Only these runs have a gate record to read it."""
     if not was_carried(focus) or not is_prime_focus(focus):
         return []
-    from orion.prime.gate import NEEDS_INSTRUCTION
+    from orion.prime.gate import ENDING_INSTRUCTION
 
-    return ["", NEEDS_INSTRUCTION]
+    return ["", ENDING_INSTRUCTION]
 
 
 def _refs_lines(focus: FocusRow) -> list[str]:
@@ -801,6 +824,7 @@ def focus_story(focus: FocusRow) -> str:
     who = ("Juniper asked" if focus.origin == ORIGIN_JUNIPER
            else "you chose it between conversations" if is_prime_focus(focus)
            else "you wrote it for self-inquiry; the door sent it here" if is_door_focus(focus)
+           else "you left it in a quiet stretch" if is_reverie_focus(focus)
            else "Hub put it here after your live check of a merged fix" if is_letter_verify_focus(focus)
            else "you chose it")
     # A question that waited in the slot, expired, and then got a run of its own was queued AND carried.

@@ -37,6 +37,8 @@ READERS = {
     "services/orion-prediction/app/main.py": "serves GET /reachable and runs the hourly loop",
     "services/orion-prediction/app/reachable.py": "makes and grades the forecast",
     "services/orion-prediction/app/store.py": "writes and reads the table for the two files above",
+    "services/orion-prediction/app/mind_expectations.py": "copies p beside each \"Juniper writes\" guess so the two can be compared "
+                                                          "(Expecting); times no outreach, and the guess never sees it",
     "services/orion-prediction/evals/run_reachable_replay_eval.py": "replays the forecast offline",
     "orion/self_monitor/collect.py": "grades Orion's stated bets: reads settled p against what happened",
     "orion/self_monitor/adapters.py": "turns those settled rows into graded bets",
@@ -46,6 +48,7 @@ READERS = {
     "scripts/sql/2026-11-25_grant_orion_readonly_reachable_tables.sql": "lets Orion read the rows",
     "scripts/sql/2026-12-11_create_role_orion_durable_runs.sql": "database role grants",
     "scripts/sql/2026-12-11_create_role_orion_prediction.sql": "database role grants",
+    "services/orion-sql-db/manual_migration_mind_expectation_v1.sql": "the column that copy goes in; a comment names the forecast",
     "services/orion-sql-db/manual_migration_prediction_reachable_forecast_v1.sql": "creates the table",
     "services/orion-sql-db/manual_migration_prediction_reachable_forecast_v2.sql": "adds p_no_hub and fit",
     "services/orion-sql-db/manual_migration_prediction_reachable_forecast_v3.sql": "adds p_no_outreach",

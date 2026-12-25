@@ -12,12 +12,13 @@ import { OutputPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/
 const core = window.OrionInnerSkyCore;
 const isCompact = () => document.body.classList.contains('embed');
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const WINDOW_SEC = 12 * 3600, LIVE_SEC = 3600;
+const WINDOW_SEC = 12 * 3600, LIVE_SEC = 3600, GRAPH_STALE_SEC = 300;
+let graphStaleAt = -Infinity; // when a poll last found the bus graph stopped; its restart leaves old last-seen times behind
 const EVENTS_POLL_MS = 5000, STATE_POLL_MS = 5000;
 // Per poll, at most this many hops per link and messages per service are drawn (the rest are counted, not drawn).
 const MAX_HOPS_DRAWN = 40, MAX_MSGS_DRAWN = 30;
 
-const COL = {camera:'#3fa9ff',body:'#ff8a5c',prediction:'#5cf2c4',metacognition:'#c9d3ff',reverie:'#b48cff',dream:'#7a8cff',memory:'#f2a65a',reading:'#9be564',curiosity:'#ffd166',painting:'#ff7ac6',play:'#ff5d73',chat:'#7cf0ff',prime:'#ffe9a8',intention:'#a0ffea',personality:'#ff9ee5',day_letter:'#d9c49a',unregistered:'#888888'};
+const COL = core.ORGAN_COLORS;
 const colorOf = (o) => COL[o] || '#9aa3c7';
 // A row's own verdict, sorted server-side (inner_sky_routes.VERDICT_SEVERITY): red = broken, amber = a problem.
 const SEV = { red: '#ff3b4e', amber: '#ffa62b' };
@@ -105,7 +106,7 @@ function rebuildLinks(raw, rates) { // rates: measured msgs/s by link key (missi
   const pos = [], col = [];
   for (const l of links) {
     const w = l.rate == null ? 0.25 : Math.min(1, 0.25 + 0.15 * Math.log2(1 + l.rate));
-    const c = l.slow ? SEV_C.red.clone().multiplyScalar(0.7) : new THREE.Color('#345a8c').multiplyScalar(w);
+    const c = l.slow ? SEV_C.amber.clone().multiplyScalar(0.7) : new THREE.Color('#345a8c').multiplyScalar(w);
     for (let s = 0; s < SEG; s++) { pos.push(...l.curve[s].toArray(), ...l.curve[s + 1].toArray()); col.push(c.r, c.g, c.b, c.r, c.g, c.b); }
   }
   const g = new THREE.BufferGeometry();
@@ -127,7 +128,7 @@ function buildOrgans(names) { // (re)builds the ring when the set of organs chan
   organBy.clear();
   organs = names.map((name, i) => {
     const th = i / names.length * Math.PI * 2;
-    return { name, pos: new THREE.Vector3(Math.cos(th) * R_RING, Math.sin(th * 2) * 0.6, Math.sin(th) * R_RING), color: new THREE.Color(colorOf(name)), recent: [], flash: 0, total: 0, last: '', alert: 0, alertC: null, trouble: 0, troubleRed: 0 };
+    return { name, pos: new THREE.Vector3(Math.cos(th) * R_RING, Math.sin(th * 2) * 0.6, Math.sin(th) * R_RING), color: new THREE.Color(colorOf(name)), recent: [], flash: 0, total: 0, last: '', alert: 0, alertC: null, trouble: 0, troubleRed: 0, lastTrouble: null };
   });
   for (const o of organs) organBy.set(o.name, o);
   organPool = new Pool(organs.length * 2);
@@ -190,14 +191,14 @@ const window0 = () => serverNow() - WINDOW_SEC;
 function noteEvent(e) { // counts and side text for an event that has now happened on screen (inside the window)
   if (e.t < window0()) return;
   const o = organBy.get(e.organ);
-  if (o) { o.recent.push(e.t); o.total++; o.flash = Math.max(o.flash, 1); o.last = e.label; if (e.severity) { o.trouble++; if (e.severity === 'red') o.troubleRed++; } }
+  if (o) { o.recent.push(e.t); o.total++; o.flash = Math.max(o.flash, 1); o.last = e.label; if (e.severity) { o.trouble++; o.lastTrouble = e; if (e.severity === 'red') o.troubleRed++; } }
   if (e.severity) nTrouble++;
   if (e.kind === 'field_dominance_run') fieldHeld.textContent = e.label;
   nExp++;
 }
 // Counts from the record itself: everything in [window start, simT]. Touches no comet, arc or feed line.
 function recount() {
-  for (const o of organs) { o.recent = []; o.total = 0; o.last = ''; o.trouble = 0; o.troubleRed = 0; }
+  for (const o of organs) { o.recent = []; o.total = 0; o.last = ''; o.trouble = 0; o.troubleRed = 0; o.lastTrouble = null; }
   nExp = 0; nBind = 0; nTrouble = 0; fieldHeld.textContent = '—';
   for (let i = 0; i < evIdx; i++) noteEvent(events[i]);
   for (const o of organs) { o.recent = o.recent.filter((t) => simT - t < 1800); o.flash = 0; o.alert = 0; }
@@ -280,12 +281,14 @@ async function pollState() {
     const res = await fetch('/api/inner-sky/state'); if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const d = await res.json(); const prevNow = stateNow; stateNow = d.now;
     if (d.body) {
+      const stale = core.graphStaleSince(d.body.services, d.now, GRAPH_STALE_SEC);
+      if (stale !== null) graphStaleAt = d.now;
       for (const s of d.body.services) {
         if (!services.has(s.id)) { if (services.size >= MAX_SVC) continue; services.set(s.id, { id: s.id, pos: shellPos(s.id), phase: Math.random() * 6.28, rate: null, glow: 0, pending: 0, emit: 0, acc: 0 }); }
         const sv = services.get(s.id), wasLive = sv.n != null && core.isLive(sv, prevNow, LIVE_SEC); // as of the last poll
         Object.assign(sv, { n: s.n, last: s.last });
         const liveNow = core.isLive(sv, d.now, LIVE_SEC);
-        if (wasLive && !liveNow) sv.lost = 1; // it just went silent: fade out through red
+        if (wasLive && !liveNow && d.now - graphStaleAt > 600) sv.lost = 1; // it just went silent: fade out through red
         else if (liveNow) sv.lost = 0;       // it spoke again: no red left over
       }
       const sr = core.countRates(serviceRatesPrev, d.body.services, (s) => s.id, d.now); serviceRatesPrev = sr.next;
@@ -300,7 +303,7 @@ async function pollState() {
       for (const l of links) { const n = ld.deltas[l.key] || 0; l.pending = Math.min(n, MAX_HOPS_DRAWN); l.emit = l.pending / win; }
       const all = [...services.values()];
       document.getElementById('sLive').textContent = `${all.filter((s) => core.isLive(s, d.now, LIVE_SEC)).length}/${all.length}`;
-      setProblem('body', null);
+      setProblem('body', stale === null ? null : `The bus graph has stored nothing since ${hhmm(stale)}, so silence cannot be told.`);
     } else setProblem('body', `Service graph unavailable: ${d.body_error || 'no answer'}`);
     if (d.focus) {
       const f = d.focus;
@@ -353,7 +356,7 @@ function hover() {
   if (!best) for (const s of services.values()) { const p = toScreen(s.pos); const d = Math.hypot(p.x - mouse.x, p.y - mouse.y); if (d < bd) { bd = d; best = { s }; } }
   if (!best) { tip.hidden = true; return; }
   if (best.core) { tip.innerHTML = `<b style="color:#fff1c4">Orion's now</b><br>The shared stream of experiences every part of Orion reads (the temporal self). Each comet is one experience landing in it, and the glow flares as they land. ${nExp.toLocaleString()} landed in the window.`; }
-  else if (best.o) { const o = best.o; tip.innerHTML = `<b style="color:${colorOf(o.name)}">${esc(nice(o.name))}</b><br>${o.total} experiences in the window · ${o.recent.length} in the last 30 min${o.trouble ? ` · <span style="color:${o.troubleRed ? SEV.red : SEV.amber}">${o.trouble} with a problem${o.troubleRed ? ` (${o.troubleRed} broken)` : ''}</span>` : ''}${o.last ? `<br><span style="color:var(--muted)">Latest: ${esc(o.last.slice(0, 140))}</span>` : ''}`; }
+  else if (best.o) { const o = best.o; tip.innerHTML = `<b style="color:${colorOf(o.name)}">${esc(nice(o.name))}</b><br>${o.total} experiences in the window · ${o.recent.length} in the last 30 min${o.trouble ? ` · <span style="color:${o.troubleRed ? SEV.red : SEV.amber}">${o.trouble} with a problem${o.troubleRed ? ` (${o.troubleRed} broken)` : ''}</span>` : ''}${o.lastTrouble ? `<br><span style="color:${SEV[o.lastTrouble.severity]}">Last problem, ${hhmm(o.lastTrouble.t)}: ${esc(o.lastTrouble.label.slice(0, 140))}</span><br>Click for the reason.` : ''}${o.last ? `<br><span style="color:var(--muted)">Latest: ${esc(o.last.slice(0, 140))}</span>` : ''}`; }
   else {
     const s = best.s, live = core.isLive(s, stateNow, LIVE_SEC);
     tip.innerHTML = `<b>${esc(s.id)}</b><br>${s.last == null ? 'Never published' : live ? `Last spoke ${ago(stateNow - s.last)} ago` : `<span style="color:var(--warn)">Silent for ${ago(stateNow - s.last)}</span>`}<br><span style="color:var(--muted)">${s.rate == null ? 'Rate: measuring (two readings needed)' : `${s.rate.toFixed(s.rate < 1 ? 2 : 0)} messages/s now`} · ${(s.n || 0).toLocaleString()} lifetime</span>`;
@@ -373,20 +376,20 @@ function pick(x, y) {
   if (i >= 0) return { ref: live[i].ev.ref, title: live[i].ev.label };
   const orgPts = organs.map((o) => { const s = toScreen(o.pos); return { x: s.x, y: s.y, hidden: s.z >= 1 }; });
   i = core.nearestWithin(orgPts, m, 18);
-  if (i >= 0) return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name) };
+  if (i >= 0) { const p = organs[i].lastTrouble; return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name), drawn: p ? { kind: 'organ', sev: p.severity, last: p.t, label: p.label.slice(0, 200) } : null }; }
   const svcs = [...services.values()];
   i = core.nearestWithin(svcs.map((s) => { const p = toScreen(s.pos); return { x: p.x, y: p.y, hidden: p.z >= 1 }; }), m, 12);
-  if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id };
+  if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id, drawn: svcs[i].lost ? { kind: 'service', sev: 'red' } : null };
   let best = null, bd = 6;
   for (const l of links) { const d = core.polylineDistance(m, l.curve.map(toScreen)); if (d < bd) { bd = d; best = l; } }
-  if (best) return { ref: `link:${best.a}->${best.b}`, title: `${best.a} → ${best.b}` };
+  if (best) return { ref: `link:${best.a}->${best.b}`, title: `${best.a} → ${best.b}`, drawn: best.slow ? { kind: 'link', sev: 'amber', z: best.z, last: best.last } : null };
   return null;
 }
 let downAt = null;
 canvas.addEventListener('pointerdown', (ev) => { downAt = { x: ev.clientX, y: ev.clientY }; });
 canvas.addEventListener('pointerup', (ev) => { // a click, not the end of an orbit drag
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 5) { downAt = null; return; }
-  downAt = null; const hit = pick(ev.clientX, ev.clientY); if (hit) openCard(hit.ref, hit.title);
+  downAt = null; const hit = pick(ev.clientX, ev.clientY); if (hit) openCard(hit.ref, hit.title, hit.drawn);
 });
 
 const card = document.getElementById('card'), cardTitle = document.getElementById('cardTitle'), cardRefEl = document.getElementById('cardRef');
@@ -396,9 +399,10 @@ const framed = window.parent !== window;
 let cardRef = null, cardDossier = null, cardSeq = 0;
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
 function markPicked() { for (const li of feedList.querySelectorAll('li[data-ref]')) li.classList.toggle('picked', li.dataset.ref === cardRef); }
-async function openCard(ref, title) {
+async function openCard(ref, title, drawn) {
   const seq = ++cardSeq; cardRef = ref; cardDossier = null; markPicked();
   card.hidden = false; cardTitle.textContent = title || ref; cardRefEl.textContent = ref; cardNote.textContent = '';
+  document.getElementById('cardMind').hidden = !ref.startsWith('experience:');
   cardBody.replaceChildren(el('div', 'plain', 'Reading the trail…'));
   btnPocket.disabled = true; btnAsk.disabled = true;
   try {
@@ -412,15 +416,17 @@ async function openCard(ref, title) {
       return;
     }
     const d = await res.json(); if (seq !== cardSeq) return;
-    cardDossier = d; renderCard(d);
+    cardDossier = d; renderCard(d, drawn);
   } catch (err) { if (seq === cardSeq) cardBody.replaceChildren(el('div', 'plain', `Could not reach the Hub: ${err.message}`)); }
 }
-function renderCard(d) {
+function renderCard(d, drawn) {
   cardTitle.textContent = d.title || d.ref; cardRefEl.textContent = d.ref;
   const st = d.status || {}, sev = st.severity || 'unknown', parts = [];
   const status = el('div', `status sev-${sev}`, `${sev}${st.rule ? ` · rule: ${st.rule}` : ''}${typeof d.at === 'number' ? ` · ${hhmm(d.at)}` : ''}`);
   // Red and amber lead with the row's own reason: that is the "what failed and why" answer.
   if ((sev === 'red' || sev === 'amber') && st.detail) parts.push(el('div', `detail sev-${sev}`, st.detail));
+  const was = core.drawnWhy(drawn, sev, hhmm);
+  if (was) parts.push(el('div', `detail sev-${drawn.sev}`, was));
   parts.push(status);
   if (d.plain) parts.push(el('div', 'plain', d.plain));
   if (sev !== 'red' && sev !== 'amber' && st.detail) parts.push(el('div', 'plain', st.detail));
@@ -470,6 +476,34 @@ document.getElementById('cardClose').addEventListener('click', closeCard);
 addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !card.hidden) closeCard(); });
 window.__skyOpenCard = openCard; // for the browser eval and the console
 
+// ---------------------------------------------------------------- the switch: Mind lies over the sky (static/mind.html)
+const MIND_SRC = '/static/mind.html?v=1';
+let mindFrame = null, mindReady = false, mindShown = false, mindAsked = '', skyAsleep = false, foldTimer = 0;
+const tellMind = (msg) => { if (mindFrame && mindFrame.contentWindow) mindFrame.contentWindow.postMessage(msg, location.origin); };
+function setMind(on, hash) {
+  clearTimeout(foldTimer); mindShown = on;
+  if (on && !mindFrame) { // made on first use, so a sky that is never switched costs nothing more
+    mindFrame = document.createElement('iframe'); mindFrame.id = 'mindFrame'; mindFrame.title = "Orion's mind"; mindFrame.src = MIND_SRC + (hash ? '#' + hash : '');
+    document.body.appendChild(mindFrame); mindFrame.getBoundingClientRect(); // so the fade has a start
+  } else if (!mindReady) mindAsked = on && hash ? hash : ''; // it cannot hear yet: it says when it can
+  else { tellMind({ type: 'orion-mind:shown', on }); if (on && hash) tellMind({ type: 'orion-mind:open', hash: '#' + hash }); }
+  document.body.classList.toggle('mind-on', on);
+  document.getElementById('viewSky').setAttribute('aria-pressed', String(!on)); document.getElementById('viewMind').setAttribute('aria-pressed', String(on));
+  if (on) foldTimer = setTimeout(() => { skyAsleep = true; }, 700); else skyAsleep = false; // one 3D view is drawn at a time
+}
+document.getElementById('viewSky').addEventListener('click', () => setMind(false));
+document.getElementById('viewMind').addEventListener('click', () => setMind(true));
+document.getElementById('cardMind').addEventListener('click', () => { if (cardRef) setMind(true, 'replay/' + encodeURIComponent(cardRef)); });
+addEventListener('message', (ev) => {
+  if (!mindFrame || ev.origin !== location.origin || ev.source !== mindFrame.contentWindow || !ev.data) return;
+  if (ev.data.type === 'orion-mind:ready') { mindReady = true; tellMind({ type: 'orion-mind:shown', on: mindShown }); if (mindAsked) tellMind({ type: 'orion-mind:open', hash: '#' + mindAsked }); mindAsked = ''; }
+  if (ev.data.type === 'orion-mind:now-at') { document.body.style.setProperty('--now-x', Number(ev.data.x) + 'px'); document.body.style.setProperty('--now-y', Number(ev.data.y) + 'px'); }
+  if (ev.data.type === 'orion-mind:sky') setMind(false);
+  if (ev.data.type === 'orion-mind:explain') { setMind(false); openCard(String(ev.data.ref), String(ev.data.title || '')); }
+});
+const openByLink = () => { if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
+addEventListener('hashchange', openByLink); openByLink();
+
 // ---------------------------------------------------------------- frame
 const clk = new THREE.Clock(); const tmp = new THREE.Vector3(); const tmpC = new THREE.Color(); const ORIGIN = new THREE.Vector3();
 const sExp = document.getElementById('sExp'), sBind = document.getElementById('sBind'), sTrouble = document.getElementById('sTrouble');
@@ -503,7 +537,7 @@ function frame() {
   for (let i = 0; i < pulsePool.n; i++) {
     const p = pulses[i]; if (!p) { pulsePool.hide(i); continue; }
     const f = p.t * SEG, k = Math.floor(f), pts = p.l.curve; tmp.copy(pts[k]).lerp(pts[Math.min(SEG, k + 1)], f - k);
-    pulsePool.set(i, tmp, p.l.slow ? SEV_C.red : C_PULSE, p.l.slow ? 0.6 : 0.5, Math.sin(Math.PI * p.t));
+    pulsePool.set(i, tmp, p.l.slow ? SEV_C.amber : C_PULSE, p.l.slow ? 0.6 : 0.5, Math.sin(Math.PI * p.t));
   }
   pulsePool.flush();
 
@@ -543,7 +577,7 @@ function frame() {
 
   sExp.textContent = nExp.toLocaleString(); sBind.textContent = nBind; sTrouble.textContent = nTrouble.toLocaleString();
   drawTimeline(); hover();
-  controls.update(); composer.render();
+  controls.update(); if (!skyAsleep) composer.render();
 }
 const nowLabel = document.createElement('div'); nowLabel.className = 'label'; nowLabel.textContent = 'now'; nowLabel.style.color = '#fff1c4'; document.body.appendChild(nowLabel);
 setInterval(() => { const c = toScreen(ORIGIN); nowLabel.style.left = c.x + 'px'; nowLabel.style.top = (c.y + 46) + 'px'; }, 100);

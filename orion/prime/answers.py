@@ -8,7 +8,7 @@ for Juniper. Nothing here guesses what an unreadable answer meant.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Callable, Collection, Iterable, Optional, get_args
+from typing import Any, Callable, Collection, Iterable, Optional, Union, get_args
 
 from pydantic import ValidationError
 
@@ -16,10 +16,12 @@ from orion.exploration.domains import domain_of
 from orion.prime.agenda import STEERS
 from orion.prime.processes import Shown
 from orion.prime.state import new_id
-from orion.prime.thought import CommissionLookMoveV1, SteerMoveV1
+from orion.prime.thought import CommissionLookMoveV1, InvestigateMoveV1, RequestReviewMoveV1, SteerMoveV1
 from orion.refs import canonical_ref
-from orion.schemas.agenda import REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AnswerAction, CommissionedLookV1
+from orion.schemas.agenda import (MISS_ID, REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AgendaWorkV1, AnswerAction, CommissionedLookV1,
+                                  PrimeAgendaV1)
 from orion.schemas.exploration import Domain
+from orion.schemas.exploration_commission import FINDINGS_MAX
 
 ANSWERS = tuple(a for a in get_args(AnswerAction) if a not in STEERS)
 DOMAINS = get_args(Domain)
@@ -171,4 +173,34 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
         domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
 
 
-__all__ = ["ANSWERS", "LeftOut", "read_answers", "read_look", "read_steer"]
+def read_work(move: Union[InvestigateMoveV1, RequestReviewMoveV1], shown: Shown, agenda: PrimeAgendaV1, *, thought_id: str,
+              at: datetime) -> tuple[Optional[AgendaWorkV1], Optional[str]]:
+    """(the investigation or review, why there is none). Only about what the frame showed: an investigation gets the newest findings Prime saw of
+    the thread, a review the one finding it names. A guess that went wrong is no explorer's finding: a thread of nothing else is refused."""
+    review = isinstance(move, RequestReviewMoveV1)
+    what, thread, question = "a review" if review else "an investigation", _id(move.thread_id), _text(move.question)
+    if thread is None:
+        return None, f"{what} names a thread"
+    if thread not in shown.threads:
+        return None, f"the frame showed no thread {thread[:40]!r}"
+    if question is None:
+        return None, f"{what} needs a question"
+    findings = sorted((i for i in agenda.items if i.kind == "finding" and i.thread_id == thread and i.item_id in shown.items), key=lambda i: i.n, reverse=True)
+    if review:
+        item = _id(move.item_id)
+        findings = [i for i in findings if i.item_id == item]
+        if not findings:
+            return None, f"a review is about one finding of that thread, and the frame showed none with item_id {str(move.item_id)[:40]!r}"
+    if not findings:
+        return None, "the frame showed no finding of that thread"
+    findings = [i for i in findings if not i.finding_id.startswith(MISS_ID)]
+    if not findings and not review:     # guesses come three at a time, as many as the frame shows of a thread. They do not hide what an explorer found
+        findings = sorted((i for i in agenda.items if i.kind == "finding" and i.thread_id == thread and not i.finding_id.startswith(MISS_ID)
+                           and (i.state == "open" or i.outcome == "kept")), key=lambda i: i.n, reverse=True)
+    if not findings:
+        return None, f"{what} opens the records of what an explorer found, and no explorer found this: it is a guess that went wrong"
+    return AgendaWorkV1(request_id=new_id(), ask="review" if review else "investigate", thread_id=thread, question=question,
+                        finding_ids=[i.finding_id for i in findings[:FINDINGS_MAX]], thought_id=thought_id, asked_at=at), None
+
+
+__all__ = ["ANSWERS", "LeftOut", "read_answers", "read_look", "read_steer", "read_work"]

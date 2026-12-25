@@ -20,6 +20,12 @@
 # (run_id LIKE 'reminiscence-%'), and the pass doubles it for the driver (#5048).
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 
+# When a model lane counts as full for Orion's own background work (R33 of the spec above). A lane is a pool role. It is full while a request
+# that could use it has waited lane_full_wait_s, and for 10 minutes after one gave up having waited lane_gave_up_wait_s.
+# Read by orion/exploration/lane_rule.py.
+lane_full_wait_s: 600
+lane_gave_up_wait_s: 250
+
 clocks:
   # --- band 0: reflex, 0.03 s to 15 s ---
 
@@ -968,14 +974,17 @@ exemptions:
   temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"
   temporal_kind:replica_thought: "one closed curiosity-replica act; it rides each replica-arm curiosity run and Prime's focus questions, not its own period loop"
   temporal_kind:finding_bet: "one graded curiosity finding bet; the grader pass is the poll, the experience is the settled bet row"
+  temporal_kind:expectation_result: "one settled guess Orion made from their standing picture; the settler pass is the poll, the experience is the settled row"
   temporal_kind:body_change_review: "one written review brief per round-up answer on a PR; event-driven, the round-up is the clock"
   temporal_kind:embodied_action: "one finished body car drive action (terminal outcome row); event-driven, not a period loop. The runtime heartbeat is body state, not a mind clock"
   temporal_kind:embodied_body_event: "one body car state change (mode/owner/fault/leaf); event-driven, not a period loop"
+  temporal_kind:embodied_roam: "one ended free roam of the body car (its last segment stored); event-driven, not a period loop. The planner's 3 s look is the car's steering, not a mind clock"
   temporal_kind:exploration_finding: "one finding of the explorers that came on Prime's agenda; event-driven, the explorers' own turn is the clock (issue #5158)"
   temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:letter_chore: "one moment of a fix picked from a daily letter (offered, refused, taken, review, nothing_to_fix, blocked, unclear, never_ran); event-driven, not a period loop"
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
   temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
+  temporal_kind:understanding_version: "one new version of the standing picture; it rides each mind.understanding run, which starts after a chat turn or, with none, at most every 6 h"
   temporal_kind:feeling_transition: "shadow Feeling transition event (onset, escalation, valence_up, valence_shift, stagnation, recovered); budgeted event-driven transition on the existing temporal_self.update cadence (TEMPORAL_SELF_TICK_SEC), not its own period loop (Patch 1)"
   ORION_HECATE_PROJECT_SESSIONS_TICK_SEC: "hecate project session watchdog tick (wake/ready/heat/deadline check); active only during bounded 3-hour hecate sessions, not a continuous mind clock (spec 2026-12-16 section 5)"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

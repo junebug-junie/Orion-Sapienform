@@ -32,7 +32,10 @@ SCOPED_VIEWS = frozenset({
     "gpu_pool_leases",  # issue #4286: the GPU queue, through the view (scripts/sql/2026-12-17_grant_orion_readonly_gpu_pool_leases.sql)
     "vision_individual",  # issue #5360: camera ids and labels; embeddings and boxes stay out
     "vision_individual_pair_verdict",  # issue #5360: same or different; face_cosine is one number
+    "vision_visit_belief",  # issue #5788: who a visit was; no name before its camera passed (scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql)
+    "vision_belief_check",  # issue #5788: a sitting's cards; name and time only once answered (same file)
     "vision_naming_answer",  # issue #5374: camera-naming answers (scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql)
+    "curiosity_question_ask",  # PR #5929: Orion's questions for Juniper and her answers (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql)
     "orion_day_correction",  # issue #5519: letter corrections, named columns only (scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql)
     "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
     "model_call_budget_event",  # Step 7a: shared model-call counter events view for orion_readonly

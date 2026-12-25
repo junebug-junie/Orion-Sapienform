@@ -28,7 +28,7 @@ Rules (each one fails the gate):
   6. one primary writer per table: a table is never the primary of two services, never both a primary and
      unattributed or operator_writes, and a primary is never also its own shared writer;
   7. ratchet, against the merge base with origin/main: a NEW unattributed or operator_writes entry fails
-     (both lists only shrink), and a table that was in the registry and is gone now fails while a migration,
+     (both lists only shrink; the one named exception is ONLY_AN_OPERATOR_CAN_WRITE), and a table that was in the registry and is gone now fails while a migration,
      a model or non-test code still names it;
   8. census: every tracked .env_example that holds postgresql://postgres: belongs to a registry service (or
      to operator_superuser_env), each service's superuser_dsn flag matches its .env_example, each
@@ -88,6 +88,11 @@ SQL_WRITER = "orion-sql-writer"
 PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE")
 SERVICE_KEY_RE = re.compile(r"^orion-[a-z0-9][a-z0-9-]*$")
 TABLE_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$")
+# Tables no service can be the writer of, whatever we build. Not a waiver for a script that is merely easier by hand.
+ONLY_AN_OPERATOR_CAN_WRITE = {
+    # The row says that a GRANT ran, so it is written in the GRANT's own transaction, and only the superuser runs that.
+    "public.orion_read_grant_applied": "scripts/apply_orion_readonly_grant.py (issue #5870)",
+}
 SUPERUSER_DSN_RE = re.compile(r"postgres(ql)?(\+[A-Za-z0-9_]+)?://postgres:")
 ANY_DSN_RE = re.compile(r"postgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://([A-Za-z0-9_]+)?[:@]")
 WRITE_PRIVILEGES = ("INSERT", "UPDATE", "DELETE")
@@ -560,12 +565,14 @@ def evaluate(reg: dict[str, Any], root: Path, *, base_registry: Any = SEEDING,
             fails.append(f"{table}: sql-writer model {model} names it, but {SQL_WRITER} is not its writer in "
                          f"{REGISTRY} (rule 2). " + FIX)
 
-    # rule 7: ratchet. The unattributed and operator lists only shrink, and no table silently leaves.
+    # rule 7: ratchet. The unattributed and operator lists only shrink (but see ONLY_AN_OPERATOR_CAN_WRITE), and no
+    # table silently leaves.
     if isinstance(base_registry, dict):
         bix = index_registry(base_registry)
         for key, now, before in (("unattributed", ix.unattributed, bix.unattributed),
                                  ("operator_writes", ix.operator, bix.operator)):
-            for name in sorted(set(now) - set(before)):
+            allowed = set(ONLY_AN_OPERATOR_CAN_WRITE) if key == "operator_writes" else set()
+            for name in sorted(set(now) - set(before) - allowed):
                 fails.append(f"{key}[{name}]: NEW since the merge base (rule 7). This list only shrinks: name "
                              "the table's writer service instead.")
         gone = (set(bix.primary) | set(bix.unattributed) | set(bix.operator)) - covered

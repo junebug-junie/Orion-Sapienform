@@ -527,13 +527,6 @@ families:
   # `physiology:` block (orion/cognition/verbs/*.yaml, Patch C2), so a cortex-orch dispatch bid
   # no longer comes back `unknown_family`. Tier/lanes/window are copied from the verbs, not
   # re-decided here; the window is the smallest any member verb declares. ---
-  actions.daily_metacog:
-    tier: 1
-    priority: system
-    deferrable_window_s: 21600
-    # verbs: daily_metacog_v1
-    lanes: [fast]
-    placement: one_of
   actions.daily_pulse:
     tier: 1
     priority: system
@@ -622,6 +615,19 @@ families:
     priority: background
     deferrable_window_s: 1080
     lanes: [fast]
+    placement: one_of
+    hunger_from: want_opened
+  explore.investigation:
+    # One call of an investigation, or of a replicant's review, that Prime asked for (issue #5159, step 7b;
+    # services/orion-durable-runs/app/commission_calls.py). Off by default. TIER 2 IS THE SPEC'S PROPOSAL: a new family's tier is
+    # Juniper's call. Its bids BIND: only funded runs the call, any other answer makes the run wait and bid again. It closes no act of
+    # its own (Prime's act that asked for it closes with its answer), so hunger counts from the want's own open: the end of the last one
+    # that gave an answer. 21600 s: 4 a day.
+    # verbs: investigate_thread, review_finding
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [fast, agent, agent-gpu2]
     placement: one_of
     hunger_from: want_opened
   attention.win:

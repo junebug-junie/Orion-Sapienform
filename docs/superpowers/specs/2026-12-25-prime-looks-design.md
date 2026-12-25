@@ -28,7 +28,7 @@ Most of what Prime is offered is a list like "saw chair, desk, door". Nobody ask
 
 Two weeks after it is on, from at least 30 answered looks:
 
-1. How often Prime cites the answer, beside the 0.3% for camera items nobody asked for. The report always prints the two apart.
+1. How often Prime cites the answer, beside the 0.3% for camera items nobody asked for. The report always prints the two apart. Judge by the counts, used of offered: at six looks a day the table gives no rate for a month or more, because it prints none under 200 offers.
 2. How often what came back differs from what Prime expected, when they said.
 3. How often a look was followed by a change in the concern it was for.
 4. How often the honest answer was "cannot tell". If most are, the cameras or the model cannot do this, and the move goes.

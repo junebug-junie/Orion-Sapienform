@@ -105,8 +105,9 @@ Later the same day origin/main (724288dd04) was merged again. One conflict, two 
 After Orion's first review, with origin/main merged once more (2026-12-25 18:36Z, no conflict): 2150, 924 and 186 passed in the same three groups.
 After Orion's second review, with origin/main (97bd4f7d32) merged (no conflict, no code of this branch changed): 2143 passed in orion/prime, integration,
   temporal_self, understanding and two of the table tests; orion-mind 929 passed. The vision council was not run again.
-One test fails here and fails on origin/main too: tests/test_blind_registry.py::test_a_new_column_on_a_table_orion_reads_whole_is_decided. Two columns
-  of PR #5941 are not in config/orion_readonly_open_columns.txt. This branch touches neither. PR #5942 adds them.
+Later on 2026-12-25 origin/main was merged again. It brought two new Prime moves (investigate, request_review) and a new kind (understanding_version) into the same
+  lists: 20 files in conflict, both sides kept in each. After it: 2714 passed and 1 count to correct (then 470 passed with it), orion-mind 959, orion-vision-council 186,
+  the cortex-exec look and commission tests passed. tests/test_blind_registry.py, red on main before, passes again.
 
 An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
 test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
@@ -247,7 +248,16 @@ A merge rebuilds 27 services through the import graph (`python scripts/rebuild_a
 for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub orion-thought orion-prediction orion-mind; do scripts/safe_docker_build.sh $s up -d --build; done
 ```
 
-How to turn it on later (Juniper's yes): once all of the above run this code, set `PRIME_LOOK_ENABLED=true` in orion-durable-runs, then in orion-vision-council, and in orion-mind last. Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is still open then, nothing more is needed: `camera_answer` is kept from it.
+How to turn it on later (Juniper's yes):
+
+1. Not while issue #5951 (a token on the routes) is open.
+2. All of the above run this code.
+3. Set `PRIME_LOOK_ENABLED=true` in orion-durable-runs, then in orion-vision-council.
+4. Send an empty POST to `/prime/look-answer` and `/looks/prime`. 404 means the switch is still off. If Juniper chose a token: without it the answer must be 401 or 403, on these two and on `/debug/foveal-probe`; a 422 without a token means the route is open, so stop. With the token, 422 means on and guarded. Nothing is stored either way.
+5. Only then set it in orion-mind.
+6. Read the first real answers back from `temporal_self_event`, both `payload_json->>'answer'` (the whole answer) and `label` (the cut line other parts see).
+
+Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is still open then, nothing more is needed: `camera_answer` is kept from it.
 
 ## Risks / concerns
 
@@ -273,15 +283,15 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 
 - Severity: medium
 - Concern (Orion's second review): an answer stored on a late try (5, 30 or 120 minutes) leaves an act that says `failed:` beside an experience that exists. The first close wins, so nothing corrects it.
-- Mitigation: the self-monitor reads `failed:` as "did not run", not as a wrong guess, and the note names the row. Planned before the switch: the act stays open until the answer is stored or the last try failed.
+- Mitigation: the self-monitor reads `failed:` as "did not run", not as a wrong guess, and the note names the row. Planned before the switch, and only together: the act stays open until the answer is stored or the last try failed, and its horizon grows from 690 to 7890 seconds (timeout 90, last try 7200, 600 to spare). With the old horizon the ledger would close it first, as a wrong guess.
 
 - Severity: medium
 - Concern (Orion's second review): when orion-mind is down, or looks are off, until a look's act is past its horizon, the ledger closes it as `expired` and the self-monitor counts that as a wrong guess (`refuted`). It was only a look nobody waited for.
-- Mitigation: none yet. Planned before the switch: orion-mind sends its own close also when it is late. The first close wins, so that can not overwrite one.
+- Mitigation: none yet. The longer horizon above leaves it only when orion-mind is down, or looks are off, for more than about two hours. A late close from orion-mind can not help then: the ledger closes at the horizon plus 120 seconds, and the first close wins. What is left is accepted and named here. Changing how `expired` is graded would change the self-monitor, and is not part of this.
 
 - Severity: low
 - Concern (Orion's second review): nothing checks that `PRIME_LOOK_ENABLED` is the same in the three services. orion-mind on with one of the others off gives failed looks that use up the day's six.
-- Mitigation: each case is told to Prime with its reason. The order for turning on puts orion-mind last. Check the other two routes first with an empty body: 404 is off, 422 is on.
+- Mitigation: each case is told to Prime with its reason. The order for turning on puts orion-mind last. See the steps for turning it on.
 
 - Severity: low
 - Concern (Orion's second review): no single test holds the chain of time limits (95, 90, 85, 80, 75 and 20 seconds, from orion-mind to the wait for a seat).
@@ -289,7 +299,7 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 
 - Severity: low
 - Concern (Orion's second review): the who-uses-whose table gives no rate under 200 offers, and the spec judges at 30 answered looks. It does not say how many answers were never offered.
-- Mitigation: the counts are printed even without a rate. Planned before the switch: a count of answers that were never offered to Prime.
+- Mitigation: the counts are printed even without a rate, and the spec now says to judge by the counts. Planned before the switch: a count of answers that were never offered to Prime.
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

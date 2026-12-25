@@ -103,7 +103,20 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
-@@TESTS@@
+```text
+New tests in a clean Python environment, as the new workflow installs it: 29 + 7 + 4 passed
+Shared code (attention, feeling, understanding, prime, reverie, temporal self, day letter, role files): 2670 passed
+orion-durable-runs, Understanding tests, throwaway Postgres: 99 passed
+orion-explorer, throwaway Postgres: 147 passed
+orion-thought: 690 passed, 32 skipped
+orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14 and 9 fail on a clean copy of origin/main.
+  test_grammar_consumer_integration.py was left out: it cannot be collected here (No module named 'app.models').
+```
+
+- **Off is today's output:** the broadcast frame is compared as text with one built without the new argument, and the store is not read. Understanding's prompt is compared byte for byte with a held-back run's. The reverie readers are the same object.
+- **On, end to end:** the real broadcast tick, and the real Understanding graph, store and grade reader. The attention SQL ran on Postgres 16.
+- **Break the code:** 10 deliberate breaks, one at a time. Each failed a test.
+- **Gates:** `check_attention_test_reads.py` passes under the same test id. The other static gates pass, except `check_sentience_instruments.py`: it wants `rpt_lamme_recurrence` reviewed, which this does not touch.
 
 ## Evals run
 

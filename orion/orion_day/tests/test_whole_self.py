@@ -200,6 +200,10 @@ def test_work_is_told_as_asked_for_only_when_a_stored_row_shows_that_it_started(
     assert (ASKED[kind] in text) is told and "took on" not in text and "act:act_2" not in text
     if not told:
         assert "changed something this record cannot show" in text
+    # A look the same thought asked for says nothing about the work, whichever of the two rows comes first (Orion's first review of PR #5927, 4).
+    look = {**asked, "act_id": "act_4", "object_ref": "prime_request:l1", "outcome_note": "the look from thing:1 found nothing"}
+    for rows in ([asked, look], [look, asked]):
+        assert (ASKED[kind] in prime_text([thought, *rows])) is told
 
 
 def test_a_held_back_thoughts_words_reach_no_other_line():

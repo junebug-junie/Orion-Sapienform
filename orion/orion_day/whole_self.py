@@ -236,7 +236,9 @@ def _made_words(note: str) -> str:
 def build_prime_day(rows: Sequence[Mapping[str, Any]], readings: Sequence[PrimeReadingV1],
                     readings_error: str | None = None) -> PrimeDayV1 | None:
     """``rows``: ``PRIME_DAY_SQL``. ``readings``: every kept record; matched by the thought's act, so other days fall out."""
-    ran = {row.get("parent_act_id"): work_ran(split_wake(row["outcome_note"])[0].removeprefix(f"{RESTING_VOID_NOTE}: ")) for row in rows if row["verb"] == "look"}
+    # A commissioned look has the same verb and kind of ref as an investigation. It says nothing about work that ran, so it never stands in its place.
+    ran = {row.get("parent_act_id"): said for row in rows if row["verb"] == "look"
+           and (said := work_ran(split_wake(row["outcome_note"])[0].removeprefix(f"{RESTING_VOID_NOTE}: "))) is not None}
     rows = [row for row in rows if row["verb"] != "look"]
     by_act = {r.act_id: r for r in readings}
     asked = {ref for row in rows for ref in row.get("asked_refs") or ()}

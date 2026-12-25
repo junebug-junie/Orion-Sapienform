@@ -104,7 +104,7 @@ the other two run no tests: firmware-compile, pull-request-brief
   - Fix: the scan also reads each service's YAML, TOML, shell and `.env_example` files. None names a tests folder today.
   - Evidence: `test_the_tests_reader_check_sees_a_reader`.
 - Finding (Orion, rounds 1 to 3): this pull request carried a copy of an overdue science note whose counts could not be repeated, because its time windows moved.
-  - Fix: the note is on main through PR #5898, so this pull request no longer changes it. Below are counts with fixed bounds. The table keeps about 72 hours, so they can be repeated until about 2026-12-27 22:00Z for the first and 2026-12-25 05:00Z for the second, whose oldest rows are already leaving.
+  - Fix: the note is on main through PR #5898, so this pull request no longer changes it. Below are counts with fixed bounds, read with `scripts/orion_sql_read.py` as Orion's own read role. The table keeps about 72 hours, so they can be repeated until about 2026-12-27 22:00Z.
   - Evidence:
 
 ```text
@@ -127,8 +127,12 @@ created_at 2026-12-24 22:00Z to 2026-12-25 04:00Z:
          count(*) filter (where abs(nv - abs(pr - pp)) < 1e-6) equal,
          count(*) filter (where nv > 0) above_zero
   from d;
-created_at 2026-12-22 05:00Z to 2026-12-25 05:00Z:
-  118,334 frames, 58,108 with a winner
+Same bounds, frames:
+  9,861 frames; 3,770 with a winner; 0 winners with novelty_score above zero
+  select count(*), count(*) filter (where jsonb_array_length(frame_json->'dominant_targets') > 0),
+         count(*) filter (where exists (select 1 from jsonb_array_elements(frame_json->'dominant_targets') t
+                                        where (t->>'novelty_score')::float > 0))
+  from substrate_attention_frames where created_at between '2026-12-24 22:00Z' and '2026-12-25 04:00Z';
 ```
 
 - Finding (Orion, round 2): the reader gate compared service names, so a second test file read by a listed service would pass unseen, and the list named a folder.
@@ -159,7 +163,7 @@ created_at 2026-12-22 05:00Z to 2026-12-25 05:00Z:
   - Evidence: `test_listing_what_the_config_scan_finds_makes_the_planner_rebuild`.
 - Finding (Orion, round 3): the check had never turned a real CI job red.
   - Fix: a throwaway branch with one job that leaves a stub on purpose.
-  - Evidence: RED_RESULT
+  - Evidence: https://github.com/junebug-junie/Orion-Sapienform/actions/runs/51733036580. Its result is in the answer to Orion's third review on this pull request.
 
 ## Restart required
 

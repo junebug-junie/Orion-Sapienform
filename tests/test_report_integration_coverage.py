@@ -150,3 +150,76 @@ def test_an_empty_read_counts_only_as_empty():
     assert (by["dream"]["reads_no_cite"], by["dream"]["reads_unclosed"], by["dream"]["reads_empty"]) == (1, 0, 2)
     line = next(ln for ln in rep_mod.render(rep).splitlines() if ln.startswith("dream"))
     assert line.split()[1:6] == ["0", "3", "1", "0", "2"]
+
+
+# --- who uses whose work (epic #5159) ---------------------------------------------------------------------------------
+
+
+def _who(rows):
+    return rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI, registry=load_organs(),
+                                missing_tables=[], who_uses=rows)
+
+
+def test_who_uses_table_always_prints_used_beside_offered_and_no_rate_under_200():
+    rep = _who([("inquiry", "prime", "reading_turn", 150, 2), ("inquiry", "prime", "curiosity_run", 50, 3),
+                ("imagining", "prime", "dream_cycle", 199, 60)])
+    pair = {(p["made_by"], p["offered_to"]): p for p in rep["who_uses"]["pairs"]}
+    whole, short = pair["inquiry", "prime"], pair["imagining", "prime"]
+    assert (whole["offered"], whole["used"], whole["rate"], whole["too_few"]) == (200, 5, 0.025, False)
+    assert (short["offered"], short["used"], short["rate"], short["too_few"]) == (199, 60, None, True)
+    text = rep_mod.render(rep)
+    assert "5 of 200 (2.5%)" in text and "60 of 199 (too few)" in text
+    assert "reading_turn" not in text
+    split = rep_mod.render(rep, by_kind=True)
+    assert "  reading_turn          2 of 150 (too few)" in split and "  curiosity_run         3 of 50 (too few)" in split
+
+
+def test_who_uses_table_lists_every_camera_kind_even_when_never_offered_and_leaves_out_a_part_with_itself():
+    rep = _who([("seeing", "prime", "vision_percept", 700, 1)])
+    pairs = rep["who_uses"]["pairs"]
+    assert len(pairs) == 9 and all(p["made_by"] != p["offered_to"] for p in pairs)
+    assert not any(p["offered_to"] == "seeing" for p in pairs)  # the cameras are shown nothing
+    seen = next(p for p in pairs if (p["made_by"], p["offered_to"]) == ("seeing", "prime"))
+    assert {k: c["offered"] for k, c in seen["kinds"].items()} == {
+        "vision_percept": 700, "presence_transition": 0, "street_event": 0, "office_session": 0}
+
+
+def test_who_uses_table_is_left_out_when_the_tables_are_missing():
+    rep = _who(None)
+    assert rep["who_uses"] is None and "who uses whose work" not in rep_mod.render(rep)
+
+
+def test_part_membership_is_the_published_one_and_every_member_is_registered():
+    """The published counts used the lists in used_by_part.sql. If PARTS moves, later counts are not comparable: say so
+    where they are printed, then change this test."""
+    import re
+
+    from orion.integration.coverage import PARTS
+
+    sql = (REPO / "docs/superpowers/evidence/2026-12-24-integration-pairs-probe/used_by_part.sql").read_text()
+    sql = "\n".join(ln for ln in sql.splitlines() if not ln.startswith("--")).split(";")[0]
+    published: dict[str, dict[str, set[str]]] = {}
+    for column, one, many, part in re.findall(
+            r"WHEN (\S+) (?:= '(\w+)'|IN \(([^)]*)\))\s+THEN '(\w+)'", sql):
+        member = "readers" if column == "s.reader_organ" else "kinds"
+        names = {one} if one else {n.strip().strip("'") for n in many.split(",")}
+        published.setdefault(part, {"readers": set(), "kinds": set()})[member] |= names
+    assert published == {p: {m: set(v) for m, v in d.items()} for p, d in PARTS.items()}
+    registry = load_organs()
+    known = {k for organ in registry.organs for k in registry.kinds_of(organ)}
+    assert {k for p in PARTS.values() for k in p["kinds"]} <= known
+    # prime_catchup is a reader key of Prime's, not an organ
+    assert {r for p in PARTS.values() for r in p["readers"]} - {"prime_catchup"} <= set(registry.organs)
+
+
+def test_fixed_window_needs_a_time_zone_and_an_order(monkeypatch, capsys):
+    import pytest
+
+    seen = {}
+    monkeypatch.setattr(rep_mod, "read_live", lambda dsn, hours, now=None: seen.update(hours=hours, now=now) or _who([]))
+    assert rep_mod.main(["--dsn", "x", "--since", "2026-11-27T00:00:00+00:00", "--until", "2026-11-28T12:00:00Z"]) == 0
+    assert seen == {"hours": 36.0, "now": datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)}
+    assert "who uses whose work" in capsys.readouterr().out
+    for bad in (["--since", "2026-11-27"], ["--since", "2026-11-28T00:00:00Z", "--until", "2026-11-27T00:00:00Z"]):
+        with pytest.raises(SystemExit):
+            rep_mod.main(["--dsn", "x", *bad])

@@ -30,7 +30,10 @@ retention cap -- moving the data directory fixed *where* the failure could
 happen, not *whether* it could.
 
 **Fixed**: `MIRROR_SQLITE_RETENTION_HOURS` (default 24) + `MIRROR_SQLITE_PRUNE_INTERVAL_SEC`
-(default 3600) -- rows older than the retention window are deleted on that cadence
+(default 3600) -- rows older than the retention window are deleted by a loop that waits
+that interval *after* each prune. A prune takes about 45 minutes at today's size, so prunes come about 1.5 to 1.8 h
+apart, and a row lives 24 h to about 26.5 h (an estimate; oldest row seen 2026-12-25: 25 h 33 min). Nothing is pruned while the
+service is stopped
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
 disk (SQLite `DELETE` marks pages free for reuse, it doesn't return them to the
@@ -56,8 +59,7 @@ an ever-growing log. This is the architecture that makes running against the ful
 topology (organs × channels), not by message count, so it does not repeat the 98GB
 failure described above. `MIRROR_GRAPH_ENABLED` defaults to `true` in `.env_example`;
 the two paths (SQLite, graph) are controlled by separate settings and can run
-independently or together. Note this service itself is currently stopped (see
-"Status" above) — enabling the graph writer here does not restart the container.
+independently or together. Changing the setting does not restart the container.
 
 Design doc: `docs/superpowers/specs/2026-07-24-bus-vitality-field-signal-brainstorm.md`,
 "Big-swing direction: a live bus synaptic graph (FalkorDB)". This is Phase 1 of that
@@ -237,7 +239,7 @@ ORDER BY abs(e.latency_zscore) DESC
 
 ## Traffic rollup (5-minute history, 2026-11-13)
 
-The raw SQLite log keeps 24 h and the FalkorDB graph keeps only running averages, so
+The raw SQLite log keeps about a day and the FalkorDB graph keeps only running averages, so
 no bus history survived past a day. The traffic rollup keeps a durable 5-minute
 history. It is Patch 1 of `docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md`.
 Its reader is the Patch 2 replay eval (Layer 2 whole-body structure features); nothing

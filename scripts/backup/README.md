@@ -379,8 +379,8 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_orion_backup_databases.py -q
   actively killed didn't seem worth building. A one-off manual archival
   snapshot before final teardown is a `docker exec ... tar` away if wanted,
   but isn't wired into this tool.
-- **bus-mirror**: not a backup target -- it's a disabled debug tap, not a
-  database (see `services/orion-bus-mirror/README.md`).
+- **bus-mirror**: not a backup target -- it's a recording of about one day of
+  bus traffic, model prompts included, not a database (see `services/orion-bus-mirror/README.md`).
 - **convex (orion-ai-town)**: removed 2026-07-29 when ai-town moved from
   athena to atlas -- this tool's targets all assume the container lives on
   the same host the nightly timer runs on (athena), which no longer holds

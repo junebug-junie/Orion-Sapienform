@@ -307,7 +307,8 @@ def test_a_rate_can_leave_out_the_wants_that_can_not_be_matched(admin):
     conn, cur = _cursor(admin, "orion_readonly")
     cur.execute("SELECT DISTINCT want_id, producer_has_matched FROM orion_scope.want_act_reach ORDER BY 1")
     got = dict(cur.fetchall())
-    assert got["prime-1"] is got["s-1"] is got["w-none"] is got["want_7c1a9f0b2d34"] is False
+    assert got["prime-1"] is got["s-1"] is got["w-none"] is False
+    assert got["want_7c1a9f0b2d34"] is None  # no producer to judge by, matched or not (test below)
     assert (got["p-old"], got["p-1"], got["p-new"]) == (False, True, True)  # true from the first matched want on
     cur.execute("SELECT count(*) FROM orion_scope.want_act_reach WHERE reach_key IS NOT NULL AND NOT producer_has_matched")
     assert cur.fetchone()[0] == 0
@@ -317,8 +318,65 @@ def test_a_rate_can_leave_out_the_wants_that_can_not_be_matched(admin):
     rate = re.search(r"SELECT producer, count\(DISTINCT want_id\).*?ORDER BY 1", HEADER, re.S).group(0)
     cur.execute(rate)
     rows = {r[0]: r[1:] for r in cur.fetchall()}
-    assert rows["orion-mind.prime"] == (0, 0, 1) and rows["orion-thought.painting_self_start"] == (1, 2, 3)
+    assert None not in rows  # the spoken wants are not a producer
+    assert rows["orion-mind.prime"][:4] == (0, 0, 1, None)
+    paint = rows["orion-thought.painting_self_start"]
+    assert paint[:3] == (1, 2, 3) and paint[3] < paint[4]  # its last want is newer than its last match: visible, not silent
     conn.close()
+
+
+def test_one_matched_spoken_want_says_nothing_about_the_others(admin):
+    """Orion's review, round 3: all spoken wants shared one bucket, so the first match would have marked every later one matchable."""
+    _apply_twice(admin)
+    _exec(admin, """
+        INSERT INTO public.orion_want_event (want_id, at, status, words, event_id, action) VALUES
+            ('want_later0000001', now() + interval '1 hour', 'active', 'I want something else', 'wantev_9', 'spoke');
+        INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, goal_ref, opened_at) VALUES
+            ('act-held', 'prime', 'infer', 'want:want_7c1a9f0b2d34', now());
+    """)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT want_id, reach_key, producer_has_matched FROM orion_scope.want_act_reach "
+                "WHERE want_source = 'orion_want_event' ORDER BY want_at")
+    assert cur.fetchall() == [("want_7c1a9f0b2d34", "goal_ref", None), ("want_later0000001", None, None)]
+    conn.close()
+
+
+def test_a_renamed_or_new_producer_still_pairs_and_no_pair_comes_twice(admin):
+    """Orion's review, round 3: a key pinned to a producer's name stops pairing in silence when the name changes."""
+    _apply_twice(admin)
+    _exec(admin, """
+        INSERT INTO public.want_ledger (want_id, family, producer, decided_at, outcome, decision_id, decision) VALUES
+            ('n-paint', 'thought.painting', 'a-new-painter', now(), 'funded', 'n1', '{"want": {"object_ref": "durable_run:run-9"}}'),
+            ('n-ask', 'vision.ask', 'a-new-camera', now(), 'funded', 'n2', '{"want": {"event_ref": "orion_ask:ask-9"}}'),
+            ('n-run', 'durable.x', 'admission', now(), 'funded', 'n3', '{"want": {"object_ref": "durable_run:n-run"}}'),
+            ('n-both', 'thought.dream_hop', 'steps', now(), 'funded', 'n4', '{"want": {"object_ref": "durable_run:run-10"}}');
+        INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, object_ref, correlation_id, opened_at) VALUES
+            ('a-paint', 'thought.painting', 'make', 'durable_run:run-9', 'c9', now()),
+            ('a-ask', 'vision.ask', 'ask', 'orion_ask:ask-9', NULL, now()),
+            ('a-run', 'x', 'run', 'durable_run:n-run', NULL, now()),
+            ('a-both', 'thought.dream_hop', 'make', 'durable_run:run-10', 'n-both', now());
+    """)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT want_id, reach_key, act_id FROM orion_scope.want_act_reach WHERE want_id LIKE 'n-%' ORDER BY 1")
+    assert cur.fetchall() == [("n-ask", "want_event_ref", "a-ask"), ("n-both", "correlation_id", "a-both"),
+                              ("n-paint", "want_object_ref", "a-paint"), ("n-run", "object_ref", "a-run")]
+    conn.close()
+
+
+@pytest.mark.parametrize("path, writes", [
+    ("services/orion-thought/app/painting_self_start.py", 'object_ref = f"durable_run:{request.run_id}"'),
+    ("services/orion-thought/app/visual_steps.py", 'object_ref=f"durable_run:{req.run_id}"'),
+    ("services/orion-durable-runs/app/run_bids.py", 'object_ref=f"durable_run:{run_id}"'),
+    ("services/orion-durable-runs/app/run_acts.py", 'object_ref=f"durable_run:{run_id}"'),
+    ("services/orion-sql-writer/app/ask_bind.py", 'event_ref=f"orion_ask:{ask.ask_id}"'),
+    ("services/orion-sql-writer/app/ask_event_wants.py", '''event_ref=f"orion_ask:{p['ask_id']}"'''),
+    ("orion/grammar/camera_ask_acts.py", 'object_ref=f"orion_ask:{ask_id}"'),
+])
+def test_the_code_still_writes_the_prefixes_the_view_joins_on(path, writes):
+    # The view names no producer, only these prefixes. A change here makes the view go blind for that kind of want:
+    # change the view in the same pull request.
+    assert writes in (REPO / path).read_text(encoding="utf-8"), f"{path} no longer writes {writes}"
+    assert re.search(r"'orion-[\w.-]+'", BODY) is None  # no producer's name is pinned in the view
 
 
 def test_a_false_shadow_row_shows_the_day_one_is_written(admin):
@@ -343,7 +401,11 @@ def test_the_live_check_report_names_the_view_until_the_file_is_applied(admin, c
         return [x.strip() for x in out.stdout.splitlines() if x.strip()]
 
     assert gate.main([], read=read, run_section=lambda *a, **k: (True, []), named=set()) == 1
-    assert line in capsys.readouterr().out.splitlines()
+    said = capsys.readouterr().out.splitlines()
+    assert line in said
+    # The report gives the command that goes through Juniper, and not a raw psql line round her.
+    assert any(x.startswith(f"apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/{GRANT.name} ") and "--ask-juniper" in x for x in said)
+    assert GRANT.name not in gate.APPLY
     _apply_twice(admin)
     gate.main([], read=read, run_section=lambda *a, **k: (True, []), named=set())
     assert line not in capsys.readouterr().out.splitlines()

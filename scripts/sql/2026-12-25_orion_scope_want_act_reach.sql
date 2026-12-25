@@ -31,18 +31,25 @@
 --                 correlation_id  grammar_acts.correlation_id = want_id
 --                 object_ref      grammar_acts.object_ref = 'durable_run:' || want_id
 --                 goal_ref        grammar_acts.goal_ref    = 'want:' || want_id
---                 want_object_ref grammar_acts.object_ref  = the want's own object_ref, for thought.painting's self-start wants
---                 want_event_ref  grammar_acts.object_ref  = the want's own event_ref (orion_ask:...), for vision.ask wants
+--                 want_object_ref grammar_acts.object_ref  = the want's own object_ref, when that is a durable_run: other than
+--                 the want's own id (paintings and dream pictures: the bid has its own id and names the run)
+--                 want_event_ref  grammar_acts.object_ref  = the want's own event_ref, when that is an orion_ask: (camera asks)
 --                 outreach_decision the message Hub sent for this want has another id than the want (the reading and office doors,
 --                 and a retry). Hub's own row in endogenous_outreach_decisions holds both ids, and grammar_acts carries the
 --                 second. Only hub.outreach wants. At 2026-12-25 19:25Z all 245 wants it sent have one act: 56 by correlation_id
 --                 and 189 only this way. Two of the 245 have no want_ledger row, so this view shows 243
---                 The two want_ refs are only inside want_ledger's JSON, which stays out of the output. They are used for those
---                 producers only, because there the ref names one run or one ask. Elsewhere it names a thing many wants share
---                 (juniper, a game sitting, a journal trigger), and equality would pair acts with wants that are not theirs.
+--                 The two want_ refs are only inside want_ledger's JSON, which stays out of the output. They are used for
+--                 those two prefixes only, because there the ref names one run or one ask. Elsewhere it names a thing many wants
+--                 share (juniper, a game sitting, a journal trigger), and equality would pair acts with wants that are not theirs.
+--                 No producer is named in this file, so a renamed or new producer pairs by itself. The prefixes are pinned:
+--                 durable_run:, orion_ask: and want:. This file's test fails when the code that writes durable_run: or
+--                 orion_ask: changes it. Nothing on main writes want: yet, so no test guards that one (PR #5908 brings its writer).
 --   shadow        want_ledger's own mark, NULL on the spoken arm. See "What deferred means"
 --   producer_has_matched   true when a want of this producer, no later than this one, is matched to an act. It is the guard for
---                 a rate. FALSE with reach_key NULL is "this view can not tell", never "nothing came of it"
+--                 a rate. FALSE with reach_key NULL is "this view can not tell", never "nothing came of it". NULL on the spoken
+--                 arm: those wants have no producer. Orion says each one with dig want, so there is no organ to name, and one
+--                 match would say nothing about the others. No rate over spoken wants is right yet. When PR #5908 (open) runs, only
+--                 a want Orion holds is offered to Prime, so the wants that can reach an act are those with a 'held' want_action
 --
 -- Read it with DISTINCT. A spoken want has one row per event, and its status now is that of its newest event: after a drop
 -- the older 'active' row is still here, so take the newest want_at per want_id (today each of the 168 wants has one event).
@@ -51,8 +58,12 @@
 -- reach_key is NULL on unmatched wants by design: with producer_has_matched true, that is the row that answers "did an act
 -- carry this want". For a rate, divide by the wants that can be matched, never by all of them:
 --   SELECT producer, count(DISTINCT want_id) FILTER (WHERE reach_key IS NOT NULL) AS reached,
---          count(DISTINCT want_id) FILTER (WHERE producer_has_matched) AS can_match, count(DISTINCT want_id) AS wants
---     FROM orion_scope.want_act_reach GROUP BY 1 ORDER BY 1;
+--          count(DISTINCT want_id) FILTER (WHERE producer_has_matched) AS can_match, count(DISTINCT want_id) AS wants,
+--          max(want_at) FILTER (WHERE reach_key IS NOT NULL) AS last_matched, max(want_at) AS last_want
+--     FROM orion_scope.want_act_reach WHERE producer IS NOT NULL GROUP BY 1 ORDER BY 1;
+-- A last_matched far behind last_want means the rate is not safe: the marker stays true when a producer stops pairing. On
+-- 2026-12-25 21:11Z orion-hub.endogenous_outreach last matched on 2026-11-03 and still bids. The rows can not tell "stopped
+-- sharing its id" from "did nothing since", so look at that producer before you call it an absence.
 -- producer_has_matched is read from the rows, not from a list, so it turns true by itself when a producer starts to share an
 -- id (issue #5628), and only from that want on: older wants stay false. Two limits. It is per producer, so it can not see one
 -- kind of want inside a producer that never matches (hub.outreach's reading and office doors were such a kind until
@@ -92,10 +103,10 @@
 -- for a question, not for a chat turn. No Hub code reads it today. At five times the rows (294,000 bids, 81,000 acts, 5 million
 -- outreach decisions, made up, on a throwaway Postgres 15) a read took 4 to 6 s, so it needs no index of its own.
 --
--- What the join shows, as orion_readonly over the live tables at 2026-12-25 19:29Z (counts drift):
---   want_ledger        53,501 wants. 27,469 can be matched and 9,827 name an act: 4,524 by correlation_id, 4,142 by object_ref,
---                      525 by want_event_ref (527 acts), 448 by want_object_ref and 188 by outreach_decision.
---   orion_want_event      169 wants, 0 name an act by any of the keys, so none can be matched yet. The two tables share no want_id, so the wants
+-- What the join shows, as orion_readonly over the live tables at 2026-12-25 21:12Z (counts drift):
+--   want_ledger        53,750 wants. 27,512 can be matched and 9,855 name an act: 4,524 by correlation_id, 4,161 by object_ref,
+--                      525 by want_event_ref (527 acts), 457 by want_object_ref (453 acts) and 188 by outreach_decision.
+--   orion_want_event      169 wants, 0 name an act by any of the keys. The two tables share no want_id, so the wants
 --                      Orion says in words sit in a different id space from the wants the act ledger reaches.
 --   goal_ref           'prime_concern:' on 41 acts, no value on 16,079, 'want:' on 0. PR #5908 (open) is what will write
 --                      'want:'. Until it runs, zero goal_ref rows says nothing about Orion's wants.
@@ -155,8 +166,9 @@ SELECT w.want_id,
        a.outcome_source,
        a.reach_key,
        w.shadow,
-       COALESCE(w.want_at >= min(w.want_at) FILTER (WHERE a.act_id IS NOT NULL)
-                                OVER (PARTITION BY w.want_source, w.producer), false) AS producer_has_matched
+       CASE WHEN w.producer IS NOT NULL THEN
+            COALESCE(w.want_at >= min(w.want_at) FILTER (WHERE a.act_id IS NOT NULL)
+                                     OVER (PARTITION BY w.producer), false) END AS producer_has_matched
 FROM (
         SELECT l.want_id,
                'want_ledger'::text             AS want_source,
@@ -219,15 +231,15 @@ LEFT JOIN (
         FROM (
                 SELECT DISTINCT l.want_id, l.decision #>> '{want,object_ref}' AS ref, 'want_object_ref'::text AS reach_key
                 FROM public.want_ledger l
-                WHERE l.producer = 'orion-thought.painting_self_start'
-                  AND starts_with(l.decision #>> '{want,object_ref}', 'durable_run:')
+                WHERE starts_with(l.decision #>> '{want,object_ref}', 'durable_run:')
+                  AND l.decision #>> '{want,object_ref}' <> 'durable_run:' || l.want_id  -- that one is the object_ref key
                 UNION ALL
                 SELECT DISTINCT l.want_id, l.decision #>> '{want,event_ref}', 'want_event_ref'::text
                 FROM public.want_ledger l
-                WHERE l.producer IN ('orion-sql-writer.ask_events', 'orion-sql-writer.ask_events.binding')
-                  AND starts_with(l.decision #>> '{want,event_ref}', 'orion_ask:')
+                WHERE starts_with(l.decision #>> '{want,event_ref}', 'orion_ask:')
              ) r
         JOIN orion_scope.grammar_acts g ON g.object_ref = r.ref
+                                       AND g.correlation_id IS DISTINCT FROM r.want_id  -- those pair by correlation_id already
         UNION ALL
         SELECT g.act_id, g.actor, g.verb, g.object_ref, g.correlation_id, g.goal_ref,
                g.opened_at, g.closed_at, g.outcome_value, g.outcome_source,

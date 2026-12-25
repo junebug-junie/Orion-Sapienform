@@ -355,6 +355,21 @@ The gain is the weight per counted result; above zero is better. "At most" is th
 
 **Limits.** Only the first words of past concerns are stored. The picture prompt was tuned on some of the same weeks. About 1 in 10 "Juniper writes" results were settled by a message already on its way, for both answers alike. The menu had no forecasts from the prediction service.
 
+## The new guess prompt on the same past data
+
+Run on 2026-12-25 with the real 9B: every second moment of the second run (74 moments, one left out for an unread reply; up to 8 of its old claims), the new usual rate, the new prompt, both answer orders. It was a look at the prompt, not a new test: the numbers are small, and the ranges cover 90% of day-by-day resamples.
+
+| Total gain over 73 moments | Reason first | Word first |
+|---|---|---|
+| with the picture, against the usual rate | +4.3 (-2.8 to +11.6) | +0.4 (-5.9 to +6.7) |
+| with the picture, against without it | +7.4 (+0.1 to +14.6) | +0.2 (-4.9 to +5.4) |
+| answers that contradict their own reason | 0 | 0 |
+
+- **The reason stays first.** It did no worse, and the difference between the two orders is not clear (3.9, range -4.9 to +12.7).
+- **The contradictions are gone.** The old prompt gave "less" with a reason that says "more" 11 times in 112. The new one makes the reason end on its direction.
+- **The loss is gone too, and a gain is not shown.** The picture is no longer clearly worse than the usual rate.
+- The claims were still the old, backward-looking ones. On 14 past chat turns the new claim prompt filled all three new fields and kept to 8 claims.
+
 ## What the review changed
 
 - Guesses came from single claims. Now they come from the whole picture, because almost no live claim had anything to check.

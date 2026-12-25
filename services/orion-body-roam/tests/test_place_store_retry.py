@@ -36,6 +36,13 @@ def _place(vector):
     return PlaceMemory().observe(vector, model="m", at=T0).place
 
 
+def test_a_plain_postgres_url_finds_an_installed_driver():
+    """Live 2026-12-25: SQLAlchemy 2.1 opened postgresql:// with psycopg, which this image does not have."""
+    store = ps.PlaceStore("postgresql://orion_body_roam:x@127.0.0.1:1/none")
+    store.connect()
+    assert store.why_down.startswith("OperationalError"), store.why_down
+
+
 def test_the_store_comes_up_later_and_both_sets_of_places_are_kept():
     stored = _place([1.0, 0.0])
     store, memory, waits = LateStore(3, [stored]), PlaceMemory(), []

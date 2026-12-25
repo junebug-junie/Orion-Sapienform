@@ -63,7 +63,7 @@ Hub's Mind view routes and page, and the pure code that shapes a replay. No bus 
 
 ## Schema / bus / API changes
 
-- Added: `runs` in a replay, `settled` on an exchange.
+- Added: `runs`, `runs_short` and `older_cut` in a replay; `settled` and `run_short` on an exchange.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a replay asked for by a run's id returns the chat turn. A run that answered a message is no longer listed apart.
@@ -80,6 +80,7 @@ With main of 2026-12-25 21:26 UTC merged:
 ```text
 tests: mind map, integration seam                                       98 passed
 Hub: mind routes, durable turn and proofs on Postgres 16, both pages    61 passed
+after Orion's first review: the same without the proofs                 50 passed
 node --test mind-core.test.js                                           17 passed
 check_integration_seam.py, check_personal_terms.py                      OK
 ```
@@ -95,6 +96,18 @@ No eval harness exists for a Hub page. The live read above stands in its place. 
 The Hub image was not built. Before main was merged, the page was opened from a read-only server with live rows: Firefox at 1440x900 and WebKit at 390x844, one turn each, no page error. Not checked: a real iPhone, or Live with a real turn arriving.
 
 ## Review findings fixed
+
+Orion's first review, eight questions, 2026-12-25:
+
+- Finding: when the recorder loses a run's path, the list and the replay looked whole.
+  - Fix: the list says "not whole", and the replay says that the path is not stored to its end.
+  - Evidence: `test_a_path_that_the_recorder_lost_is_not_waited_for_for_ever`.
+- Finding: the read kept the oldest 100 stretches, so a very long path would lose the reply, in silence.
+  - Fix: it keeps the newest 100 and says when the oldest part is left out. The most seen for one id is 22.
+  - Evidence: `test_a_very_long_path_keeps_its_newest_part_and_says_so`.
+- Finding: the first write of a run's record was taken for its end.
+  - Fix: the last write counts. A time in the future holds nothing back.
+  - Evidence: `test_a_clock_fault_does_not_hold_a_turn_back`; the settle test writes the record early.
 
 A subagent reviewed the first commit:
 
@@ -116,5 +129,11 @@ Hub has to be rebuilt after the merge, with Juniper's yes. Nothing else.
 - Severity: low
 - Concern: a second attempt at an answer that ends after Live played the first is not played.
 - Mitigation: the list and the replay hold both.
+- Severity: low
+- Concern: three messages that Orion sent on 2026-12-25 replay with 3 to 9 steps: nothing in `harness_turn_trace` ties them to the work that wrote them. This change does not reach them.
+- Mitigation: none here.
+- Severity: low
+- Concern: `harness_turn_trace` holds times without a zone, which are UTC because the database runs in UTC. No test of the writer pins that.
+- Mitigation: a wrong zone brings back the early play in Live. The replay itself does not use it, apart from the "not stored to its end" line.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

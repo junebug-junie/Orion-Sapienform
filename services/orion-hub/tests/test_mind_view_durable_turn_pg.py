@@ -30,7 +30,7 @@ DDL = (
     "CREATE TABLE temporal_self_event (event_id text, source_kind text, correlation_id text, occurred_at timestamptz, label text, verdict text, payload_json jsonb)",
     "CREATE TABLE bus_tract (correlation_id text, segment_started_at timestamptz, ended_at timestamptz, steps jsonb, step_count int, truncated bool, closed_by text, calls jsonb, gpu jsonb)",
     "CREATE TABLE chat_history_log (correlation_id text, prompt text, response text, created_at timestamptz)",
-    "CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, created_at timestamp)",
+    "CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, created_at timestamp, updated_at timestamp)",
 )
 
 
@@ -66,7 +66,7 @@ def client(monkeypatch):
         row("attention_row", "run-1", 990)
         row("attention_row", "other", 700)
         run("INSERT INTO chat_history_log VALUES ('turn', 'hello', 'hi', now())")
-        run("INSERT INTO harness_turn_trace VALUES ('run-1', 'turn', now() - interval '1 minute'), ('run-2', 'turn', now()), ('other', NULL, now())")
+        run("INSERT INTO harness_turn_trace VALUES ('run-1', 'turn', now() - interval '699 seconds', now() - interval '699 seconds'), ('run-2', 'turn', now() - interval '400 seconds', now() - interval '400 seconds'), ('other', NULL, now(), now())")
         monkeypatch.setattr(mr, "_rows", run)
         app = FastAPI()
         app.include_router(mr.router)
@@ -102,7 +102,7 @@ def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
     """The turn's first steps are stored minutes before the run's. Live plays an exchange once, so it has to wait."""
     client.path("new", 300, 2, [(0, "orion:thought:request")], 0)
     client.row("attention_row", "new-run", 290)  # the chat_turn row reaches the now later
-    client.run("INSERT INTO harness_turn_trace VALUES ('new-run', 'new', (now() - interval '60 seconds') AT TIME ZONE 'UTC')")
+    client.run("INSERT INTO harness_turn_trace VALUES ('new-run', 'new', (now() - interval '290 seconds') AT TIME ZONE 'UTC', (now() - interval '60 seconds') AT TIME ZONE 'UTC')")
     got = _listed(client, "new")
     assert (got["settled"], got["steps"], got["lane"]) == (False, 1, "chat")
     client.path("new-run", 295, 236, [(0, "orion:harness:run:step")], 0)
@@ -115,8 +115,33 @@ def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
 def test_a_path_that_the_recorder_lost_is_not_waited_for_for_ever(client):
     client.row("attention_row", "lost-run", 500)
     client.path("lost", 500, 2, [(0, "orion:thought:request")], 0)
-    client.run("INSERT INTO harness_turn_trace VALUES ('lost-run', 'lost', (now() - interval '310 seconds') AT TIME ZONE 'UTC')")
-    assert _listed(client, "lost")["settled"] is True and _listed(client, "other")["settled"] is True
+    client.run("INSERT INTO harness_turn_trace VALUES ('lost-run', 'lost', (now() - interval '310 seconds') AT TIME ZONE 'UTC', (now() - interval '310 seconds') AT TIME ZONE 'UTC')")
+    assert (_listed(client, "lost")["settled"], _listed(client, "lost")["run_short"]) == (True, True)  # no longer waited for, and it says so
+    assert (_listed(client, "turn")["run_short"], _listed(client, "other")["run_short"]) == (False, False)
+    got = client.get("/api/mind-view/replay/lost").json()
+    assert (got["runs"], got["runs_short"]) == (["lost-run"], ["lost-run"])
+    assert client.get("/api/mind-view/replay/turn").json()["runs_short"] == []
+
+
+def test_a_turn_that_is_still_being_answered_is_not_listed_from_its_first_steps(client):
+    """No row of the now carries the message's id before its answer is stored. The run stands alone until then."""
+    client.path("busy", 200, 2, [(0, "orion:thought:request")], 0)
+    client.path("busy-run", 199, 40, [(0, "orion:harness:run:step")], 0)
+    client.row("attention_row", "busy-run", 190)
+    got = {e["corr"]: e["lane"] for e in client.get("/api/mind-view/exchanges").json()["exchanges"]}
+    assert "busy" not in got and got["busy-run"] == "background"
+
+
+def test_a_clock_fault_does_not_hold_a_turn_back(client):
+    client.run("UPDATE harness_turn_trace SET updated_at = updated_at + interval '7 hours' WHERE correlation_id = 'run-2'")
+    assert _listed(client, "turn")["settled"] is True
+
+
+def test_a_very_long_path_keeps_its_newest_part_and_says_so(client, monkeypatch):
+    assert client.get("/api/mind-view/replay/turn").json()["older_cut"] is False
+    monkeypatch.setattr(mr, "MAX_STRETCHES", 2)
+    got = client.get("/api/mind-view/replay/turn").json()
+    assert got["older_cut"] is True and set(got["lit"]) == {"t6", "t10", "t8"}
 
 
 def test_an_exchange_of_one_id_is_as_it_was(client):

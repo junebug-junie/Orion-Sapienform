@@ -267,7 +267,9 @@ function onBeat(i) {
 function replayPanel() {
   const d = replay.d, out = [];
   out.push(el('p', 'mono muted', replay.id), el('p', null, (replay.lane === 'chat' ? 'A chat turn' : 'Background work') + ' at ' + when(d.began) + ', over ' + core.span(d.ended - d.began) + '.'));
-  if (d.runs.length) out.push(el('p', 'muted', 'The answer was worked out under ' + (d.runs.length > 1 ? d.runs.length + ' other ids' : 'another id') + '. Its steps, rows and cost are included.'), el('p', 'mono muted', d.runs.join(' ')));
+  if (d.runs.length) out.push(el('p', 'muted', 'The answer was worked out under ' + (d.runs.length > 1 ? d.runs.length + ' other ids' : 'another id') + '. Its stored steps, rows and cost are included.'), el('p', 'mono muted', d.runs.join(' ')));
+  if (d.runs_short.length) out.push(el('div', 'flag red', 'The path of ' + (d.runs.length > 1 ? d.runs_short.length + ' of these ids' : 'that id') + ' is not stored to its end. It is still coming if the turn ended minutes ago. If not, it is lost, and this replay is not whole.'));
+  if (d.older_cut) out.push(el('div', 'flag red', 'This path is too long to show whole. Its oldest part is left out.'));
   if (d.counts.missing) out.push(el('div', 'flag red', d.counts.missing + ' steps of this path happened and were not stored. The red bands show where.'));
   out.push(el('p', 'muted', core.countText(d.counts) + ' ' + core.DARK));
   if (d.chat) { out.push(el('h3', null, 'The words')); if (d.chat.prompt) out.push(el('div', 'words', d.chat.prompt)); if (d.chat.response) out.push(el('div', 'words', d.chat.response)); }
@@ -400,7 +402,7 @@ async function loadList() {
     $('dark').hidden = !dark; $('dark').textContent = (showDark ? 'Hide' : 'Show') + ' the ' + dark + ' with no stored path';
     const rows = showDark ? d.exchanges : can, note = core.listNote(d, rows.length, when);
     $('list').replaceChildren(...rows.map((e) => {
-      const dot = el('span', 'dot'); dot.style.background = LANE[e.lane]; const b = el('button', 'row' + (replay && replay.id === e.corr ? ' on' : ''), dot, e.label, el('small', null, when(e.t) + ' · ' + (e.steps ? e.steps + ' steps, ' + core.span(e.seconds) + (e.cut ? ', cut' : '') : 'no stored path')));
+      const dot = el('span', 'dot'); dot.style.background = LANE[e.lane]; const b = el('button', 'row' + (replay && replay.id === e.corr ? ' on' : ''), dot, e.label, el('small', null, when(e.t) + ' · ' + (e.steps ? e.steps + ' steps, ' + core.span(e.seconds) + (e.cut ? ', cut' : '') + (e.run_short ? ', not whole' : '') : 'no stored path')));
       if (e.trouble) b.style.boxShadow = 'inset 3px 0 0 ' + SEV[e.trouble]; b.type = 'button'; b.addEventListener('click', () => { for (const o of $('list').querySelectorAll('.on')) o.classList.remove('on'); b.classList.add('on'); startReplay(e.corr, e.lane); }); return el('li', null, b);
     }), ...(note ? [el('li', 'muted', note)] : []));
   } catch (e) { if (seq === listSeq) { problem('list', 'Exchanges could not be read: ' + e.message); $('list').replaceChildren(); } }

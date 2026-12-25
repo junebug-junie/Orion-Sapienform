@@ -1241,6 +1241,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_FOCUS_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_FOCUS_ENABLED"
     )
+    # A curiosity run that began from a reverie question may end in one card for Juniper, at most one a day
+    # (scripts/curiosity_ask_juniper.py). Off = no run is told it can ask and no card opens; answers to cards
+    # already opened still come back.
+    HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
+    )
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it
@@ -1993,6 +1999,12 @@ class Settings(BaseSettings):
     # Production sets this to the Hermes Pi's address.
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
+    )
+    # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
+    # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
+    # for GET /api/embodiment/camera.jpg and /nav.
+    HUB_BODY_RETINA_URL: str = Field(
+        default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
     )
 
     @model_validator(mode="after")

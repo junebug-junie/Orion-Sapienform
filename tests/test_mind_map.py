@@ -116,6 +116,9 @@ def test_feeds_are_derived_and_a_taken_kind_leaves_its_organ():
     assert len(of) == len(m.feeds)
     assert of["attention_row"].part == "thought" and of["metacog_observation"].part == "organs"
     assert of["reverie_chain"].retired == "2026-11-24" and of["reverie_question"].retired is None
+    # Understanding stores each picture in its table, and Temporal Self hears of it by an event of the same name: one light, not two.
+    assert of["understanding_version"].table == "understanding_version" and of["understanding_version"].kind is None
+    assert "understanding_version" in yaml.safe_load((REPO / mm.ORGANS).read_text())["organs"]["understanding"]["temporal_sources"]
     assert of["orion_biometrics_cluster"].writer == "sql-writer" and of["prediction_weather_hourly"].at == "fetched_at"
 
 

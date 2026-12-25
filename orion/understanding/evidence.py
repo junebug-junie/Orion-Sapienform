@@ -81,6 +81,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "visual_run": _NONE,  # renders as "visual run" until issue #3892 gives it words
     "embodied_action": EvidenceRule("template", ("status",)),
     "embodied_body_event": EvidenceRule("template", ("kind",)),
+    "embodied_roam": EvidenceRule("template", ("ended_reason",)),
     # body and reliability
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
@@ -106,6 +107,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
+    "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "reverie_chain", "expectation_verdict",  # retired
 })
 

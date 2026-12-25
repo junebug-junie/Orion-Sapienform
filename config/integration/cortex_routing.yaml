@@ -96,6 +96,13 @@ bypass:
     ref: "#4781"
     decided_by: "juniper, by merging PR #4781 (the spec names this entry)"
     decided_on: "2026-12-09"
+  services/orion-body-roam/app/clients.py:
+    rails: [http_model]
+    status: decided
+    reason: "Body car free roam planner: every 3 s it asks Kev one typed choice among at most five directions (and, once per intent wording, which detector word the intent means), with a 2 s timeout, while the car is moving. A cortex bus round-trip cannot fit inside that. Kev answers a choice with probabilities, not prose, so there is no text to trace; every answer is stored whole as a body_roam_decision row with the options it chose from. The same file calls the vision hosts on athena (caption, detect, embed) for the car frame. All local; nothing leaves the mesh. Fails safe: a timeout or off-contract answer sends no steer and the Pi's reflex keeps driving."
+    ref: "docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md"
+    decided_by: "juniper (her build request of 2026-12-25; the spec names this entry's path)"
+    decided_on: "2026-12-25"
 
   # --- unreviewed: inside cortex-orch, but skipping cortex-exec
   services/orion-cortex-orch/app/decision_router.py:

@@ -225,6 +225,13 @@ def guidance_for(status: str, reason: str, *, retry_after_s: Optional[float] = N
     if word == "too_soon":
         wait = _secs(retry_after_s) if retry_after_s is not None else "3 s"
         return f"Wait {wait}. Then choose again."
+    # Free roam (spec 2026-12-25): after Juniper's STOP or a remote takeover the car holds Orion's single moves.
+    if word == "held_after_stopped_by_juniper":
+        return ("Juniper pressed STOP, so the car holds my moves. It moves for me again after she starts a roam, "
+                "jogs the car, or opens a new window. Do not ask again until then.")
+    if word == "held_after_rc_takeover":
+        return ("Juniper took over with the remote, so the car holds my moves. It moves for me again after she "
+                "starts a roam, jogs the car, or opens a new window. Do not ask again until then.")
     if word in ("lease_ended", "lease_expired", "lease_moves_used", "lease_unknown"):
         return "The session is over. Juniper arms a new one at the car."
     if word == "request_stale":

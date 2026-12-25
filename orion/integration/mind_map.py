@@ -187,6 +187,8 @@ def build_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
     retired = {k: str((v or {}).get("last") or "") for k, v in (raw.get("retired_kinds") or {}).items()}
     writer_of = table_writers(writers)
     taken = {k for s in (raw.get("parts") or {}).values() for k in (s or {}).get("kinds") or []}
+    # A kind with the name of a table on the map is that table's own row told again (understanding_version): the table has them all.
+    taken |= {t for s in (raw.get("parts") or {}).values() for t in (s or {}).get("tables") or {}}
     feeds: list[Feed] = []
 
     def sky(kind: str, part: str) -> Feed:

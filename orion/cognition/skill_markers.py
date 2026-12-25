@@ -45,12 +45,15 @@ HOST_MUTATING_SKILL_MARKERS = (
 MESH_REST_SKILL_MARKER = "skills.mesh.rest."
 # skills.exploration.commission_look.v1 puts a look on Prime's agenda (issue #5158). Only a thought of Prime may use it.
 COMMISSION_LOOK_SKILL_MARKER = "skills.exploration.commission_look"
+# skills.exploration.commission_work.v1 starts an investigation or a review for Prime (issue #5159, step 7b). The same rule.
+COMMISSION_WORK_SKILL_MARKER = "skills.exploration.commission_work"
 # skills.integration.measure.v1 starts about a CPU-hour of work (issue #3296): it must never be offered as a read-only probe.
 INTEGRATION_MEASURE_SKILL_MARKER = "skills.integration.measure"
 STATE_CHANGING_SKILL_MARKERS = (
     "compose_service_bringup",
     MESH_REST_SKILL_MARKER,
     COMMISSION_LOOK_SKILL_MARKER,
+    COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
 )
 
@@ -60,6 +63,9 @@ STATE_CHANGING_SKILL_MARKERS = (
 # defaults to read_only, and the daily selector offers read-only skills as
 # probes: without this marker the move would be offered as a probe.
 BODY_MOVE_SKILL_MARKER = "skills.body.traverse"
+# Free roam (spec 2026-12-25): skills.body.roam.v1 starts, stops or re-aims a roam of the car. Like the
+# single move it turns real wheels, so it is never offered as a read-only probe. Not a substring of the read.
+BODY_ROAM_SKILL_MARKER = "skills.body.roam"
 
 # ACTUATING: acts outward without mutating the host. render_scene spends GPU
 # watts on circe and persists a new image through orion-thought's chain; it is
@@ -69,10 +75,12 @@ ACTUATING_SKILL_MARKERS = (
     "notify",
     "render_scene",
     BODY_MOVE_SKILL_MARKER,
+    BODY_ROAM_SKILL_MARKER,
 )
 
 
 def is_body_move_skill(skill_id: str) -> bool:
-    """True for the body move verb. Used for the opt-in flag and the family."""
+    """True for a verb that drives the car: the single move and the roam. Used for the opt-in flag."""
 
-    return BODY_MOVE_SKILL_MARKER in str(skill_id or "").lower()
+    sid = str(skill_id or "").lower()
+    return BODY_MOVE_SKILL_MARKER in sid or BODY_ROAM_SKILL_MARKER in sid

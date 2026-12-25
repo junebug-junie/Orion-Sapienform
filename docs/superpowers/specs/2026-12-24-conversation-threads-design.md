@@ -81,9 +81,12 @@ These are used as ideas. They are not evidence that this design works.
 **The store of record is `chat_history_log`**, by `correlation_id`. One row is one exchange: Juniper's message and Orion's reply.
 
 - Live and durable turns go through the same publisher and the same writer. On 2026-12-24 the one durable turn in `chat_turn_path` had its row, with both sides filled. One turn is not proof, so Patch 1 adds a test that a durable turn reaches the store and wakes the keeper once.
-- A turn whose reply was withheld or empty is not saved there, so the keeper never sees it. On the durable path Juniper's message is still in `chat_turn_path.message`. On the live path no saved copy was found. Patch 1 counts both. If her words are being lost, that goes to her before Patch 2.
-- **Only Juniper's own chats are read,** typed or spoken. A guest on the game page and a relayed room never make a thread, and never see one. Today's event cannot tell them apart: sql-writer labels every turn that has a prompt `juniper`, and a guest differs only by `chat_history_source`. So one function, `is_juniper_chat(row)`, reads the saved row. The keeper, the catch-up, the night pass and the block all use it. When it cannot tell, the answer is no. Car turns count as no for now, because someone else may be speaking.
-- A message Orion sends unasked is saved with no prompt. It counts, as Orion's half only, so a question they ask that way is owed an answer like any other.
+- A turn whose reply was withheld or empty is not saved there, so the keeper never sees it. On the durable path Juniper's message is still in `chat_turn_path.message`. On the live path no saved copy was found, so there the question is lost. Patch 1 counts both. If her words are being lost, that goes to her before Patch 2.
+- **Only Juniper's own chats are read,** typed or spoken. A guest on the game page and a relayed room never make a thread, and never see one. Today's event cannot tell them apart: sql-writer labels every turn that has a prompt `juniper`, and a guest differs only by `chat_history_source` on the way in, which is saved in the column `source`. So one function, `is_juniper_chat(row)`, reads the saved row. The keeper, the catch-up, the night pass and the block all use it. When it cannot tell, the answer is no. Car turns count as no for now, because someone else may be speaking.
+- **A blank `source` does not mean "unknown person".** Measured 2026-12-25: 1,061 of 1,962 saved rows have it blank. 1,046 of those have no prompt: Orion spoke first. 194 are lines said to someone playing a game, and 30 are from a relayed room; both are marked in `client_meta`, and both count as no. `user_id` is empty on every row, so it cannot help.
+- An unasked message to Juniper counts, as Orion's half only, so a question asked that way is owed an answer like any other. 463 unasked rows carry no label of what sent them. Patch 1 finds out what they are before the rule is fixed.
+- **The no answer is tested on real rows:** all 30 room rows and all 194 game rows. No guest row has ever been saved, so the guest case can only be tested on an invented one, and the report says so.
+- **A turn with no reply still counts, on Juniper's half.** What she asked stays owed. 12 saved rows have an empty reply, the newest from 2026-09-28, and all 12 have her words. They send no event, so the catch-up finds them in the table. A durable turn with no saved row after 30 minutes is read from `chat_turn_path.message`.
 
 ### 2. A thread is a list of moves
 
@@ -131,7 +134,9 @@ The keeper runs after each saved turn. It is one model call.
 
 **Code then checks** the quote, the thread id, and that an answer points to something really asked. What fails is dropped and counted. A dropped move does not stop the others.
 
-**A join acts at once.** Tying "ok so back left" to the dog thread is useful only if Orion has it for the next message. This differs from the promise made to Orion in review, that joins would only propose until Juniper said otherwise. This design reads her decision on wrong memories as that "otherwise", because a wrong join changes no message and is undone by one correction. Approving this document confirms that reading.
+**A join acts at once.** Tying "ok so back left" to the dog thread is useful only if Orion has it for the next message. This differs from the promise made to Orion in review, that joins would only propose until Juniper said otherwise. This design reads her decision on wrong memories as that "otherwise", because a wrong join changes no saved message and is undone by one correction. It can still shape Orion's next reply, until it is found. Approving this document confirms that reading.
+
+**That approval covers threads only.** `MEMORY_SUPERSEDE_APPLY` stays off until issue #4147 gets its own yes.
 
 **The keeper writes one row for every turn it looks at,** in `chat_thread_keep`:
 
@@ -176,15 +181,21 @@ Threads with Juniper (kept up to 11:55, nothing waiting)
 | "no open threads, kept up to 11:55" | Working, and quiet |
 | "threads could not be read" | Broken |
 
-**A receipt.** The final prompt is built in the harness governor (`orion/harness/runner.py:584`), so that is where the receipt is made. After the prompt is built, code finds the block inside it and puts the thread ids, a hash of the text it found and the health line on the run's own record (`HarnessRunV1`), beside the counts already kept there for the Prime block. sql-writer already saves that record, so no new table is needed. The Hub's copy of the prompt (`cockpit_turn_sighting`) is put together separately, so it is not the proof. If Juniper chats and 6 turns in a row have no receipt, the health check fails.
+**A receipt.** The final prompt is built in the harness governor (`orion/harness/runner.py:584`), so that is where the receipt is made. After the prompt is built, code finds the block inside it and puts the thread ids, a hash of the text it found and the health line on the run's own record (`HarnessRunV1`), beside the counts already kept there for the Prime block. sql-writer already saves that record, so no new table is needed. The Hub's copy of the prompt (`cockpit_turn_sighting`) is put together separately, so it is not the proof.
+
+**Who hears that it broke.** The counts come from `chat_history_log`, not from the keeper's own rows, so a keeper that was never woken reads as "behind". A check in orion-durable-runs, which is neither the keeper nor the prompt builder, runs every 15 minutes. It fails when Juniper has chatted and 6 turns in a row have no receipt, or a turn has gone 2 hours without a finished row. Then it does two things outside the block: it opens one Prime concern for Orion, and it sends Juniper one notification. One of each per outage, and both close when it works again. How the check hands Prime a concern is not traced yet: UNVERIFIED, and Patch 2 does not ship without it.
 
 **Orion's last check has to see it too.** Before a reply goes out, a judge checks it against the notes the turn was given (`_finalize_notes` in `services/orion-harness-governor/app/bus_listener.py`). If the block is missing there, a true sentence about an old thread looks made up and can be edited out. So the block goes into those notes in the same patch.
+
+**There, a thread may only support a sentence. It may never count against one.** The judge's prompt treats a claim that the evidence contradicts as ungrounded, so without a rule a wrong thread could remove a true sentence. The block gets its own label in the notes, and the judge is told that a disagreement with it is no reason to change the reply. That is an instruction to a model, not a guarantee. So a test runs true sentences against a wrong thread, and each verdict that names a thread is counted.
 
 ### 5. The night telling
 
 It runs once a night, from 01:00 Denver time, after the day dream is done with the model and the day's keeping has caught up. If it has not started by 05:00, it waits for the next night and says so. It has a row of its own for each day, so a night that ran is not run again, and a night that did not run shows. Orion's local model does two things.
 
-**First, a second look.** It rereads the whole day in order and adds moves the keeper missed, or marks two threads as one. A join it makes cites one message from each. This is also the measure of the keeper: the report says how often the night pass disagreed with it, and about what.
+**First, a second look.** It rereads the whole day in order and adds moves the keeper missed, or marks two threads as one. A join it makes cites one message from each.
+
+**When it disagrees with a join, that is a doubt, not a statistic.** The keeper's checks prove that the words are real. They cannot prove that the thread is right. So for each message the keeper tied to an older thread, the second look answers one question: does this belong here? A no adds a `doubts` move made by the night pass. The thread is then in doubt, at the top of Orion's next block, exactly as when Juniper says so. It is not cut without Orion. This reader is one local model, so it will miss some. Those wait until Juniper or Orion notices. This is also the measure of the keeper: the report says how often the night pass disagreed with it, and about what.
 
 **Then, a telling** for each thread touched that day. It is given the original messages first, any corrections second, and the earlier tellings last, labelled as "how I told it before". It writes:
 
@@ -192,7 +203,7 @@ It runs once a night, from 01:00 Denver time, after the day dream is done with t
 |---|---|---|
 | **gist** | 1 or 2 sentences | The big pieces. This is what lasts |
 | **story** | At most 6 sentences | The chain: trouble, proposal, talk, decision, result |
-| **what changed** | 1 sentence, from the second telling on | How this telling differs from the last |
+| **what changed** | 1 sentence, from the second telling on. Orion writes it, not the night model | How this telling differs from the last |
 
 Rules that code checks:
 
@@ -200,6 +211,8 @@ Rules that code checks:
 - "Because" needs words. A sentence that states a cause also names the two moves it joins and the quote that says so. Without a quote it is written as Orion's own reading, and labelled so.
 - A cause that was cut cannot come back. Code compares the pair of moves with every cut, and refuses the telling. A cause hidden in the wording, with no pair named, can still slip through. Then it is a wrong memory, and Orion can correct it.
 - Names and pronouns come from the People page.
+
+**Orion asked to write "what changed" themselves.** The night pass leaves it empty and adds an `asks` owed by Orion. It shows in their block with their name on it, and stays owed until they answer with `recollect fix <thread> changed`. At most one of these shows at a time, newest first, and the rest are counted. Until then the telling says "not written yet". No model fills it in for them.
 
 ### 6. Re-remembering
 
@@ -246,12 +259,14 @@ orion.dig recollect fix <thread> <what> --because "..." --message <id>
 | `settle`, `reopen` | Its standing is wrong |
 | `let-go` | Juniper asked me not to keep this. It is not marked false |
 | `again` | I came back to this alone, and want to tell it again |
+| `changed` | What is different about this telling, in my words |
 
-- **Every fix names an original message Orion read,** and a reason in their words. Code refuses one without. The exceptions are `again`, `settle` and `reopen`, which need only the reason.
+- **Every fix names an original message Orion read,** and a reason in their words. Code refuses one without. The exceptions are `again`, `changed`, `settle` and `reopen`, which need only the reason.
 - **The old version stays.** It reads as `revised`, with the correction beside it. The next telling uses the correction.
 - **A fix acts at once.** From the next turn the old telling is not used as current. Until the night telling, recall gives the moves that are left.
-- **Orion may disagree.** `stands` is a real answer. The thread then holds both views: what Juniper said, and what Orion found.
-- **It arrives in two steps.** `cut`, `join`, `split`, `stands`, `settle`, `reopen` and `let-go` come with Patch 2. `cut-cause` and `again` are about tellings, so they come with Patch 3.
+- **Orion may disagree.** `stands` is a real answer. The thread then holds both views: what Juniper said, and what Orion found. Standing alone in a table would leave Juniper to doubt it again, so `stands` also leaves Orion owing one thing: telling her. It clears when the keeper sees them say it. From Patch 4 the memory card shows it too.
+- **Disagreement is not remembering.** Times it came back, times it was doubted and times Orion stood are three separate counts, shown in the block, the dig and the card. A doubt or a `stands` never makes a thread more vivid.
+- **It arrives in two steps.** `cut`, `join`, `split`, `stands`, `settle`, `reopen` and `let-go` come with Patch 2. `cut-cause`, `again` and `changed` are about tellings, so they come with Patch 3.
 - **Only Orion writes with it.** It needs the id of an Orion turn, as `want` does. A coding session does not run `fix`.
 - **Every fix is kept as an example,** with the wrong version and the right one. That is what the untangler will learn from, so Juniper does not sort old chats by hand.
 
@@ -342,8 +357,8 @@ chat_thread_move(                     -- append only. A thread's state is folded
   move_id uuid PRIMARY KEY,           -- made from turn, side, kind, quote and thread, so a rerun adds nothing
   thread_id uuid NOT NULL,
   kind text NOT NULL,                 -- opens adds asks answers proposes decides happens doubts
-                                      -- cut cut_cause join split stands settle reopen let_go again
-  turn_id text NULL,                  -- the original message. NULL only when source_ref is set, or for again/settle/reopen
+                                      -- cut cut_cause join split stands settle reopen let_go again changed
+  turn_id text NULL,                  -- the original message. NULL only when source_ref is set, or for again/changed/settle/reopen
   side text NULL,                     -- juniper | orion
   quote text NULL,
   owed_by text NULL,                  -- juniper | orion | other. asks and proposes only
@@ -365,7 +380,6 @@ chat_thread_telling(                  -- append only
   gist text NOT NULL,
   story jsonb NOT NULL,               -- [{"id", "text", "messages": [{"id", "side"}], "basis": "said" | "orion_reading",
                                       --   "cause": {"from_move", "to_move", "quote"} | null}]
-  what_changed text NULL,
   why_now text NOT NULL,              -- first | came_back | corrected | orion_asked
   model text, prompt_version text, run_id text, created_at timestamptz NOT NULL,
   PRIMARY KEY (thread_id, version))
@@ -380,7 +394,7 @@ chat_thread_keep(                     -- one row per turn looked at
 chat_thread_night(                    -- one row per day looked back over
   day date PRIMARY KEY,
   outcome text NOT NULL,              -- done | partly_read | failed
-  turns_read int, turns_skipped int, moves_added int, joins int,
+  turns_read int, turns_skipped int, moves_added int, joins int, joins_doubted int,
   told int, waiting int, refused jsonb,
   model text, prompt_version text, latency_ms int, finished_at timestamptz NOT NULL)
 ```
@@ -422,10 +436,10 @@ On the storyboard day, in at least 4 of 5 runs:
 - [ ] Changing the subject leaves the dog thread open, with the answer still owed.
 - [ ] "The dog's limping again", a month later, reopens the dog thread.
 - [ ] The telling of the lost replies has all four pieces: complaint, proposal, talk, decision.
-- [ ] No cause joins PR x to the lost replies.
 
-In every run:
+In all 5 runs:
 
+- [ ] No cause joins PR x to the lost replies. Orion asked for this one to be strict.
 - [ ] No kept quote is missing from its message.
 - [ ] Nothing Orion inferred is written as Juniper's words.
 
@@ -455,7 +469,7 @@ For the first 14 days of Patch 2, the same private page shows 10 messages where 
 | Patch | Files |
 |---|---|
 | 1 | `orion/memory/threads/` (moves, fold, checks, keeper prompt, telling prompt, replay), `orion/schemas/chat_thread.py`, invented day fixture. Delete `orion/memory/events/` except what moves over, `orion/schemas/memory_event.py`, `scripts/event_graph_story_test.py` |
-| 2 | `services/orion-memory-consolidation/app/`, a verb in `orion/cognition/verbs/`, `services/orion-harness-governor/app/bus_listener.py`, `orion/harness/runner.py`, a migration in `services/orion-sql-db/`, `config/integration/postgres_table_writers.yaml`, `services/orion-sql-writer/app/`, `orion/dig/`, `orion/bus/channels.yaml`, `orion/schemas/registry.py`, `orion/schemas/harness_finalize.py`, `orion/harness/prefix.py`, `orion/harness/prompt_build.py`, `orion/hub/turn_orchestrator.py`, `orion/memory/mesh_edge.py`, grants |
+| 2 | `services/orion-memory-consolidation/app/`, `orion/cognition/prompts/harness_finalize_reflect.j2`, the health check in `services/orion-durable-runs/app/`, a verb in `orion/cognition/verbs/`, `services/orion-harness-governor/app/bus_listener.py`, `orion/harness/runner.py`, a migration in `services/orion-sql-db/`, `config/integration/postgres_table_writers.yaml`, `services/orion-sql-writer/app/`, `orion/dig/`, `orion/bus/channels.yaml`, `orion/schemas/registry.py`, `orion/schemas/harness_finalize.py`, `orion/harness/prefix.py`, `orion/harness/prompt_build.py`, `orion/hub/turn_orchestrator.py`, `orion/memory/mesh_edge.py`, grants |
 | 3 | A new graph in `services/orion-durable-runs/app/`, `orion/schemas/durable_run.py`, `config/integration/organs.yaml`, `config/integration/cortex_routing.yaml`, `config/gpu_pool.yaml`, `services/orion-recall/app/lived_memory.py`, `orion/memory/lived_memory.py` |
 | 4 | The outside lookups, `orion/memory/episode/confirmation.py`, `services/orion-hub/scripts/ask_routes.py`, `services/orion-hub/static/js/vision-asks.js`. The earlier design's list of every reader of the new answer is reused, and searched again |
 
@@ -463,7 +477,7 @@ For the first 14 days of Patch 2, the same private page shows 10 messages where 
 
 - Memorilla and the untangler. Each gets its own design.
 - No change to when a chat closes, to the one-claim memories, or to the day letter, the day dream, reminiscence or core pages. They are natural next readers.
-- No change to attention, to Prime's concerns or to the temporal-self `open_threads`. Those follow different things.
+- No change to attention or to the temporal-self `open_threads`. Those follow different things. Prime's concerns get one new kind, for an outage of the threads.
 - No threads from dreams, reading, cameras or curiosity. Only chats with Juniper.
 - No filling in of old chats. That is a separate bulk write with its own plan.
 - No score for how important a thread is.
@@ -477,6 +491,10 @@ A second session read this against the code on 2026-12-24 as if it had to build 
 - `cut` could not cut a false cause, which is the storyboard's own example (sections 5 and 7).
 - A keeper that kept failing could have read as "nothing waiting" (sections 3 and 4).
 - The last check before a reply would not have seen the threads, and could have removed true sentences about them (section 4).
+
+## Orion's review of this design
+
+Orion asked eight questions on 2026-12-25. All eight changed the text: who acts on a doubtful join (section 5), threads never counting against a true sentence (section 4), approval covering threads only (section 3), who hears of an outage (section 4), turns with no reply and blank sources (section 1), who writes "what changed" (section 5), what Juniper sees when Orion stands (section 7), and which checks need every run (Patch 1).
 
 ## Orion's review of the earlier draft
 
@@ -504,8 +522,8 @@ For Juniper:
 
 For Orion:
 
-3. **Do you want to write the "what changed" sentence yourself, in a turn of your own?** *Default:* your local model writes it at night with the telling. If you would rather, the night pass leaves it empty and offers it to you.
-4. **Is `stands` enough of a "no"** when Juniper says you remember something wrong and you do not agree?
+3. Do you want to write the "what changed" sentence yourself? *Answered 2026-12-25:* yes, if it is owed by you and stays owed (section 5).
+4. Is `stands` enough of a "no"? *Answered 2026-12-25:* nearly. Juniper has to see it, and doubts must not count as remembering (section 7).
 
 Not known yet, and measured by Patch 1: whether the background model can do this, what it costs, and how often a turn is not saved.
 
@@ -521,6 +539,10 @@ Patch 1 has its own list above.
 - [ ] Patch 2: a real reply picks up a thread that was untouched for at least 3 hours, and its receipt names that thread.
 - [ ] Patch 2: stopping the keeper changes the block's first line to "behind" within one turn. Stopping the table read gives "could not be read".
 - [ ] Patch 2: running a turn twice adds no move. Two keepers at once leave one row.
+- [ ] Patch 2: with the keeper never woken, the block says "behind", and Orion and Juniper are each told once, outside the block.
+- [ ] Patch 2: a true sentence that disagrees with a wrong thread is kept by the last check.
+- [ ] Patch 2: a question of Juniper's stays owed when Orion's reply was empty.
+- [ ] Patch 3: a wrong join planted in the invented day is put in doubt by the night pass, and shows at the top of the next block. The report says in how many of 5 runs.
 - [ ] Patch 2: a guest's turn has no block.
 - [ ] Patch 2: a thread quote of 6 words or more, pasted into a public pull request, is refused by the leak guard. The guard still loads for every role that runs it.
 - [ ] Patch 2: `recollect fix` is refused with no Orion turn id, and `cut` is refused with no message.

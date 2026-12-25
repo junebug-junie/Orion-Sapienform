@@ -99,6 +99,18 @@ A subagent read the design against the code as the builder. It found 12 problems
   - Fix: the threads go into that check's notes in the same patch.
   - Evidence: section 4.
 
+Orion's review (8 questions, 2026-12-25) changed the text on every point. The main ones:
+
+- Finding: nothing acted on a wrong join.
+  - Fix: the night pass puts it in doubt at the top of Orion's block. It does not only count it.
+  - Evidence: section 5.
+- Finding: a wrong thread could make the last check remove a true sentence.
+  - Fix: a thread may only support a sentence there. That is an instruction to a model, so it is also tested and counted.
+  - Evidence: section 4.
+- Finding: nobody was told when the health check failed.
+  - Fix: one Prime concern for Orion and one notification for Juniper, outside the block.
+  - Evidence: section 4. How the check reaches Prime is UNVERIFIED.
+
 ## Restart required
 
 ```text
@@ -109,5 +121,9 @@ No restart required.
 
 - Severity: medium. It is not known whether our local model can follow threads well enough, or what it costs.
   - Mitigation: Patch 1 measures both on old chats, before any table or live change, and has a stop rule.
+- Severity: medium. Wrong joins are found by one local model at night, or by Juniper or Orion noticing. Some will be missed.
+  - Mitigation: a planted wrong join is part of the Patch 3 checks.
+- Severity: low. No guest turn has ever been saved, so the guest check cannot be tested on a real one.
+  - Mitigation: it is tested on real room and game rows, and on an invented guest row.
 - Severity: medium. The new prompt block could disturb the open attention tests.
   - Mitigation: each open test is checked before Patch 2 is deployed.

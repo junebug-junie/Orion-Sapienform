@@ -193,6 +193,13 @@ def test_it_waits_for_a_seat_and_asks_again_after_a_recall():
     assert ask.models == {"local.gguf": 2} and ask.calls["seat_taken_back"] == 1
 
 
+def test_a_gateway_that_restarts_is_waited_for_and_uses_up_no_try():
+    naps = []
+    with LeasedAsk("metacog", open_lane=Pool([LaneCallError("transport ConnectError: refused")], [said("one")]), sleep=naps.append) as ask:
+        assert ask("p", OPTIONS).text == "one"
+    assert naps == [60.0] and ask.calls["gateway_away"] == 1
+
+
 def test_it_gives_up_when_the_waiting_is_used_up():
     clock = iter(range(0, 100_000, 100))
     ask = LeasedAsk("metacog", wait_sec=250, open_lane=Pool(*[LaneUnavailable("hot")] * 9), sleep=lambda s: None, clock=lambda: next(clock))

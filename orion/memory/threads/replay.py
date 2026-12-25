@@ -260,7 +260,7 @@ class LeasedAsk:
                 raise GaveUp(f"no seat on {self.lane_name} after waiting {self.waited / 60:.0f} minutes")
             began, stack = self.clock(), contextlib.ExitStack()
             try:
-                self._lane = stack.enter_context((self._open or operator_lane_sync)(self.lane_name, holder=self.holder, queue_wait_sec=max(30.0, min(left, 1800.0))))
+                self._lane = stack.enter_context((self._open or operator_lane_sync)(self.lane_name, holder=self.holder, queue_wait_sec=max(30.0, left)))
                 self._stack = stack
             except LaneUnavailable as exc:
                 self.calls["seat_refused"] += 1
@@ -306,8 +306,9 @@ class LeasedAsk:
                 continue
             except LaneCallError as exc:
                 text = f"{exc} {exc.body}"       # it can quote the prompt, so only our own words leave here
-                if exc.status == 503:
-                    self.calls["refused"] += 1
+                gone = exc.status is None and "Timeout" not in str(exc)      # the gateway itself is away, a restart for example: no model was asked
+                if exc.status == 503 or gone:
+                    self.calls["gateway_away" if gone else "refused"] += 1
                     self.release()
                     if self.waited >= self.wait_sec:
                         raise GaveUp("the gateway kept refusing") from None

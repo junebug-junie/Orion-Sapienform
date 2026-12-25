@@ -1,4 +1,5 @@
-"""orion-explorer settings. Behaviour flags default ON (they are the rollback lever, not the rollout gate)."""
+"""orion-explorer settings. Behaviour flags default ON (they are the rollback lever, not the rollout gate). EXPLORER_WORDS_ENABLED is the exception:
+Juniper asked for it to be built and left off (2026-12-24)."""
 
 from __future__ import annotations
 
@@ -36,6 +37,9 @@ class Settings(BaseSettings):
     # Sentinel looks make no finding while this is true. An organ look may still start from one.
     scouts_shadow: bool = Field(True, alias="SCOUTS_SHADOW")
     candidates_enabled: bool = Field(True, alias="EXPLORER_CANDIDATES_ENABLED")
+    # What a model that picks a next step reads of a record, and GET /exploration/chain of a finding (issues #5717 and #5744). false: only the
+    # labels the chronicle holds, as before.
+    words_enabled: bool = Field(False, alias="EXPLORER_WORDS_ENABLED")
 
     pass_sec: float = Field(15.0, gt=0, alias="EXPLORER_PASS_SEC")
     workers: int = Field(1, ge=1, le=4, alias="EXPLORER_WORKERS")

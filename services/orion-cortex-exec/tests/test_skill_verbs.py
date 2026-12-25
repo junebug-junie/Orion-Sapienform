@@ -1234,6 +1234,49 @@ def test_commission_look_answers_prime_and_is_never_resolved_by_a_semantic_verb(
     assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
 
 
+def test_commission_work_answers_prime_and_is_never_resolved_by_a_semantic_verb(monkeypatch):
+    """skills.exploration.commission_work.v1 (issue #5159, step 7b)."""
+    from datetime import datetime, timezone
+
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import _plan_request_from_step_ctx, brain_reply_context_skipped
+    from app.recall_utils import delivery_safe_recall_decision
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.exploration import commission_work as cw
+    from orion.exploration.commission_look import PRIME_TRIGGER
+    from orion.schemas.exploration_commission import CommissionRequestV1
+
+    assert registry.get(cw.SKILL) is verb_adapters.CommissionWorkVerb
+    refresh_verb_activation_cache()
+    assert is_active(cw.SKILL, node_name="athena") and cw.SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+    sent = []
+
+    def post(url, body, timeout):
+        sent.append(url)
+        return {"request_id": body["request_id"], "status": "refused", "reason": "another investigation is under way"}
+
+    monkeypatch.setattr(cw.forward, "__kwdefaults__", {**cw.forward.__kwdefaults__, "post": post})
+    work = CommissionRequestV1(request_id="r1", ask="investigate", thread_id="t", question="q", finding_ids=["f"], thought_id="t",
+                               asked_at=datetime(2026, 12, 24, tzinfo=timezone.utc))
+    req = cw.plan_request(work, act_id="act_1")
+
+    def run(trigger):
+        sent_req = req.model_copy(update={"args": req.args.model_copy(update={"trigger_source": trigger})})
+        ctx = build_exec_ctx(payload_context=sent_req.context, req=sent_req, trace_id="t", parent_event_id=None, corr_id="c")
+        assert delivery_safe_recall_decision(req.args.extra["recall"], req.plan.steps, plan_verb_name=cw.SKILL)["run_recall"] is False
+        assert brain_reply_context_skipped(cw.SKILL, ctx, req.args.extra["options"])
+        step = _plan_request_from_step_ctx(sent_req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.CommissionWorkVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(PRIME_TRIGGER)
+    assert not out.ok and out.status == "refused" and len(sent) == 1 and sent[0].endswith("/exploration/commissions")
+    reply = {"ok": True, "result": {"steps": [{"result": {cw.SKILL: out.model_dump(mode="json")}}]}}
+    assert cw.result_of(reply) == ("refused", "another investigation is under way")
+    out = run("cortex-orch")
+    assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
+
+
 def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
     """orion-mind waits 20 s; the recall that the plan runner makes by default may take 60 s (issue #5158)."""
     from datetime import datetime, timezone

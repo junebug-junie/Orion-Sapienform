@@ -247,6 +247,7 @@ def test_the_arc_markers_are_the_ones_every_reader_matches():
                        decision_ref=f"{ARC_RUN_REF_PREFIX}c1", cited_at=T)
     assert all(u.citing_ref == f"{ARC_RUN_REF_PREFIX}c1{ARC_CITE_MARK}a" for u in r.uses)
     # #4120: Prime hunger + headline rate refuse every CODE_CITE_MARKS entry; output_used refuses seed only (arc counts).
+    from orion.prime.hunger import HUNGER_USED_SQL
     from orion.schemas.temporal_self import CODE_CITE_MARKS, SEED_CITE_MARK, sql_model_cite, sql_not_seed_cite
 
     assert ARC_CITE_MARK in CODE_CITE_MARKS
@@ -256,7 +257,7 @@ def test_the_arc_markers_are_the_ones_every_reader_matches():
     assert f"position('{ARC_CITE_MARK}' IN COALESCE(eu.citing_ref, '')) = 0" not in sql_not_seed_cite(
         "COALESCE(eu.citing_ref, '')")
     hunger = (REPO / "services/orion-durable-runs/app/temporal_self_store.py").read_text()
-    assert 'AND {sql_model_cite("u.citing_ref")})' in hunger
+    assert "AND {HUNGER_USED_SQL})" in hunger and HUNGER_USED_SQL == sql_model_cite("u.citing_ref")
     output_used = (REPO / "orion/grammar/output_used.py").read_text()
     assert """sql_not_seed_cite("COALESCE(eu.citing_ref, '')")""" in output_used
     assert """sql_model_cite("COALESCE(eu.citing_ref, '')")""" not in output_used

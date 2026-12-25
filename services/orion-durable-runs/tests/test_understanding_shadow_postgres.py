@@ -256,9 +256,12 @@ def test_the_switch_is_in_every_place_that_sets_it():
 
 
 def test_the_shadow_writes_only_its_own_tables():
-    """The five of Step 1a, and the one of reply outcomes (off by default). No event, no use, no act, and only Expecting's parts read the picture beside them."""
-    own = sorted(APP.glob("understanding_*.py"))
+    """The five of Step 1a, and the one of reply outcomes (off by default). No event, no use, no act. The one file that hands the picture on is
+    apart, and does nothing with its switch off."""
+    desk = APP / "understanding_picture.py"
+    own = sorted(p for p in APP.glob("understanding_*.py") if p != desk)
     assert len(own) == 7
+    assert set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)", desk.read_text())) == {"prime_picture_arm", "intent_head_start"}
     written = {t for p in own for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", p.read_text())}
     assert written == {"{table", "understanding_reply"}, "only the two _insert helpers and the reply loop build a write"
     tables = {t for p in own for t in re.findall(r"_insert\(\"(\w+)\"", p.read_text())}
@@ -266,7 +269,8 @@ def test_the_shadow_writes_only_its_own_tables():
     # Expecting's own parts: they read the claims to guess from them, and write one table more (test_expecting_postgres.py).
     expecting = {"expecting_store.py", "expecting_health.py"}
     readers = {p.name for p in APP.glob("*.py") if re.search(r"understanding_(version|claim|miss)\b", p.read_text())}
-    assert readers <= {p.name for p in own} | expecting, readers
+    # temporal_self_sources reads the versions as experiences, a kind main leaves out while the switch is off.
+    assert readers <= {p.name for p in own} | expecting | {desk.name, "temporal_self_sources.py", "main.py"}, readers
     writes = {t for name in expecting for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", (APP / name).read_text())}
     assert writes == {"understanding_miss_answer"}
     assert "publish" not in "".join(p.read_text() for p in own if p.name != "understanding_grade.py")

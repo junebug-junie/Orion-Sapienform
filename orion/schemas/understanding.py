@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 UNDERSTANDING_VERSION_KIND = "mind.understanding.v1"
 UNDERSTANDING_MISS_KIND = "mind.understanding.miss.v1"
@@ -153,6 +153,63 @@ class UnderstandingVersionV1(_RunCounts):
     # placed after the version, and a stored version never changes.
     expectation_ids: list[str] = Field(default_factory=list)
     grade_status: UnderstandingGradeStatus = "not_checked_yet"
+
+
+class UnderstandingPictureReadV1(_Forbid):
+    """GET /understanding/picture (Step 2): the picture as text, or why there is none."""
+
+    schema_version: Literal["understanding.picture.v1"] = "understanding.picture.v1"
+    usable: bool
+    reason: Optional[str] = None  # orion/understanding/picture.py PictureAbsent
+    text: Optional[str] = Field(default=None, min_length=1)
+    version_id: Optional[str] = None
+    age_sec: Optional[float] = Field(default=None, ge=0.0)
+
+    @model_validator(mode="after")
+    def _text_or_reason(self) -> "UnderstandingPictureReadV1":
+        whole = self.text and self.version_id and self.age_sec is not None and not self.reason
+        if bool(whole) != self.usable or (not self.usable and (self.text or not self.reason)):
+            raise ValueError("a usable picture has its text, version and age; any other has only a reason")
+        return self
+
+
+class PrimePictureReadV1(_Forbid):
+    """POST /understanding/prime-read (Step 1b): what one Prime thought gets of the picture. ``offered`` with no text: held
+    back. The thought knows that much, because the section is not there; no log line and no field Orion reads says it."""
+
+    schema_version: Literal["understanding.prime_read.v1"] = "understanding.prime_read.v1"
+    offered: bool
+    reason: Optional[str] = None  # why it was not offered: PictureAbsent or NotForPrime (orion/understanding/picture.py)
+    text: Optional[str] = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _reason_unless_offered(self) -> "PrimePictureReadV1":
+        if self.offered == bool(self.reason) or (self.text and not self.offered):
+            raise ValueError("a picture that is not offered has a reason and no text")
+        return self
+
+
+class PrimePictureAskV1(_Forbid):
+    thought_id: str = Field(min_length=1, max_length=200)
+
+
+class IntentHeadStartV1(_Forbid):
+    """One message of Juniper's (Step 2): did the turn start from the picture, or run Mind as before, and why."""
+
+    correlation_id: str = Field(min_length=1, max_length=200)
+    at: AwareDatetime
+    outcome: Literal["used", "fallback"]
+    reason: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    version_id: Optional[str] = None
+    picture_age_sec: Optional[float] = Field(default=None, ge=0.0)
+    gather_ms: float = Field(ge=0.0)  # reading the picture and Prime's block
+    mind_ms: Optional[float] = Field(default=None, ge=0.0)  # the Mind run a fallback still did
+
+    @model_validator(mode="after")
+    def _named_fallback(self) -> "IntentHeadStartV1":
+        if (self.outcome == "fallback") != bool(self.reason):
+            raise ValueError("a fallback names its reason, and only a fallback has one")
+        return self
 
 
 class UnderstandingMissV1(_RunCounts):

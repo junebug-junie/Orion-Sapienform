@@ -116,6 +116,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Whether a winning thought was offered to Orion. The last four are empty for a held-back win.",
     ),
     Experiment(
+        "prime_picture_holdback",
+        ("services/orion-durable-runs/app/understanding_picture.py:PictureDesk.__init__",),
+        {"prime_picture_arm": ("arm",)},
+        {},
+        "Whether Prime read the standing picture in this thought or its last reading (PR #5924, built off). Orion's login has no right to the "
+        "table at all. A hint is left: a shown picture makes the prompt longer, and llm_call_usage and bus_tract show sizes.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},

@@ -50,6 +50,7 @@ One read-only route in orion-durable-runs.
 - `services/orion-durable-runs/app/main.py`: covers the two fields.
 - `services/orion-durable-runs/tests/test_ref_reads.py`: replica acts read alike in both fields; other acts are untouched.
 - `services/orion-durable-runs/README.md`: says so.
+- `.github/workflows/orion-durable-runs-tests.yml`: runs these tests when the view's SQL file changes.
 
 ## Schema / bus / API changes
 
@@ -72,6 +73,10 @@ pytest services/orion-durable-runs/tests/test_ref_reads.py services/orion-durabl
 After Orion's second review (one more check: the fixed sentence never prints as wake data):
 pytest services/orion-durable-runs/tests/test_ref_reads.py
 8 passed
+
+After Orion's third review (one more test: the lookup and the view name the same actors):
+pytest services/orion-durable-runs/tests/test_ref_reads.py
+9 passed
 
 Same new tests with the fix taken out: 2 failed, 6 passed
 ```
@@ -107,7 +112,7 @@ So the one import this adds works in the running image. The new route itself has
 
 - Severity: low
 - Concern: the lookup and the database view now treat the close note differently. The view shows a note unless a known word from the test is still in it. The lookup covers it always.
-- Mitigation: none in this pull request. Which rule both should follow is with Juniper.
+- Mitigation: none in this pull request. Which rule both should follow is with Juniper. The service README states both rules as they are today. A test now fails if the two stop naming the same actors.
 
 - Severity: medium
 - Concern: two covered fields may not be enough for this test. Orion asked for a field-by-field comparison of the two sides. It will not be posted, because the answer would be a key to the test.

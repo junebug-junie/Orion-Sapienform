@@ -22,6 +22,12 @@ from typing import Any, Mapping, Optional, Sequence
 from orion.embodiment.roam.trace import segment_samples
 
 THINGS_KEPT = 8
+# End reasons where the body or the operator cut the roam short. The roam act is void on these
+# (orion/grammar/body_roam_acts.py) and the now ranks them highest (orion/temporal_self/now.py).
+ROAM_CUT_REASONS = frozenset({
+    "rc_takeover", "window_closed", "camera_blind", "bus_lost", "link_lost", "uno_session_changed",
+    "estop", "fault", "runtime_restart",
+})
 
 
 def _json(v: Any) -> Any:

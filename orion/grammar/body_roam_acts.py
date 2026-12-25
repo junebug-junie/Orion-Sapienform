@@ -40,6 +40,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional
 
+from orion.embodiment.roam.experience import ROAM_CUT_REASONS
 from orion.embodiment.roam.trace import segment_samples
 from orion.grammar.acts import build_act
 from orion.grammar.body_act_build import MOTION_WITNESSED_SIGNAL, MOTOR_APPLIED_SIGNAL, TRAVERSE_VERB
@@ -63,10 +64,7 @@ ROAM_MOVED_SHIFT_PER_S = 2.0
 # Less motor time than this is too little to judge.
 ROAM_MIN_DRIVEN_S = 3.0
 # How a roam ends when something outside Orion's choice cut it. Censored, never a 0.
-CENSORED_END_REASONS = frozenset({
-    "rc_takeover", "window_closed", "camera_blind", "bus_lost", "link_lost", "uno_session_changed",
-    "estop", "fault", "runtime_restart",
-})
+CENSORED_END_REASONS = ROAM_CUT_REASONS
 VOID_NOTE_PREFIX = "void:"  # orion/grammar/promise_acts.py VOID_NOTE_PREFIX (a test pins them equal)
 
 

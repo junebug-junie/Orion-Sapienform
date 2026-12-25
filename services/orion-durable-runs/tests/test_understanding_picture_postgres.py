@@ -242,7 +242,7 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
 
     async def scenario(pool):
         await reaching(pool)
-        await apply(pool, "personality_choice_v1")
+        await apply(pool, "personality_graph_v1", "personality_choice_v1")
         await rows(pool, "UPDATE understanding_claim SET concern_id = 'a' RETURNING claim_id")
         for i, (draw, picked, other) in enumerate([(0.9, "a", "b"), (0.9, "b", "a"), (0.1, "b", "a")]):
             await desk(pool, draw=draw).for_prime(f"prime_thought:{i}")

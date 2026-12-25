@@ -53,6 +53,7 @@ on:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   mind-reactions-and-feeling:
@@ -60,7 +61,10 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16-alpine
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: mindtest

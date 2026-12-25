@@ -103,6 +103,18 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
+After the fixes of 2026-12-25:
+
+```text
+orion-durable-runs, whole suite, throwaway Postgres: 2178 passed, 3 skipped (before the two-hour change, which it does not use)
+orion/{attention,feeling,understanding,temporal_self,prime} and orion/substrate/tests: 3800 passed, 57 skipped (the same)
+Reactions, feeling and the removal check, after that change: 73 passed
+orion-substrate-runtime, the attention and broadcast tests: 76 passed, 1 skipped, 2 failed. The same 2 fail without this change.
+All 62 steps of orion-static-gates.yml: one failed, on the image of the new workflow's Postgres. It now uses the repo's own copy.
+```
+
+As built, on 2026-12-24:
+
 ```text
 New tests in a clean Python environment, as the new workflow installs it: 29 + 7 + 4 passed
 Shared code (attention, feeling, understanding, prime, reverie, temporal self, day letter, role files): 2670 passed
@@ -199,6 +211,6 @@ None for the switches: they are off. Merging and pulling deploys the services th
 
 ## PR link
 
-None yet. Opening one needs Juniper's yes.
+This one. Juniper said yes on 2026-12-25 to one draft PR for each part that passed review.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

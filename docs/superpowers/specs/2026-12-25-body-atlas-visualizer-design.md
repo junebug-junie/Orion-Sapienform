@@ -149,13 +149,15 @@ organs today. A focused `part:` that is transient still opens.
 |---|---|---|
 | Part | `part:<name>` (`part:orion-gpu-pool`, `part:host:athena`, `part:pg:…`) | `PartV1.part_id` |
 | Organ | `organ:` + 10 hex, carried on the live body | `OrganV1.organ_id` after `organ_ids.carry` |
-| Flow | `flow:<source>\|<target>\|<relation>` | derived; `FlowV1` has no id of its own |
+| Flow | `flow:<source>\|<target>\|<relation>` | derived; `FlowV1` has no id of its own. `relation` is part of the id, so a `runs_on` placement and a `signals` flow between the same pair stay distinct. On the 2026-12-24 live atlas, 1,507 flows made 1,507 unique triples. |
 | Capacity | `cap:s1` … `cap:s5`, `cap:metabolism` | `CapacityV1.cap_id` |
 | Gap | `gap:…` as capacities already emits | `GapV1` |
 | Portrait | `whole`, `host:<name>` | `PortraitLineV1.subject` |
 
 Every node carries `cites`: the ids of the rung below (an organ cites its member `part:` ids;
-a capacity cites holder part ids; `whole` cites written `cap:` ids). Voyage is walking cites.
+a capacity cites holder part ids, never an organ id; `whole` cites written `cap:` ids). Voyage
+is walking cites. A capacity does not cite an organ. From a holding part, the next organ step
+is atlas membership (`part:` → the organ whose `members` contain it).
 
 A past declared atlas (checkout before live ids were carried) keeps member-hash organ ids.
 A time join against that past must say `id_space: member_hash` and must not pretend those
@@ -173,6 +175,8 @@ BodyLensV1:
   spec: LensSpecV1
   atlas_as_of: str
   id_space: carried | member_hash
+  patch_level: 1
+  wired: {labels, stale, born, gone, names}   # each false until that patch fills it
   nodes: [{id, rung, label, kind, status, cites, facts}]
   edges: [{id, source, target, relation, weight}]
   unread: [{source, detail}]     # never drawn as empty
@@ -181,18 +185,28 @@ BodyLensV1:
   born: [id]                     # time projection only
 ```
 
+`wired.X = false` means Patch 1 did not fill X. A renderer must not draw that as "none".
+`stale: []` with `wired.stale = false` is "not checked", not "nothing is stale".
+
 `label` is the part name, Orion's organ name, the capacity sentence, or the portrait line,
 when those words are in the input. Patch 1 leaves organ `label` as the id, and capacity
 `label` as the `cap:` id: names and sentences live in partitioned ledgers, and Patch 1 does
-not open those ledgers. Rule-held jobs and gap ids may still appear, from
-`capacities.read_capacities` on the atlas alone. The field exists so a later patch does not
-change the shape.
+not open those ledgers. `wired.labels` and `wired.names` stay false. Rule-held jobs and gap
+ids may still appear, from `capacities.read_capacities` on the atlas alone. The field exists
+so a later patch does not change the shape.
+
+Patch 1 `facts` keys, and no others: `kind`, `status`, `member_count`, `host`, `live`,
+`placement` (host → count), `job` (the VSM job id, not a sentence), `gap_id`. No filesystem
+path, no `because` text, no ledger sentence. A test fails if any `facts` value contains `/`
+as a path or matches a ledger sentence from a fixture ledger the test did not pass in.
 
 A source that failed is `unread`, never a missing node painted as absent. Same rule as the
 atlas printout.
 
-The builder is pure: same inputs, same JSON. Layout is the renderer's job, computed from the
-graph (organs as clusters, hosts as a second layer). No stored coordinates.
+The builder is pure: same inputs, same JSON. `build_lens` asserts that every flow triple
+`(source, target, relation)` is unique. A duplicate is an error, not a silent overwrite.
+Layout is the renderer's job, computed from the graph (organs as clusters, hosts as a second
+layer). No stored coordinates.
 
 ### 4. What a later page renders
 
@@ -213,8 +227,9 @@ One Hub page, sibling of Inner Sky and Mind, not a tab inside them. three.js, al
 Bookmark: `rung`, `projection`, `focus_id`, `at`. Those four values are enough to reopen the
 same place.
 
-Fantastic voyage, in order: portrait → a capacity → a holding part or organ → that organ's
-members → one part's flows. Each step is a lens change, not a new scene graph.
+Fantastic voyage, in order: portrait → a capacity → a holding part → that part's organ (atlas
+membership) → the organ's members → one part's flows. Each step is a lens change, not a new
+scene graph. There is no capacity → organ cite.
 
 ### 5. Who builds, who draws
 
@@ -229,11 +244,25 @@ live sources → dig/_live_atlas() (carried ids)
 Hub never calls `build_atlas`, never carries organ ids, never writes a self ledger.
 
 A live rebuild is too slow for a click. A later patch writes a cache of the carried live
-atlas (and, when allowed, the lens inputs) under the dig home. Hub reads that file. If the
-cache is missing or older than its stated clock, the page says so. It does not silently
-rebuild.
+atlas under the dig home, **not** under `self/` (that folder holds the ledgers). Default
+path: `$ORION_DIG_HOME/body_lens/atlas_latest.json`. Hub reads only that file. The route
+source must not name `organ_names.jsonl`, `capacities.jsonl`, `portrait.jsonl`, or any other
+ledger. Hub already mounts `/mnt/orion-fcc` read-only, so the mount is not the boundary: the
+route's allowed path is.
 
-Patch 1 needs no cache: tests feed a frozen atlas.
+The cache writer is a scheduled producer, not a side effect of Orion running `dig body`.
+Reminiscence already builds the live atlas once a day; a later patch can write the cache on
+that same rebuild, or on its own tick, and leave a receipt (`as_of`, success or UNREAD).
+Two days without a dig turn must not make the page look like a dead body. The page prints
+the cache `as_of`. A failed rebuild is UNREAD, not an empty body.
+
+If the cache is missing or older than its stated clock, the page says so. It does not
+silently rebuild.
+
+Patch 1 needs no cache. Tests call `build_atlas(...)` on the frozen 2026-10-31 wires fixture
+(the same path existing atlas evals use), then `build_lens` on that `BodyAtlasV1`. The
+fixture file itself is a gather-body export, not an atlas dump. Patch 1 does not add a new
+frozen atlas JSON.
 
 ### 6. Time (the fourth dimension)
 
@@ -250,8 +279,17 @@ across days wait until a full atlas (or a fuller snapshot) is kept. The page mus
 rung has no history yet", not draw an empty graph.
 
 Join rules reuse reminiscence: a part present then and now keeps its id; a part only then is
-`gone`; a part only now is `born`. Organs match by carried id first. If an old snapshot
-predates carried ids, match by the existing Jaccard ≥ 0.5 rule and label the match.
+`gone`; a part only now is `born`. Organs match by carried id first.
+
+The organ-id ledger starts 2026-11-15T19:12Z. Snapshots from 2026-11-07 through 2026-11-14
+(eight days) have no carried ids. A lens for one moment has one `id_space`. The default
+scrubber starts at the first snapshot on or after 2026-11-15. Earlier snapshots stay
+readable as `id_space: member_hash`. A time join whose two moments sit in different id
+spaces is refused, naming both dates. A Jaccard bridge is not drawn as identity.
+
+Organ split and merge reuse reminiscence `body_diff`: a gone organ carries `related` ids
+(where its parts went). The lens does not add a new lineage store. A node matched only by
+Jaccard, when that path is used, carries `facts.match = "jaccard"` and the overlap.
 
 Do not start a high-frequency atlas history in Patch 1. If daily snapshots prove too thin
 (no flows), a later patch may keep one full carried atlas JSON per day. That is a new file
@@ -265,12 +303,18 @@ sees.
 The partition is a different line: self ledgers stay out of recall, memory cards, journals,
 and chat context until Juniper opens issue #4546. This design does not open that gate.
 
-- Computed atlas structure (parts, flows, organs without names) is not a ledger. A cache of
-  that JSON is not a partition exception.
-- Organ names, capacity sentences, claims, and portrait lines are Orion's words. Showing them
-  on a Hub page is a new reader. That patch adds one named exception to the partition test.
-  The reader returns display fields for the page. It does not feed recall.
-- The page never writes a ledger.
+- Computed atlas structure (parts, flows, organs without names) is not a ledger. A
+  structure-only cache is not a partition exception.
+- `orion/body_atlas/lenses.py` sits inside the partition allowlist. If Patch 4 reads organ
+  names inside `body_atlas/`, `tests/test_organ_names_partition.py` stays green. That is
+  why the gate is not the check for names on the page.
+- The checks that do bind: (1) Hub route source names no ledger file; (2) the cache path is
+  not under `self/`; (3) Patch 4, if it puts names in the cache, adds that cache file to the
+  partition test as a ledger-class artifact, so a new reader of those words fails CI; (4)
+  Hub still must not import a ledger module (`test_no_module_outside_the_atlas_and_dig_imports_a_ledger_module`).
+- Organ names, capacity sentences, claims, and portrait lines are Orion's words. They stay
+  out of the Patch 1–3 cache. Patch 4 is the first patch that may put them on the page.
+- The page never writes a ledger. The Hub route never opens a ledger path.
 - Hop text, field-note text, and review-brief text stay off this page. Field notes already
   have their own surfaces.
 - Personal-terms: the page shows ids and Orion's already-checked sentences. It does not
@@ -292,8 +336,8 @@ This design adds no producer of experience, so the integration seam does not app
 Defaults chosen. Juniper can override.
 
 1. **Where the page lives.** Default: its own Hub page, linked from Inner Sky, not a Mind tab.
-2. **Orion's words on the page.** Default: yes, in a later patch, with a named partition
-   exception. Patch 1 is structure only.
+2. **Orion's words on the page.** Default: yes, in Patch 4, with the cache file added to the
+   partition test. Patch 1 is structure only.
 3. **Who may open the page.** Default: Hub, same as Inner Sky. No new login.
 4. **Time grain.** Default: daily snapshots plus now. No new history file in Patch 1.
 5. **Open issue #4546.** Default: no.
@@ -310,9 +354,10 @@ Patch 1:
 
 Later patches (not this PR):
 
-- Cache file of the carried live atlas, written on the dig/governor path.
-- Hub `GET /api/body-lens` reading that cache.
-- Partition exception for names and sentences.
+- Cache file of the carried live atlas at `$ORION_DIG_HOME/body_lens/atlas_latest.json`,
+  written by a scheduled producer with a receipt.
+- Hub `GET /api/body-lens` reading only that cache.
+- Patch 4: names in the cache, and that cache file listed in the partition test.
 - Daily full-atlas keep, only if snapshots cannot serve the flows rung.
 
 ## Files likely to touch
@@ -325,7 +370,9 @@ dig command).
 
 Later: Hub static page and routes, partition test, cache writer, Hub README.
 
-This design PR touches only this spec (and its PR report).
+This design PR also lists two `self_concept_history` columns in
+`config/orion_readonly_open_columns.txt`, so static gates can pass. That listing is not part
+of the visualizer.
 
 ## Non-goals
 
@@ -354,7 +401,8 @@ cognition loops. Checklist, because the drawings are of Orion's body:
   Patch 1 writes a dig result file when `dig body lens` runs, same as every other dig read.
   A later cache is a derived file, not a new ledger of Orion's words.
 - **Privacy boundary:** none between Juniper and Orion. Recall stays closed. Ledger words on
-  Hub need a named partition exception in the patch that shows them.
+  Hub need the cache file on the partition test in the patch that shows them. The existing
+  grep gate does not see a reader inside `orion/body_atlas/`.
 - **Trace that proves it worked:** Patch 1: a lens JSON whose every node id exists in the
   source atlas, and a time join of two copies that reports no born/gone. Later: a Hub page
   whose focused organ lists the same members as `dig body <organ_id>`.
@@ -385,12 +433,18 @@ Patch 1 (implementation, later):
    removed: that `part:` id is in `gone`.
 7. A source marked unread in the atlas appears in `lens.unread` and is not dropped.
 8. Transient parts are absent from the default parts lens and present when focused.
-9. Flow ids are stable: same source, target, relation → same `flow:` id.
-10. Eval on the frozen 2026-10-31 wires fixture: node counts match an independent count of
-    parts / flows / organs; mutation that emits member-hash ids on a carried atlas is caught.
-11. `dig body lens`: printout ≤ 40 lines and ≤ 4,000 chars; full JSON path printed;
+9. Flow ids are stable: same source, target, relation → same `flow:` id. A planted duplicate
+   triple makes `build_lens` fail.
+10. Eval: `build_atlas` on the frozen 2026-10-31 wires fixture, then `build_lens`. Node
+    counts match an independent count of parts / flows / organs. A mutation that emits
+    member-hash ids on a carried atlas is caught. The eval does not treat the fixture file
+    as a `BodyAtlasV1` dump.
+11. Patch 1 `facts` contain no filesystem path and no ledger sentence.
+12. `wired.labels`, `wired.stale`, `wired.born`, `wired.gone`, and `wired.names` are false
+    in Patch 1. Empty lists with `wired.X = false` are not read as "none".
+13. `dig body lens`: printout ≤ 40 lines and ≤ 4,000 chars; full JSON path printed;
     `_live_atlas()` is the live path (carried ids).
-12. Partition test still green. Patch 1 does not add a Hub reader of any ledger.
+14. Partition test still green. Patch 1 does not add a Hub reader of any ledger.
 
 Later page (not Patch 1): focused organ members match `dig body <organ_id>` on the same
 cache; a stale cache says so; a click keeps the id in the bookmark.
@@ -403,10 +457,12 @@ The JSON is the contract; the dig command is the first consumer.
 
 Then, each a separate yes:
 
-2. Cache the carried live atlas; Hub reads it; still no page.
-3. Hub page: one rung, default projection, click to focus. Structure only.
-4. Names, capacities, portrait on the page, with the named partition exception.
-5. Time scrub over daily snapshots.
+2. Scheduled cache of the carried live atlas; Hub reads only that file; still no page.
+3. Hub page: one rung, default projection, click to focus. Structure only. Same three.js
+   load Inner Sky already uses. Vendoring three.js is out of scope unless Hub vendors it
+   for Inner Sky first.
+4. Names, capacities, portrait on the page; cache file added to the partition test.
+5. Time scrub over daily snapshots from 2026-11-15 on; earlier snapshots stay member-hash.
 6. Full-atlas daily keep, only if the flows rung needs history.
 
 Do not start Patch 1 until Juniper asks to build.

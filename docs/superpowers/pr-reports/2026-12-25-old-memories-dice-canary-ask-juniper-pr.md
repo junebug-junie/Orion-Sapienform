@@ -83,11 +83,11 @@ The reverie worker (orion-thought), the prompt it uses (rendered in orion-cortex
 ## Tests run
 
 ```text
-services/orion-thought: pytest tests evals            740 passed, 36 skipped
-services/orion-hub: pytest tests -k "ask or curiosity or focus"   1085 passed, 74 skipped
-orion/curiosity orion/reverie orion/sky_trail orion/integration   744 passed, 38 skipped
+services/orion-thought: pytest tests evals            744 passed, 36 skipped
+services/orion-hub: pytest tests -k "ask or curiosity or focus"   1087 passed, 82 skipped
+orion/curiosity orion/reverie orion/sky_trail orion/integration   767 passed, 38 skipped
 no-personal-terms, read grants, role SQL                          327 passed, 51 skipped
-These are from after Orion's first review. The Postgres tests skip on this machine and run in CI
+The first three are from after main came in with PR #5923; the rest are from after Orion's first review. The Postgres tests skip on this machine and run in CI
 (orion-memory-episode-tests), the reverie reads as a role with only the service's own grants.
 node --test static/js/vision-asks.test.js                          44 passed
 ```

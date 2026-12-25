@@ -131,6 +131,9 @@ class ThoughtSettings(BaseSettings):
     # The dice canary (app/reverie_dice.py): one hand of three real moments a day, for 14 days from the first
     # hand, then it stops by itself. false stops it sooner and changes nothing else.
     reverie_dice_enabled: bool = Field(True, alias="ORION_REVERIE_DICE_ENABLED")
+    # Mind design step 5: a reverie may also start from an open thread of Prime's agenda (Redis orion:prime:agenda). OFF:
+    # the kind has no reader and is never picked. Needs SELECT on temporal_self_event (grant file of 2026-12-24).
+    reverie_agenda_threads_enabled: bool = Field(False, alias="ORION_REVERIE_AGENDA_THREADS_ENABLED")
     regulation_reader_max_age_sec: float = Field(
         360.0, gt=0.0, alias="ORION_REGULATION_READER_MAX_AGE_SEC"
     )

@@ -120,6 +120,8 @@ every ORION_REVERIE_INTERVAL_SEC (60 s):
                              a memory that was the newest one is not used so again for 3 days
                  dice        three real moments of three kinds, dealt by code; Orion picks one or none
                              (app/reverie_dice.py; nudges in config/reverie/dice.v1.yaml)
+                 agenda_thread  an open thread of Prime's agenda, in the words of its stored events; only with
+                             ORION_REVERIE_AGENDA_THREADS_ENABLED=true (ships off, needs the 2026-12-24 grant file)
                a ref used in the last ORION_REVERIE_THREAD_LAPSE_DAYS (14) is spent
   question     one reverie_question call on the agent lane; sees the seed and Orion's now only
   check        refs must be the seed's; no near-duplicate (word-set Jaccard >= 0.6) of the pending focus,

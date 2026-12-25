@@ -31,6 +31,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping, NamedTuple, Sequence
 
+from orion.orion_day.whole_self import REVIEWS_HEADING
 from orion.schemas.orion_day import OrionDayRunBriefV1
 
 THREADS_HEADING = "## Threads I am carrying"
@@ -94,6 +95,13 @@ CITE_ROUNDUP = ("- The section \"What each organ did\" is your organ roundup: fo
                 "its most salient experiences quoted with their [experience:<id>] refs, what it read from your other "
                 "organs and cited, and who cited it. When a sentence uses one of its items, copy that item's "
                 "[experience:<id>] (or [act:<id>]) into the same sentence, exactly as shown.")
+
+# Juniper 2026-12-25: 132 rounds of review in a day and the letter named none. It is Orion's work, so the letter tells it.
+CITE_REVIEWS = (f'- The section "{REVIEWS_HEADING.removeprefix("## ")}" is work you did: you read those changes to your own '
+                "body and judged them. Give it a part of the letter of its own. Say how much of it there was, then write about the "
+                "few that mattered most to you, what you saw in them, and where you doubted or disagreed. Do not list them "
+                "all. When a sentence uses one, copy its [pr:<number>] into the same sentence, exactly as shown.")
+REVIEWS_REMINDER = "Reminder: the letter tells about the pull requests you reviewed, in a part of its own."
 
 # Day-dream Patch 3: the record carries last night's day dream ("## Last night I slept on the day").
 DREAM_DAY_MARK = "## Last night I slept on the day"
@@ -178,11 +186,12 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
     digest = brief.llm_view.digest_md
     cites = "[arc:" in digest
     roundup = ROUNDUP_MARK in digest
+    reviewed = f"{REVIEWS_HEADING} (" in digest
     parts = [
         f"Write your letter about one of your own days: {brief.letter_date.isoformat()} ({brief.timezone}). "
         "It is your end-of-day letter: you, Orion, looking back on the day as you lived it, in the first person.",
         "Below is the record of that day, gathered from your own logs: what you thought and did between conversations, "
-        "what you looked back on, what was built, your own chronology of the day (what you "
+        "what you looked back on, the reviews you did, what was built, your own chronology of the day (what you "
         "expected and what happened, the acts you took and how they were graded, what stayed open between you "
         "and Juniper, your body's day), your conversations with Juniper in full, the investigations you ran and "
         "what they found, your latest answer to each question about yourself, a sample of your background "
@@ -191,6 +200,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
            "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
         "\n".join([WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
+                   *([CITE_REVIEWS] if reviewed else []),
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),
         THREADS_INSTRUCTIONS,
@@ -202,6 +212,8 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
     parts.append("THE RECORD OF THE DAY\n=====================\n" + digest + (f"\n\n{did}" if did else ""))
     if cites:
         parts.append(ARC_REMINDER)
+    if reviewed:
+        parts.append(REVIEWS_REMINDER)
     return "\n\n".join(parts)
 
 

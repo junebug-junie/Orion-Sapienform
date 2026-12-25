@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 
+from orion.orion_day.brief import brief_from_material
 from orion.orion_day.budget import material_ref_records
 from orion.orion_day.day_input import render_day_input
 from orion.orion_day.gather import BODY_CHANGE_REVIEWS_SQL, _review_item, gather_orion_day
@@ -76,8 +77,8 @@ def test_a_full_day_gives_every_pull_request_its_latest_round():
     material = _gather(fx.FakeConn(reviews=rows))
     assert len(material.body_change_reviews) == 60 and material.sources["reviews"].truncated is True
     text = render_day_input(material).digest_md
-    assert "PR #4901, which I reviewed this day [rb:4901:bbbbbbbbbb]: older touch" in text
-    assert text.count("PR #4900,") == 1
+    assert "- [pr:4901] (its title is not in this record). My review [rb:4901:bbbbbbbbbb]: older touch" in text
+    assert text.count("- [pr:4900]") == 1
 
 
 def test_the_higher_round_speaks_and_a_refused_claim_never_does():
@@ -138,3 +139,35 @@ def test_the_review_sql_uses_the_prompt_map_then_the_write_map():
     assert "refused" + "_impact" not in sql
     assert "payload_json" not in sql.split("SELECT", 1)[1].split("FROM", 1)[0] or "payload_json->>" in sql
     assert "SELECT *" not in sql
+
+
+def test_a_busy_day_shortens_every_review_and_drops_none():
+    """2026-12-24: 132 rounds on 49 pull requests, and the letter's writer was shown 9 of them and no total."""
+    from orion.orion_day import whole_self as ws
+    from orion.schemas.orion_day import BuiltDayV1, BuiltPrV1
+
+    rows = [_row(f"rb:{5000 + i}:bbbbbbbbbb", 5000 + i, impact=f"[pr_diff] review {i} " + "word " * 120,
+                 organ_ids=["organ:aaaaaaaaaa"], written_at=WHEN - timedelta(minutes=i)) for i in range(47)]
+    material = _gather(fx.FakeConn(reviews=rows)).model_copy(update={
+        "body_change_review_passing": 132, "body_change_review_prs": 49,
+        "built": BuiltDayV1(prs=[BuiltPrV1(number=5000 + i, title=f"feat: change {i} " + "t" * 60, state="merged",
+                                           opened_by="a Claude session", changed="c" * 400) for i in range(61)])})
+    text = ws.reviews_section(material.built, material)
+    assert text.count("My review [rb:") == 47 and "left out to fit" not in text and "[pr_diff]" not in text
+    assert "I did 132 rounds of review on 49 pull requests this day." in text
+    assert len(text) < ws.REVIEWS_MAX_CHARS + 800
+    built = ws.built_section(material.built, material)
+    assert "61 pull requests this day, 61 merged. 47 of them are above, with my review." in built
+    assert built.count("- [pr:") == 14 and "[pr:5000]" not in built and "left out" not in built
+
+
+def test_the_letter_is_asked_to_tell_the_reviews_only_when_there_are_some():
+    from orion.orion_day.letter_turn import CITE_REVIEWS, REVIEWS_REMINDER, build_letter_prompt
+
+    def prompt(material):
+        return build_letter_prompt(brief_from_material(material))
+
+    one = [_row("rb:4901:bbbbbbbbbb", 4901, impact="touched", organ_ids=["organ:aaaaaaaaaa"])]
+    asked, not_asked = prompt(_gather(fx.FakeConn(reviews=one))), prompt(_gather(fx.FakeConn(reviews=[])))
+    assert CITE_REVIEWS in asked and asked.endswith(REVIEWS_REMINDER)
+    assert CITE_REVIEWS not in not_asked and REVIEWS_REMINDER not in not_asked

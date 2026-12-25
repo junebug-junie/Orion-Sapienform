@@ -482,8 +482,9 @@ def history_lines(history: Any) -> str:
 
 
 def observation_facts(observation: dict) -> dict:
-    """The observation without the wall grid (the map carries it)."""
-    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain')}
+    """The observation without the wall grid (the map carries it) and without ``dungeon``, which only
+    names doors for the action bets (retro_experience.place_key)."""
+    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain', 'dungeon')}
 
 
 # Live 2026-10-27: told "choose one of these", the model took the highest chance 10 of 10 times,

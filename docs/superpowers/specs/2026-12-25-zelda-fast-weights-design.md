@@ -128,6 +128,14 @@ None.
 Give A a place name in dungeons (see "Results"). It is a small change to how the Hub names places, and it
 needs Juniper's yes because it changes the chances Orion is shown. Do not build fast weights for the body.
 
+**Built the same day, with Juniper's yes.** Retro now names the dungeon in its own field, `dungeon`
+(level and quest), and the Hub names each dungeon door with it (`place_key` in `retro_experience.py`).
+The dungeon number was in memory all along; Retro called it "unknown" because nobody had checked it in a
+real dungeon. `services/orion-retro/evals/zelda_level_probe.py` checked it: Level 1 in both quests, 15 saves
+in Level 9, and the number printed on the screen. The two quests get different names, so no name mixes two
+dungeons. `level` still reads "unknown" in dungeons, so maps, the menu's room memory and the network's
+inputs do not change. Old dungeon bets keep no name. The live effect is not measured yet.
+
 ## Results (run 2026-12-25)
 
 **FAIL. The counts we already run beat fast weights in new overworld rooms. In new dungeons there was no

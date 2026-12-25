@@ -5749,8 +5749,13 @@ unreachable: no menu, no bet, log line `action_quote_unavailable`. Kill switch
 `HUB_ACTION_BETS_ENABLED` (ON); off restores the #2870 planner exactly. Offline eval:
 `evals/zelda_experience_replay.py`. Spec: `docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md`.
 
+**Doors the bets remember (2026-12-25, `place_key`).** A bet on moving names its door, so the
+chance can learn from that door: `zelda:0:<room>:<side>` outside, `zelda:<level>:<room>:<side>` in a
+dungeon, and `zelda:<level>q2:...` in the second quest, which reuses the same numbers for other
+dungeons. A dungeon Retro cannot name gets no door name. Older dungeon bets keep none.
+
 **Dungeon room memory (2026-11-06, `scripts/retro_planner.py` `RoomMemory`).** Inside a dungeon
-Retro reports `level: 'unknown'` (the dungeon number in RAM is not settled yet), so its atlas
+Retro reports `level: 'unknown'` (the dungeon number is in a separate field, `dungeon`), so its atlas
 records nothing there and shows no neighbouring rooms. Every side then looked never visited, both
 sides of a corridor scored the same, the menu took the first one in N-S-E-W order, and Link walked
 between two rooms for a whole 30 min session. The Hub now remembers, for the current session and

@@ -142,6 +142,33 @@ def test_enemies_drops_and_caves_build_fight_retreat_collect_and_enter():
     assert 'retreat' not in {x.option_id for x in X.build_options(live_decision(observation=far)[0], atlas)}
 
 
+def test_dungeon_doors_are_named_by_level_quest_and_room():
+    def places(**over):
+        d, _ = live_decision(observation=obs(level='unknown', room=115, **over), open_sides=['N', 'E'])
+        return [o.place for o in X.build_options(d, None) if o.skill == 'traverse']
+    first, second, other = (places(dungeon=dict(level=n, quest=q)) for n, q in ((1, 1), (1, 2), (2, 1)))
+    assert first == ['zelda:1:115:N', 'zelda:1:115:E']
+    assert second == ['zelda:1q2:115:N', 'zelda:1q2:115:E']
+    assert not set(first) & set(second) and not set(first) & set(other)      # no name mixes two dungeons
+    # A dungeon Retro cannot name, an older Retro without the field, or a half-read one: no name.
+    for over in (dict(dungeon='unknown'), {}, dict(dungeon=None), dict(dungeon=dict(level=1)),
+                 dict(dungeon=dict(level=1, quest=1), mode='stairs')):
+        assert places(**over) == [None, None]
+
+
+def test_the_dungeon_name_is_not_added_to_the_planner_prompt():
+    from scripts.retro_planner import observation_facts
+    o = obs(level='unknown')
+    assert observation_facts(dict(o, dungeon=dict(level=1, quest=1))) == observation_facts(o)
+
+
+def test_memory_card_words_for_dungeon_doors():
+    from scripts.retro_memory_export import _place_words
+    assert _place_words('zelda:0:119:S') == "Room 119's south side"
+    assert _place_words('zelda:1:115:N') == "Level 1 room 115's north side"
+    assert _place_words('zelda:1q2:115:N') == "Level 1 (second quest) room 115's north side"
+
+
 def test_dungeon_traverse_has_no_place_belief():
     d, atlas = live_decision(observation=obs(level=3, room=45))
     assert all(o.place is None for o in X.build_options(d, None))

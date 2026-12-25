@@ -38,6 +38,12 @@ FACING = {1: 'E', 2: 'W', 4: 'S', 8: 'N'}
 # else stays 'unknown'. Update this table only with a live probe artifact.
 VERDICTS = {
     'mode': 'CONFIRMED', 'level_overworld': 'CONFIRMED', 'level_dungeon': 'UNSETTLED',
+    # 2026-12-25 live (evals/zelda_level_probe.py): $10 read 1 inside Level 1 in both quests, held
+    # through a door and went back to 0 outside; 15 Level 9 saves read 9. The screen's own
+    # "LEVEL-N" agreed. $62D + the save slot in $16 read the quest, for slots 1 and 2.
+    # Shown as its own field: ``level`` stays 'unknown' in dungeons, because the atlas, the menu's
+    # room memory and the world model's inputs all key on that.
+    'dungeon': 'CONFIRMED',
     'room': 'CONFIRMED', 'next_room': 'CONFIRMED', 'link': 'CONFIRMED',
     'hearts': 'CONFIRMED', 'invincible_frames': 'CONFIRMED', 'sword': 'CONFIRMED',
     'enemies': 'CONFIRMED', 'walls': 'CONFIRMED',
@@ -53,6 +59,7 @@ VERDICTS = {
 CONTINUE_CHOICES = ('continue', 'save', 'retry')
 ITEM_ADDR = {'sword': 0x657, 'bombs': 0x658, 'candle': 0x65B, 'raft': 0x660,
              'rupees': 0x66D, 'keys': 0x66E}
+SAVE_SLOT, QUESTS = 0x16, 0x62D  # the slot being played (0-2); each slot's quest, 0 first, 1 second
 ENEMY_SLOTS = range(1, 12)  # object slots 1..11; slot 0 is Link
 
 
@@ -94,6 +101,15 @@ class ZeldaObserver:
         if ram is None or save is None:
             return {'status': 'unknown', 'reason': 'ram_unavailable'}
         return decode(ram, save, frame)
+
+
+def dungeon(ram):
+    """Which dungeon Link is in: {level 1-9, quest 1|2}. None on the overworld, 'unknown' when a byte
+    is outside what the probe saw. Both numbers matter: the quests reuse level and room numbers."""
+    level, slot = ram[0x10], ram[SAVE_SLOT]
+    if level == 0: return None
+    if not (_settled('dungeon') and level <= 9 and slot <= 2 and ram[QUESTS + slot] <= 1): return 'unknown'
+    return dict(level=level, quest=ram[QUESTS + slot] + 1)
 
 
 def hearts(ram):
@@ -160,7 +176,7 @@ def decode(ram, save, frame=None, include_walls=True):
               or (_settled('paused') and ram[0xE0] != 0))
     out = dict(status='observed', profile=PROFILE, frame=frame, mode=mode, mode_code=code,
                submode=ram[0x13],
-               level=level_value, room=ram[0xEB], next_room=ram[0xEC],
+               level=level_value, dungeon=dungeon(ram), room=ram[0xEB], next_room=ram[0xEC],
                paused=bool(ram[0xE0]) if _settled('paused') else 'unknown',
                link=dict(x=ram[0x70], y=ram[0x84], tile=list(tile_of(ram[0x70], ram[0x84])),
                          facing=FACING.get(ram[0x98], 'unknown'), invincible_frames=ram[0x4F0],

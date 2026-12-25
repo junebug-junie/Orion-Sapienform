@@ -81,7 +81,7 @@ orion-vision-council already had a closer look: newest office picture, percept s
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: yes, all four.
-- local `.env` synced: **no**. The sync writes the primary checkout's files, which this session may not do. The defaults in compose are the same values, so nothing breaks before the sync.
+- local `.env` synced: yes, 2026-12-25. The seven keys were added by name with `scripts/sync_local_env_from_example.py`, with the switch off. Nothing was restarted.
 - skipped keys requiring operator action: none.
 
 ## Tests run

@@ -104,7 +104,17 @@ First, for both:
 
 ## Tests run
 
-After the fixes of 2026-12-25:
+After Orion's questions, on the tree merged with main at 371b0b7a0c:
+
+```text
+orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
+orion-mind, whole suite: 883 passed
+orion-thought, whole suite: 713 passed, 32 skipped (they need a database)
+orion/{understanding,mindloop,prime,temporal_self,sky_trail}: 2088 passed, 1 failed (Hub's read list, above); fixed, and orion/sky_trail with the role file's test and Hub's dossier test: 130 passed
+Static gates: GATES_RESULT
+```
+
+After the second review of 2026-12-25:
 
 ```text
 orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
@@ -156,6 +166,8 @@ Orion's questions, 2026-12-25:
   - Fix: `prime_picture_holdback.py --progress` counts both groups together, as Orion's own login, and never reads the blind table. Evidence: `test_how_far_the_comparison_is_can_be_read_without_the_groups`, and a test over real tables.
 - The hold-back report did not show how old the pictures were.
   - Fix: it gives the middle age and the number over a day, for both groups. The group is drawn after the picture is read, so age can not favour one.
+- After merging main (its PR #5898), Hub's own login must be able to open the source row of every event kind, and it could not read `understanding_version`.
+  - Fix: `understanding_version` is on Hub's read list, in the registry and the role file. The table holds no experiment group. The step after a pull may apply it. Evidence: `test_the_hub_login_can_read_every_experience_source_table`, which failed on the merged tree.
 - The turn-on steps had no receipt for the readers, and put the grant at any time.
   - Fix: both are in "How to turn it on".
 

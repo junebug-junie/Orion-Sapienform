@@ -1087,6 +1087,7 @@ services:
     - public.temporal_self_arc
     - public.temporal_self_day
     - public.thought_decision
+    - public.understanding_version
     - public.vision_ask_picture_verdict
     - public.vision_crop_observation
     - public.vision_events

@@ -87,7 +87,18 @@ its heartbeat, and `orion:exploration:finding` after a finding is stored: ids on
 `exploration_work.mode` is hidden from Orion, in the view and in the routes, only while the comparison of modes runs (window
 `exploration_mode` in `experience_blind_window`). Before and after, everything is open. Logs never hold it.
 
-Not built here: `POST /exploration/work/{id}/steps` (step 7b). It has nobody at the other end yet.
+## Investigations Prime asks for (issue #5159, step 7b; ships OFF)
+
+`EXPLORER_INVESTIGATIONS_ENABLED`, `app/investigations.py`. This service keeps the record of an investigation and opens its records; the run itself, and its model calls, are in
+orion-durable-runs ("Work Prime commissions" in its README), which alone calls these routes:
+
+- `POST /exploration/investigations` opens one row of `exploration_work` with `kind = 'investigator'`. The same request gives the same row. An investigation that goes on from an earlier one stands in
+  its chain and names it as `parent_id`.
+- `POST /exploration/investigations/{work_id}/steps` opens one record that was among the options shown. A step stored already is not done again.
+- `POST /exploration/investigations/{work_id}/end` stores the answer. It is refused when it cites a record the run did not open.
+- `GET /exploration/evidence` gives findings and what they rest on in words, for a review.
+
+Off, the routes answer 503 and no row is written. An investigation makes no finding and asks for no look.
 
 ## Routes (port 8133)
 

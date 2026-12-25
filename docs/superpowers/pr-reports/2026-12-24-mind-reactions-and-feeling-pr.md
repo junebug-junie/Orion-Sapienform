@@ -107,20 +107,21 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
-After main came in with PR #5916 (explorer findings in words), PR #5920 (reply outcomes) and PR #5922 (read access), whole suites, throwaway Postgres 16 (2026-12-25):
+After main came in with PR #5916 (explorer findings in words), PR #5920 (reply outcomes) and PR #5922 (read access), and after the fixes for Orion's third review, whole suites, throwaway Postgres 16 (2026-12-25):
 
 ```text
 orion/{attention,feeling,understanding,prime,temporal_self,expecting,reverie,schemas,exploration}, orion/substrate/tests, the removal
-  check, and the root tests of the experiment list, the read rights, the agenda and the table writers: 4430 passed, 61 skipped
+  check, and the root tests of the experiment list, the read rights, the agenda and the table writers: 4432 passed, 61 skipped
 orion-durable-runs: 2238 passed, 3 skipped
 orion-mind: 885 passed
 orion-explorer: 171 passed
 orion-thought: 719 passed, 32 skipped
 orion-hub, the agenda tests only: 25 passed, 5 skipped
-orion-substrate-runtime: 712 passed, 6 skipped, 14 failed, 9 errors. The same 23 fail on a clean copy of that main (issue #5944).
+orion-substrate-runtime: 713 passed, 6 skipped, 14 failed, 9 errors. The same 23 fail on a clean copy of that main (issue #5944).
   test_grammar_consumer_integration.py was left out, as before.
-Break the code: 4 deliberate breaks of the merged lines, one at a time. Each failed the new test.
-orion-static-gates.yml, every step that runs Python: GATES_RESULT
+The suites of durable-runs, mind, explorer, thought and hub ran before the fixes for the third review, which change nothing they use.
+Break the code: 4 deliberate breaks of the merged lines and 7 of the third-review lines, one at a time. Each failed a test.
+orion-static-gates.yml, all 67 steps that run Python: none failed
 ```
 
 Both sides stay in all four conflicts (`evidence.py`, and `admission_runtime.py`, `understanding_shadow.py`, `understanding_store.py` in orion-durable-runs). Two things git did not show:

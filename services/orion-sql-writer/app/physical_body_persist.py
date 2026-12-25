@@ -5,7 +5,7 @@ docs/superpowers/specs/2026-12-09-body-car-phase6-command-mode-spec.md §6.3 "Ac
 
 Two routes, both idempotent:
 - physical_body.outcome.v1 -> embodied_action. Upsert by action_id. A timeline entry is added once
-  per (status, observed_at), so an outbox replay adds nothing. status is the latest terminal status
+  per (status, observed_at), and once more per label given to that outcome, so an outbox replay adds nothing. status is the latest terminal status
   once one arrived, else the latest status.
 - physical_body.state.v1 with change_kind -> embodied_body_event (insert, on conflict do nothing).
   A state without change_kind (a heartbeat or a publish-only change) gets no row and no ack.
@@ -188,9 +188,17 @@ def merge_action_row(
     event_id = outcome_event_id(out.action_id, out.status)
     obs = _iso(out.observed_at)
 
+    # One entry per (status, observed_at), and one more for each label given to it. The Pi sends a move's last
+    # outcome again with the label on it, so every label of a move has the same status and observed_at.
     timeline = list(row.get("timeline") or [])
-    if not any(e.get("status") == out.status and e.get("observed_at") == obs for e in timeline):
-        timeline.append({"status": out.status, "reason": out.reason, "observed_at": obs, "event_id": event_id})
+    entry = {"status": out.status, "reason": out.reason, "observed_at": obs, "event_id": event_id}
+    same = ("status", "observed_at")
+    if not _missing(out.human_label):
+        entry |= {"human_label": out.human_label, "label_by": out.label_by,
+                  "labelled_at": _iso(out.labelled_at) if out.labelled_at is not None else None}
+        same += ("human_label", "label_by", "labelled_at")
+    if not any(all(e.get(k) == entry[k] for k in same) for e in timeline):
+        timeline.append(entry)
     timeline.sort(key=lambda e: (e.get("observed_at") or "", e.get("status") or ""))
     row["timeline"] = timeline
 
@@ -216,15 +224,14 @@ def merge_action_row(
         "orion_session_id": out.orion_session_id,
         "demo_kind": out.demo_kind,
     }
-    # A label is a person's word, and she may change it: the newest label wins, with who gave it. Each label is
-    # kept on its timeline entry, so an old labelled row replayed late cannot undo a newer label. A row with no
-    # label never blanks one.
+    # A label is a person's word, and she may change it: the label given last wins, with who gave it, whatever
+    # order they arrive in. A label with no labelled_at (an older Pi) counts from the move's own time, so it
+    # loses to any label given after the move. Between two such labels of one row the first arrival of each
+    # counts: a replay adds no entry and changes nothing, but neither does going back to the earlier word.
+    # A row with no label never blanks one.
     if not _missing(out.human_label):
-        for entry in timeline:
-            if entry.get("status") == out.status and entry.get("observed_at") == obs:
-                entry["human_label"], entry["label_by"] = out.human_label, out.label_by
         labelled = [e for e in timeline if not _missing(e.get("human_label"))]
-        newest = max(labelled, key=lambda e: e.get("observed_at") or "")
+        newest = sorted(labelled, key=lambda e: e.get("labelled_at") or e.get("observed_at") or "")[-1]
         row["human_label"], row["label_by"] = newest["human_label"], newest.get("label_by")
     for key, value in fills.items():
         if _missing(row.get(key)) and not _missing(value):

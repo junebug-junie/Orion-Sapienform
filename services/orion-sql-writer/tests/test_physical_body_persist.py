@@ -452,7 +452,7 @@ def test_every_outcome_field_lands_in_a_column_or_is_named_message_only():
     reason it is not stored. Without this pin a new field is dropped at the fold and nobody decides."""
     lands_in = {
         "body_id": "body_id", "action_id": "action_id", "command_id": "cmd_id", "correlation_id": "correlation_id",
-        "status": "status", "reason": "reason", "observed_at": "timeline", "evidence_refs": "evidence_refs",
+        "status": "status", "reason": "reason", "observed_at": "timeline", "labelled_at": "timeline", "evidence_refs": "evidence_refs",
         "source": "source", "who": "who", "uno_session": "uno_session", "seq": "seq",
         "requested_left": "requested", "requested_right": "requested", "requested_ttl_ms": "requested",
         "applied_left": "applied", "applied_right": "applied", "applied_at": "applied",
@@ -601,6 +601,41 @@ def test_a_second_label_from_juniper_replaces_the_first():
     # The same row sent again with a changed label (same time): the label it carries now is the one kept.
     handle(env_of(rc_outcome(human_label="moved", label_by="juniper", observed_at=later + timedelta(seconds=60))), tables, bus)
     assert (tables.actions[key]["human_label"], tables.actions[key]["label_by"]) == ("moved", "juniper")
+
+
+def test_the_label_given_last_wins_whatever_order_the_labels_arrive_in():
+    """The Pi sends the same last outcome again for each label: same status, same observed_at. Only labelled_at differs."""
+    from itertools import permutations
+
+    given = [("moved", 60), ("not_moved", 120), ("moved", 180), ("wheels_up", 240)]
+    rows = [rc_outcome(human_label=w, label_by="juniper", labelled_at=T0 + timedelta(seconds=s)) for w, s in given]
+    for order in permutations(rows):
+        tables, bus = FakeTables(), FakeBus()
+        for out in (rc_outcome(), *order, *order):  # the unlabelled outcome first, then every label, then all replayed
+            handle(env_of(out), tables, bus)
+        row = tables.actions["rc-session:juniper:abc-1"]
+        assert (row["human_label"], row["label_by"]) == ("wheels_up", "juniper")
+        # One entry per label beside the outcome's own, and the replay added nothing.
+        assert sorted(e["labelled_at"] for e in row["timeline"] if e.get("human_label")) == [
+            (T0 + timedelta(seconds=s)).isoformat() for _, s in given]
+        assert len(row["timeline"]) == 5 and [ok for ok, _ in tables.written][-4:] == [False] * 4
+        assert row["status"] == "completed" and row["ended_at"] == T0 + timedelta(seconds=3)
+
+
+def test_a_label_from_an_older_pi_with_no_time_works_and_loses_to_a_timed_one():
+    old = rc_outcome(human_label="moved", label_by="juniper")
+    timed = rc_outcome(human_label="not_moved", label_by="juniper", labelled_at=T0 + timedelta(seconds=60))
+    for order in ([old, timed], [timed, old], [old, timed, old]):
+        tables, bus = FakeTables(), FakeBus()
+        for out in order:
+            handle(env_of(out), tables, bus)
+        assert tables.actions["rc-session:juniper:abc-1"]["human_label"] == "not_moved"
+    # Two untimed labels: the second word replaces the first, and a replay of the first does not bring it back.
+    tables, bus = FakeTables(), FakeBus()
+    second = rc_outcome(human_label="wheels_up", label_by="juniper")
+    for out in (old, second, old):
+        handle(env_of(out), tables, bus)
+    assert tables.actions["rc-session:juniper:abc-1"]["human_label"] == "wheels_up"
 
 
 def test_an_rc_demonstration_keeps_its_trace_label_and_kind():

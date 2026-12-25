@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.orion_day.budget import _water_fill_cap
-from orion.orion_day.gather import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
+from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
 from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 from orion.self_state.withdrawn import NOT_WITHDRAWN

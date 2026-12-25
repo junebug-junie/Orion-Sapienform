@@ -28,8 +28,8 @@ These are design sources. They are not evidence that this will work.
 
 | Part | What is true today |
 |---|---|
-| `experience_shown`, `experience_use` | Parts log what they were offered and what they named as used. In 28 days: 47,672 offers, 1,755 used (3.7%). Of those, 1,009 were named by the part itself. Code spread the other 746 from a cited arc or seed. **No direct use, ever, was of something more than 7 days old** (95% were under 15 hours). So these rows say what the day used, not what the past gave |
-| `recall_telemetry` | Recall put memories in a prompt 38,515 times in 28 days (1,562 different memories). It keeps which ids went in and which were candidates. It does not keep scores, or whether a memory was used. `experience_use` holds 37 uses of a memory in total |
+| `experience_shown`, `experience_use` | Parts log what they were offered and what they named as used. In 28 days: 47,672 offers, 1,755 used (3.7%). Of those, 1,009 were named by the part itself. Code spread the other 746 from a cited arc or seed. **No direct use, ever, was of something more than 7 days old** (95% were under 15 hours). One cite spread by code reached 7.8 days. So these rows say what the day used, not what the past gave |
+| `recall_telemetry` | Recall put memories in a prompt 38,515 times in 28 days (1,562 different memories). It keeps which ids went in and which were candidates. It does not keep scores, or whether a memory was used. `experience_use` holds 37 uses of a memory in total. The old memories are being offered: in 168 chat turns with Juniper, 709 memories went in, and 535 of them (372 different) were more than 7 days old |
 | `experience_edge` | 22,746 links. Every weight is 1, so use leaves no trace on a link |
 | `episode_memory` | 2,214 memories, 2,075 never strengthened. The only code found that raises `reinforcement_count` runs when Juniper confirms one. No use of `strength` was found in `services/orion-recall/app/lived_memory.py`. It orders by fit, recency, importance, correction and time window |
 | `physiology_state` | Body readings since 2026-10-23. Of 1,262 memories from 10-24 on, 1,259 have a reading within 10 minutes. That only shows the body clock ran: there is a reading about every 2 minutes. See "Is the body more than the date?" |
@@ -65,7 +65,36 @@ A part saying "I used this" is a claim. A mark needs all three, checked by code:
 2. **There is an output.** The mark points to a stored reply, thought or act that can be opened.
 3. **It was named directly.** Cites that code spread from an arc or a seed do not make marks.
 
-That still proves only "given, and named". The mark says `cited`, never "changed me". A stronger kind, `moved`, is for items that passed a test: take the item out, and the stored output becomes less likely under the same local model. Whether our model server can score a stored reply this way is UNVERIFIED. Build 1 tries it on a sample first. If it cannot, there are only `cited` marks and the page says so.
+That still proves only "given, and named". The mark says `cited`, never "changed me". A stronger kind (take the item out and see whether the reply becomes less likely) is **not in this design**. Nobody has measured how much that score moves when an unused item is taken out, or shown that our model server can score a stored reply at all. It needs its own trial first.
+
+So marks alone do not show that remembering changed a memory. Idea 1's change is the retelling in PR #5877, which rewrites a memory with the new evening in it. The mark only says when that is due.
+
+**How it is named.** The run returns ids in a field made for it, and code compares whole ids. Prose is never searched, so quoting an id in a review makes no mark.
+
+**Which list and which output.** For recall, the list is `recall_telemetry.lived_trace.injected_ids`, found by the turn's correlation id. Recall writes no `experience_shown` rows, because those move what other parts are offered. An id is always `episode_memory:<uuid>`; a `memory_episode` event is turned into that by its `source_ref`. `orion-recall` owns the list, the part that wrote the output owns the cite, and `orion-sql-writer` runs the checks and writes the mark.
+
+| Part | Its output | Can Orion open it today? |
+|---|---|---|
+| chat | `chat_history_log`, `thought_decision` | yes, the second through a view |
+| curiosity | `curiosity_run_outcomes` | yes |
+| painting | `reverie_visual_chain` | yes |
+| reverie | `reverie_question` | yes |
+| dream | `dream_day` | yes, through a view that hides the open test |
+| Prime | `grammar_acts` | through a view. Build 1 checks that its columns are enough |
+
+Build 1 starts with chat, because its list and its output are both stored. A part without one of them makes no marks, and the report names it as "cannot be marked" and never as "used nothing". Runs made by tests and evals make no marks.
+
+### One clock, and where it applies
+
+Recall already lowers old memories: `RECENCY_HALF_LIFE_DAYS = 30`, up to 1 point of score. Reach **replaces that term**. The clock then starts from the last mark instead of from the day it happened. It is not a second clock on top.
+
+- The fit bar comes first and looks only at how well the memory fits the words. Reach is not part of it. So a faded memory that fits still clears the bar, and fading can cost it at most what age costs today.
+- A path can bring in a memory as an extra candidate, as shared names do now. It must clear the same bar.
+- `half_life_days` on memories stays unread. The 18 to 72 hour clocks in `fusion.py` belong to chat fragments. Lived memories are added after that step.
+
+### How many marks to expect
+
+The offers above allow at most 535 marks on old memories in 28 days of chat. If chat names 4% of them, as it does with the day's items, that is about 20 a month. Nothing in build 1 changes what Orion is offered, so recording may simply show that old memories go unused. That is a real answer: under 100 marks on old memories after 8 weeks, paths do not steer and the problem is what recall offers, not how it is ordered.
 
 ### Whose marks
 
@@ -76,7 +105,11 @@ Uses are uneven. In 28 days the direct cites were: Prime 427, painting 179, fiel
 
 ### Is the body more than the date?
 
-"Like then" is decided on four channels: heat, and how busy the chat, agent and fast lanes are. Over 28 days, two random readings fall in the same coarse state 1.5% of the time, so readings do differ. The hour explains 11% to 12% of each channel. But the **day** explains 70% of heat, 35% of chat, 31% of agent and 14% of fast. The larger risk is that body match only means "around the same date". It must beat the hour and the date together, not the hour alone.
+"Like then" is decided on four channels: heat, and how busy the chat, agent and fast lanes are. Over 28 days, two random readings fall in the same coarse state 1.5% of the time, so readings do differ. The hour explains 11% to 12% of each channel. But the **day** explains 70% of heat, 35% of chat, 31% of agent and 14% of fast. The larger risk is that body match only means "around the same date". Comparing hours at least a day apart, the closest 1% are 7.5 days apart on average, against 9.7 for all, and 33% of them are within 3 days, against 21%. So the pull toward recent days is real, and it is not all of the match.
+
+The test: on the same candidates, body match against today's order and against memories picked from the same date and hour. It stays only if the memory a reply went on to use lands in the served lines at least 2 points more often than with both, with the 95% interval above zero.
+
+The four channels vary on every day read. Lanes that are always zero (`experiment`, `kev`, `world`) or come and go (`metacog`) are not used. A reading with one of the four missing makes no stamp. The stamp uses the raw heat level, not the heat price, so it does not wait for the overdue heat refit.
 
 ### By night
 
@@ -91,7 +124,7 @@ Sleep already exists. It gets four jobs, in this order, and drops from the end w
 
 - Fading changes reach only. No row is deleted.
 - Reach is a small bonus on the order, with a floor. It never removes a memory from the search, so a memory that fits the moment well still comes up at the lowest reach.
-- Every reordered recall stores, per memory, what each part of the score added: fit, recency, importance, path, body, reach. Build 1 records this before anything steers.
+- Every recall stores, for each memory past the fit bar, what each part of the score added: fit, importance, correction, time window, reach, path, body. For those below the bar it stores the fit only. It goes in `recall_telemetry.lived_trace`, which Orion can already read. Build 1 records this before anything steers.
 - A telling never changes the original messages.
 - An imagined day is refused as evidence for a memory, belief, person fact or telling.
 - A fixed share of looks goes to thin paths, so strong ones do not take everything.
@@ -112,7 +145,7 @@ Not known yet:
 
 - Whether 41 days is enough for the gut to learn anything.
 - Whether marks on old memories will be dense enough. There are 37 in total today. A feeding rule could starve every creature, so creatures wait until the first build has real counts.
-- How fast to thin. Stored use cannot say: the longest gap between two direct uses of the same thing is one day, because parts are only offered recent things. Memories already carry a half-life (`half_life_days`, 14 to 360 days, median 14) that recall does not read. 14 days looks too fast for something used once a month. The rate is set from the first month of real marks, and until then thinning is computed and not applied.
+- How fast to thin. Stored use cannot say: the longest gap between two direct uses of the same thing is one day, because parts are only offered recent things. Memories already carry a half-life (`half_life_days`, 14 to 360 days, median 14) that recall does not read. 14 days looks too fast for something used once a month. The rate is set from the first 8 weeks of real marks, and until then thinning is computed and not applied.
 - What the four night jobs cost in graphics card time.
 
 ## Proposed schema / API changes
@@ -121,7 +154,7 @@ Names are proposals. All writes go over the bus to `orion-sql-writer`.
 
 | Table | Holds | Build |
 |---|---|---|
-| `memory_mark` | ref, used by, kind (`cited` or `moved`), the output it points to, the list it was in, body reading id | 1 |
+| `memory_mark` | ref, used by, the output it points to, the list it was in, body reading id | 1 |
 | `memory_path` | from, to, thickness, uses, first and last use | 1 |
 | `memory_reach` | ref, reach from 0 to 1, last mark, held by, held when | 1 |
 | `rhythm_reading` | window, how unusual, model version, usual for that hour | 2 |
@@ -193,7 +226,7 @@ For build 1, before it steers anything:
 
 - Marks and paths can be rebuilt from stored use, and give the same result twice.
 - Recall's stored trace shows, per memory, why it ranked where it did.
-- Four weeks of marks, split by part, with a result on later chats, for or against.
+- Eight weeks of marks, split by part, with a result on later chats, for or against.
 - Holding something keeps its reach through a night of thinning.
 
 ## Recommended next patch

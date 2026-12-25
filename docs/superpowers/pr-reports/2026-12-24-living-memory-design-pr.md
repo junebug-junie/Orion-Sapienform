@@ -99,6 +99,9 @@ No separate code review was run, because there is no code. Found while checking 
 - Finding (Orion): a mark could be a bare claim, body match could be the date in disguise, thinning could only see losses someone found, and the gut was not compared with the surprise already stored.
   - Fix: three checks for a mark, a baseline of hour and date, a second ranking with nothing faded, and a second baseline for the gut.
   - Evidence: the design, "What makes a mark evidence", "Is the body more than the date?" and "How each one could fail"
+- Finding (Orion, round 2): `moved` marks rested on a measurement nobody has made, reach was a fourth decay clock, recall's list had no join to a use, and naming could be matched in prose.
+  - Fix: `moved` is out, reach replaces recall's 30-day term, the list, output and owner are named, and only whole ids in a field count.
+  - Evidence: the design, "What makes a mark evidence" and "One clock, and where it applies"
 
 ## The overdue attention review: query and terms
 
@@ -124,6 +127,9 @@ No restart required.
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: PRs #5897 and #5915 change only the date of the attention review. If one merges first, the finding could be lost in the conflict.
+- Mitigation: the version with the note is the one to keep. Making "never picks a winner" a checked claim is not done here.
 - Severity: medium
 - Concern: almost nothing on record shows an old memory being used, so paths may grow slowly and creatures could all starve.
 - Mitigation: creatures come last, after the first build has real counts.

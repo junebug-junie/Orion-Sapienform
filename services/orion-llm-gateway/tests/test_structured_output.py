@@ -163,3 +163,30 @@ class TestStructuredOutputGateway(unittest.TestCase):
         )
         payload = mock_client.post.call_args.kwargs["json"]
         self.assertNotIn("response_format", payload)
+
+
+class TestLapilliJson(unittest.TestCase):
+    """What a JSON caller gets from the lane that writes by grammar."""
+
+    def _ask(self, content, finish, **options):
+        client = MagicMock()
+        client.post.return_value.status_code = 200
+        client.post.return_value.json.return_value = {
+            "choices": [{"index": 0, "finish_reason": finish, "message": {"role": "assistant", "content": content}}], "usage": {}}
+        body = ChatBody(messages=[ChatMessage(role="user", content="hi")], options={"max_tokens": 64, **options})
+        with patch("app.llm_backend._common_http_client") as factory:
+            factory.return_value.__enter__.return_value = client
+            result = _execute_openai_chat(body, "m", "http://lapilli.invalid", "lapilli", route="agent", served_by="t")
+        return result, client.post.call_args.kwargs["json"]
+
+    def test_one_json_object_without_a_schema_is_asked_for(self) -> None:
+        result, sent = self._ask('{"a": 1}', "stop", structured_output_method=METHOD_JSON_OBJECT_ONLY)
+        self.assertEqual(sent["response_format"], {"type": "json_object"})
+        self.assertEqual(result["text"], '{"a": 1}')
+
+    def test_cut_or_empty_json_is_a_failure_and_prose_is_not(self) -> None:
+        for content, finish in (('{"a": 1, "b"', "length"), ("", "stop")):
+            result, _ = self._ask(content, finish, return_json=True)
+            self.assertEqual(result["text"], "")
+            self.assertIn("structured output was incomplete", result["raw"]["details"]["message"])
+        self.assertEqual(self._ask("half a sen", "length")[0]["text"], "half a sen")

@@ -302,6 +302,7 @@ def build_question_plan_request(
         "mode": "reverie",
         # cortex-exec's executor forwards both to the gateway (see bus_listener.build_stance_react_context).
         "chat_template_kwargs": {"enable_thinking": False},
+        "structured_output_method": "json_object_only",
         "max_tokens": REVERIE_QUESTION_MAX_TOKENS,
     }
     if orion_now:

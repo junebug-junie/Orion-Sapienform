@@ -46,6 +46,14 @@ To go back, do the same with `--backend vllm`, `hecate-lapilli.sh stop`, `docker
 `accept agent-deep deep.thinker.v1`. Always give `LAPILLI_PROFILE` on a later `up` too: without it the engine counts as
 a test engine and the lane gets no work.
 
+### Before a swap: does the model answer every step?
+
+`evals/lane_requests.py` builds one request of every kind that can land on this lane, with each caller's own code. The
+tests hold them to Lapilli's rules. `evals/claude_requests.py` does the same for Claude Code runs (curiosity, readings,
+letters, Deep Thinker chat), against Lapilli's real server code with a scripted model. What the model itself writes only a
+live run shows: `evals/run_lane_replay.py` sends every kind three times and counts the answers its caller could use. Run
+it on both models and compare.
+
 ## Build it (hecate, no GPU needed, vLLM can stay up)
 
 The sources (242 GB) go in the Docker volume `orion-lapilli-build`. The finished pack (115 GB) goes in

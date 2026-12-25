@@ -6,8 +6,8 @@ Understanding may read Self. It may not write it, and it may not lean on it:
 * The words have no handle, so no claim can cite them (prompt.py).
 * A name that only those words say is refused in a claim (``unsaid_names``), and with them on, a claim leaves by the model's word only when an
   event shows why (verify.py).
-* A new claim that copies a run of them, in its text or in what it expects, is refused (``borrowed``, used by verify.py), unless the event it cites says the same
-  words. Without this a line from "Who am I now?" could come back as a finding, with an event beside it that never said it.
+* A new claim that copies a run of them, in its text or in what it expects, is refused (``borrowed``, used by verify.py), unless an event it cites says the same
+  words as its own (evidence.said_first). Without this a line from "Who am I now?" could come back as a finding, with an event beside it that never said it.
 
 Nothing here cuts or changes Orion's text. Without an answer that was told as a story there is no section at all: a page about Juniper and a list
 of wants do not say who Orion is."""
@@ -93,8 +93,9 @@ def _runs(text: str, size: int) -> set[tuple[str, ...]]:
 
 
 def borrowed(said: str, self_texts: Collection[str], evidence: Collection[str]) -> bool:
-    """``said`` copies Orion's words about themself, and no event the claim cites says them. A copy is BORROWED_WORDS in a row, or
-    all of ``said`` when it is shorter. A claim that names a short want inside words of its own is no copy."""
+    """``said`` copies Orion's words about themself, and ``evidence`` does not say them. A copy is BORROWED_WORDS in a row, or
+    all of ``said`` when it is shorter. ``evidence``: only what is a source for
+    those words (evidence.said_first). A claim that names a short want inside words of its own is no copy."""
     size = min(BORROWED_WORDS, len(_words(said)))
     if size < COPY_MIN:
         return False

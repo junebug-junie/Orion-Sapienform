@@ -55,3 +55,23 @@ def test_blind_pairs_hide_the_arm_and_skip_what_is_the_same():
     assert page.count("> the lamp fell") == 40  # what happened stands above both, once
     first = sum(v.startswith("A=self") for v in key.values())
     assert 8 < first < 32
+
+
+def test_the_checks_are_run_over_what_is_stored_before_anything_is_switched_on():
+    mine = "I keep the workshop open at night because someone might need the light on"
+    me = m.SelfContext(definition={"entry_id": "a", "content": mine + ". I miss Wendeline."})
+
+    def event(name, kind, label, **payload):
+        return {"event_id": name, "source_kind": kind, "label": label, "verdict": None, "payload_json": payload}
+
+    events = {e["event_id"]: e for e in (event("t", "prime_thought", mine), event("c", "chat_turn", None, speaker="juniper"), event("w", "prime_thought", "a cold night"))}
+
+    def claim(text, *ids, at=T0):
+        return {"claim_text": text, "expects": None, "ends_when": None, "concern_text": None, "citations_json": [{"event_id": i} for i in ids], "created_at": at}
+
+    got = m.standing_pass(
+        [claim("Tonight " + mine, "t"), claim("Tonight " + mine, "c"), claim("It was cold, and Wendeline knew", "w"), claim("early", "w", at=T0 - timedelta(days=9))],
+        [{"reason": "resolved"}, {"reason": "contradicted", "event_ids": []}, {"reason": "resolved", "event_ids": ["e"]}, {"reason": "not_returned"}],
+        lambda at: me if at >= T0 else None, events, {"c": {"prompt": "You said: " + mine, "response": "Yes."}})
+    assert got == {"claims": 4, "no_words_then": 1, "from_self": 1, "copies_an_event_excuses": 1, "copies_only_an_echo_would_excuse": 1, "unsaid_name": 1,
+                   "echo_kinds": {"prime_thought": 1}, "drops_by_the_model": 3, "drops_from_before_events_were_kept": 1, "drops_that_name_no_event": 1}

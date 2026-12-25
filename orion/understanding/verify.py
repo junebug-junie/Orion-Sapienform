@@ -47,7 +47,7 @@ from orion.schemas.understanding import (
     CITATION_LABEL_MAX, CLAIM_TEXT_MAX, CLAIM_TEXT_MIN, MAX_CLAIMS, UnderstandingCitationV1, UnderstandingClaimV1,
     UnderstandingDroppedClaimV1,
 )
-from orion.understanding.evidence import ALLOWED_KINDS, event_payload, evidence_text
+from orion.understanding.evidence import ALLOWED_KINDS, event_payload, evidence_text, said_first
 from orion.understanding.self_context import borrowed, unsaid_names
 
 EVIDENCE_MAX_AGE = timedelta(days=180)
@@ -254,12 +254,14 @@ def verify(
             return "record_lost"  # before it can take the place of a good claim, on the same events or by name
         cites: list[UnderstandingCitationV1] = []
         texts: list[str] = []
+        firsts: list[str] = []
         problems: list[str] = []
         for event_id in dict.fromkeys(cand.event_ids):
             problem, words = standing(event_id)
             if problem is None:
                 event = events[event_id]
                 texts.append(words)
+                firsts.append(said_first(event, bodies.get(event_id), words))
                 cites.append(UnderstandingCitationV1(event_id=event_id, source_kind=str(event["source_kind"]),
                                                      occurred_at=event["occurred_at"], label=words[:CITATION_LABEL_MAX]))
                 continue
@@ -283,7 +285,7 @@ def verify(
         if len(cites) == 1 and concern is None and restates(text, texts[0]):
             return "restatement_only"
         kept_words = {w for old in olds for w in (old.claim_text, old.expects, old.ends_when)}
-        if self_texts and any(said and said not in kept_words and borrowed(said, self_texts, texts)
+        if self_texts and any(said and said not in kept_words and borrowed(said, self_texts, firsts)
                               for said in (text, cand.expects, cand.ends_when)):
             return "from_self"
         heard = [*texts, *filter(None, kept_words), (concern_texts or {}).get(cand.concern_id or "", "")]

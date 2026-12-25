@@ -42,7 +42,8 @@ would help the words, so it could make a false "yes", never a false "no". Most o
 option came from is not stored. An option from a day letter names the letter's date. So since 2026-12-25 (Orion's second review of
 PR #5942, with no new score opened) a "yes" must also hold without every menu that has an option quoting the words. Another way of
 saying the same thing passes that check. And from the story on, the words are written from the day letters, and many options are threads
-from those same letters: words and menu then share a source, which no filter on this page takes out.
+from those same letters: words and menu then share a source, which no filter on this page takes out. So a "yes" means the words fit the choices, never that they
+shape them. Only holding them back from Prime can show that (step 9d).
 
 Orion is not shown the result while the question is asked again and again: a self-description written to score well is no longer
 one. So this prints to the person who runs it, ``--out`` is private (mode 600), and no result belongs in a PR or an issue. It reads
@@ -290,7 +291,7 @@ def _verdict(got: Mapping[str, Any]) -> str:
     if any(t["p"] is None for t in tests.values()):
         return "unclear: too few days"
     if all(t["p"] <= ALPHA for t in tests.values()):
-        return "yes: the words beat the usual rate, no words, and the record"
+        return "yes: the words fit the choices better than the usual rate, no words, and the record (fit, not cause)"
     out = [r for r, t in tests.items() if gain_at_most(t, ALPHA / len(RIVALS)) < MIN_USEFUL_GAIN]
     return f"no: a useful gain is ruled out against {', '.join(out)}" if out else "unclear: neither shown nor ruled out"
 

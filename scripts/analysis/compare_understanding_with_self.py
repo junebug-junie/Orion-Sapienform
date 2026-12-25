@@ -36,8 +36,10 @@ import benchmark_understanding_prompt as bench  # noqa: E402
 from orion.schemas.understanding import UnderstandingClaimV1  # noqa: E402
 from orion.understanding.grader import Pair, Sheet, build_grade_prompt, parse_verdicts  # noqa: E402
 from orion.understanding.prompt import build_prompt  # noqa: E402
-from orion.understanding.self_context import WANTS_SHOWN, SelfContext  # noqa: E402
-from orion.understanding.sql import JUNIPER_TURNS_SQL  # noqa: E402
+from orion.understanding.evidence import evidence_text, said_first  # noqa: E402
+from orion.understanding.self_context import WANTS_SHOWN, SelfContext, borrowed, unsaid_names  # noqa: E402
+from orion.understanding.sql import EVENTS_BY_ID_SQL, JUNIPER_TURNS_SQL  # noqa: E402
+from orion.understanding.verify import MODEL_DROP_REASONS  # noqa: E402
 from replay_self_predicts_choices import WORDS_SQL  # noqa: E402
 
 CALLER = "understanding-with-self"
@@ -129,6 +131,45 @@ def blind_pairs(moments: Sequence[Mapping[str, Any]], n: int, seed: str) -> tupl
     return "\n\n".join(parts) + "\n", key
 
 
+def standing_pass(claims: Sequence[Mapping[str, Any]], drops: Sequence[Mapping[str, Any]], self_of: Callable[[datetime], Optional[SelfContext]],
+                  events: Mapping[str, Mapping[str, Any]], bodies: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """What the checks beside Self would have said of the claims and drops that are stored. Counts only. ``claims``: rows of
+    understanding_claim, each text once. Run it before the switch goes on, or a 0 afterward says nothing. A drop
+    without an event may still be right: the event can stand on the claim that replaces it, or the drop answers a guess that went wrong."""
+    out: Counter[str] = Counter(claims=len(claims), from_self=0, copies_an_event_excuses=0, copies_only_an_echo_would_excuse=0, unsaid_name=0)
+    echoes: Counter[str] = Counter()
+    for c in claims:
+        me = self_of(c["created_at"])
+        if me is None:
+            out["no_words_then"] += 1
+            continue
+        said = [c[k] for k in ("claim_text", "expects", "ends_when") if c.get(k)]
+        cited = [events[x["event_id"]] for x in c["citations_json"] if x["event_id"] in events]
+        words = {str(e["event_id"]): evidence_text(e, bodies.get(str(e["event_id"]))).text for e in cited}
+        firsts = [said_first(e, bodies.get(str(e["event_id"])), words[str(e["event_id"])]) for e in cited]
+        if any(borrowed(s, me.texts(), ()) for s in said):
+            refused = any(borrowed(s, me.texts(), firsts) for s in said)
+            out["from_self" if refused else "copies_an_event_excuses"] += 1
+            if refused and not any(borrowed(s, me.texts(), list(words.values())) for s in said):
+                out["copies_only_an_echo_would_excuse"] += 1
+                echoes.update({str(e["source_kind"]) for e in cited})
+        out["unsaid_name"] += any(unsaid_names(s, me.texts(), [*words.values(), c.get("concern_text") or ""]) for s in said)
+    ended = [d for d in drops if d["reason"] in MODEL_DROP_REASONS]
+    return {**out, "echo_kinds": dict(echoes), "drops_by_the_model": len(ended), "drops_from_before_events_were_kept": sum("event_ids" not in d for d in ended),
+            "drops_that_name_no_event": sum(d.get("event_ids") == [] for d in ended)}
+
+
+def standing(conn: Any) -> dict[str, Any]:
+    claims = conn.execute("SELECT DISTINCT ON (claim_text) claim_text, expects, ends_when, concern_text, citations_json, created_at "
+                          "FROM understanding_claim ORDER BY claim_text, created_at").fetchall()
+    drops = [d for r in conn.execute("SELECT dropped_claims FROM understanding_version UNION ALL SELECT dropped_claims FROM understanding_miss").fetchall()
+             for d in r["dropped_claims"]]
+    rows = conn.execute(EVENTS_BY_ID_SQL, {"ids": sorted({x["event_id"] for c in claims for x in c["citations_json"]})}).fetchall()
+    words, pages = conn.execute(WORDS_SQL).fetchall(), conn.execute(PAGES_SQL).fetchall()
+    return standing_pass(claims, drops, lambda at: self_at(at, words, pages, conn.execute(WANTS_THEN_SQL, {"at": at}).fetchall()),
+                         {str(r["event_id"]): r for r in rows}, bench.read_bodies(conn, rows))
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--turns", type=int, default=24, help="how many of Juniper's newest stored turns")
@@ -141,8 +182,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--queue-wait", type=float, default=1800.0)
     ap.add_argument("--pairs", help="write the blind pairs here")
     ap.add_argument("--pairs-n", type=int, default=6)
-    ap.add_argument("--out", required=True, help="save everything as JSON (mode 600)")
+    ap.add_argument("--out", help="save everything as JSON (mode 600)")
+    ap.add_argument("--standing", action="store_true", help="only count what the checks would say of the stored claims and drops; no model")
     args = ap.parse_args(argv)
+    if args.standing:
+        with bench.connect(bench._live_tools()[1]()) as conn:
+            print(json.dumps(standing(conn), indent=2))
+        return 0
+    if not args.out:
+        raise SystemExit("--out is needed")
     if not args.bus_url:
         raise SystemExit("Prime's concerns are needed: set ORION_BUS_URL or --bus-url")
     call_gateway, default_dsn = bench._live_tools()

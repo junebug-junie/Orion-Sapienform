@@ -232,6 +232,14 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     return Evidence(text=text, readable=True)
 
 
+def said_first(event: Mapping[str, Any], body: Optional[Mapping[str, Any]], text: str) -> str:
+    """The part of ``text`` that is a source for words that "Who am I now?" also has: what somebody else said in a chat turn, and a want
+    where Orion spoke it (the story names wants, so it has their words from there). A reply, a thought, a reverie or a letter can
+    repeat the answer, so it is no source. Not seen: a message that quotes Orion, and a want that repeats the answer."""
+    kind = str(event["source_kind"])
+    return _clean((body or {}).get("prompt"), CHAT_BODY_MAX) if kind == "chat_turn" else text if kind == "orion_want" else ""
+
+
 def label_lost_by_kind(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     """Kinds whose words come from the stored label, with a blank one. Any entry is an alert, not a rate."""
     return dict(Counter(str(e["source_kind"]) for e in events

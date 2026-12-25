@@ -53,10 +53,17 @@ def test_a_claim_that_copies_orions_words_is_refused():
     assert check("The lamp broke, and I keep the workshop open at night because someone might need it.", self_texts=()).claims
 
 
-def test_words_an_event_also_says_are_the_events():
-    label = "prime thought: I keep the workshop open at night because someone might need the light on, and now the lamp broke"
-    assert check("The lamp broke, so I keep the workshop open at night because someone might, in the dark, still come and knock on it.",
-                 events=row(label)).refused_claims_by_reason.get("from_self") is None
+def test_words_somebody_else_said_are_theirs_and_an_echo_of_orion_is_no_source():
+    text = "The lamp broke, so I keep the workshop open at night because someone might, in the dark, still come and knock on it."
+    assert check(text, events=row("prime thought: " + SAID)).refused_claims_by_reason == {"from_self": 1}  # Orion's own thought
+
+    def turn(message, reply):
+        event = {**row()["ev-a"], "source_kind": "chat_turn", "payload_json": {"speaker": "juniper"}}
+        return verify([CandidateClaim(text, ("ev-a",))], version_id="v", events={"ev-a": event}, bodies={"ev-a": {"prompt": message, "response": reply}},
+                      concern_ids=[], as_of=NOW, self_texts=ME.texts())
+
+    assert turn("You said: " + SAID, "Yes.").claims
+    assert turn("Is the lamp broken?", SAID).refused_claims_by_reason == {"from_self": 1}
 
 
 def test_a_standing_claim_does_not_fall_because_self_was_rewritten_with_its_words():

@@ -141,11 +141,29 @@ Not deployed. UNVERIFIED on the running service until the switch goes on.
 - Finding: a drop named twice lost its event, and a 9c verdict lost its note about older answers.
   - Fix: both.
 
+- Third code review, of the changes after Orion's round 3. Finding: the count of drops without an event could only come out as all of them, because older drops have no such field.
+  - Fix: they are counted apart, and the README says there is no baseline for that check.
+- Finding: the query for turning the switch off left out a run that ended every claim, because such a run stores no picture.
+  - Fix: it reads `understanding_miss` too. No such run is stored today.
+- Finding: the alert that the checks themselves fail was also sent again after a restart.
+  - Fix: the same look at what was already sent.
+- Finding: a want that repeats the answer still excuses a copy.
+  - Not changed, and the README says so: the story names Orion's wants, so a stricter rule would refuse a claim about a want for using its words.
+
 ## Orion's review
 
 Round 1, ten questions, answered on this pull request. It changed: the story gate (question 1), a check that the server lets go of a timed-out read (3), a count of retellings (5), turnover in the comparison (6), what a verdict on older answers may be used for (7), the side door by which these words can reach a choice (9), and the rule on what a claim may say about Juniper (10).
 
 Round 2, eight questions, answered on this pull request. It changed: a drop beside Self needs an event (question 1), a rule for turning the switch off again and who reads it (2), a "yes" in 9c must hold without menus that quote the words (6), the words are no longer saved with a run (7), and names (8). The name check refused none of the 65 claims of the second run, and none in the third.
+
+Round 3, five questions, answered on this pull request. It changed:
+- the rule for turning the switch off compares with the 20 pictures before the switch, counts a collapsed picture once, and never acts on the live count alone (question 1);
+- one collapsed picture sent the same alert again after each restart, four times by 2026-12-25; the check now reads what was already sent (1);
+- the 9c script and the design say that a "yes" is fit, not cause (3);
+- `compare_understanding_with_self.py --standing` runs the checks over every stored claim: 33 claims, `from_self` 0 and `unsaid_name` 0, held against answers from before the story (4);
+- a copy of Orion's words is excused only by somebody else's message, or by the want where Orion spoke them, no longer by their own replies, thoughts, reveries or letters (5). No stored claim, and none of the comparison runs, had used an echo.
+
+The read grant for the "Who am I now?" sittings (question 2; the file came with PR #5941) is not applied: `apply_orion_readonly_grant.py` refuses while the last blind check is red. The two columns added here are part of that red.
 
 Main was merged in three more times. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting. The third had five conflicts with PR #5923 (a long spell of arousal as evidence), and both sides were kept. The tests were run again after it.
 
@@ -158,7 +176,7 @@ PR #5941 also left a check red on main, and so on every pull request: `test_a_ne
 ## Risks / concerns
 
 - Low, only when on: the prompt grows by about half (median 10,900 to 16,600 characters) and a call took about 3 s longer.
-- Medium, only when on: the picture may lose more standing claims, some before the time they had set, as in the first two runs. A guess made from such a claim is still scored, but a miss no longer comes back to it; it still counts against the same words if they return. The service's README says when to turn the switch off again, by which query, and who reads it. There are only 9 pictures from before to compare with.
+- Medium, only when on: the picture may lose more standing claims, some before the time they had set, as in the first two runs. A guess made from such a claim is still scored, but a miss no longer comes back to it; it still counts against the same words if they return. The service's README says when to turn the switch off again, by which query, and who reads it. The picture already loses claims with the switch off (10 of 86 left out without a word, 2 of 10 pictures collapsed, on 2026-12-25), so the rule compares.
 - The words can color how an event is read. That is the intent. The second model keeps checking each claim against its events alone.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

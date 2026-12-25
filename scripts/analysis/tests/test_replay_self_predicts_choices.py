@@ -134,7 +134,7 @@ def test_the_verdict_says_which_words_it_is_about():
     for c in choices:
         c.is_story = True
     got = m.score(choices)
-    assert got["from_before_the_story"] == 0 and got["verdict"].endswith("the record")
+    assert got["from_before_the_story"] == 0 and got["verdict"].endswith("the record (fit, not cause)")
 
 
 def test_a_yes_must_hold_without_the_menus_that_quote_the_words():

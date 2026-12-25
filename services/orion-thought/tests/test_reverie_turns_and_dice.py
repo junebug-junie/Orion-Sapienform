@@ -205,6 +205,15 @@ def test_dice_that_are_due_but_have_no_hand_change_nothing(monkeypatch, no_hand)
     assert _poll(monkeypatch, book=book, no_hand=no_hand, kinds=("dice",)) == [("far_memory", True)]
 
 
+def test_only_a_dice_hand_thinks_before_it_asks():
+    from app import reverie
+
+    for kind, thinks in (("dice", True), ("far_memory", False)):
+        ctx = reverie.build_question_plan_request(_seed(kind), correlation_id="c").context
+        assert ctx["chat_template_kwargs"] == {"enable_thinking": thinks}
+        assert ctx["max_tokens"] == (reverie.REVERIE_DICE_MAX_TOKENS if thinks else reverie.REVERIE_QUESTION_MAX_TOKENS)
+
+
 # --- the prompt ---------------------------------------------------------------------------------------
 
 

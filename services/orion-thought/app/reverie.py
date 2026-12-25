@@ -118,6 +118,9 @@ REVERIE_LLM_ROUTE = "agent"
 # completion tokens, the reasoning ate the budget, and 7 of 8 reveries were stored as `unparseable` (the one
 # that worked used 474). Thinking is turned off below, as stance does; this leaves headroom for the JSON.
 REVERIE_QUESTION_MAX_TOKENS = 1024
+# A dice hand thinks first (trial of 2026-12-25, same model): without thinking the questions were look-ups, or moods
+# the card did not show. One call a day, about 40 s. The budget holds the reasoning and the JSON.
+REVERIE_DICE_MAX_TOKENS = 8000
 FOCUS_RPC_TIMEOUT_SEC = 10.0
 FOCUS_INVOCATION_CONTEXT = "reverie"
 LIVED_MEMORY_COLLECTION = "orion_lived_memory"
@@ -304,8 +307,8 @@ def build_question_plan_request(
         "user_message": None,
         "mode": "reverie",
         # cortex-exec's executor forwards both to the gateway (see bus_listener.build_stance_react_context).
-        "chat_template_kwargs": {"enable_thinking": False},
-        "max_tokens": REVERIE_QUESTION_MAX_TOKENS,
+        "chat_template_kwargs": {"enable_thinking": seed.kind == "dice"},
+        "max_tokens": REVERIE_DICE_MAX_TOKENS if seed.kind == "dice" else REVERIE_QUESTION_MAX_TOKENS,
     }
     if orion_now:
         context["orion_now"] = orion_now

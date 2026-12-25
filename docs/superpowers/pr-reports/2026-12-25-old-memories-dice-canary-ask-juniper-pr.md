@@ -26,11 +26,11 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## What this does not do
 
-- No more daydreams, runs or model calls than today. At most one card a day.
+- No more daydreams, runs or model calls than today. The one dice call a day thinks first, so it takes about 40 seconds. At most one card a day.
 - It does not prove the dice are good. About 14 questions will show only a big difference. Juniper judges them after 14 days.
 - It does not reach anyone but Juniper.
 - It is not live, and no real question has gone all the way round yet.
-- The dice stay in only if 10 trial hands on the daydream model read well. That trial is waiting for a free model seat. If they read badly, the dice come out of this pull request and the rest stays.
+- The dice stay in only if a last trial of 10 hands, exactly as this would ship, reads well. If not, the dice come out of this pull request and the rest stays.
 
 ## Summary
 
@@ -79,7 +79,7 @@ The reverie worker (orion-thought), the prompt it uses (rendered in orion-cortex
 ## Tests run
 
 ```text
-services/orion-thought: pytest tests evals            743 passed, 32 skipped
+services/orion-thought: pytest tests evals            744 passed, 32 skipped
 services/orion-hub: pytest tests -k "ask or curiosity or focus"   1120 passed, 34 skipped
 orion/curiosity orion/reverie, no-personal-terms, role SQL        676 passed
 node --test static/js/vision-asks.test.js             44 passed
@@ -92,7 +92,11 @@ Postgres tests ran on a throwaway server, the reverie reads as a role with only 
 python evals/reverie_turns_replay.py <last 30 days>
 dice on:  213 stretches, sent 68 far_memory + 14 dice, most in 24 h: 3 (dice 1), repeats within 3 days: 0
 dice off: 213 stretches, sent 82 far_memory, most in 24 h: 3, repeats within 3 days: 0
-Trial hands on the agent lane: PENDING (waiting for a seat)
+Trial hands, one model on both seats (qwen3.8-flash-next), questions read by hand, nothing blind:
+  agent seat, no thinking, nudge optional    mostly look-ups for a missing detail
+  agent seat, no thinking, nudge as angle    moods and claims the card did not show
+  chat seat, thinking, nudge as angle        about 6 of 10 read well
+  agent seat, thinking, as shipped           PENDING (waiting for a seat)
 ```
 
 ## Docker/build/smoke checks
@@ -116,7 +120,7 @@ A subagent review found 8 faults. All are fixed.
   - Fix: an answer counts as shown only when that run's turn ended; an unconfirmed one is offered again after a day. The next kickoff opens cards that were missed.
   - Evidence: `test_a_question_goes_the_whole_way`, `test_a_finished_run_whose_end_was_missed_is_found_until_it_has_its_card`.
 - Finding: most "daily letter" cards were other daily entries.
-  - Fix: only the letter writer's own entries.
+  - Fix: only the letter writer's own entries, and one paragraph of a letter, since most open with a tally.
   - Evidence: the first test above.
 - Finding: the design forgot orion-cortex-exec, which holds the prompt.
   - Fix: named in the design and below.
@@ -135,8 +139,8 @@ After the merge, by pulling main on the primary checkout, with Juniper's yes. Th
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the dice may read worse on the daydream model than in practice.
-- Mitigation: the trial above decides before this is marked ready.
+- Concern: about 4 in 10 dice questions were still dull in the trial.
+- Mitigation: Orion may pick none, the canary ends after 14 days, and the last trial decides before this is marked ready.
 - Severity: low
 - Concern: it could become a chore for Juniper.
 - Mitigation: one a day, one open, easy to pass, gone after 7 days.

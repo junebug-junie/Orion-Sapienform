@@ -143,7 +143,7 @@ def deal_hand(rows_by_kind: Mapping[str, Sequence[Mapping[str, Any]]], *, used: 
         days = (now - card["at"]).days
         when = "today" if days == 0 else "yesterday" if days == 1 else f"{days} days ago"
         cards.append(f"CARD {i} ({KIND_WORDS[kind]}; {when}) [{card['ref']}]\n"
-                     f"The moment: {card['words']}\nA nudge you may ignore: {nudge}")
+                     f"The moment: {card['words']}\nThe nudge: {nudge}")
         refs.append(card["ref"])
     return ReverieSeedV1(kind="dice", material="\n\n".join(cards), refs=refs, thread_key="dice:" + "|".join(refs)[:290])
 

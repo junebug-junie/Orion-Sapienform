@@ -75,7 +75,7 @@ Orion picks one and writes a question, or picks none. If none, that day's dice t
 Three things change from the practice roll:
 
 - **The question no longer has to end in a quote or a picture.** That rule bent the questions.
-- **The twist is a nudge.** The prompt says so. Orion does not have to use its words.
+- **The nudge sets the angle.** Orion asks from it, in their own words. (Changed by the trial below: when it could be ignored, it was, and the questions were look-ups.)
 - **The "way to find out" is gone.** Who might know the answer is asked later, in the run.
 
 The prompt still says: a picture Orion made is made up; do not claim what the card does not show; do not ask strangers or neighbours.
@@ -85,6 +85,8 @@ A moment is not dealt again for 30 days. The twists live in `config/reverie/dice
 **It ends by itself.** Code counts 14 days from the first live dice question, then deals no more. `ORION_REVERIE_DICE_ENABLED=false` stops it sooner and touches nothing else.
 
 **One thing is not known.** The practice used the model on chat's seat, with thinking on. Daydreams run on the agent lane, with thinking off. Before going live, 10 hands are rolled on the agent lane, in both modes. If the questions are not readable in either, the dice do not ship and the rest does.
+
+**What the trial showed (2026-12-25).** Both seats run the same model, so the seat was never the difference. Without thinking, the questions were look-ups; told to use the nudge, still without thinking, they became moods the card did not show. With thinking and the nudge as the angle, about 6 in 10 read well. So a dice hand thinks first, and only a dice hand: one call a day of about 40 seconds. The trial also showed that a letter card must be one paragraph, because most letters open with a tally.
 
 ### 3. Orion says why, and who could know
 

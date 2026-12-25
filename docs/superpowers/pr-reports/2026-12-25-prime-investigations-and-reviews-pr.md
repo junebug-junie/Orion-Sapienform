@@ -114,6 +114,7 @@ orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request
 - `orion/orion_day/whole_self.py`: the day record reads whether the work ran
 - `orion/core/llm_json.py`: `not_said`, whether a sentence a model was asked for is an answer
 - `orion/expecting/unexplained.py`, `orion/physiology/binding.py`, `orion/dig/mind.py`, `orion/llm/routes.py`: the readers that meet the new kind, family or route
+- `config/orion_readonly_open_columns.txt`: one line that main lacks and that fails every pull request. The same line is on `fix/taken-back-columns-open` and two other branches. It says that the two columns for an answer Orion took back tell no experiment arm. It grants nothing
 - `config/`: `gpu_pool.yaml`, `integration/organs.yaml`, `physiology/{contract,families}.yaml`, `rhythm/clocks.yaml`
 - `services/orion-durable-runs/app/{commission_calls,commission_graph,commissions,exploration_pick,admission_runtime,main,settings}.py`: who may start, the run, one model call
 - `services/orion-explorer/app/{investigations,agenda_page,store,main,settings}.py`: the record and its reads
@@ -148,6 +149,18 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
+After main came in with PR #5923, with a throwaway Postgres 16:
+services/orion-durable-runs: 2308 passed, 1 skipped
+services/orion-explorer: 179 passed. services/orion-mind: 903 passed
+orion/{prime,exploration,orion_day,schemas,curiosity,physiology,rhythm,gpu_pool,llm,understanding,temporal_self,expecting,integration,mindloop,attention,feeling,reverie,dig}: 5987 passed, 50 skipped
+services/orion-thought, the reverie tests: 125 passed. services/orion-substrate-runtime/tests/test_mind_reactions_and_feeling.py: 12 passed
+both closed loops, and the investigation one twice in one process: 3 passed. services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed
+thirteen files in tests/ on the agenda contract, blind lists, table writers, organs, slots and env keys: 227 passed, 4 skipped, 1 failed
+  The one, test_a_new_column_on_a_table_orion_reads_whole_is_decided, fails the same way on origin/main at 97bd4f7d32: two columns that PR #5941
+  adds to self_concept_history were not listed in config/orion_readonly_open_columns.txt. With the line added here, its file passes: 15 passed
+every python step of .github/workflows/orion-static-gates.yml: 68 steps, 1 failed, the same test. That step
+  passed when run again with the line. The other 67 were not run again
+
 After Orion's third review and main up to PR #5941, with throwaway Postgres 16 servers:
 orion/{prime,exploration,orion_day,curiosity,schemas,physiology,rhythm,gpu_pool,llm,understanding,integration,dig}: 5040 passed, 50 skipped
 services/orion-mind: 898 passed
@@ -285,6 +298,10 @@ It is also not the only test of a restart. This one restarts orion-mind. `test_k
 ## Meeting PR #5916 and PR #5920
 
 Both are in main now and are merged into this branch. Their switches are `EXPLORER_WORDS_ENABLED`, `UNDERSTANDING_FINDINGS_ENABLED` and `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, all `false`. No function reads one of them together with a switch of this branch. An investigation still reads its records in the short labels Prime's own page uses, also when `EXPLORER_WORDS_ENABLED` is on. The fuller words of PR #5916 are not used for it.
+
+## Meeting PR #5923
+
+Main now also has the reactions and the joined feeling, behind their own switches, all `false`. One import list in `orion/prime/agenda.py` conflicted, and both sides' names are kept. A finding that comes from a reverie about the same thread is no second source for that thread ("own echo"). An investigation's or a review's answer never counts as support either, so the two rules do not touch. Neither side reads the other's switches.
 
 ## Review findings fixed
 

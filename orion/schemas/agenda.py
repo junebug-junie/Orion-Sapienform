@@ -79,6 +79,11 @@ class _Row(BaseModel):
 # --- what orion-explorer serves ---------------------------------------------------------------------------------------------
 
 
+# A finding of this name is a guess of Orion's own that went wrong (orion/expecting/unexplained.py). It comes from orion-durable-runs, and orion-explorer
+# has no row of it.
+MISS_ID = "miss-"
+
+
 class AgendaFindingV1(_Row):
     """One finding as the agenda reads it. When one of the things below can not be read, the route fails: it never leaves a list
     empty for that."""
@@ -375,7 +380,7 @@ __all__ = [
     "AgendaAnswerV1", "AgendaDirectionV1", "AgendaFindingV1", "AgendaFindingsPageV1", "AgendaItemV1", "AgendaRefusalV1",
     "AgendaSplitV1", "AgendaSupportV1", "AgendaThreadV1", "AgendaWorkV1", "APPLIES_MAX", "AnswerAction", "CHAIN_REF", "CLOSED_ITEMS_MAX", "CORE_MAX",
     "CommissionedLookReportV1", "CommissionedLookV1", "DIRECTIONS_MAX", "EXPLORATION_FINDING_CHANNEL", "EXPLORATION_FINDING_KIND",
-    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKED_AT_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "NoSupport", "OPEN_ITEMS_MAX",
+    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKED_AT_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "MISS_ID", "NoSupport", "OPEN_ITEMS_MAX",
     "PRIME_AGENDA_CHANNEL", "PRIME_AGENDA_KEY", "PRIME_AGENDA_KIND", "PrimeAgendaChangedV1", "PrimeAgendaV1", "REASON_CAP",
     "REFUSALS_MAX", "REQUEST_REF", "RegionStatus", "RipeReason", "SOURCE_KEYS_MAX", "SPLITS_MAX", "SUPPORTS_MAX", "SUPPORT_KEYS_MAX", "TARGETS_MAX", "THINGS_MAX",
     "THREADS_MAX", "THREAD_REF", "WORK_MAX",

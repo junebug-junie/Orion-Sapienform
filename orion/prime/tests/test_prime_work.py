@@ -231,6 +231,23 @@ def test_the_moves_are_only_about_what_the_frame_showed():
         assert said in read(**kw)[1]
 
 
+def test_a_guess_that_went_wrong_is_no_explorers_finding():
+    """orion/expecting/unexplained.py puts misses on the same agenda (PR #5885). orion-explorer has no row of one, so a run about it could only fail."""
+    from orion.expecting.tests.test_unexplained import miss, offered
+
+    misses = offered([miss(n) for n in range(3)])
+    a = admit(finding("a"), *misses)
+    _, shown = process_lines(full(agenda=a), T0)
+    t, m = thread(a, "a").thread_id, item(a, misses[0].finding_id)
+    for move in (InvestigateMoveV1(kind="investigate", thread_id=m.thread_id, question="why?"),
+                 RequestReviewMoveV1(kind="request_review", thread_id=m.thread_id, item_id=m.item_id, question="why?")):
+        got, why = read_work(move, shown, a, thought_id="th", at=T0)
+        assert got is None and "no explorer found this" in why
+    mixed = a.model_copy(update={"items": [i.model_copy(update={"thread_id": t}) for i in a.items]})
+    got, why = read_work(InvestigateMoveV1(kind="investigate", thread_id=t, question="why?"), shown, mixed, thought_id="th", at=T0)
+    assert why is None and got.finding_ids == ["a"]
+
+
 def test_a_switched_on_move_is_offered_read_checked_and_noted():
     prompt = system_prompt(None, processes=True, work_moves=BOTH)
     assert "(curiosity_focus, commission_look, steer, investigate, request_review), or none;" in prompt and prompt.count('"kind": "investigate"') == 1

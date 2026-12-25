@@ -18,7 +18,7 @@ from orion.prime.processes import Shown
 from orion.prime.state import new_id
 from orion.prime.thought import CommissionLookMoveV1, InvestigateMoveV1, RequestReviewMoveV1, SteerMoveV1
 from orion.refs import canonical_ref
-from orion.schemas.agenda import (REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AgendaWorkV1, AnswerAction, CommissionedLookV1,
+from orion.schemas.agenda import (MISS_ID, REASON_CAP, REQUEST_REF, THINGS_MAX, AgendaAnswerV1, AgendaWorkV1, AnswerAction, CommissionedLookV1,
                                   PrimeAgendaV1)
 from orion.schemas.exploration import Domain
 from orion.schemas.exploration_commission import FINDINGS_MAX
@@ -193,6 +193,9 @@ def read_work(move: Union[InvestigateMoveV1, RequestReviewMoveV1], shown: Shown,
             return None, f"a review is about one finding of that thread, and the frame showed none with item_id {str(move.item_id)[:40]!r}"
     if not findings:
         return None, "the frame showed no finding of that thread"
+    findings = [i for i in findings if not i.finding_id.startswith(MISS_ID)]
+    if not findings:
+        return None, f"{what} opens the records of what an explorer found, and no explorer found this: it is a guess that went wrong"
     return AgendaWorkV1(request_id=new_id(), ask="review" if review else "investigate", thread_id=thread, question=question,
                         finding_ids=[i.finding_id for i in findings[:FINDINGS_MAX]], thought_id=thought_id, asked_at=at), None
 

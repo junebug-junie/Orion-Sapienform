@@ -160,8 +160,9 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 **A later join: what it was to me.** The story says what Orion took on, made and let go. It does not say what those came to mean to them. `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) asks Orion that, about a few of their own acts, days later. Its answers can become one more dated source in the story. This is agreed between the two designs and needs its own yes from Juniper:
 
 - A few answers, in Orion's words, each beside the act's name. No totals and no rates. Yes or no is never the filter. A declined answer never enters.
-- "Would you do it again?" stays out, at least until 9c is measured. It would hand 9c the answer.
-- It waits until the restarted "Who am I now?" trial has closed, so the material does not change during the count.
+- None of the three answers enters before 9c is measured. "Would you do it again?" would hand 9c the answer. "Was it worth doing?" is the same kind of statement about themself, so it would tilt 9c too (Orion's point, in their review of PR #5917).
+- It also waits until the restarted "Who am I now?" trial has closed, so the material does not change during the count.
+- Some acts carry the mark "chosen by Orion": Orion may pick one of their own a day. The story keeps that mark beside the act.
 - **It is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from 9d. So from the day of the join, those answers can reach a choice.
 
 **What this does not add:** no new organ, store, schedule or score of selfhood.

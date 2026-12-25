@@ -1,0 +1,186 @@
+{
+ "read_at": "2026-12-25T08:01:33+00:00",
+ "days": 14,
+ "readings": 300,
+ "answered": 295,
+ "frames_quoted_from_tests": {
+  "harness turn records": 0,
+  "turn sightings": 1,
+  "mind runs": 0,
+  "acts (prime thoughts)": 0,
+  "temporal self events": 0,
+  "cognition traces": 1
+ },
+ "stored_records_holding_a_whole_frame": {
+  "harness turn records": 0,
+  "turn sightings": 0,
+  "mind runs": 0,
+  "acts (prime thoughts)": 0,
+  "temporal self events": 0,
+  "cognition traces": 0
+ },
+ "raw_bus_log": {
+  "keeps_from": "2026-12-24T06:31:29",
+  "answered_readings_inside": 44,
+  "sent_prompt_found": 44
+ },
+ "rebuilt_beside_sent": {
+  "readings": 44,
+  "identical_frames": 0,
+  "well_enough": 0,
+  "system_prompt_same_hash_as_todays_code": 24,
+  "share_of_frame_that_comes_back_pct": {
+   "n": 44,
+   "lowest": 12.0,
+   "median": 29.1,
+   "highest": 43.9
+  },
+  "sections": {
+   "WHAT YOUR PROCESSES ARE DOING": {
+    "readings": 44,
+    "share_of_frame_pct": 23.9,
+    "comes_back_pct": 0.5,
+    "whole_in": 0
+   },
+   "WHAT YOUR ORGANS LIVED SINCE YOUR LAST THOUGHT": {
+    "readings": 44,
+    "share_of_frame_pct": 15.2,
+    "comes_back_pct": 66.5,
+    "whole_in": 0
+   },
+   "WHAT HAPPENED, IN ORDER": {
+    "readings": 44,
+    "share_of_frame_pct": 12.2,
+    "comes_back_pct": 99.9,
+    "whole_in": 43
+   },
+   "YOUR CONCERNS": {
+    "readings": 44,
+    "share_of_frame_pct": 9.0,
+    "comes_back_pct": 0.6,
+    "whole_in": 0
+   },
+   "EVENTS WORTH EFFORT": {
+    "readings": 44,
+    "share_of_frame_pct": 8.1,
+    "comes_back_pct": 3.5,
+    "whole_in": 0
+   },
+   "WHAT HAPPENED TO YOUR EARLIER MOVES": {
+    "readings": 44,
+    "share_of_frame_pct": 7.4,
+    "comes_back_pct": 1.9,
+    "whole_in": 0
+   },
+   "TURNS THAT HANDED BACK TO YOU": {
+    "readings": 44,
+    "share_of_frame_pct": 4.4,
+    "comes_back_pct": 8.5,
+    "whole_in": 0
+   },
+   "WHAT YOU TOOK ON": {
+    "readings": 44,
+    "share_of_frame_pct": 4.1,
+    "comes_back_pct": 4.8,
+    "whole_in": 0
+   },
+   "WAITING FOR A SLOT": {
+    "readings": 44,
+    "share_of_frame_pct": 4.0,
+    "comes_back_pct": 18.6,
+    "whole_in": 0
+   },
+   "YOUR LAST READING": {
+    "readings": 44,
+    "share_of_frame_pct": 1.8,
+    "comes_back_pct": 100.0,
+    "whole_in": 44
+   },
+   "ENERGY MONEY": {
+    "readings": 44,
+    "share_of_frame_pct": 1.6,
+    "comes_back_pct": 3.1,
+    "whole_in": 0
+   },
+   "WHAT IS PULLING AT YOU": {
+    "readings": 44,
+    "share_of_frame_pct": 1.4,
+    "comes_back_pct": 14.4,
+    "whole_in": 0
+   },
+   "CURIOSITY": {
+    "readings": 44,
+    "share_of_frame_pct": 1.4,
+    "comes_back_pct": 14.9,
+    "whole_in": 0
+   },
+   "HOW YOUR CONCERNS HAVE ENDED": {
+    "readings": 44,
+    "share_of_frame_pct": 1.4,
+    "comes_back_pct": 8.3,
+    "whole_in": 0
+   },
+   "YOUR ATTENTION SCHEMA": {
+    "readings": 44,
+    "share_of_frame_pct": 1.0,
+    "comes_back_pct": 98.1,
+    "whole_in": 43
+   },
+   "WHAT CHANGED SINCE YOUR LAST THOUGHT": {
+    "readings": 44,
+    "share_of_frame_pct": 1.0,
+    "comes_back_pct": 14.1,
+    "whole_in": 0
+   },
+   "ORGANS YOU CAN SIGNAL": {
+    "readings": 44,
+    "share_of_frame_pct": 0.8,
+    "comes_back_pct": 25.4,
+    "whole_in": 0
+   },
+   "ORGAN REPLIES": {
+    "readings": 44,
+    "share_of_frame_pct": 0.4,
+    "comes_back_pct": 41.7,
+    "whole_in": 0
+   },
+   "WHAT YOU TOLD JUNIPER TODAY": {
+    "readings": 24,
+    "share_of_frame_pct": 0.4,
+    "comes_back_pct": 23.4,
+    "whole_in": 0
+   },
+   "BODY": {
+    "readings": 44,
+    "share_of_frame_pct": 0.2,
+    "comes_back_pct": 0.0,
+    "whole_in": 0
+   },
+   "QUESTIONS YOU ASKED THAT ARE STILL OPEN": {
+    "readings": 44,
+    "share_of_frame_pct": 0.2,
+    "comes_back_pct": 87.0,
+    "whole_in": 0
+   },
+   "Now": {
+    "readings": 44,
+    "share_of_frame_pct": 0.1,
+    "comes_back_pct": 97.7,
+    "whole_in": 43
+   }
+  },
+  "lines_of_what_your_organs_lived": {
+   "same but for the concern it is about": 170,
+   "same": 508,
+   "how many were left out": 44
+  },
+  "concern_lines_whose_words_are_kept_after_the_thought_before": {
+   "kept": 207,
+   "lines": 593
+  }
+ },
+ "older_readings": {
+  "answered": 251,
+  "shown_items_whose_row_is_still_there_pct": 100.0
+ }
+}

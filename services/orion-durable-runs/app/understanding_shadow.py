@@ -10,6 +10,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.expecting_health import expecting_report
+from app.expecting_store import expectation_ids_of
 from app.understanding_grade import UnderstandingGrader
 from app.understanding_health import DAY, GRADES_SQL, UnderstandingHealth, grade_status
 from app.understanding_poll import READ_NOTHING, READ_UP_TO_SQL, UnderstandingPoller
@@ -18,6 +20,7 @@ from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 from orion.understanding.grader import text_hash
 from orion.understanding.verify import standing_text
 
+EXPECTING_DAYS = 14  # a guess runs up to 72 hours, so a day of them says nothing
 CHECKS_OF_SQL = "SELECT * FROM understanding_grader_check WHERE version_id = %(id)s ORDER BY check_id"
 GRADED_SQL = """
 SELECT grade_summary, judge_model_id, recorded_at FROM understanding_version_grade
@@ -33,12 +36,22 @@ async def latest(pool: Any, now: datetime) -> Optional[dict[str, Any]]:
             return None
         graded = {r["version_id"]: r for r in await _all(conn, GRADES_SQL, {"since": version["created_at"] - timedelta(seconds=1)})}
         [read] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
+    guesses, unread = await _guesses_of(pool, version["version_id"])
     at = version["created_at"]
-    return {**version, "claims": [c.model_dump(mode="json") for c in claims],
+    return {**version, "expectation_ids": guesses, **({"expectations_unread": unread} if unread else {}), "claims": [c.model_dump(mode="json") for c in claims],
             "emptied": not claims,  # every claim of it was dropped since, so this is no picture any more
             "grade_status": grade_status(graded[version["version_id"]], now),
             "line": f"my picture as of {at.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC", "age_sec": round((now - at).total_seconds(), 1),
             "stale_24h": now - at > DAY, "last_looked_at": max(t for t in (read["version_at"], read["miss_at"]) if t)}
+
+
+async def _guesses_of(pool: Any, version_id: str) -> tuple[list[str], Optional[str]]:
+    """(the guesses made from this version, why they could not be read). On a connection of its own: the picture is shown without them."""
+    try:
+        async with pool.connection() as conn:
+            return await expectation_ids_of(conn, version_id), None
+    except Exception as exc:  # noqa: BLE001
+        return [], f"{type(exc).__name__}: {exc}"[:200]
 
 
 async def grades(pool: Any, version_id: str, now: datetime) -> Optional[dict[str, Any]]:
@@ -67,7 +80,8 @@ async def grades(pool: Any, version_id: str, now: datetime) -> Optional[dict[str
         return [shown.text] if shown.readable else []
 
     real = [pair(c.claim_id, (said.get(c.claim_id) or {}).get("verdict"), "real",
-                 [words[x.event_id] for x in c.citations if x.event_id in words], (said.get(c.claim_id) or {}).get("evidence_sha256"))
+                 [words[x.event_id] for x in c.citations if x.event_id in words], (said.get(c.claim_id) or {}).get("evidence_sha256"),
+                 expects=c.expects, expect_by=c.expect_by, ends_when=c.ends_when)
             for c in claims]
     return {"version_id": version_id, "graded_at": graded[0]["recorded_at"] if graded else None,
             "judge_model_id": graded[0]["judge_model_id"] if graded else None, "real": real,
@@ -97,9 +111,10 @@ def hub_notifier(settings: Any) -> Callable[[str, str, str], Awaitable[bool]]:
 
 class UnderstandingShadow:
     def __init__(self, *, pool: Any, redis_getter: Callable[[], Any], submit: Callable[..., Awaitable[Any]],
-                 judge: Callable[..., Awaitable[dict[str, Any]]], notify: Callable[[str, str, str], Awaitable[bool]]) -> None:
-        self.pool = pool
-        self.poller = UnderstandingPoller(pool, redis_getter, submit)
+                 judge: Callable[..., Awaitable[dict[str, Any]]], notify: Callable[[str, str, str], Awaitable[bool]],
+                 expecting: bool = True) -> None:
+        self.pool, self.expecting = pool, expecting
+        self.poller = UnderstandingPoller(pool, redis_getter, submit, expecting=expecting)
         self.grader = UnderstandingGrader(pool, redis_getter, judge)
         self.health = UnderstandingHealth(pool, redis_getter, notify, errors=lambda: {
             "poller": self.poller.last_error, "grader": self.grader.last_error})
@@ -139,7 +154,8 @@ def build_understanding_router(shadow_of: Callable[[], Optional[UnderstandingSha
     @router.get("/health")
     async def read_health(days: int = Query(1, ge=1, le=60)) -> dict[str, Any]:
         shadow = on()
-        return {**await shadow.health.report(days), "loops": shadow.loops()}
+        return {**await shadow.health.report(days), "loops": shadow.loops(),
+                "expecting": await expecting_report(shadow.pool, days=max(days, EXPECTING_DAYS), now=datetime.now(timezone.utc), on=shadow.expecting)}
 
     @router.get("/grades/{version_id}")
     async def read_grades(version_id: str) -> dict[str, Any]:

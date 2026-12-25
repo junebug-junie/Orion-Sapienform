@@ -14,7 +14,7 @@ the picture does not use, does nothing. Either way it goes. Each figure waits fo
 ticks of one spell are one event seen many times. ``understanding`` reads the first RUNS_AN_ARM runs of each half and no more, so
 asking again gives the same answer. One exception: a spell that an outage cut later has no known end and leaves both halves alike
 (3 of the 105 cut spells stored by 2026-12-25 were cut after their line at the earliest). Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
-unblinded contest, so run ``attention`` for a decision only when the attention winner test has ended.
+unblinded contest, so run ``attention`` for a decision only while no attention winner test is open (the last one closed on 2026-12-24).
 
 ``attention`` reads a log that is kept for ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS, 168 by default. A week held 9 spells, and a
 decision needs MIN_SPELLS_ON. So set that key to 1080 (45 days) in the same step as the switch; ``oldest`` and ``newest`` say what it reads.

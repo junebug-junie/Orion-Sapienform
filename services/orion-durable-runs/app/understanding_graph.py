@@ -1,19 +1,22 @@
-"""``mind.understanding``: one run of Orion's standing picture (Step 1a, shadow; nothing reads it yet).
+"""``mind.understanding``: one run of Orion's standing picture, and what they expect because of it.
 
-gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> schedule_grade -> finish
+gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> schedule_grade -> expect_menu
+       -> resource_request -> resource_wait -> expect -> place_guesses -> finish
 
 * ``gather`` needs no GPU: new events, Prime's concerns, the last picture. All of it is checkpointed, so the reply is always
   judged against what the model was shown.
-* ``synthesize`` is the one model call, under the run's pool hold. It checkpoints the reply as text. No new events: the model
-  is not asked, and the earlier claims are only checked again.
+* ``synthesize`` is the one model call, under the run's pool hold. It checkpoints the reply as text. Nothing new, no
+  claim whose time is up and no guess that went wrong: the model is not asked, and the earlier claims are only checked again.
 * ``verify_and_persist`` lets the hold go, reads every cited event again, and stores one version or one miss. A kill before
-  or inside it stores exactly one (app/understanding_store.py ``persist``).
+  or inside it stores exactly one (app/understanding_store.py ``persist``). The answers to misses are stored with it.
+* The steps from ``expect_menu`` on are app/expecting_step.py. They can end without a guess, and never fail the run.
 * A model that keeps failing, or a reply nobody can read, ends as a ``model_error`` miss. The run then completes.
 """
 from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Awaitable, Callable, TypedDict
@@ -22,12 +25,15 @@ from app.admitted_graph import (
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
     resource_nodes, taken_back,
 )
+from app.expecting_step import ExpectingDeps, expecting_detail, expecting_nodes, expecting_now
+from orion.expecting.misses import Miss
 from orion.feeling.shift import with_words
+from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
 from orion.understanding.prompt import PromptInputs
 from orion.understanding.record import (
-    UnderstandingRecord, UnderstandingReplyError, build_record, cited_ids, error_miss, read_reply,
+    UnderstandingRecord, UnderstandingReplyError, build_run_end, cited_ids, error_miss, read_reply,
 )
 
 logger = logging.getLogger("orion-durable-runs.understanding")
@@ -40,8 +46,10 @@ class UnderstandingDeps:
     gather: Callable[[UnderstandingRunBriefV1, str], Awaitable[dict[str, Any]]]
     ask: Callable[..., Awaitable[dict[str, str]]]  # runner._call_verb_reply: {"text", "model"}
     read_events: Callable[[list[str]], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]
-    persist: Callable[[str, UnderstandingRecord], Awaitable[dict[str, Any]]]
+    persist: Callable[[str, UnderstandingRecord, list[UnderstandingMissAnswerV1]], Awaitable[dict[str, Any]]]
     wake_grader: Callable[[], None] = lambda: None
+    lost_texts: Callable[[list[str]], Awaitable[set[str]]] | None = None  # which of these words already lost their record
+    expecting: ExpectingDeps | None = None  # None: switched off
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -63,28 +71,34 @@ class UnderstandingState(TypedDict, total=False):
     gathered: dict[str, Any]
     reply: dict[str, Any] | None    # {"asked", "text", "model", "elapsed_ms", "role", "error"}
     result: dict[str, Any] | None   # what was stored
+    expect: dict[str, Any] | None   # app/expecting_step.py: the menu while guessing, then how it ended
 
 
 def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """No claim text: this goes on the bus."""
     brief, result, reply = state.get("brief") or {}, state.get("result") or {}, state.get("reply") or {}
     gathered = state.get("gathered") or {}
+    misses = (gathered.get("shown") or {}).get("misses") or {}
     return {"line": "understanding", "trigger_kind": brief.get("trigger_kind"), "trigger_ref": brief.get("trigger_ref"),
             "outcome": result.get("outcome"), "version_id": result.get("version_id"), "miss_id": result.get("miss_id"),
             "claims": result.get("claims"), "unread_names": result.get("unread_names"),
             "events_shown": gathered.get("events_shown"), "elapsed_ms": reply.get("elapsed_ms"),
-            "model": reply.get("model"), "gpu_role": reply.get("role")}
+            "model": reply.get("model"), "gpu_role": reply.get("role"),
+            "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
+            "expecting": expecting_detail(state)}
 
 
 def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps, checkpointer: Any):
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
+    expect_menu, resource_request, resource_wait, expect, place_guesses = expecting_nodes(
+        deps.expecting, admission, resource_request=resource_request, resource_wait=resource_wait)
 
     async def gather(state: UnderstandingState) -> dict:
         got = await deps.gather(UnderstandingRunBriefV1.model_validate(state["brief"]), state["run_id"])
         return {"gathered": got, "status": "running",
-                **({} if got["events_shown"] else {"reply": {"asked": False, "elapsed_ms": 0.0}})}
+                **({} if got["ask"] else {"reply": {"asked": False, "elapsed_ms": 0.0}})}
 
     async def synthesize(state: UnderstandingState) -> dict:
         brief = UnderstandingRunBriefV1.model_validate(state["brief"])
@@ -137,8 +151,11 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         previous = [UnderstandingClaimV1.model_validate(c) for c in got["previous"]]
         by_id = {c.claim_id: c for c in previous}
         shown = PromptInputs(prompt=got["shown"]["prompt"], events=got["shown"]["events"], concerns=got["shown"]["concerns"],
-                             previous={h: by_id[i] for h, i in got["shown"]["previous"].items()})
-        unread = 0
+                             previous={h: by_id[i] for h, i in got["shown"]["previous"].items()}, as_of=as_of,
+                             # .get: a run checkpointed before 2026-12-25 has none of these
+                             due=frozenset(got["shown"].get("due") or ()),
+                             misses={h: Miss.read(m) for h, m in (got["shown"].get("misses") or {}).items()})
+        unread, answers = 0, []
         try:
             if reply.get("error"):
                 raise UnderstandingReplyError(reply["error"])
@@ -150,17 +167,25 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
             if got.get("told"):  # judged with the words it was shown, whatever the switch says by now
                 bodies = with_words(bodies, got["told"])
-            record = build_record(
+            lost = set(got.get("lost_texts") or ())
+            if deps.lost_texts is not None:
+                # The words of a claim that lost its record earlier cannot come back as a new claim. A standing claim leaves only
+                # when its record was lost as the model was asked.
+                standing = {c.claim_text for c in previous}
+                lost |= await deps.lost_texts([" ".join(c.text.split()) for c in parsed.candidates or () if c.text not in standing])
+            record, answers = build_run_end(
                 state["run_id"], brief, parsed, asked=reply["asked"], as_of=as_of, previous=previous,
                 parent_version_id=got["parent_version_id"], prime_state_ref=got["prime_state_ref"],
                 concerns=got["concerns"], events=events, bodies=bodies,
                 # Not asked: the claims left are the parent's, so its model wrote them.
                 model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
-                elapsed_ms=reply["elapsed_ms"], counts=got["counts"])
-        stored = await deps.persist(state["run_id"], record)
+                elapsed_ms=reply["elapsed_ms"], counts=got["counts"], time_up=got.get("time_up") or (), lost_texts=lost,
+                misses=list(shown.misses.values()), wake_line=got.get("wake_line"))
+        stored = await deps.persist(state["run_id"], record, answers)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
-        return {**released, "status": "running", "result": {**stored, "unread_names": unread}}
+        return {**released, "status": "running", "result": {
+            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers))}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""
@@ -174,24 +199,36 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
     async def failed(state: UnderstandingState) -> dict:
         return {**await admission.release(dict(state), "failed"), "status": "failed"}
 
+    def after_expect_wait(state: UnderstandingState) -> str:
+        """After a shared resource step, in either phase."""
+        if state.get("expect") and not expecting_now(state):
+            return "over"  # no seat: the guesses ended, and the picture is stored
+        return "expect" if (where := after_wait(state)) == "granted" and expecting_now(state) else where
+
+    def after_expect(state: UnderstandingState) -> str:
+        return "resource_request" if state.get("status") == "waiting_resource" else "place_guesses"
+
     def after_synthesize(state: UnderstandingState) -> str:
         return {"waiting_resource": "resource_request", "failed": "failed"}.get(state.get("status"), "verify_and_persist")
 
     g = StateGraph(UnderstandingState)
     for name, node in {"gather": gather, "resource_request": resource_request, "resource_wait": resource_wait,
                        "synthesize": synthesize, "verify_and_persist": verify_and_persist, "schedule_grade": schedule_grade,
-                       "finish": finish, "failed": failed}.items():
+                       "expect_menu": expect_menu, "expect": expect, "place_guesses": place_guesses, "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     g.add_edge(START, "gather")
     g.add_conditional_edges("gather", lambda s: "verify_and_persist" if s.get("reply") else "resource_request",
                             ["verify_and_persist", "resource_request"])
-    g.add_conditional_edges("resource_request", lambda s: "failed" if s.get("status") == "failed" else "resource_wait",
-                            ["failed", "resource_wait"])
-    g.add_conditional_edges("resource_wait", after_wait,
-                            {"granted": "synthesize", "request": "resource_request", "failed": "failed"})
+    g.add_conditional_edges("resource_request", lambda s: "failed" if s.get("status") == "failed" else
+                            "finish" if after_expect_wait(s) == "over" else "resource_wait", ["failed", "finish", "resource_wait"])
+    g.add_conditional_edges("resource_wait", after_expect_wait, {
+        "granted": "synthesize", "expect": "expect", "over": "finish", "request": "resource_request", "failed": "failed"})
     g.add_conditional_edges("synthesize", after_synthesize, ["resource_request", "failed", "verify_and_persist"])
     g.add_edge("verify_and_persist", "schedule_grade")
-    g.add_edge("schedule_grade", "finish")
+    g.add_edge("schedule_grade", "expect_menu")
+    g.add_conditional_edges("expect_menu", lambda s: "resource_request" if expecting_now(s) else "finish", ["resource_request", "finish"])
+    g.add_conditional_edges("expect", after_expect, ["resource_request", "place_guesses"])
+    g.add_edge("place_guesses", "finish")
     g.add_edge("finish", END)
     g.add_edge("failed", END)
     return g.compile(checkpointer=checkpointer)

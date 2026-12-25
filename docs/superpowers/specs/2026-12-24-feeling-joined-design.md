@@ -22,15 +22,10 @@ This document says what the mechanism does. It makes no claim about what a feeli
 
 30 days to 2026-12-24, `scripts/analysis/audit_arousal_readers.py`, read-only:
 
-| Level | Hours | Share |
-|---|---|---|
-| idle | 455.2 | 63.2% |
-| engaged | 229.9 | 31.9% |
-| strained | 33.5 | 4.7% |
-| unknown | 1.5 | 0.2% |
+The hours at each level are not given here: "engaged" follows Juniper's messages, and this repository is public. The script prints them.
 
-- **Outreach:** 335 decisions: 239 idle, 87 engaged, 9 strained. That is 0.53, 0.38 and 0.27 an hour. It goes the expected way, but nothing here separates the arousal rule from the time of day.
-- **Visual baseline:** 217 runs: 143 idle, 74 engaged, none strained.
+- **Outreach:** 0.53 decisions an hour at idle, 0.38 at engaged, 0.27 at strained. It goes the expected way, but nothing here separates the arousal rule from the time of day.
+- **Visual baseline:** it ran at idle and engaged, never at strained.
 - **Reverie:** the code starts one only at `idle`.
 - **Not checked:** dream, curiosity and mutation. The read role has no right to their tables.
 - **The feeling state (`feeling_transition`):** no reader acts on it. It is a shadow.
@@ -43,7 +38,7 @@ So arousal is read, but only as the level at this moment. Nothing reads that a l
 
 For Attention the fresh reading must agree with the stored rows. After an outage the last row would otherwise look like a spell that never ends.
 
-Live figures to 2026-12-25 03:38 UTC: 774 spells since 2026-11-15, 105 of them cut by a gap. The usual length is 4.9 h for idle, 1.7 h for engaged, 0.57 h for strained. A shift was on for 11% of the last 30 days, with about two crossings a day.
+Live figures to 2026-12-25 03:38 UTC: 774 spells since 2026-11-15, 105 of them cut by a gap. The usual length of a strained spell is 0.57 h. A shift was on for 11% of the last 30 days, with about two crossings a day.
 
 ## To Attention (`AROUSAL_SPELL_ATTENTION_ENABLED`, orion-substrate-runtime)
 
@@ -56,6 +51,8 @@ Each tick stores the winner it would have had without the feeling.
 The stored event that opened the spell gains one line: "strained went on for more than 34 min; nine in ten of the 89 earlier strained spells in the 30 days before had ended by then". Understanding may cite it like any other event. The event is brought in for the run in whose window the line was crossed, because its opening is usually older than the window. It keeps a seat among the 24 events of the run, also when newer arousal rows would take the two seats of their organ. A claim that cites the event keeps those words in its citation's label, and every later reader, the grader too, takes them from there. Nobody works them out again, because the answer depends on when one asks. No other event's words change, and no check of a claim asks this module anything.
 
 Half of the runs are held back, by a hash of the trigger that every version already stores. A held-back run gets the prompt it gets today, apart from words that an earlier claim was already told.
+
+Since 2026-12-25 a guess of Orion's that went wrong can start a run too (Expecting, docs/superpowers/specs/2026-12-24-expecting-loop-design.md). Such a run is halved by the same rule. It asks about the wrong guess and shows the long spell, and neither takes the other's place: the question has its own part of the prompt, and the spell keeps its seat.
 
 ## The metric gate
 
@@ -74,7 +71,7 @@ Half of the runs are held back, by a hash of the trigger that every version alre
 - Both of these are also asked for engaged and strained each by itself. Engaged means that Juniper wrote in the last 45 minutes, so a long engaged spell is a long talk with her, and no split by her chat can separate them.
 - Not cited more by shown runs than by held-back ones: remove it. The sample is fixed at the first 40 runs of each half, a miss counts as a run that did not cite it, and one spell counts once. A shown run in which no arousal event had a seat is left out and counted. Fisher's exact test, p < 0.05. A use in 20 of 100 runs would be found 92 times in 100. A rarer use can be missed.
 
-At about two crossings a day, 80 runs take about six weeks or longer. The crossings set the pace, not the number of runs: the poll's rules, applied to the chat of the last 30 days, give about 600 runs, and 59 of them had a new crossing. A pause makes it longer and favors neither half, because the half is a hash of the trigger.
+At about two crossings a day, 80 runs take about six weeks or longer. The crossings set the pace, not the number of runs. A pause makes it longer and favors neither half, because the half is a hash of the trigger.
 
 A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
@@ -86,7 +83,7 @@ An honest limit: "another winner" shows that it does something, not that it help
 
 ## What goes through cortex
 
-Nothing. This makes no model call. Understanding's one call is unchanged, except for one line of evidence when the switch is on.
+Nothing. This makes no model call. The calls that Understanding makes stay as they are. The one for the picture gets one more line of evidence when the switch is on.
 
 ## Not built
 

@@ -2,6 +2,9 @@
 #
 # Direct rules (always applied, not listed here):
 #   services/<name>/...     → <name>
+#   services/**/tests/, test_*.py, conftest.py → never rebuild, unless a
+#                             Dockerfile COPY or a bind mount names the tests,
+#                             or service_tests_read_live lists the file.
 #   orion/**/<module>.py    → services whose runtime (non-tests/evals) code
 #                             imports that module, or imports a module of the
 #                             same orion/<pkg>/ that reaches it, or one package
@@ -28,11 +31,10 @@ contract_paths:
   - orion/bus/
   - orion/schemas/
 
-# Files every bus service reads at runtime (one edit would rebuild the whole
-# fleet). Never auto-rebuilt; the producer/consumer services changed in the
-# same pull rebuild through their own services/ paths. path → reason.
-fleet_wide_paths:
-  orion/bus/channels.yaml: "bus channel catalog; cbfd353a9 stopped it broadcasting a 60+ service rebuild"
+# Files under a service's tests/ that its running code opens. They rebuild it; the rest of tests/ never does.
+# tests/scripts/test_rebuild_affected_services.py fails when a service starts to read its tests and is not here.
+service_tests_read_live:
+  - services/orion-world-pulse/tests/fixtures/rss_items.json  # app/routers/runs.py, a run with fixtures
 
 # Consumers of a changed orion module: every module of its own top-level
 # package that (transitively) imports it, then this many hops into other
@@ -53,6 +55,13 @@ orion_import_barriers:
 # Values: orion.* reader modules (their importers rebuild) or service names
 # (rebuilt directly, for a service that opens the file itself).
 orion_data_readers:
+  # Every bus service bakes the channel catalog in, but one edit must not rebuild the 60+ fleet
+  # (cbfd353a9): a changed producer or consumer rebuilds through its own services/ path. The graph
+  # writer has no such path. It folds one-off reply channels by this list, read once at start, so on
+  # an old list it writes one graph node per request (2026-12-24: 52 of them, Inner Sky down).
+  # Keep this entry: without it the file falls back to every image that copies orion/.
+  orion/bus/channels.yaml:
+    - orion-bus-mirror
   orion/recall/profiles/:
     - orion.cognition.recall_query
     - orion-recall  # services/orion-recall/app/profiles.py opens these YAMLs itself

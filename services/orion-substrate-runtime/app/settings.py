@@ -341,8 +341,8 @@ class Settings(BaseSettings):
     # top tenth of its own week; a win resets it. false = the band rule exactly. Ships on (Juniper's rule).
     attention_world_play_hunger_enabled: bool = Field(True, alias="ATTENTION_WORLD_PLAY_HUNGER_ENABLED")
     # Mind design step 5 (orion/attention/reactions.py): what an organ or replicant made of a thought that won attention
-    # competes as one candidate, thought:reaction, and names the thought it answers. OFF until the attention winner test
-    # has ended: it adds a source to the contest that test measures. Needs the 2026-12-24 read grant. false = not read.
+    # competes as one candidate, thought:reaction, and names the thought it answers. OFF until Juniper says yes, and
+    # never on during an attention winner test: it adds a source to the contest. Needs the 2026-12-24 read grant. false = not read.
     attention_reactions_enabled: bool = Field(False, alias="ATTENTION_REACTIONS_ENABLED")
     # Mind design step 6 (orion/feeling/shift.py): while Orion has been strained or engaged for longer than is usual for
     # them, a source that is only "high" for itself does not get in. OFF for the same reason. false = not read.

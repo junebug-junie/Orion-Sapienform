@@ -33,7 +33,7 @@ def check(answer=YES, *, held=True, deliver=None, lived=None):
             rt.orders.append(body)
             return {"concern_id": CID, "status": "submitted", "run_id": body["run_id"], "source": "letter_verify",
                     "horizon_at": (T0 + timedelta(hours=24)).isoformat(), "route": "letter_verify_chat", "route_target": "tab"}
-        if url.endswith("/api/intention/deliver"):
+        if url.endswith("/api/intention/deliver?reads=found"):
             return {"concern_id": CID, **(rt.answers.pop(0) if len(rt.answers) > 1 else rt.answers[0])}
         return {} if url == f"{RUN}/cancel" else usual(url, body)
 

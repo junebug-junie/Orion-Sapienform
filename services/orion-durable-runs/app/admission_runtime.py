@@ -72,6 +72,7 @@ from app.integration_measure_graph import (
 )
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
+from app.expecting_step import ExpectingDeps, expecting_started
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
 from app.dream_carry_graph import (
@@ -172,8 +173,9 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               DREAM_DAY_WORKFLOW: {"dream"},
               # About a CPU-hour in a child process, no hold. A restart in it starts it again.
               INTEGRATION_MEASURE_WORKFLOW: {"measure"},
-              # Understanding's one model call; it lets the hold go before it stores anything.
-              UNDERSTANDING_WORKFLOW: {"synthesize"}}
+              # Understanding's picture call, and then its guesses under a hold of their own. Each lets its hold go before
+              # anything is stored.
+              UNDERSTANDING_WORKFLOW: {"synthesize", "expect"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
@@ -499,16 +501,21 @@ class AdmissionRuntime:
 
     def _carry_past_deadline(self, workflow: str | None, state: dict) -> bool:
         """A dream.carry run past its deadline: the graph routes it to finish (partial), so the driver
-        must wake it rather than wait on the pool or fail it."""
+        must wake it rather than wait on the pool or fail it. The same for an understanding run that waits
+        for a seat to guess with: its picture is stored, and it ends as completed without guesses."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        return workflow == DREAM_CARRY_WORKFLOW and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+        return (workflow == DREAM_CARRY_WORKFLOW or self._guessing(workflow, state)) and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+
+    @staticmethod
+    def _guessing(workflow: str | None, state: dict) -> bool:
+        return workflow == UNDERSTANDING_WORKFLOW and expecting_started(state)
 
     def _driver_deadline(self, workflow: str | None, state: dict) -> datetime | None:
         """When the driver itself fails a run that is still pending. dream.carry's graph owns its
         deadline (a partial finish, then finish retries for the grace); the driver only backstops it
         once the graph's own bound (deadline + grace) is well past."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        if not deadline:
+        if not deadline or self._guessing(workflow, state):  # app/expecting_step.py ends its own waiting
             return None
         at = datetime.fromisoformat(deadline)
         if workflow == DREAM_CARRY_WORKFLOW:
@@ -574,19 +581,42 @@ class AdmissionRuntime:
 
     def _understanding_deps(self, runner) -> UnderstandingDeps:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
+        from app import expecting_store as guesses
         from app import understanding_store as store
+
+        on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
+        self.expecting_client = guesses.PredictionClient(lambda: getattr(self.settings, "physiology_prediction_url", ""))
 
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
+        async def lost_texts(texts):
+            try:
+                async with self.pool.connection() as conn:
+                    return await guesses.read_lost_texts(conn, texts)
+            except Exception as exc:  # noqa: BLE001 -- a record nobody can read takes nothing out
+                logger.warning("understanding_records_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+                return set()
+
+        async def read_for_guesses(version_id, at):
+            async with self.pool.connection() as conn:
+                claims = await store.read_claims(conn, version_id)
+                [turn] = await store._all(conn, guesses.LAST_TURN_SQL, {"at": at, "since": at - timedelta(days=2)})
+                return claims, await guesses.read_roots(conn, claims), await guesses.open_roots(conn), turn["at"]
+
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
                 feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False))),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events,
-            persist=lambda run_id, record: store.persist(self.pool, run_id, record),
+            persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
+            lost_texts=lost_texts if on else None,
+            expecting=ExpectingDeps(
+                menu=lambda at, words: self.expecting_client.menu(at, words), read=read_for_guesses,
+                ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+                place=lambda rows: self.expecting_client.place(rows)) if on else None,
             wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:

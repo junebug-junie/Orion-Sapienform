@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from test_admission_runtime_postgres import DSN, InProcessPool, with_database
+from test_expecting_postgres import in_timeline, went_wrong
 from test_understanding_run_postgres import boot, run
 from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, make_tables, now_utc, rows
 
@@ -25,6 +26,7 @@ OPEN = "arousal_transition:open"
 WORDS = "strained went on for more than 10 min; nine in ten of the 25 earlier strained spells in the 30 days before had ended by then"
 SHOWN = next(f"chat_turn:{i}" for i in range(50) if understanding_arm(f"chat_turn:{i}") == "shown")
 HELD = next(f"chat_turn:{i}" for i in range(50) if understanding_arm(f"chat_turn:{i}") == "held_back")
+MISS_SHOWN, MISS_HELD = (next(f"g{i}" for i in range(50) if understanding_arm(f"expectation:g{i}") == arm) for arm in ("shown", "held_back"))
 
 
 class Citing(Model):
@@ -50,9 +52,9 @@ async def world(pool, now):
     await add_turn(pool, "t", at=now - 5 * MINUTE)
 
 
-async def gathered(pool, trigger, now, feeling=True):
-    brief = UnderstandingRunBriefV1.model_validate({"understanding": "mind.understanding", "trigger_kind": "chat_turn",
-                                                    "trigger_ref": trigger, "trigger_at": now.isoformat(), "timeout_sec": 60})
+async def gathered(pool, trigger, now, feeling=True, kind="chat_turn", **more):
+    brief = UnderstandingRunBriefV1.model_validate({"understanding": "mind.understanding", "trigger_kind": kind,
+                                                    "trigger_ref": trigger, "trigger_at": now.isoformat(), "timeout_sec": 60, **more})
     return await store_mod.gather_run(pool, bus().redis.get, brief, "run", now=now, feeling=feeling)
 
 
@@ -135,4 +137,38 @@ def test_the_whole_run_and_its_grade_read_the_words_that_were_shown_and_no_other
         assert await run(rt, store, "mind-understanding-g", second, now_utc()) == "completed"
         assert (WORDS in model.calls[-1].prompt) is told
         await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@pytest.mark.parametrize("guess, arm", [(MISS_SHOWN, "shown"), (MISS_HELD, "held_back")])
+def test_a_run_for_a_guess_that_went_wrong_asks_about_it_and_the_spell_keeps_its_seat(guess, arm):
+    """Expecting's own trigger (expectation_miss). The two do not get in each other's way, and off is what Expecting alone gives."""
+    async def scenario(pool, saver, store):
+        now = now_utc()
+        await world(pool, now)
+        first = await add_turn(pool, "t0", at=now - 40 * MINUTE)
+        rt = boot(pool, saver, store, await InProcessPool().boot(), Model({"claims": [claim()]}))
+        assert await run(rt, store, "mind-understanding-f", first, now - 40 * MINUTE) == "completed"
+        await rt.close()
+        # That picture is 25 minutes old: the spell crossed its line after it, and the guess it made went wrong.
+        await rows(pool, "UPDATE understanding_version SET created_at = %s RETURNING version_id", (now - 25 * MINUTE,))
+        [stored] = await rows(pool, "UPDATE understanding_claim SET created_at = %s RETURNING claim_id", (now - 25 * MINUTE,))
+        await went_wrong(pool, guess, stored["claim_id"], at=now - 10 * MINUTE)
+        await in_timeline(pool, guess, now - 10 * MINUTE)
+        for i in range(6):  # newer rows of the spell's own organ
+            at = now - (15 - i) * MINUTE
+            await add_event(pool, f"{OPEN}:at:{i}", "arousal_transition", "strained", at=at, payload_json={"to": "strained"})
+
+        trigger = {"kind": "expectation_miss", "wake_line": 0.3}
+        on, off = [await gathered(pool, f"expectation:{guess}", now, feeling=f, **trigger) for f in (True, False)]
+        for got in (on, off):
+            assert got["ask"] and got["wake_line"] == 0.3 and "M1 (from P1)" in got["shown"]["prompt"]
+            assert [m["expectation_id"] for m in got["shown"]["misses"].values()] == [guess]
+            assert f"expectation_result:{guess}" in got["shown"]["events"].values()
+        assert "feeling" not in off and "told" not in off and WORDS not in off["shown"]["prompt"]
+        assert on["feeling"] == {"arm": arm, "event_ids": [OPEN], "seated": [OPEN] if arm == "shown" else []}
+        if arm == "shown":
+            assert WORDS in on["shown"]["prompt"] and on["events_shown"] <= 24
+        else:
+            assert on["shown"] == off["shown"]
     asyncio.run(with_database(scenario))

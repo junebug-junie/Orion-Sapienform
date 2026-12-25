@@ -645,6 +645,35 @@ def test_an_organ_with_no_trouble_reads_normal():
     assert d.status.severity == "normal" and d.status.detail is None
 
 
+@pytest.mark.parametrize("n,words", [(20, "none of its 20 records in the last 12 h carries a verdict"), (0, "recorded nothing")])
+def test_an_organ_nobody_scored_is_not_called_calm(n, words):
+    db = FakeDb([("verdict IS NOT NULL", rows()), ("count(*) AS n", rows({"n": n}))])
+    status = _go("organ:metacognition", db).status
+    assert status.severity == "unknown" and words in status.rule
+
+
+def test_a_calm_organ_says_how_many_records_were_scored():
+    assert "(1 of 9 records carry a verdict)" in _go("organ:metacognition", _organ_db([_v(1, "resolved")])).status.rule
+
+
+def test_a_capped_scan_that_found_nothing_is_not_called_calm(monkeypatch):
+    import importlib
+    monkeypatch.setattr(importlib.import_module("orion.sky_trail.resolve"), "TROUBLE_SCAN", 2)
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "resolved")]))
+    assert d.status.severity == "unknown" and "older ones were not checked" in d.status.rule
+
+
+@pytest.mark.parametrize("name,severity", [("shed", "amber"), ("experiment_guard", "normal")])
+def test_a_passed_heat_line_is_trouble_only_when_it_is_the_critical_one(name, severity):
+    ev = {**GPU_EVENT, "event_id": "prediction_surprise:p1", "source_kind": "prediction_surprise", "source_ref": "p1",
+          "source_table": "prediction_exceedance", "verdict": "crossed", "correlation_id": None,
+          "payload_json": {"series_id": "athena.cabinet_temp_c", "name": name, "threshold": 34.0, "max_raw": 35.08, "probability": 0.03}}
+    status = _go("experience:prediction_surprise:p1", FakeDb([("WHERE event_id = :id", rows(ev))])).status
+    assert status.severity == severity
+    if severity == "amber":
+        assert "reached 35.08, at or over its shed line of 34.0. The forecast had given that 3%." in status.detail
+
+
 def test_a_slow_link_says_how_slow():
     graph = {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 6.46, "usual_sec": 0.4}]}
     d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)

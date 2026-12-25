@@ -28,6 +28,17 @@ def test_a_dead_hub_fails_on_a_calm_day(monkeypatch):
     assert len(fails) == 1 and "connection refused" in fails[0]
 
 
+def test_a_refusal_never_reads_as_a_card_with_no_reason(monkeypatch):
+    monkeypatch.setattr(ev.urllib.request, "urlopen", lambda url, timeout: io.BytesIO(b"<html>log in</html>"))
+    line, fails = ev.ask_hub("http://hub", ["a:1"], [])
+    assert "0 opened with none; 1 could not be asked" in line and "could not be asked" in fails[0]
+    _answers(monkeypatch, {"detail": "not signed in"})
+    assert "1 could not be asked" in ev.ask_hub("http://hub", ["a:1"], [])[0]
+    _answers(monkeypatch, {"status": {"severity": "red", "detail": ""}, "gaps": []})
+    line, fails = ev.ask_hub("http://hub", ["a:1"], [])
+    assert "1 opened with none; 0 could not be asked" in line and "no reason" in fails[0]
+
+
 def test_nothing_to_ask_fails():
     assert ev.ask_hub("http://hub", [], [])[1]
 

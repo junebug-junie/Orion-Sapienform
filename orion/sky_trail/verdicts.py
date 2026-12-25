@@ -63,6 +63,14 @@ VERDICT_NORMAL = frozenset({
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.
 VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
 
+# prediction_surprise "crossed": a forecast line was really passed. The "shed" line (the critical heat line, 34 C in the
+# cabinet) is trouble; "experiment_guard" (32 C) only says an experiment may not start now, so it stays neutral.
+TROUBLE_LINES = frozenset({"shed"})
+
+
+def _crossed_trouble(v: str, payload: Any) -> bool:
+    return v == "crossed" and isinstance(payload, Mapping) and payload.get("name") in TROUBLE_LINES
+
 
 def _live(payload: Any) -> bool:
     return isinstance(payload, Mapping) and payload.get("discount_shadow") is False
@@ -74,6 +82,8 @@ def severity_of(verdict: Any, payload: Any = None) -> Optional[str]:
         return None
     if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
         return VERDICT_SEVERITY_WHEN_LIVE[v]
+    if _crossed_trouble(v, payload):
+        return "amber"
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v]
     for head, sev in VERDICT_SEVERITY_PREFIX.items():
@@ -90,6 +100,8 @@ def rule_of(verdict: Any, payload: Any = None) -> tuple[str, str]:
         return "normal", "no verdict on this row"
     if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
         return VERDICT_SEVERITY_WHEN_LIVE[v], f"{v} (discount live)"
+    if _crossed_trouble(v, payload):
+        return "amber", f"crossed the {payload['name']} line"
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v], v
     for head, sev in VERDICT_SEVERITY_PREFIX.items():

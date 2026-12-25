@@ -34,6 +34,7 @@ import os
 import sys
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -73,22 +74,29 @@ def ask_hub(hub_url: str, trouble: list[str], calm: list[str]) -> tuple[str, lis
     asked, need_reason = (trouble[:30], True) if trouble else (calm[:5], False)
     if not asked:
         return f"running Hub at {hub_url}: not asked", ["running Hub: no experience to ask about, so nothing was checked"]
-    good, fails = 0, []
+    good, unasked, fails = 0, 0, []
     for event_id in asked:
         url = f"{hub_url.rstrip('/')}/api/inner-sky/explain?" + urllib.parse.urlencode({"ref": f"experience:{event_id}"})
         try:
             with urllib.request.urlopen(url, timeout=30) as resp:
                 d = json.load(resp)
-        except (OSError, ValueError) as exc:
-            fails.append(f"running Hub, {event_id}: {str(exc)[:120]}")
+        except (OSError, ValueError) as exc:  # refused, an HTTP error, or a page that is not JSON (a login wall)
+            unasked += 1
+            fails.append(f"running Hub could not be asked, {event_id}: {str(exc)[:120]}")
             continue
-        status, gaps = d.get("status") or {}, d.get("gaps") or []
-        if not status or (need_reason and no_reason(status.get("detail"), gaps)):
+        status = d.get("status") if isinstance(d, dict) else None
+        if not isinstance(status, dict):
+            unasked += 1
+            fails.append(f"running Hub could not be asked, {event_id}: its answer is no card ({str(d)[:80]})")
+            continue
+        gaps = d.get("gaps") or []
+        if need_reason and no_reason(status.get("detail"), gaps):
             fails.append(f"running Hub, {event_id}: no reason ({'; '.join(gaps)[:160]})")
         else:
             good += 1
     what = "newest red and amber cards opened with a reason" if need_reason else "calm cards opened (nothing red or amber in 12 h)"
-    return f"running Hub at {hub_url}: {good} of {len(asked)} {what}", fails
+    return (f"running Hub at {hub_url}: {good} of {len(asked)} {what}; {len(asked) - good - unasked} opened with none; "
+            f"{unasked} could not be asked"), fails
 
 
 def sample(db: PsqlDb, recent: int, old: int) -> list[str]:
@@ -184,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         fails += hub_fails
     grants = hub.query("SELECT t, has_table_privilege('orion_readonly', to_regclass('public.' || t), 'SELECT') AS ro "
                        "FROM unnest(:ts) t", {"ts": list(HOP_TABLES)})
+    print(f"one run at {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC; every login and the Hub got the same list of cards")
     print(f"sampled {len(ids)} experiences ({ns.recent} recent + {ns.old} aged 25-30 days requested)")
     for name, (n, blank) in reasons.items():
         print(f"red and amber, last 12 h, opened with a reason as {name}: {n} of {n + len(blank)} ({len(trouble)} stored)")

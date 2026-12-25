@@ -158,6 +158,10 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     label = now_label(kind, ev.get("label"), ev.get("verdict"), payload)
     severity, rule = rule_of(ev.get("verdict"), payload)
     detail = res.detail or detail_of({k: payload.get(k) for k in DETAIL_KEYS})
+    if not detail and severity == "amber" and ev.get("verdict") == "crossed":
+        p = payload.get("probability")
+        detail = (f"{payload.get('series_id')} reached {payload.get('max_raw')}, at or over its {payload.get('name')} line "
+                  f"of {payload.get('threshold')}." + (f" The forecast had given that {p:.0%}." if isinstance(p, (int, float)) else ""))
     if severity in ("red", "amber") and not detail:
         gaps.append("no reason text on the source row or in the experience payload")
     at = _epoch(ev.get("at"))
@@ -339,10 +343,25 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
         gaps.append("verdicts this card cannot sort as trouble or not: "
                     + ", ".join(f"{w} {n}" for w, n in sorted(unsorted.items(), key=lambda i: (-i[1], i[0]))))
     if not found:
+        # "normal" is a claim, so it needs verdicts that were all looked at. Live 2026-12-25: chat, prime, curiosity,
+        # exploration and dream had records and no verdict at all, and read as graded clean.
+        clean = f"nothing red or amber in the last {TROUBLE_HOURS} h"
         if unsorted:
-            return SkyStatusV1(severity="unknown", rule=f"nothing red or amber in the last {TROUBLE_HOURS} h, but "
-                               f"{sum(unsorted.values())} verdicts are unsorted"), "", [], gaps
-        return SkyStatusV1(severity="normal", rule=f"nothing red or amber in the last {TROUBLE_HOURS} h"), "", [], gaps
+            return SkyStatusV1(severity="unknown", rule=f"{clean}, but {sum(unsorted.values())} verdicts are unsorted"), "", [], gaps
+        if len(rows) >= TROUBLE_SCAN:
+            return SkyStatusV1(severity="unknown", rule=f"nothing red or amber in the newest {len(rows)} verdicts; "
+                               "older ones were not checked"), "", [], gaps
+        count = soft_query(
+            ctx.db, f"SELECT count(*) AS n FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) "
+            f"AND occurred_at > now() - interval '{TROUBLE_HOURS} hours'", {"kinds": kinds}, gaps)
+        n = int(count[0].get("n") or 0) if count else None
+        if not rows:
+            rule = (f"no verdict in the last {TROUBLE_HOURS} h, so nothing was judged" if n is None
+                    else f"it recorded nothing in the last {TROUBLE_HOURS} h, so there is nothing to judge" if n == 0
+                    else f"none of its {n} records in the last {TROUBLE_HOURS} h carries a verdict, so nothing was judged")
+            return SkyStatusV1(severity="unknown", rule=rule), "", [], gaps
+        of = "" if n is None else f" ({len(rows)} of {n} records carry a verdict)"
+        return SkyStatusV1(severity="normal", rule=clean + of), "", [], gaps
     counts: dict[tuple[str, str], int] = {}
     for e, sev in found:
         key = (sev, str(e.get("verdict")).split(":", 1)[0])

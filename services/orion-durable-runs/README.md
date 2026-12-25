@@ -1615,7 +1615,8 @@ Prime asks about one thread of its agenda. orion-mind sends the request through 
 - **Investigation** (`EXPLORATION_INVESTIGATIONS_ENABLED`). orion-explorer keeps the record (`exploration_work.kind = 'investigator'`) and opens the records with the dig kit's
   reads, at most 12. The model makes a claim, says what would make it false, and picks the records that could show that. The answer is a verdict
   (`connected`, `not_connected`, `unclear`), the records for and against, and what is still open. Code refuses an answer that cites a record the run did not open, and
-  `connected` when no record outside the findings was opened to break the claim. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
+  `connected` when no record outside the findings was opened to break the claim. It also refuses a claim or a reason that is no sentence ("...", "N/A") or repeats the prompt's
+  template. The model is asked once more with the reason. "unclear" and a replicant's "refuse" are answers and are never asked again. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
 - **Review** (`EXPLORATION_REVIEWS_ENABLED`). Curiosity's replica supports, challenges or refuses one finding, with its reason, from the finding's evidence and curiosity's own
   newest runs. One open review for each thread. It is off until a replicant is shown to disagree (issue #5099). Before that switch goes on, run
   `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live`: it makes live model calls.
@@ -1625,8 +1626,15 @@ gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SH
 in that share. Before every call the run asks, in this order: Prime's state, the lane rule, the counter, the body's market (family `explore.investigation`). A no makes it wait 5 minutes and say
 for what (`waits_for`). It ends itself after 24 hours. It changes nothing but its own record.
 
-**The lane rule (R33, `orion/exploration/lane_rule.py`).** A lane is full when, on a card the route can use, a request at or above the call's own priority has waited 10 minutes, or one gave up in the last hour after 250 s
-or more (`config/rhythm/clocks.yaml`). It reads the pool's own table, `gpu_pool_leases`. A read that fails counts as full. Investigations and reviews always ask it. An explorer's pick asks it when
+An investigation that the driver or an operator ended has not closed its row in orion-explorer. `GET /exploration/commissions` then closes it, and says `running` until that is done, for at most
+an hour after the run's 24. It waits 1 s for it, however many ids it was asked about, because orion-mind gives the whole answer 4 s. A try that takes longer goes on by itself.
+
+**A paused investigation.** `POST /runs/{run_id}/pause` means "wait until an operator says go on", for every kind of run: nothing drives it, and no result is stored. So a paused investigation
+does not end after 24 hours. It counts as under way, and Prime can start no other one until you act. `waits_for` says `an operator paused it`. `POST /runs/{run_id}/resume` lets it go on, and past its 24
+hours it then ends at once with that reason. `POST /runs/{run_id}/cancel` ends it now. The run id is `exploration-commission-<request_id>`.
+
+**The lane rule (R33, `orion/exploration/lane_rule.py`).** A lane is full when, on a card the route can use, a request has waited 10 minutes, or one gave up in the last 10 minutes after waiting 250 s
+or more (`config/rhythm/clocks.yaml`). The priority of that request does not matter. It reads the pool's own table, `gpu_pool_leases`. A read that fails counts as full. Investigations and reviews always ask it. An explorer's pick asks it when
 `EXPLORATION_PICK_LANE_RULE_ENABLED` is true.
 
 `/health` `exploration_commissions` shows both switches and how many were accepted and refused since boot.

@@ -29,14 +29,19 @@ With them on:
 
 - Prime can ask for an **investigation** of a thread. It opens up to 12 records, says what the claim is and what would make it false, opens what could show that, and answers "connected", "not connected" or "unclear", with the records for and against and what is still open. The end wakes Prime once.
 - Prime can ask a **replicant** to support, challenge or refuse one finding. Prime sees it at the next thought.
-- Every no is kept with its reason, and Prime is told.
+- Every no is kept with its reason, and Prime is told once.
+- A run ends after 24 hours at the latest. A request older than 4 minutes starts nothing.
+- Only a finished investigation wakes Prime. A review, a refusal and a failure wait for the next thought.
+- Reviews do not count in the exploration share. Their calls do count in the day and in their band.
+- Both kinds bid in the body's market as tier 2.
 - Juniper sees both in Hub's list of Prime's findings and in `dig mind-now`.
 
 ## What this does not do
 
 - It does not turn anything on, and it opens no longer pieces of work (step 8).
 - It does not send the question an investigation proposes to curiosity. Prime reads it and decides.
-- It does not raise Prime's activation to the design's DEEP WORK level. That level does not exist yet.
+- The design's DEEP WORK level is not built. An investigation does not raise Prime's activation.
+- A paused run does not end after 24 hours. A pause means "wait for an operator" for every kind of run, so a paused investigation blocks new ones until someone resumes or cancels it. orion-durable-runs' README says how.
 - It does not stop an investigation when Prime steers or closes its thread.
 - **UNVERIFIED live.** No real model has answered either prompt. Whether the replicant disagrees with a bad finding is not known.
 
@@ -44,8 +49,9 @@ With them on:
 
 - One durable workflow, `exploration.commission`, does both kinds. A restart goes on where it stopped, and the same request never starts a second run.
 - Limits: one investigation at a time, at most 4 in 24 hours, inside `MODEL_CALL_EXPLORATION_SHARE`; one open review for each thread. Each model attempt is one reservation.
+- Code refuses an answer that is no sentence or repeats the prompt's template, and asks once more. "Unclear" and a replicant's "refuse" are answers.
 - Code refuses text or lists that cite a record the run did not open, and "connected" when no record outside the findings was opened to test the claim.
-- Lane rule R33: no call while a request of the same or higher priority has waited 10 minutes on a card the call could use, or one gave up in the last hour. An unread pool counts as full.
+- Lane rule R33: no call while a request has waited 10 minutes on a card the call could use, or for 10 minutes after one gave up there having waited 250 s. Its priority does not matter. An unread pool counts as full.
 - Run records carry `parent_request_id`, and a second investigation of a thread stands in the first one's work chain. Step 8 can build on that.
 
 Choices I made where the design was open, for Juniper to overrule:
@@ -55,7 +61,7 @@ Choices I made where the design was open, for Juniper to overrule:
 - An investigation's answer never counts as support for its thread.
 - A review counts in the day's calls and its band, not in the exploration share.
 - `explore.investigation` is tier 2 in `config/physiology/families.yaml`. The tier is hers to set.
-- Two fixed first-person lines were added to the day record in `orion/orion_day/whole_self.py`, in the style of the lines beside them: "I asked for one of my threads to be investigated." and "I asked my replicant to review a finding." Orion or Juniper may want other words.
+- Two fixed first-person lines were added to the day record in `orion/orion_day/whole_self.py`, in the style of the lines beside them: "I asked for one of my threads to be investigated." and "I asked my replicant to review a finding." They appear only when the thought's note or the work's own act shows that the run was accepted or later reported. Otherwise no line is added, and the thought counts as one that "changed something this record cannot show". Orion or Juniper may want other words.
 
 ### How to turn it on
 
@@ -100,8 +106,11 @@ orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request
 - `services/orion-explorer/app/investigations.py`: the record and its reads
 - `services/orion-mind/app/prime_agenda.py`, `prime_loop.py`: asking and hearing
 - `services/orion-hub/static/js/prime-agenda.js`, `orion/dig/mind.py`: display
+- `orion/orion_day/whole_self.py`: the day record reads whether the work ran
+- `orion/core/llm_json.py`: `not_said`, whether a sentence a model was asked for is an answer
+- `orion/sentience_striving_program/instruments.yaml`: a due review of one entry, the same edit as in other open pull requests
 
-Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, three CI workflows, and the `.env_example`, compose and README files of the four services.
+Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/prime/state.py`, `orion/core/llm_json.py`, `orion/sentience_striving_program/instruments.yaml`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, three CI workflows, and the `.env_example`, compose and README files of the four services.
 
 ## Schema / bus / API changes
 
@@ -125,13 +134,17 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
-services/orion-durable-runs, with a throwaway Postgres 16: 2212 passed, 3 skipped
-services/orion-mind: 883 passed
-services/orion-explorer, with Postgres: 153 passed
+After the second review's fixes, with a throwaway Postgres 15:
+services/orion-durable-runs: 2222 passed, 3 skipped
+services/orion-mind: 889 passed
+services/orion-explorer: 153 passed
+orion/{prime,exploration,orion_day,schemas,curiosity}: 2350 passed, 47 skipped
+tests/test_prime_investigation_loop_postgres.py (end to end, with a restart), the older closed loop and the agenda contract: 22 passed
+
+Before those fixes, and not run again:
 orion/{prime,exploration,physiology,schemas,curiosity,mindloop,rhythm,orion_day,dig}: 3540 passed, 42 skipped, 1 failed
   The one, orion/dig/tests/test_body_whole.py, hung in "git archive" (orion/dig/__main__.py:298, not changed here) until that process was
   stopped by hand. Its file passes alone (4 passed), and the same suites passed twice before without the hang.
-tests/test_prime_investigation_loop_postgres.py (end to end, with a restart), the older closed loop and the agenda contract: 22 passed
 services/orion-cortex-exec, each file in its own process: 1488 passed, 30 failed. The same 30 fail on origin/main at ec9ab727ee.
   Run before the review fixes, which do not touch that service; tests/test_skill_verbs.py passes after them (59)
 services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
@@ -157,7 +170,7 @@ No image was built. The end-to-end test runs the code of four services in one pr
 
 ## Review findings fixed
 
-A review by a subagent found nine problems. All are fixed, each with a test:
+There were two reviews by subagents. The first found nine problems. All are fixed, each with a test. The second review found that four of those tests passed without one of the lines they were for. They now fail when that line is removed:
 
 - Finding: "what would make it false" and the question for curiosity could cite a record that was not opened.
   - Fix: all text goes through the same check, also in lower case, and an option that was only offered is refused.
@@ -177,6 +190,25 @@ A review by a subagent found nine problems. All are fixed, each with a test:
   - Fix: a request older than 4 minutes is refused.
 - Finding: a finished review made investigations look recently done to the body.
   - Fix: each kind looks at its own last end.
+
+The second review found seven more. The six about code or text are fixed, and the seventh is documented. The line that carries each fix was taken out once, and a test failed:
+
+- Finding: the day record said "I asked for one of my threads to be investigated" for work that never started.
+  - Fix: the line needs a stored row. A thought's note now says when no answer came that the run started, and the act of the work says later whether it ran. When no worker listens, that is a plain refusal.
+- Finding: an explorer that hangs kept every end in the same read from Prime, also after 25 hours.
+  - Fix: the row is closed in a task of its own. A read waits 1 s for it at most, and after 25 hours not at all.
+- Finding: "...", "N/A" and the prompt's own template were accepted as answers.
+  - Fix: a claim, what would make it false, and a reason must be a sentence that is not in the template. Such lines among "still open" and the question for curiosity are left out. No list of words is used.
+- Finding: a record whose own words hold "R33" made a good answer unusable.
+  - Fix: one pass over what the model wrote. A quote that code made earlier is left alone.
+- Finding: this report and the README described the lane rule wrongly.
+  - Fix: both texts now say what the code does.
+- Finding: a refusal was told twice in the next frame.
+  - Fix: it counts as seen when the thought that asked is told.
+- Finding: a paused run never ends.
+  - Not changed: a pause has no end for any kind of run, and no result can be stored while it lasts. The README tells operators what to do, and the report of the run says "an operator paused it".
+
+Known limits: an answer of one word is not taken as a sentence. A model that writes a name such as "DeepSeek R1" in its own words still has it read as record 1.
 
 Not changed: a text that says "record 9" in place of "R9" is not caught. A pattern for it would also catch "a record 3 days older".
 

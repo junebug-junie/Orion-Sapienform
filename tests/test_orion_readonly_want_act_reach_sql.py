@@ -48,8 +48,9 @@ def _script(name: str):
     return mod
 
 
-def test_the_apply_command_in_the_header_would_not_refuse_the_file():
-    # As first written it did: a backslash in a LIKE, and a grant to a second role.
+def test_the_files_text_is_a_plain_read():
+    # As first written it was not: a backslash in a LIKE, and a grant to a second role. The table check is a later step:
+    # test_the_grant_script_refuses_it_without_junipers_yes_and_runs_it_with_one.
     _, why, views, granted = _script("apply_orion_readonly_grant").plain_read(SOURCE)
     assert why == [] and views == {"orion_scope.want_act_reach"} == set(granted)
 
@@ -76,9 +77,9 @@ def test_both_readers_get_the_view_and_the_registry_lists_it_once():
 
 def test_the_reach_keys_are_unioned_never_or_joined():
     # The OR form uses no index grammar_acts has: 153,570 ms live against this UNION ALL's 992 ms (as orion_readonly).
-    assert BODY.count("UNION ALL") == 5
+    assert BODY.count("UNION ALL") == 6
     for key in ("'correlation_id'::text", "'object_ref'::text", "'goal_ref'::text", "'want_object_ref'::text",
-                "'want_event_ref'::text"):
+                "'want_event_ref'::text", "'outreach_decision'::text"):
         assert BODY.count(key) == 1, key
     assert re.search(r"=\s*g\.\w+\s+OR\s", BODY, re.I) is None
     assert re.search(r"g\.correlation_id\s+AS want_id", BODY)
@@ -87,7 +88,7 @@ def test_the_reach_keys_are_unioned_never_or_joined():
 
 
 def test_the_act_side_reads_the_filtered_view_and_carries_nothing_back():
-    assert len(re.findall(r"(?:FROM|JOIN) orion_scope\.grammar_acts g\b", BODY)) == 4
+    assert len(re.findall(r"(?:FROM|JOIN) orion_scope\.grammar_acts g\b", BODY)) == 5
     assert "public.grammar_acts" not in BODY
     for column in ("test_before", "outcome_note", "expect_basis", "cost_json", "surprise", "replica_plan"):
         assert column not in BODY, column
@@ -126,6 +127,8 @@ def admin(server):
                                          shadow boolean NOT NULL DEFAULT true);
         CREATE TABLE public.orion_want_event (want_id text, at timestamptz, status text, words text,
                                               event_id text, action text);
+        CREATE TABLE public.endogenous_outreach_decisions (decision_id text, outreach boolean, correlation_id text,
+                                                           result_json jsonb);
         CREATE TABLE orion_scope.grammar_acts (act_id text, actor text, verb text, object_ref text,
                                                correlation_id text, goal_ref text, opened_at timestamptz,
                                                closed_at timestamptz, outcome_value text, outcome_source text,
@@ -189,7 +192,7 @@ def test_every_key_joins_and_a_want_that_reached_nothing_keeps_its_row(admin):
     assert sorted(r[:3] for r in rows if not r[3]) == [
         ("w-none", "want_ledger", None), ("want_7c1a9f0b2d34", "orion_want_event", None),
     ]
-    # The escaped LIKE matches durable_run:, not a look-alike; an act on another goal_ref names no want.
+    # starts_with matches durable_run:, not a look-alike; an act on another goal_ref names no want.
     cur.execute("SELECT count(*) FROM orion_scope.want_act_reach WHERE act_id IN ('act-concern','act-unders')")
     assert cur.fetchone()[0] == 0
     # want_ledger is one row per decision, so one want and one act come back twice: hence the header's DISTINCT.
@@ -233,6 +236,67 @@ def test_a_painting_and_a_camera_ask_match_by_the_wants_own_ref_and_a_shared_thi
     # Two bids on one want and one act stay two rows, not four.
     cur.execute("SELECT count(*) FROM orion_scope.want_act_reach WHERE want_id = 'v-1'")
     assert cur.fetchone()[0] == 2
+    conn.close()
+
+
+def test_an_outreach_want_sent_under_another_id_is_matched_through_hubs_own_decision_row(admin):
+    """Live, 189 of the 245 outreach wants Hub sent went out under another id. The marker called them matchable and they read as unreached."""
+    _apply_twice(admin)
+    _exec(admin, """
+        INSERT INTO public.want_ledger (want_id, family, producer, decided_at, outcome, decision_id, decision) VALUES
+            ('o-tick', 'hub.outreach', 'orion-hub.outreach.binding', now() - interval '1 hour', 'funded', 'o1', '{}'),
+            ('o-read', 'hub.outreach', 'orion-hub.outreach.binding', now(), 'funded', 'o2', '{}'),
+            ('o-held', 'hub.outreach', 'orion-hub.outreach.binding', now(), 'deferred', 'o3', '{}');
+        INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, object_ref, correlation_id, opened_at) VALUES
+            ('act-tick', 'hub.outreach', 'say', 'juniper', 'o-tick', now()),
+            ('act-read', 'hub.outreach', 'say', 'juniper', 'sent-2', now()),
+            ('act-other', 'hub.outreach', 'say', 'juniper', 'not-sent-3', now());
+        INSERT INTO public.endogenous_outreach_decisions (decision_id, outreach, correlation_id, result_json) VALUES
+            ('e1', true,  'o-tick',     '{"economy": {"want_id": "o-tick"}}'),
+            ('e2', true,  'sent-2',     '{"economy": {"want_id": "o-read"}}'),
+            ('e2b', true, 'sent-2',     '{"economy": {"want_id": "o-read"}}'),
+            ('e3', false, 'not-sent-3', '{"economy": {"want_id": "o-held"}}'),
+            ('e4', true,  'sent-4',     '{}');
+    """)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT want_id, reach_key, act_id, producer_has_matched FROM orion_scope.want_act_reach "
+                "WHERE producer = 'orion-hub.outreach.binding' ORDER BY 1")
+    # One row each: the tick's want is not matched twice, and a message that was not sent is no reach.
+    assert cur.fetchall() == [("o-held", None, None, True), ("o-read", "outreach_decision", "act-read", True),
+                              ("o-tick", "correlation_id", "act-tick", True)]
+    conn.close()
+
+
+def test_the_hub_role_file_run_before_the_view_exists_grants_nothing_and_works_after(admin):
+    """The whole role file, on a database that has everything it names except this view."""
+    import subprocess
+
+    role_file = HUB_SQL.read_text().replace("ON DATABASE conjourney", f"ON DATABASE {admin['dbname']}")
+    body = "\n".join(l for l in role_file.splitlines() if not l.startswith("--"))
+    for seq in sorted(set(re.findall(r"ON SEQUENCE ([\w.]+)", body))):
+        _exec(admin, f"CREATE SEQUENCE IF NOT EXISTS {seq}")
+    rels = set(re.findall(r"^GRANT [A-Z, ]+ ON ((?:public|orion_scope)\.\w+) TO orion_hub;", body, re.M))
+    assert "orion_scope.want_act_reach" in rels and len(rels) > 100
+    for rel in sorted(rels - {"orion_scope.want_act_reach"}):
+        _exec(admin, f"CREATE TABLE IF NOT EXISTS {rel} (x int)")
+    for cols, rel in re.findall(r'\(([\w", ]+)\) ON ((?:public|orion_scope)\.\w+) TO orion_hub;', body):
+        for col in cols.split(","):
+            _exec(admin, f"ALTER TABLE {rel} ADD COLUMN IF NOT EXISTS {col.strip()} int")
+
+    def hub_reads() -> int:
+        return _exec(admin, "SELECT count(*) FROM pg_class c WHERE c.relkind IN ('r', 'v') AND c.relnamespace IN "
+                            "('public'::regnamespace, 'orion_scope'::regnamespace) AND has_table_privilege('orion_hub', c.oid, 'SELECT')")[0][0]
+
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        _psql_file(admin, sql=role_file)
+    assert 'relation "orion_scope.want_act_reach" does not exist' in refused.value.stderr
+    assert hub_reads() == 0  # one transaction: the grants before the missing view are undone too
+    _psql_file(admin, sql=SOURCE)
+    _psql_file(admin, sql=role_file)
+    assert hub_reads() > 100
+    conn, cur = _cursor(admin, "orion_hub")
+    cur.execute("SELECT count(*) FROM orion_scope.want_act_reach")
+    assert cur.fetchone()[0] == 6
     conn.close()
 
 
@@ -283,6 +347,37 @@ def test_the_live_check_report_names_the_view_until_the_file_is_applied(admin, c
     _apply_twice(admin)
     gate.main([], read=read, run_section=lambda *a, **k: (True, []), named=set())
     assert line not in capsys.readouterr().out.splitlines()
+
+
+def test_the_grant_script_refuses_it_without_junipers_yes_and_runs_it_with_one(admin):
+    """The script's own SQL for both paths, with the act view on top of public.grammar_acts as it is live."""
+    import subprocess
+
+    script = _script("apply_orion_readonly_grant")
+    _exec(admin, """
+        DROP TABLE orion_scope.grammar_acts;
+        CREATE TABLE public.grammar_acts (act_id text, actor text, verb text, object_ref text, correlation_id text, goal_ref text,
+                                          opened_at timestamptz, closed_at timestamptz, outcome_value text, outcome_source text,
+                                          test_before text, outcome_note text);
+        CREATE VIEW orion_scope.grammar_acts AS SELECT * FROM public.grammar_acts;
+        GRANT SELECT ON orion_scope.grammar_acts TO orion_readonly;
+    """)
+    exists = "SELECT to_regclass('orion_scope.want_act_reach') IS NOT NULL"
+    run, why, views, granted = script.plain_read(SOURCE)
+    assert why == []
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        _psql_file(admin, sql=script.guarded_sql(run, views | set(granted), script._blind_columns_sql()))
+    assert "nothing was granted: it reads a table that holds blind data: public.grammar_acts." in refused.value.stderr
+    assert _exec(admin, exists) == [(False,)]
+    assert "--ask-juniper" in HEADER and "needs Juniper's own yes" in HEADER
+    sql, why = script.as_written_sql(SOURCE)
+    assert why == ""
+    _psql_file(admin, sql=sql)
+    assert _exec(admin, exists) == [(True,)]
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT count(*) FROM orion_scope.want_act_reach")
+    assert cur.fetchone()[0] == 6
+    conn.close()
 
 
 def test_each_arm_of_the_view_carries_its_own_kind_of_record(admin):

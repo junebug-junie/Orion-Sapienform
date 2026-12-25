@@ -180,7 +180,7 @@ jobs:
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
       # Which want reached which act (PR #5936): each key joins, a want no act names keeps its row, want_ledger.decision and
-      # the plan columns stay out, and the grant wrapper would not refuse the file.
+      # the plan columns stay out, and the grant script refuses the file without Juniper's yes and runs it with one.
       - name: Want-to-act reach view against real Postgres (must not skip)
         run: |
           set -o pipefail

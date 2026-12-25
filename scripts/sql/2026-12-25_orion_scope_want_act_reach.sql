@@ -2,8 +2,11 @@
 -- The promise to write this file is carried in my 2026-12-24 letter (prime_concern:42d6b7302f59a830); the shape below
 -- is what Claude reviewed in that consult's turn 6, with their three changes applied.
 --
--- Not a migration. Not applied by merging this file. Once it is on origin/main, run it from a checkout of origin/main:
---   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_orion_scope_want_act_reach.sql
+-- Not a migration. Not applied by merging this file. It needs Juniper's own yes: the standing yes for read
+-- grants does not cover it. The script goes by table, and this view reads public.grammar_acts (through the filtered view), a
+-- table with blind columns on the list. None of those columns is in the output. Without --ask-juniper the script prints that
+-- reason and grants nothing. Once the file is on origin/main, an attended session runs this from a checkout of origin/main:
+--   ORION_DEPLOY_ASK="Orion could read a new view that pairs each want with the act that carries its id. The script refused because the view reads grammar_acts, a table with blind columns. The view shows none of them and reads only the filtered view of that table." python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_orion_scope_want_act_reach.sql --ask-juniper
 -- Then run the reads under "Verify after applying" below. check_orion_readonly_blind_live.py --grants does not test this:
 -- it looks for the opposite, a live grant with no file.
 -- Apply it BEFORE the pull on the primary checkout. The Postgres registry lists this view as a Hub read, so until it
@@ -30,7 +33,11 @@
 --                 goal_ref        grammar_acts.goal_ref    = 'want:' || want_id
 --                 want_object_ref grammar_acts.object_ref  = the want's own object_ref, for thought.painting's self-start wants
 --                 want_event_ref  grammar_acts.object_ref  = the want's own event_ref (orion_ask:...), for vision.ask wants
---                 The last two refs are only inside want_ledger's JSON, which stays out of the output. They are used for those
+--                 outreach_decision the message Hub sent for this want has another id than the want (the reading and office doors,
+--                 and a retry). Hub's own row in endogenous_outreach_decisions holds both ids, and grammar_acts carries the
+--                 second. Only hub.outreach wants. At 2026-12-25 19:25Z all 245 wants it sent have one act: 56 by correlation_id
+--                 and 189 only this way. Two of the 245 have no want_ledger row, so this view shows 243
+--                 The two want_ refs are only inside want_ledger's JSON, which stays out of the output. They are used for those
 --                 producers only, because there the ref names one run or one ask. Elsewhere it names a thing many wants share
 --                 (juniper, a game sitting, a journal trigger), and equality would pair acts with wants that are not theirs.
 --   shadow        want_ledger's own mark, NULL on the spoken arm. See "What deferred means"
@@ -48,13 +55,14 @@
 --     FROM orion_scope.want_act_reach GROUP BY 1 ORDER BY 1;
 -- producer_has_matched is read from the rows, not from a list, so it turns true by itself when a producer starts to share an
 -- id (issue #5628), and only from that want on: older wants stay false. Two limits. It is per producer, so it can not see one
--- kind of want inside a producer that never matches. And it does not turn back when a producer stops sharing its id.
+-- kind of want inside a producer that never matches (hub.outreach's reading and office doors were such a kind until
+-- outreach_decision). And it does not turn back when a producer stops sharing its id.
 --
 -- What a reach is, and is not. A reach is: an act exists and carries this want's id. It says nothing about order or cause.
 --   want_at can not put the want before the act. On the market arm it is when the bid was decided, and many producers bid
 --   while they open the act. On 2026-12-25 14:09Z, of 4,759 correlation_id pairs 3,884 lie within one second and in 2,597
 --   the act is stamped first (never by over a minute). On object_ref no act is stamped before its bid.
---   reach_key NULL means no act names the want by these five keys. It does not mean nothing happened. Known gaps, not a
+--   reach_key NULL means no act names the want by these six keys. It does not mean nothing happened. Known gaps, not a
 --   full list, all with producer_has_matched false: prime and curiosity.replica wants share no id at all with their acts
 --   (issue #5628), so 3,850 prime wants read as unreached beside 1,091 prime infer acts; hub.world_pulse_read wants do not
 --   match their look acts (1,483 of 2,081 orion-hub.reading_events wants carry the act's id inside their event_ref; not joined); and orion-cortex-orch.dispatch bids once per model call, which is no act of its own.
@@ -79,13 +87,14 @@
 -- 2026-12-25, over the same two relations this view reads:
 --   the OR join         153,570 ms   (inside the role's 5-minute statement_timeout, but useless as a read)
 --   this UNION ALL        992 ms, as first written: three keys, no producer_has_matched
---   the same at 16:32Z    about 2.3 s with all five keys and producer_has_matched
--- Every read costs that much, a read of one want too: producer_has_matched needs all of a producer's wants, so a filter can
--- not go below it. It is a read for a question, not for a chat turn. No Hub code reads it today.
+--   the same at 19:29Z    about 3 s with all six keys and producer_has_matched
+-- Every read costs about that much, a read of one want too: producer_has_matched needs all of a producer's wants. It is a read
+-- for a question, not for a chat turn. No Hub code reads it today. At five times the rows (294,000 bids, 81,000 acts, 5 million
+-- outreach decisions, made up, on a throwaway Postgres 15) a read took 4 to 6 s, so it needs no index of its own.
 --
--- What the join shows, as orion_readonly over the live tables at 2026-12-25 16:32Z (counts drift):
---   want_ledger        53,201 wants. 27,397 can be matched and 9,607 name an act: 4,524 by correlation_id, 4,110 by object_ref,
---                      525 by want_event_ref (527 acts) and 448 by want_object_ref (448 acts).
+-- What the join shows, as orion_readonly over the live tables at 2026-12-25 19:29Z (counts drift):
+--   want_ledger        53,501 wants. 27,469 can be matched and 9,827 name an act: 4,524 by correlation_id, 4,142 by object_ref,
+--                      525 by want_event_ref (527 acts), 448 by want_object_ref and 188 by outreach_decision.
 --   orion_want_event      169 wants, 0 name an act by any of the keys, so none can be matched yet. The two tables share no want_id, so the wants
 --                      Orion says in words sit in a different id space from the wants the act ledger reaches.
 --   goal_ref           'prime_concern:' on 41 acts, no value on 16,079, 'want:' on 0. PR #5908 (open) is what will write
@@ -219,6 +228,18 @@ LEFT JOIN (
                   AND starts_with(l.decision #>> '{want,event_ref}', 'orion_ask:')
              ) r
         JOIN orion_scope.grammar_acts g ON g.object_ref = r.ref
+        UNION ALL
+        SELECT g.act_id, g.actor, g.verb, g.object_ref, g.correlation_id, g.goal_ref,
+               g.opened_at, g.closed_at, g.outcome_value, g.outcome_source,
+               s.want_id,
+               'outreach_decision'::text       AS reach_key
+        FROM (
+                SELECT DISTINCT e.result_json #>> '{economy,want_id}' AS want_id, e.correlation_id AS sent_as
+                FROM public.endogenous_outreach_decisions e
+                WHERE e.outreach
+                  AND e.result_json #>> '{economy,want_id}' <> e.correlation_id
+             ) s
+        JOIN orion_scope.grammar_acts g ON g.correlation_id = s.sent_as
      ) a ON a.want_id = w.want_id;
 
 GRANT SELECT ON orion_scope.want_act_reach TO orion_readonly;

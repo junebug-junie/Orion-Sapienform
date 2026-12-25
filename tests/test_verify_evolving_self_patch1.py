@@ -46,7 +46,7 @@ def _reader(**errors):
         "C5": 19,
         "C6": {"version": 150, "created_at": "c", "marked": True},
     }
-    by_sql = {sql: cid for cid, sql, _ in V.CHECKS}
+    by_sql = {sql(): cid for cid, sql, _ in V.CHECKS}
 
     def read(sql):
         cid = by_sql[sql]
@@ -68,13 +68,24 @@ def test_the_host_reader_accepts_every_query() -> None:
     door = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(door)
     for _, sql, _ in V.CHECKS:
-        door.check(sql)
+        door.check(sql())
 
 
 def test_c6_runs_the_query_chat_runs() -> None:
     from orion.self_state.reader import SELF_DEFINITION_SQL
 
-    assert SELF_DEFINITION_SQL in V.C6_SQL
+    assert SELF_DEFINITION_SQL in V.c6_sql()
+
+
+def test_a_reader_c6_cannot_parse_exits_2_and_hides_no_other_check(monkeypatch) -> None:
+    read = _reader()
+
+    def changed():
+        raise RuntimeError("the reader changed shape")
+
+    monkeypatch.setattr(V, "_chat_sql", changed)
+    checks = V.run_checks(read)
+    assert (_status(checks, "C6"), _status(checks, "C5"), V.exit_code(checks)) == (["CANNOT"], ["PASS"], 2)
 
 
 def test_hub_still_refuses_an_ungrounded_answer_with_a_reason_c4_looks_for() -> None:
@@ -119,7 +130,7 @@ async def _sql_round_trip(monkeypatch) -> None:
 
         async def judged(cid):
             sql, judge = next((s, j) for c, s, j in V.CHECKS if c == cid)
-            return judge(json.loads(await conn.fetchval(sql)))
+            return judge(json.loads(await conn.fetchval(sql())))
 
         async def status(cid):
             return (await judged(cid))[0][0]
@@ -193,6 +204,8 @@ async def _sql_round_trip(monkeypatch) -> None:
         assert "v150" in (await judged("C6"))[0][1]
         # An answer Orion took back (PR #5941) was still written, so C2 to C4 keep counting it.
         await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = 'self-definition:second'")
+        # C6 follows chat's query: it skips such an answer once PR #5941 has changed that query.
+        assert ("v149" if "withdrawn_at IS NULL" in V.c6_sql() else "v150") in (await judged("C6"))[0][1]
         assert [await status(c) for c in ("C2", "C3", "C4")] == ["PASS"] * 3
 
         # A leak: an unmarked self:definition row at the first split instant, between it and the first body row, at

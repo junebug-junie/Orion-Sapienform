@@ -24,11 +24,12 @@ Checks
       A separate NOTE says whether live has ever refused an answer because it rests on no record.
   C5  orion_readonly can read ``orion_scope.orion_day_correction`` (issue #5519).
   C6  The query chat reads the current answer with picks a self.now version. It is run as it stands in
-      orion/self_state/reader.py of this checkout, so it fails here when it would fail in chat. The other readers'
-      order is pinned by orion/curiosity/tests/test_self_now_readers.py.
+      orion/self_state/reader.py of this checkout, but as orion_readonly, not over chat's own connection. A query
+      that errors is CANNOT. The other readers' order is pinned by orion/curiosity/tests/test_self_now_readers.py.
 
 C2 is the one that shows the split breaking. The others prove something landed and stay green once they are. C6 can
-fail only when C3 does, or when Orion took back every self.now answer. It is there to name the version readers get.
+fail when C3 passes only if Orion took back every self.now answer, or none has the produced_by chat asks for. It is
+there to name the version chat gets.
 
 It always reads as orion_readonly, through the same door as check_self_now_gate.py: the read-only DSN when one is set
 (another role is refused), else scripts/orion_sql_read.py.
@@ -128,7 +129,7 @@ SELECT json_build_object(
                FROM self_concept_history WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
                  AND prior_entry_id IS NOT NULL AND retest_outcome IN ('moved', 'unchanged', 'still_stands')),
   'outcomes', (SELECT coalesce(json_object_agg(o, n), '{{}}') FROM (
-                 SELECT coalesce(outcome, 'not finished') AS o, count(*) AS n
+                 SELECT coalesce(outcome, 'no outcome yet') AS o, count(*) AS n
                  FROM self_now_sitting GROUP BY 1) t),
   'linked', (SELECT count(*) FROM self_now_sitting s JOIN self_concept_history h ON h.entry_id = s.entry_id
              WHERE s.finished_at IS NOT NULL AND s.outcome IN ('stored', 'reaffirmed')
@@ -141,7 +142,8 @@ SELECT json_build_object(
 
 C5_SQL = "SELECT count(*)::text FROM orion_scope.orion_day_correction"
 
-C6_SQL = f"""
+def c6_sql() -> str:
+    return f"""
 SELECT coalesce((SELECT json_build_object('version', version, 'created_at', created_at,
                                           'marked', change_note IS NOT NULL)
   FROM ({_chat_sql()}) AS chat)::text, 'null')
@@ -229,9 +231,9 @@ def judge_c6(got: Optional[Mapping[str, Any]]) -> list[Finding]:
     return [("PASS", f"chat's query picks self.now version {where}")]
 
 
-CHECKS: tuple[tuple[str, str, Callable[[Any], list[Finding]]], ...] = (
-    ("C1", C1_SQL, judge_c1), ("C2", C2_SQL, judge_c2), ("C3", C3_SQL, judge_c3),
-    ("C4", C4_SQL, judge_c4), ("C5", C5_SQL, judge_c5), ("C6", C6_SQL, judge_c6),
+CHECKS: tuple[tuple[str, Callable[[], str], Callable[[Any], list[Finding]]], ...] = (
+    ("C1", lambda: C1_SQL, judge_c1), ("C2", lambda: C2_SQL, judge_c2), ("C3", lambda: C3_SQL, judge_c3),
+    ("C4", lambda: C4_SQL, judge_c4), ("C5", lambda: C5_SQL, judge_c5), ("C6", c6_sql, judge_c6),
 )
 
 
@@ -239,7 +241,7 @@ def run_checks(read: Callable[[str], str]) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     for cid, sql, judge in CHECKS:
         try:
-            found = judge(json.loads(read(sql)))
+            found = judge(json.loads(read(sql())))
         except Exception as exc:  # noqa: BLE001 - one unreadable check must not hide the others
             reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
             denied = cid == "C5" and NOT_GRANTED.search(reason)

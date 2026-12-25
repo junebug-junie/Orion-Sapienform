@@ -99,10 +99,12 @@ A reporter that stops heartbeating reads blind 5 min later.
 ## FalkorDB crashes
 
 FalkorDB is back within seconds of a crash, but graph writes since its last save are lost. So the first restart
-raises a `falkordb_crash` card, not the third, and each crash is its own card. The card is a row in
-`notify_requests`, where Orion can read it. It says whose query FalkorDB was answering, from the crash report in the
-container's log: a service (client library and address), Orion's own login `orion_curiosity`, or a query typed by hand.
-It does not give the query's text. The log itself is kept for less than a day.
+raises a `falkordb_crash` card, not the third. Crashes within the same minute share one card, which gives their number.
+The card is a row in `notify_requests`, where Orion can read it, and it is offered again until notify takes it. It says
+whose query FalkorDB was answering, from the crash report in the container's log: a program (client library and
+address), Orion's own login `orion_curiosity`, or a query typed by hand with `redis-cli`. An address `172.18.0.1` is
+anything on the host's own network: Hub, or a script somebody ran there. It does not give the query's text. The log
+itself is kept for less than a day.
 
 - A crash that the overflow of issue #5896 did not cause leaves no such mark, and the card says that no reader is named.
 - A restart while this guardian is down is not seen. Compare `docker inspect -f '{{.RestartCount}}'` with the cards.

@@ -62,6 +62,7 @@ class MeshGuardianService:
         self._equilibrium_queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._crash_loops = CrashLoopTracker()
         self._falkordb_seen: tuple[str, int, float] | None = None  # container key, restarts, when read
+        self._crash_cards: list[StabilityAlert] = []  # not yet taken by notify
         self._stopped = StoppedContainerTracker()
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
@@ -310,6 +311,7 @@ class MeshGuardianService:
         self._stability_cycles += 1
         delivered = await self._publish_alerts(alerts, now, heartbeat_name="stability")
         self._stopped.confirm(delivered)
+        self._confirm_crash_cards(delivered)
         return alerts
 
     async def _publish_alerts(
@@ -487,23 +489,32 @@ class MeshGuardianService:
         return alerts + self._crash_loops.observe(counts, now, read_hosts=read_hosts), info
 
     async def _falkordb_crashes(self, counts: dict[str, int], now: float) -> list[StabilityAlert]:
-        """A card at the first crash, not the third: each one loses graph writes. A restart while
-        this service was down is not seen."""
+        """A card at the first crash, not the third: each one loses graph writes. A crash happens once,
+        so its card is offered every cycle until notify takes it."""
         container = urlsplit(self.settings.falkordb_uri).hostname
         for key, count in counts.items():
-            name = key.split("@", 1)[0]
-            if name.rpartition("/")[2] != container:
+            if key.split("@", 1)[0].rpartition("/")[2] != container:
                 continue
             seen, self._falkordb_seen = self._falkordb_seen, (key, count, now)
-            if seen is None or seen[0] != key or count <= seen[1]:
-                return []
+            if seen is None:
+                break  # the first look: what happened before it is unknown
+            # Another container, or a lower count: it was made again or restarted by hand, from 0.
+            before = seen[1] if seen[0] == key and count >= seen[1] else 0
+            if count <= before:
+                break
             log = None
             try:
-                log = await _docker_log(key.rpartition("@")[2], since=seen[2] - 60)
+                log = await asyncio.wait_for(_docker_log(key.rpartition("@")[2], since=seen[2] - 60), 30.0)
             except Exception as exc:
-                logger.warning("falkordb crash report could not be read: %s", exc)
-            return falkordb_crash_alert(name, seen[1], count, log)
-        return []
+                logger.warning("falkordb crash report could not be read: %r", exc)
+            self._crash_cards += falkordb_crash_alert(key, before, count, log)
+            break
+        return list(self._crash_cards)
+
+    def _confirm_crash_cards(self, delivered: list[StabilityAlert]) -> None:
+        self._crash_cards = [card for card in self._crash_cards if card not in delivered]
+        for card in self._crash_cards:
+            self._alert_gate.forget(card.key)
 
     async def _check_stopped_containers(self, now: float) -> tuple[list[StabilityAlert], object]:
         """This host's containers that should run and do not (stability.stopped_containers). Own

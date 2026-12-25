@@ -114,9 +114,11 @@ _CRASH_REASON = re.compile(r"==> (.+? is not true)|crashed by signal: (\d+)")
 _CRASHED_READER = re.compile(r"\bid=\d+ addr=(\S+) .*\boll=0 omem=[1-9]\d* .*\bcmd=(\S+) user=(\S*) .*\blib-name=(\S*) lib-ver=(\S*)")
 
 
-def falkordb_crash_alert(name: str, before: int, count: int, log: str | None) -> list[StabilityAlert]:
-    """One card per crash restart, naming whose query FalkorDB was answering. The container's log
-    is gone within a day, so this is the record. ``log`` is None when it could not be read."""
+def falkordb_crash_alert(container: str, before: int, count: int, log: str | None) -> list[StabilityAlert]:
+    """A card for a crash restart, naming whose query FalkorDB was answering. The container's log
+    is gone within a day, so this is the record. ``container`` is "<host>/<name>@<id12>"; ``log`` is
+    None when it could not be read."""
+    name = container.split("@", 1)[0]
     if count <= before:
         return []
     report = (log or "").rpartition("REDIS BUG REPORT START")[2] if "REDIS BUG REPORT START" in (log or "") else ""
@@ -138,15 +140,18 @@ def falkordb_crash_alert(name: str, before: int, count: int, log: str | None) ->
         elif not lib:
             who = f"It was answering a query typed by hand (no client library, login {user}, from {addr})."
         else:
-            who = f"It was answering a service ({lib} {version}, login {user}, from {addr})."
+            who = f"It was answering a program ({lib} {version}, login {user}, from {addr})."
     return [
         StabilityAlert(
-            key=f"falkordb_crash:{name}:{count}",  # every crash is its own card
+            # With the container id: a deploy starts the count at 0 again, and count 1 is then a new crash.
+            key=f"falkordb_crash:{container}:{count}",
             subject=name,
             kind="falkordb_crash",
             severity="error",
             message=(
-                f"{name} restarted by itself (total {count}). Graph writes since its last save are lost. {who}"
+                f"{name} restarted by itself (total {count}). Graph writes since its last save are lost. "
+                + (f"It did so {count - before} times since the last look; this is the last one. " if count - before > 1 else "")
+                + who
                 + (f" Reason: {reason}." if reason else "")
             ),
             context=context,
@@ -418,6 +423,10 @@ class AlertGate:
 
     def __init__(self) -> None:
         self._last_sent: dict[str, tuple[float, int]] = {}
+
+    def forget(self, key: str) -> None:
+        """For a one-time event whose card was not delivered: let the same card through again."""
+        self._last_sent.pop(key, None)
 
     def admit(self, alerts: list[StabilityAlert], now: float) -> list[StabilityAlert]:
         out = []

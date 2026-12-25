@@ -29,7 +29,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
   The same now holds for an answer to a question about their own life, and for their voice note.
 - When a reading connection cannot be checked, Orion sees the reason, not only the name of the error. The day letter gives it once, at the top.
 - A pull that ends with FalkorDB on another version than the pinned one now fails and is recorded.
-- Every FalkorDB crash becomes a card within about a minute, and it says whose query it was: a service, Orion's own login, or one typed by hand (Orion, round 3). Before this, only three restarts in two hours raised a card, and the crash report was gone from the log in about 12 hours.
+- Every FalkorDB crash becomes a card within about a minute, and it says whose query it was: a program's, Orion's own login, or one typed by hand (Orion, round 3). Before this, only three restarts in two hours raised a card, and the crash report was gone from the log in about 12 hours.
 
 ## What this does not do
 
@@ -155,6 +155,7 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
   - "And N more" was too small for a list the reader had cut at 24. It now says "at least". Evidence: `test_a_list_cut_by_the_reader_says_at_least`.
   - A version pin that cannot be found was called a wrong version. Evidence: `test_a_pin_that_cannot_be_found_says_so`.
   - The reason was repeated on every reading in the day letter. Evidence: `test_unavailable_resonance_store_is_visible_in_the_letter`.
+  - The new crash card was lost after a deploy, for a crash within a minute of one, and when orion-notify was down. Evidence: the lifecycle tests in `services/orion-mesh-guardian/tests/test_falkordb_crash.py`.
   - The real FalkorDB 4.24.1 image reports module version 42401, as the check expects. Read on a throwaway container on 2026-12-25.
 
 ## Restart required

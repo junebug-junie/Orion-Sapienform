@@ -121,6 +121,7 @@ from orion.schemas.agenda import (
     AgendaSplitV1,
     AgendaSupportV1,
     AgendaThreadV1,
+    AgendaWorkV1,
     CommissionedLookReportV1,
     CommissionedLookV1,
     ExplorationFindingStoredV1,
@@ -129,6 +130,9 @@ from orion.schemas.agenda import (
 )
 from orion.schemas.exploration import (ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1, ExplorationWorkV1,
                                        LinkCandidateV1, WorkChainV1)
+from orion.schemas.exploration_commission import (CommissionReceiptV1, CommissionReportsV1, CommissionReportV1, CommissionRequestV1, EvidencePageV1,
+                                                  ExplorationCommissionBriefV1, InvestigationAnswerV1, InvestigationEndV1, InvestigationOpenV1,
+                                                  InvestigationPageV1, InvestigationStepV1, ReviewAnswerV1)
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.feeling import (
@@ -1030,6 +1034,14 @@ from orion.schemas.physical_body import (
     PhysicalBodyStateV1,
     PhysicalBodyStoredV1,
 )
+from orion.schemas.physical_body_roam import (
+    BodyRoamDecisionV1,
+    PhysicalBodyOperatorReplyV1,
+    PhysicalBodyOperatorRequestV1,
+    PhysicalBodyRoamRequestV1,
+    PhysicalBodyRoamSegmentV1,
+    PhysicalBodyRoamStatusV1,
+)
 
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
@@ -1859,6 +1871,19 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # HTTP only: POST /exploration/pick on orion-durable-runs, asked by orion-explorer (issue #5619).
     "ExplorationPickRequestV1": ExplorationPickRequestV1,
     "ExplorationPickAnswerV1": ExplorationPickAnswerV1,
+    # Work Prime commissions (issue #5159, step 7b): HTTP between orion-cortex-exec, orion-durable-runs and orion-explorer; no bus channel.
+    "CommissionRequestV1": CommissionRequestV1,
+    "CommissionReceiptV1": CommissionReceiptV1,
+    "CommissionReportV1": CommissionReportV1,
+    "CommissionReportsV1": CommissionReportsV1,
+    "ExplorationCommissionBriefV1": ExplorationCommissionBriefV1,
+    "InvestigationOpenV1": InvestigationOpenV1,
+    "InvestigationPageV1": InvestigationPageV1,
+    "InvestigationStepV1": InvestigationStepV1,
+    "InvestigationEndV1": InvestigationEndV1,
+    "InvestigationAnswerV1": InvestigationAnswerV1,
+    "EvidencePageV1": EvidencePageV1,
+    "ReviewAnswerV1": ReviewAnswerV1,
     "WorkChainV1": WorkChainV1,
     "ExplorationFindingV1": ExplorationFindingV1,
     "LinkCandidateV1": LinkCandidateV1,
@@ -1869,6 +1894,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PrimeAgendaV1": PrimeAgendaV1,
     "AgendaItemV1": AgendaItemV1,
     "AgendaThreadV1": AgendaThreadV1,
+    "AgendaWorkV1": AgendaWorkV1,
     "AgendaSupportV1": AgendaSupportV1,
     "AgendaSplitV1": AgendaSplitV1,
     "AgendaDirectionV1": AgendaDirectionV1,
@@ -2012,6 +2038,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
     # Phase 6: nested in PhysicalBodyStateV1.orion_session. No bus channel of its own.
     "PhysicalBodyOrionSessionV1": PhysicalBodyOrionSessionV1,
+    # Free roam (spec 2026-12-25-body-car-free-roam-and-operator-panel-spec.md). Also in SCHEMA_REGISTRY.
+    "PhysicalBodyOperatorRequestV1": PhysicalBodyOperatorRequestV1,
+    "PhysicalBodyOperatorReplyV1": PhysicalBodyOperatorReplyV1,
+    "PhysicalBodyRoamRequestV1": PhysicalBodyRoamRequestV1,
+    "PhysicalBodyRoamStatusV1": PhysicalBodyRoamStatusV1,
+    "PhysicalBodyRoamSegmentV1": PhysicalBodyRoamSegmentV1,
+    "BodyRoamDecisionV1": BodyRoamDecisionV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2403,6 +2436,26 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "PhysicalBodyStoredV1": SchemaRegistration(
         model=PhysicalBodyStoredV1, kind="physical_body.stored.v1"
     ),
+    # Free roam: each rides its own new channel (orion:physical_body:operator_request / operator_reply /
+    # roam:request / roam:status / roam:segment and orion:body_roam:decision).
+    "PhysicalBodyOperatorRequestV1": SchemaRegistration(
+        model=PhysicalBodyOperatorRequestV1, kind="physical_body.operator_request.v1"
+    ),
+    "PhysicalBodyOperatorReplyV1": SchemaRegistration(
+        model=PhysicalBodyOperatorReplyV1, kind="physical_body.operator_reply.v1"
+    ),
+    "PhysicalBodyRoamRequestV1": SchemaRegistration(
+        model=PhysicalBodyRoamRequestV1, kind="physical_body.roam_request.v1"
+    ),
+    "PhysicalBodyRoamStatusV1": SchemaRegistration(
+        model=PhysicalBodyRoamStatusV1, kind="physical_body.roam_status.v1"
+    ),
+    "PhysicalBodyRoamSegmentV1": SchemaRegistration(
+        model=PhysicalBodyRoamSegmentV1, kind="physical_body.roam_segment.v1"
+    ),
+    "BodyRoamDecisionV1": SchemaRegistration(
+        model=BodyRoamDecisionV1, kind="body_roam.decision.v1"
+    ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,
         kind="attention.salience.trace.v1",
@@ -2724,6 +2777,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
+    "ExplorationCommissionBriefV1": SchemaRegistration(model=ExplorationCommissionBriefV1, kind="exploration.commission.brief.v1"),
 }
 
 

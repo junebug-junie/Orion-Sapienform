@@ -267,6 +267,23 @@ def test_retry_after_s_is_passed_to_the_model(word, retry, phrase):
     assert len(bus.published) == 1
 
 
+@pytest.mark.parametrize("word, who", [
+    ("held_after_stopped_by_juniper", "Juniper pressed STOP"),
+    ("held_after_rc_takeover", "Juniper took over with the remote"),
+])
+def test_a_hold_after_her_stop_or_takeover_says_what_lifts_it(word, who):
+    """Free roam: the car refuses Orion's single moves after her STOP or a remote takeover."""
+    bus = FakeBus(Clock(), answer=lambda req: [oc(req, "rejected", f"admission:{word}", witness_reason="gate_refused")])
+    result, _ = run(bus=bus)
+    assert (result["status"], result["reason"]) == ("rejected", f"admission:{word}")
+    for text in (result["guidance"], result["summary"]):
+        assert who in text and "starts a roam, jogs the car, or opens a new window" in text
+        assert "Do not ask again until then" in text
+    # Not the session-over sentence: the session is not over, the car is held.
+    assert "arms a new one" not in result["guidance"]
+    assert len(bus.published) == 1  # one ask, no retry
+
+
 def test_a_refusal_without_witness_fields_returns_at_once():
     bus = FakeBus(Clock(), answer=lambda req: [oc(req, "rejected", "admission:lease_ended")])
     start = bus.clock.t

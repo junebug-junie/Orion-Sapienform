@@ -80,6 +80,8 @@ class _FakeConn:
 
     async def fetchval(self, sql: str, *args):
         self.sql.append(sql)
+        if sql.startswith("SELECT source_kind FROM orion_ask"):
+            return (self.rows.get(args[0]) or {}).get("source_kind")
         assert "FROM episode_memory" in sql
         return self.statements.get(args[0])
 

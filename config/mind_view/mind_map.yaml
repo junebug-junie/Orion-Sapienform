@@ -61,7 +61,7 @@ parts:
     size: [6.4, 1.3, 1.6]
     organs: [understanding]
     tables:
-      understanding_version: {at: created_at}
+      understanding_version: {at: created_at}  # its event of the same name (switched off) is the same picture, and is not drawn again
       understanding_claim: {at: created_at}
       understanding_miss: {at: created_at}
       understanding_miss_answer: {at: answered_at}
@@ -134,7 +134,7 @@ parts:
     size: [2.8, 1.2, 1.6]
     organs: [reverie, painting, dream, curiosity, reading, camera, body, prediction, metacognition, memory, play, exploration, physical_body, rhythm]
     channels: ["orion:reverie:visual", "orion:reading:lifecycle", "orion:metacog:trace", "orion:metacog:sql-write", "orion:equilibrium:metacog:trigger", "orion:journal"]
-    services: [dream, curiosity-peer, retro, embodiment, body-runtime, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
+    services: [dream, curiosity-peer, retro, embodiment, body-runtime, body-roam, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
 
   replicants:
     title: Replicants

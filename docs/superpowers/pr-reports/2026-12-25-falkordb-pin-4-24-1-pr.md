@@ -59,6 +59,7 @@ The FalkorDB stack only. No Python service, schema, or channel.
 - `services/orion-falkordb/Makefile`, `README.md`
 - `services/orion-falkordb/tests/test_version_and_backup.py`
 - `.github/workflows/orion-static-gates.yml`: runs these tests. Nothing ran them before.
+- `orion/sentience_striving_program/instruments.yaml`: one review date, the same line as in PR #5897. It passed 90 days and failed CI on every pull request.
 
 ## Schema / bus / API changes
 

@@ -492,9 +492,15 @@ class PoolRuntime:
     def engine(self, role: str) -> str | None:
         """The engine a role runs when it is not the one in config/gpu_pool.yaml: a debug session's, or that of an
         approved stand-in model that announced itself there."""
-        ann = self.announcements.get(role)
-        return self.debug.backend(role) or (
-            swapped_in_backend(self.profiles, role, ann.profile_name) if ann is not None else None)
+        if (test := self.debug.backend(role)) is not None:
+            return test
+        if role in self.debug.foreign:
+            # Work from before the session is finishing: it stays on the model it started on, whatever is announced.
+            name = self.debug.sessions[role].normal_profile
+        else:
+            ann = self.announcements.get(role)
+            name = ann.profile_name if ann is not None else None
+        return swapped_in_backend(self.profiles, role, name)
 
     def _other_engines(self) -> dict[str, str]:
         return {r: b for r in self.cfg.roles if (b := self.engine(r))}

@@ -117,6 +117,11 @@ def test_every_payload_has_its_own_cap(name):
     assert 0 < case(name).payload["max_tokens"] <= 32768
 
 
+def test_hop_readings_get_the_room_the_supervisor_asks_for():
+    from orion.curiosity.supervisor import DEFAULT_MAX_TOKENS
+    assert case("curiosity_hop_reading").payload["max_tokens"] == DEFAULT_MAX_TOKENS == 6000
+
+
 @pytest.mark.parametrize("name", [n for n in NAMES if n in {"repair_pressure_probe", "memory_turn_classify", "mind_semantic_synthesis"}])
 def test_token_scores_are_asked_for(name):
     assert case(name).payload["logprobs"] is True and case(name).payload["top_logprobs"] >= 5

@@ -37,13 +37,15 @@ Every step is a live change: Juniper's yes first. Deep Thinker chat is down whil
 
 1. On athena, take the lane out of Orion's work, and wait until its running work has left (at most 10 minutes):
    `.venv/bin/python scripts/gpu_debug_lane.py open agent-deep --minutes 120 --backend lapilli --purpose "swap to Tinfield"`
-2. On hecate: `services/orion-vllm-host/scripts/hecate-deep.sh stop`, then
+2. On hecate: `services/orion-lapilli-host/scripts/hecate-lapilli.sh build` (the announcer must know the profile), then
+   `services/orion-vllm-host/scripts/hecate-deep.sh stop`, then
    `LAPILLI_PROFILE=tinfield-1-q4kxl-lapilli-2xv100-hecate services/orion-lapilli-host/scripts/hecate-lapilli.sh up -d`
 3. When Hub's GPU panel shows the model as confirmed, on athena: `scripts/gpu_debug_lane.py close agent-deep`, then
    `scripts/gpu_debug_lane.py accept agent-deep tinfield-1-q4kxl-lapilli-2xv100-hecate`. From here it does Orion's work.
 
-To go back, do the same with `--backend vllm`, `hecate-lapilli.sh stop`, `docker start orion-hecate-vllm-host`, and
-`accept agent-deep deep.thinker.v1`. Always give `LAPILLI_PROFILE` on a later `up` too: without it the engine counts as
+To go back, do the same with `--backend vllm`, `hecate-lapilli.sh stop`, vLLM started as in
+[the runbook](../../docs/runbooks/hecate-deep-thinking.md), "4. Go back" (a plain `docker start` works only for a container
+that publishes 8021 itself: check first), and `accept agent-deep deep.thinker.v1`. Always give `LAPILLI_PROFILE` on a later `up` too: without it the engine counts as
 a test engine and the lane gets no work.
 
 ### Before a swap: does the model answer every step?

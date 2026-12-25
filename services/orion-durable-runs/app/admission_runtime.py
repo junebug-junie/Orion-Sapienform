@@ -583,6 +583,11 @@ class AdmissionRuntime:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
         from app import expecting_store as guesses
         from app import understanding_store as store
+        from app.temporal_self_store import ExperienceStore
+        from app.understanding_picture import reaches_prime, record_version_use
+
+        async def note_use(run_id, shown, record):
+            return await record_version_use(ExperienceStore(self.pool), run_id, shown, record, now=self.now())
 
         store.findings_on = bool(getattr(self.settings, "understanding_findings_enabled", False))
         on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
@@ -626,7 +631,8 @@ class AdmissionRuntime:
                 menu=lambda at, words: self.expecting_client.menu(at, words), read=read_for_guesses,
                 ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
                 place=lambda rows: self.expecting_client.place(rows)) if on else None,
-            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
+            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
+            note_use=note_use if reaches_prime(self.settings) else None)
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the

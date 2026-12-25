@@ -446,6 +446,15 @@ class Settings(BaseSettings):
         "http://orion-athena-notify:7140", alias="ORION_HECATE_SESSION_NOTIFY_URL")
     hecate_session_notify_api_token: str = Field(
         "", alias="ORION_HECATE_SESSION_NOTIFY_API_TOKEN")
+    # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
+    # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
+    # While config/attention_win_test.json says a test is open, on does nothing here.
+    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
+    understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
+    # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
+    # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
+    understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

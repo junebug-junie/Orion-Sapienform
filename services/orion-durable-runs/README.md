@@ -2554,7 +2554,7 @@ Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A 
 
 ## Understanding shadow (Step 1a)
 
-One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.
+One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **A shadow while `UNDERSTANDING_REACHES_PRIME_ENABLED` is off: nothing of Orion's reads it,** no `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched. What changes when it is on: "The picture reaches Prime and Intent" below.
 
 | Loop | Every | What it does |
 |---|---|---|
@@ -2609,6 +2609,29 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 **Feeling as evidence, off:** with `AROUSAL_SPELL_UNDERSTANDING_ENABLED=true`, the `arousal_transition` event that opened an unusually long spell says so, and a claim may cite it (`orion/feeling/shift.py`, spec `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`). Half of the runs are held back. `python scripts/analysis/mind_reactions_and_feeling.py understanding --since <time>` compares them. `false` and restart: no spell is read, no text changes.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### The picture reaches Prime and Intent (Steps 1b and 2)
+
+`app/understanding_picture.py`. Design: `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`. Built, and off.
+
+| Key | Default | What it does |
+|---|---|---|
+| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `false` | On: Prime may get the picture, each new version is one `understanding_version` event in Temporal Self, and what its new claims cite counts as `experience_use` (organ `understanding`, at most 3 a run, only events that run was shown). The same key is in orion-mind, which asks for it. |
+| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random. |
+| `UNDERSTANDING_REFUSED_SHARE_MAX` | `0.5` | Over the last 20 runs, a larger share of refused claims than this holds the picture back from everyone. Provisional: too few claims have been refused yet to set it from data. |
+
+**What a claim line says:** the claim, what it is about, how many events it rests on and what the second model said of it. Behind it, while Expecting is on, what it expects and by when, what would end it and how its guesses went (`orion/expecting/view.py`). A record that cannot be read costs its words, never the picture (`understanding_picture_without_record`).
+
+**While an attention winner's test is open, none of this happens, whatever the switches say.** The last one closed on 2026-12-24. The picture would change Prime's frame, and the test compares that frame between its groups. The same holds when the test's file cannot be read (`attention_test_open`).
+
+**Routes:** `GET /understanding/picture` (Intent), `POST /understanding/prime-read` (Prime; draws and stores the group), `POST /understanding/intent-start` (one row per turn of Juniper's, from orion-thought). A picture that is not handed over comes with a reason: `switch_off`, `attention_test_open`, `no_version`, `emptied`, `refused_share_high`, `read_failed`, `group_not_stored`, `already_asked`.
+
+**Blind:** which group a thought was in is in `prime_picture_arm` only. Orion's read login has no right to it, no log line says it, and the route answers once per thought, so asking again about a known thought tells nothing. A held-back thought reads its last reading, as today, and logs nothing. **Known leak:** `llm_call_usage` is open to Orion and holds the size of each prompt. A shown picture makes Prime's
+prompt longer, so the sizes hint at the group. A guess from the size alone would be right about 2 times in 3, and `bus_tract` has the same number, so closing one column does not end it. Juniper decides before the comparison starts.
+
+**Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
+
+**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
 ### Reply outcomes (mind design step 4, built off)
 

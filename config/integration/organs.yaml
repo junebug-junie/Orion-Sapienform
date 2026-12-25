@@ -434,11 +434,13 @@ organs:
     # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md): the claims are turned into guesses, orion-prediction
     # settles them, and each settled guess is one expectation_result. Its surprise is null when an act or a forecast already
     # carries it. Three misses on one thing with no known cause are offered to Prime as a thread (orion/expecting/unexplained.py).
-    temporal_sources: [expectation_result]
+    # Step 1b: each new version is one experience, as counts and never a claim (orion/temporal_self/sources.py understanding_version).
+    # None is written while UNDERSTANDING_REACHES_PRIME_ENABLED is off or an attention winner test is open. No magnitude: salience NULL.
+    temporal_sources: [expectation_result, understanding_version]
     families: [durable.understanding]
     workflows: [mind.understanding]
     reads_now: null
-    exempt_read: "it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row: a use row settles an open act as used, and being read here is not the use an act was made for. What it cited is in understanding_claim.citations_json (issue #5743)"
+    exempt_read: "it does rank other organs' events, with build_now, the now's own ranking, inside its own run and not through GET /temporal-self/now. While UNDERSTANDING_REACHES_PRIME_ENABLED is off it writes no experience_shown or experience_use row: a use row settles an open act as used, and being read here is not the use an act was made for. What it cited is in understanding_claim.citations_json. With the switch on, what a version cites goes to experience_use (services/orion-durable-runs/app/understanding_picture.py record_version_use; issue #5743)"
 
 # Actors that are claimed above and have no row in grammar_acts yet. Until the date it is a note in the ladder watch
 # (scripts/check_substrate_ladder_liveness.py); after it, a card that quotes the why. So the why says what has to happen

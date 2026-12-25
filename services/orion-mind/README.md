@@ -399,6 +399,7 @@ for slack by design.
 | `PRIME_MAX_TOKENS` | `1800` | answer budget. Without threads to answer: 317 tokens at the middle, 626 at most (439 thoughts, 2026-12). Raised from 700 for the answers to the agenda, at about 80 tokens a second |
 | `PRIME_LLM_TIMEOUT_SEC` | `60` | model call timeout |
 | `PRIME_HOLDBACK_FRACTION` | `0.2` | narrator arm share |
+| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `false` | on: a thought asks orion-durable-runs for the standing picture and reads it in place of its last reading. Held back at random from a share, and while an attention winner's test is open (none is since 2026-12-24). A thought that got none because of a failure logs `prime_picture_not_offered reason=...`; one from the held-back share logs nothing. `POST /turns/live` is the other half of Step 2: a turn of Juniper's that skipped its Mind run is marked there, and Prime yields to it as to one that runs Mind |
 | `PRIME_DURABLE_RUNS_URL` | `http://orion-athena-durable-runs:8121` | body + attention |
 | `PRIME_HUB_URL` | `http://100.92.216.81:8080` | curiosity runs + pending focus |
 | `PRIME_CURIOSITY_DASHBOARD_TIMEOUT_SEC` | `30` | timeout for the curiosity dashboard read (settling only); the move check reads `/curiosity/api/focus/pending` with 4 s (#3366) |

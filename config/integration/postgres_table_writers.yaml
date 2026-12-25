@@ -668,6 +668,12 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.prime_picture_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
+    - name: public.intent_head_start
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
     - name: public.understanding_claim
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py

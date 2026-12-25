@@ -203,6 +203,14 @@ Flags:
 | `ORION_THOUGHT_MIND_ARTIFACT_PUBLISH_ENABLED` | `false` | Publish `mind_runs` artifact (`mode=orion`) |
 | `ORION_THOUGHT_MIND_COLORING_MAX_ITEMS` | `3` | Coloring list cap |
 
+**Head start (`app/intent_head_start.py`, off).** With `INTENT_HEAD_START_ENABLED=true` a turn of Juniper's starts from
+Orion's standing picture and Prime's block instead of waiting for a Mind run. Both come from things already written, in
+one read of at most `INTENT_HEAD_START_TIMEOUT_SEC` (1.0). It runs Mind as before, and names why, when the picture is older
+than `INTENT_HEAD_START_MAX_AGE_SEC` (86400), missing, unreadable or late, when Prime's block is not fresh, or while the
+attention winner's test is open. Nobody else's turns change, and Mind's work between turns does not change. A turn that
+used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;
+`scripts/analysis/intent_head_start_timing.py` reports how long she waited.
+
 **`drive_state_compact` facet: removed 2026-07-30.** This used to fetch the
 latest `drive_audits` row (`subject = 'orion'`) via
 `fetch_drive_state_facet_for_thought` (mirroring `orion-cortex-orch`'s own

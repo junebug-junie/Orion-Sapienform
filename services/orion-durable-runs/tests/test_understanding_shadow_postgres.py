@@ -246,13 +246,16 @@ def test_the_switch_is_in_every_place_that_sets_it():
 
 
 def test_the_shadow_writes_only_its_own_five_tables():
-    """No event, no use, no act, and nothing else in the service reads the picture (test 2026-12-d stays blind to it)."""
-    own = sorted(APP.glob("understanding_*.py"))
+    """No event, no use, no act. The one file that hands the picture on is apart, and does nothing with its switch off."""
+    desk = APP / "understanding_picture.py"
+    own = sorted(p for p in APP.glob("understanding_*.py") if p != desk)
     assert len(own) == 6
+    assert set(re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)", desk.read_text())) == {"prime_picture_arm", "intent_head_start"}
     written = {t for p in own for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", p.read_text())}
     assert written == {"{table"}, "only the two _insert helpers build a write"
     tables = {t for p in own for t in re.findall(r"_insert\(\"(\w+)\"", p.read_text())}
     assert tables == {f"understanding_{t}" for t in ("version", "claim", "miss", "version_grade", "grader_check")}
     readers = {p.name for p in APP.glob("*.py") if re.search(r"understanding_(version|claim|miss)\b", p.read_text())}
-    assert readers <= {p.name for p in own}, readers
+    # temporal_self_sources reads the versions as experiences, a kind main leaves out while the switch is off.
+    assert readers <= {p.name for p in own} | {desk.name, "temporal_self_sources.py", "main.py"}, readers
     assert "publish" not in "".join(p.read_text() for p in own if p.name != "understanding_grade.py")

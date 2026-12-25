@@ -956,6 +956,8 @@ services:
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
+    # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
+    #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
@@ -1002,6 +1004,8 @@ services:
     - public.durable_admission_runs
     - public.durable_resource_events
     - public.durable_run_workflow
+    - public.embodied_action
+    - public.embodied_body_event
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1013,6 +1017,9 @@ services:
     - public.episode_memory_referent
     - public.experience_shown
     - public.experience_use
+    - public.exploration_finding
+    - public.field_dominance_run
+    - public.field_goal_episode
     - public.gpu_pool_events
     - public.grammar_acts
     - public.grammar_atoms
@@ -1025,6 +1032,7 @@ services:
     - public.harness_turn_trace
     - public.home_cooling_sample
     - public.journal_entries
+    - public.memory_consolidation_windows
     - public.memory_page_fold_attempt
     - public.memory_page_fold_guard
     - public.mind_atlas_concept
@@ -1039,6 +1047,7 @@ services:
     - public.orion_docker_call
     - public.orion_energy_hourly
     - public.orion_host_reach_census
+    - public.orion_metacog
     - public.orion_turn_step
     - public.orion_want_event
     - public.orion_want_offer
@@ -1046,11 +1055,15 @@ services:
     - public.orion_want_touch_mark
     - public.person_link
     - public.personality_choice
+    - public.prediction_effect_estimate
+    - public.prediction_exceedance
     - public.prediction_turn_self_bet
     - public.prediction_weather_hourly
     - public.reverie_question
     - public.reverie_visual_artifact
+    - public.reverie_visual_attempt
     - public.reverie_visual_chain
+    - public.rhythm_clock_measure
     - public.self_answer_check_reading
     - public.self_knowledge_items
     - public.self_sense_eval_log
@@ -1084,6 +1097,7 @@ services:
     - public.vision_crop_observation
     - public.vision_events
     - public.vision_handoff
+    - public.vision_handoff_street_outbox
     - public.vision_individual
     - public.vision_individual_pair_verdict
     - public.vision_individual_sighting
@@ -1092,6 +1106,7 @@ services:
     - public.vision_percept_expectation
     - public.vision_person_attribution
     - public.vision_person_exemplar
+    - public.vision_presence_transition
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved

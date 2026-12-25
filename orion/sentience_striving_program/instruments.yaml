@@ -439,6 +439,12 @@ instruments:
       brand-new every other tick. Now pressure is diffed against the prior tick's
       pressure. Frames persisted before the fix carry the artifact; replays that
       span the fix must say so. Not an open work item.
+      Reviewed 2026-12-25: the recurrence still runs as described. On 6 hours of
+      live frames, all 137,480 same-target pairs in consecutive frames had stored
+      novelty equal to the pressure change. But since world-first ranking
+      (2026-10-10, ATTENTION_WORLD_FIRST_ENABLED, on by default) it is recorded
+      and does not choose: 0 of 57,820 stored frames with a winner had one picked
+      by this novelty. Do not cite it as shaping what Orion attends to.
     last_reviewed: 2026-12-25
     claims: []
 

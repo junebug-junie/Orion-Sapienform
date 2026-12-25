@@ -29,6 +29,8 @@ from orion.wants.story import HeldWant, as_list, as_time, newest_marks, wait_wor
 FAMILY = "want.touched"
 REF_PREFIX = "want:"
 PRODUCER = "orion-durable-runs.want_touch"
+OFFERS_A_DAY = 6  # over all wants together: a quarter of Prime's 24 thoughts (acceptance check 3). What is over it waits, and is not lost
+PLAN_PATIENCE = timedelta(days=7)  # a plan whose moment never came is brought back, so it can not sit armed and unseen
 OFFER_LIFE = timedelta(hours=24)  # also the least time between two offers of one want, unless Orion's own plan says sooner
 PLAN_OFFERS_A_DAY = 3  # a plan for Juniper's next chat or a clock time keeps its moment; this stops wait, offer, wait from looping
 LABEL_CHARS = 200
@@ -137,10 +139,10 @@ def _clip(text: Any, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Optional[str] = None) -> str:
+def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Optional[str] = None, *, in_vain: bool = False) -> str:
     """The want's words, then the plan that came due or the newest thing that touched it. At most LABEL_CHARS."""
     head = _clip(words, WORDS_CHARS)
-    parts = [f"your plan came due: {wait_words(wait_for)}"] if wait_for else []
+    parts = [f"your plan came due: {'a week passed without ' if in_vain else ''}{wait_words(wait_for)}"] if wait_for else []
     if touches:
         more = f" (and {len(touches) - 1} more)" if len(touches) > 1 else ""
         said = "; touched by " if parts else "touched by "
@@ -151,6 +153,12 @@ def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Opti
 
 
 def plan_is_due(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> bool:
+    """Its moment came, or it has waited PLAN_PATIENCE for one that did not. A clock time always comes."""
+    return _moment_came(want, new_touches, juniper_chat_at, now) or (
+        want.wait_for in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT) and now - want.plan_at >= PLAN_PATIENCE)
+
+
+def _moment_came(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> bool:
     """``new_touches``: those that may start an offer. ``juniper_chat_at``: her first chat turn after the plan's own turn."""
     if want.wait_for == WAIT_NEXT_TOUCH:
         return any(as_time(t["touched_at"]) > want.plan_at for t in new_touches)
@@ -185,13 +193,15 @@ def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: It
         if not plan_is_due(want, new, juniper_chat_at, now):
             return None
         reason, cause = "plan", want.plan_event_id
+        came = _moment_came(want, new, juniper_chat_at, now)
     elif new:
         reason, cause = "touch", min(new, key=lambda t: (as_time(t.get("written_at") or t["touched_at"]), str(t["touch_id"])))["touch_id"]
     else:
         return None
     return Offer(offer_id=_short_id("wantoffer_", want.want_id, str(cause)), want_id=want.want_id, reason=reason,
                  touch_ids=tuple(str(t["touch_id"]) for t in unread),
-                 label=offer_label(want.words, new or unread, want.wait_for if reason == "plan" else None))
+                 label=offer_label(want.words, new or unread, want.wait_for if reason == "plan" else None,
+                                   in_vain=reason == "plan" and not came))
 
 
 __all__ = ["FAMILY", "LABEL_CHARS", "OFFER_LIFE", "OUTSIDE_KINDS", "PRODUCER", "REF_PREFIX", "SALIENCE", "Offer", "Touch", "due_offer",

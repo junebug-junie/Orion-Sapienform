@@ -83,7 +83,9 @@ OWN = [("act", "act:act_1"), ("cite", "prime_thought:act_1"), ("cite", "reading_
 def test_what_orion_made_never_starts_an_offer(kind, own):
     """Prime answers an offer with a thought and an act. If those counted, one want would come back every day, for ever."""
     assert due(touches=[touch(own, T + H, kind=kind)], now=T + 9 * D) is None
-    assert due(plan("next_touch"), touches=[touch(own, T + 2 * H, kind=kind)], now=T + 9 * D) is None
+    assert due(plan("next_touch"), touches=[touch(own, T + 2 * H, kind=kind)], now=T + 6 * D) is None
+    waited = due(plan("next_touch"), touches=[touch(own, T + 2 * H, kind=kind)], now=T + 9 * D)
+    assert "a week passed without" in waited.label  # the week brought it back, not Orion's own output
     offer = due(touches=[touch(own, T + H, kind=kind), touch("episode:e1", T + 2 * H)], now=T + 3 * H)
     assert len(offer.touch_ids) == 2 and "the pond froze" in offer.label  # read with the next offer
 
@@ -114,6 +116,17 @@ def test_a_plan_with_a_moment_does_not_wait_out_the_day(wait_for):
     three = [*two, offered("plan", T + H)]
     assert due(plan(wait_for), offers=three, chat=chat, now=now) is None  # wait, offer, wait does not loop
     assert due(plan(wait_for), offers=three, chat=chat, now=T + H + D) is not None  # late, never lost
+
+
+def test_a_plan_whose_moment_never_comes_is_brought_back_after_a_week_and_says_so():
+    for wait_for, words in (("juniper_chat", "Juniper's next chat turn"), ("next_touch", "")):
+        armed = plan(wait_for)
+        assert due(armed, now=T + H + 7 * D - timedelta(seconds=1)) is None
+        offer = due(armed, now=T + H + 7 * D)
+        assert offer.reason == "plan" and f"your plan came due: a week passed without {words}" in offer.label
+    assert "a week" not in due(plan("juniper_chat"), chat=T + 8 * D, now=T + 9 * D).label  # it came, only late
+    far = plan(f"at:{(T + 30 * D).isoformat()}")
+    assert due(far, now=T + 20 * D) is None  # a clock time is never early
 
 
 def test_a_plan_for_the_next_touch_still_waits_out_the_day():

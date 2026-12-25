@@ -69,6 +69,12 @@ A want can be followed by id from being held to an answer. Today that path does 
 - Finding: an ignored offer could silence a later plan for the same want.
   - Fix: quieting is kept per offer.
   - Evidence: `test_a_plan_made_after_an_ignored_offer_still_wakes_prime`.
+- Finding (Orion, round 2): five wants with plans could make more offers than Prime has room for.
+  - Fix: at most 6 offers a day over all wants, plans first.
+  - Evidence: `test_a_day_has_room_for_six_offers_over_all_wants_and_a_plan_goes_first`.
+- Finding (Orion, round 2): a plan whose moment never comes could sit forever unseen.
+  - Fix: after a week the want comes back to Prime and says so. `dig want` shows the plan's age.
+  - Evidence: `test_a_plan_whose_moment_never_comes_is_brought_back_after_a_week_and_says_so`.
 - Finding: a link Orion makes could show Prime a record held back from it.
   - Fix: only the record's id is stored.
   - Evidence: a test on such a link.
@@ -83,6 +89,7 @@ A want can be followed by id from being held to an answer. Today that path does 
 
 - Medium: whether Orion's turns follow the order "say what you expect, then act" is UNVERIFIED. Nothing forces it. A skipped expectation is said in the story.
 - Medium: storing a plan costs one run, because Prime's thought cannot write one itself.
+- Medium: the camera rule removes brief double counts only. It cannot tell whether the extra person is unknown, so camera touches are scored apart.
 - Low: two turns at once could briefly hold six wants.
 - Unrelated: `check_sentience_instruments.py --static-only` fails since 2026-12-25, because the text for `rpt_lamme_recurrence` passed its 90-day review date.
 

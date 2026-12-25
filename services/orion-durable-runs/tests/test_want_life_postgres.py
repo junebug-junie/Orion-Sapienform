@@ -182,6 +182,22 @@ def test_without_the_migration_the_loop_says_so_once_and_waits(caplog):
     assert caplog.text.count("want_life_waiting") == 1
 
 
+def test_a_day_has_room_for_six_offers_over_all_wants_and_a_plan_goes_first():
+    async def go(w):
+        ids = [f"want_{i:012x}" for i in range(1, 9)]
+        for i in ids:
+            await w.held(want_id=i)
+        await w.want("waiting", T + M, want_id=ids[-1], wait_for="juniper_chat", turn="corr-plan")
+        await w.chat("later", T + 30 * M, "corr-later")
+        await w.talk("new", T + 40 * M)
+        await w.tick(T + 2 * H)
+        got = await w.sql("SELECT want_id, reason FROM orion_want_offer")
+        assert len(got) == 6 and {"want_id": ids[-1], "reason": "plan"} in got and w.loop.totals["held_by_day_cap"] == 2
+        await w.tick(T + 27 * H)  # the two that waited come the next day
+        assert {r["want_id"] for r in await w.sql("SELECT want_id FROM orion_want_offer")} == set(ids)
+    run(go)
+
+
 def test_a_conversation_touches_a_held_want_once_and_only_when_it_began_after_the_hold():
     async def go(w):
         await w.held()

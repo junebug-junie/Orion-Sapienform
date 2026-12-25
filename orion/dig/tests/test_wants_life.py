@@ -118,7 +118,7 @@ def test_a_plan_needs_a_held_want_and_a_time_ahead(s):
     with pytest.raises(W.WantError, match="already past"):
         do(s, "wait", wid, "--until", "2026-12-09T14:00Z", "--because", "x")
     assert "Juniper's next chat turn" in "\n".join(do(s, "wait", wid, "--until", "juniper-chat", "--because", "I will ask", minute=2))
-    assert "waiting for: Juniper's next chat turn" in show(s, wid)
+    assert "waiting for: Juniper's next chat turn (plan made 58m ago, has not come due)" in show(s, wid)
     assert "ends its plan" in "\n".join(hold(s, wid, "place:harbor", minute=3))
     assert not any(x.startswith("waiting for:") for x in show(s, wid))
 

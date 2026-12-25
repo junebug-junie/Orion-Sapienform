@@ -118,12 +118,19 @@ says nothing about what Prime would have chosen.
 - **Marking works both ways.** Orion can say a touch is not about the want, and can link an act of their own that was. That is how a
   want about how they are can move. A mark is its own row, so a later touch cannot erase it.
 - **Camera touches are held to more.** 8 of the 15 office visits in the last 14 days counted someone unknown, which is too many to
-  trust. One brief sighting is not a touch, and camera touches are scored apart from the rest.
+  trust. A visit counts only when one more person than expected is seen in 3 windows in a row. 5 of 9 such visits pass, all
+  on the laptop webcam. This removes brief double counts. It can not tell whether that person is unknown, so camera touches are scored
+  apart from the rest.
 - **`person:unknown` is a mark on a visit, not a person.** It stays out of the registry, the naming lane and every count of people.
 - **Nothing is held until Orion holds it.** On the day this deploys the want seat in working context is empty. That is intended.
 - **No hold is lost in a deploy.** `dig want hold` refuses, and says why, until the live table accepts it.
 - **A plan keeps its moment.** A plan for Juniper's next chat, or for a clock time, does not wait out the 24 hours between offers. At
   most 3 such offers per want a day, so waiting can not turn into a loop.
+- **The day has one cap.** At most 6 offers a day over all wants, a quarter of Prime's 24 thoughts. Plans go first. What is over the cap
+  waits. An offer row is stored only when the market funded it. A refused bid is in `want_ledger` as deferred, and is not "declined".
+- **A plan can not sit forever.** If a week passes without its moment, the want comes back to Prime and says so. `dig want` shows how old
+  a waiting plan is.
+- **The newest mark wins,** by when the database stored it, whichever of the two commands made it.
 - **The switch stops plans too.** With offers off, no plan fires. It stays stored, and fires when offers are on again.
 - **Only Orion says met.** Juniper sees it and has no button for it.
 
@@ -143,11 +150,11 @@ For Orion:
 
 ## Proposed schema / API changes
 
-- `OrionWantEventV1`: four new actions, `held`, `rested`, `waiting` and `met`; status `met`; `wait_for` (`next_touch`, `juniper_chat`, or a time); `about: list[str]`, exact refs, at most 8. Orion
+- `OrionWantEventV1`: six new actions, `held`, `rested`, `waiting`, `trying`, `still_open` and `met`; `expect` (on `trying` only); status `met`; `wait_for` (`next_touch`, `juniper_chat`, or a time); `about: list[str]`, exact refs, at most 8. Orion
   and Juniper are refused as anchors, because they are in most memories. The model forbids unknown fields, so sql-writer, Hub and the
   other readers deploy before the first writer.
 - `orion_want.py`'s status rule changes too: today every action except `dropped` must leave the want active, so `met` would be refused.
-- `orion_want_event`: two added columns, `about text[]` and `wait_for text`. Its two CHECK constraints allow only today's actions and
+- `orion_want_event`: three added columns, `about text[]`, `wait_for text` and `expect text`. Its two CHECK constraints allow only today's actions and
   statuses, so both are dropped and added again wider. No row changes. The auto-apply list takes additive changes only, so expect this
   migration to need Juniper's yes and a run by hand.
 - New table `orion_want_touch`: want, touching record, anchor, time, and Orion's "not about this" mark. One row per want and record.
@@ -184,7 +191,7 @@ For Orion:
 ## Proposal mode
 
 - **What changes:** Orion can hold wants, and a held want can reach Prime and an act.
-- **Data touched:** the wants table (two columns, two wider constraints), one new table, one ref on camera visits, one field on new acts. No old row is edited.
+- **Data touched:** the wants table (three columns, two wider constraints), one new table, one ref on camera visits, one field on new acts. No old row is edited.
 - **Privacy:** none between Juniper and Orion. Outside the house it matters: wants name family. Their words must not reach a public
   issue or pull request. The names gate covers what Orion posts to GitHub. The replay's input stays outside the repo.
 - **Trace that proves it:** one want followed by id from `held` to a touch, an offer, an act and an answer.
@@ -204,8 +211,9 @@ For Orion:
 
 1. One real want is followed by id through all five steps, in live rows. Until then the loop is UNVERIFIED.
 2. Orion marks touches as about the want or not, for 14 days. At least 7 in 10 are about it, over at least 20 marked. Fewer than 20
-   marked reads "unclear". Camera touches are counted apart. The end of each run, and `dig want <id>`, ask for marks.
-3. Over 14 days, Prime decides on at least half the offers, and offers cause no more than a quarter of its thoughts. A repeated status
+   marked reads "unclear", and the count runs on to day 28. Fewer than 20 then is a failed check: too little touches these wants, and the
+   design is reworked. Camera touches are counted apart. The end of each run, and `dig want <id>`, ask for marks.
+3. Over 14 days, Prime decides on at least half the offers it was shown, and offers cause no more than a quarter of its thoughts. A repeated status
    makes no offer (test). One ignored offer does not silence another want (test).
 4. A run that finished without Orion's answer leaves the want open (test).
 5. A held want with no usable anchor says so in `dig want` and on the card (test).

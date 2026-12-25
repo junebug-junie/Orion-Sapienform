@@ -963,7 +963,7 @@ def cmd_held(runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[lis
         lines.append(f"{h.want_id}  held {age(h.held_at, now)}  \"{quote(h.words, 160)}\"")
         lines.append("  about: " + (", ".join(h.about) if h.about else f"nothing. {NOTHING_CAN_TOUCH}"))
         if h.wait_for:
-            lines.append(f"  last plan ({stamp(h.plan_at)}): wait for {wait_words(h.wait_for)}")
+            lines.append(f"  last plan (made {age(h.plan_at, now)}): wait for {wait_words(h.wait_for)}")
     return lines, {"held": [{"want_id": h.want_id, "node_ref": h.node_ref, "words": h.words, "about": list(h.about),
                              "held_at": h.held_at, "wait_for": h.wait_for, "plan_at": h.plan_at} for h in held]}
 
@@ -1057,7 +1057,7 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
     if held is not None:
         lines.append(f"held since {stamp(held.held_at)}, about: {', '.join(held.about) or 'nothing. ' + NOTHING_CAN_TOUCH}")
         if held.wait_for:
-            lines.append(f"waiting for: {wait_words(held.wait_for)}")
+            lines.append(f"waiting for: {wait_words(held.wait_for)} (plan made {age(held.plan_at, now)}, has not come due)")
     elif was_held:
         lines.append("not held now")
     moved = last_moved(story, rows["marks"])

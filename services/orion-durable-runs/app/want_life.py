@@ -141,6 +141,7 @@ JOIN (SELECT DISTINCT ON (touch_id) touch_id, about_this FROM orion_want_touch_m
 TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[])"
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
+TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
 INSERT_TOUCH_SQL = """
 INSERT INTO orion_want_touch (touch_id, want_id, record_ref, anchor_ref, kind, label, touched_at)
@@ -232,7 +233,7 @@ class WantLifeLoop:
         self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
         self.state = "starting"
         self.last: dict[str, Any] = {}
-        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "bid_again": 0}
+        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0}
         self.errors: dict[str, int] = {}
         self.judged: dict[str, bool] = {}  # camera visit -> somebody unknown stayed; a closed visit never changes
         self.refused_links: set[str] = set()
@@ -272,7 +273,7 @@ class WantLifeLoop:
                 held = held_wants(events)
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
-                for want in held:
+                for want in sorted(held, key=lambda w: not w.wait_for):  # Orion's own plans first, while the day has room
                     mine = [e for e in events if e["want_id"] == want.want_id]
                     try:
                         last["touches"] += await self._touch(conn, want, mine, now)
@@ -322,6 +323,9 @@ class WantLifeLoop:
             chat_at = (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=want.plan_at, own_turn=own_turn))[0]["at"]
         offer = wo.due_offer(want, **rows, juniper_chat_at=chat_at, now=now)
         if offer is None:
+            return None
+        if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] >= wo.OFFERS_A_DAY:
+            self.totals["held_by_day_cap"] += 1
             return None
         if not await self._bid(self._bid_want(want_id, offer.offer_id, now), now):
             return False

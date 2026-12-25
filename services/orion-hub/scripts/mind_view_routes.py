@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Query
 from orion.integration import mind_map as mm
 from orion.mind_atlas.normalize import normalize_node
 from orion.sky_trail.verdicts import severity_of
+from orion.temporal_self.catchup import EPISODE_KINDS, SENSING_KINDS
 from orion.temporal_self.now import now_label
 from scripts import inner_sky_routes as sky
 from scripts.mind_atlas_routes import _json, _rows, shape_work_list
@@ -112,13 +113,16 @@ def _baselines() -> dict[str, dict[str, Any]]:
         """, {"days": DAYS}):
         out[str(r["key"])] = {"n": int(r["n"]), "gap": r["gap"], "delay": r["delay"], "cites": {}}
     for f in _tables():
+        # Sky rows arrive minutes after they happened. Without that delay the now would read quiet between two arrivals.
+        delay = "extract(epoch FROM ingested_at - occurred_at)" if f.table == mm.SKY_TABLE else "NULL::float8"
         r = _rows(
             f"""
-            SELECT count(*) AS n, percentile_cont(0.99) WITHIN GROUP (ORDER BY gap) AS gap
-            FROM (SELECT extract(epoch FROM {f.at} - lag({f.at}) OVER (ORDER BY {f.at})) AS gap FROM {f.table}
+            SELECT count(*) AS n, percentile_cont(0.99) WITHIN GROUP (ORDER BY gap) AS gap,
+                   percentile_cont(0.99) WITHIN GROUP (ORDER BY greatest(delay, 0)) AS delay
+            FROM (SELECT extract(epoch FROM {f.at} - lag({f.at}) OVER (ORDER BY {f.at})) AS gap, {delay} AS delay FROM {f.table}
                   WHERE {f.at} > now() - make_interval(days => :days) AND {f.at} <= now()) x
             """, {"days": DAYS})[0]
-        out[f.key] = {"n": int(r["n"]), "gap": r["gap"], "delay": None, "cites": {}}
+        out[f.key] = {"n": int(r["n"]), "gap": r["gap"], "delay": r["delay"] if f.table == mm.SKY_TABLE else None, "cites": {}}
     for r in _rows(
         """
         SELECT e.source_kind AS key, u.citing_organ AS organ, count(*) AS n
@@ -211,8 +215,11 @@ def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]],
         cited[f.part] = cited.get(f.part, 0) + sum(sums.values())
         feeds[f.key] = {"part": f.part, "status": status, "last_happened": last, "last_arrived": arrived,
                         "window_sec": mm.window_sec(b["gap"], b["delay"]), "rows_28d": b["n"], "writer_last": writer_last,
-                        "cites_28d": sums, "lights": list(lights.get(f.key, ()))}
+                        "cites_28d": sums, "lights": list(lights.get(f.key, ())),
+                        # Prime's catch-up lists every row of some kinds and only counts others. It logs no cite.
+                        "prime_catchup": "each row" if f.kind in EPISODE_KINDS else "a count" if f.kind in SENSING_KINDS else None}
     direct = {f.part for f in m.feeds if f.kind is None and any(s != f.writer for s in m.readers.get(f.table, ()))}
+    direct |= {f.part for f in m.feeds if f.kind in EPISODE_KINDS}
     has_feed = {f.part for f in m.feeds}
     return {"as_of": now, "feeds": feeds, "bus_error": graph_error,
             # No service is declared to read it, and nothing cited its rows. It cannot say "nobody reads this".

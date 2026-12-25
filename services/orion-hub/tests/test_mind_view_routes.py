@@ -63,6 +63,7 @@ def test_in_shadow_needs_no_declared_reader_and_no_cite():
     args = dict(now=NOW, lights={}, newest={}, seen={}, graph_error=None)
     assert "sleep" in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]
     assert "sleep" not in mr.shape_state(mm.load_map(), base=cited, **args)["in_shadow"]
+    assert "replicants" not in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]  # Prime's catch-up reads each row
     assert "expecting" not in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]  # a proposal, not a shadow
 
 
@@ -119,3 +120,18 @@ def test_coverage_never_makes_the_page_wait_and_keeps_its_last_value_on_an_error
         raise RuntimeError("down")
     kept._work, kept._ttl = fails, 0
     assert kept.get() == ["first"] and kept.error == "down"
+
+
+def test_the_now_allows_for_rows_that_arrive_late(monkeypatch):
+    """Seen on the page 2026-12-25: "Orion's now" read quiet, because its window held the gaps and not the delay."""
+    asked = []
+
+    def rows(sql, _params):
+        asked.append(sql)
+        return [{"n": 100, "gap": 40.0, "delay": 600.0}] if "GROUP BY" not in sql.replace("WITHIN GROUP", "") else []
+
+    monkeypatch.setattr(mr, "_rows", rows)
+    base = mr._baselines()
+    assert base["temporal_self_event"]["delay"] == 600.0
+    assert base["grammar_acts"]["delay"] is None
+    assert sum("ingested_at - occurred_at" in s and "FROM temporal_self_event\n" in s for s in asked) >= 1

@@ -193,12 +193,12 @@ Not seen by the check: a part whose meaning changed while its organs stayed. Tha
 
 - **New file:** `config/integration/mind_map.yaml`, and a pure loader `orion/integration/mind_map.py`.
 - **New read-only routes in Hub:**
-  - `GET /api/mind/map`: the file as JSON.
-  - `GET /api/mind/state`: per feed, the count of rows in its window, the newest row's time, the writer's last sighting, and the status. It carries its own `as_of`.
-  - `GET /api/mind/coverage`: per kind, rows, rows with an id, and rows with a stored path, with its own `as_of`.
-  - `GET /api/mind/part/{name}`: the newest rows of one part.
+  - `GET /api/mind-view/map`: the file as JSON.
+  - `GET /api/mind-view/state`: per feed, the count of rows in its window, the newest row's time, the writer's last sighting, and the status. It carries its own `as_of`.
+  - `GET /api/mind-view/coverage`: per kind, rows, rows with an id, and rows with a stored path, with its own `as_of`.
+  - `GET /api/mind-view/part/{name}`: the newest rows of one part.
 - **Reused as they are:** `/api/inner-sky/events`, `/api/inner-sky/explain`, `/api/mind-atlas/tract/{correlation_id}`.
-- **What one page load reads.** `/api/mind/state` runs one grouped count over 24 hours of `temporal_self_event` (9 ms, by index), the newest row per feed (58 ms when it reads the whole table of about 121,000 rows), a count on each feed stored in another table, and one read of the bus graph that `/api/inner-sky/state` already does. It never touches `bus_tract` (1.9 million rows).
+- **What one page load reads.** `/api/mind-view/state` runs one grouped count over 24 hours of `temporal_self_event` (9 ms, by index), the newest row per feed (58 ms when it reads the whole table of about 121,000 rows), a count on each feed stored in another table, and one read of the bus graph that `/api/inner-sky/state` already does. It never touches `bus_tract` (1.9 million rows).
 - **Coverage is not read on a page load.** Per-kind path coverage took 18.5 s in one live run, with 4,483 lookups. The same query took 0.05 s when the rows were already in the database's memory. Hub works it out in the background at most once an hour and holds it in memory with its time. After a Hub restart there is no last value: the page says "not worked out yet" until the first result, and never shows an old one. A replay reads one id by primary key (0.1 s for a turn of 115 steps).
 - **No new table, no bus channel, no model call, no env key.**
 
@@ -225,9 +225,18 @@ Juniper chose the recommended answer to all three on 2026-12-24:
 
 For Orion: this page draws their experience for someone else. It changes nothing in their memory or loops. They review this design like any other.
 
+## As built, 2026-12-25
+
+Four things differ from the text above:
+
+- The routes are `/api/mind-view/*` in `mind_view_routes.py`. `mind_routes.py` and `/api/mind/runs` already belong to Hub's Mind runs pages.
+- There is no typed `read_by`. A table's readers come from `reads` in `postgres_table_writers.yaml`, and Prime's catch-up counts as a reader of each kind in its `EPISODE_KINDS`. Without that, Replicants would read "in shadow" while Prime reads every one of their rows.
+- The page is its own file, `static/mind.html`, laid over the sky in an iframe. `templates/index.html` did not change.
+- The cost filter and the gaps filter are not built. A replay prints its own tokens and GPU seconds, and joins that are not built can be shown or hidden.
+
 ## Files likely to touch
 
-`config/integration/mind_map.yaml` (new), `config/integration/organs.yaml` (`retired_sources`), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
+`config/integration/mind_map.yaml` (new), `config/integration/organs.yaml` (`retired_sources`), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_view_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
 
 ## Non-goals
 

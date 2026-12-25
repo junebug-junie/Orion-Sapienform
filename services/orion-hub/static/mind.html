@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orion's Mind</title>
+<!--
+  Mind: the other side of the switch in inner-sky.html. The boxes, arrows and words come from
+  config/integration/mind_map.yaml, the lights from stored rows (scripts/mind_view_routes.py). Read-only.
+  Nothing on this page is typed in by hand: a part that is not in the map is not drawn.
+-->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root { --void:#05060d; --glass:rgba(12,15,31,.86); --line:#262c4a; --text:#dfe5ff; --muted:#8f98c0; --gold:#ffc44d; --live:#9cc8ff; --amber:#ffa62b; --red:#ff5d73; --coral:#ff7f6e;
+  --f-display:"Chakra Petch","Segoe UI",system-ui,sans-serif; --f-body:"IBM Plex Sans",system-ui,sans-serif; --f-mono:"IBM Plex Mono",ui-monospace,Menlo,monospace; color-scheme:dark; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+html,body { height:100%; margin:0; }
+body { background:var(--void); color:var(--text); font:13px/1.45 var(--f-body); overflow:hidden; }
+#gl { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+button,select,input { font:500 12px var(--f-mono); color:var(--text); background:#171c38; border:1px solid var(--line); border-radius:7px; padding:6px 9px; }
+button { cursor:pointer; } button:disabled { opacity:.45; cursor:default; }
+button[aria-pressed="true"] { border-color:var(--live); color:var(--live); }
+:is(button,select,input,a,summary,[tabindex]):focus-visible { outline:2px solid var(--live); outline-offset:2px; }
+#top { position:fixed; z-index:3; left:max(14px,env(safe-area-inset-left,0px)); right:max(14px,env(safe-area-inset-right,0px)); top:calc(env(safe-area-inset-top,0px) + 12px); display:flex; gap:8px; align-items:center; pointer-events:none; }
+#top > * { pointer-events:auto; }
+h1 { margin:0 6px 0 0; font:600 20px var(--f-display); letter-spacing:.06em; text-transform:uppercase; white-space:nowrap; }
+#sum { font:12px var(--f-mono); color:var(--muted); white-space:nowrap; }
+.grow { flex:1; pointer-events:none !important; }
+#problems { position:fixed; z-index:3; top:52px; left:50%; transform:translateX(-50%); max-width:calc(100vw - 28px); padding:5px 10px; border-radius:8px; background:var(--glass); border:1px solid var(--coral); color:var(--coral); font:12px var(--f-mono); }
+.pane { position:fixed; z-index:4; background:var(--glass); border:1px solid var(--line); border-radius:12px; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); display:flex; flex-direction:column; min-height:0; }
+#left { left:14px; top:58px; bottom:14px; width:292px; }
+#right { right:14px; top:58px; bottom:14px; width:352px; }
+body.replaying #left, body.replaying #right { bottom:118px; }
+.head { display:flex; gap:8px; align-items:flex-start; padding:12px 14px 6px; }
+.head h2 { flex:1; margin:0; font:600 15px var(--f-display); letter-spacing:.03em; overflow-wrap:anywhere; }
+.body { overflow-y:auto; padding:0 14px 14px; min-height:0; flex:1; overflow-wrap:anywhere; }
+h3 { margin:14px 0 5px; font:500 11px var(--f-display); letter-spacing:.12em; text-transform:uppercase; color:var(--muted); }
+p { margin:6px 0; } .ask { font-size:15px; } .muted { color:var(--muted); } .mono { font-family:var(--f-mono); font-size:11.5px; }
+.flag { margin:8px 0; padding:7px 9px; border-radius:7px; border:1px solid currentColor; font-size:12.5px; } .flag.amber { color:var(--amber); } .flag.coral { color:var(--coral); } .flag.red { color:var(--red); }
+#filters { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:0 14px 8px; }
+#filters select { width:100%; min-width:0; }
+#paste { display:flex; gap:6px; padding:0 14px 8px; } #paste input { flex:1; min-width:0; }
+ul { list-style:none; margin:0; padding:0; }
+.row { display:block; width:100%; text-align:left; background:none; border:1px solid transparent; border-radius:7px; padding:6px 7px; font:12.5px/1.35 var(--f-body); }
+button.row:hover { background:rgba(156,200,255,.08); } .row.on { border-color:var(--live); background:rgba(156,200,255,.1); }
+.row small { display:block; color:var(--muted); font:11px var(--f-mono); }
+.dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px; vertical-align:0; }
+.row.pause { color:var(--muted); background:rgba(143,152,192,.12); } .row.cut { color:var(--red); background:rgba(255,93,115,.1); }
+table { width:100%; border-collapse:collapse; font:11.5px var(--f-mono); } td,th { text-align:right; padding:3px 2px; border-bottom:1px solid #1b2040; font-weight:400; } td:first-child,th:first-child { text-align:left; overflow-wrap:anywhere; } th { color:var(--muted); }
+.feed { padding:6px 0; border-bottom:1px solid #1b2040; } .feed b { font-weight:500; } .feed small { display:block; color:var(--muted); font:11px/1.45 var(--f-mono); }
+.words { white-space:pre-wrap; background:#0c1022; border-left:2px solid var(--live); padding:7px 9px; border-radius:0 7px 7px 0; max-height:220px; overflow-y:auto; margin:5px 0; }
+.join { display:block; padding:2px 0; } .join button { padding:1px 6px; } .join.nb { color:var(--coral); }
+details > summary { cursor:pointer; color:var(--muted); font:12px var(--f-mono); padding:8px 0; }
+#bar { position:fixed; z-index:5; left:14px; right:14px; bottom:calc(env(safe-area-inset-bottom,0px) + 14px); height:92px; padding:9px 12px; }
+#barTop { display:flex; gap:8px; align-items:center; min-width:0; } #barText { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } #barTime { font:12px var(--f-mono); color:var(--muted); white-space:nowrap; }
+#track { position:relative; height:30px; margin-top:8px; }
+#segs { position:absolute; inset:6px 0; border-radius:6px; overflow:hidden; background:#0c1022; }
+#segs i { position:absolute; top:0; bottom:0; border-left:1px solid rgba(5,6,13,.7); opacity:.55; } #segs i.done { opacity:1; }
+#segs i.pause { background:repeating-linear-gradient(45deg,#3a4060 0 5px,#23283f 5px 10px) !important; } #segs i.cut { background:repeating-linear-gradient(45deg,#ff5d73 0 5px,#5a1d2a 5px 10px) !important; opacity:.9; }
+#head { position:absolute; top:0; bottom:0; width:3px; margin-left:-1.5px; border-radius:2px; background:#fff; box-shadow:0 0 10px #fff; }
+#pos { position:absolute; inset:0; width:100%; height:100%; margin:0; padding:0; opacity:0; cursor:pointer; } #track:focus-within { outline:2px solid var(--live); outline-offset:2px; border-radius:6px; }
+#ticker { position:fixed; z-index:3; left:50%; bottom:14px; transform:translateX(-50%); max-width:min(560px,calc(100vw - 28px)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:var(--glass); }
+.label { position:fixed; left:0; top:0; z-index:1; pointer-events:none; text-align:center; font:500 12px/1.2 var(--f-body); text-shadow:0 0 6px #000,0 0 3px #000,0 1px 2px #000; will-change:transform; }
+.label small { display:block; font:10px/1.3 var(--f-mono); color:var(--muted); } .label b { font-weight:500; } .label :is(b,small) { width:fit-content; margin:0 auto; padding:0 4px; border-radius:4px; background:rgba(5,6,13,.55); } .label b { display:block; }
+.label.step { font:10.5px/1.15 var(--f-mono); }
+#tip { position:fixed; z-index:6; pointer-events:none; max-width:280px; background:rgba(10,12,26,.95); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font-size:12px; }
+#dark { margin-top:8px; }
+#key i { display:inline-block; width:22px; height:11px; margin-right:8px; border:1.5px solid; border-radius:2px; vertical-align:-1px; }
+#err { position:fixed; z-index:9; left:50%; top:40%; transform:translate(-50%,-50%); max-width:min(560px,calc(100vw - 32px)); background:#1a0f14; border:1px solid var(--red); color:#ffd6dc; border-radius:10px; padding:14px 16px; font:13px/1.5 var(--f-mono); white-space:pre-wrap; }
+body.framed #toSky, body.framed h1 { display:none; }
+#beats ul { max-height:38vh; overflow-y:auto; }
+@media (max-width:1299px) { #sum { display:none; } }
+@media (max-width:899px) {
+  h1 { display:none; }
+  body.framed #top { padding-right:128px; }
+  #top button { padding:6px 8px; }
+  .pane#left,.pane#right { left:8px; right:8px; width:auto; top:auto; bottom:8px; height:44vh; }
+  body.replaying .pane#left, body.replaying .pane#right { bottom:112px; height:36vh; }
+  #bar { left:8px; right:8px; bottom:8px; height:96px; }
+  .label { font-size:9.5px; } .label.step { font-size:9px; } .label small { display:none; }
+  #barTime { display:none; }
+  button,select,input { min-height:34px; } input,select { font-size:16px; } .row { min-height:40px; }
+}
+</style>
+</head>
+<body>
+<canvas id="gl" aria-label="The parts of Orion's mind as boxes. Each light is one stored row. The same parts are listed under Parts."></canvas>
+<div id="top">
+  <h1>Orion's Mind</h1>
+  <button id="btnList" type="button" aria-pressed="false" title="Pick one exchange and follow it through the mind">Exchanges</button>
+  <button id="btnKey" type="button" aria-pressed="false">Parts</button>
+  <button id="btnLive" type="button" aria-pressed="false" title="When a new exchange is stored, a comet follows its real steps. A path is stored about 2 minutes after it goes quiet.">Live</button>
+  <span id="sum"></span>
+  <span class="grow"></span>
+  <a id="toSky" href="/static/inner-sky.html"><button type="button" tabindex="-1">Inner Sky</button></a>
+</div>
+<div id="problems" role="status" hidden></div>
+
+<aside id="left" class="pane" aria-label="Exchanges" hidden>
+  <div class="head"><h2>Follow one exchange</h2><button type="button" data-close="left" aria-label="Close">×</button></div>
+  <div id="filters">
+    <select id="fLane" aria-label="Lane"><option value="all">All lanes</option><option value="chat">Chat turns</option><option value="background">Background</option></select>
+    <select id="fHours" aria-label="Hours"><option value="1">1 h</option><option value="6">6 h</option><option value="12" selected>12 h</option><option value="24">24 h</option></select>
+    <select id="fPart" aria-label="Part"><option value="">Every part</option></select>
+    <button id="fTrouble" type="button" aria-pressed="false" title="Only exchanges with a row that says something broke or went wrong">Trouble</button>
+  </div>
+  <form id="paste"><input id="pasteId" aria-label="Correlation id" placeholder="Paste a correlation id" autocomplete="off" spellcheck="false"><button>Play</button></form>
+  <div class="body"><ul id="list"></ul><button id="dark" type="button" hidden></button><details id="cov"><summary>What can be followed, by kind</summary><div id="covBody"></div></details></div>
+</aside>
+<aside id="right" class="pane" aria-label="Details" hidden>
+  <div class="head"><h2 id="rTitle"></h2><button type="button" data-close="right" aria-label="Close">×</button></div>
+  <div id="rBody" class="body"></div>
+</aside>
+<div id="bar" class="pane" role="group" aria-label="Replay" hidden>
+  <div id="barTop"><button id="play" type="button">Pause</button><button id="speed" type="button" title="Playing speed">1×</button><span id="barText" aria-live="off"></span><span id="barTime"></span><button id="copy" type="button">Copy link</button><button id="end" type="button">End</button></div>
+  <div id="track"><div id="segs"></div><div id="head"></div><input id="pos" type="range" min="0" max="1000" value="0" aria-label="Place in the exchange"></div>
+</div>
+<button id="ticker" type="button" hidden></button>
+<div id="tip" hidden></div>
+<div id="err" hidden></div>
+<script>
+  if (window.parent !== window) document.body.classList.add('framed');
+  function showErr(msg) { var el = document.getElementById('err'); el.hidden = false; el.textContent = 'The Mind view could not start:\n' + msg; }
+  window.addEventListener('error', function (e) { showErr((e.message || 'script error') + (e.filename ? '\n' + e.filename : '')); });
+  window.addEventListener('unhandledrejection', function (e) { showErr(String(e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
+  setTimeout(function () { if (!window.__mindStarted) showErr('Nothing started after 20 s. The 3D library or the map did not load.'); }, 20000);
+</script>
+<script src="/static/js/inner-sky-core.js?v=5"></script>
+<script src="/static/js/mind-core.js?v=1"></script>
+<script type="module" src="/static/js/mind-view.js?v=1"></script>
+</body>
+</html>

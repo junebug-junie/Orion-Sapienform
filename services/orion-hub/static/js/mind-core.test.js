@@ -6,6 +6,11 @@ const core = require('./mind-core.js');
 test('a busy feed does not hide a silent one', () => {
   assert.deepEqual(core.tally([{ status: 'running' }, { status: 'writer_not_seen' }, { status: 'running' }]), [['running', 2], ['writer_not_seen', 1]]);
 });
+test('a box label drops rare kinds only when others speak, and never a silent one', () => {
+  const f = (...s) => s.map((status) => ({ status }));
+  assert.deepEqual(core.boxTally(f('running', 'rare', 'quiet', 'retired')), [['running', 1], ['quiet', 1]]);
+  assert.deepEqual(core.boxTally(f('rare', 'never')), [['rare', 1], ['never', 1]]);
+});
 test('one light per row inside the window, newest on the right, none outside the box', () => {
   const lanes = [{ key: 'a', times: [100, 550, 1000] }, { key: 'b', times: [1000, 1001, -50] }];
   const got = core.placeLights(lanes, [4, 2, 1], 1000, 1000);
@@ -41,4 +46,20 @@ test('links', () => {
   assert.deepEqual(core.parseHash('#replay/abc-1'), { view: 'replay', id: 'abc-1' });
   assert.deepEqual(core.parseHash('#replay/experience%3Agpu_wait%3A1'), { view: 'replay', id: 'experience:gpu_wait:1' });
   assert.equal(core.parseHash('#mind'), null);
+});
+test('the comet only crosses between two stored steps, and waits at a hole', () => {
+  const beats = [{ t: 0, n: 1, target: 't1' }, { t: 1, n: 2, target: 'prime' }, { t: 1, hole: 'pause', seconds: 200 }, { t: 201, n: 1, target: 't10' }];
+  const plan = core.schedule(beats), end = (i) => (plan.at[i + 1] ?? plan.total) - 1e-4;
+  assert.deepEqual([core.whereAt(beats, plan, 0).from, core.whereAt(beats, plan, 0).u], ['t1', 0]);
+  assert.ok(core.whereAt(beats, plan, end(0)).u > 0.99 && core.whereAt(beats, plan, end(0)).to === 'prime');
+  assert.deepEqual([core.whereAt(beats, plan, end(1)).to, core.whereAt(beats, plan, end(1)).u], [null, 0]); // next is a hole
+  const hole = core.whereAt(beats, plan, plan.at[2] + 0.01);
+  assert.deepEqual([hole.hole, hole.from], ['pause', 'prime']);
+  assert.equal(core.whereAt(beats, plan, 1e9).from, 't10');
+  assert.equal(core.whereAt([], core.schedule([]), 0), null);
+  assert.deepEqual(core.litSoFar(beats, 1), { t1: 1, prime: 2 });
+});
+test('a path cut before its first stored step starts on that step', () => {
+  const beats = [{ t: 0, hole: 'cut', missing: 4, stored: 5, why: 'x' }, { t: 1, n: 1, target: 't6' }];
+  assert.equal(core.whereAt(beats, core.schedule(beats), 0).from, 't6');
 });

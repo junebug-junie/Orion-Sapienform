@@ -38,6 +38,12 @@
     return ORDER.filter((s) => n[s]).map((s) => [s, n[s]]);
   }
 
+  // The short form on a box. A silent kind is always counted. Rare and never-seen kinds stand only when there is nothing else.
+  function boxTally(feeds) {
+    const all = tally(feeds).filter(([s]) => s !== 'retired'), told = all.filter(([s]) => s !== 'rare' && s !== 'never');
+    return told.length ? told : all;
+  }
+
   function hash01(s, salt) {
     let h = 2166136261 ^ salt;
     for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
@@ -66,7 +72,7 @@
     beats.forEach((b, i) => {
       at.push(clock);
       const next = beats[i + 1], wait = next ? Math.max(0, next.t - b.t) : 0;
-      clock += b.hole ? 1.1 : 0.42 + 0.22 * Math.log1p(wait) + 0.08 * Math.log1p(b.n || 1);
+      clock += b.hole ? 1.1 : 0.55 + 0.22 * Math.log1p(wait) + 0.08 * Math.log1p(b.n || 1);
     });
     return { at, total: clock };
   }
@@ -75,6 +81,24 @@
     if (hi < 0) return -1;
     while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (plan.at[mid] <= clock) lo = mid; else hi = mid - 1; }
     return lo;
+  }
+
+  // Where the comet is. It rests on the box of the newest step, then crosses to the next one. At a hole it waits.
+  function whereAt(beats, plan, clock) {
+    const i = beatAt(plan, clock);
+    if (i < 0) return null;
+    let from = null;
+    for (let k = i; k >= 0 && !from; k--) from = beats[k].target || null;
+    const next = beats[i + 1], to = next && next.target ? next.target : null;
+    const end = i + 1 < plan.at.length ? plan.at[i + 1] : plan.total, len = Math.max(1e-6, end - plan.at[i]);
+    const f = Math.min(1, Math.max(0, (clock - plan.at[i]) / len)), v = Math.min(1, Math.max(0, (f - 0.45) / 0.55));
+    return { i, from: from || to, to, u: to && from ? v * v * (3 - 2 * v) : 0, hole: beats[i].hole || null };
+  }
+  // target -> stored steps played up to and including beat i.
+  function litSoFar(beats, i) {
+    const n = {};
+    for (let k = 0; k <= i && k < beats.length; k++) if (beats[k].target) n[beats[k].target] = (n[beats[k].target] || 0) + beats[k].n;
+    return n;
   }
 
   function holeText(b) {
@@ -96,5 +120,5 @@
     const m = /^(replay|part)\/(.+)$/.exec(h);
     return m ? { view: m[1], id: m[2] } : null;
   }
-  return { STATUS, ORDER, ago, span, tally, placeLights, schedule, beatAt, holeText, countText, parseHash, hash01 };
+  return { STATUS, ORDER, ago, span, tally, boxTally, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, parseHash, hash01 };
 });

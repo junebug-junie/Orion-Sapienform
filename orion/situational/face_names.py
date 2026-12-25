@@ -22,6 +22,7 @@ NAMES_FOR = timedelta(minutes=60)
 CORRECTIONS_FOR = timedelta(hours=24)
 MAX_NAMES = 4
 MAX_CORRECTIONS = 3
+KNEW = "People your cameras knew by their face: "      # how the first line starts
 WRONG = "Names your cameras got wrong: "      # how the second line starts
 # Every camera of config/vision_frame_router.yaml that sees people (tests/test_face_names.py). A raw word never reaches the turn.
 PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the walkway", "doorbell": "at the door"}
@@ -65,9 +66,25 @@ def names_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Opt
     rows = newest(rows)
     if not rows:
         return None
-    return "People your cameras knew by their face: " + "; ".join(
+    return KNEW + "; ".join(
         f"{r['person_label']} {_place(r['stream_id'])}, last seen {_clock(r['ended_at'], now, tz)} ({HOW.get(r['top_clue'], 'from a picture')})"
         for r in rows) + "."
+
+
+def arrived(line: str, labels: Sequence[str], text_: str) -> int:
+    """How many names of ``line`` (names_line's order) are in ``text_`` with their whole entry. A full brief cuts the line at its end."""
+    lo, hi = 0, len(line)
+    while lo < hi:      # the longest start of the line that is in the text
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if line[:mid] in text_ else (lo, mid - 1)
+    at = len(KNEW)
+    for n, label in enumerate(labels):
+        start = line.find(label, at)
+        end = line.find(")", start + len(label)) if start >= 0 else -1      # an entry ends with "(from the face)"
+        if end < 0 or end >= lo:
+            return n
+        at = end + 1
+    return len(labels)
 
 
 def corrections_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Optional[str]:

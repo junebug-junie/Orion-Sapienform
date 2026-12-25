@@ -68,8 +68,9 @@ class World:
         return {"belief_id": "b-" + visit, "visit_id": visit, "visit_kind": "story", "person_label": name, "stream_id": "walkway", "top_clue": "face",
                 "last_seen_at": (started + 5 * MIN).isoformat()}
 
-    async def turn(self, corr, at, told=(), *, steps=3, trace=True, text=None):
-        """What Hub and the governor store of one turn. ``text``: the brief, when it is not the one that says every name."""
+    async def turn(self, corr, at, told=(), *, steps=3, served="qwen", trace=True, text=None):
+        """What Hub and the governor store of one turn. ``text``: the brief, when it is not the one that says every name. ``served``: the
+        model that replied, None when none did."""
         naive = at.replace(tzinfo=None)
         raw = {"compact_text": text if text is not None else "Names: " + "; ".join(t["person_label"] for t in told),
                "diagnostics": {"provider_status": {}, "face_names_told": list(told)}}
@@ -78,7 +79,7 @@ class World:
                                     (corr, seq, naive, stage, json.dumps(body)))
         if trace:
             await self.conn.execute("INSERT INTO harness_turn_trace (correlation_id, created_at, run_artifact) VALUES (%s, %s, %s::jsonb)",
-                                    (corr, naive + 2 * MIN, json.dumps({"step_count": steps})))
+                                    (corr, naive + 2 * MIN, json.dumps({"step_count": steps, "fcc_served_model": served})))
 
     async def correct(self, cid, at, said="Zelda", true=None, *, was_told=True, seen=T0 - 20 * MIN):
         await self.conn.execute(
@@ -139,7 +140,7 @@ def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
     in_world(scenario)
 
 
-@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "old brief", "silent since"])
+@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "only the tool's start-up hooks", "no word on the model", "old brief", "silent since"])
 def test_a_name_that_never_reached_orion_is_no_moment(never):
     async def scenario(w):
         told, at = await w.belief(), T0 + 5 * MIN
@@ -150,9 +151,14 @@ def test_a_name_that_never_reached_orion_is_no_moment(never):
         elif never == "no record of the turn":
             await w.turn("t", at, [told], trace=False)
         elif never == "no step":
-            await w.turn("t", at, [told], steps=0)
+            await w.turn("t", at, [told], steps=0, served=None)
         elif never == "only the tool's start":
-            await w.turn("t", at, [told], steps=1)
+            await w.turn("t", at, [told], steps=1, served=None)
+        elif never == "only the tool's start-up hooks":      # live 2026-12-25: 75 turns in 14 days ended after these five system steps
+            await w.turn("t", at, [told], steps=5, served=None)
+        elif never == "no word on the model":
+            await w.turn("t", at, [told])
+            await w.conn.execute("UPDATE harness_turn_trace SET run_artifact = run_artifact - 'fcc_served_model'")
         elif never == "old brief":               # stored before the list existed, or by the chat path that has none
             await w.turn("t", at, [told])
             await w.conn.execute("UPDATE cockpit_turn_sighting SET raw = raw #- '{diagnostics,face_names_told}'")
@@ -227,6 +233,20 @@ def test_a_withheld_name_still_points_at_the_first_moment_and_names_nobody_new()
         assert kept == first and said["related_refs"] == [first["event_id"]] and said["p"]["told_event_id"] == first["event_id"]
         assert said["label"].endswith("the cameras took somebody for Zelda. She said it was somebody else")
         assert said["p"]["true_label"] is None and "Quillon" not in json.dumps(said, default=str)
+
+    in_world(scenario)
+
+
+def test_a_told_moments_id_gives_no_name_away():
+    """Orion may cite the id in public: no name in it, and no hash a list of names could undo. Still one id per moment."""
+    async def scenario(w):
+        one, two = await w.belief(), await w.belief("Link", visit="v2")
+        await w.turn("t1", T0 + MIN, [one, two])
+        await w.turn("t2", T0 + 2 * MIN, [dict(one, person_label="Impa")])          # the same belief, decided again as somebody else
+        await w.run(T0 + HOUR)
+        rows = await w.rows()
+        assert {r["event_id"]: r["p"]["said_label"] for r in rows} == {
+            "name_told:b-v1:t1": "Zelda", "name_told:b-v2:t1": "Link", "name_told:b-v1:t2": "Impa"}
 
     in_world(scenario)
 

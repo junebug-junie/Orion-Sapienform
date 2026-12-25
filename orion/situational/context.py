@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from .conversation_clock import classify_conversation_phase
 from .identity_ask_cooldown import try_claim_identity_ask
-from .face_names import WRONG, FaceNames, fetch_face_names
+from .face_names import FaceNames, arrived, fetch_face_names
 from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
     coarse_duration,
@@ -973,12 +973,12 @@ async def build_situation_for_ctx(
 
 def _note_cut_face_names(brief: SituationBriefV1, fragment: SituationPromptFragmentV1) -> None:
     """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived,
-    and a name in a cut first line does not count as told (face_names_told, read by the temporal_self source name_told)."""
+    and a name whose entry was cut does not count as told (face_names_told, read by the temporal_self source name_told)."""
     line = brief.perception.face_names
     if line and line not in fragment.compact_text:
         brief.diagnostics.provider_status["perception_face_names"] += " cut"
-        if line.partition(WRONG)[0].rstrip() not in fragment.compact_text:
-            brief.diagnostics.face_names_told = []
+        told = brief.diagnostics.face_names_told
+        brief.diagnostics.face_names_told = told[:arrived(line, [t.person_label for t in told], fragment.compact_text)]
 
 
 def _presence_from_ctx(ctx: dict[str, Any], cfg: SituationSettings, now: datetime) -> PresenceContextV1:

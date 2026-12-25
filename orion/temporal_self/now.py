@@ -362,9 +362,11 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 # Kinds one reader is not shown yet; every other reader of the now sees them.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now, and it must see
 #              the same kinds of material on every day. So a kind that starts during the trial goes here too.
+#   play       its now goes into the game-comment prompt, and a guest can be the one playing: people's names stay out of it.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction"}),
+    "play": frozenset({"name_told", "name_correction"}),
 }
 
 

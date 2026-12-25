@@ -38,7 +38,7 @@ Orion sees them in what is new since they last looked, in Prime's catch-up, and 
 
 - The situation brief now keeps the ids of the names that are really in its text (`face_names_told`). Before, only the text was stored.
 - `name_told` and `name_correction` come through the existing chronicle in `orion-durable-runs`. No new organ, table, bus channel or env key.
-- What counts as told: the name and its ids are in the brief that turn stored, and that turn's own record shows at least two steps. The first step is only the command-line tool starting up.
+- What counts as told: the name and its ids are in the brief that turn stored, and that turn's own record names the model that replied. The number of steps proves nothing: the command-line tool can write five of its own before any model runs. A turn cut in the middle of its first reply can be missed.
 - A name whose belief is silent is never said, in either moment.
 - Both carry the keys Orion asked for: `belief_id`, `visit_id`, `visit_kind`, and `correction_id` on the second.
 
@@ -71,6 +71,8 @@ Every path found from `temporal_self_event` to a public place:
 - Orion's pushes: messages, branch names, Markdown and text files are checked against `person` too (`orion/privacy/pre_push.py`).
 - Hub's posts for Orion (review rounds, consult tickets): names are taken out (`leave_names_out`).
 - **Gap, older than this change:** in code and JSON files only the fixed hashed list is checked, for Orion's pushes and in CI. A test file made from a dump of Orion's record, such as `services/orion-dream/evals/fixtures/now_dream_*.json`, could carry a name that is only in `person`. This change adds one more kind of row with names. It does not close the gap.
+- Game comments: a guest can be the one playing, and Hub puts up to three of Orion's recent moments in that prompt. Both kinds are held back from that reader (`play`).
+- The id of a moment: Orion may cite it in public. It is made of the belief's id and the turn's id, with no name and no hash of one.
 - Field notes, review briefs and reminiscence are files in the house. Letters and emails go to Juniper.
 
 ## Volume
@@ -107,7 +109,7 @@ No env keys.
 
 ```text
 On a throwaway Postgres, after the last merge of feat/recognize-anyone:
-services/orion-durable-runs/tests/test_name_moments_postgres.py: 20 passed (told, cut, never told, corrected, withheld, taken back,
+services/orion-durable-runs/tests/test_name_moments_postgres.py: 23 passed (told, cut, never told, corrected, withheld, taken back,
   tables missing, no grant, silent name)
 The chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
 services/orion-sql-writer/tests/test_vision_belief.py: 27 passed
@@ -115,7 +117,7 @@ orion/ neighbours (temporal_self, situational, sky_trail, understanding, schemas
   files: 3165 passed, 20 skipped
 12 static gate scripts for the touched files: all pass
 Before the last merge: orion-explorer 13 passed and 132 skipped, Hub cockpit and situation tests 88 passed, integration rung tests 135 passed
-The code was broken on purpose in five places; a test failed each time.
+The code was broken on purpose in nine places; a test failed each time.
 tests/test_experience_graph_postgres.py: 2 of 13 fail by hand, on the base branch too (a setting, POSTGRES_URI, is missing).
 Not run: the whole suites of Hub, orion-durable-runs and orion-sql-writer. CI runs its own lists.
 ```
@@ -142,11 +144,24 @@ A review by a subagent, each finding reproduced:
 - Finding: taking back a correction that had no link changed its words but not its link.
   - Fix: the link is revised with the words. Evidence: `test_taking_back_a_correction_stored_without_its_link_brings_the_link`.
 - Finding: one step does not prove a model read the brief. In 14 days 5 turns had exactly one, all cancelled.
-  - Fix: two steps at least. Evidence: `test_a_name_that_never_reached_orion_is_no_moment`.
+  - Fix: two steps at least. The second review below found that this was not enough.
 - Finding: when only the corrections were cut from a full brief, the names before them no longer counted as told.
   - Fix: the names line is checked alone. Evidence: `test_a_cut_line_told_nobody`.
 - Finding: "the first such turn" is not certain when two turns are stored out of order.
   - Fix: the words now say "the first turn the chronicle reads".
+
+A second review by a subagent, after the merge with PR #5913:
+
+- Finding: a false memory. Two steps do not prove a model read the brief either. With start-up hooks the tool writes five system steps first; live, in 14 days, 75 of the 79 turns with five steps got no word from a model.
+  - Fix: the turn's record must name the model that replied (`fcc_served_model`, taken from the reply itself). Evidence: `test_a_name_that_never_reached_orion_is_no_moment`, two new cases.
+- Finding: a name could reach a game guest, through the comments Orion makes on a game.
+  - Fix: both kinds are held back from `play`. Evidence: `test_peoples_names_stay_out_of_the_game_comments_now`.
+- Finding: when a full brief cut the names line partway, the names before the cut no longer counted as told.
+  - Fix: each name whose whole entry arrived counts. Evidence: `test_a_cut_line_told_only_the_names_that_arrived_whole`, at every possible cut.
+- Finding: the moment's id held a hash of the name, which a list of names can undo.
+  - Fix: the belief's id and the turn's id. Evidence: `test_a_told_moments_id_gives_no_name_away`.
+- Finding: CI ran the new test, but not when only the brief's code or the belief tables changed.
+  - Fix: both paths are in the workflow's filters.
 
 Orion's round 3 on PR #5913, question 5:
 

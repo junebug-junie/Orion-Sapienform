@@ -19,7 +19,6 @@ Source drift found live on 2026-10-10 (recorded in the PR report):
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -1774,8 +1773,8 @@ def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     chronicle reads.
 
     Told, not known: the name is in the brief that turn stored (cockpit_turn_sighting, stage situation: the ids in
-    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record shows a step after the tool's own start-up
-    (harness_turn_trace). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
+    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record names the model that replied
+    (harness_turn_trace, fcc_served_model). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
     Time: the brief. Available: when the turn's record was stored. It never becomes a second row and is never rewritten: a later
     correction is its own moment."""
     from orion.situational.face_names import HOW, PLACES
@@ -1783,9 +1782,10 @@ def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     visit, name, seen = row.get("visit_id"), str(row.get("said_label") or "").strip(), as_utc(row.get("last_seen_at"))
     if not visit or not name or seen is None or not row.get("belief_id") or as_utc(row.get("traced_at")) is None:
         return None
-    who = hashlib.sha256(f"{visit}|{name}".encode()).hexdigest()[:12]
+    # The id can be cited in public, so it holds no name and no hash of one (a list of names would undo it). A belief can be decided again
+    # as somebody else, so the turn is in it too.
     return _event(
-        kind="name_told", table="cockpit_turn_sighting", ref=f"{visit}:{who}", at=row.get("told_at"), tz_name=tz_name,
+        kind="name_told", table="cockpit_turn_sighting", ref=f"{row['belief_id']}:{row.get('correlation_id')}", at=row.get("told_at"), tz_name=tz_name,
         subject_ref=None, correlation_id=row.get("correlation_id"), related_refs=[f"vision_visit_belief:{row['belief_id']}"],
         label=clip(f"Orion was told a name: {name} {PLACES.get(row.get('stream_id'), 'at another camera')}, last seen "
                    f"{_name_moment(seen, tz_name)} ({HOW.get(row.get('top_clue'), 'from a picture')})"),

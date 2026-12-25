@@ -108,21 +108,29 @@ def test_the_brief_keeps_the_ids_of_the_names_it_says_and_of_no_other(monkeypatc
     assert [t.visit_id for t in diag.face_names_told] == ["v0", "v1", "v2", "v3"]
 
 
-def test_a_cut_line_told_nobody():
+def test_a_cut_line_told_only_the_names_that_arrived_whole():
     from types import SimpleNamespace
 
     from orion.schemas.situation import FaceNameToldV1, SituationDiagnosticsV1
     from orion.situational import context as situation
 
-    def told(compact, line="Ash was here."):
-        one = FaceNameToldV1(belief_id="b", visit_id="v", visit_kind="room", person_label="Ash", stream_id="walkway", last_seen_at=NOW)
-        diag = SituationDiagnosticsV1(provider_status={"perception_face_names": "names=1"}, face_names_told=[one])
+    # "Ash" is also the start of the second label, and the third holds the sign an entry ends with
+    labels = ["Ash", "Ashley", "Kim (tall)"]
+    line = fn.names_line([{"person_label": p, "stream_id": "walkway", "top_clue": "face", "ended_at": NOW - timedelta(minutes=i)}
+                          for i, p in enumerate(labels)], NOW, TZ)
+    entries = [line.index(f"{p} on the walkway") for p in labels]
+    whole = [line.index(")", at + len(p)) + 1 for at, p in zip(entries, labels)]
+
+    def told(compact, line=line):
+        diag = SituationDiagnosticsV1(provider_status={"perception_face_names": "names=3"}, face_names_told=[
+            FaceNameToldV1(belief_id=p, visit_id="v", visit_kind="story", person_label=p, stream_id="walkway", last_seen_at=NOW) for p in labels])
         situation._note_cut_face_names(SimpleNamespace(perception=SimpleNamespace(face_names=line), diagnostics=diag),
                                        SimpleNamespace(compact_text=compact))
-        return diag.face_names_told, diag.provider_status["perception_face_names"]
+        return [t.person_label for t in diag.face_names_told], diag.provider_status["perception_face_names"]
 
-    assert told("- Ash was here.\n")[0][0].belief_id == "b"
-    assert told("- Ash was") == ([], "names=1 cut")
-    # only the corrections after it were cut: the name did arrive
-    assert told("- Ash was here. Names your cam", "Ash was here. Names your cameras got wrong: at 7:00 pm.") == (
-        told("- Ash was here.")[0], "names=1 cut")
+    assert told(f"- {line}\n") == (labels, "names=3")
+    assert told("a full brief") == ([], "names=3 cut")
+    for cut in range(len(line)):
+        assert told(f"Situation:\n- {line[:cut]}…") == ([p for p, end in zip(labels, whole) if end <= cut], "names=3 cut"), line[:cut]
+    # only the corrections after it were cut: every name did arrive
+    assert told(f"- {line} Names your cam", f"{line} {fn.WRONG}at 7:00 pm.") == (labels, "names=3 cut")

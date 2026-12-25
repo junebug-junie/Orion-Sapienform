@@ -75,6 +75,12 @@ def test_new_kinds_never_fold_into_an_arc():
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
 
+def test_peoples_names_stay_out_of_the_game_comments_now():
+    """Hub puts play's now into the comment prompt of a game (retro_commentary.py), and a guest can be the one playing."""
+    from orion.temporal_self.now import HELD_FROM_READERS
+
+    assert {"name_told", "name_correction"} <= HELD_FROM_READERS["play"]
+
 def test_experience_only_tables_are_exactly_the_new_kinds_tables():
     base = {"act_id": "act_" + "c" * 24, "opened_at": T, "closed_at": T + timedelta(seconds=5),
             "object_ref": "intention:d8db9d7b1bba4cf7", "letter_date": "2026-11-24", "lane": "prime", "evidence_id": "ev1",

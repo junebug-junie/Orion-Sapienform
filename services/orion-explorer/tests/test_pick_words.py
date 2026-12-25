@@ -154,6 +154,38 @@ def test_on_a_read_that_is_too_slow_is_not_called_wordless_and_is_logged(db, mon
     assert f"explorer_pick_unasked pick_id={asked[0].pick_id} start={FAN} reason=unasked: TimeoutError" in caplog.text
 
 
+@pytest.mark.parametrize("fails, cause", [("slow", "read_too_slow"), ("stopped", "read_too_slow"), ("broken", "RuntimeError"), ("http", "TimeoutError")])
+def test_health_counts_a_slow_read_apart_from_everything_else_that_was_not_asked(db, monkeypatch, fails, cause):
+    """The share of slow reads among the questions says whether WORDS_SEC is too tight. An error of the request itself is not one."""
+    async def slow(*_a, **_k):
+        await asyncio.sleep(5)
+    tables(db)
+    event(db, FAN, "The fan will fail this week")
+    edge(db, START, FAN)
+    edge(db, START, HOUR)
+    monkeypatch.setattr("app.coordinator.WORDS_SEC", 0.3)
+    if fails == "slow":
+        monkeypatch.setattr("app.readers.read_words", slow)
+    if fails == "stopped":      # the server ends one statement before the whole limit is over
+        monkeypatch.setitem(__import__("orion.exploration.words", fromlist=["_BY_ID"])._BY_ID, "energy_hour",
+                            ("SELECT set_config('statement_timeout', '20', true), pg_sleep(1)", lambda *_: None))
+    if fails == "broken":
+        db.execute("DROP TABLE orion_energy_attribution_hourly")
+
+    async def go(co, world, clock, presence):
+        real = Real(co.store.pool, role=None, now=clock)
+        real.begin = [Start(START, "memory", NOW - timedelta(days=3), NOW - timedelta(days=3))]
+
+        async def pick(_want):
+            raise TimeoutError("orion-durable-runs did not answer")
+        co.readers, co.pick = real, pick
+        await co.one_pass()
+        await co.settle()
+        return co.health()["model_picks"]
+    got = play_at_rest(go, EXPLORER_WORDS_ENABLED=True)
+    assert got["refused_by_reason"] == {"unasked": 1} and got["unasked_by_cause"] == {cause: 1}
+
+
 def test_on_a_name_made_from_an_id_is_shown_as_only_a_name(db):
     tables(db)
     event(db, FAN, "The fan will fail this week")
@@ -202,38 +234,39 @@ def test_the_reads_of_one_question_share_one_limit():
 
 
 @pytest.mark.parametrize("on", [False, True])
-def test_the_chain_route_says_a_finding_in_words_only_when_on_and_never_what_a_chat_said(db, monkeypatch, on):
+def test_the_chain_route_says_a_finding_in_words_only_when_on_and_never_what_a_chat_or_a_memory_said(db, monkeypatch, on):
     tables(db)
-    a, b, c = (M + f"{i}1111111-1111-1111-1111-111111111111" for i in range(1, 4))
-    talk = "chat_turn:t"
-    for ref, words in ((a, "The fan rattles"), (b, "Juniper oiled the fan"), (c, "The house was quiet")):
-        db.execute("INSERT INTO episode_memory VALUES (%s, %s, 'active', NULL)", (ref.split(":")[1], words))
+    a, b, c = "finding_bet:a", "finding_bet:b", "finding_bet:c"
+    for ref, words in ((a, "The fan rattles"), (b, "The fan was oiled"), (c, "The house was quiet"), *((f"finding_bet:{x}", f"Bet {x} is open") for x in "defg")):
+        event(db, ref, words)
+    talk, told = "chat_turn:t", M + "11111111-1111-1111-1111-111111111111"
+    db.execute("INSERT INTO episode_memory VALUES (%s, 'Juniper asked whether the car was charged', 'active', NULL)", (told.split(":")[1],))
     db.execute("INSERT INTO chat_history_log VALUES ('t', 'Is the car charged?', 'Not yet.')")
     event(db, talk, payload='{"speaker": "juniper"}')
 
     async def go(co, world, clock, presence):
         monkeypatch.setattr(main, "coordinator", co)
-        for one, two, three in ((a, b, c), (talk, "want:w", "want:x")):
+        for one, two, three in ((a, b, c), (talk, "finding_bet:d", "finding_bet:e"), (told, "finding_bet:f", "finding_bet:g")):
             world.add(one, two, at=NOW - timedelta(days=9))
             world.add(two, three, at=NOW)
             world.add(three, at=NOW - timedelta(days=40))
             world.start(one, "memory")
-        await co.one_pass()
-        await co.settle()
-        clock.on(hours=1)
-        await co.one_pass()
-        await co.settle()
+        for _ in range(3):
+            await co.one_pass()
+            await co.settle()
+            clock.on(hours=1)
         co.readers = Real(co.store.pool, role=None, now=clock)
         return [await main.exploration_chain(w.chain_id) for w in await co.store.work("state = 'done'", {})]
     got = [g for g in play_at_rest(go, EXPLORER_WORDS_ENABLED=on) if g["findings"]]
-    assert got
+    assert len(got) == 3    # one each from the bet, the chat and the memory
     if not on:
         assert all(set(g) == {"chain", "work", "findings", "fields_hidden"} for g in got)
         return
-    said = {g["findings"][0]["things"][0]: g["finding_words"][g["findings"][0]["finding_id"]] for g in got}
-    assert said[a]["text"] == 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan", by 1 separate stored link'
+    said = {g["chain"]["root_ref"]: g["finding_words"][g["findings"][0]["finding_id"]] for g in got}
+    assert said[a]["text"] == 'the finding bet "The fan rattles" and the finding bet "The house was quiet" are joined through the finding bet "The fan was oiled", by 1 separate stored link'
     assert [p["ref"] for p in said[a]["parts"]] == [a, b, c]
-    assert "car" not in str(got) and all(s["why"] == f"no_words: {talk}: private_chat" for r, s in said.items() if r == talk)
+    assert "car" not in str(got) and said[talk]["why"] == f"no_words: {talk}: private_chat" and said[told]["why"] == f"no_words: {told}: private_memory"
+    assert {p["ref"]: p["why"] for s in said.values() for p in s["parts"] if p["why"]} == {talk: "private_chat", told: "private_memory"}
 
 
 def test_every_statement_runs_on_the_columns_the_migrations_make(db):

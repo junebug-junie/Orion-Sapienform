@@ -89,6 +89,12 @@ def test_a_name_leaves_its_hash_and_its_date_out():
     assert [got[r].text for r in sorted(got)] == ["compaction downstream of dream", "decade facade", "self my body map records writes"]
 
 
+def test_a_year_is_part_of_a_name():
+    """468 of the 12,861 names on stored links hold one (2026-12-25), such as these. Without it "refugee convention" is another thing."""
+    got = read({}, "reading_concept:1951-refugee-convention", "prior:self:my_2025_origin_corpus_is_readable_20261125")
+    assert [got[r].text for r in sorted(got)] == ["self my 2025 origin corpus is readable", "1951 refugee convention"]
+
+
 def test_words_made_from_an_id_say_so():
     ref = "prior:self:my-body-map-records-writes-20261224"
     got = read({w.MEMORY_SQL: [memory("a", "The fan rattles")]}, ref, M + "a")
@@ -118,6 +124,12 @@ def test_a_chat_is_said_with_its_speaker_and_stays_in_the_database_when_asked():
     rows = database(tables)
     kept = asyncio.run(read_words(rows, ["chat_turn:t"], private=False))["chat_turn:t"]
     assert (kept.text, kept.why) == ("", "private_chat") and rows.asked == []
+
+
+def test_a_memory_statement_stays_in_the_database_when_asked():
+    rows = database({w.MEMORY_SQL: [memory("a", "Juniper said the car is not charged yet")]})
+    kept = asyncio.run(read_words(rows, [M + "a"], private=False))[M + "a"]
+    assert (kept.text, kept.why) == ("", "private_memory") and rows.asked == []
 
 
 def test_an_act_says_what_its_event_says():

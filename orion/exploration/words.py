@@ -35,7 +35,9 @@ Rows = Callable[[str, dict[str, Any]], Awaitable[Sequence[Mapping[str, Any]]]]
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind))
 # Closed to readers that lead to Prime: the dream experiment's join key, and the kinds held while a test runs.
 HELD_KINDS = frozenset({"dream_hypothesis"}) | SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get("prime", frozenset())
-PRIVATE_KINDS = frozenset({"chat_turn"})
+# Not on an HTTP page (``private=False``). A memory is often made from a chat: of 723 memories in the findings of 30 days, 129 repeat six or
+# more words of one in a row, and of 905 other texts 7 do (2026-12-25).
+PRIVATE_KINDS = {"chat_turn": "private_chat", "memory_episode": "private_memory"}
 # The kinds of event that are made from an act, under the act's own id. The act row holds who, which verb and a status such as "completed".
 # What happened is in the event, so an act with no such event has no words.
 ACT_EVENTS = ("prime_thought", "reading_turn", "intention_close", "replica_thought")
@@ -59,7 +61,7 @@ FROM temporal_self_event WHERE source_kind = ANY(%(ids)s) GROUP BY source_kind
 SCOUT_SQL = "SELECT look_id AS id, region_id, status, surprise_nats, reason FROM scout_look WHERE look_id = ANY(%(ids)s)"
 
 _SEPARATORS = re.compile(r"[-_:/]+")
-_STAMP = re.compile(r"(?=.*[0-9])[0-9a-f]{6,}|[0-9a-f]{12,}")    # a hash or a date in a name
+_STAMP = re.compile(r"(?=.*[0-9])[0-9a-f]{6,}|[0-9a-f]{12,}")    # a hash or a date in a name. A bare year stays: it is part of the name
 
 
 @dataclass(frozen=True)
@@ -229,7 +231,7 @@ async def _read_events(rows: Rows, refs: Sequence[str], limit: int) -> dict[str,
 async def read_words(rows: Rows, refs: Iterable[str], *, limit: int = WORDS_MAX, private: bool = True) -> dict[str, Words]:
     """Every ref asked about, each with its words or why it has none. One kind that can not be read costs only that kind.
 
-    ``private`` False: what was said in a chat stays in the database."""
+    ``private`` False: what was said in a chat, and what a memory says, stay in the database."""
     out: dict[str, Words] = {}
     by_kind: dict[str, list[str]] = defaultdict(list)
     events: list[str] = []
@@ -242,7 +244,7 @@ async def read_words(rows: Rows, refs: Iterable[str], *, limit: int = WORDS_MAX,
         if kind in HELD_KINDS:
             no("held")
         elif kind in PRIVATE_KINDS and not private:
-            no("private_chat")
+            no(PRIVATE_KINDS[kind])
         elif kind in _NAMED:
             out[ref] = _named(ref, limit)
         elif kind in _ONLY_IN_THE_GRAPH:

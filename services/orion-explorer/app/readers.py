@@ -519,7 +519,7 @@ class Readers:
             self.limit(10.0)
 
     async def finding_words(self, found: Iterable[ExplorationFindingV1]) -> dict[str, FindingWords]:
-        """finding_id -> what it found. For an HTTP answer: what was said in a chat stays in the database."""
+        """finding_id -> what it found. For an HTTP answer: what was said in a chat, and what a memory says, stay in the database."""
         self.limit(3.0)         # each statement: a page does not wait on a slow database
         return await read_finding_words(lambda sql, params: self.rows(sql, **params), [f.model_dump() for f in found], private=False)
 

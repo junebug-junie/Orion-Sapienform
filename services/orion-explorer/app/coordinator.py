@@ -111,6 +111,7 @@ class Coordinator:
         self.tell, self.told, self.tell_error = tell, 0, None
         self.pick, self.picks = pick, {"picked": 0, "stopped": 0, "refused": 0}
         self.pick_refusals: dict[str, int] = {}     # the word before the colon of each reason -> how often, since boot
+        self.pick_unasked: dict[str, int] = {}      # the "unasked" ones by what went wrong: "read_too_slow", or the error's name
         self.pick_held: dict[str, int] = {}         # ties nobody was asked about because of Prime's state: the whole reason -> how often
         self._pick_after: Optional[datetime] = None
         self.proposer = proposer
@@ -698,8 +699,10 @@ class Coordinator:
     async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
+        reading = True
         try:
             things, silent = await self._things([start, *tied], eyes, words_sec)
+            reading = False
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
             asked.withheld = silent
             if start not in things:
@@ -715,6 +718,10 @@ class Coordinator:
                 asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+            # All the reads together ran out of time, or the server stopped one statement: read_words says that one as "unread: QueryCanceled".
+            slow = reading and (isinstance(exc, TimeoutError) or "QueryCanceled" in asked.reason)
+            cause = "read_too_slow" if slow else type(exc).__name__
+            self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
             # Not "no words": the read or the request failed. No text of a record is in it.
             logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
@@ -907,7 +914,7 @@ class Coordinator:
 
     def health(self) -> dict[str, Any]:
         return {**self.last, "running": len(self._running), "starts": len(self.starts), "last_error": self.last_error,
-                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
+                "agenda": self._agenda_health(), "model_picks": {**self.picks, "refused_by_reason": dict(self.pick_refusals), "unasked_by_cause": dict(self.pick_unasked), "not_asked": dict(self.pick_held)}, "findings_told": self.told, "tell_error": self.tell_error,
                 "asked_look_error": self.asked_error, "asked_looks_waiting": len(self.asked_waiting),
                 "scout_looks": self.store.looks_error or "ok", "scouts_shadow": self.s.scouts_shadow, "starts_unread": self.readers.starts_unread, "graph": self.readers.graph_state(),
                 "possible_links_error": self.proposer.last_error if self.proposer else None}

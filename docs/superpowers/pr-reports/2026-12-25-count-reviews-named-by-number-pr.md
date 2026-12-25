@@ -83,7 +83,10 @@ Not run: one Python function changed, no dependency or compose change.
 
 ## Review findings fixed
 
-- Finding: none. A subagent review ran the function on 17 sample strings and found no defect. It noted that this needed its own report, which this file is.
+- Finding (Orion, round 1): the README explained only a count of zero, and a low count is just as unclear.
+  - Fix: README and docstring now cover any count below the number shown, and say that "cited" means mentioned at least once.
+  - Evidence: the text of both files.
+- Subagent review: no defect. It ran the function on 17 sample strings. It noted that this needed its own report, which this file is.
 
 ## Restart required
 
@@ -96,3 +99,6 @@ orion-durable-runs, at the next pull (about 17 minutes down last time). It can w
 - Severity: low
 - Concern: "#5914" inside a link or after another word also counts.
 - Mitigation: it must equal the number of a pull request shown that day, and the count is only reported.
+- Severity: medium
+- Concern (older than this change, found answering Orion): the day's record may grow to 65,000 estimated tokens. 12-24 used 54,998 and needs about 125,600 of circe's 131,072 with a full reply. A record at the limit would need about 135,700, so it would not fit with a full reply.
+- Mitigation: none here. On such a day the CLI is likely to summarise the record first, as it did for 12-24, so the letter is written from notes and tells fewer reviews. A cut letter is tried again, asked shorter. It belongs with the change that keeps the record from being lost.

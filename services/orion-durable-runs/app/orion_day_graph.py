@@ -206,8 +206,8 @@ def roundup_refs(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
 
 def reviews_cited(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
     """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:], [rb:] or
-    #number (its threads list is not counted). Reported, not enforced. It cannot tell a letter that skipped the reviews from a record that was summarised away in
-    the turn before the letter was written, and a pull request named in passing counts too."""
+    #number (its threads list is not counted). Reported, not enforced. Named means mentioned at least once, not told. When cited is below shown, it cannot
+    tell a letter that skipped reviews from a record that was summarised away in the turn before the letter was written."""
     # Both replayed letters of 2026-12-24 wrote "#5914", not "[pr:5914]".
     shown_refs, cited = set(brief.llm_view.included_refs), set(re.findall(r"\b(?:pr:\d+|rb:\d+:\w+)", text or ""))
     cited |= {f"pr:{n}" for n in re.findall(r"#(\d+)\b", text or "")}

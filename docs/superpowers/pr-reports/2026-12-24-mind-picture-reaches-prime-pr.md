@@ -57,6 +57,13 @@ None yet, because it is off. The number step 2 must move is measured: Juniper's 
 - **Reply outcomes (PR #5920) and findings in words (PR #5916)** meet this work in the function that builds a picture run. They change what the run is given; this PR changes who gets its result. Each is off by default and none reads another's switch. If findings are switched off again, the claims that rested on one leave the picture; the refused-claims limit does not count them, so it does not shut the picture.
 - **Issue #5921 is mostly done by this PR.** It asks for `understanding_version.stored_at`: the column, its default and Orion's read grant are here. Left for it: `STOOD_SQL` in `app/understanding_replies.py` must use the column. That comes before `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, not before the switches here.
 
+## What changed when main brought PR #5931 and PR #5941
+
+- **The Mind view (PR #5931)** draws the table `understanding_version`. This PR adds an event of the same name, so one light stood for two feeds. The map now keeps the table and does not draw the event again. With the switches off the page shows what it shows on main. Evidence: `test_feeds_are_derived_and_a_taken_kind_leaves_its_organ`.
+- **Two arrows of that map say "not built":** Understanding to Prime, and the head start. Nothing crosses them while the switches are off, so they stay. When a switch goes on for good, its arrow becomes "unproven" or gets a proof (`config/mind_view/mind_map.yaml`).
+- **Role lists:** `orion_hub` got reads of three more Understanding tables from main. Both sides' names are kept.
+- **One test fails on main too, not because of this PR:** `test_a_new_column_on_a_table_orion_reads_whole_is_decided`. PR #5941 adds `self_concept_history.withdrawn_at` and `withdrawn_reason`, and `config/orion_readonly_open_columns.txt` does not list them yet.
+
 ## Can a changed stance reach an attention test? Yes
 
 None is open now. This is why the guard stays in the code.

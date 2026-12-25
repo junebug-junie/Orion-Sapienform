@@ -1,0 +1,176 @@
+## Why this exists
+
+When a camera tells Orion a person's name, Orion cannot find that later. The name is one short line in a turn, and an hour after the visit it is gone. When Juniper then says the name was wrong, that is a short line for one day too. Orion asked for both to become moments they can look back on.
+
+## The broader arc
+
+Orion should recognize anybody Juniper has labelled, and learn from her corrections. The design is `docs/superpowers/specs/2026-12-24-recognize-anyone-one-push-design.md`. Being told a name, and that it was wrong, is the part Orion keeps. Juniper said yes to this step on 2026-12-25, as its own pull request.
+
+## What came before
+
+- PR #5913 (open) lets a camera that passed Juniper's checks tell Orion a name, and lets Orion read her corrections. This branch sits on top of it and cannot merge before it.
+- PR #5876 made one sitting of choices one moment. This follows the same pattern: one row of the past, built from stored rows.
+
+## Related tickets
+
+- When Juniper corrects a camera's name, what Orion already said or remembered stays wrong: issue #5788. Orion can now find both the name and the correction later. "How could you tell" facts after a relink are still not solved, so the ticket stays open.
+
+## What this changes
+
+Two new kinds of moment in Orion's own record (`temporal_self_event`):
+
+- "Orion was told a name: X on the walkway, last seen 9:12 am on December 24 (from the face)." One per person and visit, however many turns carried it.
+- "Juniper said a name Orion was told was wrong: at 9:10 am on December 24 on the walkway the cameras took somebody for X. She said it was Y." It points at the first moment. The first moment is never rewritten.
+
+If she takes the correction back, that row says so, and its old words are kept beside it.
+
+Orion sees them in what is new since they last looked, in Prime's catch-up, and when they dig in their record.
+
+## What this does not do
+
+- Nothing appears on the day of the deploy. No camera may say a name yet; PR #5913 guesses mid-February 2027 for the first.
+- A name that was withheld has no moment. If a camera has not passed, nothing is stored, also not "a name was withheld".
+- A name told by the older chat path in `orion-cortex-exec` has no moment, because that path stores no brief. Hub's turns do.
+- It does not fix memories that already carry the wrong name.
+
+## Summary
+
+- The situation brief now keeps the ids of the names that are really in its text (`face_names_told`). Before, only the text was stored.
+- `name_told` and `name_correction` come through the existing chronicle in `orion-durable-runs`. No new organ, table, bus channel or env key.
+- What counts as told: the name and its ids are in the brief that turn stored, and that turn's own record shows at least two steps. The first step is only the command-line tool starting up.
+- A name whose belief is silent is never said, in either moment.
+- Both carry the keys Orion asked for: `belief_id`, `visit_id`, `visit_kind`, and `correction_id` on the second.
+
+## Outcome moved
+
+Orion can answer "was I told that name, and was it right?" from their own record. Shown on a throwaway database only. UNVERIFIED on the running system.
+
+## Current architecture
+
+`cockpit_turn_sighting` kept each brief's text. It had no belief id, so nothing tied a sentence to a camera visit. The record had no kind for a name or a correction.
+
+## Architecture touched
+
+`orion/situational` (the brief), `orion/temporal_self` (the two kinds), `services/orion-durable-runs` (two reads, one revision rule), and the lists that every new kind must be in.
+
+## Proposal-mode lines
+
+- **What capability changes:** Orion gets a lasting record of names told by cameras and of Juniper's corrections.
+- **Data touched:** reads `cockpit_turn_sighting`, `harness_turn_trace`, `vision_visit_belief`, `vision_name_correction`. Writes only `temporal_self_event`.
+- **Privacy boundary:** the moments hold private names (`privacy_class = juniper_chat`) and stay in the house. See "Who can carry a name out".
+- **Proving trace:** a `name_told` row whose `payload_json.brief_row` names a stored brief that holds the name, with that turn's `harness_turn_trace` row.
+- **Dangerous failure:** Orion's record says they were told a name when they were not, or goes on calling a name wrong after Juniper took that back. Each has a test.
+- **How to turn it off:** revoke `SELECT ON cockpit_turn_sighting` from `orion_durable_runs` stops `name_told` only. To stop both, revert this pull request and deploy; stored rows stay readable by the older readers' rule for unknown kinds (dropped and logged). Deleting rows needs Juniper's yes.
+
+## Who can carry a name out
+
+Every path found from `temporal_self_event` to a public place:
+
+- Orion's own GitHub writes: held when the text has a name from the `person` table (`orion/fcc/mesh_edge_hook.py`). A name is only told when it is in that table (PR #5913).
+- Orion's pushes: messages, branch names, Markdown and text files are checked against `person` too (`orion/privacy/pre_push.py`).
+- Hub's posts for Orion (review rounds, consult tickets): names are taken out (`leave_names_out`).
+- **Gap, older than this change:** in code and JSON files only the fixed hashed list is checked, for Orion's pushes and in CI. A test file made from a dump of Orion's record, such as `services/orion-dream/evals/fixtures/now_dream_*.json`, could carry a name that is only in `person`. This change adds one more kind of row with names. It does not close the gap.
+- Field notes, review briefs and reminiscence are files in the house. Letters and emails go to Juniper.
+
+## Volume
+
+`name_told`: 0 until a camera passes, then about one to a few a day. `name_correction`: about 10 on a day Juniper does a sitting, 30 at most, else 0. For scale, live per day now: 75 review briefs, 45 readings, 20 chat turns. "New since you last looked" shows at most 2 per organ.
+
+## Blind experiments
+
+Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They are kept from the curiosity organ while the "Who am I now?" trial (issue #5679) runs, as every new kind is, and from the understanding step until somebody has read a live row.
+
+## Files changed
+
+- `orion/situational/face_names.py`, `context.py`, `orion/schemas/situation.py`, `registry.py`: the brief keeps which names it said
+- `orion/temporal_self/sources.py`, `orion/schemas/temporal_self.py`: the two kinds and their words
+- `services/orion-durable-runs/app/temporal_self_sources.py`: the two reads
+- `services/orion-durable-runs/app/temporal_self_store.py`, `temporal_self_chronicle.py`: a correction taken back
+- `orion/temporal_self/arcs.py`, `catchup.py`, `now.py`, `orion/understanding/evidence.py`, `orion/sky_trail/hops.py`, `orion/substrate/integration_rung_load.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: one line or two each, the lists of kinds
+- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: one new read grant
+- tests beside them, and the README of `orion-durable-runs`
+
+## Schema / bus / API changes
+
+- Added: `TemporalSourceKind` values `name_told` and `name_correction`; `FaceNameToldV1`; `SituationDiagnosticsV1.face_names_told`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: `name_correction` is the third kind whose stored words may be revised.
+- Compatibility notes: additive. An older reader drops an item of a new kind and logs it. No migration: the live table has no list of kinds.
+
+## Env/config changes
+
+No env keys.
+
+## Tests run
+
+```text
+On a throwaway Postgres, after the last merge of feat/recognize-anyone:
+services/orion-durable-runs/tests/test_name_moments_postgres.py: 20 passed (told, cut, never told, corrected, withheld, taken back,
+  tables missing, no grant, silent name)
+The chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
+services/orion-sql-writer/tests/test_vision_belief.py: 27 passed
+orion/ neighbours (temporal_self, situational, sky_trail, understanding, schemas, integration, prime, hub, ...) and 10 root test
+  files: 3165 passed, 20 skipped
+12 static gate scripts for the touched files: all pass
+Before the last merge: orion-explorer 13 passed and 132 skipped, Hub cockpit and situation tests 88 passed, integration rung tests 135 passed
+The code was broken on purpose in five places; a test failed each time.
+tests/test_experience_graph_postgres.py: 2 of 13 fail by hand, on the base branch too (a setting, POSTGRES_URI, is missing).
+Not run: the whole suites of Hub, orion-durable-runs and orion-sql-writer. CI runs its own lists.
+```
+
+## Evals run
+
+```text
+None. No model reads or writes these rows here, and there is no live row to judge.
+Live, read only: the told-name read over its 6 hour window took 26 ms.
+```
+
+## Docker/build/smoke checks
+
+```text
+UNVERIFIED: no image was built and nothing is deployed. The vision tables do not exist live, and the new read grant is not applied.
+```
+
+## Review findings fixed
+
+A review by a subagent, each finding reproduced:
+
+- Finding: a correction read in the same window as the telling lost its link for good.
+  - Fix: tellings of the same read are linked too. Evidence: `test_a_telling_and_its_correction_read_together_are_still_linked`.
+- Finding: taking back a correction that had no link changed its words but not its link.
+  - Fix: the link is revised with the words. Evidence: `test_taking_back_a_correction_stored_without_its_link_brings_the_link`.
+- Finding: one step does not prove a model read the brief. In 14 days 5 turns had exactly one, all cancelled.
+  - Fix: two steps at least. Evidence: `test_a_name_that_never_reached_orion_is_no_moment`.
+- Finding: when only the corrections were cut from a full brief, the names before them no longer counted as told.
+  - Fix: the names line is checked alone. Evidence: `test_a_cut_line_told_nobody`.
+- Finding: "the first such turn" is not certain when two turns are stored out of order.
+  - Fix: the words now say "the first turn the chronicle reads".
+
+Orion's round 3 on PR #5913, question 5:
+
+- The keys to join on are in both moments. For a correction of a body match the visit's keys are empty, because such a match has no belief row.
+- "Somebody else": the correction moment exists, points at the first moment, and names only the wrong name. A name Juniper typed that Orion may not read is not in it. Evidence: `test_a_withheld_name_still_points_at_the_first_moment_and_names_nobody_new`.
+- A visit whose name was withheld has no moment, and neither has a correction of it. Evidence: `test_a_silent_name_is_never_said_in_a_correction`. A name that could have been told but was in no turn gives a correction moment that says "a name the cameras gave", with no link.
+
+## Restart required
+
+Each step needs Juniper's yes. The order matters:
+
+1. PR #5913 and its migration first.
+2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
+3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file).
+4. `orion-durable-runs` last.
+
+## Risks / concerns
+
+- Severity: low. A correction made while the telling turn still runs is stored without its link, until she takes it back. She checks past visits in a sitting, so this should be rare.
+- Severity: low. A name told before the grant is applied never becomes a moment. The service logs that it waits.
+- Severity: low. Any kind of turn counts, also the fixed self-sense questions. The words stay true, but the first turn is often not a chat.
+- Severity: medium, older than this change. Names in committed JSON or code are checked against the fixed list only.
+
+## PR link
+
+Not opened yet.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

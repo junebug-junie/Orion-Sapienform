@@ -42,6 +42,8 @@ def test_the_chronicle_reads_each_settled_guess_once():
                 assert await read(T) == [], "without the tables the kind is skipped"
                 async with pool.connection() as conn:
                     await conn.execute(MIGRATION, prepare=False)
+                    await conn.execute("CREATE TABLE grammar_acts (act_id text, actor text, signal_id text, opened_at timestamptz, horizon_at timestamptz, "
+                                       "closed_at timestamptz, outcome_value double precision)")  # as a database without the surprise columns has it
                     for name, shown, act in (("exp_a", True, None), ("exp_b", False, None), ("exp_act", True, "a1")):
                         await conn.execute(
                             "INSERT INTO mind_expectation (expectation_id, version_id, run_id, with_picture, claim_ids, root_claim_ids, item_key, "

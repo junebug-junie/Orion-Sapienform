@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -103,6 +104,9 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
                       "prime_thought": "grammar_acts", "intention_close": "grammar_acts",
                       "replica_thought": "grammar_acts"}
     for q in QUERIES:
+        if q.kind == "expectation_result":  # it only asks if an act told the same surprise, through to_jsonb: no column, no answer, no error
+            assert re.findall(r"\S*surprise_kind\S*", q.sql) == ["'surprise_kind'"] and "to_jsonb(a) ->> 'surprise_kind'" in q.sql
+            continue
         assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
         if q.surprise_kind_from:
             sql = without_surprise_kind(q.sql)

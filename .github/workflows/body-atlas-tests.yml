@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"
@@ -23,6 +24,7 @@ on:
     branches: [main]
     paths:
       - "orion/body_atlas/**"
+      - "orion/graph/compact_reply.py"
       - "orion/privacy/**"
       - "config/body_atlas/**"
       - "config/physiology/families.yaml"

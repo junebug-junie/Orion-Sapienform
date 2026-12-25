@@ -105,7 +105,18 @@ LEVEL1_WALK = (('E', 0x78), ('N', 0x68), ('N', 0x58), ('N', 0x48), ('N', 0x38), 
 LEVEL1_DOOR = {'x': 14, 'y': 9}
 
 
-def walk_to_level1(h, rng, tries=400):
+def walk_to_level1(h, rng, walks=6):
+    """Walk to Level 1; start over when Link dies on the way or at the door."""
+    start = h.core.snapshot()
+    for walk in range(walks):
+        h.rewind(start)
+        try: return _walk_to_level1(h, rng)
+        except AssertionError as exc:
+            if walk == walks - 1: raise
+            print(f'walk {walk}: {exc}, again', flush=True)
+
+
+def _walk_to_level1(h, rng, tries=400):
     """From room $77 to the first room inside Level 1 (the same door in both quests), with real input.
     A hit ends a goal early, so each try starts from one of the latest live states on this screen."""
     state = h.core.snapshot()

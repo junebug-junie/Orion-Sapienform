@@ -182,7 +182,32 @@ SELECT * FROM (
   SELECT checked_at, checked_at - lag(checked_at) OVER w AS hole, run_seq - lag(run_seq) OVER w - 1 AS lost
   FROM orion_ladder_watch_run WINDOW w AS (ORDER BY checked_at)
 ) h WHERE hole > interval '15 minutes' OR lost <> 0;
+
+-- Did a lost row reach the bus? Buckets where the runs sent and the rows stored differ.
+SELECT b.bucket_start, b.partial, s.sent, s.stored
+FROM bus_traffic_rollup_5m b CROSS JOIN LATERAL (
+  SELECT coalesce((b.channel_counts->>'orion:record:ladder_watch_run')::int, 0) AS sent,
+         (SELECT count(*) FROM orion_ladder_watch_run r
+          WHERE r.checked_at >= b.bucket_start AND r.checked_at < b.bucket_end) AS stored
+) s WHERE b.node = 'athena' AND b.bucket_start > now() - interval '7 days' AND s.sent <> s.stored
+ORDER BY b.bucket_start;
 ```
+
+How to read a lost number with the last query:
+
+- `sent` above `stored`: the run reached the bus and `orion-sql-writer` did not store it.
+- The bucket exists, is not `partial`, and is not listed: the run never reached the bus. The cron
+  log should then hold `LADDER WATCH RECORD FAILED`.
+- The bucket is `partial` or has no row: unknown. `orion-sql-writer` stores the buckets too, so
+  when it is down for long, both records are lost.
+- A run that finishes just before a 5-minute mark can be sent in the next bucket. That shows as two
+  neighbouring buckets, one with `stored` too high and one with `sent` too high. Nothing was lost.
+
+The first row after the first deploy is not expected to hold `run_seq` 1. Counting starts at the
+pull, and storing starts when `orion-sql-writer` is rebuilt. If the first row holds N, the N - 1 runs
+before it fell in that window. The holes query cannot show them, because no row comes before the
+first. A later restart of `orion-sql-writer` can lose a run in the same way. That does show as
+`lost`, so compare its time with the deploy before you call it a fault.
 
 Read-only against Postgres, docker, and git. Cron, same shape as the other
 watchdogs (`crontab -e`, then paste):

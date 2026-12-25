@@ -5,8 +5,8 @@
 -- config/integration/organs.yaml, and the names of checks that could not run.
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py.
 --
--- Not a migration. Not applied by merging this file. Idempotent. WAITS FOR JUNIPER'S YES: her standing yes
--- for plain read grants (.agents/wiki/access.md) covers it, so a session applies it without --ask-juniper.
+-- Not a migration. Not applied by merging this file. Idempotent. Juniper's standing yes for plain read
+-- grants (.agents/wiki/access.md) covers it, so a session applies it after the merge, without --ask-juniper.
 -- Apply AFTER services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql, once this file is the
 -- copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql

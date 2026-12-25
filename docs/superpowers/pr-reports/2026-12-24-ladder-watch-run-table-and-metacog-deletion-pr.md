@@ -82,7 +82,7 @@ The ladder watch (host cron), one new bus channel and schema, one new table and 
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py tests/scripts/test_substrate_ladder_liveness.py   103 passed
+tests/scripts/test_ladder_watch_record.py tests/scripts/test_substrate_ladder_liveness.py   106 passed
 tests/test_check_integration_seam.py                                                          passed
 services/orion-sql-writer/tests                                              1599 passed
   the Postgres test, on a throwaway Postgres 16, migration applied twice        4 passed
@@ -148,6 +148,12 @@ Reviewed by an independent agent, by hand (the review skill was not available to
 - Finding (Orion, round 2): the query did not show how old the newest row is, and the grant header did not say who may apply it.
   - Fix: both added.
 
+- Finding (Orion, round 3): a skipped number did not say whether the row was lost before or after the bus.
+  - Fix: a query in `scripts/README.md` compares runs sent, from `bus_traffic_rollup_5m`, with rows stored. `orion-sql-writer` stores that rollup too, so a long outage of it loses both. The README says so.
+  - Evidence: the same query, run live as `orion_readonly` on a channel that has rows today (`orion:bus:traffic:rollup`), found the 3 buckets lost in the last 7 days.
+- Finding (Orion, round 3): runs counted before `orion-sql-writer` is rebuilt would read as a fault, and the counter's path was not in the deploy proof.
+  - Fix: both added. The grant header no longer says two things about who may apply it.
+
 The agent's fixes were made after that review and have not had a second one.
 
 ## Restart required
@@ -168,13 +174,18 @@ After the deploy, apply Orion's read grant:
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql
 ```
 
-Then prove it: within 10 minutes there is a row in `orion_ladder_watch_run`, read as `orion_readonly`, and "watch run recorded" in `logs/orion-substrate-ladder-liveness.log`.
+Then prove it, on athena, the host whose cron runs the watch:
+
+1. The counter exists, and the cron user owns it: `ls -l /mnt/telemetry/orion-athena/substrate-ladder-liveness/run_seq`. The first run creates it.
+2. The log shows the count: `grep "run_seq=" logs/orion-substrate-ladder-liveness.log | tail -5`. Good is `watch run recorded run_seq=<number>`. A broken counter prints `run_seq=none (counter failed: ...)`.
+3. Within 10 minutes of the rebuild there is a row in `orion_ladder_watch_run`, read as `orion_readonly`. Its `run_seq` is probably above 1.
+4. The bus rollup counted that run: the last query in the ladder section of `scripts/README.md` does not list its bucket.
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: cron publishes as soon as the pull lands, before `orion-sql-writer` is rebuilt. Those first runs have no row.
-- Mitigation: the first run after the rebuild is stored. Start counting from there.
+- Mitigation: the first run after the rebuild is stored. Start counting from there. `scripts/README.md` says how to read the first number.
 - Concern (not from this PR): Orion's `body_change` note on this PR was dropped. `organ_bound_to_paths` in `orion/body_atlas/review_briefs.py` keeps an organ only when the note cites a file of that organ, and the prompt does not tell Orion that rule.
 - Concern: the table has no pruning. It grows by 144 rows a day, about 53,000 a year. At 1 to 2 KB a row that is roughly 50 to 100 MB a year.
 - Concern: 8 test files fail on main and here, and no CI job runs them. Two import a package name that no longer resolves (`test_packs.py`, `test_planner.py`). The others fail on assertions: `test_reflect_recall_integration.py`, `test_chat_general_route_mapping.py`, `test_chat_stance_brief.py`, `test_chat_stance_context_provenance_hazard.py`, `test_memory_graph_suggest_final_text.py`, `test_main_autonomy_graph_probe.py`. No ticket names them.

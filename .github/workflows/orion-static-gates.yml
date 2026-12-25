@@ -43,6 +43,12 @@ on:
   push:
     branches: [main]
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static-gates:
     name: Static repo gates
@@ -159,7 +165,7 @@ jobs:
       # PR #2424 (missing table) and PR #2400 (missing column) red over the real
       # services/orion-sql-db corpus, and the data-only reset as verify-manually.
       - name: Substrate ladder liveness logic replays the 09-20 incident red
-        run: python -m pytest tests/scripts/test_substrate_ladder_liveness.py tests/scripts/test_vision_detection_rate_watch.py tests/scripts/test_schema_skew_discovery.py tests/test_sql_migration_drift_gate.py -q
+        run: python -m pytest tests/scripts/test_substrate_ladder_liveness.py tests/scripts/test_ladder_watch_record.py tests/scripts/test_vision_detection_rate_watch.py tests/scripts/test_schema_skew_discovery.py tests/test_sql_migration_drift_gate.py -q
 
       # Deploy-time migration gate (scripts/safe_docker_build.sh refuses `up` while a
       # migration REQUIRED-BY the service is unapplied; PRs #2594/#2605 shipped
@@ -208,6 +214,8 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+      - name: FalkorDB's version is pinned, and an upgrade copies the graphs first
+        run: python -m pytest services/orion-falkordb/tests -q -p no:cacheprovider
 
       # Python jobs use the shared pip-cache composite (2026-12-09). The gate
       # checks real requirement paths, refuses fat wheels (torch, spacy, …),
@@ -215,6 +223,20 @@ jobs:
       # actions/setup-python calls were cold-installing on every run.
       - name: CI Python jobs use the pip-cache composite
         run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
+
+      # A file a test leaves in the checkout can stop a whole deploy (2026-12-24). The Python setup action
+      # carries the check, so this makes sure every job that runs tests goes through it.
+      - name: Every test job checks that it left the checkout clean
+        run: python -m pytest tests/test_clean_checkout_check.py -q -p no:cacheprovider
+
+      # The rebuild planner skips a service's tests, which is only safe while no running service reads them.
+      - name: No running service reads its own tests unless the rebuild planner knows
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/scripts/test_rebuild_affected_services.py::test_the_tests_reader_check_sees_a_reader
+          tests/scripts/test_rebuild_affected_services.py::test_every_service_that_reads_its_tests_live_is_listed
+          tests/scripts/test_rebuild_affected_services.py::test_a_service_whose_only_change_is_a_test_is_not_rebuilt
+          tests/scripts/test_rebuild_affected_services.py::test_another_services_folder_copy_does_not_count_its_tests
 
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.
@@ -243,13 +265,18 @@ jobs:
 
       # Each gate is its own step so a failure names itself in the UI rather
       # than surfacing as one opaque red block.
+      # The slow ones have `background: true`: they run beside the steps after them, because the runner has
+      # four cores and the account's limit is on jobs, not cores. "Slow gates finish" at the end fails the
+      # job if one of them failed. A background step must only read the checkout.
       - name: Metric lineage gate (consumer existence, orphan ratchet)
+        background: true
         run: python scripts/check_metric_lineage.py --gate
 
       # These were red on main for weeks because no job ran them (issues #5697, #5687, #5169, #3990,
       # #3569). Each pins a list that any file in the repo can change (the metric glossary, the tables
       # a lane writes, the callers of a helper), so they belong here and not behind a path filter.
       - name: Repo-wide pins (metric lineage, finding-bet deny list, attention signals, claude callers)
+        background: true
         run: >-
           python -m pytest -q -p no:cacheprovider
           tests/test_metric_lineage.py
@@ -303,6 +330,7 @@ jobs:
           python -m pytest tests/test_check_verb_physiology.py orion/physiology/tests/test_family_lanes.py -q -p no:cacheprovider
 
       - name: GPU priority one scale (priority equals derived tier, one list)
+        background: true
         run: |
           python scripts/check_priority_one_scale.py
           python -m pytest tests/test_check_priority_one_scale.py -q -p no:cacheprovider
@@ -353,6 +381,7 @@ jobs:
       # config/integration/postgres_table_writers.yaml; refs must still name their table; a NEW unattributed entry
       # fails (merge base, fetch-depth 0 above); every superuser-DSN .env_example is classified writer or read-only.
       - name: Postgres table-writer gate (every table has a named writer service)
+        background: true
         run: |
           python scripts/check_postgres_table_writers.py --require-base
           python -m pytest tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_d1_swing2_role_sql.py tests/test_d1_swing3_role_sql.py tests/test_d1_swing3_boot_ddl.py tests/test_d1_swing4_role_sql.py tests/test_d1_swing4_boot_ddl.py tests/test_d1_role_ready.py tests/test_sql_grant_scan.py tests/test_pg_scram_verifier.py tests/test_no_live_pg_in_tests.py tests/test_postgres_superuser_exec_login.py -q -p no:cacheprovider
@@ -361,6 +390,7 @@ jobs:
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is
       # registered with a class and a reason in config/substrate/prediction_error_readers.yaml.
       - name: Prediction-error readers account for alarms
+        background: true
         run: |
           python scripts/check_pe_alarm_readers.py
           python -m pytest tests/test_check_pe_alarm_readers.py -q -p no:cacheprovider
@@ -411,6 +441,7 @@ jobs:
       # naming a module or entrypoint that no longer exists, and an unlock
       # narrative that has gone unreviewed past its window. Green on this branch.
       - name: Sentience program instrument manifest (static lane)
+        background: true
         run: python scripts/check_sentience_instruments.py --static-only
 
       # Stdlib-only, no live infra, green on main. Every SystemHealthV1(...) call
@@ -471,6 +502,7 @@ jobs:
         run: python scripts/check_leased_lane_callers.py
 
       - name: Port gate, leased caller gate, dead env key tool and circe firewall script tests
+        background: true
         run: python -m pytest tests/test_check_circe_worker_refs.py tests/test_check_leased_lane_callers.py tests/test_report_dead_env_keys.py tests/test_circe_llm_port_gate.py -q -p no:cacheprovider
 
       # Hub frontend unit tests. These are plain `node:test` files with no DOM,
@@ -507,3 +539,10 @@ jobs:
 
       - name: Cabinet sonification source provenance parity
         run: python -m pytest services/orion-hub/tests/test_cabinet_sonification_provenance.py -q -p no:cacheprovider
+
+      # A pull request without this rule keeps its old runs in the queue after every push (2026-12-25: 281 runs waiting).
+      - name: A new push cancels the old run, and never a run on main
+        run: python -m pytest tests/test_ci_concurrency.py -q -p no:cacheprovider
+
+      - name: Slow gates finish
+        wait-all:

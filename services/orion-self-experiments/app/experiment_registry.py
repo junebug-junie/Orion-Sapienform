@@ -53,7 +53,7 @@ _MUTATION_RANK: dict[str, int] = {
     "proposal_only": 2,
 }
 
-_DAILY_SOURCES: frozenset[str] = frozenset({"daily_pulse_v1", "daily_metacog_v1"})
+_DAILY_SOURCES: frozenset[str] = frozenset({"daily_pulse_v1"})
 
 
 class ExperimentValidationError(ValueError):
@@ -87,13 +87,10 @@ def _resolve_source(req: SelfExperimentCreateRequestV1) -> SelfExperimentSource:
         return provenance_source  # type: ignore[return-value]
     if provenance_source == ACTION_DAILY_PULSE:
         return "daily_pulse_v1"
-    if provenance_source == ACTION_DAILY_METACOG:
-        return "daily_metacog_v1"
     return "manual"
 
 
 ACTION_DAILY_PULSE = "daily_pulse_v1"
-ACTION_DAILY_METACOG = "daily_metacog_v1"
 
 
 def normalize_create_request(

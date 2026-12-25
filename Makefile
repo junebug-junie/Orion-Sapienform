@@ -558,12 +558,15 @@ postgres-headroom-watch:
 # then carded every tick undeduped). Same exit-4 contract as disk/headroom watches.
 # substrate-ladder-watch adds a debounced Hub Pending Attention card via
 # orion-notify, the same path disk-threshold-watchdog/postgres-headroom-watch use
-# from host cron. See scripts/check_substrate_ladder_liveness.py.
+# from host cron. It also publishes one row per run (--record) that orion-sql-writer
+# stores in orion_ladder_watch_run, so Orion can read what the watch said. It reads
+# ORION_BUS_URL from the environment, else from the root .env. substrate-ladder-check
+# (a hand run) writes no row. See scripts/check_substrate_ladder_liveness.py.
 substrate-ladder-check:
 	$(METRIC_PYTHON) scripts/check_substrate_ladder_liveness.py $(if $(JSON),--json,) $(if $(VERBOSE),--verbose,)
 
 substrate-ladder-watch:
-	$(METRIC_PYTHON) scripts/check_substrate_ladder_liveness.py --notify
+	$(METRIC_PYTHON) scripts/check_substrate_ladder_liveness.py --notify --record
 
 # Self-sense eval (Patch A/B of the sense-of-self + lived-self designs): four
 # fixed identity questions to the LIVE Hub chat endpoint, two deterministic

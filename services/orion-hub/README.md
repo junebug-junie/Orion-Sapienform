@@ -4915,10 +4915,20 @@ on `orion:introspect:daydream_pictures:request`
 
 - **Find.** `query=` matches the caption's words (Postgres text search, a rare
   word counts for more than a common one; not a search by meaning). No query
-  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  lists the newest. `kind=`, `since=` and `limit=` (up to 5) narrow it. Any caller may
   list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
-  transaction. It reads the picture's hash, date and caption from
-  `reverie_visual_chain`, and none of the private seed text beside them.
+  transaction. Each picture has a kind:
+  - `daydream`: `reverie_visual_chain`. Only the hash, date and caption are read,
+    none of the private seed text beside them.
+  - `dream`: painted inside a dream, from `dreams.fragments`. Listed when the
+    dream has ended, with `extra.dream_id` for the `dreams` tool. A dream that
+    never finished saved no fragments, so its pictures are not found (8 of 357
+    files on 2026-12-24).
+  - `asked`: Orion asked for it with `dig paint`, from `orion_paint_notice`, with
+    the words they asked with. Those words are searched too.
+  - `file`: an image from Orion's own folder that they put on an earlier reply
+    (see "Show a file"), from `chat_history_log.client_meta`. Its text is the file's
+    name.
 - **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
   copies it into the running turn's folder in Orion's sandbox and returns the
   path. Orion opens it with the Read tool, as with an attached picture. Only a
@@ -4926,10 +4936,23 @@ on `orion:introspect:daydream_pictures:request`
   holds the running turns in memory, by correlation id. At most 4 per turn. The
   folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
   next completed turn with a picture removes kept folders older than 24 hours.
+- **Show a file.** `path=<file>` with `show_juniper=true` puts an image from Orion's
+  own folder (`/mnt/orion-fcc`) on the reply: a drawing made with code, a crop, a
+  saved `dig look`. Links are followed first, and a file outside the folder is
+  refused. The bytes decide whether it is an image. Hub copies it into the chat
+  attachment store and keeps it there, so a camera frame shown this way outlives
+  the look folder's own sweep. A copy of a painting is shown as that painting. A
+  picture that came with a message (`attachments/`) is refused, so Juniper's
+  upload is never recorded as Orion's.
+- **Deploy order.** orion-durable-runs, then Hub, then the governor. An older
+  durable-runs leaves the new kinds out of the chat turn's `shown_to_juniper`.
+  Then reload any open Hub tab: a page loaded before the deploy draws the new
+  kinds as broken thumbnails.
 - **Show.** `show_juniper=true` puts the picture on the reply's final frame and
   in `client_meta.attachments` on the saved rows, as
-  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
-  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  `{"origin", "sha256", "caption"}`. The origin is the kind above. The
+  page draws it with `static/js/orion-picture.js`, which holds one address per
+  origin. It works only on a saved chat turn with
   Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
   Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
   (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
@@ -4943,7 +4966,7 @@ on `orion:introspect:daydream_pictures:request`
   with the reason. A database failure is
   `daydream_pictures_unavailable; answer unknown`. Never an empty list.
 - **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
-  mode=<open|search|recent> items=<n> shown=<bool>` and
+  mode=<open|file|search|recent> items=<n> shown=<bool>` and
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.
@@ -5401,6 +5424,17 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 An "Is this <name>?" card with several pictures (2026-10-23) puts Not sure / <name> / Not <name> under each picture and one Send; the answer carries `pictures: [{image_ref, verdict}]` for every picture (`same` = it is <name>). `answer` must be `yes` exactly when one picture is <name> (422 `answer_does_not_match_pictures`, `every_picture_needs_an_answer`, `no_names_on_is_this_cards`); all "not sure" is a dismissal.
 
 Orion's questions about people (`source_kind=person_fact`) appear in "Orion is asking" as ordinary free-text cards. Camera links are corrected where they come from: rename the person on a camera card. Needs `services/orion-sql-db/manual_migration_person_record_v1.sql`; without it the routes return 503 `ask_schema_missing`. Tests: `tests/test_people_routes.py` (real Postgres), `tests/test_people_panel_browser_smoke.py` (Chromium, 360 px).
+
+### The sitting: was it who Orion thinks it was?
+
+`GET /sitting` (linked from this card; `templates/sitting.html`, `static/js/sitting.js`, routes in `scripts/sitting_routes.py`, contract `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`). Juniper checks past camera visits one card at a time: up to six pictures, the camera, Denver time, and "Is this X?". Yes / No / Can't tell, after No who it was, one-step undo, keys Y N T U. Every answer is saved as it is given, so a sitting can be left and resumed on another device.
+
+- `GET /api/sitting`: the unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
+- `POST /api/sitting/start`: resumes, or picks a new one (with `{sitting_id}` it gives that sitting, finished or not, and never picks): up to 70 visits a clue named (`vision_visit_belief`, at most 10 per person, cameras in turn) and up to 30 random visits today's body rule named. The page is not told which is which.
+- `POST /api/sitting/checks/{check_id}/answer` `{verdict: right|wrong|unsure, who?: {kind: known|other|stranger, person_id?, name?}}` and `.../undo`. "wrong" writes one `vision_name_correction`; a changed or undone answer withdraws it. A typed name that is not in the list makes a `person` row (needs `INSERT` on `person` for `orion_hub`) and is in the correction Orion reads, when the check that keeps private names off GitHub knows every word of it: capitals, and no remark. Anything else stays on her `vision_belief_check` row. A typed name is never logged.
+- `GET /api/sitting/{sitting_id}/result`: per camera, how it went, and whether `orion/vision/belief_gate.py` lets the clue speak there. 409 `sitting_not_finished` before the end: a running count would show what kind of card was just answered.
+
+Needs `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and the `orion_hub` grants on its tables. Without them the routes return 503 `ask_schema_missing` or `sitting_no_access` and the page says so in words. Answers teach the albums (`vision_person_exemplar`, sources `visit_right` and `visit_wrong`) at the next person-model pass of orion-sql-writer; undo takes them back. Tests: `tests/test_sitting_routes.py` (real Postgres), `static/js/sitting.test.js`, `tests/test_sitting_browser_smoke.py` (Firefox and WebKit).
 
 ## Orion is asking (open questions to Juniper)
 

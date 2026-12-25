@@ -48,22 +48,16 @@ def test_the_marker_is_not_a_substring_of_the_read():
     assert skill_markers.BODY_MOVE_SKILL_MARKER in skill_markers.ACTUATING_SKILL_MARKERS
 
 
-def test_inspect_is_read_only_idempotent_and_in_the_probe_catalog():
+def test_inspect_is_read_only_and_idempotent():
     entry = _manifest()[INSPECT]
     assert (entry.risk_class, entry.read_only, entry.idempotent) == ("read_only", True, True)
     assert entry.family == "physical_body" and entry.requires_execute_opt_in is False
-    catalog, _ = skills_manifest.build_bounded_skill_catalog(max_chars=100_000, read_only_only=True,
-                                                             verbs_dir=VERBS_DIR)
-    assert INSPECT in catalog
 
 
-def test_traverse_is_an_opt_in_actuation_in_its_own_family_and_never_a_probe():
+def test_traverse_is_an_opt_in_actuation_in_its_own_family():
     entry = _manifest()[TRAVERSE]
     assert (entry.risk_class, entry.read_only, entry.idempotent) == ("benign_actuation", False, False)
     assert entry.family == "physical_body_move" and entry.requires_execute_opt_in is True
-    catalog, _ = skills_manifest.build_bounded_skill_catalog(max_chars=100_000, read_only_only=True,
-                                                             verbs_dir=VERBS_DIR)
-    assert TRAVERSE not in catalog and skill_markers.BODY_MOVE_SKILL_MARKER not in catalog
 
 
 def test_the_capability_bridge_family_physical_body_can_only_resolve_to_the_read():

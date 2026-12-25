@@ -3,10 +3,10 @@
   "metric_count": 777,
   "_last_change": {
     "change_count": 2,
-    "high_severity_count": 0,
+    "high_severity_count": 1,
     "changes": [
-      "medium added metric://bus_channel/orion-hub/orion:exec:request:RetinaCameraSwitchService",
-      "medium added metric://bus_channel/orion-vision-retina/orion:retina:camera_switch:reply:*"
+      "high   removed metric://bus_channel/orion-actions/orion:actions:trigger:daily_metacog.v1",
+      "medium added metric://bus_channel/unknown/orion:record:ladder_watch_run"
     ]
   },
   "definitions": {
@@ -258,17 +258,6 @@
         "orion-cortex-orch"
       ],
       "notes": "kind=result stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-actions/orion:actions:trigger:daily_metacog.v1": {
-      "schema_id": "GenericPayloadV1",
-      "all_producers": [
-        "orion-actions"
-      ],
-      "declared_consumers": [
-        "orion-actions"
-      ],
-      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-actions/orion:actions:trigger:daily_pulse.v1": {
@@ -4663,6 +4652,17 @@
         "unknown"
       ],
       "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/unknown/orion:record:ladder_watch_run": {
+      "schema_id": "LadderWatchRunV1",
+      "all_producers": [
+        "unknown"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/unknown/orion:tags:chat:enriched": {

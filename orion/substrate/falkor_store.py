@@ -784,16 +784,18 @@ class FalkorSubstrateStore:
                     note_anomaly("bad_endpoint_edge", f"{edge.edge_id}->{endpoint.node_id}")
                     return
             identity = str(row.get("identity_key") or self._edge_identity(edge))
-            # Most identity keys end with the edge's own source|predicate|target.
-            # Only the true copy of an edge agrees with that; a phantom does not.
-            def agrees(candidate: SubstrateEdgeV1) -> bool:
+            # An identity key is the edge's own source|predicate|target, or that with
+            # a word in front (the materializer's "provenance|..."). Only the true copy
+            # fits it; a phantom does not. How much of the key it explains is compared,
+            # because with a "|" inside a node id a shorter wrong edge can fit the end.
+            def fit(candidate: SubstrateEdgeV1) -> int:
                 own = self._edge_identity(candidate)
-                return identity == own or identity.endswith(f"|{own}")
+                return len(own) if identity == own or identity.endswith(f"|{own}") else 0
 
             def displaces(held: SubstrateEdgeV1) -> bool:
                 """Both carry this key; the held edge has the wrong ends, this one the right ones.
                 Two edges with different keys are different relations: keep the first."""
-                if edge_keys[held.edge_id] != identity or agrees(held) or not agrees(edge):
+                if edge_keys[held.edge_id] != identity or fit(edge) <= fit(held):
                     return False
                 fresh._edges.pop(held.edge_id, None)
                 if fresh.get_edge_id_by_identity(identity) == held.edge_id:

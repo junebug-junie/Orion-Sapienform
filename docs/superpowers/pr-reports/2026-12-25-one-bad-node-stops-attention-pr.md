@@ -29,7 +29,8 @@ After the deploy, attention works again. One damaged row costs that row, and the
 ## What this does not do
 
 - It does not explain how the node lost its contents. That happened inside FalkorDB or in a write I could not find.
-- It does not change or delete anything in the live graph.
+- It does not change or delete anything in the live graph. Six damaged nodes stay in it: issue #5964.
+- It raises no card for a few refused rows. They are in the log and the stats line only. While node 30230 stays, such a card would always be red.
 - It does not bring back the attention rows that were never written.
 
 ## Summary
@@ -90,6 +91,15 @@ Refusal reasons name fields and ids, never values, because a label can come from
 - `services/orion-substrate-runtime/tests`: 671 passed, 14 failed, 9 errors. The same 23 fail without this change. `test_grammar_consumer_integration.py` was left out: it needs a Postgres on port 5432.
 - 28 cases in `test_complete_hydration.py` fail on the old loader and pass now. One uses the real shape of node 30230, with the label replaced.
 - On a copy of the live data in a container without network, the old code fails with the live error. The new code loads 30,550 nodes and 117,266 edges, gap 0. The other two substrate graphs also load. The self graph takes as long as with the old code (21 s and 23 s on a busy host).
+
+- After Orion's review, 2026-12-25 23:00Z: `orion/substrate/tests`, `orion/substrate/evals` and the ladder tests, 1,700 passed, 57 skipped. The three substrate-runtime files for the attention tick, the loops and the health listeners: 57 passed.
+- The fixed loader then read the live graph once, through a read-only client: 30,790 nodes, 121,870 edges, gap 0, `refused_node=1`, 5 empty nodes and 64 edges skipped. It took 90 s on a busy host. The attention tick may take 900 s.
+
+## Orion's review, round 1
+
+- **A "|" inside a node id.** The rule that a phantom edge must not hold the true edge's key could keep the wrong copy, if it was read first and a node id contained "|". No live node id contains one (0 of 30,795). The copy that explains more of the key now wins. Two of the four new cases failed before the change.
+- **The writer side.** An existing test covers it with a made-up receipt. Two new tests use the real loader: a failed load writes no history row, and a load with one refused node does.
+- **Small damage raises no card.** On purpose for now, see issue #5964.
 
 ## Review findings fixed
 

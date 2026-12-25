@@ -287,6 +287,25 @@ def test_5919_a_phantom_copy_of_an_edge_does_not_stop_the_load_or_take_its_ident
     assert sum(state.scan_receipt.integrity_anomalies.values()) == 1
 
 
+@pytest.mark.parametrize("prefix", ["", "provenance|"])
+@pytest.mark.parametrize("true_first", [True, False])
+def test_a_node_id_with_a_pipe_does_not_make_the_wrong_edge_look_right(prefix, true_first):
+    """Orion's review of PR #5959. A key is matched by its end, because the materializer
+    puts a word in front. With a "|" inside a node id, a shorter wrong relation also fits
+    the end of the key. The relation that explains more of the key is the true one."""
+    client = CappedClient(edges=0, cap=1000)
+    client._hydrate_node_rows.append(_hydrated_node_row("x|node2", "node:x"))
+    true = _keyed_edge(1, "x|node2", "node3")
+    true["identity_key"] = prefix + true["identity_key"]
+    wrong = dict(true, source_id="node2")
+    client._hydrate_edge_rows = [true, wrong] if true_first else [wrong, true]
+    store = build(client)
+    (edge,) = store.snapshot().edges.values()
+    assert edge.source.node_id == "x|node2"
+    assert store.get_edge_id_by_identity(true["identity_key"]) == "edge1"
+    assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
+
+
 def test_an_identity_on_two_relations_keeps_one_and_counts_it():
     client = CappedClient()
     client._hydrate_edge_rows[1].update(identity_key="edge:0", predicate="supports")

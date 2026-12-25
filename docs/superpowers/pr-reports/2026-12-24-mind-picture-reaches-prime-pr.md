@@ -54,7 +54,7 @@ None yet, because it is off. The number step 2 must move is measured: Juniper's 
 ## What changed when main brought PR #5916, PR #5920 and PR #5922
 
 - **The list of blind experiments moved** to `orion/blind_registry.py`. The hold-back is registered there as `prime_picture_holdback`, with its draw and the hidden column. The hand-written list in `orion/sky_trail/blind.py` is gone, as on main.
-- **Reply outcomes (PR #5920) and findings in words (PR #5916)** meet this work in the function that builds a picture run. They change what the run is given; this PR changes who gets its result. Each is off by default and none reads another's switch.
+- **Reply outcomes (PR #5920) and findings in words (PR #5916)** meet this work in the function that builds a picture run. They change what the run is given; this PR changes who gets its result. Each is off by default and none reads another's switch. If findings are switched off again, the claims that rested on one leave the picture; the refused-claims limit does not count them, so it does not shut the picture.
 - **Issue #5921 is mostly done by this PR.** It asks for `understanding_version.stored_at`: the column, its default and Orion's read grant are here. Left for it: `STOOD_SQL` in `app/understanding_replies.py` must use the column. That comes before `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, not before the switches here.
 
 ## Can a changed stance reach an attention test? Yes
@@ -85,7 +85,7 @@ orion-durable-runs hands the picture out and is the only writer. orion-mind asks
 - `services/orion-durable-runs/app/{understanding_picture,understanding_graph,understanding_shadow,temporal_self_sources,admission_runtime,main,settings,run_acts}.py`: routes, groups, events, uses
 - `services/orion-mind/app/{prime_loop,main,settings}.py`, `orion/prime/thought.py`, `orion/mindloop/turns.py`: Prime's read, and yielding to a turn without a Mind run
 - `services/orion-thought/app/{intent_head_start,bus_listener,settings}.py`, `orion/cognition/prompts/stance_react.j2`: the head start
-- `orion/schemas/temporal_self.py`, `orion/temporal_self/{sources,arcs,catchup,now}.py`, `orion/sky_trail/{hops,blind}.py`, `orion/understanding/evidence.py`, `orion/substrate/integration_rung_load.py`, `services/orion-explorer/app/readers.py`, `config/rhythm/clocks.yaml`, `config/integration/organs.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: the new kind
+- `orion/schemas/temporal_self.py`, `orion/temporal_self/{sources,arcs,catchup,now}.py`, `orion/sky_trail/hops.py`, `orion/blind_registry.py`, `orion/understanding/evidence.py`, `orion/substrate/integration_rung_load.py`, `services/orion-explorer/app/readers.py`, `config/rhythm/clocks.yaml`, `config/integration/organs.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: the new kind
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: the writer's rights
 
 ## Schema / bus / API changes
@@ -138,6 +138,18 @@ root tests that name what this touches: 1713 passed, 69 skipped, 1 xfailed, 3 fa
 orion-prediction, whole suite: 844 passed, 30 skipped, 27 failed. The same 27 fail on a clean copy of main: prophet and statsmodels are not installed here
 after the review of the merge: orion/understanding and orion/expecting 427 passed; orion-durable-runs, whole suite again: 2226 passed, 3 skipped
 All 66 steps of orion-static-gates.yml: passed, on a6e8eac774. After it only these two lines changed.
+```
+
+On the tree merged with main at 724288dd04 (PR #5916, PR #5920, PR #5922), commit 51f25ca7eb:
+
+```text
+orion-durable-runs, whole suite, throwaway Postgres: 2249 passed, 1 skipped
+orion-explorer, whole suite, throwaway Postgres: 169 passed
+orion-mind, whole suite: 892 passed
+orion-thought, whole suite: 717 passed, 32 skipped (they need a database)
+orion/{understanding,expecting,mindloop,prime,temporal_self,sky_trail,integration,dig,schemas,physiology,exploration,dream,orion_day}: 3980 passed, 4 skipped
+root tests that name what this touches (blind list, read grants, role files, organs): 3119 passed, 63 skipped
+All 67 steps of orion-static-gates.yml: passed. After it only this report changed.
 ```
 
 After Orion's second review, on the tree merged with main at 29ce5e57f2:

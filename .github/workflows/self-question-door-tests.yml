@@ -41,6 +41,11 @@ on:
       - "orion/curiosity/tests/test_self_now_gather.py"
       - "scripts/check_self_now_gate.py"
       - "tests/test_check_self_now_gate.py"
+      - "scripts/verify_evolving_self_patch1.py"
+      - "tests/test_verify_evolving_self_patch1.py"
+      - "orion/self_state/reader.py"
+      - "services/orion-hub/scripts/self_now_sitting*.py"
+      - "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql"
       - "scripts/post_self_now_gate_changes.py"
       - "scripts/install_self_now_gate_cron.sh"
       - "tests/test_post_self_now_gate_changes.py"
@@ -105,6 +110,7 @@ jobs:
             orion/curiosity/tests/test_returned_bets.py orion/curiosity/tests/test_finding_bet.py \
             orion/curiosity/tests/test_finding_bet_deny_set.py \
             orion/curiosity/tests/test_answer_check.py \
+            tests/test_verify_evolving_self_patch1.py \
             tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py
           cd services/orion-hub
           python -m pytest -q -p no:cacheprovider \

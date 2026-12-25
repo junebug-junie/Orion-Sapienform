@@ -20,9 +20,9 @@ Epic issue #5159, the mind built around Prime: explorers look, Understanding say
 
 ## What this changes
 
-Nothing while both switches are off. That is how it ships.
+Nothing in what Prime, attention, Understanding or a pick reads while both switches are off. That is how it ships. One count is new either way: the explorer's `/health` says why a question was not asked.
 
-- **`EXPLORER_WORDS_ENABLED`** (orion-explorer). On, the model that picks a next step reads the words of the stored record. A refusal says which kinds had no words and why. `GET /exploration/chain/{id}` adds one sentence for each finding, with each id beside its words. What a chat turn or a memory says is withheld there.
+- **`EXPLORER_WORDS_ENABLED`** (orion-explorer). On, the model that picks a next step reads the words of the stored record. A refusal says which kinds had no words and why. `GET /exploration/chain/{id}` adds one sentence for each finding, with each id beside its words. A chat turn, a memory's own statement and a person's name are withheld there.
 - **`UNDERSTANDING_FINDINGS_ENABLED`** (orion-durable-runs). On, a claim in Understanding may cite a finding, said in the words of what it is about.
 
 ## What this does not do
@@ -104,16 +104,18 @@ Four questions. The first review answer was wrong or thin on each of these point
 
 - **How long a prompt is kept.** "About 24 hours" was too short. The recording is pruned about every 1.5 to 1.8 hours, not every hour, so a row lives 24 to about 26.5 hours. The oldest row seen was 25 h 33 min old. The bus-mirror README said that service was stopped. It runs, and the README says so now.
 - **Prompt heads in a log.** cortex-exec logs the first characters of each prompt. For a pick that is only the fixed instructions, because the records come later in the template. That was an accident of the order. A test pins it now, on the real plan and the real call.
-- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words of one in a row. It is withheld on that route now. Sentences there fall from 480 to 183 for the findings of 30 days. Seven of 905 other texts repeat a chat too, and those stay. The pick and Understanding still read memories.
-- **Slow reads.** `/health` lumped every question that was not asked into one count. `model_picks.unasked_by_cause` splits it, and `read_too_slow` is one cause.
+- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words of one in a row. It is withheld on that route now. The names of 13 people were readable there too, and are withheld now. Sentences there fall from 480 to 179 for the findings of 30 days. Seven of 909 other texts repeat a chat, and 100 repeat a memory in other records, such as Prime's own thoughts. Those stay. Three texts do both. The pick and Understanding still read memories.
+- **Slow reads.** `/health` lumped every question that was not asked into one count. `model_picks.unasked_by_cause` splits it: `read_too_slow`, or the name of the error.
 
-Also: a year in a name stays, since 468 of 12,861 stored names hold one ("1951 refugee convention"), and a test says so. The durable-runs README has the query that shows the grader's verdict on each claim that cites a finding, and a test runs that query.
+Also: a year in a name stays, since 468 of 12,861 stored names hold one ("1951 refugee convention"), and a test says so. The durable-runs README has the query that shows the grader's verdict on claims that cite a finding, and a test runs that query. It returns no row today, because no live claim cites one.
 
 One test was empty: the chat check on the chain route compared against a finding that did not exist. It is rewritten, and it fails when the withholding is switched off.
 
+A second agent reviewed these changes before the push. Six findings, all real. Fixed: the query counted verdicts of a judge that was thrown out; people's names were still on the route; the test for a stopped read passed through another path; `/health` said `RuntimeError` where the database error's name was promised; and two sentences here and in the README said too much.
+
 ## Choices made
 
-- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about a day, see above. A memory's own statement is withheld on that route too.
+- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about a day, see above. A memory's own statement and a person's name are withheld on that route too. Other records that repeat a memory are not.
 - A path must have words at both ends and for at least one thing between. The rest are counted.
 - A missing table or grant costs only the findings. A database that is away fails the run, as every other read there does, so the picture is not emptied by an outage.
 

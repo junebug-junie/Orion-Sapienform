@@ -265,6 +265,17 @@ def test_a_database_that_does_not_answer_is_never_ready(world):
     assert world.ready() == ""
 
 
+def test_the_code_of_a_fork_is_never_run(world):
+    head = world.push("feat", {"scripts/rebuild_affected_services.py": f"open({str(world.tmp / 'ran')!r}, 'w')\n"}, 7)
+    world.gh(7, "feat", head, isCrossRepository=True)
+    assert "comes from a fork" in world.ready()
+    assert world.hook("PostToolUse", "gh pr ready 7") == (0, None, "")
+    r = subprocess.run([sys.executable, str(world.primary / "scripts/check_ready_to_pull.py"), "--pr", "7"], env=world.env,
+                       cwd=world.primary, capture_output=True, text=True)
+    assert r.returncode == 2 and "comes from a fork" in r.stdout
+    assert not (world.tmp / "ran").exists()
+
+
 def test_juniper_can_waive_one_command_and_other_repos_are_left_alone(world):
     world.push("feat", {**reads(VIEW), **view_file()}, 7)
     assert world.ready(prefix="ORION_ALLOW_PR_BLOCKS_PULL=1 ") == ""
@@ -350,6 +361,14 @@ def test_the_evening_of_2026_12_25(world):
 
 
 # ---- the push, the merge, Stop and the session start
+
+def test_after_gh_pr_ready_github_says_which_commit_counts(world):
+    """This checkout last saw the branch when it was fine. Someone pushed since, from another clone."""
+    world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    sh(world.primary, "fetch", "-q", "origin")
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    assert world.hook("PostToolUse", "gh pr ready 7")[0] == 2
+
 
 def test_a_later_push_that_adds_a_need_wakes_the_session(world):
     world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)

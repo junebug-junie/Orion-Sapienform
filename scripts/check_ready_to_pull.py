@@ -517,7 +517,11 @@ def main() -> int:
     if args.pr and not head:
         sys.path.insert(0, str(ROOT / "scripts"))
         import orion_session_thread_lib as lib
-        head = str((lib.pr_info(args.pr, cwd=ROOT) or {}).get("headRefOid") or "")
+        pr = lib.pr_info(args.pr, cwd=ROOT) or {}
+        head = str(pr.get("headRefOid") or "")
+        if pr.get("isCrossRepository"):
+            print(f"COULD NOT CHECK: PR #{args.pr} comes from a fork. The check runs the branch's own code, so it does not run a stranger's.")
+            return 2
         if not head:
             print(f"COULD NOT CHECK: GitHub did not give the head of PR #{args.pr}")
             return 2

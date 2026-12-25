@@ -202,6 +202,9 @@ def gate(payload: dict, where: str) -> dict | None:
         if not pr or not pr.get("headRefOid"):
             why = f"Could not check: GitHub did not say which commit PR {c['target'] or 'of this branch'} is at. Try again."
             return {"permissionDecision": "deny", "permissionDecisionReason": why}
+        if pr.get("isCrossRepository"):
+            why = f"PR #{pr['number']} comes from a fork. The check runs the branch's own code, so it does not run a stranger's."
+            return {"permissionDecision": "deny", "permissionDecisionReason": f"{why} Override (Juniper's call): {OVERRIDE}=1 gh pr ready {pr['number']}"}
         v = run_check("--pr", str(pr["number"]), "--head", str(pr["headRefOid"]))
         _lib().log(f"ready_to_pull gate pr={pr['number']} verdict={v['verdict']} blockers={[b['id'] for b in v['blockers']]}")
         if v["verdict"] != "ready":
@@ -231,16 +234,17 @@ def pushes(command: str, where: str) -> list[str]:
 def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
     rtp, lib = _rtp(), _lib()
     command = str((payload.get("tool_input") or {}).get("command") or "")
-    asked = [(c["target"], c["where"], c["repo"], c["waived"]) for c in ready_calls(payload, where) if is_this_repo(c)]
-    asked += [("", folder, "", False) for folder in pushes(command, where) if ours(folder)]
+    asked = [(c["target"], c["where"], c["repo"], c["waived"], False) for c in ready_calls(payload, where) if is_this_repo(c)]
+    asked += [("", folder, "", False, True) for folder in pushes(command, where) if ours(folder)]
     mine: list[int] = []
-    for target, folder, repo, waived in asked:
+    for target, folder, repo, waived, is_push in asked:
         pr = lib.pr_info(target, cwd=folder, timeout=10.0, repo=repo)
-        if not pr or pr.get("isDraft") or pr.get("state", "OPEN") != "OPEN":
+        if not pr or pr.get("isDraft") or pr.get("isCrossRepository") or pr.get("state", "OPEN") != "OPEN":
             continue
         number = int(pr["number"])
-        # GitHub can name the old commit for a moment after a push. The push itself moved this ref.
-        pushed = rtp.git(SCRIPTS, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{pr.get('headRefName')}^{{commit}}")
+        # GitHub can name the old commit for a moment after a push. The push itself moved this ref. After gh pr ready
+        # the ref can be the older one, so then GitHub's answer counts.
+        pushed = is_push and rtp.git(SCRIPTS, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{pr.get('headRefName')}^{{commit}}")
         head = pushed or str(pr.get("headRefOid") or "")
         rtp.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
         rtp.save(_owner_file(number), {"pr": number, "session_id": session, "head": head, "waived": head if waived else ""})

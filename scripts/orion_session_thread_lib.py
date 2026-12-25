@@ -137,7 +137,7 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
     REST API (#5322). When that fails too, ``changedFiles`` still says how many there are."""
     started = time.monotonic()
     args = (["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else [])
-            + ["--json", "number,url,title,files,changedFiles,headRefName,headRefOid,isDraft,state"])   # files carry path, additions, deletions
+            + ["--json", "number,url,title,files,changedFiles,headRefName,headRefOid,isDraft,state,isCrossRepository"])   # files carry path, additions, deletions
     out = _run(args, cwd=cwd, timeout=timeout)
     if not out:
         return None

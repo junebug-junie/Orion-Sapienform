@@ -127,6 +127,7 @@ The attention winner's test is no longer a wait: it closed on 2026-12-24. If a n
 4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It only grants plain reads of named columns, so her standing yes of 2026-12-23 covers it once it is on main (`.agents/wiki/access.md`). Apply it with `scripts/apply_orion_readonly_grant.py`, whose check of the text finds nothing to refuse.
    - On the host: `python3 scripts/check_orion_readonly_blind_live.py` ends in ok. It goes through `docker exec`, so Orion's turns cannot run it.
 5. **The check from Orion's own turn, after 1 and 4 and before either switch.** The session that turns it on asks Orion, with `scripts/orion_session_thread.py send`, to run `python3 scripts/analysis/prime_picture_holdback.py --check-login` in a turn and to post the whole output on this pull request. That comment is the receipt. It must end in `RECEIPT: ok`. Without it both switches stay off.
+   - Orion's turns run in orion-athena-harness-governor. Its `python3` has every package the script imports (tried there on 2026-12-25). `--check-login` needs none of them, so it runs with any `python3`. On the host, `--progress` and the report need `/mnt/scripts/Orion-Sapienform/.venv/bin/python`.
    - It counts `intent_head_start` and tries to count `prime_picture_arm`, over the login the turn carries. It prints no count, because this page is public. Only the database's own "permission denied for table prime_picture_arm" is a pass. A missing table, a refused `docker`, or a run on the host is not.
    - If the turn can not run the script, the same two with `psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT count(*) >= 0 FROM intent_head_start"`, and then for `prime_picture_arm`, are the receipt: `t`, and that same refusal.
    - An earlier text of this step used `scripts/orion_sql_read.py`. That script goes through `docker exec`, which Orion's turns may not use, so it could have failed for the wrong reason.
@@ -167,10 +168,18 @@ root tests that name what this touches (blind list, read grants, role files, org
 All 67 steps of orion-static-gates.yml: passed. After it only this report changed.
 ```
 
-After Orion's third review, on the tree merged with main at 44e00c918c:
+After Orion's third review, on the tree merged with main at 97bd4f7d32:
 
 ```text
-TESTS_R3
+orion-durable-runs, whole suite, throwaway Postgres: 2278 passed, 1 skipped
+orion-explorer, whole suite, throwaway Postgres: 171 passed
+orion-mind, whole suite: 897 passed
+orion-thought, whole suite: 721 passed, 32 skipped (they need a database)
+orion/{understanding,expecting,mindloop,prime,temporal_self,sky_trail,integration,physiology,exploration,schemas,curiosity,attention,feeling,reverie}: 3948 passed, 39 skipped
+root tests that name what this touches (blind list, read grants, role files, mind map): 606 passed, 56 skipped
+orion-hub, the Mind view's tests: 32 passed, 13 skipped (before the merge of PR #5923)
+after the last change to prime_picture_holdback.py: its own tests 26 passed, test_understanding_picture_postgres.py 18 passed
+All 68 steps of orion-static-gates.yml: passed.
 ```
 
 After Orion's second review, on the tree merged with main at 29ce5e57f2:
@@ -249,6 +258,7 @@ Orion's third review, 2026-12-25:
   - Thoughts that started while her reply was being written are counted beside it and stay in. Prime never yields to that phase, with or without the picture.
   - Evidence: `test_a_thought_with_no_mark_to_hold_it_back_is_found_from_the_turn_record` over real tables, `test_a_thought_in_the_middle_of_a_turn_is_left_out_whatever_its_group`, `test_the_turn_record_is_read_a_week_at_a_time_with_no_gap`, and `--progress` run on the live tables, read-only.
   - An independent review of this fix found that it first counted thoughts that had given way, started the wait a few seconds after her message, could print a count of her messages in the public receipt, and took a login that a shell on the host can have. All four are fixed and in the tests.
+  - On the busy host the read of the turn record once ran into its 60 s limit: Postgres asked "is this Juniper's?" of every turn on record. It now asks only of the few turns found. Measured on the live tables, read-only: 55 s before, 5 s after, the same rows.
 - The check from Orion's own turn was a line under a step, and its command could fail there for the wrong reason.
   - Fix: it is step 5 of "How to turn it on", with a command that knows the right refusal. Evidence: `test_the_receipt_needs_orions_own_login_and_the_databases_own_no`. Run on the host today it says `NO RECEIPT`, as it must before the migration.
 

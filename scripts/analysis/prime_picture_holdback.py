@@ -36,6 +36,7 @@ The turn record must be kept while the comparison runs. Do not post the output o
 
 --check-login is the receipt before either switch goes on: run in one of Orion's own turns, it says that they can count intent_head_start
 and that the database refuses them prime_picture_arm. Only that refusal counts, not any other error. It prints no count, so it can be posted.
+It runs with any python3. The rest needs pydantic: the python3 of Orion's turns has it, on the host use the repo's .venv/bin/python.
 
 --hunger is about a side effect that no comparison of the groups can show: a surprise stops pulling at Prime when any organ has used it, for
 both groups alike. It counts, per day, who used each such surprise first. Run it before the switch goes on, for the days to compare with.
@@ -52,7 +53,33 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[2]), str(Path(__file__).resolve().parents[1])]
+import check_self_now_gate  # noqa: E402 -- its read: Orion's own turns may not `docker exec`, so there it uses their login
+
+TURN_LOGIN = "ORION_CURIOSITY_PG_DSN"  # Orion's turns carry it. The other name in DSN_ENVS can be set in a shell on the host too
+
+
+def check_login() -> int:
+    """0 only for the receipt: read over a turn's own login, one table counted, the other refused by the database."""
+    dsn = os.environ.get(TURN_LOGIN, "").strip()
+    good = bool(dsn) and "CHANGE_ME" not in dsn
+    print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC, " + (f"read in a turn ({TURN_LOGIN})" if good else
+          f"not in a turn of Orion's ({TURN_LOGIN} is not set), so this is no receipt"))
+    for table, open_to_orion in (("intent_head_start", True), ("prime_picture_arm", False)):
+        try:
+            int(check_self_now_gate._read(f"SELECT count(*) FROM {table}"))
+            said, fine = "could be counted", open_to_orion
+        except Exception as exc:  # noqa: BLE001 -- the reason is what this prints
+            said = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+            fine = not open_to_orion and f"permission denied for table {table}" in said
+        good = good and fine
+        print(f"{table}: {said} ({'as it must be' if fine else 'WRONG: it must be ' + ('readable' if open_to_orion else 'refused')})")
+    print("RECEIPT: ok" if good else "NO RECEIPT: leave both switches off")
+    return 0 if good else 1
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["--check-login"]:  # before the imports below: this needs no pydantic, whatever python runs it
+    raise SystemExit(check_login())
 
 from orion.integration.organs import load_organs  # noqa: E402
 from orion.physiology.weights import OPTION_FAMILY_SEP  # noqa: E402
@@ -62,8 +89,6 @@ from orion.prime.hunger import HUNGER_COUNTS_SQL, HUNGER_USED_SQL, OUTCOME_SURPR
 from orion.understanding.picture import CLAIMS_SHOWN, PICTURE_HEADER, STALE_AFTER  # noqa: E402
 from orion.understanding.verify import claim_id_for  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import check_self_now_gate  # noqa: E402 -- its read: Orion's own turns may not `docker exec`, so there it uses their login
 
 PER_GROUP = 100
 GROUPS = ("shown", "held_back")
@@ -103,8 +128,8 @@ SELECT coalesce(json_agg(r ORDER BY r.day), '[]') FROM (
 
 # Thoughts that started during a turn of Juniper's and got to a choice. waiting: before its stance was ready. Starts from the few turns that began shortly before a
 # thought, by the index on ingress; the whole record takes most of the login's 60 s. A stance whose end is not on record counts for STANCE_MAX_SEC.
+# LIMIT 1 keeps {hers} to these few turns. As EXISTS, Postgres asked it of every turn on record and once ran into the time limit.
 WEEK, STANCE_MAX_SEC = 7, 900
-TURN_LOGIN = "ORION_CURIOSITY_PG_DSN"  # Orion's turns carry it. The other name in DSN_ENVS can be set in a shell on the host too
 MID_TURN_SQL = """
 WITH near AS MATERIALIZED (
   SELECT t.thought_id, t.thought_at, '{header}' = ANY(coalesce(t.prime_reads, '{{}}')) AS offered, i.correlation_id, i.ts AS asked
@@ -123,8 +148,9 @@ met AS MATERIALIZED (
   FROM near n JOIN turn USING (correlation_id)
   WHERE n.thought_at AT TIME ZONE 'UTC' <= greatest(turn.ready, turn.replied))
 SELECT coalesce(json_agg(r ORDER BY r.day, r.thought_id), '[]') FROM (
-  SELECT thought_id, (thought_at AT TIME ZONE 'UTC')::date AS day, offered, bool_or(waiting) AS waiting FROM met
-  WHERE EXISTS (SELECT 1 FROM cockpit_turn_sighting i WHERE i.correlation_id = met.correlation_id AND {hers})
+  SELECT thought_id, (thought_at AT TIME ZONE 'UTC')::date AS day, offered, bool_or(waiting) AS waiting
+  FROM met CROSS JOIN LATERAL (
+    SELECT 1 FROM cockpit_turn_sighting WHERE correlation_id = met.correlation_id AND {hers} LIMIT 1) hers
   GROUP BY 1, 2, 3) r
 """
 
@@ -337,25 +363,6 @@ def days_back(first: datetime | str) -> int:
 
 def without_mid_turn(rows: Sequence[Mapping[str, Any]], at: str) -> list[Mapping[str, Any]]:
     return leave_out(rows, read_mid_turn(max(days_back(r[at]) for r in rows))) if rows else []
-
-
-def check_login() -> int:
-    """0 only for the receipt: read over a turn's own login, one table counted, the other refused by the database."""
-    dsn = os.environ.get(TURN_LOGIN, "").strip()
-    good = bool(dsn) and "CHANGE_ME" not in dsn
-    print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC, " + (f"read in a turn ({TURN_LOGIN})" if good else
-          f"not in a turn of Orion's ({TURN_LOGIN} is not set), so this is no receipt"))
-    for table, open_to_orion in (("intent_head_start", True), ("prime_picture_arm", False)):
-        try:
-            int(check_self_now_gate._read(f"SELECT count(*) FROM {table}"))
-            said, fine = "could be counted", open_to_orion
-        except Exception as exc:  # noqa: BLE001 -- the reason is what this prints
-            said = (str(exc).strip() or type(exc).__name__).splitlines()[0]
-            fine = not open_to_orion and f"permission denied for table {table}" in said
-        good = good and fine
-        print(f"{table}: {said} ({'as it must be' if fine else 'WRONG: it must be ' + ('readable' if open_to_orion else 'refused')})")
-    print("RECEIPT: ok" if good else "NO RECEIPT: leave both switches off")
-    return 0 if good else 1
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

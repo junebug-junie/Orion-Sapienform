@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -218,6 +221,19 @@ def test_the_receipt_needs_orions_own_login_and_the_databases_own_no(monkeypatch
     assert m.main(["--check-login"]) == (0 if ok else 1)
     said = capsys.readouterr().out
     assert ("RECEIPT: ok" in said) is ok and "pw" not in said and "4321" not in said
+
+
+def test_the_receipt_needs_no_package_that_a_plain_python_lacks():
+    """The host's python3 has no pydantic, and the step says python3."""
+    path = REPO / "scripts/analysis/prime_picture_holdback.py"
+    run = ("import runpy, subprocess, sys\n"
+           "for name in ('pydantic', 'yaml', 'numpy', 'psycopg', 'psycopg2'): sys.modules[name] = None\n"
+           "def no(*a, **k): raise RuntimeError('no database in this test')\n"
+           "subprocess.run = no\n"
+           f"sys.argv = [{str(path)!r}, '--check-login']; runpy.run_path({str(path)!r}, run_name='__main__')")
+    got = subprocess.run([sys.executable, "-c", run], capture_output=True, text=True, timeout=60,
+                         env={k: v for k, v in os.environ.items() if not k.endswith("_PG_DSN")})
+    assert got.returncode == 1 and "NO RECEIPT" in got.stdout and "Traceback" not in got.stderr, got.stderr
 
 
 def test_the_progress_count_names_the_concerns_the_picture_showed():

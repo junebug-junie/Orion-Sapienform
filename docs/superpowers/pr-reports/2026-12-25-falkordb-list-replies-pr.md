@@ -23,6 +23,8 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 - A reply from the graph with no rows part is now an error. Until now it looked the same as "nothing matched".
 - Hub reads Orion's graph once per round of findings. It used to read about 3 MB again for each finding.
 
+- The record of a FalkorDB restart carries the orion-notify token when one is set (Orion's question on PR #5915). Without it, those records would stop the day a token is set.
+
 ## What this does not do
 
 - It does not repair FalkorDB. Orion still types graph queries by hand, and those still print lists: about 150 of 2,240 shell commands in the last 7 days. The size of that risk is not measured. No check covers it.
@@ -81,6 +83,7 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
 - `orion/curiosity/run_story.py`, `orion/curiosity/atlas.py`: join lists for display.
 - `orion/curiosity/self_inquiry.py`, `finding_bet.py`, `incident_report.py`, `orion/body_atlas/build.py`: comments that were no longer true.
 - `orion/body_atlas/__main__.py`, `scripts/run_person_linkage.py`, three scripts in `scripts/analysis/`: use the new reader.
+- `services/orion-falkordb/scripts/post_rebuild.sh` and its README: the token, and where the nightly copy is.
 - Five workflow files: run the new tests, and run old ones when the new file changes.
 
 ## Schema / bus / API changes

@@ -5,7 +5,8 @@
 # then nothing was checked. Other changes are printed: services keep writing, and tests drop their graphs.
 # Then it records the restart in `notify_requests` (source_service orion-falkordb), where Orion can read it.
 #
-# Overrides (tests): FALKORDB_CONTAINER, FALKORDB_BACKUP_DIR, FALKORDB_START_WAIT_SEC, FALKORDB_NOTIFY_URL.
+# Overrides (tests): FALKORDB_CONTAINER, FALKORDB_BACKUP_DIR, FALKORDB_START_WAIT_SEC, FALKORDB_NOTIFY_URL,
+# FALKORDB_NOTIFY_ENV.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NODE="$([ -f .env ] && sed -n 's/^NODE_NAME=//p' .env | tail -n 1 | tr -d "\"'" || true)"
@@ -68,8 +69,13 @@ if [ "$VERB" = "checked" ] && [ "$SEVERITY" = "info" ]; then
     echo "post_rebuild: FalkorDB was not restarted, nothing to record"
     exit 0
 fi
+# orion-notify refuses a call without this header once its API_TOKEN is set. It is empty today.
+NOTIFY_ENV="${FALKORDB_NOTIFY_ENV:-../orion-notify/.env}"
+TOKEN="$([ -f "$NOTIFY_ENV" ] && sed -n 's/^API_TOKEN=//p' "$NOTIFY_ENV" | tail -n 1 | tr -d "\"'[:space:]" || true)"
+AUTH=()
+[ -z "$TOKEN" ] || AUTH=(-H "X-Orion-Notify-Token: $TOKEN")
 # All values are our own names and times, so no JSON escaping is needed.
-curl -fsS -m 10 -o /dev/null -H 'Content-Type: application/json' "$NOTIFY_URL" -d "{
+curl -fsS -m 10 -o /dev/null -H 'Content-Type: application/json' "${AUTH[@]}" "$NOTIFY_URL" -d "{
   \"source_service\": \"orion-falkordb\", \"event_kind\": \"falkordb.$VERB\", \"severity\": \"$SEVERITY\",
   \"title\": \"FalkorDB $VERB on version $VERSION, graph data as of ${AS_OF:-unknown}\", \"body_text\": \"$RESULT\",
   \"context\": {\"version\": \"$VERSION\", \"data_as_of\": \"${AS_OF:-unknown}\", \"copy\": \"$(basename "${COPY:-unknown}")\"}

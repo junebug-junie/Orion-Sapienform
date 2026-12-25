@@ -153,7 +153,8 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
     assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1
 
 
-def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2"):
+def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2",
+          token=""):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
     for name, body in fakes.items():
@@ -168,11 +169,13 @@ def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7"
         (backups / "this-restart").write_text(f"{copy}\t2026-12-25T00:00:00Z\tt1\n")
     elif marker == "none":
         (backups / "this-restart").write_text("none\tnone\tnone\n")
+    (tmp_path / "notify.env").write_text(f"API_TOKEN={token}\n")
     proc = subprocess.run(
         ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
         env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
              "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
-             "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1"},
+             "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1",
+             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env")},
     )
     sent = tmp_path / "calls.curl"
     record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
@@ -198,6 +201,12 @@ def test_the_restart_is_recorded_with_its_version_and_data_time(tmp_path):
     assert record["source_service"] == "orion-falkordb"
     assert record["context"] == {"version": "41811", "data_as_of": "2026-12-25T00:00:00Z", "copy": "dump-41811-x"}
     NotificationRequest.model_validate(record)
+
+
+@pytest.mark.parametrize("token,header", [("", False), ("s3cret", True)])
+def test_the_record_carries_the_notify_token_when_there_is_one(tmp_path, token, header):
+    _post(tmp_path, token=token)
+    assert ("X-Orion-Notify-Token: s3cret" in (tmp_path / "calls.curl").read_text()) is header
 
 
 def test_a_record_that_fails_is_said_and_does_not_fail_the_rebuild(tmp_path):

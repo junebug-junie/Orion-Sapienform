@@ -141,7 +141,9 @@ A copy made while FalkorDB is stopped is named `dump-stopped-rdb<format>-<time>.
 After the restart, `scripts/post_rebuild.sh` prints nodes and edges for every graph, before and after. A graph that is
 gone, or that came back empty, fails the rebuild. So does having no counts for this restart. A missing test graph
 (`t_*`, `*_livetest`) is only printed. The restart is recorded in `notify_requests`, source `orion-falkordb`, with the
-version and the time of the data.
+version and the time of the data. If the pull did not restart FalkorDB but the check failed, the row says
+`falkordb.checked`. A restart that Docker does by itself after a crash writes no row: read it with
+`docker inspect -f '{{.RestartCount}} {{.State.StartedAt}}' orion-athena-falkordb`.
 
 If a graph was lost, `~/.orion/falkordb-backups/graphs-lost` names the copy to go back to, and every later pull leaves
 FalkorDB alone while that file is there. Remove it after putting the copy back, or after deciding to accept the loss. To count by hand: `scripts/graph_counts.sh`.
@@ -159,6 +161,10 @@ FalkorDB alone while that file is there. Remove it after putting the copy back, 
 ```bash
 docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falkordb-backups:/backups:ro falkordb/falkordb:v4.24.1 -p /backups/<copy>.rdb /data/dump.rdb
 ```
+
+   If that folder has no usable copy, the nightly backup has one per night:
+   `/mnt/storage-warm/backups/athena/db/falkordb/snapshots/<time>/dump.rdb` (root can read it). It has no counts,
+   so `post_rebuild.sh` ends in `NOT CHECKED`. No nightly copy has been restored yet: issue #4227.
 
 4. Pull. The older version starts from the copy. The counts are checked against the ones taken with that copy.
 5. Tell Orion. Their graphs went back to the time in the copy's name. The recorded restart shows it as the data's time.

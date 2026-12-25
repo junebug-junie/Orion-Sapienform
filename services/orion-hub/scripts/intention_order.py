@@ -126,6 +126,7 @@ from orion.schemas.intention import (
     INTENTION_CARRY_TAG,
     INTENTION_CARRY_WORKFLOW,
     INTENTION_DELIVER_PATH,
+    INTENTION_READS_FOUND,
     INTENTION_ORDER_PATH,
     IntentionCarryBriefV1,
     IntentionDeliverResultV1,
@@ -1501,12 +1502,16 @@ def build_intention_router(desk_provider: Callable[[], Optional[IntentionDesk]])
         return await desk.order(order)
 
     @router.post(INTENTION_DELIVER_PATH, response_model=IntentionDeliverResultV1)
-    async def intention_deliver(req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+    async def intention_deliver(req: IntentionDeliverV1, reads: str = "") -> IntentionDeliverResultV1:
         desk = desk_provider()
         if desk is None:
             return IntentionDeliverResultV1(concern_id=req.concern_id, status="unavailable",
                                             detail="intention_desk_not_ready")
-        return await desk.deliver(req)
+        answer = await desk.deliver(req)
+        if answer.found is not None and reads != INTENTION_READS_FOUND:
+            logger.warning("intention_found_kept_back concern=%s run=%s: this Prime is older and cannot read it", req.concern_id, req.run_id)
+            answer = answer.model_copy(update={"found": None})
+        return answer
 
     return router
 

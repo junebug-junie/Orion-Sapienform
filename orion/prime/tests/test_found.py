@@ -49,6 +49,7 @@ def test_a_reply_with_both_lines_says_both():
     run = {"status": "completed", "harness_steps": {"carry": {"text": "x\nFOUND: a worn bearing\nNEEDS_JUNIPER: a new fan"}}}
     end = gate.end_of_run("own_choice", run, now=None, deadline_at=None)
     assert (end.state, end.ask, end.found) == ("needs_juniper", "a new fan", "a worn bearing")
+    assert gate.run_found(None, run) is None   # never asked for the line, so nothing is shown as one
     assert gate.run_found("chore", run) is None and gate.run_found("own_choice", {**run, "status": "running"}) is None
 
 

@@ -194,10 +194,16 @@ def carry_text(run: Mapping[str, Any]) -> str:
     return clean(step.get("text"))
 
 
+def asked_for_found(source: Optional[str]) -> bool:
+    """Whether a run of this source is asked for a FOUND line. The prompt and the close both ask this, so nobody is shown the start
+    of a reply as what a run found when the run was never asked."""
+    return source is not None and source not in OWN_LAST_LINE
+
+
 def run_found(source: Optional[str], run: Optional[Mapping[str, Any]]) -> Optional[str]:
     """What a finished take-on run found, or None. A chore, a letter fix and its check end with a line of their own, which their
     record already carries."""
-    if not run or run.get("status") != "completed" or source in OWN_LAST_LINE:
+    if not run or run.get("status") != "completed" or not asked_for_found(source):
         return None
     return finding(carry_text(run))
 
@@ -314,6 +320,6 @@ def frame_lines(today: Optional[PrimeGateTodayV1], error: Optional[str]) -> list
 
 
 __all__ = ["BLOCK_TOLD", "CURIOSITY_NOW_PER_DAY", "DENVER", "DOUBT_AFTER", "EMAILS_PER_HOUR", "End", "ENDING_INSTRUCTION", "FRAME_HEADER", "GRANT_EVENT", "HOUR", "NEEDS_INSTRUCTION",
-           "NEEDS_MARK", "OWN_LAST_LINE", "PrimeGateStateV1", "STATE_KEY", "queue", "SAME_NEED", "STUCK_AFTER", "TERMINAL", "TRY_FOR", "UNCONFIRMED", "carry_text", "clean", "curiosity_now_wait",
+           "NEEDS_MARK", "OWN_LAST_LINE", "PrimeGateStateV1", "STATE_KEY", "queue", "SAME_NEED", "STUCK_AFTER", "TERMINAL", "TRY_FOR", "UNCONFIRMED", "asked_for_found", "carry_text", "clean", "curiosity_now_wait",
            "day_start", "denver", "end_of_run", "frame_lines", "gpu_at", "needs_juniper", "next_try", "refused_id", "run_found", "safe_to_retry",
            "status_after", "status_from_record", "tell_id"]

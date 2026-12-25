@@ -45,7 +45,7 @@ def rt_with(*concerns, answer, source, run="running"):
             rt.orders.append(IntentionOrderV1.model_validate(body))
             return {"concern_id": body["concern_id"], "run_id": body["run_id"], "status": "submitted", "source": source,
                     "route": "next_letter", "horizon_at": (rt.clock_box["now"] + timedelta(hours=24)).isoformat()}
-        if url.endswith("/api/intention/deliver"):
+        if url.endswith("/api/intention/deliver?reads=found"):
             rt.deliveries.append(body)
             return {"concern_id": body["concern_id"], "status": "already_delivered", "stored": True, "reply_chars": 9}
         raise AssertionError(url)

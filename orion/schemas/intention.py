@@ -42,6 +42,8 @@ INTENTION_CARRY_STEP_KEY = "carry"
 INTENTION_CARRY_NODES: tuple[str, ...] = ("harness_step", "finish")
 INTENTION_ORDER_PATH = "/api/intention/run"
 INTENTION_DELIVER_PATH = "/api/intention/deliver"
+# Prime says that it can read ``IntentionDeliverResultV1.found``: ``?reads=found``. An older Hub ignores it.
+INTENTION_READS_FOUND = "found"
 # The carry turn's budget per attempt (the attempt timer and Hub's turn limit derive from it; the FCC motor gets it
 # minus the 30 s reply grace and Hub's 330 s finalize reserve). 1800 -> 3600 (#3354): the first live carry (a "look
 # into X" dig on the agent lane, Bonsai 2 27B) needed ~1,757 s of FCC work in total (attempt 1 cut at its 1,440 s
@@ -265,7 +267,8 @@ class IntentionDeliverResultV1(_Model):
     # and left off the wire then so an older Prime still reads the result.
     step_produced: Optional[bool] = None
     # What the run found, in Orion's own words (orion/prime/found.py). Only on ``already_delivered``, and left off the wire when
-    # there is none. An older Prime cannot read an answer with it and asks again until it is deployed: deploy orion-mind first.
+    # there is none, and for a Prime that did not say it can read it: an older one forbids the key, and would in the end close a run
+    # that worked as not carried.
     found: Optional[str] = Field(default=None, max_length=700)
 
     @model_serializer(mode="wrap")
@@ -289,7 +292,7 @@ def aware(value: Optional[datetime]) -> Optional[datetime]:
 
 __all__ = [
     "CONCERN_ID_PATTERN", "INTENTION_CARRY_NODES", "INTENTION_CARRY_STEP_KEY", "INTENTION_CARRY_TAG",
-    "INTENTION_CARRY_WORKFLOW", "INTENTION_DELIVER_PATH", "INTENTION_FAMILY", "INTENTION_ORDER_PATH",
+    "INTENTION_CARRY_WORKFLOW", "INTENTION_DELIVER_PATH", "INTENTION_READS_FOUND", "INTENTION_FAMILY", "INTENTION_ORDER_PATH",
     "INTENTION_SESSION_ID", "INTENTION_TURN_TIMEOUT_SEC", "IntentionCarryBriefV1", "IntentionDeliverResultV1",
     "IntentionDeliverStatus", "IntentionDeliverV1", "IntentionOrderResultV1", "IntentionOrderStatus",
     "IntentionOrderV1", "IntentionRoute", "IntentionSource", "IntentionSourceV1", "aware", "intention_correlation_id",

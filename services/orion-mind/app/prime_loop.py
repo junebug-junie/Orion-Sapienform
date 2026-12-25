@@ -308,6 +308,7 @@ from orion.schemas.orion_day import (
 )
 from orion.schemas.intention import (
     INTENTION_DELIVER_PATH,
+    INTENTION_READS_FOUND,
     INTENTION_ORDER_PATH,
     INTENTION_TURN_TIMEOUT_SEC,
     ORDER_START_SEC,
@@ -2232,7 +2233,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
     async def _deliver_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         req = IntentionDeliverV1(concern_id=op.concern_id, run_id=op.run_id, correlation_id=op.correlation_id,
                                  route=op.route or "chat_thread", route_target=op.route_target)
-        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_DELIVER_PATH}",
+        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_DELIVER_PATH}?reads={INTENTION_READS_FOUND}",
                                      req.model_dump(mode="json"))
         result: Optional[IntentionDeliverResultV1] = None
         if data is not None:

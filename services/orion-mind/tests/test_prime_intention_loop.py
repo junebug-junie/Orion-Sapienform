@@ -19,7 +19,7 @@ from test_prime_loop import T0, runtime
 CID = "d8db9d7b1bba4cf7"
 CORR = "a129b72f-e698-425a-a435-3388cd7cd759"
 ORDER = "http://hub:8080/api/intention/run"
-DELIVER = "http://hub:8080/api/intention/deliver"
+DELIVER = "http://hub:8080/api/intention/deliver?reads=found"
 RUN = f"http://dr:8121/runs/{intention_run_id(CID)}"
 SESSION = "9c91d646-cbd0-4977-8cdd-d2c82045c7f9"
 HORIZON = T0 + timedelta(hours=70)

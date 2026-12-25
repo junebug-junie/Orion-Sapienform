@@ -301,9 +301,9 @@ def carry_prompt(concern_id: str, body: str, *, source: Optional[str] = None) ->
     (orion/prime/handback.py reads ``prime_concern:<id>`` from the PROMPT only). The sub-agent line goes last,
     after the task: how the work may be done, not part of it. ``source``: how a reply says what it found and that it needs Juniper,
     unless that source's reply already ends with a line of its own (orion/prime/gate.py)."""
-    from orion.prime.gate import ENDING_INSTRUCTION, OWN_LAST_LINE
+    from orion.prime.gate import ENDING_INSTRUCTION, asked_for_found
 
-    needs = f"\n\n{ENDING_INSTRUCTION}" if source is not None and source not in OWN_LAST_LINE else ""
+    needs = f"\n\n{ENDING_INSTRUCTION}" if asked_for_found(source) else ""
     return f"prime_concern:{concern_id}\n\n{body}{needs}\n\n{CARRY_SUBAGENT_HINT}"
 
 

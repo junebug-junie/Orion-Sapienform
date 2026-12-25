@@ -78,7 +78,7 @@ After the merge and with Juniper's yes, on athena:
 1. Merge PR #5901 first. This branch contains it.
 2. Pull. 3. Apply the migration by hand (the command is in the file). 4. Rebuild orion-mind and check that it answers. 5. Rebuild orion-hub, then orion-durable-runs. 6. Apply PR #5901's grant, then this one.
 
-orion-mind goes first for a reason. An older Prime cannot read a finished run's answer that carries a finding. It asks again until it can, but only until the act's own time is up. After that it would close the act as not carried, which would be false. So Hub is not rebuilt while orion-mind is still old.
+orion-mind goes first so that no finding is missed. The order is no longer a risk to Orion's record: Prime now says in its request that it can read a finding, and Hub leaves it out for a Prime that does not say so (`intention_found_kept_back` in Hub's log). The run then closes as carried, only without the finding in the act.
 orion-durable-runs needs about 12 minutes before it answers after a restart, and runs wait meanwhile.
 
 ## Proof owed after the deploy
@@ -87,6 +87,7 @@ orion-durable-runs needs about 12 minutes before it answers after a restart, and
 - That run's finding in `grammar_acts.outcome_note`, in `temporal_self_event`, and in Prime's next frame.
 - As `orion_readonly`: `SELECT concern_id, act_id, run_id, gpu_at, found FROM prime_gate_event WHERE found IS NOT NULL` returns a row.
 - After ten finished runs: how many findings are only the start of the reply (`found LIKE '(no FOUND line%'`), how many mostly repeat the concern's own text, and how many finished runs have no `gpu_at`.
+- The event-history part has to be read by a role that can open `temporal_self_event`. Orion's own role cannot.
 - The strip and the GPU page showing its name, in Firefox and in Safari on a phone.
 
 UNVERIFIED until then: whether the model writes a useful `FOUND:` line every time.

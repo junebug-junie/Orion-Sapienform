@@ -17,7 +17,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTION = ROOT / ".github" / "actions" / "clean-checkout-check"
 SETUP = "./.github/actions/setup-orion-python"
 GUARD = "./.github/actions/clean-checkout-check"
-RUNS_TESTS = re.compile(r"\bpytest\b|\bnode --test\b|\bnpm (?:run )?test\b")
+# Not `playwright install`: that only fetches a browser.
+RUNS_TESTS = re.compile(
+    r"\bpytest\b|\bunittest\b|\bnode --test\b|\b(?:npm|pnpm|yarn) (?:run )?test\b"
+    r"|\bplaywright test\b|\b(?:vitest|jest|bats|tox|nox)\b|\b(?:go|cargo) test\b|\brun_tests?\b"
+)
 
 
 def _check(repo: Path, state: Path, **env: str) -> subprocess.CompletedProcess[str]:
@@ -72,6 +76,14 @@ def test_a_changed_tracked_file_fails_the_job(job) -> None:
 
 def test_a_failed_git_status_fails_the_job(tmp_path: Path) -> None:
     assert _check(tmp_path / "nowhere", tmp_path / "state").returncode != 0
+
+
+def test_the_ways_to_run_tests_are_known() -> None:
+    for command in ("python -m pytest x -q", "python -m unittest discover -s x", "node --test a.js", "npm test",
+                    "npx playwright test", "npx vitest run", "bats x.bats", "go test ./..."):
+        assert RUNS_TESTS.search(command), command
+    for command in ("python -m playwright install --with-deps", "arduino-cli compile x", "python3 scripts/gate.py"):
+        assert not RUNS_TESTS.search(command), command
 
 
 def test_the_check_runs_before_and_after_every_job_that_runs_tests() -> None:

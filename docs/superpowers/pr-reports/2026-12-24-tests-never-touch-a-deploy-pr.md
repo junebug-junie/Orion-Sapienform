@@ -32,7 +32,7 @@ A CI job now fails, and names the file, when its tests leave a new or changed fi
 - `setup-orion-python` runs it, so every CI job that runs tests has it from one place. The single-job step from PR #5865 is gone.
 - The rebuild planner skips `services/**/tests/`, `test_*.py` and `conftest.py`, unless a Dockerfile or a mount names the tests, or `service_tests_read_live` lists the file.
 - orion-world-pulse is listed: its running code reads `tests/fixtures/rss_items.json`.
-- Gates on every pull request: each job that runs tests goes through the check, and no running service reads its own tests without being listed.
+- Gates on every pull request: each job that runs tests goes through the check, and no running service reads its own tests, in Python, settings, compose or shell, without being listed.
 
 ## Outcome moved
 
@@ -70,6 +70,7 @@ None.
 
 ```text
 planner, clean-checkout and pip-cache tests: 131 passed
+planner and clean-checkout tests again, after Orion's first review: 125 passed
 ```
 
 ## Evals run
@@ -95,6 +96,27 @@ the other two run no tests: firmware-compile, pull-request-brief
   - Fix: none. Evals are run by hand, and it is listed under Risks.
   - Evidence: found in durable-runs, gpu-pool and prediction.
 
+- Finding (Orion): the gate knew only `pytest`, `node --test` and `npm test` as ways to run tests, and two workflows use `unittest`.
+  - Fix: `unittest` and the common other test runners count too.
+  - Evidence: `test_the_ways_to_run_tests_are_known`.
+- Finding (Orion): a tests path in a settings file would not be seen by the reader scan.
+  - Fix: the scan also reads each service's YAML, TOML, shell and `.env_example` files. None names a tests folder today.
+  - Evidence: `test_the_tests_reader_check_sees_a_reader`.
+- Finding (Orion): the copied recurrence review carried figures without their query.
+  - Fix: both were read again on the live table, read-only, on 2026-12-25 at 03:04Z. They agree with the review text.
+  - Evidence:
+
+```text
+substrate_attention_frames, whole table (2026-12-22 02:40Z to 2026-12-25 03:03Z):
+  119,059 frames; 57,994 with a winner; 0 winners without the reason "world-first: attended"; 0 winners with novelty_score > 0
+  select count(*) filter (where jsonb_array_length(frame_json->'dominant_targets') > 0),
+         count(*) filter (where exists (select 1 from jsonb_array_elements(frame_json->'dominant_targets') t
+                                        where (t->>'novelty_score')::float > 0))
+  from substrate_attention_frames;
+last 30 minutes, each target scored by novelty, paired with the same target in the frame before:
+  11,564 of 11,564 pairs: novelty_score = |pressure_score - pressure_score one frame earlier|; 331 of them above zero
+```
+
 ## Restart required
 
 None.
@@ -102,8 +124,8 @@ None.
 ## Risks / concerns
 
 - Severity: low
-- Concern: a service could start to read its own tests in a way the scan does not see, such as a path built from pieces, or from JavaScript or shell. Its image would then keep an old copy until the next real change.
-- Mitigation: the scan covers Python in every service on every pull request.
+- Concern: a service could start to read its own tests in a way the scan does not see, such as a path built from pieces, or from JavaScript. Its image would then keep an old copy until the next real change.
+- Mitigation: the scan covers Python, settings, compose and shell files in every service on every pull request.
 - Severity: low
 - Concern: an eval run by hand inside an image that was not rebuilt can use older test helpers.
 - Mitigation: rebuild the service first when an eval needs new helpers.

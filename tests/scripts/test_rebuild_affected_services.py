@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -140,7 +141,14 @@ def _reads_tests(source: str) -> bool:
     return False
 
 
+def _config_names_tests(text: str) -> bool:
+    """A settings, compose or shell line that names a tests folder. Comments do not count."""
+    return any(re.search(r"(?:^|[\s\"'=:/])tests/", re.sub(r"(?:^|\s)#.*", "", line)) for line in text.splitlines())
+
+
 def test_the_tests_reader_check_sees_a_reader() -> None:
+    assert _config_names_tests("FIXTURES=tests/fixtures/x.json") and _config_names_tests("  path: app/tests/x.json")
+    assert not _config_names_tests("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
     assert _reads_tests('p = root / "tests" / "x.json"')
     assert _reads_tests('p = open("tests/fixtures/x.json")')
     assert _reads_tests("from tests.pool import x")
@@ -151,11 +159,14 @@ def test_every_service_that_reads_its_tests_live_is_listed() -> None:
     """The planner skips service tests because no running service reads them. This keeps that true."""
     listed = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text())["service_tests_read_live"]
     readers = set()
-    for path in (ROOT / "services").glob("*/**/*.py"):
+    config = {".yaml", ".yml", ".toml", ".sh", ".env_example"}
+    for path in (ROOT / "services").glob("*/**/*"):
         rel = path.relative_to(ROOT)
-        if {"tests", "evals", "node_modules", ".venv"} & set(rel.parts):
+        kind = path.suffix or path.name
+        if kind != ".py" and kind not in config or {"tests", "evals", "node_modules", ".venv"} & set(rel.parts):
             continue
-        if _reads_tests(path.read_text(encoding="utf-8", errors="replace")):
+        reads = _reads_tests if kind == ".py" else _config_names_tests
+        if path.is_file() and reads(path.read_text(encoding="utf-8", errors="replace")):
             readers.add(rel.parts[1])
     assert readers == {p.split("/")[1] for p in listed}
     for prefix in listed:

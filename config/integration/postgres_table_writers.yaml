@@ -325,6 +325,7 @@ services:
     - public.attention_salience_trace
     - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
+    - public.causal_geometry_snapshots
     - public.chat_history_log
     - public.chat_turn_path
     - public.closet_env_sample
@@ -359,6 +360,8 @@ services:
     - public.memory_page_veto
     - public.memory_supersede_eval_run
     - public.metacog_trigger
+    - public.mind_expectation
+    - public.mind_expectation_result
     - public.notify_requests
     - public.office_env_sample
     - public.orion_ask
@@ -679,6 +682,9 @@ services:
     - name: public.understanding_miss
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_miss_answer
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/expecting_store.py
     - name: public.understanding_version
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
@@ -1038,6 +1044,7 @@ services:
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
     - public.office_env_sample
@@ -1669,6 +1676,9 @@ services:
     - public.curiosity_run_outcomes
     - public.energy_bill_actual
     - public.energy_usage_interval
+    - public.episode_memory
+    - public.episode_memory_referent
+    - public.equilibrium_service_transitions
     - public.gpu_pool_leases
     - public.grammar_acts
     - public.harness_turn_trace
@@ -1676,14 +1686,23 @@ services:
     - public.hub_attention_minute
     - public.juniper_affective_state_log
     - public.office_env_sample
+    - public.orion_ask
     - public.orion_biometrics_cluster
     - public.orion_biometrics_summary
     - public.self_answer_check
     - public.substrate_system_one_appraisal
+    - public.temporal_self_event
     - public.thought_decision
     - public.vision_individual_sighting
     - public.vision_percept_expectation
+    - public.vision_scene_inventory
     tables:
+    - name: public.mind_expectation
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/mind_expectations.py
+    - name: public.mind_expectation_result
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/mind_expectations.py
     - name: public.prediction_act_chain_forecast
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-prediction/app/store.py

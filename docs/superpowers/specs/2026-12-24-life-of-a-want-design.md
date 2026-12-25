@@ -145,7 +145,7 @@ Decided by Juniper on 2026-12-24:
 1. A touched want may wake Prime by itself, inside today's budget of 24 thoughts.
 2. Five held wants is the cap to start. Orion can ask for more.
 3. The offers to Prime do **not** wait for the open attention test (2026-12-h). My advice was to wait. She chose to get the
-   architecture live. The build gives the test a new id, so it starts again with the offers in both halves. The days so far are spent.
+   architecture live. On 2026-12-25 PR #5885 closed that test with her yes, so nothing is restarted.
 
 For Orion:
 1. Would holding a few wants feel like yours, or like a list somebody gave you?

@@ -126,7 +126,10 @@ SURPRISE_BAR_FLOOR = SURPRISE_BAR_NATS - 1e-10
 # Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
 # (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
-OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
+OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise", "expectation_result"})
+# A guess Orion made from their standing picture (orion/expecting). When it is about an act or a forecast its row carries no
+# surprise: that surprise has its own row already, and one surprise feeds hunger once.
+GUESS_KIND = "expectation_result"
 SURPRISAL_KIND = "surprisal"
 # Kinds whose chance is one Orion stated for this one claim: a curiosity finding bet (orion/curiosity/finding_bet.py,
 # graded by orion-prediction). Only chance_words reads it; it changes what the content line says, never what is read.
@@ -390,6 +393,8 @@ def chance_words(source_kind: Any, chance: float) -> str:
     An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
     base rate for the family, not a chance Orion stated for this one act. A finding bet's p is the one Orion stated in
     the run's bet clause, so it is said as Orion's own bet."""
+    if str(source_kind or "") == GUESS_KIND:
+        return f"your own guess, made from your picture of what is going on, gave what happened a {chance:.1%} chance"
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
     if str(source_kind or "") in STATED_BET_KINDS:

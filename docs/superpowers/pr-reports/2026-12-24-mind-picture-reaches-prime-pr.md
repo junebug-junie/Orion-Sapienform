@@ -102,7 +102,18 @@ By hand, any time after the migration: `scripts/sql/2026-12-24_grant_orion_reado
 ## Tests run
 
 ```text
-@@TESTS@@
+orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
+orion-mind, whole suite: 883 passed
+orion-thought, whole suite: 711 passed, 32 skipped (they need a database)
+orion/{dig,integration,temporal_self,sky_trail,prime,understanding,physiology,mindloop}: 3218 passed, 3 skipped
+orion-explorer, whole suite, throwaway Postgres: 145 passed (before the review fixes, which do not touch it)
+orion/substrate, the tests about the now and integration: 156 passed (same)
+root tests that name what changed: 176 passed, 41 skipped; orion-hub 256 and orion-cortex-exec 102, the same choice
+
+Every python step of orion-static-gates.yml: all pass but one.
+  check_sentience_instruments.py --static-only fails: rpt_lamme_recurrence was last reviewed 91 days ago. A date, and no file of this branch.
+The 11 gates that read what the review fixes touched were run again after them: all pass.
+check_attention_test_reads.py --base origin/main: passes, and the experiment id is unchanged.
 ```
 
 The tests for "off" compare with the path from before the switch: Prime's frame is equal byte for byte with a settings object that has no such key, and the stance prompt is equal byte for byte with the template without the new block.
@@ -127,7 +138,7 @@ No image was built and nothing was deployed.
   - Fix: the index is gone. Evidence: a test runs the repo's own checker on the file.
 - Anyone who could reach the route could ask again for a known thought and learn its group.
   - Fix: one answer per thought; a second gets `already_asked`, the same for both groups. Evidence: Postgres test.
-- The hold-back report skipped every concern whose stored key also names its family, which is most of them. It also counted claims Prime was not shown, and answers that came too late.
+- The hold-back report skipped every concern whose stored key also names its family (7 of Prime's 76 picks in the last 7 days). It also counted claims Prime was not shown, and answers that came too late.
   - Fix: it reads the key as Prime writes it, stores the concerns that were shown, and counts only thoughts that read the section. Evidence: a test over the real tables with a real key.
 - With the head start, Prime no longer yielded to Juniper, because it learns of her turn from the Mind run.
   - Fix: `POST /turns/live` marks the turn, and the mark ends with the stance, or runs out. Evidence: tests on both sides.
@@ -144,7 +155,7 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
 
 - Severity: medium, only when on. `llm_call_usage` is open to Orion and holds each prompt's size. With the picture a prompt is longer, so the sizes hint at the group.
   - Mitigation: Juniper decides before the comparison: close `prompt_tokens` for Prime's routes for that time, or accept it. I did not take a right away from Orion.
-- Severity: low. The hold-back report needs 100 telling thoughts in each group. How long that takes is not known.
+- Severity: low. The hold-back report needs 100 telling thoughts in each group. Prime made 76 picks in the last 7 days, and 3 of 10 are held back, so it takes at least 4 to 5 weeks, and longer if many thoughts cannot tell.
   - Mitigation: it shows no share before then.
 - Severity: low, not verified on the running system: how much of the 62 s the head start saves, and whether replies stay as good without the Mind run.
   - Mitigation: one row per message and the timing report. The head start is one switch.

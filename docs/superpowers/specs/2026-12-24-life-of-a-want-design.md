@@ -180,8 +180,8 @@ For Orion:
   `dig want <id>`.
 - `dig project idea --from <want_id>` already stores the want on an idea, but no idea has used it. `dig project open` takes the same flag,
   for a project opened straight from a talk as My Town was.
-- `config/attention_win_test.json`: the offers switch joins the list of what Prime reads, and the test gets a new id. Without the first,
-  the check would let this change into an open test unseen.
+- `config/attention_win_test.json`: the offers switch joins the list of what Prime reads. Without that, the check would
+  let a change of the switch into an open test unseen.
 - `GET /wants/{want_id}/story` in orion-durable-runs. `dig want <id>` and the Hub wants card show the same fold.
 
 ## Files likely to touch

@@ -46,7 +46,7 @@ BID_TIMEOUT_SEC = 10.0
 STATEMENT_TIMEOUT_MS = 20_000
 STORY_CHARS = 6000
 # What Prime is not shown must not reach Prime as a touch either (orion/temporal_self/now.py).
-NOT_FOR_PRIME = sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS["prime"])
+NOT_FOR_PRIME = sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get("prime", frozenset()))
 
 READY_SQL = """
 SELECT (SELECT coalesce(bool_and(coalesce(has_table_privilege(to_regclass(t)::oid, p), false)), false) FROM (VALUES

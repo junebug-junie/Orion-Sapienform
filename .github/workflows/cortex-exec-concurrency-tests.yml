@@ -80,4 +80,7 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_integration_measure_kickoff.py
       - name: The verb that carries Prime's question to a camera answers Prime only
         working-directory: services/orion-cortex-exec
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py tests/test_prime_look_trace.py -k prime_look
+        # Two runs: each file registers the verbs itself.
+        run: |
+          PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k prime_look
+          PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_look_trace.py

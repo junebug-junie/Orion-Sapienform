@@ -18,6 +18,8 @@ from __future__ import annotations
 import math
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.schemas.temporal_self import sql_not_seed_cite
+
 # SHADOW GATE. Going live is this one line: ACT_CONSEQUENCE_READERS_LIVE = True.
 # Every consumer in every service reads this constant. There is no env flag.
 ACT_CONSEQUENCE_READERS_LIVE: bool = False
@@ -171,7 +173,8 @@ def use_drop_needs(rows: Sequence[Mapping[str, Any]], *,
                        f"other readers did not drop")
         drive = 1.0 - (two_proportion_p(n_then, used_then, n_now, used_now) or 1.0)
         ref = f"use_drop:{actor}:{reader}"
-        out.append(("surprise", drive, content, ref, 7 * 24 * 3600.0))
+        # Keep the surprise name so NEED_CODES stay unchanged; damp on use_drop so a drop does not quiet a surprise.
+        out.append(("surprise", drive, content, ref, 7 * 24 * 3600.0, None, "use_drop"))
     return out
 
 
@@ -265,32 +268,67 @@ ACT_VERBS = frozenset({
 })
 
 # Read-only SQL. Callers run these only while the switch is on.
-CITING_BY_ACTOR_SQL = """
-SELECT coalesce(e.payload_json->>'target_id', '') AS actor,
-       u.citing_organ,
-       count(*) AS n
-  FROM experience_use u
-  JOIN temporal_self_event e ON e.event_id = u.event_id
- WHERE e.source_kind = 'action_outcome'
-   AND u.cited_at > %(lo)s AND u.cited_at <= %(as_of)s
-   AND u.citing_organ <> coalesce(e.payload_json->>'target_id', '')
-   AND position('|seed:' IN coalesce(u.citing_ref, '')) = 0
-   AND position('|arc:' IN coalesce(u.citing_ref, '')) = 0
+# Same join as the output_used grader (orion/grammar/output_used.py): an act's own action_outcome
+# row is never its output. A use is a cite of the act's own-organ experience (correlation_id + kind),
+# or a used act_downstream_use row. Seed cites do not count; arc cites do (#4120).
+_NOT_SEED = sql_not_seed_cite("coalesce(eu.citing_ref, '')")
+
+CITING_BY_ACTOR_SQL = f"""
+WITH kinds AS (
+  SELECT * FROM unnest(%(kind_actors)s::text[], %(kinds)s::text[]) AS t(actor, kind)
+), org AS (
+  SELECT * FROM unnest(%(actors)s::text[], %(organs)s::text[]) AS t(actor, organ)
+), cites AS (
+  SELECT a.actor, eu.citing_organ AS reader
+    FROM grammar_acts a
+    JOIN kinds k ON k.actor = a.actor
+    JOIN temporal_self_event e
+      ON e.correlation_id = a.correlation_id AND e.source_kind = k.kind
+    JOIN experience_use eu ON eu.event_id = e.event_id
+   WHERE a.correlation_id IS NOT NULL
+     AND a.signal_id = 'output_used'
+     AND eu.cited_at > %(lo)s AND eu.cited_at <= %(as_of)s
+     AND {_NOT_SEED}
+     AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
+  UNION ALL
+  SELECT a.actor, coalesce(nullif(d.site, ''), 'downstream') AS reader
+    FROM grammar_acts a
+    JOIN act_downstream_use d ON d.act_id = a.act_id
+   WHERE a.signal_id = 'output_used'
+     AND d.used AND d.first_use_at IS NOT NULL
+     AND d.first_use_at > %(lo)s AND d.first_use_at <= %(as_of)s
+)
+SELECT actor, reader AS citing_organ, count(*) AS n
+  FROM cites
  GROUP BY 1, 2
 """
 
-USE_DROP_CLOSES_SQL = """
-SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, u.citing_organ
+USE_DROP_CLOSES_SQL = f"""
+WITH kinds AS (
+  SELECT * FROM unnest(%(kind_actors)s::text[], %(kinds)s::text[]) AS t(actor, kind)
+), org AS (
+  SELECT * FROM unnest(%(actors)s::text[], %(organs)s::text[]) AS t(actor, organ)
+)
+SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, eu.citing_organ
   FROM grammar_acts a
+  LEFT JOIN kinds k ON k.actor = a.actor
   LEFT JOIN temporal_self_event e
-    ON e.source_kind = 'action_outcome' AND e.payload_json->>'act_id' = a.act_id
-  LEFT JOIN experience_use u ON u.event_id = e.event_id
-   AND position('|seed:' IN coalesce(u.citing_ref, '')) = 0
-   AND position('|arc:' IN coalesce(u.citing_ref, '')) = 0
+    ON a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id AND e.source_kind = k.kind
+  LEFT JOIN experience_use eu ON eu.event_id = e.event_id
+   AND {_NOT_SEED}
+   AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
  WHERE a.signal_id = 'output_used'
    AND a.closed_at IS NOT NULL
    AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
 """
+
+
+def citing_sql_params(registry: Any, *, lo: Any, as_of: Any) -> dict[str, Any]:
+    """Bind the grader's actor/kind arrays for CITING_BY_ACTOR_SQL and USE_DROP_CLOSES_SQL."""
+    from orion.grammar.output_used import act_output_kinds
+
+    kinds = act_output_kinds(getattr(registry, "raw", {}) or {}, getattr(registry, "organ_of", {}) or {})
+    return {**kinds.params(), "lo": lo, "as_of": as_of}
 
 GOAL_EPISODE_SQL = """
 SELECT field_target_id, first_ts, last_ts, verdict, verdict_at
@@ -334,8 +372,10 @@ def parse_act_faculty(name: str) -> tuple[str, str]:
 
 def families_from_faculties(faculties: Mapping[str, Any],
                             readers_by_actor: Mapping[str, Mapping[str, int]],
-                            *, limit: int = 6) -> list[dict[str, Any]]:
-    """FacultyRecordV1 P(hit) plus readers, one row per act faculty. Highest n first."""
+                            *, limit: int = 6,
+                            prefer_actors: Optional[Sequence[str]] = None) -> list[dict[str, Any]]:
+    """FacultyRecordV1 P(hit) plus readers, one row per act faculty. Switched output_used actors first."""
+    prefer = set(prefer_actors or ())
     rows: list[dict[str, Any]] = []
     for name, rec in (faculties or {}).items():
         actor, verb = parse_act_faculty(str(name))
@@ -355,7 +395,7 @@ def families_from_faculties(faculties: Mapping[str, Any],
             "n": int(n),
             "readers": dict(readers_by_actor.get(actor) or {}),
         })
-    rows.sort(key=lambda r: (-int(r["n"]), str(r["actor"]), str(r["verb"])))
+    rows.sort(key=lambda r: (0 if r["actor"] in prefer else 1, -int(r["n"]), str(r["actor"]), str(r["verb"])))
     return rows[:limit]
 
 

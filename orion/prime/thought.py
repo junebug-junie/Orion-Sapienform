@@ -392,6 +392,14 @@ Never write an experience id in a question's "question" or "why": a curiosity ru
 happened in words."""
 
 
+ACT_TRACK_CITE_PROMPT = """
+
+HOW MY ACTS HAVE GONE lists [experience:<id>] beside a rate and the organs that used those acts. When one of
+them shaped this thought, cite it in the top-level "refs" key of the JSON reply template, the one before "move"
+(not the move's refs): [{"kind": "experience", "id": "<the id after experience:>"}], at most 3, only ones you
+actually used. Copy ids exactly; an id that section did not list is not recorded."""
+
+
 NEEDS_PROMPT = """
 
 WHAT IS PULLING AT YOU lists your needs, strongest first: a concern or promise near its end, something surprising
@@ -484,7 +492,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
                   stretch: bool = False, processes: bool = False, accept_threads: bool = False,
                   to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
-                  work_moves: Sequence[str] = (), wants: bool = False) -> str:
+                  work_moves: Sequence[str] = (), wants: bool = False, act_track: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -499,7 +507,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``run_now``: Hub said a curiosity run can be asked for now (orion/prime/run_now.py).
     ``wants``: a want Orion holds is in the frame (``shows_want``); says how to decide on one (orion/prime/wants.py; needs ``take_on``).
     ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time.
-    ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``)."""
+    ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``).
+    ``act_track``: HOW MY ACTS HAVE GONE is in the frame (ACT_CONSEQUENCE_READERS_LIVE); Prime may cite those ids."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
     if decide_in:
@@ -550,6 +559,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += ORGAN_REPLIES_PROMPT
     if experiences:
         base += EXPERIENCE_PROMPT
+    if act_track:
+        base += ACT_TRACK_CITE_PROMPT
     if stretch:
         base += STRETCH_PROMPT
     if needs:

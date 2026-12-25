@@ -765,15 +765,17 @@ class ExperienceStore:
         """Citing-organ counts and output_used closes for Patch 3. Read only. Call only while the switch is on."""
         from datetime import timedelta
 
-        from orion.act_consequence import CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL
+        from orion.act_consequence import CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL, citing_sql_params
+        from orion.integration.organs import load_organs
 
         lo = as_of - timedelta(days=14)
+        params = citing_sql_params(load_organs(), lo=lo, as_of=as_of)
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                citing = await (await conn.execute(CITING_BY_ACTOR_SQL, {"lo": lo, "as_of": as_of})).fetchall()
-                closes = await (await conn.execute(USE_DROP_CLOSES_SQL, {"lo": lo, "as_of": as_of})).fetchall()
+                citing = await (await conn.execute(CITING_BY_ACTOR_SQL, params)).fetchall()
+                closes = await (await conn.execute(USE_DROP_CLOSES_SQL, params)).fetchall()
         return [dict(r) for r in citing], [dict(r) for r in closes]
 
     async def catchup_floor(self, as_of: datetime) -> datetime:

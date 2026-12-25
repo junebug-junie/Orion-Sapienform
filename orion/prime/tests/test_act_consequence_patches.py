@@ -20,19 +20,25 @@ import yaml
 
 from orion.act_consequence import (
     ACT_CONSEQUENCE_READERS_LIVE,
+    CITING_BY_ACTOR_SQL,
+    USE_DROP_CLOSES_SQL,
     action_outcome_seed,
     citing_organ_gate,
+    citing_sql_params,
+    families_from_faculties,
     goodhart_roundup_line,
     magnitude_rule_for,
     track_record_line,
     use_drop_needs,
+    use_drop_rows_from_closes,
 )
 from orion.curiosity.self_question_pool import SelfQuestion, pick_question
 from orion.dig import organs
+from orion.grammar.output_used_families import load_output_used_actors
 from orion.integration.organs import load_organs
 from orion.prime import hunger as hg
 from orion.prime.state import PrimeStateV1
-from orion.prime.thought import FrameInputs, build_frame
+from orion.prime.thought import FrameInputs, build_frame, shown_experience_ids, system_prompt
 from orion.temporal_self.now import parse_organs
 
 T = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
@@ -209,8 +215,12 @@ def test_on_path_self_inquiry_can_seed_from_top_surprise_action_outcome():
     assert seed is not None
     assert "used" in seed.text.lower() or "nobody" in seed.text.lower()
     assert "why" in seed.text.lower()
+    # The seed is a real candidate: door=None so a code-written Orion question can be asked.
+    picked = pick_question(pool=[seed], recent_families=[], now=T)
+    assert picked.question_id == seed.question_id
+    assert seed.door is None
+    # Beside another lived question it stays in the pool; it does not take the sitting.
     pool = [_pool_q(), seed]
-    # A pinned-floor question still wins; the seed is one candidate, not a takeover.
     picked = pick_question(pool=pool, recent_families=[], now=T)
     assert picked.question_id in {"lived.alive", seed.question_id}
 
@@ -286,3 +296,91 @@ def test_on_path_surprise_need_does_not_say_nobody_used_an_output_used_act(monke
     }]})
     assert "this was used" in need[0][2]
     assert "nobody has used it yet" not in need[0][2]
+
+
+def test_citing_sql_joins_the_acts_own_organ_experience_not_the_grade_row():
+    """Review Critical: a use is a cite of the act's own-organ experience, not of the action_outcome row."""
+    for sql in (CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL):
+        assert "e.correlation_id = a.correlation_id" in sql
+        assert "e.source_kind = k.kind" in sql
+        assert "source_kind = 'action_outcome'" not in sql
+        assert "%(kind_actors)s" in sql
+        assert "%(kinds)s" in sql
+        assert "output_used" in sql
+    params = citing_sql_params(load_organs(), lo=T, as_of=T)
+    assert params["kind_actors"] and params["kinds"]
+    assert "thought.painting" in params["actors"]
+    store = (REPO / "services/orion-durable-runs/app/temporal_self_store.py").read_text()
+    mind = (REPO / "services/orion-mind/app/prime_loop.py").read_text()
+    assert "citing_sql_params" in store
+    assert "citing_sql_params" in mind
+
+
+def test_mind_registry_and_role_sql_grant_the_track_record_reads():
+    reads = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())
+    mind = reads["services"]["orion-mind"]["reads"]
+    for table in ("public.experience_use", "public.field_goal_episode", "public.act_downstream_use"):
+        assert table in mind
+    role = (REPO / "scripts/sql/2026-12-11_create_role_orion_mind.sql").read_text()
+    assert "GRANT SELECT ON public.experience_use TO orion_mind;" in role
+    assert "GRANT SELECT ON public.field_goal_episode TO orion_mind;" in role
+    assert "GRANT SELECT ON public.act_downstream_use TO orion_mind;" in role
+
+
+def test_off_path_cite_prompt_is_unchanged():
+    assert system_prompt(None) == system_prompt(None, act_track=False)
+    assert "HOW MY ACTS HAVE GONE" not in system_prompt(None)
+    frame = FrameInputs(now=T)
+    assert shown_experience_ids(frame) is None
+
+
+def test_on_path_track_record_ids_are_citable():
+    prompt = system_prompt(None, act_track=True)
+    assert "HOW MY ACTS HAVE GONE" in prompt
+    assert "experience" in prompt
+    ids = shown_experience_ids(FrameInputs(
+        now=T, act_track_record="thought.painting 4% (n 10); reverie used it 2.",
+        act_track_ids=["action_outcome:9"],
+    ))
+    assert ids == ["action_outcome:9"]
+
+
+def test_families_prefer_switched_output_used_actors():
+    faculties = {
+        "act.hub.world_pulse_read.look": {"reliability": 0.9, "n_graded": 1000},
+        "act.thought.painting.make": {"reliability": 0.1, "n_graded": 10},
+    }
+    rows = families_from_faculties(
+        faculties, {}, limit=1, prefer_actors=sorted(load_output_used_actors()),
+    )
+    assert rows[0]["actor"] == "thought.painting"
+
+
+def test_use_drop_counts_each_act_once_per_reader():
+    closed = T
+    rows = [
+        {"actor": "thought.painting", "act_id": "a1", "closed_at": closed,
+         "outcome_value": 1.0, "citing_organ": "reverie"},
+        {"actor": "thought.painting", "act_id": "a1", "closed_at": closed,
+         "outcome_value": 1.0, "citing_organ": "reverie"},
+        {"actor": "thought.painting", "act_id": "a1", "closed_at": closed,
+         "outcome_value": 1.0, "citing_organ": "curiosity"},
+    ]
+    out = use_drop_rows_from_closes(rows, as_of=T + timedelta(hours=1), citing={})
+    assert len(out) == 1
+    assert out[0]["this_week"]["n"] == 1
+    assert out[0]["this_week"]["used"] == 1
+    assert out[0]["this_week"]["by_reader"] == {"reverie": 1, "curiosity": 1}
+
+
+def test_relief_store_keeps_the_output_used_hold_even_if_the_switch_flips():
+    text = (REPO / "services/orion-durable-runs/app/relief_store.py").read_text()
+    assert "ACT_CONSEQUENCE_READERS_LIVE" not in text
+    assert "signal_id', '') = 'output_used'" in text
+
+
+def test_chooser_does_not_read_the_output_used_posterior():
+    text = (REPO / "orion/physiology/choice.py").read_text()
+    assert "act_consequence" not in text
+    assert "FacultyRecord" not in text
+    assert "reliability" not in text

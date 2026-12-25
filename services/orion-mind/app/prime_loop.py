@@ -418,7 +418,9 @@ def _act_track_bundle(dsn: str) -> dict[str, Any]:
     """Read-only citing counts, last goal episode, and recent action_outcome / goal_episode ids."""
     from datetime import datetime, timedelta, timezone
 
-    from orion.act_consequence import CITING_BY_ACTOR_SQL, GOAL_EPISODE_SQL, TRACK_EVENTS_SQL
+    from orion.act_consequence import (CITING_BY_ACTOR_SQL, GOAL_EPISODE_SQL, TRACK_EVENTS_SQL,
+                                       citing_sql_params)
+    from orion.integration.organs import load_organs
 
     import psycopg2
     import psycopg2.extras
@@ -430,7 +432,7 @@ def _act_track_bundle(dsn: str) -> dict[str, Any]:
     try:
         conn.set_session(readonly=True, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(CITING_BY_ACTOR_SQL, {"lo": lo, "as_of": as_of})
+            cur.execute(CITING_BY_ACTOR_SQL, citing_sql_params(load_organs(), lo=lo, as_of=as_of))
             citing = [dict(r) for r in cur.fetchall()]
             cur.execute(GOAL_EPISODE_SQL)
             goal = cur.fetchone()
@@ -2594,6 +2596,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         reply = await self._ask_model(self._with_look(system_prompt(receptors, events=inputs.event_mode,
                                                     organ_replies=shows_organ_replies(inputs),
                                                     take_on=inputs.take_on, experiences=shows_now(inputs),
+                                                    act_track=bool(inputs.act_track_record),
                                                     needs=inputs.needs is not None,
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
@@ -2681,6 +2684,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         """Patch 3 line. Called only while the switch is on. A failed read leaves the section out."""
         from orion.act_consequence import (families_from_faculties, goal_from_row, readers_by_actor,
                                            track_record_line)
+        from orion.grammar.output_used_families import load_output_used_actors
 
         try:
             bundle = await asyncio.to_thread(self.read_act_track_bundle)
@@ -2690,7 +2694,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         view = self.gate.begin(now)
         faculties = view.faculties if view.known else {}
         readers = readers_by_actor(bundle.get("citing") or [])
-        families = families_from_faculties(faculties, readers)
+        families = families_from_faculties(
+            faculties, readers, prefer_actors=sorted(load_output_used_actors()))
         events = bundle.get("events") or []
         ids: list[str] = []
         for fam in families:

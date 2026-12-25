@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from orion.act_consequence import readers_live
 from orion.prime.intention import ADAPTERS, FALLBACK
 from orion.prime.look import MOVE_KIND as LOOK
 from orion.prime.state import MAX_CONCERNS, PrimeStateV1
@@ -134,6 +135,8 @@ def possible_inputs(settings: Any) -> FrameInputs:
         stretch_on=_on(settings, "PRIME_CATCHUP_ENABLED"),
         needs=line if _on(settings, "PRIME_HUNGER_NEEDS_ENABLED") else None,
         attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
+        # Act-consequence Patch 3: the section is listed only while the code switch is on. Ships off.
+        act_track_record="x" if readers_live() else None,
         told_juniper=line if _on(settings, "PRIME_GATE_ENABLED") else None,
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
         looked=line if _on(settings, "PRIME_LOOK_ENABLED") else None,

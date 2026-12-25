@@ -76,7 +76,7 @@ Recall finds memories by words and meaning, keeps those that fit, and orders the
 
 - Added keys: `LIVING_MEMORY_READINGS_ENABLED=true`, `LIVING_MEMORY_LOOKBACK_DAYS=28`, `RECALL_LIVED_MEMORY_MARKS_STEER=false`; two entries in `SQL_WRITER_SUBSCRIBE_CHANNELS`.
 - `.env_example` updated: yes. Local `.env` synced: yes.
-- `sync_local_env_from_example.py --check` still fails for `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all 123 template entries plus three from other unmerged work (`orion:dig:want:touch` from PR #5908, `orion:physical_body:roam:segment` and `orion:body_roam:decision`), and the check compares lists word for word. `--force-keys` would drop those three, so it was not used. Juniper allowed the one-time skip for the push and for opening this PR on 2026-12-25.
+- `sync_local_env_from_example.py --check` still fails for `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all 123 template entries plus three from other unmerged work (`orion:dig:want:touch` from PR #5908, `orion:physical_body:roam:segment` and `orion:body_roam:decision`), and the check compares lists word for word. `--force-keys` would drop those three, so it was not used. Juniper allowed the skip for pushing this branch and opening this PR on 2026-12-25.
 
 ## Tests run
 

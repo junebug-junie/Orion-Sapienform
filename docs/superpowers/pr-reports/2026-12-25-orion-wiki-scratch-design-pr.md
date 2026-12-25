@@ -126,7 +126,7 @@ No restart required.
 
 - Severity: low
 - Concern: a later build could paste scratch pages into the chat prompt.
-- Mitigation: the design forbids that, and swing 1 names a test that fails if `prefix.py` reads the wiki folder.
+- Mitigation: the design forbids that, and swing 1 names a test that fails if a fixture wiki body appears in the capsule or the built prompt.
 
 ## PR link
 

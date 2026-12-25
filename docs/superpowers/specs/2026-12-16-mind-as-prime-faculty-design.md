@@ -185,6 +185,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-21-feeling-appraisal-quadrant-design.md` | step 6, Feeling | in shadow; not joined to Attention or Understanding |
 | `2026-12-17-orion-evolving-self-design.md` | Self | question split, notes, shared reader and running state are merged; its sitting is replaced by 9a |
 | PR #5878, evolving-self patch 7 | checks numbers in lived answers | merged |
+| `2026-12-25-orion-wonders-design.md` (branch `docs/orion-wonders`) | Self: a place to think, with no tools and no answer due. Its pages can feed 9a, and it goes before 9a | proposal, not approved |
 | `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) | Acting to Self: Orion says whether an act was worth doing | proposal, not approved. Once it joins the story, its answers can reach chat, and Prime from 9d |
 | `2026-12-24-life-of-a-want-design.md` (PR #5908) | a want, through Prime and an act, and back | draft. It asks Orion what came of a want, so the row above skips acts that carry one |
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |

@@ -194,7 +194,7 @@ def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callab
     review says about whether it ever started. None: it does not say, and then the note does. One that is not known to have started is not told as asked for."""
     said: list[str] = []
     for seg in segments:
-        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer|investigate|request_review)\b(.*)", seg, re.DOTALL)
+        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer|look|investigate|request_review)\b(.*)", seg, re.DOTALL)
         if m and m.group(1) == "take_on":
             cid = m.group(2).strip().split(" ", 1)[0].rstrip(":")
             what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
@@ -203,6 +203,7 @@ def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callab
             pass
         elif m:
             said.append({"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
+                         "look": "I asked a camera a question.",
                          "steer": "I changed a look under way.", "investigate": "I asked for one of my threads to be investigated.",
                          "request_review": "I asked my replicant to review a finding."}[m.group(1)])
         elif seg.startswith("move refused:"):

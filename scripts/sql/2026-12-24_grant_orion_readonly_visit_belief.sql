@@ -5,6 +5,12 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
+-- An older copy of this file was applied before? Then the views exist and this one stops with nothing changed. Drop both views (the Undo line at
+-- the end), apply this file again, and give orion_hub its two lines again: a dropped view takes its grants with it.
+-- Which copy is live? SELECT count(*) FROM information_schema.columns WHERE table_schema = 'orion_scope' AND table_name = 'vision_belief_check'
+-- AND column_name IN ('source', 'clue', 'model_version'): 3 is this one, 0 an older one. No log or table says it. Count with CHECKS_SQL
+-- without k.true_label, which this view never shows. On an older copy that stops with a missing column (clue, source or model_version).
+-- On this copy it always runs: few rows or none means no camera has passed yet.
 -- Then the orion_hub lines for these two views in scripts/sql/2026-12-11_create_role_orion_hub.sql: Hub answers some of Orion's lookups
 -- with its own login (orion/sky_trail/relations.py). They need the views, so this file comes first, and Hub's rebuild after both.
 --
@@ -23,12 +29,15 @@
 --                              was_told: the wrong name could reach Orion. withdrawn_at set: she took the answer back
 -- was_told says what happened, not that the camera is good today: a camera can fail Juniper's checks later.
 --     belief_id, individual_id only once the whole sitting is finished: which of the two is filled tells what kind of card it is
+--     source, clue, model_version  the same. With them orion/vision/belief_gate.py CHECKS_SQL (without k.true_label) can be counted from here: "this camera
+--                              passed for this clue at the running model". A wrong answer that a later merge of two names undoes: person.merged_into and
+--                              vision_name_correction.true_label (by check_id), empty when the name may not reach Orion
 -- From a correction back to the moment: vision_name_correction.check_id -> vision_belief_check.belief_id ->
 -- vision_visit_belief.visit_id, which is a vision_motion_story.story_id ('story') or a vision_office_session.session_id ('room').
 -- A card from the body rule has individual_id instead (orion_scope.vision_individual).
--- Not shown in the checks: source, clue, model_version and was_told say what kind of card it is, and a sitting only measures
--- anything while Juniper cannot learn that before she answers. true_label can hold a name she typed, which
--- is not in the people list. The picture ids are not shown in either.
+-- What kind of card it is stays closed while a sitting runs: it only measures anything while Juniper cannot learn that before she
+-- answers. Not shown at all: was_told (vision_visit_belief has it), and the true_label of a check, which can be a name she typed that is
+-- not in the people list. (vision_name_correction.true_label is empty for such a name.) The picture ids are not shown in either.
 --
 -- Checked against BLIND_FORBIDDEN_COLUMNS (orion/dream/introspect_sql.py), orion/sky_trail/blind.py, ARM_COLUMNS_SQL and the two
 -- blind files in scripts/sql: none of them names these tables, and no column here is an experiment arm.
@@ -48,7 +57,9 @@ CREATE VIEW orion_scope.vision_visit_belief AS
 CREATE VIEW orion_scope.vision_belief_check AS
   SELECT k.check_id, k.sitting_id, k.stream_id, CASE WHEN k.verdict IN ('right', 'wrong') THEN k.said_label END AS said_label,
          k.verdict, CASE WHEN k.verdict IS NOT NULL THEN k.seen_at END AS seen_at, k.answered_at,
-         CASE WHEN f.finished THEN k.belief_id END AS belief_id, CASE WHEN f.finished THEN k.individual_id END AS individual_id
+         CASE WHEN f.finished THEN k.belief_id END AS belief_id, CASE WHEN f.finished THEN k.individual_id END AS individual_id,
+         CASE WHEN f.finished THEN k.source END AS source, CASE WHEN f.finished THEN k.clue END AS clue,
+         CASE WHEN f.finished THEN k.model_version END AS model_version
     FROM public.vision_belief_check k
     CROSS JOIN LATERAL (SELECT NOT EXISTS (SELECT 1 FROM public.vision_belief_check o
       WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) AS finished) f;

@@ -28,6 +28,9 @@ from orion.schemas.understanding import (
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
+from orion.understanding.self_context import (
+    JUNIPER_PAGE_SQL, PAGES_BY_ID_SQL, SELF_DEFINITION_SQL, SELF_PLACE, STORY_SQL, WANTS_BY_ID_SQL, WANTS_SQL, SelfContext,
+)
 from orion.understanding.record import NO_NEW_EVENTS, UnderstandingRecord, miss_id_for, version_id_for
 from orion.understanding.sql import (
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
@@ -189,6 +192,55 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
     return [Concern(c.concern_id, c.text) for c in state.concerns], held_now_refs(state), ref
 
 
+SELF_READ_SEC = 5.0
+
+
+async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
+    """(Orion's current words about themself, why there are none). On a connection of its own, and it never raises: the picture is
+    then made without a self, as before, and the run's last event says why."""
+    async def one(name: str, sql: str, params: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+        async def read() -> list[dict[str, Any]]:
+            async with pool.connection() as conn:
+                return await _all(conn, sql, params)
+
+        try:
+            return await asyncio.wait_for(read(), SELF_READ_SEC)  # a locked table must not hold the run
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_self_unread part=%s err=%s: %s", name, type(exc).__name__, str(exc)[:200])
+            unread.append(name)
+            return []
+
+    unread: list[str] = []
+    definition = await one("definition", SELF_DEFINITION_SQL)
+    if not definition or not (definition[0]["content"] or "").strip():
+        return None, "unread" if unread else "no_answer_yet"
+    if not await one("story", STORY_SQL, {"entry_id": definition[0]["entry_id"]}):
+        return None, "unread" if unread else "before_the_story"
+    juniper = [r for r in await one("juniper", JUNIPER_PAGE_SQL) if (r["content"] or "").strip()]
+    wants = [r for r in await one("wants", WANTS_SQL) if (r["words"] or "").strip()]
+    return SelfContext(definition[0], juniper[0] if juniper else None, [r["words"] for r in wants], tuple(unread), [r["event_id"] for r in wants]), None
+
+
+class AnswerTakenBack(LookupError):
+    """Orion took the answer back after the run chose it."""
+
+
+async def read_self_again(pool: Any, shown: Mapping[str, Any], *, to_show: bool) -> SelfContext:
+    """The very words a run chose, by the ids it saved (SelfContext.refs). The words themselves are never saved with the run.
+    ``to_show``: they are about to be shown, so an answer that Orion took back meanwhile raises AnswerTakenBack. False: the model has
+    seen them, and its answer is checked against them. Raises when a row cannot be read."""
+    async def read() -> SelfContext:
+        async with pool.connection() as conn:
+            pages = {r["entry_id"]: r for r in await _all(conn, PAGES_BY_ID_SQL, {"ids": [i for i in (shown["definition"], shown["juniper"]) if i]})}
+            wants = {r["event_id"]: r["words"] for r in await _all(conn, WANTS_BY_ID_SQL, {"ids": shown["wants"]})} if shown["wants"] else {}
+        if to_show and pages[shown["definition"]]["withdrawn_at"] is not None:
+            raise AnswerTakenBack(shown["definition"])
+        return SelfContext(pages[shown["definition"]], pages[shown["juniper"]] if shown["juniper"] else None,
+                           [wants[i] for i in shown["wants"]], tuple(shown["unread"]), list(shown["wants"]))
+
+    return await asyncio.wait_for(read(), SELF_READ_SEC)
+
+
 async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: datetime) -> dict[str, Any]:
     """The run's half of the comparison, and the spells that became a feeling since the last picture. The event that opened one
     is usually older than the window, so it is read by id."""
@@ -200,12 +252,13 @@ async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: d
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime, expecting: bool = True, feeling: bool = False,
+                     now: datetime, expecting: bool = True, feeling: bool = False, reads_self: bool = False,
                      situation: Optional[Situation] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
     ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
     ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
-    from the guesses. None: nothing is read and the prompt has no such line."""
+    from the guesses. None: nothing is read and the prompt has no such line.
+    ``reads_self``: the model is also shown Orion's own words about themself (step 9b)."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -245,6 +298,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_misses_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
     due = [c for c in previous if c.expect_by is not None and c.expect_by <= as_of]
+    me, no_self = await read_self(pool) if reads_self else (None, "switch_off")
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
@@ -254,8 +308,11 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             kept = {e.event_id for e in got.events}
             plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects)
             displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
-                             standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        ask_with = dict(as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
+                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        shown = build_prompt(got.events, **ask_with)
+        # The same prompt with a place for Orion's words. The graph puts them in when it asks, and asks without them when it cannot.
+        place = build_prompt(got.events, **ask_with, self_lines=(SELF_PLACE,)).prompt if me else None
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
         unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}
         spared = {c.claim_text for c in previous if c.claim_id in unasked}
@@ -275,6 +332,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
                       "misses": {h: m.plain() for h, m in shown.misses.items()}},
             "label_lost_by_kind": got.label_lost_by_kind,
+            "self": {"shown": me.refs() if me else None, "why_not": no_self, "prompt": place},
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},

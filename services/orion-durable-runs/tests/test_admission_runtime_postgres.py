@@ -253,9 +253,19 @@ def test_lost_heartbeat_mid_turn_cancels_the_turn_and_waits_for_the_same_lease()
         driver = asyncio.create_task(rt._drive(await store.get_run(req.run_id)))
         await until(lambda: rt.runner.calls)
         [hold] = gpu.leases(holder="durable-runs:expire-001")
-        # The pool's clock passes the hold TTL with no heartbeat landing (fake clock jump).
+        # The pool's clock passes the hold TTL with no heartbeat landing (fake clock jump). The runtime beats every 30 ms of real
+        # time, so beats are held back until the jump is over: a pause of the process (garbage collection takes 300 ms in the full
+        # suite) would otherwise let one land in the middle and keep the hold.
+        jumped, dispatch = asyncio.Event(), gpu.dispatch
+
+        async def no_beat_lands(req):
+            if req.verb == "heartbeat":
+                await jumped.wait()
+            return await dispatch(req)
+        gpu.dispatch = no_beat_lands
         await gpu.later(CFG.defaults.hold_lease_ttl_sec + 1)
         assert (await gpu.lease(hold["lease_id"]))["status"] == "retry_wait"
+        jumped.set()
         await asyncio.wait_for(driver, 5)
         assert rt.runner.cancels(), "a turn under a lost hold must be stopped"
         snap = await rt.graph.aget_state(rt.config(req.run_id))

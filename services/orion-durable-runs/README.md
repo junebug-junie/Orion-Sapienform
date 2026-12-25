@@ -1428,6 +1428,24 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. `now.HELD_FROM_READERS` keeps it out of `organ=curiosity` only, while the "Who am I
   now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
   The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
+  `camera_answer` (Prime can look, ships off) is kept from curiosity for the same reason and is lifted with it.
+- **A name Orion was told, and a name that was wrong** (`name_told`, `name_correction`; needs PR #5913's tables). `name_told`: one moment per
+  person and visit, at the first turn of any kind the chronicle reads that carried a camera's name for them. Proof: the name and its ids are in that turn's stored brief
+  (`cockpit_turn_sighting`, stage `situation`, `raw.diagnostics.face_names_told`), and its `harness_turn_trace` row names the model that replied (`fcc_served_model`). Steps prove nothing: the tool's own start-up can write five.
+  A resumed attempt (`session_continuation.reason` = `resumed_after_*`) never counts: its new brief is stored but not sent to the model.
+  Most kinds of turn never resume and store no reason. Hub marks a turn that may (`raw.may_resume` on its `ingress` row); if that turn's record has a model and no reason, there is no moment, and `no_reason` counts it. Either the stamp was lost, or the harness could not plan the session and sent the whole prompt after all (its log says `fcc_session_resume_plan_failed`); then a true telling is missed, not made up.
+  The moment's id is the belief and the turn, never a name or a hash of one.
+  "No camera named anybody" or "the proof never came"? Six hours after a turn began, a brief that named somebody is counted in the log line `temporal_self_named_briefs named= proven= no_record= no_model= resumed= no_reason=`:
+  a warning when one had no proof. `proven` means a model read the brief, not that a moment was stored. A pass that is retried after an error logs its briefs again. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
+  Is the running service able to read names? Its log says `temporal_self_source_reading kind=name_told` once, at the first pass that read them. An old image, a missing table or a missing grant never gives that line.
+  A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
+  To see on a real database that both would be stored, before any camera may say a name: `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py`
+  (made-up rows, read and stored as `orion_durable_runs`, in one transaction that is always rolled back).
+  `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only
+  then says Orion was told. When she takes it back, the same row says so and the old words go to `payload.supersedes`; `name_told` is never rewritten.
+  A name whose belief is silent (`shadow`) is never said, so a name that was withheld has no moment. "Somebody else" (empty `true_label`) names only the wrong name and
+  still links. Keys: `belief_id`, `visit_id`, `visit_kind` on both (null for a body match, which has no belief), `correction_id` on the second.
+  A correction stored while the telling turn still ran has no link until she takes it back. `now.HELD_FROM_READERS` keeps both out of `organ=curiosity` while that trial runs, and out of `organ=play` for good: a guest can be the one playing.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
@@ -1444,6 +1462,10 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+- `POST /prime/look-answer` <- `CameraAnswerV1` (`orion/schemas/prime_look.py`; `app/camera_answers.py`): what one still picture showed when Prime
+  asked a camera a question. One row of `temporal_self_event`, kind `camera_answer`, `source_table` `prime_look`, no salience. The first write
+  wins. A look that failed is never sent. 404 and no row while `PRIME_LOOK_ENABLED` (default `false`) is
+  false here. orion-vision-council and orion-mind have the same key; orion-mind is turned on last.
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs
@@ -2668,6 +2690,47 @@ One run at a time writes what recent events mean for Orion, as claims that each 
 The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expect_menu -> expect -> place_guesses -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`, once for the picture and once for the guesses.
 
 **Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
+
+### Reading Self (step 9b)
+
+Switch: `UNDERSTANDING_READS_SELF_ENABLED` (ships off, until the first "Who am I now?" story is accepted). On, the model that writes the picture is also shown Orion's own words, whole: the current answer to "Who am I now?" (`self:definition`, the same row chat reads, and only when it was told as a story: the sitting that wrote it has `story_refs`, PR #5941), up to 5 wants that were not dropped, and `page:juniper`. Code: `orion/understanding/self_context.py`.
+
+- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them (or all its words, when it has fewer), in its text, `expects` or `ends_when`, is refused as `from_self`. It passes when somebody else wrote those words in a chat turn it cites, or when it cites the want where Orion spoke them. Orion's own replies, thoughts, reveries and letters can repeat the words, so they excuse no copy. A want excuses one because the story names what Orion took on: without that, a claim about a want would be refused for using its words. So an echo inside a want, or inside a message that quotes Orion, still passes. A name that those words have and the cited events do not is refused too (`unsaid_name`); it is known by its capital letter, so one that both texts have only at the start of a sentence is missed. Understanding never writes Self.
+- **A claim leaves only when an event shows why.** With the words shown, `resolved` or `contradicted` must name a stored event that the claim did not rest on already, or be Orion's answer to a guess that went wrong. The event may also stand on the claim that replaces it. Else the drop is refused (`no_event`) and the claim stands. The event ids are kept with the drop (`dropped_claims[].event_ids`). Code sees that there is such an event, not that it proves the drop. With the switch off a drop needs only its reason, as before.
+- **The words are not saved with the run.** The saved prompt has a place where they go, and the run keeps the row ids; the words are read again by id when the model is asked and when its answer is checked. An answer that Orion took back while the run waited is not shown: the model gets the plain prompt, and the run says `taken_back`. (Saved state is kept for good while `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE=dry_run`, and Orion can take an answer back.) The model's own reply is saved, with whatever it copied. The full prompt travels to the model over the bus, like every prompt.
+- **No answer, no section.** Without a current answer, or when it cannot be read, the prompt is exactly the old one. A page or wants that cannot be read are left out and named.
+- **What a run was shown:** its last event, `detail.self_shown` (row ids, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `before_the_story`, `unread`, `taken_back`, `no_reply` when every call failed, or `not_asked` when there was nothing to ask the model). Each read may take 5 seconds, then it counts as unread. Never the words. It stays in `substrate_durable_run_state.detail` after the checkpoints are gone, beside the `version_id`.
+
+**When to turn it off again.** Whoever turns it on opens a dated ticket for it and reads the query below twice: just before the switch, and after the first 20 pictures made with the words, about five days. Each line covers the newest 20 runs of its kind, so the runs just before the switch are what the new ones are held against. A run that ended every claim stored no picture and counts too. A collapse counts once, however many alerts it sent. "With the words" is a run where they were really shown.
+
+1. Look closer when `not_returned` (a claim left out without a word), as a share of `standing_before`, is more than twice as high with the words, or when there are at least two more collapses.
+2. Looking closer is `scripts/analysis/compare_understanding_with_self.py --turns 24 --out <private file>`: the same moments asked without the words, without them again, and with them. The switch goes off when the try with the words loses more standing claims than both others, by more than those two differ from each other. Else the turnover is the picture's own, and the switch stays.
+
+So the live count alone never turns it off: on 2026-12-25, with the switch off, it was already 10 of 86 claims, and 2 of 10 pictures had collapsed. (Orion found that the first rule, a fixed 15 of 100 or two alerts, was met before anything was switched on.)
+
+```sql
+WITH runs AS (
+  SELECT DISTINCT ON (id) coalesce(detail->>'version_id', detail->>'miss_id') AS id, coalesce(detail->>'self_shown', '') <> '' AS with_self
+  FROM substrate_durable_run_state
+  WHERE workflow = 'mind.understanding' AND coalesce(detail->>'version_id', detail->>'miss_id') IS NOT NULL
+  ORDER BY id, generated_at DESC),
+ended AS (
+  SELECT version_id AS id, created_at, claims_before, dropped_claims FROM understanding_version
+  UNION ALL  -- a run that ended every claim stored no picture
+  SELECT miss_id, created_at, claims_before, dropped_claims FROM understanding_miss
+  WHERE outcome NOT IN ('capped', 'skipped_presence_off')),
+seen AS (
+  SELECT r.with_self, e.claims_before AS n, row_number() OVER (PARTITION BY r.with_self ORDER BY e.created_at DESC) AS newest,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE d->>'reason' = 'not_returned') AS not_returned,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE d->>'reason' IN ('resolved', 'contradicted')) AS by_model,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE coalesce(d->>'merged', '') IN ('', 'false')) AS lost
+  FROM ended e JOIN runs r USING (id))
+SELECT with_self, count(*) AS runs, sum(n) AS standing_before, sum(not_returned) AS not_returned,
+       sum(by_model) AS ended_by_the_model, count(*) FILTER (WHERE n >= 3 AND lost >= 0.5 * n) AS collapsed
+FROM seen WHERE newest <= 20 GROUP BY 1
+```
+
+**A guard that has not fired.** `from_self`, `unsaid_name` and `no_event` can only fire on a picture made with the words, so `/understanding/health` shows 0 for them while the switch is off. `compare_understanding_with_self.py --standing` runs the first two over every claim that is stored, without a model. On 2026-12-25, over 33 claims: `from_self` 0, `unsaid_name` 0. Those claims were held against the answers of their time, which are all from before the story, so read it again once a story stands. `no_event` has no such count: the 9 claims the model had ended until then were stored without an event, because nothing asked for one (3 of the 9 reasons name one in passing). After the switch, a drop without an event can still be right: the event may stand on the claim that replaces it, or the drop answers a guess that went wrong.
 
 **Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
 

@@ -25,7 +25,7 @@ def ev(kind, label="", verdict=None, **payload):
 def test_understanding_kind_partition():
     assert ALLOWED_KINDS | EXCLUDED_KINDS == set(get_args(TemporalSourceKind))
     assert not ALLOWED_KINDS & EXCLUDED_KINDS
-    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (36, 18)
+    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (37, 18)
 
 
 @pytest.mark.parametrize("kind", sorted(ALLOWED_KINDS))
@@ -161,7 +161,7 @@ def test_label_dependent_kinds_cover_the_nineteen_of_the_spec():
     spec = set("""arousal_transition dream_day experiment_result faculty_status_changed goal_episode office_session
         prediction_surprise prime_thought reading_turn replica_thought retro_look retro_play reverie_question street_event
         finding_bet body_change_review personality_choice intention_close project_step""".split())
-    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding"} and spec <= LABEL_DEPENDENT_KINDS
+    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding", "expectation_result"} and spec <= LABEL_DEPENDENT_KINDS
 
 
 def test_contracts_refuse_empty_shells():

@@ -75,11 +75,11 @@ def test_a_record_with_no_words_says_why_and_never_its_id():
                 w.ENERGY_SQL: [{"id": "hecate:20261220T09", "host": "hecate", "hour_start": AT, "rest_wh": None, "above_rest_wh": 1.0}],
                 EVENTS_BY_ID_SQL: [event("gpu_wait:g"), event("visual_run:v"), event("chat_turn:t")]},
                M + "num", M + "gone", "energy_hour:hecate:20261220T09", "energy_hour:not-an-hour", "gpu_wait:g", "visual_run:v", "chat_turn:t",
-               "prior:9f3a2b7c", "graph_node:4", "made_up:1", "dream_hypothesis:h", "integration_measure:i", "act:none")
+               "prior:9f3a2b7c", "graph_node:4", "made_up:1", "dream_hypothesis:h", "feeling_transition:i", "act:none")
     assert {r: x.why for r, x in got.items()} == {
         M + "num": "no_content", M + "gone": "not_found", "energy_hour:hecate:20261220T09": "fields_missing", "energy_hour:not-an-hour": "not_found",
         "gpu_wait:g": "bookkeeping", "visual_run:v": "no_content", "chat_turn:t": "body_missing", "prior:9f3a2b7c": "no_name",
-        "graph_node:4": "only_in_the_graph", "made_up:1": "unknown_kind", "dream_hypothesis:h": "held", "integration_measure:i": "held",
+        "graph_node:4": "only_in_the_graph", "made_up:1": "unknown_kind", "dream_hypothesis:h": "held", "feeling_transition:i": "held",
         "act:none": "no_content"}
     assert not any(x.text for x in got.values())
 
@@ -104,9 +104,9 @@ def test_words_made_from_an_id_say_so():
 
 
 def test_a_held_kind_is_held_by_any_name():
-    got = read({w.ORGAN_SQL: [{"id": "choice_sitting", "n": 9, "at": AT}],
-                w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:choice_sitting", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
-               "organ:choice_sitting", "scout_look:s", "choice_sitting:x")
+    got = read({w.ORGAN_SQL: [{"id": "feeling_transition", "n": 9, "at": AT}],
+                w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:feeling_transition", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
+               "organ:feeling_transition", "scout_look:s", "feeling_transition:x")
     assert {x.why for x in got.values()} == {"held"}
 
 

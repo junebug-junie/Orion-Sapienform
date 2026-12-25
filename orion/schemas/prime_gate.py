@@ -25,7 +25,8 @@ PRIME_GATE_CURIOSITY_PATH = "/api/prime/gate/curiosity"
 
 GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
                     "undecided", "promise_left", "not_confirmed"]
-GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
+# starting: accepted, and waits for the GPU. working: it has the GPU.
+GateStep = Literal["starting", "waiting", "working", "needs_juniper", "did_not_work", "done", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
 # Not acts: a promise to Juniper that left what Orion holds (one email), and a concern that left with no decision (a row, no email).
 PROMISE, UNDECIDED = "promise", "undecided"

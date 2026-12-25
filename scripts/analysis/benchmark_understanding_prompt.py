@@ -290,7 +290,8 @@ def read_standing(conn: Any, previous: Sequence[Any], as_of: datetime) -> dict[s
 
 def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, Any],
            ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None],
-           runs: Optional[list[Run]] = None) -> list[Run]:
+           runs: Optional[list[Run]] = None,
+           concerns_of: Callable[[Mapping[str, Any], datetime], tuple[list[Concern], list[str], bool]] = concerns_at) -> list[Run]:
     """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing.
 
     ``runs``: the caller's list, filled as the chain goes, so a chain that stops half way still leaves its runs."""
@@ -301,7 +302,7 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
     for turn in turns:
         as_of = turn["ingested_at"]
         start = since or as_of - FIRST_WINDOW
-        concerns, held, known = concerns_at(state, as_of)
+        concerns, held, known = concerns_of(state, as_of)
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in conn.execute(ARC_SUBJECTS_SQL, {"ids": arcs}).fetchall()} if arcs else {}
         rows = conn.execute(WINDOW_EVENTS_SQL, {"since": start, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)}).fetchall()

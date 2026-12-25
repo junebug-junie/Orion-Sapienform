@@ -56,6 +56,15 @@ Findings of 7 days with a sentence: 120 of 310 connections, 14 of 14 gaps, 6 of 
 
 ## Tests
 
+After merging main with PR #5885 (Expecting) on 2026-12-25:
+
+```text
+orion/{exploration,understanding,expecting,temporal_self}, explorer role, benchmark: 1184 passed, 1 skipped, 2 failed on stale expectations; both fixed, test_words.py 26 passed
+orion-explorer: 164 passed. cortex-exec log test: 3 passed. orion-durable-runs: 2217 passed, 1 skipped
+```
+
+The two: `integration_measure` and `choice_sitting` are no longer held from readers since that test closed, so an explorer may now show their words too. The tests use a kind that is still held.
+
 Run on a throwaway Postgres 16, importing this worktree:
 
 - orion-explorer service: 164 passed. The planted eval passes.
@@ -127,7 +136,7 @@ A second agent reviewed these changes before the push. Six findings, all real. F
 True first: this is merged and both services run it. There is no migration and no grant to apply.
 
 1. `UNDERSTANDING_FINDINGS_ENABLED=true` in `services/orion-durable-runs/.env`, then restart orion-durable-runs. Nothing of Orion's reads Understanding on main today. Once another change lets Prime read it, a cited finding can reach Prime that way.
-2. `EXPLORER_WORDS_ENABLED=true` in `services/orion-explorer/.env`, then restart orion-explorer. It changes the picks only while `MODEL_CALL_EXPLORATION_SHARE` is above 0. Other picks lead to other findings, and those reach Prime's agenda. So decide first whether that may happen while attention test 2026-12-h is open.
+2. `EXPLORER_WORDS_ENABLED=true` in `services/orion-explorer/.env`, then restart orion-explorer. It changes the picks only while `MODEL_CALL_EXPLORATION_SHARE` is above 0. Other picks lead to other findings, and those reach Prime's agenda. The attention winner test that this had to wait for closed on 2026-12-24 (PR #5885).
 
 Off again: set it to `false` and restart. A claim that rests on a finding leaves the picture at the next run. Nothing has to be cleaned up.
 

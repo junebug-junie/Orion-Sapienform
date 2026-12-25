@@ -338,6 +338,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Expecting: used only when a stored guess carries no label of its own.
+    "expectation_result": lambda p: (f"a guess of mine at {float(p['stated_p']):.0%}, answered" if p.get("stated_p") is not None
+                                     else "a guess of mine, answered"),
     # Body-change Patch 3: used only when a stored brief event carries no label of its own. Never "noticed".
     "body_change_review": lambda p: (f"reviewed PR #{p['pr_number']}" if p.get("pr_number") is not None
                                      else "reviewed a PR"),
@@ -350,27 +353,18 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
-# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
-# winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after
+# issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-# integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
-# move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 
-# Kinds one reader is not shown yet; every other reader of the now sees them. choice_sitting (issue #5348, about 25 a day):
-#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS,
-#              orion-explorer's SKIP_KINDS and dig/organs.EXCLUDED_KINDS (the letter). tests/test_choice_sitting_hold.py fails when the
-#              test closes and a hold is still here.
-#   dream, memory, reverie  the same test: a day dream, a memory or a reverie's question made from them goes into Prime's catch-up.
-#              Painting and play still see them: a painting's experience carries only its theme, picked before it reads the now.
-#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
+# Kinds one reader is not shown yet; every other reader of the now sees them.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now, and it must see
+#              the same kinds of material on every day. So a kind that starts during the trial goes here too.
+# The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "prime": frozenset({"choice_sitting"}),
-    "dream": frozenset({"choice_sitting"}),
-    "memory": frozenset({"choice_sitting"}),
-    "reverie": frozenset({"choice_sitting"}),
-    "curiosity": frozenset({"choice_sitting"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result"}),
 }
 
 

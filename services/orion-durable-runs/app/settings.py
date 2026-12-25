@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while attention winner test 2026-12-c is open so Prime's frame stays identical;
-    # raise to 32 after readers deploy and test 2026-12-c closes (issue #5637).
+    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
+    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
@@ -420,13 +420,18 @@ class Settings(BaseSettings):
     # 20% of wants are a binding holdback arm (care 0, no (c)). Embeddings: PERSONALITY_EMBED_URL. "off" -> no
     # read, no term, decided exactly as before (kill switch).
     physiology_personality_values: str = Field("on", alias="PHYSIOLOGY_PERSONALITY_VALUES")
+    # Lets the picture rest on what the explorers found, said in the words of the stored things a finding is about (issue #5744). false:
+    # a finding supports no claim, and nothing is read for it. A claim that rests on one leaves the picture at the next run.
+    understanding_findings_enabled: bool = Field(False, alias="UNDERSTANDING_FINDINGS_ENABLED")
     # Understanding Step 1a (shadow, issue #5159; app/understanding_shadow.py): Orion's standing picture between chat turns, as
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
-    # Lets the picture rest on what the explorers found, said in the words of the stored things a finding is about (issue #5744). false:
-    # a finding supports no claim, and nothing is read for it. A claim that rests on one leaves the picture at the next run.
-    understanding_findings_enabled: bool = Field(False, alias="UNDERSTANDING_FINDINGS_ENABLED")
+    # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md; app/expecting_step.py): after a new picture Orion guesses
+    # what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it
+    # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
+    # and Prime's agenda gets no thread from it. The stored rows stay.
+    understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

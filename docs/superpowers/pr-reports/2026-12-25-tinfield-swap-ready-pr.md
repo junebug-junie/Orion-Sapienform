@@ -149,4 +149,8 @@ Nothing yet. A pull on athena rebuilds the services that use the changed files, 
 - Concern: Tinfield's real answers on Orion's steps are untested.
 - Mitigation: run `run_lane_replay.py` on both models, and one real curiosity run, reading, letter and Deep Thinker chat, before accepting it.
 
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5955
+
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

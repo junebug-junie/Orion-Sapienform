@@ -1,17 +1,12 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 784,
+  "metric_count": 786,
   "_last_change": {
-    "change_count": 7,
-    "high_severity_count": 1,
+    "change_count": 2,
+    "high_severity_count": 0,
     "changes": [
-      "high   semantics_changed metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling (meaning: \u2026ted copies. A merged cop\u2026 -> \u2026ted copies. vision_events of the body car's own view are no\u2026\u2026)",
-      "medium added metric://bus_channel/orion-body-roam/orion:body_roam:decision",
-      "medium added metric://bus_channel/orion-body-roam/orion:physical_body:roam:request",
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:operator_reply",
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:roam:segment",
-      "medium added metric://bus_channel/orion-body-runtime/orion:physical_body:roam:status",
-      "medium added metric://bus_channel/orion-hub/orion:physical_body:operator_request"
+      "medium added metric://bus_channel/orion-durable-runs/orion:memory:use_reading",
+      "medium added metric://bus_channel/orion-harness-governor/orion:dig:memory_hold"
     ]
   },
   "definitions": {

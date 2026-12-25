@@ -174,7 +174,8 @@ BodyLensV1:
   schema_version: body_lens.v1
   spec: LensSpecV1
   atlas_as_of: str
-  id_space: carried | member_hash
+  id_space: carried | member_hash | mixed
+  moments: [{at, id_space}]     # one id_space per source moment
   patch_level: 1
   wired: {labels, stale, born, gone, names}   # each false until that patch fills it
   nodes: [{id, rung, label, kind, status, cites, facts}]
@@ -254,7 +255,9 @@ The cache writer is a scheduled producer, not a side effect of Orion running `di
 Reminiscence already builds the live atlas once a day; a later patch can write the cache on
 that same rebuild, or on its own tick, and leave a receipt (`as_of`, success or UNREAD).
 Two days without a dig turn must not make the page look like a dead body. The page prints
-the cache `as_of`. A failed rebuild is UNREAD, not an empty body.
+the cache `as_of`. A failed rebuild is UNREAD, not an empty body. If the cache is older
+than 36 hours, the page still draws it, with a banner that it is not current. It never
+presents a stale cache as `now`.
 
 If the cache is missing or older than its stated clock, the page says so. It does not
 silently rebuild.
@@ -282,14 +285,35 @@ Join rules reuse reminiscence: a part present then and now keeps its id; a part 
 `gone`; a part only now is `born`. Organs match by carried id first.
 
 The organ-id ledger starts 2026-11-15T19:12Z. Snapshots from 2026-11-07 through 2026-11-14
-(eight days) have no carried ids. A lens for one moment has one `id_space`. The default
-scrubber starts at the first snapshot on or after 2026-11-15. Earlier snapshots stay
-readable as `id_space: member_hash`. A time join whose two moments sit in different id
-spaces is refused, naming both dates. A Jaccard bridge is not drawn as identity.
+(eight days) have no carried ids. Carried ids did not all settle that day: "substrate"
+kept changing member-hash ids through 2026-11-16, then held `organ:4f1db75dff`. After the
+cutover, ids can still change: "chat-history recall" was `organ:d31dd0433c` through
+2026-12-18 (11 members) and `organ:11040dada2` on 2026-12-25 (21 members); Jaccard of
+those two member sets is 0.524.
+
+Each source moment carries its own `id_space`. Carried vs member-hash cannot be told from
+the `organ:` + 10 hex shape alone (`member_hash` equals `organ_id` when nothing was
+carried). A moment is `carried` only when its organ ids are the carried ids for that
+atlas; otherwise `member_hash`. The lens-level `id_space` is that value for a one-moment
+lens, or `mixed` when a time join spans both.
+
+The default scrubber starts at the first snapshot on or after 2026-11-15. Earlier
+snapshots stay readable as `member_hash`. A time join of two `member_hash` moments, or of
+two `carried` moments, is allowed. A mixed join is refused, naming both dates.
+
+When two moments are both `carried` but an organ id changed, match by Jaccard ≥ 0.5 on
+members (the same rule as names and `body_diff`). A match prints as a labeled inferred
+match, with both ids and the overlap. It is not drawn as identity, and it is not
+`gone`+`born`. Below 0.5, the old id is `gone` and the new id is `born`, with `related`
+from `body_diff`.
 
 Organ split and merge reuse reminiscence `body_diff`: a gone organ carries `related` ids
-(where its parts went). The lens does not add a new lineage store. A node matched only by
-Jaccard, when that path is used, carries `facts.match = "jaccard"` and the overlap.
+(where its parts went). The lens does not add a new lineage store.
+
+Patch 1 `build_lens` **strips** `name` from snapshot organs. Snapshot lines carry Orion's
+organ names; those are ledger words. Patch 1 JSON holds ids only. Patch 5's Hub scrubber
+does not get names through the reminiscence receipt exceptions. Names on a past moment
+wait for Patch 4, and then the cache (or the snapshot reader) joins the partition test.
 
 Do not start a high-frequency atlas history in Patch 1. If daily snapshots prove too thin
 (no flows), a later patch may keep one full carried atlas JSON per day. That is a new file
@@ -463,6 +487,7 @@ Then, each a separate yes:
    for Inner Sky first.
 4. Names, capacities, portrait on the page; cache file added to the partition test.
 5. Time scrub over daily snapshots from 2026-11-15 on; earlier snapshots stay member-hash.
+   Snapshot `name` fields stay stripped until Patch 4.
 6. Full-atlas daily keep, only if the flows rung needs history.
 
 Do not start Patch 1 until Juniper asks to build.

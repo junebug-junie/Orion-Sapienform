@@ -1,6 +1,6 @@
 # Durable-runs boot from a run list
 
-Status: BUILDING on this branch. Architecture A. Live boot time stays UNVERIFIED until Juniper deploys.
+Status: BUILT on this branch. Architecture A. Live boot time stays UNVERIFIED until Juniper deploys.
 
 Issue: issue #5903.
 

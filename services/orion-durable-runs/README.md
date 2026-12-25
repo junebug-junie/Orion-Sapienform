@@ -27,9 +27,12 @@ Hub tick (scheduling, material, worldview, prompt)
 
 - A thread is unfinished when the compiled graph's state snapshot still has a
   `next` node, or a step whose results are saved while the checkpoint after it is not
-  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
-  every such thread with `None` input; LangGraph continues from the next node with
-  every earlier node's result intact.
+  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again.
+  Unadmitted unfinished ids live in `durable_runner_open_runs` (`terminal IS NULL`).
+  GPU-booked unfinished ids live in `durable_admission_runs`. On boot and every
+  `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner opens those ids only and re-invokes
+  each with `None` input; LangGraph continues from the next node with every earlier
+  node's result intact. Boot does not list `public.checkpoints` (issue #5903).
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC
   subprocess. A restart mid-turn re-issues the turn (same `run_id`, `attempt+1`).
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
@@ -48,22 +51,19 @@ checkpoint (`alist(None)`): the listing read 53.8k checkpoints in
 hashes every blob the thread ever wrote (5,321 rows to return 10). While it ran, temporal_self's
 own checkpoint read waited on that lock.
 
-Since issue #5219 the sweep (every `DURABLE_RUNS_RESUME_SWEEP_SEC`) lists only each thread's newest
-checkpoint id in SQL, and reads a checkpoint only when that id moved since the last sweep. The full listing
-froze the whole service for about 19 s each time.
+Since issue #5219 the sweep stopped listing every checkpoint of every thread. Since issue #5903 it does
+not list checkpoint threads at all: it reads `durable_runner_open_runs` where `terminal IS NULL` and
+opens those run ids. GPU-booked unfinished work is `durable_admission_runs`, not this list.
 
-After a deploy, read two `durable_run_sweep_window` lines: `took_s` (90 to 144 before issue #5219), `list_ms` (the
-id query on the live table), `threads`, and `moved` (checkpoints read). `moved` stays above 0 while `temporal_self`
-writes; at 0 for an hour the sweep's memory is wrong. To see the query's plan, run `EXPLAIN (ANALYZE, BUFFERS)` on
-`NEWEST_CHECKPOINTS_SQL` as a role that may read `checkpoints` (`orion_durable_runs`; `orion_readonly` may not).
-`GET /runs/unfinished` lists only what this sweep drives, not admitted runs, and answers 503 when it cannot say.
+After a deploy, read two `durable_run_sweep_window` lines: `took_s`, `list_ms` (the open-run list query),
+`listed`, and `unfinished`. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
+and answers 503 when it cannot say.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its
 pending writes, and the blob each channel's newest version points at. It deletes older checkpoints,
 their writes, and superseded channel versions. Nothing at or above the newest is touched, so a
 writer racing it is safe. Durable-runs never reads history (no `aget_state_history`).
-The sweep reads by `checkpoint_id`, but only the newest id it has just listed; if that row is gone, the
-thread moved and the next sweep reads its new one.
+Resume opens a checkpoint by run id. It does not list newest ids across `public.checkpoints`.
 
 - In-service: `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE` = `off` | `dry_run` (shipped) | `apply`, every
   `DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC` (3600), first pass 5 min after boot, on its own
@@ -72,8 +72,9 @@ thread moved and the next sweep reads its new one.
 - By hand: `docker exec orion-athena-durable-runs python /app/scripts/prune_checkpoints.py`
   (dry run; `--apply` deletes; `--thread-prefix temporal_self:` limits it; `--json`).
 - Only the `public` checkpoint tables (durable-runs). The GPU pool's `gpu_pool` schema is not covered.
-- It never deletes whole threads: a finished run keeps one checkpoint, so the sweep still grows with
-  the number of threads (follow-up: drop terminal threads older than `DURABLE_RUNS_MAX_AGE_HOURS`).
+- It never deletes whole threads: a finished run keeps one checkpoint. The resume sweep no longer
+  grows with that count, because it reads the open-run list. Dropping finished threads still needs
+  a separate yes.
 - Repo-wide readers of older history: `orion/memory/referents/backfill.py` (now falls back to the
   newest checkpoint's `answer_text`). A `DeltaChannel` (`add_messages`) in any durable-runs graph
   would be truncated; `tests/test_checkpoint_prune.py` fails if one appears.

@@ -134,7 +134,8 @@ def test_unadmitted_unfinished_run_resumes_from_the_short_list(monkeypatch) -> N
         counts = await runner.resume_unfinished()
         await _settle(runner)
         assert counts["resumed"] == 1
-        assert world.calls.count("journal") == 2
+        # FINISHED journals once; STUCK fails journal once, then journals on resume.
+        assert world.calls.count("journal") == 3
         opened = set(reads)
         assert STUCK in opened
         assert not (opened & set(noise))
@@ -174,7 +175,10 @@ def test_lifespan_does_not_await_a_checkpoint_sweep() -> None:
     import app.main as main_mod
 
     source = inspect.getsource(main_mod.lifespan)
-    assert "await runner.resume_unfinished()" not in source
+    # Resume still runs, but as a background task. Lifespan must not await it before serving.
+    assert "async def _resume_on_boot" in source
+    assert source.index("async def _resume_on_boot") < source.index("await runner.resume_unfinished()")
+    assert "asyncio.create_task(_resume_on_boot()" in source
     # Admission still starts; GPU-booked unfinished work is list_pending, not the sweep.
     assert "admission.run" in source or "_admission_task" in source
 
@@ -228,10 +232,7 @@ def test_a_run_that_died_between_two_saves_is_still_on_the_short_list(monkeypatc
         saver, world = _StopsBetween("harness_turn"), _World()
         runner, _events = gap_runner(monkeypatch, saver, world)
         await _drive_into_the_gap(runner, saver)
-        open_runs = getattr(runner, "_open_runs", None)
         runner, _events, world = await _killed_there(monkeypatch, runner, saver)
-        if open_runs is not None and hasattr(runner, "_open_runs"):
-            runner._open_runs = open_runs
         listed = await runner.unfinished_threads()
         assert [t for t, *_ in listed] == [RUN]
         assert (await runner.resume_unfinished())["resumed"] == 1

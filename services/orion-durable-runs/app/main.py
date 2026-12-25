@@ -920,13 +920,25 @@ async def lifespan(app: FastAPI):
             await admission.store.list_pending(limit=1)
             await admission.store.pending_outbox(limit=1)
             commissions = admission.commissions()
+            # GPU-booked unfinished work is durable_admission_runs.terminal IS NULL.
+            # Start reconcile now so a restart does not wait on the rest of lifespan.
+            _stop.clear()
+            _admission_task = asyncio.create_task(admission.run(_stop))
+        else:
+            _stop.clear()
+        # Fail startup if the unadmitted open-run list is missing. Never fall back to a checkpoint walk.
+        open_runs = getattr(runner, "_open_runs", None)
+        if open_runs is not None:
+            await open_runs.ensure_ready()
         if _settings.resume_on_boot:
-            try:
-                counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
-            except Exception:  # noqa: BLE001
-                logger.exception("durable_runs_resume_on_boot_failed")
-        _stop.clear()
+            async def _resume_on_boot() -> None:
+                try:
+                    counts = await runner.resume_unfinished()
+                    logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
+                except Exception:  # noqa: BLE001
+                    logger.exception("durable_runs_resume_on_boot_failed")
+
+            asyncio.create_task(_resume_on_boot(), name="durable-runs-resume-on-boot")
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
         # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
         # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
@@ -1076,7 +1088,6 @@ async def lifespan(app: FastAPI):
                 }
                 _core_pages_task = asyncio.create_task(run_folders_forever(list(core_pages.values()), _stop))
         if admission is not None:
-            _admission_task = asyncio.create_task(admission.run(_stop))
             if _settings.memory_episode_writer_enabled:
                 from app.episode_distill_reconcile import run_reconcile_loop
 
@@ -2662,8 +2673,8 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
-# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
-# takes longer; what it has read is kept, so asking again gets further.
+# Longest a caller waits for GET /runs/unfinished. The open-run list is short; a wait this long means the
+# list or a listed checkpoint could not be read.
 UNFINISHED_WAIT_SEC = 10.0
 
 
@@ -2676,7 +2687,7 @@ async def unfinished() -> dict[str, Any]:
     try:
         threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
     except asyncio.TimeoutError:
-        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+        raise HTTPException(503, "still reading unfinished runs: this does not say whether anything is unfinished; "
                                  "try again") from None
     return {
         "threads": [

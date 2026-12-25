@@ -283,7 +283,7 @@
         answer("wrong", { kind: "other", name: input.value });
       });
       box.appendChild(form);
-      box.appendChild(el(doc, "p", "quiet", "A name you type here is kept with your answer only. Orion is told that it was not " + c.name + ", not who it was."));
+      box.appendChild(el(doc, "p", "quiet", "A name you type here is added to your people list, and Orion may be told it was them. Start every word of a name with a capital. Anything else, like “mail carrier”, stays with your answer: Orion is told only that it was not " + c.name + "."));
       box.appendChild(button("wide", "I don't know them", function () { answer("wrong", { kind: "stranger" }); }, "stranger"));
       box.appendChild(button("wide", "Back", function () { picking = false; card(); }, "back"));
       return box;
@@ -308,6 +308,7 @@
       return run(async function () {
         const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", { verdict: verdict, who: who });
         c.answered = true;
+        people = got.people || people;      // a name she just typed is a button from now on
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
         const stale = cards.some(function (x) { return x.answered !== got.answered_ids.includes(x.check_id); });
         if (stale) take(await load(sitting.sitting_id));   // cards were answered or undone on another device

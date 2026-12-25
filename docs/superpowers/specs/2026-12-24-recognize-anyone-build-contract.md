@@ -48,7 +48,10 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
 - **Going on with a sitting** names that sitting. If it was finished on another device, the page shows its result and nothing new is picked.
 - **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`); that does not make a laptop picture live
   past its 30 days. "wrong" makes them not that person's
-  (`visit_wrong`), and the person's she picked from the list. Undo takes them back at the next person-model pass. A name she typed teaches only the "not".
+  (`visit_wrong`), and the person's she picked or typed. Undo takes them back at the next person-model pass.
+- **A name she types** (Juniper's yes, 2026-12-25) makes a `person` row, the one a camera card would make, and Orion reads the name in the
+  correction. Only when every word starts with a capital: the check that keeps private names off GitHub knows no other. "mail carrier" stays
+  on her answer, Orion hears "somebody else", and it teaches only the "not". Taken back, the row stays but no list shows it.
 - **Past visits are decided again** when the albums grow (up to 14 days back), only while the belief is silent and not picked for a sitting. So the
   order of the deploy and the backfills does not matter for them. A belief decided over an hour after its visit was never told.
 - **An answer** sets `verdict`, `true_label`, `answered_at`. `wrong` also writes one `vision_name_correction` row. Changing the answer back sets `withdrawn_at`.

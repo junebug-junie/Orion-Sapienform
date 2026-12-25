@@ -214,7 +214,7 @@ GRANT SELECT, INSERT, UPDATE ON public.orion_session_thread TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.orion_session_turn TO orion_hub;
 GRANT SELECT ON public.orion_turn_step TO orion_hub;
 GRANT SELECT ON public.orion_want_event TO orion_hub;
-GRANT SELECT, UPDATE ON public.person TO orion_hub;
+GRANT SELECT, INSERT, UPDATE ON public.person TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.person_fact TO orion_hub;
 GRANT SELECT ON public.person_link TO orion_hub;
 GRANT SELECT ON public.personality_choice TO orion_hub;

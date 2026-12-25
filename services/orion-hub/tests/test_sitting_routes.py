@@ -377,7 +377,7 @@ def test_the_page_cannot_tell_the_two_kinds_of_card_apart() -> None:
         assert got["people"] == [{"person_id": "p-ana", "name": "Ana"}, {"person_id": "p-bo", "name": "Bo"}]
         # An answer tells nothing either, and neither does the result before the end.
         r = (await client.post(f"/api/sitting/checks/{got['cards'][0]['check_id']}/answer", json={"verdict": "right"})).json()
-        assert set(r) == {"ok", "sitting_id", "total", "answered", "last_answered", "answered_ids"}
+        assert set(r) == {"ok", "sitting_id", "total", "answered", "last_answered", "answered_ids", "people"} and r["people"] == got["people"]
         assert r["answered_ids"] == [got["cards"][0]["check_id"]]
         r = await client.get(f"/api/sitting/{got['sitting_id']}/result")
         assert (r.status_code, r.json()["detail"]) == (409, "sitting_not_finished")
@@ -467,28 +467,81 @@ def test_answers_corrections_and_undo() -> None:
 
 
 @needs_pg
-def test_a_typed_name_stays_on_her_answer_only(caplog) -> None:
+def test_a_typed_name_makes_a_person_and_reaches_orion(caplog) -> None:
+    """The row is the one a camera card would make, so naming them on a camera later joins it (orion/person_model/record.py)."""
+    from orion.person_model.record import minted_person_id
+    from orion.situational.face_names import corrections_line
+    from scripts import people_routes
+
+    async def body(pool, client):
+        await _people(pool)
+        for i in range(2):
+            await _belief(pool, "Ana", shadow=False, at=T0 + timedelta(minutes=i))
+        one, two = (c["check_id"] for c in (await _start(client))["cards"])
+
+        async def typed(cid, name):
+            r = await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": name}})
+            assert r.status_code == 200, r.text
+            told = await pool.fetchval("SELECT true_label FROM vision_name_correction WHERE check_id = $1 AND withdrawn_at IS NULL", cid)
+            assert await pool.fetchval("SELECT true_label FROM vision_belief_check WHERE check_id = $1", cid) is not None
+            return told, [p["name"] for p in r.json()["people"]]
+
+        async def shown():
+            return [r["display_name"] for r in await pool.fetch(people_routes._LIST_SQL, 50)]
+
+        assert await typed(one, "  Zelda   Quux ") == ("Zelda Quux", ["Ana", "Bo", "Zelda Quux"])
+        row = await pool.fetchrow("SELECT person_id, role, status FROM person WHERE display_name = 'Zelda Quux'")
+        assert tuple(row) == (minted_person_id("zelda quux"), "other", "active") and "Zelda Quux" in await shown()
+        read = await pool.fetch("SELECT said_label, true_label, stream_id, seen_at FROM vision_name_correction WHERE withdrawn_at IS NULL")
+        assert "took somebody for Ana. Juniper says it was Zelda Quux" in corrections_line(read, T0, timezone.utc)
+        # The same person again, other spelling: one row, and the name as it is in the list.
+        assert (await typed(two, "zelda quüx"))[0] == "Zelda Quux"
+        assert await pool.fetchval("SELECT count(*) FROM person WHERE display_name ILIKE 'zelda%'") == 1
+        # Taken back everywhere: nobody is offered a typo. Typed again, they are back.
+        for cid in (one, two):
+            await client.post(f"/api/sitting/checks/{cid}/undo")
+        assert "Zelda Quux" not in [p["name"] for p in (await client.post("/api/sitting/start")).json()["people"]] + await shown()
+        assert await typed(one, "Zelda Quux") == ("Zelda Quux", ["Ana", "Bo", "Zelda Quux"])
+        assert "Zelda" not in caplog.text
+        # Typing somebody who is in the list is the same as picking them, and an animal is no new person.
+        assert (await typed(one, "bo"))[0] == "Bo"
+        before = await pool.fetchval("SELECT count(*) FROM person")
+        assert (await typed(one, "Rex"))[0] == "Rex" and await pool.fetchval("SELECT count(*) FROM person") == before
+
+    caplog.set_level("INFO")
+    _run(body)
+
+
+@needs_pg
+@pytest.mark.parametrize("name", ["zelda quux", "Zelda quux", "mail carrier", "Orion"])
+def test_a_name_the_github_check_would_not_know_stays_on_her_answer(name) -> None:
+    from orion.privacy.public_text import holds_name, name_hashes
+
+    assert not holds_name(f"I saw {name} today", set(), name_hashes([name]))      # the check itself, not a copy of its rule
+
     async def body(pool, client):
         await _people(pool)
         await _belief(pool, "Ana", shadow=False)
         cid = (await _start(client))["cards"][0]["check_id"]
-        r = await client.post(f"/api/sitting/checks/{cid}/answer",
-                              json={"verdict": "wrong", "who": {"kind": "other", "name": "  Zelda   Quux "}})
-        assert r.status_code == 200
-        assert await pool.fetchval("SELECT true_label FROM vision_belief_check") == "Zelda Quux"
+        before = await pool.fetchval("SELECT count(*) FROM person")
+        r = await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": name}})
+        assert r.status_code == 200 and [p["name"] for p in r.json()["people"]] == ["Ana", "Bo"]
+        assert await pool.fetchval("SELECT true_label FROM vision_belief_check") == name
         assert await pool.fetchval("SELECT true_label FROM vision_name_correction") is None
-        result = await client.get(f"/api/sitting/{r.json()['sitting_id']}/result")
-        await client.post(f"/api/sitting/checks/{cid}/undo")
-        await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": "Zelda Quux"}})
-        await _belief(pool, "Bo")
-        for text in (r.text, result.text, (await client.get("/api/sitting")).text, (await client.post("/api/sitting/start")).text,
-                     caplog.text):
-            assert "Zelda" not in text
-        # Typing somebody who is in the list is the same as picking them.
-        await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": "bo"}})
-        assert await pool.fetchval("SELECT true_label FROM vision_name_correction WHERE withdrawn_at IS NULL") == "Bo"
+        assert await pool.fetchval("SELECT count(*) FROM person") == before
 
-    caplog.set_level("INFO")
+    _run(body)
+
+
+@needs_pg
+def test_a_refused_name_leaves_no_person_behind() -> None:
+    async def body(pool, client):
+        await _belief(pool, "Zelda Quux")                                    # a name with no person row
+        cid = (await _start(client))["cards"][0]["check_id"]
+        r = await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": "Zelda Quux"}})
+        assert (r.status_code, r.json()["detail"]) == (422, "that_is_who_orion_said")
+        assert await pool.fetchval("SELECT count(*) FROM person") == 0
+
     _run(body)
 
 

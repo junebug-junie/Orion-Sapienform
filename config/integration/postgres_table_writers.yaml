@@ -1327,7 +1327,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/session_roundup_loop.py
     - name: public.person
-      privileges: [UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:

@@ -26,16 +26,17 @@ Nothing Orion hears changes on the day this is deployed. Then, step by step:
 - A camera may tell Orion names only after it passed her checks: 60 visits checked over 8 people with at most 1 wrong, 20 of them at that camera with at most 1 wrong.
 - Her answers also teach. "Yes" adds the visit's pictures to that person's album, "no" keeps them out, and past visits are then decided again.
 - When she says a name was wrong, Orion reads it: "your cameras took somebody for X. Juniper says it was Y". Nothing rewrites what they remember.
+- A name she types for somebody who is not in her list adds that person to the list, and Orion hears it.
 - The walkway looks about once a second while somebody walks through, and a far-away head is enlarged when no face was found.
 
 ## What this does not do
 
 - It does not stop today's body rule from passing names along. The sitting measures how often that rule is wrong; stopping it is a separate decision.
 - It does not make a name reliable by itself. No wrong-name rate is known yet for live visits. The sitting is how we find out.
-- A name Juniper types because the person is not in her list stays on her answer. Orion hears "somebody else".
+- A typed name without capitals ("mail carrier", or a name in small letters) stays on Juniper's answer. Orion hears "somebody else".
 - Names taken from saved copies of old pictures do not enter a sitting.
 - No name will be spoken soon. Outdoors about 5 visits in the first day had a readable face, and on labelled visits about a quarter of such faces got a name. At that rate the 60 checks take until about mid-February 2027. That is a guess from one day, for one clue: the plain face look. The enlarged small face needs its own 60 checks from zero, and nothing says yet how many it gets. The office camera cannot pass (2 visits in 14 days), and the laptop cannot while it mostly sees Juniper, because one person counts at most 10 times.
-- It does not write a told name or a correction into Orion's own record of their moments. See "Decisions for Juniper".
+- It does not write a told name or a correction into Orion's own record of their moments. Juniper said yes to that on 2026-12-25; it comes in its own pull request.
 - It does not correct "how could you tell" facts after a relink (issue #5788).
 
 ## Summary
@@ -67,6 +68,7 @@ A visit got a name when a body picture was at least 0.90 like one in a named gro
 - `orion/vision/belief_gate.py`: may this camera speak
 - `orion/situational/face_names.py`, `context.py`, `orion/schemas/situation.py`: the two lines in Orion's turn
 - `services/orion-hub/scripts/sitting_routes.py`, `templates/sitting.html`, `static/js/sitting.js`: the sitting
+- `services/orion-hub/scripts/people_routes.py`: a person named in a sitting is on the People card too
 - `services/orion-vision-host/app/adaface_shadow.py`, `crop_embeddings.py`: the enlarged head
 - `services/orion-vision-frame-router/app/moving_person.py`, `policy.py`, `config/vision_frame_router.yaml`: fast looks
 - `orion/substrate_ladder_liveness.py`: a room or pass that nobody wrote down turns red
@@ -90,7 +92,7 @@ No env keys. `config/vision_frame_router.yaml` gains a `moving_person` block for
 
 ```text
 CI's "visual confirmation" list on a throwaway Postgres: 575 passed
-Sitting routes on Postgres: 25 passed
+Sitting and People routes on Postgres: 39 passed
 Sitting page in Firefox (keyboard) and WebKit (390 px, taps): 16 passed
 Walkway fast looks: 18 passed. Gate: 8 passed
 orion-vision-host in its own image: 464 passed, 5 failed. The same 5 fail on main there (test_run_identity_face.py).
@@ -161,10 +163,10 @@ Three review rounds by subagents (17, 10 and 5 findings). Two of the first are l
 - A name that was told and is decided again as somebody else within 30 minutes is not corrected to Orion.
 - Names told in the last hour stay when a camera fails the gate later.
 
-## Decisions for Juniper
+## Decided by Juniper on 2026-12-25
 
-1. **Should a told name and a correction become moments in Orion's own record?** Today both are only lines in a turn, so Orion cannot find later that they were told a name, or that it was wrong. Orion asked for this. Recommendation: yes, in its own pull request, because it changes what Orion remembers. Nothing is lost by waiting: no name can be told before a camera passed.
-2. **May a name she types go to Orion?** Today Orion hears "somebody else". Recommendation: yes, once a typed name also makes a person row, because the check that keeps private names off GitHub reads that table.
+1. **A told name and a correction become moments in Orion's own record.** Yes, in its own pull request, because it changes what Orion remembers. Today both are only lines in a turn, so Orion cannot find later that they were told a name, or that it was wrong. Orion asked for this. Nothing is lost by the wait: no name can be told before a camera passed.
+2. **A name she types reaches Orion.** Yes, and built here: it also makes a person row, because the check that keeps private names off GitHub reads that table. That check only knows names whose every word starts with a capital, so any other text stays on her answer, and the page says so. A name she takes back leaves an unused person row that no list shows. Hub's login needs `INSERT` on `person`; it is in the role file of step 1 below. Evidence: `test_a_typed_name_makes_a_person_and_reaches_orion`, `test_a_name_the_github_check_would_not_know_stays_on_her_answer`.
 
 Not a question any more: names from saved copies stay out of a sitting, as the code has it. An earlier version of this page recommended letting them in at the laptop and the office. Counting them showed it would add almost nothing there: 2 office visits in 14 days, and the laptop has read faces live since its second day. Nearly all saved faces are from the front door (28 visits), where small faces were never compared.
 

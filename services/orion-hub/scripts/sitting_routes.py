@@ -22,8 +22,10 @@ GitHub knows only that table.
 
 **Blind.** The page never learns which of the two a card is. Card order is the random check_id.
 
-**A name she types** that is not in the list stays on her check row. It is not sent back to a page, not logged, and not in the
-correction Orion reads: that one then says only that the name was wrong.
+**A name she types** that is not in the list makes a ``person`` row (Juniper, 2026-12-25), the same one a camera card would make, and
+Orion reads it in the correction. Only a name the check for GitHub would know from that row: every word with a capital. Anything else
+("mail carrier", a name in small letters) stays on her check row, and the correction says only that the name was wrong. Taken back, the
+row stays, but no list shows it any more. A typed name is never logged.
 """
 
 from __future__ import annotations
@@ -40,9 +42,12 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from orion.person_model.record import minted_person_id, name_key
+from orion.privacy.public_text import name_hashes
 from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
+from scripts.people_routes import SAID_IN_A_SITTING
 
 try:
     from asyncpg.exceptions import InsufficientPrivilegeError as _NoAccess
@@ -142,11 +147,17 @@ WITH shown AS (
 )
 SELECT check_id, ref FROM numbered WHERE n = 0 OR n * want / total <> (n - 1) * want / total ORDER BY check_id, kind, at, ref
 """
-_KNOWN_PEOPLE_SQL = """
-SELECT person_id, display_name AS name FROM person
-WHERE status = 'active' AND merged_into IS NULL AND role NOT IN ('self', 'animal') ORDER BY lower(display_name), person_id
+# A name left with nothing that points at it (a typo she took back) is not offered, as on the People page.
+_KNOWN_PEOPLE_SQL = f"""
+SELECT p.person_id, p.display_name AS name FROM person p
+WHERE p.status = 'active' AND p.merged_into IS NULL AND p.role NOT IN ('self', 'animal') AND (p.person_id NOT LIKE 'person-%'
+    OR EXISTS (SELECT 1 FROM person_link l WHERE l.person_id = p.person_id AND l.revoked_at IS NULL)
+    OR EXISTS (SELECT 1 FROM person_fact f WHERE f.person_id = p.person_id AND f.removed_at IS NULL)
+    OR EXISTS (SELECT 1 FROM person m WHERE m.merged_into = p.person_id) OR {SAID_IN_A_SITTING})
+ORDER BY lower(p.display_name), p.person_id
 """
-# Whom a name in her list means, also through "same person as".
+_EVERYBODY_SQL = "SELECT person_id, display_name, role, merged_into FROM person"
+# Whom the name on a card means, also through "same person as".
 _PERSON_OF_NAME_SQL = """
 SELECT coalesce(merged_into, person_id) FROM person
 WHERE lower(btrim(display_name)) = lower(btrim($1)) AND role NOT IN ('self', 'animal')
@@ -341,8 +352,21 @@ def camera_words(stream_id: str) -> str:
     return CAMERAS.get(stream_id, stream_id)
 
 
+async def _typed(conn: Any, name: str) -> tuple[set[str], bool]:
+    """(whom in her list the typed name means, may Orion read it). Makes the person row when nobody has that name yet: in
+    the caller's transaction, so an answer that is refused leaves no row."""
+    key = name_key(name)
+    same = [r for r in await conn.fetch(_EVERYBODY_SQL) if name_key(r["display_name"]) == key]
+    guarded = bool(key and name_hashes([name]))
+    if guarded and not same:
+        await conn.execute("INSERT INTO person (person_id, display_name) VALUES ($1, $2) ON CONFLICT (person_id) DO NOTHING",
+                           minted_person_id(key), name)
+        logger.info("sitting_person_added person_id=%s", minted_person_id(key))
+    return {r["merged_into"] or r["person_id"] for r in same if r["role"] not in ("self", "animal")}, guarded
+
+
 async def _who_it_was(conn: Any, said: str, who: Optional[Who]) -> tuple[Optional[str], Optional[str]]:
-    """(her answer, what Orion may read of it). A typed name is the first and not the second."""
+    """(her answer, what Orion may read of it). They differ only for a typed name the check for GitHub would not know."""
     if who is None:
         raise HTTPException(status_code=422, detail="who_missing")
     if who.kind == "stranger":
@@ -350,19 +374,19 @@ async def _who_it_was(conn: Any, said: str, who: Optional[Who]) -> tuple[Optiona
     known = {r["person_id"]: r["name"] for r in await conn.fetch(_KNOWN_PEOPLE_SQL)}
     said_ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, said)}
     person_id = who.person_id
-    typed = ""
+    typed, guarded = "", True
     if who.kind == "other":
         typed = ask_routes.clean_name(who.name)
         if not typed:
             raise HTTPException(status_code=422, detail="name_empty")
-        # She typed somebody who is in the list after all.
-        ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, typed)} & set(known)
+        ids, guarded = await _typed(conn, typed)
+        ids &= set(known)      # she typed somebody who is in the list after all
         person_id = ids.pop() if len(ids) == 1 else ""
     elif person_id not in known:
         raise HTTPException(status_code=422, detail="person_not_known")
-    if person_id in said_ids or (typed or known[person_id]).casefold() == said.strip().casefold():
+    if person_id in said_ids or (known[person_id] if person_id else typed).casefold() == said.strip().casefold():
         raise HTTPException(status_code=422, detail="that_is_who_orion_said")
-    return (known[person_id], known[person_id]) if person_id else (typed, None)
+    return (known[person_id], known[person_id]) if person_id else (typed, typed if guarded else None)
 
 
 async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:
@@ -393,6 +417,7 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                             "was_told, seen_at, corrected_at) SELECT $2, check_id, stream_id, said_label, $3, was_told, seen_at, now() "
                             "FROM vision_belief_check WHERE check_id = $1", check_id, uuid.uuid4().hex, told)
                 progress = await _progress(conn, k["sitting_id"])
+                people = [dict(r) for r in await conn.fetch(_KNOWN_PEOPLE_SQL)]      # a typed name is in the list from the next card on
                 # Which cards, not how many: the page sees that another device answered one and took one back.
                 ids = await conn.fetchval("SELECT array_agg(check_id) FILTER (WHERE verdict IS NOT NULL) FROM vision_belief_check "
                                           "WHERE sitting_id = $1", k["sitting_id"])
@@ -401,7 +426,7 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
     except Exception as exc:
         _fail(exc)
     logger.info("sitting_answer check_id=%s verdict=%s answered=%d total=%d", check_id, verdict, progress["answered"], progress["total"])
-    return {"ok": True, **progress, "answered_ids": ids or []}
+    return {"ok": True, **progress, "answered_ids": ids or [], "people": people}
 
 
 @router.post("/api/sitting/checks/{check_id}/answer")

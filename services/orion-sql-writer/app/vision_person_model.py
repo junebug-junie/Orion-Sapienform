@@ -931,7 +931,7 @@ def desired_exemplars(conn, tz: ZoneInfo, picture_same: bool = True) -> Tuple[Li
 def _visit_answer_rows(conn, names: Dict[str, str]) -> List[dict]:
     """Her answers in the sitting: "right" says every picture of that visit is the person; "wrong" says none is, and all are
     whoever she picked from the list. Taken back or changed, the rows are no longer implied and the reconcile revokes them.
-    A name she typed teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion."""
+    A typed name with no person row teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion."""
     from sqlalchemy import text
 
     if not conn.execute(text("SELECT to_regclass('vision_belief_check') IS NOT NULL")).scalar():

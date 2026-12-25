@@ -25,6 +25,7 @@ class Api:
                        "pictures": [f"thumb:{i * 10 + k:064x}" for k in range(1, 7)], "answered": False} for i in range(n)]
         self.posts: list[tuple[str, dict]] = []
         self.started = False
+        self.people = [{"person_id": "p-ana", "name": "Ana <b>x</b>"}, {"person_id": "p-bo", "name": "Bo"}]
         self.order: list[str] = []     # answered cards, oldest first
         self.fail_next = False
         self.new_sittings = 0
@@ -58,16 +59,18 @@ class Api:
                     not self.started or self.progress()["answered"] == len(self.cards)):
                 self.new_sittings += 1
             self.started = True
-            return send({"ok": True, **self.progress(), "cards": self.cards, "people": [
-                {"person_id": "p-ana", "name": "Ana <b>x</b>"}, {"person_id": "p-bo", "name": "Bo"}]})
+            return send({"ok": True, **self.progress(), "cards": self.cards, "people": self.people})
         m = re.fullmatch(r"/api/sitting/checks/([0-9a-f]{32})/(answer|undo)", path)
         if m:
             if self.fail_next:
                 self.fail_next = False
                 return send({"detail": "ask_store_unavailable"}, 503)
             self.posts.append((m.group(2), route.request.post_data_json))
+            who = (route.request.post_data_json or {}).get("who") or {}
+            if who.get("kind") == "other":
+                self.people = [*self.people, {"person_id": "p-new", "name": who["name"]}]
             self.elsewhere([c["check_id"] for c in self.cards].index(m.group(1)), m.group(2) == "answer")
-            return send({"ok": True, **self.progress(), "answered_ids": self.order})
+            return send({"ok": True, **self.progress(), "answered_ids": self.order, "people": self.people})
         if path == "/api/sitting/s1/result":
             self.before_result()
             if self.progress()["answered"] < len(self.cards):
@@ -169,6 +172,11 @@ def test_a_whole_sitting(opened):
     press("unsure")
     expect(count).to_have_text("4 of 4")
 
+    # The name she typed is a button from the next card on, without a reload.
+    press("wrong")
+    assert page.locator("[data-action=person]").all_text_contents() == ["Bo", "Yuna Tun"]
+    page.locator("[data-action=back]").click()
+
     # Leave and come back, with one picture gone since.
     api.cards[3]["pictures"][0] = "thumb:" + GONE
     page.reload()
@@ -178,7 +186,7 @@ def test_a_whole_sitting(opened):
     expect(page.locator(".pictures img")).to_have_count(5)
     press("wrong")
     page.wait_for_timeout(SETTLE)
-    page.locator("[data-action=person]").click()
+    page.locator("[data-action=person]").first.click()
 
     # The end: per camera, and whether it passed.
     expect(root).to_contain_text("You checked 4 visits.")

@@ -153,6 +153,15 @@ def test_waiting_inputs_deleted_by_the_engine_recovery_only_warn(tmp_path, proce
             town.check_same_moment(tmp_path / "a.zip", log=log)
 
 
+def test_an_engine_ahead_of_the_last_input_is_refused_even_when_the_counter_agrees(tmp_path):
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
+        z.writestr("inputs/documents.jsonl", '{"engineId": "g", "number": 8.0}\n')
+        z.writestr("inputCounters/documents.jsonl", '{"engineId": "g", "nextNumber": 9.0}\n')
+        z.writestr("engines/documents.jsonl", '{"_id": "g", "processedInputNumber": 9.0}\n')
+    with pytest.raises(RuntimeError, match="already processed number 9"):
+        town.check_same_moment(tmp_path / "a.zip", log=[])
+
+
 @pytest.mark.parametrize("numbers, following, embedding, refused, warned", [
     ([7, 8, 9], 10, "e1", False, 0),
     ([7, 8], 10, "e1", True, 0),        # counter read after an input the export missed

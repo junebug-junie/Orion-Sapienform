@@ -72,7 +72,7 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 ## Tests run
 
 ```text
-tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 108 passed
+tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 109 passed
 services/orion-ai-town/tests/test_pre_rebuild.py: 12 passed (real pinned upstream)
 ```
 
@@ -84,18 +84,23 @@ None. This is a backup job; the real run below is the check.
 
 ## Docker/build/smoke checks
 
-The job's capture and checks ran three times against the live town, the first two with cron's bare environment, into scratch folders that were then deleted. No alert was sent and no time was written to circe.
+The job's capture and checks ran four times against the live town, all as `athena` and three with cron's bare environment, into scratch folders that were then deleted. No alert was sent and no time was written to circe.
 
 ```text
 2026-12-25 00:09 to 00:18 UTC: success, 24 tables, 221,776 documents identical
 2026-12-25 00:34 to 00:42 UTC: success, 221,780 documents identical (after the review fixes)
 2026-12-25 03:34 to 03:42 UTC: success, 221,782 documents identical (with round 2's checks, before the last fix to one of them)
+2026-12-25 07:02 to 07:09 UTC: success, 211,094 documents identical, no warnings, WORLD RUNNING (Orion's own session)
 Town backend: same start time, healthy before and after
-The town's world was paused in all three: the inputs table did not change between them
+The town's world was paused in the first three: the inputs table did not change between them
+Fourth run: 49 inputs arrived in the 60 s before the snapshot; the last input (1555710), the counter (1555711)
+  and the engine (processed 1555710) agree; no row in any table is newer than 07:02:07.245
 Temporary export removed from circe, no containers left on athena
 ```
 
-UNVERIFIED: an export taken while the world is moving. UNVERIFIED until installed: the crontab line, the write of the time to circe, the real refusal on circe, and the age alarm.
+The check that refuses an engine ahead of the last input came after the fourth run. It passes when run on the 2026-12-24 copy. The fourth run's file was deleted before it could be run there, but the three numbers above, read from that file, satisfy it.
+
+UNVERIFIED: a copy taken while residents are talking. No message or memory was written in the minutes before the fourth snapshot. UNVERIFIED until installed: the crontab line, the write of the time to circe, the real refusal on circe, and the age alarm.
 
 ## Review findings fixed
 
@@ -141,6 +146,8 @@ UNVERIFIED: an export taken while the world is moving. UNVERIFIED until installe
 
 - `recoverFrozenEngine` deletes the inputs after the last processed one and leaves the counter ahead. That is now a warning. A counter ahead for any other reason is still refused.
 - A loss Juniper meant is accepted with one command, printed in the refusal. It writes a time and a row count beside the copies, so no code edit is needed.
+- A copy of a running world now passes every check (the fourth run above).
+- An engine that has processed an input the export does not hold is now refused, even when the counter agrees with the inputs.
 - `checked.json` now records whether the world was running or paused.
 - The crontab user is `athena`. It owns the backup folder there, and it signs in to circe as `circe`, which owns the town's folder and the checkout that deploys. The database job runs as root, so it can read the private copies.
 - Our own code review then found three problems in these fixes. All are fixed: an input already processed but missing from the export is refused, a second loss right after an accepted one is still measured, and a mistyped or future time is refused.

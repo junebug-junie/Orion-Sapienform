@@ -52,8 +52,8 @@ COPIED_FILES = ("export.zip", "server-settings.env")
 # An emptied town exports cleanly (circe served an empty world for 33 h on 2026-08-31).
 # Same floor as resume_compact_convex_data.sh.
 MIN_DOCUMENTS = 1000
-# The town deletes old rows from these on purpose (vacuumOldEntries in upstream's crons.ts).
 LOSS_BASELINE = "count-loss-from"
+# The town deletes old rows from these on purpose (vacuumOldEntries in upstream's crons.ts).
 TRIMMED_TABLES = ("inputs", "memories", "memoryEmbeddings")
 # Rows outside those tables in the copy made by hand on 2026-12-24 (221,776 documents in all):
 # the reference until a first copy is kept here.
@@ -193,6 +193,11 @@ def check_same_moment(export: Path, *, log: list[str]) -> str:
             log.append(f"WARNING: no inputs in the export, though the counter says {following[engine]:.0f} comes next")
             continue
         upcoming = following.get(engine)
+        if done.get(engine, -1) > max(used):  # even when the counter is as old as the inputs
+            raise RuntimeError(
+                f"the export mixes two moments: its last input is number {max(used):.0f}, "
+                f"but the town's engine had already processed number {done[engine]:.0f}"
+            )
         if upcoming is not None and upcoming > max(used) + 1 and max(used) == done.get(engine):
             # recoverFrozenEngine deletes every input after the last processed one and leaves the counter alone.
             log.append(f"WARNING: the last {upcoming - max(used) - 1:.0f} input numbers are missing and none are waiting: "

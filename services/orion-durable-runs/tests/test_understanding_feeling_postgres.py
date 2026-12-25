@@ -79,7 +79,7 @@ def test_off_reads_no_spell_and_a_held_back_run_gets_the_same_prompt_byte_for_by
         assert "feeling" not in off and "told" not in off and "went on for more than" not in off["shown"]["prompt"]
         held = await gathered(pool, HELD, now)
         assert held["shown"]["prompt"].encode() == off["shown"]["prompt"].encode() and "told" not in held
-        assert held["feeling"] == {"arm": "held_back", "event_ids": [OPEN], "seated": []}
+        assert held["feeling"] == {"arm": "held_back", "event_ids": [OPEN], "seated": [], "displaced": []}
     asyncio.run(with_database(scenario))
 
 
@@ -92,8 +92,23 @@ def test_the_spell_keeps_its_seat_when_newer_arousal_rows_fill_the_window():
             at = now - (15 - i) * MINUTE
             await add_event(pool, f"{OPEN}:at:{i}", "arousal_transition", "strained", at=at, payload_json={"to": "strained"})
         shown, held = await gathered(pool, SHOWN, now), await gathered(pool, HELD, now)
-        assert shown["feeling"] == {"arm": "shown", "event_ids": [OPEN], "seated": [OPEN]} and WORDS in shown["shown"]["prompt"]
+        assert shown["feeling"] == {"arm": "shown", "event_ids": [OPEN], "seated": [OPEN], "displaced": []} and WORDS in shown["shown"]["prompt"]
         assert held["feeling"]["seated"] == [] and WORDS not in held["shown"]["prompt"]
+    asyncio.run(with_database(scenario))
+
+
+def test_a_full_run_names_the_event_that_lost_its_seat_to_the_spell(monkeypatch):
+    """A seat before all others is a seat taken from another. The run says whose."""
+    async def scenario(pool, saver, store):
+        now = now_utc()
+        await world(pool, now)
+        real = store_mod.gather
+        monkeypatch.setattr(store_mod, "gather", lambda *a, **k: real(*a, **{**k, "max_events": 1}))  # one seat, and the chat turn had it
+        shown, held = await gathered(pool, SHOWN, now), await gathered(pool, HELD, now)
+        [had_it] = held["shown"]["events"].values()
+        assert had_it != OPEN and list(shown["shown"]["events"].values()) == [OPEN]
+        assert [d["event_id"] for d in shown["feeling"]["displaced"]] == [had_it] and shown["feeling"]["displaced"][0]["source_kind"]
+        assert held["feeling"]["displaced"] == []
     asyncio.run(with_database(scenario))
 
 
@@ -166,7 +181,7 @@ def test_a_run_for_a_guess_that_went_wrong_asks_about_it_and_the_spell_keeps_its
             assert [m["expectation_id"] for m in got["shown"]["misses"].values()] == [guess]
             assert f"expectation_result:{guess}" in got["shown"]["events"].values()
         assert "feeling" not in off and "told" not in off and WORDS not in off["shown"]["prompt"]
-        assert on["feeling"] == {"arm": arm, "event_ids": [OPEN], "seated": [OPEN] if arm == "shown" else []}
+        assert on["feeling"] == {"arm": arm, "event_ids": [OPEN], "seated": [OPEN] if arm == "shown" else [], "displaced": []}
         if arm == "shown":
             assert WORDS in on["shown"]["prompt"] and on["events_shown"] <= 24
         else:

@@ -126,6 +126,14 @@ class Reactions:
     found: tuple[Reaction, ...] = ()
     left_out: dict[str, int] = field(default_factory=dict)  # why -> how many
     won: frozenset[str] = frozenset()  # ``short`` of those that attention rows say have won
+    read: dict[str, int] = field(default_factory=dict)  # source -> rows read, so that 0 read is not 12 read and none usable
+
+    @property
+    def said(self) -> str:
+        """The whole funnel in one line. It is the reason an empty candidate gives, so it is in every stored contest row."""
+        read = ", ".join(f"{n} {what}" for what, n in sorted(self.read.items())) or "nothing"
+        left = ", ".join(f"{n} {why}" for why, n in sorted(self.left_out.items())) or "none"
+        return f"read {read} in {READ_BACK.days} days; reactions: {len(self.found)}; left out: {left}"
 
 
 def cited_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Cited]:
@@ -159,7 +167,7 @@ def replies_unread(rows: Iterable[Mapping[str, Any]]) -> int:
     return sum(1 for s in labels if s.startswith("woke:") and not _REPLY.search(s) and " | failed: " not in s and " | preempted: " not in s)
 
 
-def build_reactions(cited: Sequence[Cited], *, unread: int = 0, won: Iterable[Optional[str]] = ()) -> Reactions:
+def build_reactions(cited: Sequence[Cited], *, unread: int = 0, won: Iterable[Optional[str]] = (), read: Optional[Mapping[str, int]] = None) -> Reactions:
     """The chains. One output is one reaction, to the furthest along of the thoughts it cites, so that naming the first one as well
     does not start the count again. What an output is left out for is counted."""
     left: Counter[str] = Counter({"replica_reply_unread": unread} if unread else {})
@@ -201,7 +209,7 @@ def build_reactions(cited: Sequence[Cited], *, unread: int = 0, won: Iterable[Op
             reaction = Reaction(ref, first.organ, at, words, parent_ref, root_ref, depth, thought)
             heard[(thought, first.organ)] = at
             by_ref[ref] = by_short[reaction.short] = reaction
-    return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left), frozenset(w for w in won if w))
+    return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left), frozenset(w for w in won if w), dict(read or {}))
 
 
 def reaction_candidate(
@@ -218,8 +226,10 @@ def reaction_candidate(
     fresh = [r for r in reactions.found if now - REACTION_RATE_WINDOW < r.at <= now]
     waiting = [r for r in fresh if r.reaction_ref not in won and r.short not in reactions.won]
     if not waiting:
+        if magnitude.band == "insufficient_history":  # they were read, and a week without one is a reading: none. Not a missing one.
+            magnitude = magnitude.model_copy(update={"band": "quiet"})
         return AttentionCandidateV1(**base, label="no new reaction", unusualness=magnitude, rank_percentile=middle,
-                                    not_eligible_reason="each new reaction has won once" if fresh else None)
+                                    not_eligible_reason=f"{'each new reaction has won once' if fresh else 'no new reaction'}: {reactions.said}")
     r = waiting[-1]
     return AttentionCandidateV1(
         **base, label=r.label, unusualness=magnitude.model_copy(update={"age_sec": round((now - r.at).total_seconds(), 3)}),

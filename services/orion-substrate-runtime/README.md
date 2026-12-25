@@ -1493,10 +1493,10 @@ stored citation (`orion/attention/reactions.py`). It names the thought it answer
 ends at two. `AROUSAL_SPELL_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
 source that is only "high" for itself does not win (`orion/feeling/shift.py`, spec
 `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
-`scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first, and both change who wins, so neither goes on without
+`scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first (then `2026-12-24_check_mind_reactions_and_feeling.sql`), and both change who wins, so neither goes on without
 Juniper's yes, or while an attention winner test runs (the last one closed on 2026-12-24). A failed read logs `substrate_reactions_read_failed` or `substrate_arousal_spells_read_failed`
-and changes nothing. On an old graph copy, which stores no `substrate_attention_broadcast_log` row, and after any tick that left none, neither
-switch acts, and `substrate_attention_switches_held` says why. `substrate_reactions_read` says how many reactions were found and what was left
+and changes nothing. On an old graph copy, which stores no `substrate_attention_broadcast_log` row, in the first tick of a new process, and after any tick that left none, neither
+switch acts, and `substrate_attention_switches_held` and the row's `mind_joins_held` say why. An empty `thought:reaction` says in its row what was read and left out. `substrate_reactions_read` says how many reactions were found and what was left
 out, when that changes. `python scripts/analysis/mind_reactions_and_feeling.py trace|reactions|attention` reads what they did, or would do. `false` and
 a restart turn them off.
 

@@ -3,6 +3,7 @@ name: mind-reactions-and-feeling-tests
 # Mind design steps 5 and 6, all switches off: reactions rise, reveries from open agenda threads, Feeling joined to Attention.
 # Design: docs/superpowers/specs/2026-12-24-feeling-joined-design.md. The Understanding half runs in orion-durable-runs-tests,
 # the agenda's echo rule in orion-prime-tests, and the explorer's half in orion-explorer-tests.
+# This is not orion-substrate-runtime's own suite, which is red on main (issue #5944). Green here means these files only.
 on:
   pull_request:
     paths:

@@ -64,7 +64,7 @@ def _echo(f: AgendaFindingV1, thread_id: Optional[str]) -> bool:
 
 
 def _on_thread(f: AgendaFindingV1, thread_id: Optional[str]) -> Optional[NoSupport]:
-    return no_support(f) or ("not_independent" if _echo(f, thread_id) else None)
+    return no_support(f) or ("own_echo" if _echo(f, thread_id) else None)
 
 
 def hunger_grading(independent: Optional[bool], acts_checked: Optional[int]) -> dict[str, Any]:

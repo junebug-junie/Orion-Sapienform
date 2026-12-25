@@ -87,13 +87,60 @@ def runs_of(n, cites, *, version=lambda i: True):
 def test_the_picture_is_judged_once_on_the_first_runs_of_each_half():
     runs, shifts = runs_of(140, lambda i, arm: arm == "shown")
     got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
-    assert got["shown"] == {"runs": 40, "cited_it": 40} and got["held_back"]["cited_it"] == 0 and got["verdict"] == "the picture uses it"
+    assert got["shown"] == {"runs": 40, "cited_it": 40, "other_events_cited": 0.0} and got["held_back"]["cited_it"] == 0 and got["verdict"] == "the picture uses it"
     more, all_shifts = runs_of(400, lambda i, arm: arm == "shown" and i < 140)  # later runs change nothing
     assert mod.understanding_verdict(more, all_shifts, since=T0 - 2 * MIN) == got
     runs, shifts = runs_of(140, lambda i, arm: False)
     assert mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)["verdict"].startswith("remove it: no use shown")
     few = mod.understanding_verdict(*runs_of(50, lambda i, arm: arm == "shown"), since=T0 - 2 * MIN)
     assert few["verdict"].startswith("not enough") and "p" not in few
+
+
+def test_what_a_run_cited_besides_the_spell_is_counted_for_each_half():
+    """The spell's seat can cost another event its own. The number is printed and is no part of the verdict."""
+    runs, shifts = runs_of(140, lambda i, arm: arm == "shown")
+    for r in runs[1:]:
+        r["cited"] = [*(r["cited"] or []), "x", *([] if r["cited"] else ["y"])]
+    got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
+    assert (got["shown"]["other_events_cited"], got["held_back"]["other_events_cited"]) == (1.0, 2.0) and got["verdict"] == "the picture uses it"
+
+
+def test_the_reactions_verdict_removes_a_lane_that_never_wins_or_whose_wins_nobody_uses():
+    day, now = timedelta(days=1), T0 + 60 * 24 * 60 * MIN
+    def win(d, by=None, reaction=True):
+        return {"at": T0 + d * day, "reaction": reaction, "used_by": by}
+    def say(winners, days=5, at=now):
+        return mod.reactions_verdict(winners, days=days, now=at)
+    assert say([win(i) for i in range(9)])["verdict"].startswith("not enough: 9 wins") and say([])["verdict"].startswith("not enough: 0 wins")
+    assert say([], days=28)["verdict"] == "remove it: no reaction won in 28 days on"
+    assert say([win(i) for i in range(10)])["verdict"] == "remove it: nobody used any of the first 10 reactions that won"
+    assert say([win(1), win(2)], days=28)["verdict"] == "remove it: nobody used any of the first 2 reactions that won"
+    got = say([win(i, ["dream"] if i == 3 else None) for i in range(10)])
+    assert (got["verdict"], got["used"], got["used_by"]) == ("its wins are used", 1, {"dream": 1})
+    # The sample is the first ten: an eleventh that is used changes nothing. A win younger than a week is not judged yet.
+    assert say([*(win(i) for i in range(10)), win(11, ["dream"])])["verdict"].startswith("remove it: nobody used any of the first 10")
+    assert say([win(i) for i in range(10)], at=T0 + 12 * day)["judged"] == 6
+    assert say([win(1)], days=28, at=T0 + 3 * day)["verdict"] == "not enough: no win is a week old yet"
+    assert say([win(1, reaction=False), win(2, ["chat"], reaction=False)])["other_winners"] == {"judged": 2, "used": 1}
+
+
+def test_a_day_on_is_one_on_which_the_lane_stood_in_a_stored_contest_and_could_be_read():
+    lane = lambda absent=False: {"candidates": [{"source_id": "thought:reaction", "absent": absent}]}
+    rows = [{"at": (T0 + h * 60 * MIN).isoformat(), "contest": c} for h, c in (
+        (-1, lane()), (1, lane()), (2, lane()), (25, lane(True)), (49, {"candidates": [{"source_id": "world:chat"}]}), (50, None), (73, lane()))]
+    assert mod.days_on(rows, T0) == 2
+
+
+def test_the_funnel_tells_no_rows_from_rows_that_are_no_reaction():
+    reply = {"event_id": "replica_thought:1", "at": T0, "verdict": None, "related_refs": [],
+             "label": "woke: Prime's new focus f1 (act act_1) | answered Prime's focus f1: support, delivered"}
+    link = {"organ": "chat", "reaction_ref": "thought_decision:1", "at": T0, "words": None, "parent_ref": "attention_row:a", "parent_kind": "attention_row",
+            "parent_label": "the fan", "attended_id": "loop1", "stored": False}
+    got = mod.funnel([link], [reply], since=T0 - MIN)
+    assert (got["replica_thoughts"], got["replica_replies"], got["replica_objections_delivered"], got["found"]) == (1, 1, 0, {})
+    assert got["cites"] == {"chat": 1} and got["left_out"] == {"no_stored_event": 1}
+    none = mod.funnel([link], [reply], since=T0)
+    assert (none["replica_thoughts"], none["cites"], none["left_out"]) == (0, {}, {})
 
 
 def test_a_miss_counts_and_the_same_spell_never_counts_twice():

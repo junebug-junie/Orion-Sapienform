@@ -3949,6 +3949,8 @@ class BiometricsSubstrateWorker:
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
                 feeling=self._feeling_for_attention(tick_now) if mind_joins else None,
             )
+            if world_first and self._mind_joins_held:
+                frame.debug["world_first"]["mind_joins_held"] = self._mind_joins_held
             projection = broadcast_projection_from_frame(frame)
             if tick_abandoned():
                 # The loop gave up on this tick and a newer one may have run. An
@@ -4176,16 +4178,22 @@ class BiometricsSubstrateWorker:
     # Mind design step 5 and step 6 (orion/attention/reactions.py, orion/feeling/shift.py). Both off by default. Both read
     # rows that other services wrote, at most once a minute. A failed read is kept for that minute too.
     _MIND_JOIN_CACHE = timedelta(minutes=1)
+    _mind_joins_held: str | None = None  # why this tick's switches did not act; None: they did, or both are off
 
     def _mind_joins_may_act(self, *, contest_is_logged: bool) -> bool:
         """Neither switch goes on changing who wins while no contest row is stored: nobody could trace a reaction or judge the feeling
-        (24 Dec 2026: 11 hours without a row, issue #5919). No row is written on an old graph copy, which is known beforehand. Any
-        other missing row is known only afterwards, so there one tick can act first. A row is still tried each tick, so this ends by itself."""
+        (24 Dec 2026: 11 hours without a row, issue #5919). No row is written on an old graph copy, which is known beforehand. A new
+        process does not know what the last one left, so its first tick is held too. Any other missing row is known only afterwards, so
+        there one tick can act first. A row is still tried each tick, so this ends by itself. A held tick says why in its own row."""
+        self._mind_joins_held = None
         on = [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
               if bool(getattr(self._settings, name, False))]
         if not on:
             return True
-        why = "old_graph_copy" if not contest_is_logged else "last_tick_left_no_row" if getattr(self, "_contest_row_missing", False) else None
+        missing = getattr(self, "_contest_row_missing", None)  # None: this process has not finished a tick yet
+        why = ("old_graph_copy" if not contest_is_logged else "first_tick_of_this_process" if missing is None
+               else "last_tick_left_no_row" if missing else None)
+        self._mind_joins_held = why
         if why:
             logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
         return why is None
@@ -4209,7 +4217,7 @@ class BiometricsSubstrateWorker:
         found = self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now))
         if found is not None and (len(found.found), found.left_out) != getattr(self, "_reactions_said", None):
             self._reactions_said = (len(found.found), found.left_out)  # said when it changes, so a silent lane shows its reason
-            logger.info("substrate_reactions_read found=%d left_out=%s", len(found.found), found.left_out)
+            logger.info("substrate_reactions_read found=%d left_out=%s read=%s", len(found.found), found.left_out, found.read)
         candidate = reaction_candidate(found, now=now, won=won)
         self._last_reaction = (candidate.evidence or {}).get("reaction_ref")
         return candidate

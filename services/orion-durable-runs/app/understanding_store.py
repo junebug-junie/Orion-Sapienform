@@ -177,6 +177,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
     told = said_in_labels(previous)
     pinned: list[str] = []
+    before_pin = rows
     if felt is not None and felt["arm"] == "shown":
         here = {str(r["event_id"]) for r in rows}
         rows = [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)]
@@ -196,6 +197,11 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects, pinned=pinned)
+        displaced: list[dict[str, str]] = []
+        if pinned:  # the same run without the spell: what lost its seat to it
+            kept = {e.event_id for e in got.events}
+            plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects)
+            displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
         shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
@@ -223,7 +229,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             # The words this run was shown, for its own check of the reply: a spell may cross its line while it waits.
             **({"told": told} if told else {}),
             **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"]),
-                            "seated": [e.event_id for e in got.events if e.event_id in pinned]}} if felt is not None else {}),
+                            "seated": [e.event_id for e in got.events if e.event_id in pinned], "displaced": displaced}} if felt is not None else {}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

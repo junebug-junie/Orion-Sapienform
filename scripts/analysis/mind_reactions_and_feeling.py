@@ -3,13 +3,18 @@
 
   trace     every reaction that won attention, followed back to the thought that began its chain (stored in the broadcast log),
             and the same wins from substrate_attention_schema, which is written also when that log is not and is kept for 90 days
-  reactions what the lane would find in the stored rows with its switch on: the reactions, what was left out and why, and the
-            stored contests replayed with reactions alone and with both attention switches together
+  reactions what the lane would find in the stored rows with its switch on: rows read from each source, the reactions, what was left
+            out and why, which process held the thought they answer, and the stored contests replayed with reactions alone and with
+            both attention switches together. With --since (when its switch was turned on) it also gives the removal verdict
   attention what the feeling changed in the contest. While its switch is on this is stored per tick; before that it is replayed
             from the stored contests, with the same rule (orion.feeling.shift.held_back)
   understanding  how often a picture made in a run that was shown the feeling cites it, against the runs that were held back
 
-The removal rule: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
+The removal rule for reactions: judged at the first WINS_JUDGED wins, or after DAYS_ON days on, whichever comes first. No win, or no use
+of any of them by anyone within USED_WITHIN: remove it. A use is a stored cite (experience_use) of the win's attention row or of its
+raised loop. ``other_winners`` gives the same share for everything else that won, so that a zero can be told from a door nobody uses.
+
+The removal rule for the feeling: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
 the picture does not use, does nothing. Either way it goes. Each figure waits for enough separate spells or runs, because the
 ticks of one spell are one event seen many times. ``understanding`` reads the first RUNS_AN_ARM runs of each half and no more, so
 asking again gives the same answer. One exception: a spell that an outage cut later has no known end and leaves both halves alike
@@ -17,7 +22,7 @@ asking again gives the same answer. One exception: a spell that an outage cut la
 unblinded contest, so run ``attention`` for a decision only while no attention winner test is open (the last one closed on 2026-12-24).
 
 ``attention`` reads a log that is kept for ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS, 168 by default. A week held 9 spells, and a
-decision needs MIN_SPELLS_ON. So set that key to 1080 (45 days) in the same step as the switch; ``oldest`` and ``newest`` say what it reads.
+decision needs MIN_SPELLS_ON, and ``reactions`` counts its days on from it. So set that key to 1080 (45 days) in the same step as either switch; ``oldest`` and ``newest`` say what it reads.
 No row is written while the graph copy is old, and then neither switch acts (orion-substrate-runtime ``_mind_joins_may_act``).
 """
 
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -37,7 +43,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from orion.attention.reactions import (  # noqa: E402
-    CITED_SQL, READ_BACK, REACTION_RATE_WINDOW, REACTION_SOURCE_ID, REPLICA_SQL, Reactions, build_reactions, cited_from_rows, reaction_candidate,
+    _REPLY, CITED_SQL, READ_BACK, REACTION_RATE_WINDOW, REACTION_SOURCE_ID, REPLICA_SQL, Reactions, build_reactions, cited_from_rows, reaction_candidate,
     replica_objections, replies_unread,
 )
 from orion.attention.world_first import YIELDS_TO_CHAT, judge_candidate  # noqa: E402
@@ -51,6 +57,10 @@ MIN_SPELLS_ON = 10
 # Fixed before the switch goes on. With 40 a half, a picture that cites it in 25 of 100 shown runs, and in none held back, is
 # found 98 times in 100; 20 of 100 is found 92 times in 100 (tests/test_mind_reactions_and_feeling_analysis.py works it out).
 RUNS_AN_ARM = 40
+# Reactions, fixed before the switch goes on. About ten came in 16 days of stored rows, so ten wins take two to three weeks.
+WINS_JUDGED = 10
+DAYS_ON = 28
+USED_WITHIN = timedelta(days=7)
 SEATS = "coalesce((gathered_by_kind->>'arousal_transition')::int, 0)"  # on a version and on a miss
 NO_RUN = ("capped", "skipped_presence_off")  # misses of a trigger that got no run
 
@@ -83,6 +93,61 @@ LEFT JOIN orion_scope.temporal_self_event r
  AND r.ingested_at > a.created_at - interval '1 day' AND r.ingested_at <= a.created_at
 WHERE a.process = 'substrate_attention' AND a.attended_label ~ '\[reaction [0-9a-f]{8}\]'
 ORDER BY a.created_at"""
+
+
+# Every subject that won the contest since a time, and which organs cited it (its attention rows, or the loop it raised) in the days
+# after its first win.
+USED_SQL = r"""
+WITH w AS (
+  SELECT attended_id, min(created_at) AS won_at, array_agg(entry_id) AS entries, bool_or(attended_label ~ '\[reaction [0-9a-f]{8}\]') AS reaction
+  FROM substrate_attention_schema
+  WHERE process = 'substrate_attention' AND attended_id IS NOT NULL AND created_at >= :since
+  GROUP BY attended_id)
+SELECT w.won_at AS at, w.reaction, (
+    SELECT array_agg(DISTINCT u.citing_organ) FROM experience_use u JOIN orion_scope.temporal_self_event p ON p.event_id = u.event_id
+    WHERE u.cited_at >= w.won_at AND u.cited_at < w.won_at + interval 'USED_WITHIN'
+      AND ((p.source_kind = 'attention_row' AND p.source_ref = ANY(w.entries))
+        OR (p.source_kind = 'attention_loop_raised' AND p.subject_ref = w.attended_id))) AS used_by
+FROM w ORDER BY w.won_at""".replace("USED_WITHIN", f"{USED_WITHIN.days} days")
+
+
+def days_on(rows: Iterable[Mapping[str, Any]], since: datetime) -> int:
+    """Days with a stored contest in which the lane stood and could be read. A dark log or a missing grant is no day on."""
+    return len({at.date() for r in rows if (at := datetime.fromisoformat(r["at"])) >= since and any(
+        c["source_id"] == REACTION_SOURCE_ID and not c.get("absent") for c in (r["contest"] or {}).get("candidates") or ())})
+
+
+def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: int, now: datetime) -> dict[str, Any]:
+    """``winners``: USED_SQL's rows since the switch went on, oldest first. Only wins that had their USED_WITHIN are judged, and only
+    the first WINS_JUDGED of them, so asking again gives the same answer."""
+    winners = list(winners)
+    ripe = [w for w in winners if w["at"] + USED_WITHIN <= now]
+    won, others = [w for w in winners if w["reaction"]], [w for w in ripe if not w["reaction"]]
+    judged = [w for w in ripe if w["reaction"]][:WINS_JUDGED]
+    used = [w for w in judged if w["used_by"]]
+    if len(judged) < WINS_JUDGED and days < DAYS_ON:
+        verdict = f"not enough: {len(judged)} wins that are a week old and {days} days on, {WINS_JUDGED} wins or {DAYS_ON} days needed"
+    elif not won:
+        verdict = f"remove it: no reaction won in {days} days on"
+    elif not judged:
+        verdict = "not enough: no win is a week old yet"
+    elif not used:
+        verdict = f"remove it: nobody used any of the first {len(judged)} reactions that won"
+    else:
+        verdict = "its wins are used"
+    return {"days_on": days, "wins": len(won), "judged": len(judged), "used": len(used), "used_by": dict(Counter(o for w in used for o in w["used_by"])),
+            "other_winners": {"judged": len(others), "used": sum(bool(w["used_by"]) for w in others)}, "verdict": verdict}
+
+
+def funnel(cited: Sequence[Mapping[str, Any]], replica: Sequence[Mapping[str, Any]], *, since: datetime) -> dict[str, Any]:
+    """What the lane reads from each of its two sources and what becomes of it. For the replicants: how many of the thoughts are
+    replies to Prime, and how many of those object. 12 rows with 6 replies that all support is not 0 rows."""
+    cited, replica = [r for r in cited if r["at"] > since], [r for r in replica if r["at"] > since]
+    links, objections = cited_from_rows(cited), replica_objections(replica)
+    found = build_reactions([*links, *objections], unread=replies_unread(replica))
+    return {"since": since, "cites": dict(Counter(c.organ for c in links)), "outputs_that_cite": len({c.reaction_ref for c in links}),
+            "replica_thoughts": len(replica), "replica_replies": sum(bool(_REPLY.search(str(r["label"] or ""))) for r in replica),
+            "replica_objections_delivered": len(objections), "found": dict(Counter(r.organ for r in found.found)), "left_out": found.left_out}
 
 
 Tick = tuple[Optional[str], Optional[str], Optional[str]]  # the spell that was on, or None; the winner; the winner without it
@@ -186,10 +251,12 @@ def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str
     """``runs``: every run that read its window, oldest first, a miss too: whether a version forms at all can depend on what was
     shown. A run counts when a spell crossed its line in its window and no earlier run had that one. After a miss the window stays
     open, so without that rule one spell would count in both halves. A miss did not cite it. A shown run in which no arousal event
-    had a seat was not shown it after all: it is left out and counted as ``not_seated``."""
+    had a seat was not shown it after all: it is left out and counted as ``not_seated``. ``other_events_cited`` is how many other events a
+    run of that half cited, on average. The spell has a seat before all others, so it can take one from them. This number is printed and
+    judges nothing: one seat of 24 is too little to find in 40 runs."""
     from scipy.stats import fisher_exact
 
-    arms: dict[str, list[bool]] = {"shown": [], "held_back": []}
+    arms: dict[str, list[tuple[bool, int]]] = {"shown": [], "held_back": []}
     used: set[str] = set()
     before: Optional[datetime] = None
     not_seated = 0
@@ -203,11 +270,14 @@ def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str
                 if arm == "shown" and not r["seats"]:
                     not_seated += 1
                 else:
-                    arms[arm].append(bool(crossed & set(r["cited"] or ())))
+                    cited = set(r["cited"] or ())
+                    arms[arm].append((bool(crossed & cited), len(cited - crossed)))
         if r["version"]:
             before = at
-    first = {k: v[:RUNS_AN_ARM] for k, v in arms.items()}
-    counts: dict[str, Any] = {k: {"runs": len(v), "cited_it": sum(v)} for k, v in first.items()}
+    judged = {k: v[:RUNS_AN_ARM] for k, v in arms.items()}
+    first = {k: [it for it, _ in v] for k, v in judged.items()}
+    counts: dict[str, Any] = {k: {"runs": len(v), "cited_it": sum(first[k]), "other_events_cited": round(sum(n for _, n in v) / len(v), 2) if v else None}
+                              for k, v in judged.items()}
     counts["not_seated"] = not_seated
     if min(map(len, first.values())) < RUNS_AN_ARM:
         return {**counts, "verdict": f"not enough: the first {RUNS_AN_ARM} runs of each half are needed"}  # and no p before that
@@ -238,8 +308,10 @@ def _named(sql: str, since: datetime, now: datetime) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", choices=["trace", "reactions", "attention", "understanding"])
-    parser.add_argument("--since", type=datetime.fromisoformat, help="understanding: when its switch was turned on, with a zone")
+    parser.add_argument("--since", type=datetime.fromisoformat, help="reactions, understanding: when that switch was turned on, with a zone")
     args = parser.parse_args()
+    if args.since is not None and args.since.tzinfo is None:
+        parser.error("--since needs a zone")
     if args.what == "trace":
         rows = query("SELECT json_build_object('at', generated_at, 'evidence', l->'provenance'->'world_evidence')::text "
                      "FROM substrate_attention_broadcast_log, jsonb_array_elements(projection_json->'frame'->'open_loops') l "
@@ -252,9 +324,17 @@ def main() -> int:
         since = min([now, *(datetime.fromisoformat(r["at"]) for r in rows[:1])]) - READ_BACK
         cited, replica = _named(CITED_SQL, since, now), _named(REPLICA_SQL, since, now)
         found = build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica))
-        out = {"since": since, "links_read": len(cited), "replica_rows": len(replica), "left_out": found.left_out,
-               "found": [{"at": r.at, "organ": r.organ, "reaction_ref": r.reaction_ref, "parent_ref": r.parent_ref, "thought": r.thought}
-                         for r in found.found],
+        thoughts = sorted({r.thought for r in found.found if re.fullmatch(r"[\w:.-]+", r.thought)})
+        held_by = {r["id"]: r["by"] for r in query(
+            "SELECT json_build_object('id', attended_id, 'by', array_agg(DISTINCT process))::text FROM substrate_attention_schema "
+            f"WHERE attended_id = ANY(ARRAY[{', '.join(map(repr, thoughts))}]::text[]) AND created_at > '{since.isoformat()}'::timestamptz GROUP BY attended_id")}
+        used_since = args.since or now - DAYS_ON * timedelta(days=1)
+        winners = _named(USED_SQL, used_since, now)
+        judged = reactions_verdict(winners, days=days_on(rows, used_since), now=now)
+        out = {"switch_verdict": judged if args.since else {**judged, "verdict": "none: give --since, when the switch was turned on"},
+               "last_8_days": funnel(cited, replica, since=now - READ_BACK), "all_read": funnel(cited, replica, since=since),
+               "found": [{"at": r.at, "organ": r.organ, "reaction_ref": r.reaction_ref, "parent_ref": r.parent_ref, "thought": r.thought,
+                          "the_thought_was_held_by": held_by.get(r.thought)} for r in found.found],
                "contests_from": rows[0]["at"] if rows else None, "contests_to": rows[-1]["at"] if rows else None,
                "replay": joint_replay(rows, list(shifts_by_event(_spell_rows(), now=now).values()), found)}
     elif args.what == "attention":
@@ -266,8 +346,8 @@ def main() -> int:
                "stored": {**attention_verdict(stored), "by_level": by_level(stored, stored_levels(rows))},
                "replayed": {**attention_verdict(replayed), "by_level": by_level(replayed, {i: s.spell.level for i, s in shifts.items()})}}
     else:
-        if args.since is None or args.since.tzinfo is None:
-            parser.error("understanding needs --since, with a zone")
+        if args.since is None:
+            parser.error("understanding needs --since")
         rows = query("SELECT json_build_object('at', at, 'version', version, 'trigger_ref', trigger_ref, 'cited', cited, 'seats', seats)::text FROM ("
                      f"SELECT v.created_at AS at, true AS version, v.trigger_ref, {SEATS} AS seats, (SELECT json_agg(c->>'event_id') FROM understanding_claim k, "
                      "jsonb_array_elements(k.citations_json) c WHERE k.version_id = v.version_id) AS cited FROM understanding_version v "

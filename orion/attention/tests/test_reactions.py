@@ -123,7 +123,7 @@ def test_a_reaction_that_an_attention_row_says_has_won_does_not_win_again_after_
     [r] = rx.build_reactions(links).found
     assert judge_candidate(rx.reaction_candidate(rx.build_reactions(links), now=now)).eligible
     after = rx.reaction_candidate(rx.build_reactions(links, won=[r.short, None]), now=now)  # won is empty: a new process
-    assert not judge_candidate(after).eligible and after.not_eligible_reason == "each new reaction has won once"
+    assert not judge_candidate(after).eligible and after.not_eligible_reason.startswith("each new reaction has won once: read ")
 
 
 def test_how_often_reactions_may_come_before_a_long_spell_holds_them_back():
@@ -138,6 +138,22 @@ def test_how_often_reactions_may_come_before_a_long_spell_holds_them_back():
         assert v.eligible
         return held_back(rx.REACTION_SOURCE_ID, v.band, v.candidate.hunger)
     assert not held(0) and not held(4) and not held(15) and held(25)
+
+
+def test_the_whole_ladder_of_the_reaction_source():
+    """How many reactions a week put a fresh one in which band. Only "high" can be held back by a long spell. Evenly spread: an
+    overlap of two in five minutes moves the lines a little."""
+    now = T0 + timedelta(days=8)
+
+    def verdict(n, *, fresh=True):
+        step = timedelta(days=7) / (n + 1)
+        ats = [now - step * (i + 1) for i in range(n - fresh)] + [now - MIN] * fresh
+        links = [cited("reverie", f"reverie_question:{i}", f"attention_row:{i}", at=t) for i, t in enumerate(ats)]
+        return judge_candidate(rx.reaction_candidate(rx.build_reactions(links), now=now))
+    assert [(verdict(n).band, verdict(n).eligible) for n in (1, 20, 21, 202, 203)] == [
+        ("unusual", True), ("unusual", True), ("high", True), ("high", True), ("usual", False)]
+    for quiet in (verdict(5, fresh=False), judge_candidate(rx.reaction_candidate(rx.build_reactions([]), now=now))):
+        assert (quiet.band, quiet.eligible, quiet.score) == ("quiet", False, 0.0) and quiet.reason.startswith("no new reaction: read nothing")
 
 
 def test_the_candidate_wins_once_fades_and_adds_nothing_to_its_parent():

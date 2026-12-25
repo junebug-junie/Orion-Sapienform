@@ -75,11 +75,59 @@ At about two crossings a day, 80 runs take about six weeks or longer. The crossi
 
 A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
-Neither attention switch acts on an old graph copy, which stores no contest row, or after a tick that left none. So at most one tick acts without a row.
+Neither attention switch acts on an old graph copy, which stores no contest row, in the first tick of a new process, or after a tick that left none. So at most one tick acts without a row: the one whose own write fails. A held tick says why in its row (`mind_joins_held`).
 
-The log that holds the contests is kept for 168 hours, and a week held 9 such spells, so a week can never reach the 10 needed. Whoever turns the attention switch on also sets `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` (45 days, about 135 MB at today's 21 MB a week) until the verdict is in.
+Closing issue #5919 is a precondition of both attention switches. While it is open they are held on every tick.
+
+**How long the check takes.** It needs 100 ticks from 10 separate spells, for engaged and strained each. In the stored week engaged had 163 ticks from 7 spells and strained 20 from 2. So engaged needs about 10 days and strained about 35.
+
+**Why the comparison is not put in `substrate_attention_schema`.** That row is written by five kinds of process, has a fixed narrow shape, and is refused by an older reader when a field is added. It is written also while the graph copy is old, and a comparison made then would judge a contest that is frozen. 45 days of the log cost about 135 MB.
+
+The log that holds the contests is kept for 168 hours, and a week held 9 such spells, so a week can never reach the 10 needed. Whoever turns either attention switch on also sets `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` (45 days, about 135 MB at today's 21 MB a week) until the verdict is in.
 
 An honest limit: "another winner" shows that it does something, not that it helps.
+
+## The reaction's bands
+
+`thought:reaction` is judged like chat: how many came in the last 5 minutes, against the same count at each minute of the last 7 days. For a fresh reaction, with the others spread evenly:
+
+| Reactions in 7 days | Band | May win | A long spell holds it back |
+|---|---|---|---|
+| 1 to 20 | unusual | yes | no |
+| 21 to 202 | high | yes | yes |
+| 203 or more | usual | no | it is not in |
+
+Nothing fresh: band `quiet`, not in, and the reason is "no new reaction" with what was read. So a reaction can win only in the five minutes after it is stored, and once.
+
+At the measured rate, about 4 a week, a long spell can not hold a reaction back. That is arithmetic and not an observation. It does not mean that the two switches never meet: a spell can hold back the source a reaction would have lost to. The replay had no contest with both, so that is not observed either. `test_the_whole_ladder_of_the_reaction_source` holds the table.
+
+## What removes the reactions switch
+
+`scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, a week after each win, or what there is after 28 days on. A day counts when the lane stood in a stored contest and could be read.
+
+- No reaction won: remove it.
+- Nobody used any of them: remove it. A use is a stored cite of the win's attention row, or of the loop it raised, within 7 days.
+
+Beside it stands the same share for every other winner. On 2026-12-25 that was 0 of 23 in 28 days of rows. So today no organ cites what wins this contest, and a winning reaction would fail this check too, unless something starts to read it. That is what the check is for.
+
+What the lane finds is narrower than its name. The 10 reactions in 16 days of rows all answer a thought that held attention in a turn (`cortex_turn`), and none answers a winner of the contest they would join.
+
+## How long the words last
+
+The switch-off stops new words at once. Words already given stay in the label of the stored claim's citation. They come back in two places only: the prompt of the next picture, for as long as the claim stands, and the sheet its grade is made from. Prime and chat do not read them. The claim's own sentence is the model's, and it is also read when guesses are made.
+
+- A claim with no expectation and no concern leaves 72 hours after the newest event it cites.
+- One with a date leaves when that date has passed and it was asked about once more.
+- One tied to a concern of Prime's can stay while Prime holds the concern.
+- In every case the opening event can not be cited more than 180 days after it, and is deleted then.
+
+The spells a sentence counts ("nine in ten of the 89") are stored for 180 days as well. They began up to 30 days before the spell, so the count can be made again for 150 days. A claim held longer than that by a concern would carry a count that nobody can check any more.
+
+A stored `:at:` row says that a spell goes on, and code tells it by that mark in its id (`spells` in `orion/feeling/shift.py`). In 30 days 136 rows went to the level they came from: 100 carry the mark and start nothing, and the other 36 all say that the readings had stopped, so they do start a spell.
+
+## The seat before all others
+
+A shown spell has a seat before the others, so in a full picture it takes one from the event that ranked last. Each shown run stores and logs which (`displaced`). Run again over the 9 pictures stored so far, 3 of them had spells to show: one lost 3 events, one lost 2, and one had room. That replay leaves out what Prime held, so it is close and not exact. The check prints how many other events each half cited. It does not judge that number, because one seat of 24 is too little to find in 40 runs.
 
 ## What goes through cortex
 

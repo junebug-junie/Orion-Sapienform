@@ -578,11 +578,16 @@ def test_what_a_reverie_on_a_thread_leads_to_is_no_new_support_for_that_thread()
     b = ag.admit(a, [finding("echo", linked_refs=[mine], found_at=T0 + H), finding("other", linked_refs=["thread:another"], found_at=T0 + H)],
                  held=HELD, now=T0 + H)
     t = thread(b, "a")
-    assert {s.finding_id: s.no_support for s in t.supports} == {"a": None, "echo": "not_independent", "other": None}
+    assert {s.finding_id: s.no_support for s in t.supports} == {"a": None, "echo": "own_echo", "other": None}
     assert t.support_count == 2
+    # Prime reads whose echo it is, on the finding itself and in the count.
+    from orion.prime.processes import _thread_line, ProcessInputs, Shown
+    said = _thread_line(t, {i.item_id: i for i in b.items}, T0 + H, Shown(), ProcessInputs(agenda=b), (300, 300, 300))
+    assert "not counted: 1 from this thread itself" in said[0]
+    assert [("own echo, not a second source" in line, "echo" in line) for line in said[1:]].count((True, True)) == 1
     # Graded late, it is still an echo.
     late = finding("late", kind="deviation", linked_refs=[mine], names_prime_act=None, independent=None, found_at=T0 + 2 * H)
     c = ag.admit(b, [late], held=HELD, now=T0 + 2 * H)
     assert thread(c, "late").supports[-1].no_support == "grading_unknown"
     c = ag.admit(c, [late.model_copy(update={"names_prime_act": False, "independent": True})], held=HELD, now=T0 + 3 * H)
-    assert thread(c, "late").supports[-1].no_support == "not_independent"
+    assert thread(c, "late").supports[-1].no_support == "own_echo"

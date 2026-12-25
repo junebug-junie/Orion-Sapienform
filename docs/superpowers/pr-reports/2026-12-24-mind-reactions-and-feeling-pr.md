@@ -58,14 +58,15 @@ It also adds a check that says when to remove Feeling again.
 **What has to be true first**
 
 1. No attention winner test is open. The last one (2026-12-h) closed on 2026-12-24, so this is met today. It holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
-2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`.
+2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`. It is not applied: on 2026-12-25 none of its four reads was allowed. After it, run `scripts/sql/2026-12-24_check_mind_reactions_and_feeling.sql`: one real read as each role on each object, printed as row counts. A missing right prints `permission denied` in its place.
 3. Juniper has said yes, one switch at a time.
-4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z (issue #5919). The code enforces this one too: neither switch acts on an old graph copy, or after a tick that left no row, and the log says `substrate_attention_switches_held`. When a write fails for another reason, one tick can act before that is known.
-5. For `AROUSAL_SPELL_ATTENTION_ENABLED`: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The removal check needs 10 separate spells, the log keeps a week, and the last week had 9.
+4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z, so closing issue #5919 comes first. While it is open neither switch does anything, so neither can be tested. The code enforces this one too: neither switch acts on an old graph copy, in the first tick of a new process, or after a tick that left no row. The log says `substrate_attention_switches_held`, and the tick's own row says why (`mind_joins_held`). When a write fails for another reason, one tick can act before that is known.
+5. For the first two switches: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The check of the feeling needs 100 ticks from 10 separate spells, for engaged and strained each. In the stored week strained had 20 ticks from 2 spells, so it needs about 35 days. The check of reactions counts up to 28 days from this log.
+6. For `ORION_REVERIE_AGENDA_THREADS_ENABLED`: orion-thought, orion-mind, orion-hub, orion-explorer and orion-durable-runs all run this version. They read the agenda, and an older one refuses the whole agenda when it holds the word `own_echo`.
 
 **On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
 
-**Off:** set it to `false` and restart. No table was added. Stored rows stay. A claim that cited a long spell keeps the words it was judged with.
+**Off:** set it to `false` and restart. No table was added. Stored rows stay. A claim that cited a long spell keeps the words it was judged with, for as long as the claim stands: see the design, "How long the words last".
 
 ## Outcome moved
 
@@ -87,14 +88,15 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 - `services/orion-durable-runs/app/understanding_{store,graph,grade,shadow}.py`, `admission_runtime.py`: the evidence switch
 - `services/orion-thought/app/{reverie,reverie_seeds,store,settings}.py`, `orion/schemas/reverie.py`: the new seed kind
 - `orion/prime/agenda.py`, `services/orion-explorer/app/agenda_page.py`: the echo rule
+- `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` and `…_check_…`: the rights, and the read that proves them
 
 ## Schema / bus / API changes
 
-- Added: the seed kind `agenda_thread` in `ReverieSeedKind`; the source id `thought:reaction`
+- Added: the seed kind `agenda_thread` in `ReverieSeedKind`; the source id `thought:reaction`; `own_echo` in the agenda's `NoSupport`
 - Removed: none
 - Renamed: none
 - Behavior changed: none with the switches off
-- Compatibility notes: a reader with the older schema refuses a reverie row of the new kind, so every service has to run this version before that switch goes on
+- Compatibility notes: one service checks the seed kind of a stored reverie question, orion-thought, which also writes it. The others print it as text. If orion-thought goes back to older code while such a question waits for the focus slot, its reverie loop raises at that row on every poll, until the question lapses after 14 days. Nothing is dropped in silence. Turning the switch off does not do that. The agenda is stricter: see point 6 above
 
 ## Env/config changes
 
@@ -104,6 +106,8 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 - Rights, waiting: `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` (SELECT only). The two role files match the registry. The new rights use the view that leaves out a blind experiment's arm.
 
 ## Tests run
+
+After the fixes for Orion's second review, with main merged in again (2026-12-25): RESULTS_PENDING
 
 After main came in with Expecting on and the attention winner test closed (2026-12-25), whole suites, throwaway Postgres 16:
 
@@ -172,7 +176,8 @@ Replay of the feeling's attention rule on 3,846 stored contests (7 days, read-on
 on in 183 (4.8%), from 9 spells; the result changed in 37, from 7 spells: nobody won in 35, another source in 2.
 By level: engaged changed 33 results, strained 4.
 Reactions in the same contests: one was there in 8 of 3,846. Each of the 4 won once, where nobody else would have.
-With both switches: the same 4 wins. No reaction met a long spell, so holding one back has only been tested on made-up data.
+With both switches: the same 4 wins. No contest had a reaction and a long spell at once, so the two together are not observed. By
+arithmetic a reaction can not be held back at up to 20 a week. See the design, "The reaction's bands".
 ```
 
 ## Docker/build/smoke checks
@@ -240,6 +245,24 @@ First review:
   - Fix: such a source is never held.
 - Found before the review: orion-thought would have read a table that holds a blind experiment's arm. It now reads the view without it.
 
+From Orion's second review:
+
+- Finding: a new process acted for one tick before it knew whether a row could be stored.
+  - Fix: its first tick is held, and that tick's row says so.
+  - Evidence: `test_a_new_process_holds_the_switches_until_it_has_stored_a_row_and_says_so_in_that_row`
+- Finding: there was no number that would take the reactions switch out.
+  - Fix: `reactions --since <when it was turned on>` prints a verdict.
+  - Evidence: `test_the_reactions_verdict_removes_a_lane_that_never_wins_or_whose_wins_nobody_uses`
+- Finding: an empty lane read as too little history, and its counts were only in a log line.
+  - Fix: its reason is now "no new reaction", with the rows read and what was left out, in every stored contest row.
+  - Evidence: `test_an_empty_lane_and_an_unread_one_can_be_told_apart_in_the_stored_row_and_in_the_narrative`
+- Finding: nobody could say which event lost its seat to the spell.
+  - Fix: each shown run names it, in its log line and its result. The check prints how many other events each half cited.
+  - Evidence: `test_a_full_run_names_the_event_that_lost_its_seat_to_the_spell`
+- Finding: a thread's own echo was shown as "its cause was found".
+  - Fix: it has a word of its own, in the count and on the finding.
+  - Evidence: `test_what_a_reverie_on_a_thread_leads_to_is_no_new_support_for_that_thread`
+
 ## Restart required
 
 ```text
@@ -252,8 +275,10 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: two mechanisms carry the name Feeling. The design of 2026-12-21, with its approved good-to-bad axis, plans its own join to Attention and Understanding. This one reads only how long an arousal level has lasted.
   - Mitigation: this one's switches are now `AROUSAL_SPELL_ATTENTION_ENABLED` and `AROUSAL_SPELL_UNDERSTANDING_ENABLED`, so the other design's names stay free. It reads nothing from that shadow.
 - Severity: medium
-  - Concern: reactions are rare, and narrow. In 8 days of live rows, 4 would have counted. All 4 are reveries about one subject, "Biometrics prediction error". The check of Feeling as evidence needs about six weeks or longer.
-  - Mitigation: none. That is how much there is.
+  - Concern: reactions are rare, and narrow. In 8 days of live rows, 4 would have counted, and 10 in the 16 days that the check reads. All 4 are reveries about one subject, "Biometrics prediction error". And all 10 answer a thought that held attention in a turn (`cortex_turn`), none a winner of the broadcast contest. In 16 days 23 subjects won that contest, and no organ cited any of them. The check of Feeling as evidence needs about six weeks or longer.
+  - Mitigation: the removal check for reactions has a verdict now. If nothing starts to read a winning reaction, expect it to say "remove it".
+- Severity: low, not from this change
+  - Concern: the whole test folder of orion-substrate-runtime is red on main (issue #5944). The new workflow runs one file of it, so its green check says nothing about the rest.
 - Severity: low
   - Concern: the agenda's echo rule follows stored links. A finding that reaches the thread through more steps than the explorer reads back would still count.
 - Severity: low

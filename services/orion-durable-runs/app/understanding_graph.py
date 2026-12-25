@@ -184,8 +184,13 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         stored = await deps.persist(state["run_id"], record, answers)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
+        felt = got.get("feeling")  # only with AROUSAL_SPELL_UNDERSTANDING_ENABLED
+        if felt is not None:
+            logger.info("understanding_feeling run=%s arm=%s seated=%d displaced=%s", state["run_id"], felt["arm"], len(felt["seated"]),
+                        ",".join(d["source_kind"] for d in felt.get("displaced") or ()) or "none")
         return {**released, "status": "running", "result": {
-            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers))}}
+            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers)),
+            **({"feeling": felt} if felt is not None else {})}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""

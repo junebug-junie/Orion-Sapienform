@@ -15,6 +15,12 @@ NOW_ROWS = ("fetch_reactions", "fetch_arousal_spell_rows")
 MIN = timedelta(minutes=1)
 
 
+def _settled(w):
+    """A process whose last tick stored its contest row. A new one holds the switches for its first tick."""
+    w._contest_row_missing = False
+    return w
+
+
 def _busy_chat(now):
     return [now - timedelta(days=d, minutes=40) for d in range(1, 7)] + [now - timedelta(minutes=1)]
 
@@ -65,6 +71,7 @@ def test_off_is_the_same_frame_byte_for_byte_as_a_worker_without_these_switches(
 def test_a_failed_read_is_an_absent_source_and_no_feeling(monkeypatch):
     w = _worker(monkeypatch, world_first=True)
     w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True, "arousal_spell_attention_enabled": True})
+    _settled(w)
     for name in NOW_ROWS:
         getattr(w._store, name).side_effect = PermissionError("permission denied")
     now = datetime.now(timezone.utc)
@@ -82,6 +89,7 @@ def test_a_reaction_wins_once(monkeypatch):
     found = build_reactions([Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
     w = _worker(monkeypatch, world_first=True)
     w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    _settled(w)
     w._store.fetch_chat_turn_times.return_value = []
     w._store.fetch_reactions.side_effect = lambda now: found
     proj = _tick(w)
@@ -97,6 +105,7 @@ def test_a_reaction_never_wins_over_junipers_chat(monkeypatch):
     now = datetime.now(timezone.utc)
     w = _worker(monkeypatch, world_first=True)
     w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    _settled(w)
     w._store.fetch_chat_turn_times.return_value = _busy_chat(now)
     w._store.fetch_reactions.side_effect = lambda now: build_reactions(
         [Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
@@ -112,6 +121,7 @@ def test_the_feeling_holds_back_and_stores_who_would_have_won(monkeypatch):
     rows.append({"event_id": "open", "occurred_at": now - 60 * MIN, "level": "strained"})
     w = _worker(monkeypatch, world_first=True)
     w._settings = w._settings.model_copy(update={"arousal_spell_attention_enabled": True})
+    _settled(w)
     w._store.fetch_chat_turn_times.return_value = _busy_chat(now)
     w._store.fetch_arousal_spell_rows.side_effect = lambda now: rows
     w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
@@ -128,7 +138,7 @@ def test_neither_switch_acts_in_a_contest_that_leaves_no_row(monkeypatch, caplog
     from test_worker_world_first_broadcast import _snapshot
 
     def worker(on):
-        w = _worker(monkeypatch, world_first=True)
+        w = _settled(_worker(monkeypatch, world_first=True))
         w._settings = w._settings.model_copy(update={"attention_reactions_enabled": on, "arousal_spell_attention_enabled": on})
         w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], []
         w._store.fetch_reactions.side_effect = lambda now: build_reactions(
@@ -169,6 +179,60 @@ def test_neither_switch_acts_in_a_contest_that_leaves_no_row(monkeypatch, caplog
     assert _tick(w).attended_node_ids == []
 
 
+def test_a_new_process_holds_the_switches_until_it_has_stored_a_row_and_says_so_in_that_row(monkeypatch, caplog):
+    """A crash leaves no word of what the last process stored. So the first tick after a restart acts for neither switch, whatever was
+    left before, and its own contest row says why."""
+    from orion.attention.reactions import Cited, build_reactions
+
+    def new_process(on=True):
+        w = _worker(monkeypatch, world_first=True)
+        w._settings = w._settings.model_copy(update={"attention_reactions_enabled": on, "arousal_spell_attention_enabled": on})
+        w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], []
+        w._store.fetch_reactions.side_effect = lambda now: build_reactions(
+            [Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+        w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+        return w
+
+    before = new_process()
+    before._store.save_attention_broadcast_history.side_effect = OSError("disk full")
+    _tick(before)  # its last tick left no row, and then it crashed
+    w = new_process()
+    first = _tick(w)
+    assert first.attended_node_ids == [] and not any(getattr(w._store, name).called for name in NOW_ROWS)
+    row = w._store.save_attention_broadcast_history.call_args.args[0]
+    assert row.frame.debug["world_first"]["mind_joins_held"] == "first_tick_of_this_process"
+    assert "cause=first_tick_of_this_process" in caplog.text
+    second = _tick(w)
+    assert second.attended_node_ids == ["thought:reaction"] and "mind_joins_held" not in second.frame.debug["world_first"]
+    # Off: a new process holds nothing and says nothing.
+    off = _tick(new_process(on=False)).frame.debug["world_first"]
+    assert "mind_joins_held" not in off and "feeling" not in off
+
+
+def test_an_empty_lane_and_an_unread_one_can_be_told_apart_in_the_stored_row_and_in_the_narrative(monkeypatch):
+    """Nothing to bring is a reading. It must never reach Orion's own sentence as a source that could not be read."""
+    from orion.attention.reactions import Reactions
+    from orion.substrate.attention_self_model import reduce_attention_self_model
+
+    def told(read):
+        w = _settled(_worker(monkeypatch, world_first=True))
+        w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+        w._store.fetch_chat_turn_times.return_value = []
+        w._store.fetch_reactions.side_effect = read
+        proj = _tick(w)
+        assert proj.selected_open_loop_id is None  # the tick whose sentence lists what could not be read
+        wf = proj.frame.debug["world_first"]
+        [lane] = [c for c in wf["candidates"] if c["source_id"] == "thought:reaction"]
+        return lane, wf["absent_sources"], reduce_attention_self_model(proj, None).reason_narrative
+
+    lane, absent, said = told(lambda now: Reactions((), {"prime": 3}, read={"cites": 3, "replica_thoughts": 0}))
+    assert lane["reason"] == ("no new reaction: read 3 cites, 0 replica_thoughts in 8 days; reactions: 0; left out: 3 prime")
+    assert lane["band"] == "quiet" and not lane["absent"] and "thought:reaction" not in absent and "thought:reaction" not in said
+
+    lane, absent, said = told(PermissionError("permission denied"))
+    assert lane["absent"] and "thought:reaction" in absent and "thought:reaction" in said and "could not be read" in said
+
+
 def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkeypatch):
     """The label with the reaction's handle goes to substrate_attention_schema, which is written also when the log is not."""
     from orion.attention.reactions import _IN_LABEL, Cited, build_reactions
@@ -178,6 +242,7 @@ def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkey
     found = build_reactions([Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
     w = _worker(monkeypatch, world_first=True)
     w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    _settled(w)
     w._store.fetch_chat_turn_times.return_value = []
     w._store.fetch_reactions.side_effect = lambda now: found
     row = to_attention_schema(reduce_attention_self_model(_tick(w), None))
@@ -228,7 +293,7 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
         ("reverie", "reverie_question:1", "attention_row:a"), ("dream", "dream_day:3", "attention_loop_raised:1")]
     assert got.left_out == {"cites_no_winner": 2, "no_stored_event": 1}  # the chat decision answered one, and is no event
     assert [r.thought for r in got.found] == ["loop1", "loop1"]  # the row and the raised loop are one thought
-    assert got.won == frozenset()
+    assert got.won == frozenset() and got.read == {"cites": 5, "replica_thoughts": 0}
     # One of them wins. Its attention row says so, to the lane after a restart and to anyone who may read the two tables.
     from scripts.analysis.mind_reactions_and_feeling import ROW_WINS_SQL
 
@@ -239,5 +304,20 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
     with engine.connect() as conn:
         [win] = [json.loads(r) for r in conn.exec_driver_sql(ROW_WINS_SQL).scalars().all()]
     assert (win["entry_id"], win["reaction_ref"]) == ("w", "reverie_question:1")
+    # Was a win of use? A cite of its row in the week after it is, and an older one is not.
+    from scripts.analysis.mind_reactions_and_feeling import USED_SQL
+
+    def used():
+        with engine.connect() as conn:
+            return [(r["reaction"], r["used_by"]) for r in conn.execute(text(USED_SQL), {"since": now - timedelta(minutes=5)}).mappings()]
+    assert used() == [(True, None)]
+    with engine.begin() as conn:
+        conn.execute(text("""
+INSERT INTO temporal_self_event (event_id, source_kind, source_ref, subject_ref) VALUES ('attention_row:w', 'attention_row', 'w', NULL),
+  ('attention_loop_raised:9', 'attention_loop_raised', 'z', 'loop9');
+INSERT INTO experience_use VALUES ('u6', 'attention_row:w', 'dream', 'dream_day:9', now() + interval '1 hour'),
+  ('u7', 'attention_loop_raised:9', 'chat', 'thought_decision:9', now() + interval '6 days'),
+  ('u8', 'attention_row:w', 'early', 'x', now() - interval '1 hour'), ('u9', 'attention_row:w', 'late', 'x', now() + interval '8 days');"""))
+    assert used() == [(True, ["chat", "dream"])]
     rows = BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)
     assert [(r["level"], r["after_gap"]) for r in rows] == [("strained", False), ("strained", True)]

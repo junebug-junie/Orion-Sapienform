@@ -1027,7 +1027,8 @@ class BiometricsSubstrateStore:
             cited = conn.execute(text(CITED_SQL), params).mappings().all()
             replica = conn.execute(text(REPLICA_SQL), params).mappings().all()
             won = conn.execute(text(WON_SQL), {"recent": now - WON_BACK}).scalars().all()
-        return build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica), won=won)
+        return build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica), won=won,
+                               read={"cites": len(cited), "replica_thoughts": len(replica)})
 
     def fetch_arousal_spell_rows(self, *, now: datetime) -> list[dict[str, Any]]:
         """Every stored change of arousal level, last 45 days (orion/feeling/shift.py)."""

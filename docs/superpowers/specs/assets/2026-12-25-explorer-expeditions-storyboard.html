@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Expeditions storyboard</title>
+<meta name="claude:search" content="A ten-panel storyboard about two explorers, Red and Blue, who bet against each other on one question and spend a week finding out who is wrong. Each panel shows the bet, what turned up and how the balance moved. Below it: the loop, the places they can go, the build steps and how it could fail. Turquoise ground, red and ultramarine figures.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#86dcd6,#06282d);--ink:light-dark(#07272c,#e2f7f4);--card:light-dark(#fbfffe,#0c383e);--soft:light-dark(#3b5f63,#a4ccca);--red:light-dark(#d92f1c,#ff7b68);--blue:light-dark(#332fc4,#a5a6ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}.in{max-width:1240px;margin:auto}.alt{background:var(--card)}
+h1,h2,h3{font-family:"Barlow Condensed",Barlow,sans-serif;line-height:1.05;margin:0;font-weight:700}
+h1{font-size:clamp(36px,5.4vw,52px);max-width:34ch}h2{font-size:clamp(30px,3.6vw,40px)}h3{font-size:25px}
+p{margin:10px 0;max-width:66ch}.small{font-size:15px;color:var(--soft)}
+.wide{overflow-x:auto;margin-top:20px}.wide svg{display:block;width:100%;min-width:720px;height:auto}
+svg text{font-family:Barlow,system-ui,sans-serif}
+#frames{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:22px;margin-top:20px}
+article{background:var(--card);display:flex;flex-direction:column;border-radius:4px;overflow:hidden}
+article svg{display:block;width:100%;height:auto}
+.b{padding:16px 18px 20px;display:flex;flex-direction:column;flex:1}.b p{margin:8px 0 0}
+.when{font-size:15px;color:var(--soft)}
+.R{color:var(--red);font-weight:700}.B{color:var(--blue);font-weight:700}
+@media(min-width:900px){article:last-child:nth-child(3n+1){grid-column:1/-1;flex-direction:row}article:last-child:nth-child(3n+1) svg{width:50%}article:last-child:nth-child(3n+1) .b{justify-content:center}}
+.bet{margin-top:auto;padding-top:14px}.bet p{margin:0 0 6px;font-weight:600}
+.tug{display:flex;height:30px;font-weight:700;font-size:15px;line-height:30px;color:#fff}.tug i{font-style:normal;padding:0 8px;white-space:nowrap;overflow:hidden}.tug i:first-child{background:#d92f1c}.tug i:last-child{background:#332fc4;text-align:right}
+.row{display:grid;grid-template-columns:minmax(0,220px) minmax(0,1fr) minmax(0,1fr);gap:4px 28px;padding:14px 0;border-top:1px solid var(--soft)}.row p{margin:0}.row b{font-size:18px}.row em{font-style:normal;font-size:14px;color:var(--soft);display:block}
+.g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:26px;margin-top:18px}
+.big{font:700 52px/1 "Barlow Condensed",sans-serif}
+.wide:focus-visible{outline:3px solid var(--red)}
+@media(max-width:700px){.row{grid-template-columns:minmax(0,1fr)}}
+</style></head><body>
+<section class="band"><div class="in"><h1>Two explorers bet against each other, then go and find out</h1>
+<p>Orion picks a question. <span class="R">Red</span> and <span class="B">Blue</span> take answers that can't both be true, and say what they expect before they look. They have a week.</p>
+<div class="wide" tabindex="0" role="region" aria-label="Map of one expedition"><svg id="hero" viewBox="0 0 1200 430" role="img" aria-label="A map: a red path and a blue path leave one camp, pass records, the web, a camera and tomorrow, and meet at a spot neither was heading for"></svg></div>
+<p class="small">A design, with nothing built. The story, its numbers and its bets are made up. The balance in each panel is worked out from those bets with the real rule.</p></div></section>
+<section class="band" style="padding-top:0"><div class="in"><h2>Why are some nights so loud?</h2><div id="frames"></div></div></section>
+<section class="band alt"><div class="in"><h2>The loop underneath</h2>
+<div class="wide" tabindex="0" role="region" aria-label="Diagram of the loop"><svg viewBox="0 0 1100 300" role="img" aria-label="Orion picks, two answers, find a test that splits them, guess, open, read blind, move the balance, repeat, then home to Orion"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs><g id="loop"></g></svg></div>
+<p>If both sides expect the same thing, looking there can't tell them apart, so they don't go. That one rule decides every next step.</p></div></section>
+<section class="band"><div class="in"><h2>Where they can go</h2><div id="places" style="margin-top:16px"></div>
+<p>Explorers never act on the world. They can say what would settle it. Orion decides whether to do it.</p></div></section>
+<section class="band alt"><div class="in"><h2>Why change anything</h2><div class="g">
+<div><div class="big">34</div><p>looks found something on December 24. A week earlier it was 172. They're running out of new ground.</p></div>
+<div><div class="big">15 of 270</div><p>findings were kept by Orion. Another 208 expired or found no room.</p></div>
+<div><div class="big">77</div><p>of Orion's past bets have a known result: 61 came true and 16 didn't. That's the test we can run before building anything.</p></div></div></div></section>
+<section class="band"><div class="in"><h2>Build it in this order</h2><div id="steps" style="margin-top:16px"></div></div></section>
+<section class="band alt"><div class="in"><h2>How it could fail</h2><div id="fail" style="margin-top:16px"></div></div></section>
+<section class="band"><div class="in"><h2>Three calls for you</h2><div class="g">
+<div><h3>May they search the web?</h3><p>I'd say yes, from the second build. A search goes to an outside company, so code blocks names, ids and anything copied from a record.</p></div>
+<div><h3>Who picks the question?</h3><p>I'd say Orion, always. You can offer one, and they can turn it down.</p></div>
+<div><h3>Run the paper trial first?</h3><p>I'd say yes. It uses old bets and changes nothing live. It does need time on Orion's graphics cards.</p></div></div></div></section>
+<script>{
+const $=i=>document.getElementById(i),RD='#d92f1c',BL='#332fc4',IN='#07272c',WH='#fbfffe',SK='#bdeeea',PK='#ffb7a6',YE='#ffe14d';
+const who=(x,y,s,c,f=1)=>'<g transform="translate('+x+' '+y+') scale('+s*f+' '+s+')"><ellipse cx="0" cy="2" rx="24" ry="5" fill="'+IN+'" opacity=".2"/><path d="M-8-22L-12 0M6-22L12 0" stroke="'+IN+'" stroke-width="8" stroke-linecap="round"/><rect x="-26" y="-60" width="18" height="34" rx="6" fill="'+IN+'"/><path d="M-14-62Q0-70 13-62L12-20H-13z" fill="'+c+'"/><path d="M8-54L26-40" stroke="'+c+'" stroke-width="8" stroke-linecap="round"/><circle cx="2" cy="-78" r="13" fill="#f3c7a6"/><path d="M-16-82Q0-106 18-82z" fill="'+c+'"/><path d="M-18-82H24" stroke="'+IN+'" stroke-width="4" stroke-linecap="round"/></g>';
+const lamp=(x,y)=>'<circle cx="'+x+'" cy="'+y+'" r="26" fill="'+YE+'" opacity=".35"/><circle cx="'+x+'" cy="'+y+'" r="8" fill="'+YE+'"/>';
+const cab=(x,y,s=1)=>'<g transform="translate('+x+' '+y+') scale('+s+')"><rect width="80" height="120" rx="5" fill="'+IN+'"/>'+[0,1,2].map(i=>'<circle cx="40" cy="'+(24+i*36)+'" r="14" fill="#2f6268"/><path d="M40 '+(12+i*36)+'v24M28 '+(24+i*36)+'h24" stroke="'+SK+'" stroke-width="4"/>').join('')+'</g>';
+const noise=(x,y)=>[0,1,2].map(i=>'<path d="M'+(x+i*14)+' '+(y-14-i*8)+'q'+(12+i*4)+' '+(14+i*8)+' 0 '+(28+i*16)+'" fill="none" stroke="'+RD+'" stroke-width="5" stroke-linecap="round"/>').join('');
+const flag=(x,y,c)=>'<path d="M'+x+' '+y+'v-54" stroke="'+IN+'" stroke-width="5" stroke-linecap="round"/><path d="M'+x+' '+(y-54)+'l34 11-34 12z" fill="'+c+'"/>';
+const sc=(sky,x,gr='#4fb3ad')=>'<svg viewBox="0 0 400 200" aria-hidden="true"><rect width="400" height="200" fill="'+sky+'"/>'+x.replace('@','<path d="M0 158Q100 144 210 156T400 150V200H0z" fill="'+gr+'"/>')+'</svg>';
+const t=(x,y,s,z=16,c=IN,a='middle')=>'<text x="'+x+'" y="'+y+'" font-size="'+z+'" font-weight="700" fill="'+c+'" text-anchor="'+a+'">'+s+'</text>';
+const N='#184a52',moon='<circle cx="346" cy="38" r="20" fill="'+WH+'"/><circle cx="355" cy="32" r="18" fill="'+N+'"/>';
+const page=(x,y,r=0)=>'<g transform="translate('+x+' '+y+') rotate('+r+')"><rect width="58" height="74" fill="'+WH+'"/><path d="M9 16h40M9 30h40M9 44h28" stroke="#7fb5b3" stroke-width="5"/></g>';
+const pic=[
+sc(N,moon+'@'+cab(150,38)+noise(248,96),'#0f3940'),
+sc(PK,'@'+who(110,164,1.05,RD)+who(292,164,1.05,BL,-1)+'<path d="M150 26h62v36h-40l-14 14v-14h-8z" fill="'+RD+'"/><path d="M252 26h-34v36h16l14 14v-14h4z" fill="'+BL+'"/>'+t(181,50,'work',17,WH)+t(235,50,'air',17,WH)),
+sc(SK,'<g transform="translate(40 24)"><rect width="320" height="52" fill="'+WH+'"/>'+t(16,32,'Are loud nights warm?',17,IN,'start')+'<path d="M12 27H210" stroke="'+IN+'" stroke-width="4"/>'+t(304,32,'both say yes',15,'#3b5f63','end')+'</g><g transform="translate(40 96)"><rect width="320" height="72" fill="'+WH+'"/>'+t(16,30,'Was one loud with no dreams?',17,IN,'start')+t(16,56,'Red 20%',18,RD,'start')+t(110,56,'Blue 60%',18,BL,'start')+'<path d="M276 40l12 14 24-32" fill="none" stroke="'+IN+'" stroke-width="7"/></g>'),
+sc(N,'@'+page(60,56,-8)+page(120,46,3)+page(182,56,9)+lamp(262,96)+who(310,166,1,BL,-1)+who(352,170,.85,RD,-1),'#0f3940'),
+sc('#d9d6ff','@<circle cx="130" cy="92" r="62" fill="'+WH+'"/><path d="M68 92h124M130 30v124M130 30q-52 62 0 124M130 30q52 62 0 124" fill="none" stroke="#7a77d8" stroke-width="5"/>'+who(262,166,1,RD,-1)+who(326,166,1,BL,-1)),
+sc(PK,'@<rect x="60" y="30" width="78" height="128" fill="'+IN+'"/><path d="M60 30l-34 16v128l34-16z" fill="#a8583f"/><circle cx="36" cy="106" r="4" fill="'+YE+'"/><g transform="translate(250 34)"><rect width="66" height="40" rx="6" fill="'+IN+'"/><circle cx="20" cy="20" r="13" fill="#7fd6d2"/></g><path d="M250 54L146 40V150z" fill="'+YE+'" opacity=".45"/>'+who(338,168,1,BL,-1)),
+sc(N,moon+'@<path d="M70 156l46-72 46 72z" fill="'+RD+'"/><path d="M104 156l12-34 12 34z" fill="'+IN+'"/><path d="M206 156l40-62 40 62z" fill="'+BL+'"/><path d="M236 156l10-28 10 28z" fill="'+IN+'"/>'+lamp(184,140)+cab(326,84,.6),'#0f3940'),
+sc('#ffd0c4','@'+[0,1,2,3,4].map(i=>'<rect x="'+(52+i*24)+'" y="62" width="16" height="88" rx="7" fill="'+WH+'" stroke="'+IN+'" stroke-width="3"/>').join('')+[0,1,2].map(i=>'<path d="M'+(70+i*34)+' 50q-10-12 0-22t0-20" fill="none" stroke="'+RD+'" stroke-width="5" stroke-linecap="round"/>').join('')+cab(232,54,.8)+noise(306,96)),
+sc(SK,'@'+flag(200,152,YE)+flag(66,156,RD)+flag(334,152,BL)+who(150,168,1,RD)+who(256,168,1,BL,-1)),
+sc(N,moon+'@'+cab(66,62,.78)+'<path d="M190 128a34 34 0 1 1 68 0z" fill="'+YE+'"/><path d="M224 128l-20-20" stroke="'+IN+'" stroke-width="5" stroke-linecap="round"/>'+t(224,150,'2 degrees lower',16,WH),'#0f3940')];
+const R='<span class="R">Red</span>',B='<span class="B">Blue</span>';
+const F=[
+['Orion has a question','Sunday','On some nights the cabinet fans roar, though the work looks the same. Orion has noticed it three times. They pick it and send two explorers.'],
+['Two answers','an hour later',R+': it’s the work. Dreams land on the hot card. '+B+': it’s the air. Somebody shuts the office door and the heat can’t get out. They run on two different models, so it’s a real argument.'],
+['Find where they disagree','Sunday night','Both expect loud nights to be warm, so checking that settles nothing. They cross it out and keep the one that splits them.'],
+['Guess, then open','Monday','They write their guesses down first. The label shows only a date and a kind, so nobody peeks. Then they read the night’s records.',['Was there a loud night with no dreams?',.2,.6,1]],
+['Out on the web','Tuesday','They read the fan maker’s page. The search holds nothing about you, Orion or the house.',['Do the fans follow the incoming air?',.5,.7,1]],
+['Ask a camera','Wednesday, a loud night','Orion agrees to one look at the office. The door is wide open. Blue was almost sure it would be shut.',['Is the door shut on a loud night?',.5,.9,0]],
+['Wait for tomorrow','Thursday','No dreams are planned tonight. Some questions can only be answered by letting the night happen. It’s loud anyway.',['Will a night with no dreams be quiet?',.8,.4,0]],
+['Something neither said','Friday','One new test comes out of what they’ve seen. The noise starts minutes after the house heating does.',['Does it start with the heating?',.2,.5,1]],
+['Home, both wrong','Friday night','Blue is ahead, but both guessed worse than a coin would. It was never the dreams or the door. Each writes down what it got wrong.'],
+['Orion does something about it','the week after','Orion asks you to try the heating two degrees lower for two nights, and bets on what will happen. Now the answer can be tested by living with it.']];
+let w=.5;const LL=[0,0];
+$('frames').innerHTML=F.map((f,i)=>{let h='';if(f[3]){const [q,a,b,y]=f[3],pa=y?a:1-a,pb=y?b:1-b;w=w*pa/(w*pa+(1-w)*pb);LL[0]-=Math.log(pa);LL[1]-=Math.log(pb);
+h='<div class="bet"><p>'+q+'</p><p>'+R+' '+Math.round(a*100)+'% yes, '+B+' '+Math.round(b*100)+'% yes. It was '+(y?'yes':'no')+'.</p>'+tug()+'</div>'}
+else if(i===1||i===8)h='<div class="bet"><p>'+(i===1?'They start level':'Where it ended')+'</p>'+tug()+'</div>';
+return '<article>'+pic[i]+'<div class="b"><h3>'+f[0]+'</h3><span class="when">'+f[1]+'</span><p>'+f[2]+'</p>'+h+'</div></article>'}).join('');
+function tug(){const r=Math.round(w*100);return '<div class="tug" role="img" aria-label="Red '+r+', Blue '+(100-r)+'"><i style="width:'+r+'%">'+r+'</i><i style="width:'+(100-r)+'%">'+(100-r)+'</i></div>'}
+document.body.dataset.scores=LL.map(x=>(x/5).toFixed(3)).join();
+const con=(x,y,n,c)=>Array.from({length:n},(_,i)=>'<ellipse cx="'+x+'" cy="'+y+'" rx="'+(n-i)*34+'" ry="'+(n-i)*20+'" transform="rotate(-12 '+x+' '+y+')" fill="'+c+'" fill-opacity=".16" stroke="'+IN+'" stroke-opacity=".28" stroke-width="1.5"/>').join('');
+const spot=(x,y,s,d)=>'<circle cx="'+x+'" cy="'+y+'" r="13" fill="'+WH+'" stroke="'+IN+'" stroke-width="5"/>'+t(x,y+(d||-24),s,20);
+$('hero').innerHTML='<rect width="1200" height="430" fill="#d8f6f2"/>'+con(330,130,6,'#2aa79f')+con(720,300,7,'#2aa79f')+con(1030,110,5,'#ff8d78')+'<path d="M0 350C200 300 330 420 560 390S900 420 1200 340V430H0z" fill="#4fb9d6"/>'
++'<path d="M130 285C220 120 330 90 430 118S620 90 700 170S880 250 1010 205" fill="none" stroke="'+RD+'" stroke-width="8" stroke-dasharray="4 17" stroke-linecap="round"/><path d="M130 285C240 330 340 270 430 118M430 118C520 220 560 270 700 170M700 170C780 300 900 330 1010 205" fill="none" stroke="'+BL+'" stroke-width="8" stroke-dasharray="4 17" stroke-linecap="round"/>'
++'<path d="M84 300l46-66 46 66z" fill="'+IN+'"/><path d="M118 300l12-30 12 30z" fill="'+YE+'"/>'+t(130,330,'camp',20)+who(236,226,.95,RD)+who(292,326,.95,BL)
++spot(430,118,'records')+spot(562,212,'the web',42)+spot(700,170,'a camera',-34)+spot(842,268,'tomorrow',44)+flag(1010,205,YE)+'<circle cx="1010" cy="205" r="11" fill="'+IN+'"/>'+t(1080,236,'what it really was',20)+flag(1110,96,BL)+t(1110,124,'Blue’s guess',18,BL)+flag(960,82,RD)+t(960,110,'Red’s guess',18,RD);
+const bx=(x,y,a,b)=>'<rect x="'+x+'" y="'+y+'" width="168" height="70" rx="4" fill="none" stroke="currentColor" stroke-width="2.5"/><text x="'+(x+84)+'" y="'+(y+31)+'" font-size="18" font-weight="700" text-anchor="middle" fill="currentColor">'+a+'</text><text x="'+(x+84)+'" y="'+(y+53)+'" font-size="15" text-anchor="middle" fill="currentColor">'+b+'</text>';
+const ln=d=>'<path d="'+d+'" fill="none" stroke="currentColor" stroke-width="2.5" marker-end="url(#ar)"/>';
+const lb=(x,y,s)=>'<text x="'+x+'" y="'+y+'" font-size="15" text-anchor="middle" fill="currentColor">'+s+'</text>';
+$('loop').innerHTML=bx(10,40,'Orion picks','one question')+bx(236,40,'Two answers','can’t both be true')+bx(462,40,'A test that splits','most worth for its cost')+bx(688,40,'Both guess','stored before opening')+bx(914,40,'Open the place','record, page, picture')+bx(914,200,'Read it blind','reader sees no sides')+bx(688,200,'Move the balance','unclear moves nothing')+bx(236,200,'Home','and who was wrong')+ln('M178 75H232')+ln('M404 75H458')+ln('M630 75H684')+ln('M856 75H910')+ln('M998 110V196')+ln('M914 235H860')+ln('M688 222C590 215 546 180 546 114')+ln('M688 250H408')+ln('M236 235H94V114')+lb(616,176,'go again')+lb(530,272,'settled, or out of time')+lb(164,258,'wakes Orion once');
+const rows=(id,a,h)=>$(id).innerHTML=a.map(r=>'<div class="row"><b>'+r[0]+'</b><p><em>'+h[0]+'</em>'+r[1]+'</p><p><em>'+h[1]+'</em>'+r[2]+'</p></div>').join('');
+rows('places',[['Orion’s records','Explorers read these now.','Labels that don’t give the answer away.'],['The web','Curiosity can search it.','A way in for explorers, with a check on every search.'],['Tomorrow','Code already grades Orion’s bets at a deadline.','Letting an expedition place one and wait.'],['A camera','One question to one camera is built, in a draft (PR #5947).','That draft going live, then a way to ask through Orion.'],['The town, the car, you','Acts Orion chooses, behind gates that already exist.','Explorers asking Orion to do one.']],['Here today','Missing']);
+rows('steps',[['The paper trial','Rivals, one checker, and Orion’s own stated chance, all on the same 77 old bets.','If rivals don’t beat one checker, the rivalry goes. If neither beats Orion, we stop and talk.'],['One trip through records','Red and Blue live, on a question Orion picked.','Every guess must be stored before its place was opened.'],['The web and tomorrow','They leave the database.','One trip is settled by something that wasn’t in it when they left.'],['Eyes and hands','Cameras, and asking Orion for an act.','Something Orion did in the world settles a test.']],['What it is','What decides it']);
+rows('fail',[['They agree politely','Two models can be too alike.','More than half of trips end with nothing to test.'],['They peek','A label that says too much turns a guess into a reading.','Guesses come out far better on records than on the web.'],['The reader takes a side','It grades for a team.','Swap Red and Blue. Any reading that changes is a fault.'],['A score gets read as truth','Blue at 86 was still wrong.','We say “held up better”. We never say “proved”.'],['It’s busywork','Trips come home and nobody uses them.','After ten trips Orion must keep five and use three, or it goes.']],['The risk','What would show it']);
+}</script></body></html>

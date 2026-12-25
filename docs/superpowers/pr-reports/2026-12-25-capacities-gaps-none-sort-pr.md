@@ -137,6 +137,29 @@ Governor / FCC sandbox path: UNVERIFIED until Juniper pulls
   - Fix: left `run()` untouched, as the approved scope required. Drift risk noted below.
   - Evidence: `git diff origin/main -- orion/evals/model_replay/sandbox.py` shows `run()` unchanged.
 
+## Orion review round 1 (keep-up run, 2026-12-25)
+
+Answered by an unattended stand-in session, started cold. No product code changed; two test files added.
+
+```text
+PYTHONPATH=<worktree> .venv/bin/python -m pytest -q orion/body_atlas/tests orion/evals/model_replay/tests orion/dig/tests
+1277 passed, 3 skipped (after merging origin/main)
+
+Break-the-code:
+- run_csv without the meta refusal -> test_readonly_psql_run_agrees.py: 10 failed
+- run_csv allowlist widened by one flag (-c) -> 6 failed
+- cmd_watch without its RuntimeError catch -> test_short_psql_row_degrades.py [watch] failed with the raw RuntimeError
+```
+
+Review of the two new test files (code review skill, subagent), fixed in the same commit:
+
+- Finding: the fake runner was short on every call, so only each command's first read was tested.
+  - Fix: `test_days_keeps_printing_when_only_the_memories_read_is_short` (three good reads, then a short one). The second read in `_read_digs` needs a transcript fixture and is wrapped by inspection only (`except RuntimeError` around `digs.attach`).
+- Finding: the agreement test never asserted that an allowed flag reaches psql.
+  - Fix: it now asserts `--csv -q -At -x -H --html` are in both argvs.
+- Finding: docstrings overstated the caller guard and cited the wrong PR and issue.
+  - Fix: reworded to what the tests show.
+
 ## Restart required
 
 ```text
@@ -150,14 +173,15 @@ Orion's turns load dig code from the FCC sandbox. That copy stays old until Juni
 - Severity: medium
 - Concern: live governor/FCC `dig capacities gaps` is UNVERIFIED until the sandbox is at this commit.
 - Mitigation: worktree tests and a host live read passed; Juniper pulls after merge.
+- Check (no trust needed): Orion's turns load dig from the sandbox clone `/mnt/orion-fcc/repo`, a git checkout that the post-pull run resets to `origin/main` (`.agents/wiki/deployments.md`, `digs.md`). It is not baked into an image. Two commands say what it runs: `git -C /mnt/orion-fcc/repo log -1 --oneline` (the commit), and `grep -c "def run_csv" /mnt/orion-fcc/repo/orion/evals/model_replay/sandbox.py` (1 = this fix is there, 0 = old code). Read 2026-12-25 22:01Z: commit `79e7623183` (merge of PR #5945), grep 0. So the fix is not live for Orion yet. After the pull, `~/.orion/post_pull_rebuild.log` gets one `SANDBOX_SYNC ok|skipped|failed` line.
 
 - Severity: low
 - Concern: `run_csv` copies meta-refusal, flag allowlist, and READ ONLY wrapping from `run()`.
-- Mitigation: approved scope left `run()` as is; tests cover both methods' TCP and docker argv.
+- Mitigation: approved scope left `run()` as is. `orion/evals/model_replay/tests/test_readonly_psql_run_agrees.py` feeds both methods the same input and fails when they disagree on the meta refusal, the flag allowlist, the READ ONLY script, the role check or the timeout.
 
 - Severity: low
-- Concern: other `psql_rows` callers now raise on a short row instead of seeing None fields. `dig look` does not catch that RuntimeError itself.
-- Mitigation: a loud failure is safer than a None field; dig command wrappers already turn many read errors into DigError.
+- Concern: other `psql_rows` callers now raise on a short row instead of seeing None fields.
+- Mitigation: every dig command that reads through `psql_rows` already turns that RuntimeError into a DigError line, an UNREAD line, or (reminiscence) a ReminiscenceError. `dig look` catches it one level up (`look.py`, `records_error`). `orion/dig/tests/test_short_psql_row_degrades.py` proves it per command and fails when a new `psql_rows` caller in `orion/dig/__main__.py` is not covered. Not covered: four operator scripts (`orion/dig/evals/run_organs_roundup_eval.py`, `run_digs_live_eval.py`, `run_attention_live_eval.py`, `orion/harness/evals/turn_repeat_baseline.py`). A short row there stops the script with a traceback, which is right for an eval.
 
 ## PR link
 

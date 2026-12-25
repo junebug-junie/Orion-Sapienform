@@ -910,9 +910,10 @@ def uniform_kinds(days: Sequence[UniformDay]) -> Dict[str, dict]:
     return out
 
 
-def uniform_bar(person: str, stream: str, days: Sequence[UniformDay]) -> Optional[Tuple[str, float]]:
-    """(why, bar) for this person on this camera, or None when there is too little to compare: the rule cannot
-    speak about them there. ``no_uniform``: a read below the bar is evidence against; ``in_uniform``: above it."""
+def uniform_pools(person: str, stream: str, days: Sequence[UniformDay]
+                  ) -> Optional[Tuple[bool, List[Tuple[str, float]], List[float]]]:
+    """(wears one, other people's days of the same kind on this camera, own days there), or None when there is
+    too little to compare."""
     wears = {n: k["wears"] for n, k in uniform_kinds(days).items() if k["wears"] is not None}
     me = person.strip().casefold()
     if not stream or me not in wears:
@@ -920,13 +921,35 @@ def uniform_bar(person: str, stream: str, days: Sequence[UniformDay]) -> Optiona
     ref = [(n, v) for n, s, _day, v in days if s == stream and n != me and wears.get(n) == wears[me]]
     if len(ref) < UNIFORM_MIN_REFERENCE or len({n for n, _ in ref}) < UNIFORM_MIN_PEOPLE:
         return None
-    pools = [[v for _, v in ref]]
-    own = [v for n, s, _day, v in days if s == stream and n == me]
-    if len(own) >= UNIFORM_MIN_REFERENCE:
-        pools.append(own)
-    if wears[me]:
+    return wears[me], ref, [v for n, s, _day, v in days if s == stream and n == me]
+
+
+def uniform_bar(person: str, stream: str, days: Sequence[UniformDay]) -> Optional[Tuple[str, float]]:
+    """(why, bar) for this person on this camera, or None: the rule cannot speak about them there.
+    ``no_uniform``: a read below the bar is evidence against; ``in_uniform``: above it."""
+    found = uniform_pools(person, stream, days)
+    if found is None:
+        return None
+    wears, ref, own = found
+    pools = [[v for _, v in ref]] + ([own] if len(own) >= UNIFORM_MIN_REFERENCE else [])
+    if wears:
         return "no_uniform", min(float(np.quantile(p, UNIFORM_WEARER_Q)) for p in pools)
     return "in_uniform", max(float(np.quantile(p, UNIFORM_STREET_Q)) for p in pools)
+
+
+def uniform_judged(guesses: Iterable[Tuple[str, str]], cluster_uniform: Dict[str, float],
+                   stream_of: Dict[str, str], days: Sequence[UniformDay]) -> int:
+    """How many (cluster, name) guesses the rule could have spoken about: a read and a bar."""
+    bars: Dict[Tuple[str, str], bool] = {}
+    n = 0
+    for cid, name in guesses:
+        if cid not in cluster_uniform:
+            continue
+        key = (name, stream_of.get(cid, ""))
+        if key not in bars:
+            bars[key] = uniform_pools(*key, days) is not None
+        n += bars[key]
+    return n
 
 
 def uniform_against(person: str, stream: str, read: Optional[float], days: Sequence[UniformDay]) -> Optional[str]:
@@ -1585,6 +1608,9 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
             reads = {cid: uniform_mean(cs) for cid, cs in street.items()}
             uniforms = ({cid: r for cid, r in reads.items() if r is not None},
                         uniform_days(album, things))
+            if reads and not uniforms[0]:      # say it: every count below would look like a quiet day
+                uniform_veto_error = "no group could be read: did the body vector model change?"
+                logger.warning("person_uniform_veto_blind groups=%d", len(reads))
         except Exception as exc:  # noqa: BLE001
             uniforms, uniform_veto_error = None, str(exc)[:200]
             logger.warning("person_uniform_veto_skipped error=%s", exc)
@@ -1599,6 +1625,15 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
                     ",".join(f"{k}:{v}" for k, v in names.items()))
     for cid, (name, why) in sorted(uniform_trace.items()):
         logger.info("person_uniform_veto individual_id=%s name=%s why=%s", cid, name, why)
+    # Guesses the rule could speak about, so 0 vetoes with some judged reads as "nothing to say".
+    judged = unread = 0
+    if uniforms:
+        unread = len(street) - len(uniforms[0])     # new groups after a change of body model show up here at once
+        named = {**{g["individual_id"]: g["person_label"] for g in guesses},
+                 **{cid: name for cid, (name, _why) in uniform_trace.items()}}
+        streams = {cid: cluster_stream(street[cid]) for cid in named}
+        judged = uniform_judged(((c, n) for c, n in named.items() if not priors.get(streams[c])),
+                                uniforms[0], streams, uniforms[1])
     guessed = {g["individual_id"] for g in guesses}
     all_struck = sorted(c for c in veto_trace if c not in guessed)
     for cid in all_struck:
@@ -1620,7 +1655,7 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
         "person_clue_vetoes": len(clue_trace),
         "person_clue_veto_dropped": sum(1 for c in clue_trace if c not in guessed),
         **({"person_clue_veto_error": clue_veto_error} if clue_veto_error else {}),
-        "person_uniform_vetoes": len(uniform_trace),
+        "person_uniform_judged": judged, "person_uniform_unread": unread, "person_uniform_vetoes": len(uniform_trace),
         "person_uniform_veto_dropped": sum(1 for c in uniform_trace if c not in guessed),
         **({"person_uniform_veto_error": uniform_veto_error} if uniform_veto_error else {}),
         # Person matching waits for this pass (issue #5800): its length, and how it scored.

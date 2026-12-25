@@ -160,6 +160,12 @@ Read the same way as the age band: each stored SigLIP body vector against "a wor
 - **New answers cannot check it.** A question it drops is never asked. So the nightly check counts how often it speaks
   against the right person on album days from 2026-12-25 on, each judged only by the days before it, per person. It says "costs too
   much" when anybody with 20 or more is over 5% by more than luck explains. Tried on the days since 2026-12-01: 5 of 273, "ok".
+  The people the rule leans on most are slow to judge: at December's rate 20 days take about 10 days for one uniform wearer,
+  7 weeks for the second and 4 months for the third.
+- **The two lines are not finely tuned** (2026-12-25). Moving either by up to 0.005 gives the same 23 drops, except a wearer line at
+  -0.015, which loses the third wearer and all 11 "no uniform" drops. With only days before 2026-12-01 everybody gets the same kind.
+- **Few pictures are not the problem so far.** The 23 dropped cards had 2 to 20 pictures each. A minimum of 3 would keep 20 drops, 5 would keep 12.
+  No right answer is lost at any of these, so there is no minimum. But 549 of the 1,331 album days are one picture.
 - **Other ways to build it give the same replay** (Orion's review): every reference person with 20 days on the camera drops 22 (19 with only
   earlier days), a kind per camera 22 (23), only the last 60, 90 or 180 days 23. All drop only "no". The album is 10 weeks old, so no season is tested.
 - **A person near the line goes silent.** Above -0.02 is a uniform wearer, -0.03 or lower is not. One wearer reads -0.017, so

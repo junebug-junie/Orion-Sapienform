@@ -560,10 +560,11 @@ def test_the_live_cycle_applies_the_uniform_veto_and_survives_its_failure(pg, mo
     with pg.begin() as conn:
         _world(conn)
     off, without = cycle(replace(CFG, uniform_veto_enabled=False), 0)
-    assert without["unk-j"] == "Juniper" and off["person_uniform_vetoes"] == 0
+    assert without["unk-j"] == "Juniper" and off["person_uniform_vetoes"] == off["person_uniform_judged"] == 0
     on, with_it = cycle(CFG, 10)
     assert "unk-j" not in with_it and "person_uniform_veto_error" not in on
     assert on["person_uniform_vetoes"] == on["person_uniform_veto_dropped"] == len(without) - len(with_it) > 0
+    assert on["person_uniform_judged"] >= on["person_uniform_vetoes"] and on["person_uniform_unread"] == 0
     assert set(with_it.values()).isdisjoint({"Juniper", "Person1", "Person2"})     # every wearer is ruled out
     assert all(without[k] == v for k, v in with_it.items())                        # no name ever changes
 
@@ -573,6 +574,16 @@ def test_the_live_cycle_applies_the_uniform_veto_and_survives_its_failure(pg, mo
     monkeypatch.setattr(pm, "uniform_mean", broken)
     s, guesses = cycle(CFG, 20)
     assert guesses == without and s["person_uniform_veto_error"] == "text vectors are stale"
+
+    # Every read empty (another body model): a quiet day and a blind rule must not look alike.
+    monkeypatch.setattr(pm, "uniform_mean", lambda crops: None)
+    s, guesses = cycle(CFG, 25)
+    assert guesses == without and s["person_uniform_judged"] == s["person_uniform_vetoes"] == 0
+    assert "no group could be read" in s["person_uniform_veto_error"]
+    # One group from a new body model among old ones: no error yet, but it is counted.
+    monkeypatch.setattr(pm, "uniform_mean", lambda crops: None if list(crops)[0].cluster == "unk-j" else -0.06)
+    s, _guesses = cycle(CFG, 27)
+    assert s["person_uniform_unread"] == 1 and "person_uniform_veto_error" not in s
 
     # A failing QUERY must not poison the transaction for the guesses after it.
     def broken_sql(conn):
@@ -1485,6 +1496,31 @@ def test_one_badly_hurt_person_is_not_hidden_by_the_others() -> None:
     assert out["held_against_right_person"] / out["group_days"] < 0.05 and out["verdict"] == "costs too much"
     # Somebody the rule cannot speak about is not counted.
     assert "x" not in uniform_own_days(old + _group_days("x", "2027-01", [-0.025] * 30))["by_person"]
+
+
+def test_the_report_names_the_days_each_bar_rests_on() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_bars, uniform_spread
+
+    days = [d for n, k in (("a", 30), ("b", 18), ("c", 6)) for d in _group_days(n, "2026-11", [-0.05] * k)]
+    rows = {r["name"]: r for r in uniform_bars(days)}
+    assert set(rows) == {"a", "b", "c"} and rows["a"]["reference_days"] == 24
+    assert rows["a"]["reference_days_by_person"] == {"b": 18, "c": 6} and rows["a"]["own_days"] == 30
+    assert rows["a"]["why"] == "in_uniform" and rows["a"]["bar"] == -0.05
+    assert uniform_bars(days, frozenset({"walkway"})) == []
+    # Somebody known only from the doorbell can still be judged on the walkway, so that bar is listed too.
+    far = [("d", "doorbell", f"2026-11-0{i}", -0.05) for i in range(1, 7)]
+    assert [r["own_days"] for r in uniform_bars(days + far) if r["name"] == "d" and r["camera"] == "walkway"] == [0]
+    s = uniform_spread(_group_days("a", "2026-11", [0.0, 0.1]))["a"]["walkway"]
+    assert (s["days"], s["low"], s["median"], s["high"]) == (2, 0.005, 0.05, 0.099)
+
+
+def test_judged_counts_only_guesses_with_a_read_and_a_bar() -> None:
+    days = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 20)]
+    guesses = [("x", "A"), ("y", "A"), ("z", "nobody"), ("w", "A")]
+    where = {"x": "walkway", "y": "doorbell", "z": "walkway", "w": "walkway"}
+    assert pm.uniform_judged(guesses, {"x": 0.0, "y": 0.0, "z": 0.0}, where, days) == 1
+    assert pm.uniform_judged(guesses, {}, where, days) == 0
 
 
 def test_uniform_kinds_claims_nothing_between_the_lines() -> None:

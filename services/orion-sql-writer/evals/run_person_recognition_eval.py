@@ -45,7 +45,8 @@ must not name the right person less often than the veto-off arm.
 
 Uniform veto (2026-12-24, docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md):
 ``uniform_veto`` is the age-veto arm with the live uniform rule added. It holds the outcomes, each
-person's median reading and kind (so a drift shows before it changes the rule), the unnamed groups whose
+person's median reading and kind (so a drift shows before it changes the rule), each bar with the days it rests on
+(``bars``), each person's own spread (``spread``), the unnamed groups whose
 question it drops or weakens and why, and ``own_days_since``: how often the rule speaks against the
 right person on album days after it was tuned, each judged by the days before it. Reported, not part of the gate. The clue veto is not applied.
 
@@ -159,6 +160,38 @@ def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_
     seen = {verdict(n, lost), *(r["verdict"] for r in rows.values())}
     return {"since": since, "group_days": n, "held_against_right_person": lost, "by_person": rows,
             "verdict": next(v for v in ("costs too much", "ok", "too few days") if v in seen)}
+
+
+def uniform_bars(days: Sequence[pm.UniformDay], exempt_streams: AbstractSet[str] = frozenset()) -> List[dict]:
+    """One row per person and camera the rule can speak about: the bar, and whose days it rests on."""
+    out = []
+    cameras = {d[1] for d in days} - set(exempt_streams)
+    for name, stream in sorted((n, s) for n in {d[0] for d in days} for s in cameras):   # also where they have no days
+        found = pm.uniform_pools(name, stream, days)
+        if found is None:
+            continue
+        _wears, ref, own = found
+        why, bar = pm.uniform_bar(name, stream, days)
+        others: Dict[str, int] = {}
+        for n, _v in ref:
+            others[n] = others.get(n, 0) + 1
+        out.append({"name": name, "camera": stream, "why": why, "bar": round(bar, 4), "reference_days": len(ref),
+                    "reference_days_by_person": others, "own_days": len(own)})
+    return out
+
+
+def uniform_spread(days: Sequence[pm.UniformDay]) -> Dict[str, dict]:
+    """name -> camera -> {days, low, median, high}: 5%, 50% and 99% of that person's own readings there."""
+    import numpy as np
+
+    by: Dict[Tuple[str, str], List[float]] = {}
+    for name, stream, _day, v in days:
+        by.setdefault((name, stream), []).append(v)
+    out: Dict[str, dict] = {}
+    for (name, stream), vs in sorted(by.items()):
+        low, mid, high = (round(float(q), 4) for q in np.quantile(vs, [pm.UNIFORM_WEARER_Q, 0.5, pm.UNIFORM_STREET_Q]))
+        out.setdefault(name, {})[stream] = {"days": len(vs), "low": low, "median": mid, "high": high}
+    return out
 
 
 class BarCheck:
@@ -426,6 +459,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
     uni.update({"on": uni_counts, "people": pm.uniform_kinds(uniform_all),
                 "street": [{"individual_id": c, "name": n, "why": w, "effect": "weakened" if c in standing else "dropped"}
                            for c, (n, w) in sorted(street_why.items())],
+                "bars": uniform_bars(uniform_all, veto_exempt_streams), "spread": uniform_spread(uniform_all),
                 "own_days_since": uniform_own_days(uniform_all, exempt_streams=veto_exempt_streams)})
     return {
         "model_version": pm.MODEL_VERSION, "alpha": cfg.alpha, "top_k": cfg.top_k,

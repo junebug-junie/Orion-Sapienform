@@ -71,7 +71,7 @@ Second measure, harder: the nightly check guesses each of 372 groups Juniper nam
 
 ## Schema / bus / API changes
 
-- Added: log line `person_uniform_veto`; cycle counts `person_uniform_vetoes`, `person_uniform_veto_dropped`, `person_uniform_veto_error`; key `uniform_veto` in the `metrics` of a `vision_person_model_eval` row
+- Added: log line `person_uniform_veto`; cycle counts `person_uniform_judged` (guesses the rule could speak about), `person_uniform_unread`, `person_uniform_vetoes`, `person_uniform_veto_dropped`, `person_uniform_veto_error`; key `uniform_veto` in the `metrics` of a `vision_person_model_eval` row
 - Removed: none
 - Renamed: none
 - Behavior changed: some unsure guesses are not written, and some accepts become unsure
@@ -89,11 +89,11 @@ Second measure, harder: the nightly check guesses each of 372 groups Juniper nam
 ## Tests run
 
 ```text
-tests/test_vision_person_model.py with a throwaway Postgres: 110 passed, 0 skipped
+tests/test_vision_person_model.py with a throwaway Postgres: 112 passed, 0 skipped
 orion/vision/tests/test_uniform_read.py, test_age_band.py, tests/test_no_personal_terms.py: 15 passed
 evals/test_uniform_veto_replay_eval.py: 2 passed
 Before the review fixes, 7 deliberate breaks of the rule: each turned at least one test red
-After Orion's review, 10 deliberate breaks of the nightly report: each turned a test red
+After Orion's review, 14 deliberate breaks of the new reporting: each turned a test red
 ```
 
 ## Evals run
@@ -144,6 +144,13 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
   - Fix: only this report is lost, with the reason in it.
   - Evidence: `test_eval_keeps_its_row_when_the_uniform_read_fails`
 
+- Finding (Orion, round 2): nothing told "the rule is blind" from "there was nothing to say", and no bar showed what it rests on.
+  - Fix: live counts of judged and unread groups, an error when nothing can be read, and `bars` and `spread` in the nightly row.
+  - Evidence: the live-cycle test, `test_the_report_names_the_days_each_bar_rests_on`. On live data 441 of 459 guesses can be judged and 28 would be vetoed.
+- Finding (third code review): the list of bars missed people with no days on a camera, and the blind error came late after a change of body model.
+  - Fix: every person and camera is listed; unread groups are counted from the first one.
+  - Evidence: the same two tests
+
 ## Restart required
 
 ```bash
@@ -162,6 +169,8 @@ docker compose --env-file .env --env-file services/orion-sql-writer/.env -f serv
 - Concern: nothing alerts when that row says "costs too much". Somebody has to read it.
 - Concern: groups whose question was dropped are named less often, so the nightly cost may read a little low.
 - Concern: a dropped question leaves no row of its own at the moment it is dropped. The nightly row lists the groups once a day.
+- Concern: a red nightly check triggers nothing. Its exit code only reaches a log file. It is red since 2026-12-24 because a delivery person is taken for the mail carrier, which this rule cannot fix.
+- Concern: the two uniform wearers seen least reach a cost verdict only after about 7 weeks and 4 months.
 - Concern: the album is 10 weeks old. No change of season has been tested.
 
 ## PR link

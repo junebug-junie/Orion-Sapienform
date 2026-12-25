@@ -153,8 +153,8 @@ services/orion-mind: 897 passed. services/orion-explorer: 153 passed
 services/orion-cortex-exec, again, the verbs' file and every file that names a route: 161 passed
 services/orion-prediction, again: 844 passed, 30 skipped, 27 failed. Nearly all of the 27 stop on prophet or statsmodels, which this machine does not have.
   The same five files fail the same 27 tests on origin/main
-tests/test_prime_investigation_loop_postgres.py with the older closed loop: 1 failure in about 45 runs on a loaded machine, and its text was not kept.
-  The next 12 runs in a row passed. The cause is not known.
+tests/test_prime_investigation_loop_postgres.py with the older closed loop: 1 failure in 67 runs on a loaded machine, and its text was not kept.
+  The next 66 runs passed. The cause is not known.
 every python step of .github/workflows/orion-static-gates.yml: 66 steps, 0 failed
 
 After main came in (PR #5885, PR #5904) and the fixes for Orion's first review, with a throwaway Postgres 16:

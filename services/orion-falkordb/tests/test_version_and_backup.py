@@ -203,10 +203,11 @@ def test_the_restart_is_recorded_with_its_version_and_data_time(tmp_path):
     NotificationRequest.model_validate(record)
 
 
-@pytest.mark.parametrize("token,header", [("", False), ("s3cret", True)])
+@pytest.mark.parametrize("token,header", [("", False), ("  # none yet", False), ("s3cret", True), ('"s3cret"  # note', True)])
 def test_the_record_carries_the_notify_token_when_there_is_one(tmp_path, token, header):
     _post(tmp_path, token=token)
-    assert ("X-Orion-Notify-Token: s3cret" in (tmp_path / "calls.curl").read_text()) is header
+    sent = (tmp_path / "calls.curl").read_text()
+    assert ("X-Orion-Notify-Token: s3cret http" in sent) is header and ("X-Orion-Notify-Token" in sent) is header
 
 
 def test_a_record_that_fails_is_said_and_does_not_fail_the_rebuild(tmp_path):

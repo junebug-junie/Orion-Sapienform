@@ -17,7 +17,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 
 ## What this changes
 
-- Our services no longer ask FalkorDB to print lists. The read that ran at both crashes now uses a format that never does.
+- Our services no longer ask FalkorDB to print lists. The read that ran at all three crashes now uses a format that never does.
 - Orion sees the evidence from peer briefs as whole lines. Until now the kickoff prompt showed it one letter per line ("evidence: [", "evidence: o", "evidence: r").
 - Orion sees up to eight separate citations on an earlier answer. Until now they saw one text cut at 60 characters. Only this view was wrong: the stored records already had every citation.
 - A reply from the graph with no rows part is now an error. Until now it looked the same as "nothing matched".
@@ -133,6 +133,10 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
   - Evidence: `test_no_answer_is_an_error_and_zero_rows_is_an_empty_list`, `test_a_reader_reports_no_answer_as_the_graph_being_unavailable`.
 - Finding (Orion, round 1): the live readers were compared by value, but the body atlas and the citation reader had not run on a copy.
   - Fix: both ran on a copy, old code against new. See the table under "Outcome moved".
+
+- Finding (second code review, of the commits after Orion's round 1): a notify token with a comment behind it was read wrongly.
+  - Fix: it is read the way `pre_rebuild.sh` reads its values.
+  - Evidence: `test_the_record_carries_the_notify_token_when_there_is_one`.
 
 ## Restart required
 

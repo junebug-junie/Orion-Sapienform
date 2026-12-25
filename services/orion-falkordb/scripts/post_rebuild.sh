@@ -71,7 +71,8 @@ if [ "$VERB" = "checked" ] && [ "$SEVERITY" = "info" ]; then
 fi
 # orion-notify refuses a call without this header once its API_TOKEN is set. It is empty today.
 NOTIFY_ENV="${FALKORDB_NOTIFY_ENV:-../orion-notify/.env}"
-TOKEN="$([ -f "$NOTIFY_ENV" ] && sed -n 's/^API_TOKEN=//p' "$NOTIFY_ENV" | tail -n 1 | tr -d "\"'[:space:]" || true)"
+# Quotes and trailing comments go, as in pre_rebuild.sh, because compose strips them too.
+TOKEN="$([ -f "$NOTIFY_ENV" ] && sed -n 's/^API_TOKEN=//p' "$NOTIFY_ENV" | tail -n 1 | sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^[\"'](.*)[\"']$/\1/" || true)"
 AUTH=()
 [ -z "$TOKEN" ] || AUTH=(-H "X-Orion-Notify-Token: $TOKEN")
 # All values are our own names and times, so no JSON escaping is needed.

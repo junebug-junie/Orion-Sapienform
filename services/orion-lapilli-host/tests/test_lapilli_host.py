@@ -54,7 +54,13 @@ def test_config_profile_compose_and_scripts_name_the_same_pack_and_window():
     engine, announcer = compose()["hecate-lapilli"], compose()["hecate-lapilli-announce"]
     [mount] = [v for v in engine["volumes"] if isinstance(v, dict)]
     assert mount["target"] == str(pack.parent) and mount["read_only"] is True
-    assert announcer["environment"]["LLM_PROFILE_NAME"] == PROFILE
+    # Started without a word, it is a test engine: only LAPILLI_PROFILE makes it the lane's model.
+    assert announcer["environment"]["LLM_PROFILE_NAME"] == f"${{LAPILLI_PROFILE:-{PROFILE}}}"
+    profiles = yaml.safe_load((ROOT / "config/llm_profiles.yaml").read_text())["profiles"]
+    lane = profiles[PROFILE.removesuffix("-eval")]
+    assert "serves_role" not in profile and lane["serves_role"] == announcer["environment"]["LLM_ROLE"]
+    words = {"display_name", "notes", "serves_role"}
+    assert {k: v for k, v in lane.items() if k not in words} == {k: v for k, v in profile.items() if k not in words}
     assert announcer["environment"]["LLM_REQUIRE_BACKEND"] == "lapilli"
 
     built = load_build_pack()

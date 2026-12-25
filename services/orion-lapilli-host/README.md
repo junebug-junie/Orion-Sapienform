@@ -4,8 +4,8 @@ Runs Tinfield-1 (a fine-tune of Qwen3.8-Flash-Next for terminal work and long so
 [Lapilli](https://github.com/chris83-dev/lapilli-v100), on hecate's two V100s. It is a **challenger** for the
 `agent-deep` lane. The vLLM deep thinker stays the default, and only one of them can run at a time.
 
-The image and the model pack are built and verified on hecate (2026-12-23). **UNVERIFIED:** Lapilli has not served a
-request there yet. Design, test plan and decision rules:
+The image and the model pack are built and verified on hecate (2026-12-23). In a debug lane on 2026-12-25 it did 30
+paired repo tasks (27 passed; the 27B passed 22; exact McNemar p = 0.125, so no winner). Design, test plan and decision rules:
 [the spec](../../docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md). How to run a test
 window: [the runbook](../../docs/runbooks/hecate-deep-thinking.md), "Lapilli challenger".
 
@@ -25,6 +25,26 @@ The gateway sends it OpenAI and Anthropic calls. For calls that come over the bu
 OpenAI's named form, the only one Lapilli reads. Lapilli holds the answer to the schema while it writes, so the gateway
 does not repair its answers as it does Strata's. A direct HTTP caller's `response_format` is passed on unchanged:
 `{"type": "json_object", "schema": …}` is accepted, but its schema is ignored.
+
+## Swap it in
+
+The pool gives Orion's work on `agent-deep` to vLLM's deep thinker, or to a model whose profile in
+`config/llm_profiles.yaml` says `serves_role: agent-deep`. It follows the one that announces itself, so a swap changes
+hecate only: nothing on athena restarts, in either direction. That needs a pool, a gateway and a Lapilli announcer built
+from a version that has `serves_role`.
+
+Every step is a live change: Juniper's yes first. Deep Thinker chat is down while the engines change.
+
+1. On athena, take the lane out of Orion's work, and wait until its running work has left (at most 10 minutes):
+   `.venv/bin/python scripts/gpu_debug_lane.py open agent-deep --minutes 120 --backend lapilli --purpose "swap to Tinfield"`
+2. On hecate: `services/orion-vllm-host/scripts/hecate-deep.sh stop`, then
+   `LAPILLI_PROFILE=tinfield-1-q4kxl-lapilli-2xv100-hecate services/orion-lapilli-host/scripts/hecate-lapilli.sh up -d`
+3. When Hub's GPU panel shows the model as confirmed, on athena: `scripts/gpu_debug_lane.py close agent-deep`, then
+   `scripts/gpu_debug_lane.py accept agent-deep tinfield-1-q4kxl-lapilli-2xv100-hecate`. From here it does Orion's work.
+
+To go back, do the same with `--backend vllm`, `hecate-lapilli.sh stop`, `docker start orion-hecate-vllm-host`, and
+`accept agent-deep deep.thinker.v1`. Always give `LAPILLI_PROFILE` on a later `up` too: without it the engine counts as
+a test engine and the lane gets no work.
 
 ## Build it (hecate, no GPU needed, vLLM can stay up)
 

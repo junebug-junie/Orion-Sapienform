@@ -31,6 +31,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import Lease, LeaseUnavailable
 from orion.gpu_pool.client import gpu_lease as _client_gpu_lease
 from orion.gpu_pool.config import PoolConfig, RouteSpec, load_pool_config
+from orion.gpu_pool.discovery import load_profiles, profile_model_file, swapped_in_backend
 from orion.gpu_pool.route_view import build_route_view
 from orion.schemas.gpu_pool import (
     GpuLeaseRefV1,
@@ -90,15 +91,25 @@ def pool_config() -> PoolConfig:
     return load_pool_config(settings.gpu_pool_config_path)
 
 
+@lru_cache(maxsize=1)
+def model_profiles() -> Dict[str, Dict[str, Any]]:
+    return load_profiles(settings.llm_profiles_config_path)
+
+
 def granted_backend(grant: Any) -> str:
-    """The granted role, including a spill, determines the wire protocol. A debug lane's grant names its test engine."""
+    """The granted role, including a spill, determines the wire protocol. The grant names the engine when it is not the
+    role's own: a debug lane's test engine, or a model swapped in for the usual one."""
     return getattr(grant, "backend", None) or pool_config().roles[grant.role].backend
 
 
 def deep_grant_ready(grant: Any) -> bool:
-    """A named deep route must never silently serve the 8K rollback worker."""
-    return (getattr(grant, "model_file", None) == "deep.thinker.v1"
-            and getattr(grant, "profile_name", None) == "deep.thinker.v1"
+    """A named deep route must never silently serve the 8K rollback worker or a model under test. It takes the deep
+    thinker, or a model whose profile says it may stand in for it (``serves_role``, config/llm_profiles.yaml)."""
+    name = getattr(grant, "profile_name", None)
+    profiles = model_profiles()
+    file = (name if name == "deep.thinker.v1"
+            else profile_model_file(profiles[name]) if swapped_in_backend(profiles, "agent-deep", name) else None)
+    return (file is not None and getattr(grant, "model_file", None) == file
             and int(getattr(grant, "ctx_per_slot", None) or 0) >= 132000 + 16384
             and len(getattr(grant, "cards", [])) == 2)
 
@@ -611,7 +622,7 @@ def build_routes_compat(state: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     ``orion.gpu_pool.route_view`` (stage 6.3) so readers build the same view from the pool state
     they read themselves; this endpoint only wraps it with the gateway's default route until PR 6.5
     deletes it."""
-    view = build_route_view(state, pool_config())
+    view = build_route_view(state, pool_config(), model_profiles())
     return {"default_route": str(settings.llm_route_default or "quick"), "routes": view["routes"]}
 
 

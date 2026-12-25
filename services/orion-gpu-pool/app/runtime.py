@@ -35,7 +35,7 @@ from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPA
                                              capped_priority, is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.debug_lane import DebugLanes, DebugSession
-from orion.gpu_pool.discovery import Probe, resolve_roles
+from orion.gpu_pool.discovery import Probe, resolve_roles, swapped_in_backend
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
 from orion.embodiment.physical_body_freshness import newer as body_state_newer
 from orion.gpu_pool.body_session import body_session_yields
@@ -313,7 +313,7 @@ class PoolRuntime:
         self.debug_alert, self.debug_not_back_alert_sec = debug_alert, debug_not_back_alert_sec
         self._debug_alerted_at: dict[str, datetime] = {}
         self._debug_rested_at: dict[str, datetime] = {}   # a closed lane's host was last seen powered down on purpose
-        self._resolved_engines: dict[str, str] = {}       # the test engines the stored discovery was made for
+        self._resolved_engines: dict[str, str] = {}       # _other_engines() when discovery was last stored
         self._started = False
         self._recent_actions: dict[str, list[str]] = {}
         self._ctx_saved: dict[str, int] = {}
@@ -489,12 +489,19 @@ class PoolRuntime:
         """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
         return resting_classes(self.cfg, self.roles, self.cards, self.now(), self._resting_roles())
 
-    def _debug_engines(self) -> dict[str, str]:
-        return {r: b for r in self.debug.sessions if (b := self.debug.backend(r))}
+    def engine(self, role: str) -> str | None:
+        """The engine a role runs when it is not the one in config/gpu_pool.yaml: a debug session's, or that of an
+        approved stand-in model that announced itself there."""
+        ann = self.announcements.get(role)
+        return self.debug.backend(role) or (
+            swapped_in_backend(self.profiles, role, ann.profile_name) if ann is not None else None)
+
+    def _other_engines(self) -> dict[str, str]:
+        return {r: b for r in self.cfg.roles if (b := self.engine(r))}
 
     def _resolve(self) -> None:
         self._observe_swap_seats()
-        self._resolved_engines = self._debug_engines()
+        self._resolved_engines = self._other_engines()
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
@@ -1013,9 +1020,9 @@ class PoolRuntime:
                 continue
             rows.append(row)
         self.debug.note_leases(rows, self.now())
-        if self._debug_engines() != self._resolved_engines:
-            # The last of Orion's work just left a debug lane: from now on only the test engine counts there, and the
-            # seat waits for a probe that finds it. The stored answer is still the normal engine's.
+        if self._other_engines() != self._resolved_engines:
+            # The last of Orion's work just left a debug lane (from now on only the test engine counts there), or another
+            # model announced itself. The seat waits for a probe that finds that engine; the stored answer is the old one's.
             self._resolve()
         try:
             await self.orion_shed.expire_due()
@@ -2220,7 +2227,7 @@ class PoolRuntime:
             ctx_per_slot=disc.ctx_per_slot if disc else None,
             # "{node}-worker-{role}": cortex-exec reads the node before "-worker" to attribute
             # reasoning_load (executor._normalize_served_by_to_node); any other shape loses it.
-            served_by=f"{self.cfg.role_host(role)}-worker-{role}", backend=self.debug.backend(role))
+            served_by=f"{self.cfg.role_host(role)}-worker-{role}", backend=self.engine(role))
 
     async def _reply_for(self, row: dict) -> GpuLeaseReplyV1:
         status = row["status"]

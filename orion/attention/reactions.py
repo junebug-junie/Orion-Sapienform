@@ -48,8 +48,9 @@ _IN_LABEL = re.compile(r"\[reaction ([0-9a-f]{8})\]")
 
 # orion_scope: the view without a blind experiment's arm. These words can reach Orion.
 # ``parent_label`` is null when the cited row is no thought that won: such a row is a reaction only through the chain.
-# ``stored`` is false when what cited it is no event of its own, so it has no words to bring back (a ``thought_decision:`` of a chat or
-# metacognition turn, a ``field_goal:``, a ``dream_carry:``). It can not be a reaction. One that cites a winner is counted.
+# ``stored`` is false when what cited it is not a stored event, so it has no words to bring back. Some never become one (a
+# ``thought_decision:`` of a chat or metacognition turn, a ``field_goal:``, a ``dream_carry:``). Others are only not stored yet, and a
+# later read finds them. One that cites a winner is counted.
 CITED_SQL = """
 SELECT u.citing_organ AS organ, split_part(u.citing_ref, '|', 1) AS reaction_ref, greatest(u.cited_at, r.ingested_at) AS at,
        r.label AS words, r.event_id IS NOT NULL AS stored,
@@ -95,7 +96,7 @@ class Cited:
     parent_kind: str
     parent_label: Optional[str] = None
     attended_id: Optional[str] = None  # the same in every row of one thought
-    stored: bool = True  # False: the output is no event, so there are no words of it to read
+    stored: bool = True  # False: the output is no stored event (yet), so there are no words of it to read
 
 
 @dataclass(frozen=True)
@@ -185,7 +186,7 @@ def build_reactions(cited: Sequence[Cited], *, unread: int = 0, won: Iterable[Op
             left["cites_no_winner"] += 1
             continue
         if not first.stored:
-            left["no_event_of_its_own"] += 1
+            left["no_stored_event"] += 1
             continue
         depth, parent_ref, root_ref, thought = max(options)
         at, last = max(c.at for c in links), heard.get((thought, first.organ))

@@ -1495,7 +1495,7 @@ source that is only "high" for itself does not win (`orion/feeling/shift.py`, sp
 `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
 `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first, and both change who wins, so neither goes on while the
 attention winner test runs. A failed read logs `substrate_reactions_read_failed` or `substrate_arousal_spells_read_failed`
-and changes nothing. On a tick that writes no `substrate_attention_broadcast_log` row (an old graph copy, or the last write failed) neither
+and changes nothing. On an old graph copy, which stores no `substrate_attention_broadcast_log` row, and after any tick that left none, neither
 switch acts, and `substrate_attention_switches_held` says why. `substrate_reactions_read` says how many reactions were found and what was left
 out, when that changes. `python scripts/analysis/mind_reactions_and_feeling.py trace|reactions|attention` reads what they did, or would do. `false` and
 a restart turn them off.

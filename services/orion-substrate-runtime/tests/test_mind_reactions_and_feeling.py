@@ -154,12 +154,19 @@ def test_neither_switch_acts_in_a_contest_that_leaves_no_row(monkeypatch, caplog
     assert "substrate_attention_switches_held switches=attention_reactions_enabled,arousal_spell_attention_enabled reason=no_contest_row cause=old_graph_copy" in caplog.text
 
     w = worker(True)
-    w._contest_row_failed = True
-    assert _tick(w).attended_node_ids == [] and "cause=last_write_failed" in caplog.text
-    assert _tick(w).attended_node_ids == ["thought:reaction"]  # that write went through, so the switches act again
     w._store.save_attention_broadcast_history.side_effect = OSError("disk full")
-    _tick(w)
-    assert w._contest_row_failed
+    assert _tick(w).attended_node_ids == ["thought:reaction"]  # known only afterwards, so one tick can act first
+    w._store.save_attention_broadcast_history.side_effect, w._reactions_won = None, type(w._reactions_won)()
+    assert _tick(w).attended_node_ids == [] and "cause=last_tick_left_no_row" in caplog.text
+    assert _tick(w).attended_node_ids == ["thought:reaction"]  # that row was stored, so the switches act again
+
+    tick_globals = type(w)._attention_broadcast_tick.__globals__
+    monkeypatch.setitem(tick_globals, "tick_abandoned", lambda: w._store.save_attention_broadcast.called)  # given up after the winner is stored
+    w = worker(True)
+    assert _tick(w).attended_node_ids == ["thought:reaction"] and not w._store.save_attention_broadcast_history.called
+    w._store.save_attention_broadcast.reset_mock()
+    w._reactions_won.clear()
+    assert _tick(w).attended_node_ids == []
 
 
 def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkeypatch):
@@ -219,7 +226,7 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
     got = BiometricsSubstrateStore.fetch_reactions(store, now=now + MIN)
     assert [(r.organ, r.reaction_ref, r.parent_ref) for r in got.found] == [
         ("reverie", "reverie_question:1", "attention_row:a"), ("dream", "dream_day:3", "attention_loop_raised:1")]
-    assert got.left_out == {"cites_no_winner": 2, "no_event_of_its_own": 1}  # the chat decision answered one, and is no event
+    assert got.left_out == {"cites_no_winner": 2, "no_stored_event": 1}  # the chat decision answered one, and is no event
     assert [r.thought for r in got.found] == ["loop1", "loop1"]  # the row and the raised loop are one thought
     assert got.won == frozenset()
     # One of them wins. Its attention row says so, to the lane after a restart and to anyone who may read the two tables.

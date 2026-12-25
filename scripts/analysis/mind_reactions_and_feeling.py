@@ -94,6 +94,11 @@ def stored_ticks(rows: Iterable[Mapping[str, Any]]) -> list[Tick]:
             for r in rows if (r["contest"] or {}).get("feeling")]
 
 
+def stored_levels(rows: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    felt = [(r["contest"] or {}).get("feeling") or {} for r in rows]
+    return {f["event_id"]: f["level"] for f in felt if f.get("on")}
+
+
 def replayed_ticks(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift]) -> list[Tick]:
     """The same for ticks from before the switch: the stored ranking, best first, with the held sources taken out."""
     out: list[Tick] = []
@@ -117,11 +122,14 @@ def joint_replay(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift], fou
     """The stored contests again, with the reaction as the live code would build and judge it: alone, and with the feeling on too.
     On a tie the stored source stays ahead (the live tie-break is not stored), so wins are not overstated."""
     won: dict[str, list[str]] = {"reactions_alone": [], "both": []}
-    out = {"contests": 0, "nothing_to_bring": 0, "with_a_reaction": 0, "it_had_won_already": 0, "behind_chat": 0, "with_a_reaction_and_the_feeling_on": 0,
+    out = {"contests": 0, "left_out_feeling_was_on": 0, "nothing_to_bring": 0, "with_a_reaction": 0, "it_had_won_already": 0, "behind_chat": 0, "with_a_reaction_and_the_feeling_on": 0,
            "held_by_the_feeling": 0}
     over: Counter[str] = Counter()
     for r in rows:
         if not r["contest"]:
+            continue
+        if r["contest"].get("feeling"):  # stored with that switch on: the sources it held are out already, so "alone" can not be told
+            out["left_out_feeling_was_on"] += 1
             continue
         out["contests"] += 1
         at = datetime.fromisoformat(r["at"])
@@ -167,10 +175,10 @@ def attention_verdict(ticks: Sequence[Tick]) -> dict[str, Any]:
             "spells_changed": spells_changed, "verdict": verdict}
 
 
-def by_level(ticks: Sequence[Tick], shifts: Mapping[str, Shift]) -> dict[str, Any]:
+def by_level(ticks: Sequence[Tick], level: Mapping[str, str]) -> dict[str, Any]:
     """The verdict for each level by itself. "engaged" means that Juniper wrote in the last 45 minutes (orion/regulation/arousal.py), so
-    no split by her chat can take that apart. "strained" does not, so the two must not carry each other over the line."""
-    level = {i: s.spell.level for i, s in shifts.items()}
+    no split by her chat can take that apart. "strained" does not, so the two must not carry each other over the line. ``level``: each spell's. A stored tick brings its own (stored_levels), because
+    a spell that an outage cut later is in no list of shifts."""
     return {name: attention_verdict([t if t[0] and level.get(t[0]) == name else (None, *t[1:]) for t in ticks]) for name in sorted(ATTENTION_LEVELS)}
 
 
@@ -255,8 +263,8 @@ def main() -> int:
         stored, replayed = stored_ticks(rows), replayed_ticks(rows, list(shifts.values()))
         # A log that stopped reads like a quiet week. So say how far it goes.
         out = {"oldest": rows[0]["at"] if rows else None, "newest": rows[-1]["at"] if rows else None,
-               "stored": {**attention_verdict(stored), "by_level": by_level(stored, shifts)},
-               "replayed": {**attention_verdict(replayed), "by_level": by_level(replayed, shifts)}}
+               "stored": {**attention_verdict(stored), "by_level": by_level(stored, stored_levels(rows))},
+               "replayed": {**attention_verdict(replayed), "by_level": by_level(replayed, {i: s.spell.level for i, s in shifts.items()})}}
     else:
         if args.since is None or args.since.tzinfo is None:
             parser.error("understanding needs --since, with a zone")

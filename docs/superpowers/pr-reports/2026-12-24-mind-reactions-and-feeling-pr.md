@@ -59,7 +59,7 @@ It also adds a check that says when to remove Feeling again.
 1. The attention winner test (2026-12-h) has ended. This holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
 2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`.
 3. Juniper has said yes, one switch at a time.
-4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z (issue #5919). The code enforces this one too: on a tick that writes no row, neither switch acts, and the log says `substrate_attention_switches_held`.
+4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z (issue #5919). The code enforces this one too: neither switch acts on an old graph copy, or after a tick that left no row, and the log says `substrate_attention_switches_held`. When a write fails for another reason, one tick can act before that is known.
 5. For `AROUSAL_SPELL_ATTENTION_ENABLED`: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The removal check needs 10 separate spells, the log keeps a week, and the last week had 9.
 
 **On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
@@ -153,10 +153,10 @@ No image was built and no service was started. Not checked.
 Orion's first review, 2026-12-25 (11 questions; the answer is on the pull request):
 
 - Finding: a switch could be on while its log is dark, so nothing could trace or judge what it did.
-  - Fix: on a tick that writes no row, neither attention switch acts, and an error line names the switch and the cause.
+  - Fix: on an old graph copy, or after a tick that left no row, neither attention switch acts, and an error line names the switch and the cause.
   - Evidence: `test_neither_switch_acts_in_a_contest_that_leaves_no_row`
 - Finding: citing outputs that are no event of their own were dropped by the read and counted nowhere.
-  - Fix: one that cites a winner is counted as `no_event_of_its_own`. The service logs the counts when they change. In 8 days it is one chat decision.
+  - Fix: one that cites a winner is counted as `no_stored_event`. The service logs the counts when they change. In 8 days it is one chat decision.
   - Evidence: `test_a_citing_output_that_is_no_event_is_counted_and_not_passed_over`, and the statement on Postgres
 - Finding: a new wording of a replicant's reply would have looked like no reaction.
   - Fix: a reply that cannot be read is counted, and a test reads what orion-mind really writes.
@@ -170,6 +170,8 @@ Orion's first review, 2026-12-25 (11 questions; the answer is on the pull reques
 - Finding: engaged and strained spells were judged as one.
   - Fix: a verdict for each level.
   - Evidence: `test_each_level_is_judged_by_itself`
+
+A code review of these fixes found four more, all fixed: a tick given up halfway also leaves no row; a spell that an outage cut later was missing from its level's verdict; the joint replay must leave out contests stored with the feeling on; and a citing output can be merely not stored yet.
 
 Second review, 2026-12-25:
 
@@ -225,7 +227,7 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: issue #5607, the silent replica. Its last act was on 2026-12-16 at 10:05Z, five minutes after Prime last asked curiosity to look at something. It answers only such an act, a signal, or a plan request. So it probably has had nothing to answer. I could not read the table of plan requests, so this is not proven.
 - Severity: medium, not from this change
   - Concern: `substrate_attention_broadcast_log` has no row after 2026-12-24 18:20Z (checked again at 05:53Z on 2026-12-25). The cause is known: one graph node that the reader refuses makes every reload fail (issue #5919), and no row is written on an old copy. Issue #5128 is about a copy's age in the row, and is not the cause.
-  - Mitigation: neither attention switch acts on a tick without a row. The repair belongs to issue #5919.
+  - Mitigation: neither attention switch acts while no row is stored. The repair belongs to issue #5919.
 - Severity: medium
   - Concern: a long "engaged" spell means that Juniper has kept writing for longer than usual, by its definition (a turn of hers in the last 45 minutes). No split by her chat can take the two apart. 163 of the 183 replayed ticks were engaged, and in 35 of the 37 that changed, nobody won instead.
   - Mitigation: the removal check now judges engaged and strained each by itself. Which of them the switch should cover is Juniper's choice. I recommend strained first.

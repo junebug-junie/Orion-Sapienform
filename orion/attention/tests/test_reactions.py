@@ -104,7 +104,7 @@ def test_a_citing_output_that_is_no_event_is_counted_and_not_passed_over():
     said = {"organ": "chat", "reaction_ref": "thought_decision:1", "at": T0, "words": None, "parent_ref": "attention_row:a",
             "parent_kind": "attention_row", "parent_label": "the fan", "attended_id": "loop1", "stored": False}
     elsewhere = {**said, "reaction_ref": "thought_decision:2", "parent_label": None, "attended_id": None}
-    assert rx.build_reactions(rx.cited_from_rows([said, elsewhere])) == rx.Reactions((), {"no_event_of_its_own": 1, "cites_no_winner": 1})
+    assert rx.build_reactions(rx.cited_from_rows([said, elsewhere])) == rx.Reactions((), {"no_stored_event": 1, "cites_no_winner": 1})
 
 
 def test_a_reply_sentence_nobody_can_read_is_counted_so_a_blind_lane_is_not_a_silent_one():

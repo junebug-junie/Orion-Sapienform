@@ -47,10 +47,12 @@ def test_the_attention_verdict_needs_separate_spells_and_removes_what_is_always_
 
 def test_each_level_is_judged_by_itself():
     """Engaged is another name for Juniper writing. Its spells must not carry strained over the line, nor the other way."""
-    other = Shift(Spell("engaged", T0, None, "e"), 600.0, 25)
     ticks = [(OPEN, None, "a")] * 3 + [("e", "b", "a")] * 2 + [(None, "a", "a")] * 5
-    got = mod.by_level(ticks, {OPEN: SHIFT, "e": other})
+    got = mod.by_level(ticks, {OPEN: "strained", "e": "engaged"})
     assert {k: (v["ticks"], v["on"], v["winner_changed"], v["to_nobody"]) for k, v in got.items()} == {"strained": (10, 3, 3, 3), "engaged": (10, 2, 2, 0)}
+    felt = {"on": True, "event_id": "cut-later", "level": "strained", "winner_without": "a"}  # in no list of shifts
+    rows = [{"at": "x", "contest": {"winner": None, "feeling": felt}}, {"at": "x", "contest": {"winner": "a", "feeling": {"on": False, "winner_without": "a"}}}]
+    assert mod.by_level(mod.stored_ticks(rows), mod.stored_levels(rows))["strained"]["on"] == 1
 
 
 def test_the_joint_replay_lets_a_reaction_win_once_and_yields_to_chat():
@@ -62,10 +64,13 @@ def test_the_joint_replay_lets_a_reaction_win_once_and_yields_to_chat():
     def tick(m, *cands):
         return {"at": (at + m * MIN).isoformat(), "contest": {"winner": cands[0]["source_id"] if cands else None, "candidates": list(cands)}}
     got = mod.joint_replay([tick(-10, body), tick(0, chat, body), tick(0.1, body), tick(0.5, body)], [SHIFT], found)
-    assert got == {"contests": 4, "nothing_to_bring": 1, "with_a_reaction": 3, "it_had_won_already": 1, "behind_chat": 1,
+    assert got == {"contests": 4, "left_out_feeling_was_on": 0, "nothing_to_bring": 1, "with_a_reaction": 3, "it_had_won_already": 1, "behind_chat": 1,
                    "with_a_reaction_and_the_feeling_on": 3, "held_by_the_feeling": 0, "won_over": {"nobody": 1}, "wins": {"reactions_alone": 1, "both": 1}}
     first = mod.joint_replay([tick(0.1, cand("node:body", "unusual", rank_score=1.0))], [SHIFT], found)
     assert first["wins"] == {"reactions_alone": 0, "both": 0}
+    judged = tick(0.1)
+    judged["contest"]["feeling"] = {"on": True}
+    assert mod.joint_replay([judged], [SHIFT], found)["left_out_feeling_was_on"] == 1
 
 
 def runs_of(n, cites, *, version=lambda i: True):

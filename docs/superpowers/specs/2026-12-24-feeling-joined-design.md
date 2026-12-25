@@ -78,7 +78,7 @@ At about two crossings a day, 80 runs take about six weeks or longer. The crossi
 
 A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
-Neither attention switch acts on a tick that writes no contest row, so what cannot be judged does not happen.
+Neither attention switch acts on an old graph copy, which stores no contest row, or after a tick that left none. So at most one tick acts without a row.
 
 The log that holds the contests is kept for 168 hours, and a week held 9 such spells, so a week can never reach the 10 needed. Whoever turns the attention switch on also sets `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` (45 days, about 135 MB at today's 21 MB a week) until the verdict is in.
 

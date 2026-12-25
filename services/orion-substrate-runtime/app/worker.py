@@ -3926,6 +3926,7 @@ class BiometricsSubstrateWorker:
                     magnitudes = None
             world_first = bool(getattr(s, "attention_world_first_enabled", False))
             mind_joins = world_first and self._mind_joins_may_act(contest_is_logged=graph_ok)
+            self._contest_row_missing = True  # until this tick's row is stored: a tick that fails or is abandoned leaves none
             external = self._world_first_external_candidates(tick_now) if world_first else None
             if mind_joins and bool(getattr(s, "attention_reactions_enabled", False)):
                 external = [*external, self._reaction_candidate(tick_now)]
@@ -4019,9 +4020,8 @@ class BiometricsSubstrateWorker:
                         retention_hours=s.attention_broadcast_log_retention_hours,
                         include_world_body_hold=include_hold,
                     )
-                    self._contest_row_failed = False
+                    self._contest_row_missing = False
                 except Exception:
-                    self._contest_row_failed = True
                     logger.exception("substrate_attention_broadcast_history_persist_failed")
             else:
                 # The row cannot say it came from an old copy (issue #5128), and Orion
@@ -4178,14 +4178,14 @@ class BiometricsSubstrateWorker:
     _MIND_JOIN_CACHE = timedelta(minutes=1)
 
     def _mind_joins_may_act(self, *, contest_is_logged: bool) -> bool:
-        """Neither switch changes who wins in a contest that leaves no row: nobody could trace a reaction or judge the feeling
-        (24 Dec 2026: 11 hours without a row, issue #5919). A row is not written on an old graph copy, and is not expected
-        after the last write failed. The write is still tried each tick, so this ends by itself."""
+        """Neither switch goes on changing who wins while no contest row is stored: nobody could trace a reaction or judge the feeling
+        (24 Dec 2026: 11 hours without a row, issue #5919). No row is written on an old graph copy, which is known beforehand. Any
+        other missing row is known only afterwards, so there one tick can act first. A row is still tried each tick, so this ends by itself."""
         on = [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
               if bool(getattr(self._settings, name, False))]
         if not on:
             return True
-        why = "old_graph_copy" if not contest_is_logged else "last_write_failed" if getattr(self, "_contest_row_failed", False) else None
+        why = "old_graph_copy" if not contest_is_logged else "last_tick_left_no_row" if getattr(self, "_contest_row_missing", False) else None
         if why:
             logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
         return why is None

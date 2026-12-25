@@ -80,11 +80,41 @@ orion-vision-council already had a closer look: newest office picture, percept s
 
 ## Tests run
 
-@@TESTS@@
+```text
+Run on athena at the head of this branch, with origin/main (919d93ef83) merged in. The merge had no conflicts.
+
+pytest orion/prime/tests/test_prime_look.py orion/prime/tests/test_prime_reads.py      130 passed
+services/orion-mind:            pytest tests/test_prime_look_loop.py                    36 passed
+services/orion-vision-council:  pytest tests                                           182 passed
+services/orion-durable-runs:    pytest tests (real Postgres)                          2178 passed, 1 skipped
+services/orion-cortex-exec:     pytest tests/test_skill_verbs.py -k prime_look           1 passed
+services/orion-cortex-exec:     pytest tests/test_prime_look_trace.py                    1 passed
+services/orion-mind:            pytest tests                                            908 passed, 1 failed
+    The failing test wants the real bus address, which the runner had blanked. Without that setting its file passes (4 passed).
+
+Breaking the code on purpose: 13 of 13 breaks of the review fixes make a test fail, and so does putting the words back in the trace.
+Off means off: the prompt, frame and readings (12319 texts) have the same hash as before this change.
+
+Every workflow whose paths this change touches was run here step by step, on throwaway Postgres and FalkorDB.
+All pass, but for these:
+  orion-prediction tests   853 passed, 4 failed. The same 4 fail on plain origin/main here (forecast maths packages).
+  orion-prediction evals   3 of 6 fail or stop: causal calibration, heat per watt, cabinet replay (same missing or unpinned packages).
+  orion-vision-retina      250 passed, 5 failed (ring_doorbell, aiortc and http_ece are not installed here).
+  hub full suite           7098 passed, 1 failed (pypdfium2 missing). With it installed that file passes (19 passed).
+Not run here: the two graphify storage tests (they are about the shared graphs), the firmware compile for the Uno, the body-runtime compose
+  check, the Hub node:test step, the disk rule payload step, the attachment sandbox step, the durable-runs Gateway install.
+```
 
 ## Evals run
 
-@@EVALS@@
+```text
+python orion/prime/evals/run_look_eval.py
+  27 made-up replies: answered 10, cannot_tell 5, failed 12. All five checks ok.
+python orion/prime/evals/run_look_eval.py --live
+  NOT RUN: work was waiting on the GPU pool at every check, so it stopped before question 1. No question was asked.
+```
+
+UNVERIFIED: whether the live chat model answers well, or in the form that is asked. This eval must run on a quiet pool before the switch goes on.
 
 ## Docker/build/smoke checks
 
@@ -98,7 +128,7 @@ UNVERIFIED: no image was built and nothing was deployed. No look has gone the wh
 
 ## Review findings fixed
 
-A review in a subagent found ten things. All are fixed, each with a test (two of the ten are one line below).
+A review in a subagent found ten things. All are fixed, each with a test. Two of them share one entry below.
 
 - Finding: an answer was lost when the thought that showed it was thrown away (Juniper's turn, or a reply that could not be used).
   - Fix: it counts as read when the thought comes to its end.

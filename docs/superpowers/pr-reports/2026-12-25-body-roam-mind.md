@@ -95,6 +95,8 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 - orion-body-roam: no live `.env` exists at all (new service). The sync script cannot make one from nothing.
 - orion-durable-runs, orion-cortex-exec, orion-hub: nothing missing.
 
+**The branch is NOT pushed.** `git push -u origin feat/body-roam-mind` was refused by the pre-push env check on 2026-12-25 for exactly the three orion-sql-writer entries above. The hook offers two ways through: `--force-keys` (which would drop the live-only `orion.want.touch_mark.v1` route, so it was not used) or a one-time skip, `ORION_ALLOW_PR_NO_ENV_CHECK=1 git push -u origin feat/body-roam-mind`. The agent did not use the skip on its own: it bypasses a guard. The clean fix is to add the two channels and the two routes to the live value by hand, keeping every entry already there, then push.
+
 Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry the template does not (`orion.want.touch_mark.v1`), and a forced overwrite would drop it. The settings code also adds the two channels and two routes by default, but the live `.env` values win, so the entries must be added.
 
 **Merge note:** the branch `feat/use-leaves-a-mark` conflicts with this one in `services/orion-sql-writer/app/worker.py` and in `SQL_WRITER_SUBSCRIBE_CHANNELS`. Keep both sides. This branch's worker change is one dispatch branch, two imports and two map lines, and its two channels are appended at the end of the list.

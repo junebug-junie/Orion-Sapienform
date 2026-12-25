@@ -26,62 +26,131 @@ def _load(name: str, rel: str):
 reg = _load("blind_registry_under_test", "orion/blind_registry.py")
 gate = _load("blind_gate_for_registry", "scripts/check_orion_readonly_blind_live.py")
 
-DRAWS = {"random", "randint", "randrange", "choice", "choices", "sample", "shuffle", "uniform", "getrandbits", "randbelow",
-         "randbits", "Random", "SystemRandom", "default_rng", "permutation", "integers", "RandomState"}
-HASHED = re.compile(r"digest\(|from_bytes|crc32|\bhash\(|hash_text\(")
+RANDOM_CALLS = {"random", "randint", "randrange", "choice", "choices", "sample", "shuffle", "uniform", "triangular", "getrandbits",
+                "betavariate", "binomialvariate", "expovariate", "gammavariate", "gauss", "lognormvariate", "normalvariate",
+                "paretovariate", "vonmisesvariate", "weibullvariate", "Random", "SystemRandom"}
+NUMPY_CALLS = {"rand", "randn", "randint", "random", "random_sample", "ranf", "sample", "choice", "shuffle", "permutation", "permuted",
+               "integers", "uniform", "normal", "standard_normal", "binomial", "multinomial", "poisson", "beta", "gamma", "dirichlet",
+               "exponential", "geometric", "default_rng", "RandomState", "Generator"}
+TORCH_CALLS = {"rand", "randn", "randint", "randperm", "rand_like", "randn_like", "bernoulli", "multinomial", "normal"}
+DRAWS = {"random": RANDOM_CALLS, "secrets": {"randbelow", "randbits", "choice", "SystemRandom"}, "numpy.random": NUMPY_CALLS,
+         "torch": TORCH_CALLS}
+HASHED = re.compile(r"digest\(|from_bytes|crc32|\bhash\(|hash_text\(|\buuid4\(\)\.(?:int|bytes)")
 SQL_DRAW = re.compile(r"(?<!ORDER BY )(?<![\w.])random\(\)", re.I)
+SQL_HASH = re.compile(r"\bhashtext(?:extended)?\s*\((?:[^()]|\([^()]*\))*\)(?:\s*::\s*\w+)?[\s)]*(?:%|&|/)|\bmod\s*\(\s*(?:abs\s*\(\s*)?hashtext", re.I)
 
 
 def draws_in(source: str) -> set[str]:
-    """Functions that make a random draw: a call into random, secrets or numpy's random, a hash turned into a fraction or
-    a remainder, or random() in SQL text that is not an ORDER BY. A type annotation is not a draw."""
+    """Functions that make a random draw: a call into random, secrets, numpy's random or torch; a hash, or a name that
+    holds one, turned into a fraction, a remainder or a bit, or its first bytes compared with a number; random() in SQL
+    text that is not an ORDER BY, or a remainder of hashtext(). A type annotation is not a draw. Not seen: a hash that
+    another function returns, and a draw from a generator that came in as an argument (the place that made it is seen)."""
+    tree = ast.parse(source)
     found: set[str] = set()
+    modules = {"random": "random", "secrets": "secrets", "torch": "torch"}      # the name in this file -> the module
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            modules |= {a.asname: a.name for a in node.names if a.asname}
+        elif isinstance(node, ast.ImportFrom) and node.module == "numpy":
+            modules |= {a.asname or a.name: "numpy.random" for a in node.names if a.name == "random"}
 
-    def visit(node: ast.AST, where: str) -> None:
+    def module_of(node: ast.AST) -> str:
+        if isinstance(node, ast.Name):
+            return modules.get(node.id, "")
+        return "numpy.random" if isinstance(node, ast.Attribute) and node.attr == "random" else ""
+
+    def hashed(node: ast.AST, names: set[str]) -> bool:
+        if isinstance(node, (ast.Constant, ast.JoinedStr)):
+            return False
+        return bool(HASHED.search(ast.unparse(node))) or any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(node))
+
+    def names_that_hold_a_hash(function: ast.AST) -> set[str]:
+        """h = sha256(x).hexdigest(), and then n = int(h[:8], 16)."""
+        held: set[str] = set()
+        puts = [(t.id, n.value) for n in ast.walk(function) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)]
+        for _ in range(3):
+            for name, value in puts:
+                text = ast.unparse(value)
+                if isinstance(value, (ast.Call, ast.Subscript, ast.Attribute, ast.BinOp)) and (
+                        HASHED.search(text) or (text.startswith(("int(", "int.from_bytes(")) and hashed(value, held))):
+                    held.add(name)
+        return held
+
+    def visit(node: ast.AST, where: str, names: set[str]) -> None:
         for name, value in ast.iter_fields(node):
             if name in ("annotation", "returns"):
                 continue
             for child in value if isinstance(value, list) else [value]:
                 if isinstance(child, ast.AST):
-                    look(child, where)
+                    look(child, where, names)
 
-    def look(node: ast.AST, where: str) -> None:
+    def look(node: ast.AST, where: str, names: set[str]) -> None:
         site = where or "<module>"
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            visit(node, f"{where}.{node.name}" if where else node.name)
+            own = names_that_hold_a_hash(node)
+            visit(node, f"{where}.{node.name}" if where else node.name, own)
             return
-        if isinstance(node, ast.Attribute) and node.attr in DRAWS:
-            base = node.value.id if isinstance(node.value, ast.Name) else getattr(node.value, "attr", "")
-            if base in ("random", "secrets"):
-                found.add(site)
-        elif isinstance(node, ast.ImportFrom) and node.module in ("random", "secrets", "numpy.random"):
-            if DRAWS & {a.name for a in node.names}:
-                found.add(site)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mod)):
-            if not isinstance(node.left, (ast.Constant, ast.JoinedStr)) and HASHED.search(ast.unparse(node.left)):
-                found.add(site)
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and SQL_DRAW.search(" ".join(node.value.split())):
+        if isinstance(node, ast.Attribute) and node.attr in DRAWS.get(module_of(node.value), ()):
             found.add(site)
-        visit(node, where)
+        elif isinstance(node, ast.ImportFrom) and DRAWS.get(node.module or "", set()) & {a.name for a in node.names}:
+            found.add(site)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mod, ast.BitAnd, ast.RShift)) and hashed(node.left, names):
+            wide = isinstance(node.op, ast.BitAnd) and isinstance(node.right, ast.Constant) and node.right.value in (0xFFFFFFFF, 2**64 - 1)
+            if not wide:      # a checksum cut to its own width is not a choice
+                found.add(site)
+        elif isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+            if hashed(node.left, names) and not re.match(r"len\(", ast.unparse(node.left)):
+                found.add(site)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            text = " ".join(node.value.split())
+            if SQL_DRAW.search(text) or SQL_HASH.search(text):
+                found.add(site)
+        visit(node, where, names)
 
-    visit(ast.parse(source), "")
+    visit(tree, "", set())
     return found
 
 
 @functools.lru_cache(maxsize=1)
-def every_draw() -> frozenset[str]:
-    out = set()
+def code() -> tuple[tuple[str, str], ...]:
+    """(path, text) of each Python file that runs in a service. scripts/ of a service is left out, except Hub's."""
+    out = []
     for top in ("orion", "services"):
         for path in sorted((ROOT / top).rglob("*.py")):
             parts = path.relative_to(ROOT).parts
             if {"tests", "evals", "scripts", "experiments", "node_modules"} & set(parts[1:-1]) - ({"scripts"} if "orion-hub" in parts else set()):
                 continue
-            if path.name.startswith("test_"):
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if re.search(r"random|secrets|digest|crc32|hash", text):
-                out |= {f"{path.relative_to(ROOT).as_posix()}:{site}" for site in draws_in(text)}
-    return frozenset(out)
+            if not path.name.startswith("test_"):
+                out.append((path.relative_to(ROOT).as_posix(), path.read_text(encoding="utf-8", errors="ignore")))
+    return tuple(out)
+
+
+@functools.lru_cache(maxsize=1)
+def every_draw() -> frozenset[str]:
+    return frozenset(f"{rel}:{site}" for rel, text in code() if re.search(r"random|secrets|digest|crc32|hash|uuid4|torch", text)
+                     for site in draws_in(text))
+
+
+def users_in(source: str, names: set[str]) -> dict[str, set[str]]:
+    """Name -> the functions that call it or hand it on. An import alone is not a use, and a renamed import counts as its
+    first name."""
+    out: dict[str, set[str]] = {}
+    tree = ast.parse(source)
+    renamed = {a.asname: a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names if a.asname}
+
+    def visit(node: ast.AST, where: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = where
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                inner = f"{where}.{child.name}" if where else child.name
+            name = renamed.get(child.id, child.id) if isinstance(child, ast.Name) else getattr(child, "attr", None)
+            if name in names:
+                out.setdefault(name, set()).add(where or "<module>")
+            visit(child, inner)
+
+    visit(tree, "")
+    return out
 
 
 def test_every_random_draw_is_an_experiment_or_says_why_not():
@@ -91,6 +160,33 @@ def test_every_random_draw_is_an_experiment_or_says_why_not():
                      "orion/blind_registry.py with the columns that hold its arm. If not, add it to NOT_EXPERIMENTS.")
     gone = sorted(listed - every_draw())
     assert not gone, f"orion/blind_registry.py names draws that are not in the code: {gone}"
+
+
+def test_each_user_of_an_arm_draw_is_known():
+    """A second user of a shared draw is a new experiment that makes no new draw site."""
+    names = {site.split(":")[1] for site in reg.experiment_draws()}
+    names = {n for n in names if n.isidentifier()} | set(reg.DRAW_USERS)
+    found: dict[str, set[str]] = {}
+    for rel, text in code():
+        if any(n in text for n in names):
+            for name, users in users_in(text, names).items():
+                found.setdefault(name, set()).update(f"{rel}:{u}" for u in users)
+    assert found == {n: set(u) for n, u in reg.DRAW_USERS.items()}, (
+        "who uses an arm draw changed. If the new user is a new experiment, add its columns to EXPERIMENTS in "
+        "orion/blind_registry.py. Then name the user in DRAW_USERS.")
+
+
+def test_the_user_scan_sees_a_renamed_import_and_a_hand_over():
+    assert users_in("from a import arm_for as pick\ndef f(): return pick(1)", {"arm_for"}) == {"arm_for": {"f"}}
+    assert users_in("import a\nclass C:\n    def g(self, d=a.arm_for): pass", {"arm_for"}) == {"arm_for": {"C.g"}}
+    assert users_in("from a import arm_for", {"arm_for"}) == {}
+
+
+def test_the_share_of_turns_is_still_all_of_them():
+    """NOT_EXPERIMENTS says these two split nothing. Below 100 percent they do."""
+    env = (ROOT / "services/orion-cortex-exec/.env_example").read_text()
+    assert re.search(r"^ENDOGENOUS_RUNTIME_SAMPLE_RATE=1\.0$", env, re.M)
+    assert "sample_percent: int = Field(default=100," in (ROOT / "orion/core/schemas/calibration_adoption.py").read_text()
 
 
 def test_a_draw_is_listed_once():
@@ -105,10 +201,20 @@ def test_the_scan_sees_each_way_the_repo_draws():
                    "import numpy as np\ndef f(s): return np.random.default_rng(s)",
                    "def f(x): return int(hashlib.sha256(x).hexdigest()[:8], 16) / 0x100000000",
                    "def f(x): return int(hashlib.sha256(x).hexdigest(), 16) % 2",
-                   "def f(): return 'INSERT INTO t (arm) SELECT random() < 0.5'"):
+                   "def f(): return 'INSERT INTO t (arm) SELECT random() < 0.5'",
+                   "def f(x):\n h = int(hashlib.sha256(x).hexdigest(), 16)\n return h % 2",
+                   "def f(x):\n h = hashlib.sha256(x).hexdigest()\n n = int(h[:8], 16)\n return n % 2",
+                   "def f(x): return hashlib.sha256(x).digest()[0] & 1", "def f(x): return hashlib.sha256(x).digest()[0] < 128",
+                   "import numpy as np\ndef f(): return np.random.rand() < .5", "import torch\ndef f(): return torch.rand(1) < .5",
+                   "from numpy import random as nr\ndef f(): return nr.binomial(1, .5)",
+                   "import uuid\ndef f(): return uuid.uuid4().int % 2", "import random as r\ndef f(): return r.random() < .5",
+                   "import random\ndef f(): return random.betavariate(1, 1)", "def f(): return 'SELECT abs(hashtext(id)) % 2 FROM t'",
+                   "def f(): return 'SELECT mod(hashtext(id::text), 2) FROM t'", "def f(): return 'SELECT hashtext(id)::bigint % 2'"):
         assert draws_in(source), source
     for source in ("def f(rng: random.Random) -> random.Random: return rng", "def f(): return 'SELECT a FROM t ORDER BY random()'",
-                   "def f(): return 'SELECT gen_random_uuid()'", "def f(): return 'x %s' % digest(1)"):
+                   "def f(): return 'SELECT gen_random_uuid()'",
+                   "def f(): return 'SELECT pg_advisory_xact_lock(hashtext(:k)::bigint)'", "def f(b): return zlib.crc32(b) & 0xFFFFFFFF",
+                   "def f(x):\n h = hashlib.sha256(x).hexdigest()\n return h[:12]", "def f(x): return len(hashlib.sha256(x).digest()) > 3", "def f(): return 'x %s' % digest(1)"):
         assert not draws_in(source), source
 
 

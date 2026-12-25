@@ -4,8 +4,10 @@ One list (issue #5248). These read it: the live check (scripts/check_orion_reado
 applies Orion's read grants (scripts/apply_orion_readonly_grant.py), the dossier scrub (orion/sky_trail/blind.py) and
 the dream readers (orion/dream/introspect_sql.py). Read it before you write a grant.
 
-A new random draw in orion/ or services/ fails tests/test_blind_registry.py until it is in EXPERIMENTS, or in
-NOT_EXPERIMENTS with a reason. That test reads Python only, and not scripts/, tests or evals.
+Most new random draws in orion/ or services/ fail tests/test_blind_registry.py until they are in EXPERIMENTS, or in
+NOT_EXPERIMENTS with a reason. So does a new user of a function that draws an arm (DRAW_USERS). That test reads Python
+only, and not scripts/, tests or evals. It knows the usual ways to draw, not every way: a hash that another function
+returns, or a generator that is passed in, gets past it. Put a new experiment here yourself.
 
 When an experiment ends and Orion may see its arms, move its columns out of here. Keep a name for the past rows.
 
@@ -117,7 +119,8 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "prediction_interventions",
         ("services/orion-prediction/app/causal.py:design_switchback",
          "services/orion-prediction/app/town_hold.py:night_seed",
-         "services/orion-prediction/app/town_hold.py:plan_night"),
+         "services/orion-prediction/app/town_hold.py:plan_night",
+         "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
         {"prediction_intervention": ("arm",), "prediction_experiment": ("design",)},
         {},
         "On and off blocks. design holds the whole order and its seed before the first block (issue #4278).",
@@ -216,9 +219,37 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "services/orion-dream/app/story.py:story_material",
         "services/orion-vision-retina/app/sources.py:MockFrameSource.read",
     ),
+    "A share of turns that a feature runs on. The share is all of them today, so nothing is split. Below 100 percent it "
+    "is an experiment: move it up.": (
+        "orion/reasoning/calibration_profiles.py:InMemoryCalibrationProfileStore._sampling_bucket",
+        "services/orion-cortex-exec/app/endogenous_runtime.py:EndogenousRuntimeAdoptionService._sampled_in",
+    ),
+    "A model picks its next token, or a training set is split in two.": (
+        "orion/training/chatgpt_qlora/dataset.py:_stable_bucket",
+        "services/orion-llama-cola-host/intention.py:multinomial_num_samples_1",
+    ),
     "Builds the wrong pairs of a grading sheet. It tests a grader, not Orion.": (
         "orion/understanding/grader.py:make_sheet",
     ),
+}
+
+
+#: A function that draws an arm -> who uses it, in every file. The name alone counts, so two functions with one name share
+#: a line. A second user may be a second experiment with its own columns to hide: add those above, then the user here.
+DRAW_USERS: dict[str, tuple[str, ...]] = {
+    "arm_for": ("orion/fcc/turn_end_review_hook.py:decide", "services/orion-durable-runs/app/cooling_act.py:CoolingAct._act"),
+    "control_pairs": ("services/orion-dream/app/cycle.py:run_cycle_once",),
+    "design_switchback": ("services/orion-prediction/app/effects.py:Effects.design_experiment",),
+    "draw_answer_arm": ("services/orion-mind/app/replica_loop.py:ReplicaRuntime._deliver",),
+    "draw_arm": ("services/orion-durable-runs/app/attention_win_offers.py:AttentionWinOffers.__init__",
+                 "services/orion-mind/app/prime_loop.py:PrimeRuntime._question_arm",
+                 "services/orion-mind/app/prime_loop.py:PrimeRuntime._regulate"),
+    "holdback_arm": ("services/orion-durable-runs/app/personality_values.py:PersonalityValues.term",),
+    "night_seed": ("services/orion-prediction/app/town_hold.py:plan_night",),
+    "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
+                   "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
+                   "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
+    "stable_draw": ("orion/autonomy/shed_act.py:arm_for", "orion/autonomy/shed_act.py:stable_draw"),
 }
 
 

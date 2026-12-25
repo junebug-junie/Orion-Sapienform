@@ -130,8 +130,8 @@ needs Juniper's yes because it changes the chances Orion is shown. Do not build 
 
 ## Results (run 2026-12-25)
 
-**FAIL. The counts we already run beat fast weights in new overworld rooms. In new dungeons they were ahead
-too, but the rooms are too few to be sure of the gap. Carrying fast weights into the next dungeon did not help.**
+**FAIL. The counts we already run beat fast weights in new overworld rooms. In new dungeons there was no
+clear winner between them. Carrying fast weights into the next dungeon did not help.**
 
 Mean squared error on the first 10 tries in each new room, rooms weighted equally. Lower is better.
 
@@ -142,12 +142,15 @@ Mean squared error on the first 10 tries in each new room, rooms weighted equall
 | Frozen network | 0.173 | 0.197 |
 | Frozen network, one running correction | 0.174 | 0.197 |
 | **Fast weights** | **0.177** | **0.195** |
-| Fast weights, shuffled results | 0.200 | 0.204 |
+| Fast weights, shuffled results | 0.195 | 0.205 |
 
 - **Overworld:** fast weights are worse than the counts by 0.029 (95% range 0.016 to 0.044). They beat shuffled
   results, so they do learn something real, but do not beat the frozen network.
-- **Dungeons:** fast weights beat none of the five arms. Behind the served counts by 0.047, 95% range from 0.207
-  behind to 0.052 ahead. Three retrained networks also failed (fast weights 0.178 to 0.192).
+- **Dungeons:** fast weights beat none of the five arms. Three retrained networks also failed (0.178 to 0.192).
+- **One dungeon room decides who looks ahead.** Averaged over all 11 rooms, fast weights trail the served counts
+  by 0.047 (95% range from 0.207 behind to 0.052 ahead). All of that comes from one room with 4 tries. Without
+  it, fast weights lead the served counts by 0.027 (0.003 to 0.063). They still do not beat the counts with a
+  place name (0.007 behind), the frozen network, the running correction or the shuffled results.
 - **Carry:** 0.258 carried against 0.257 fresh, in 8 second-quest rooms. No sign that learning in one dungeon
   helped in the next.
 - **Live replay (exploratory, 3,971 bets, 40 sessions):** per bet, fast 0.025 against served 0.032. Per session,
@@ -169,13 +172,23 @@ So the missing piece is what the learner can see, more than how fast it learns.
 ### What it does show
 
 **A's missing dungeon place costs it.** Naming the place cut its dungeon error from 0.149 to 0.112 (improvement
-0.037, 95% range 0.012 to 0.067). This arm was planned, but this comparison was not one of the pass marks.
+0.037, 95% range 0.012 to 0.067). Without the 4-try room it is about the same (0.035, range 0.008 to 0.070).
+This arm was planned, but this comparison was not one of the pass marks.
 Live, one name must not mix two dungeons: Retro reads every dungeon number as "unknown".
+
+### Review
+
+A separate reviewer found no bug that changes the verdict. It found the one-room problem above, a shuffled
+control that could sometimes learn a move's true result, and a two-frame change to the old start-up timing. All
+are fixed, and the numbers here are from the rerun after the fixes. The follow-up under "Why the counts win"
+was not rerun; the fixes do not touch its numbers.
 
 ### Limits
 
+- The best setting for how far weights may move was the largest one offered. The reviewer tried larger ones with
+  the published network: the overworld got worse, and dungeons stayed behind the served counts.
 - The first-quest dungeon gave only 3 rooms, where almost every move works. The rest were behind locked doors.
-  One second-quest room has 4 tries and moves the dungeon averages a lot.
+  One second-quest room has only 4 tries.
 - One network size, one kind of update, last layer only. Another design could do better.
 - Only "move to another room" was scored.
 - Practice moves, not Orion's choices.

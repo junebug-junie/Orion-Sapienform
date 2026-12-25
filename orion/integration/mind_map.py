@@ -147,6 +147,22 @@ def load_map(root: Path = REPO_ROOT) -> MindMap:
 # --------------------------------------------------------------------------- rules (CI)
 
 
+@lru_cache(maxsize=4)
+def _declarations(root: Path) -> str:
+    """Every place the repo declares a table: the SQL files, and sql-writer's models."""
+    files = [*sorted((root / "services/orion-sql-db").glob("*.sql")), *sorted((root / "services/orion-sql-writer/app/models").glob("*.py"))]
+    return "\n\n".join(p.read_text(encoding="utf-8") for p in files)
+
+
+def declares_column(root: Path, table: str, column: str) -> bool:
+    """True when a CREATE TABLE, an ALTER TABLE or a model of this table names the column at the start of a line."""
+    text, t = _declarations(root), re.escape(table)
+    blocks = re.findall(rf"(?is)CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?{t}\s*\((.*?)\n\)", text)
+    blocks += re.findall(rf"(?s)__tablename__ = [\"']{t}[\"'](.*?)(?=\nclass |\Z)", text)
+    blocks += ["\n" + x for x in re.findall(rf"(?i)ALTER TABLE (?:IF EXISTS )?(?:public\.)?{t}\s+ADD COLUMN (?:IF NOT EXISTS )?(\w+ )", text)]
+    return any(re.search(rf"(?m)^\s*{re.escape(column)}\b", b) for b in blocks)
+
+
 def _twice(what: str, claims: Iterable[tuple[str, str]]) -> list[str]:
     owners: dict[str, list[str]] = {}
     for item, part in claims:
@@ -209,6 +225,9 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
             for key in ("at", "label"):
                 if (key == "at" or col.get(key) is not None) and not _IDENT.match(str(col.get(key) or "")):
                     errs.append(f"part {part!r}: table {table!r} needs {key}: a column name, in {MAP}.")
+                elif col.get(key) is not None and table in writer_of and not declares_column(root, table, str(col[key])):
+                    errs.append(f"part {part!r}: table {table!r} has no column {col[key]!r} (looked in services/orion-sql-db "
+                                f"and sql-writer's models). Fix {key} in {MAP}.")
         if "proposal" in spec:
             if fed[part]:
                 errs.append(f"part {part!r} is a proposal and has a feed; it is one or the other. Drop proposal in {MAP}.")
@@ -332,10 +351,12 @@ def _missing(segment: Mapping[str, Any], stored: int) -> int:
 
 def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: int = 200) -> dict[str, Any]:
     """One exchange, placed on the map. ``segments`` are ``bus_tract`` rows in time order: ``start`` and ``end``
-    (epoch s), ``steps``, ``step_count``, ``truncated``.
+    (epoch s), ``steps``, ``step_count``, ``truncated``, ``closed_by``.
 
-    ``beats`` is what the page plays: runs of steps on one box, and the holes between them. A pause (no message for
-    2 minutes, nothing lost) and a cut (steps that happened and were not stored) are never the same beat."""
+    ``beats`` is what the page plays: runs of steps on one box, and the holes between them. A pause (no stored step
+    between two stretches) and a cut (steps that were counted and not stored) are never the same beat. A pause does not
+    prove that nothing happened: the recorder drops a stretch that stays inside one service, and after a restart
+    (``closed_by`` shutdown) it can miss messages."""
     beats: list[dict[str, Any]] = []
     where: Counter[str] = Counter()
     unmapped: Counter[str] = Counter()
@@ -343,6 +364,7 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
     stored = lost = 0
     began = float(segments[0]["start"]) if segments else 0.0
     prev_end: Optional[float] = None
+    restarted = False
     for seg in segments:
         steps = [s for s in seg.get("steps") or [] if isinstance(s, Mapping)]
         start = float(seg["start"])
@@ -350,12 +372,13 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
         gone = _missing(seg, len(steps))
         lost += gone
         if prev_end is not None:
-            beats.append({"hole": "pause", "t": max(0.0, prev_end - began), "seconds": max(0.0, start - prev_end)})
+            beats.append({"hole": "pause", "t": max(0.0, prev_end - began), "seconds": max(0.0, start - prev_end),
+                          "restart": restarted})
         at_end = gone > 0 and len(steps) >= max_steps  # the cap keeps the newest step in the last slot
-        if gone and not at_end:
-            beats.append({"hole": "cut", "t": start - began, "missing": gone, "stored": len(steps),
-                          "why": "before the path reached a second service"})
         for i, step in enumerate(steps):
+            if gone and not at_end and i == 1:  # the recorder keeps the first step and drops the ones right after it
+                beats.append({"hole": "cut", "t": start - began + float(steps[0].get("offset_ms") or 0) / 1000,
+                              "missing": gone, "stored": len(steps), "why": "before the path reached a second service"})
             if at_end and i == len(steps) - 1:
                 beats.append({"hole": "cut", "t": start - began + float(step.get("offset_ms") or 0) / 1000,
                               "missing": gone, "stored": len(steps), "why": f"the path is longer than {max_steps} steps"})
@@ -380,6 +403,7 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
                 beats.append({"target": target, "part": part, "t": t, "until": t, "n": 1, "service": service,
                               "channels": [channel]})
         prev_end = float(seg["end"])
+        restarted = seg.get("closed_by") == "shutdown"
     return {"began": began, "ended": prev_end, "beats": beats, "lit": dict(lit),
             "counts": {"stored": stored, "missing": lost, "placed": where["placed"], SHARED: where[SHARED],
                        OUTSIDE: where[OUTSIDE], UNMAPPED: where[UNMAPPED]},

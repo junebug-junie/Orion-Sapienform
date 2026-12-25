@@ -55,6 +55,7 @@ def test_a_new_organ_fails_until_it_is_placed_or_exempt_with_a_reason(repo):
     (lambda p: p["self"]["tables"].update(person_fact={"at": "created_at"}), "table 'person_fact' is in 2 places"),
     (lambda p: p["self"]["tables"].update(no_such_table={"at": "created_at"}), "has no writer"),
     (lambda p: p["self"]["tables"].update(self_concept_history={"at": "now(); drop"}), "needs at: a column name"),
+    (lambda p: p["temporal"]["tables"]["temporal_self_arc"].update(label="subject_label"), "has no column 'subject_label'"),
     (lambda p: p["place"].pop("kinds"), "part 'place' has no feed"),
     (lambda p: p["expecting"].update(proposal="docs/nope.md"), "does not exist"),
     (lambda p: p["place"].update(proposal=p["expecting"]["proposal"]), "is a proposal and has a feed"),
@@ -136,11 +137,20 @@ def test_a_pause_is_not_a_cut_and_every_step_is_counted():
         _step(4000, "orion:who:knows", "stranger")]}
     second = {"start": 400.0, "end": 401.0, "truncated": False, "step_count": 1, "steps": [_step(500, "orion:harness:verdict:artifact")]}
     out = mm.shape_replay(mm.load_map(REPO), [first, second])
-    assert [b.get("hole") or b["target"] for b in out["beats"]] == ["cut", "t3", "pause", "t8"]
-    cut, t3, pause, t8 = out["beats"]
-    assert (cut["missing"], cut["stored"], t3["n"], pause["seconds"], t8["t"]) == (1, 4, 2, 296.0, 300.5)
+    assert [b.get("hole") or b["target"] for b in out["beats"]] == ["t3", "cut", "t3", "pause", "t8"]
+    first_step, cut, t3, pause, t8 = out["beats"]  # the recorder keeps the first step, so the hole is after it
+    assert (cut["missing"], cut["stored"], first_step["n"] + t3["n"], pause["seconds"], t8["t"]) == (1, 4, 2, 296.0, 300.5)
+    assert pause["restart"] is False
     assert out["counts"] == {"stored": 5, "missing": 1, "placed": 3, "shared": 1, "outside": 0, "unmapped": 1}
     assert out["unmapped"] == [{"what": "stranger on orion:who:knows", "n": 1}]
+
+
+def test_a_pause_after_a_recorder_restart_says_so():
+    seg = {"truncated": False, "step_count": 1, "steps": [_step(0, "orion:thought:request")]}
+    out = mm.shape_replay(mm.load_map(REPO), [{**seg, "start": 0.0, "end": 1.0, "closed_by": "shutdown"},
+                                             {**seg, "start": 25.0, "end": 26.0, "closed_by": "idle"},
+                                             {**seg, "start": 400.0, "end": 401.0, "closed_by": "idle"}])
+    assert [b["restart"] for b in out["beats"] if b.get("hole")] == [True, False]
 
 
 def test_a_path_over_the_cap_is_cut_just_before_its_last_step():

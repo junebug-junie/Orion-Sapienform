@@ -34,8 +34,10 @@ test('the replay clock finds the beat, and a long wait is squeezed but still lon
   assert.ok(plan.total < 10);
   assert.equal(core.beatAt(core.schedule([]), 0), -1);
 });
-test('a pause says nothing was lost and a cut says how many', () => {
-  assert.match(core.holeText({ hole: 'pause', seconds: 540 }), /9 min 0 s\. Nothing was lost/);
+test('a pause never claims that nothing was lost, names a restart, and a cut says how many', () => {
+  assert.match(core.holeText({ hole: 'pause', seconds: 540 }), /No stored step for 9 min 0 s\. Work that stays inside one service is not stored/);
+  assert.match(core.holeText({ hole: 'pause', seconds: 24, restart: true }), /recorder restarted here, so steps may be missing/);
+  assert.doesNotMatch(core.holeText({ hole: 'pause', seconds: 540 }), /lost/);
   assert.match(core.holeText({ hole: 'cut', missing: 4, stored: 5, why: 'x' }), /4 steps are missing here: 5 of 9 stored/);
 });
 test('the counts never drop a step in silence', () => {
@@ -46,6 +48,20 @@ test('links', () => {
   assert.deepEqual(core.parseHash('#replay/abc-1'), { view: 'replay', id: 'abc-1' });
   assert.deepEqual(core.parseHash('#replay/experience%3Agpu_wait%3A1'), { view: 'replay', id: 'experience:gpu_wait:1' });
   assert.equal(core.parseHash('#mind'), null);
+  assert.equal(core.parseHash('#replay/100%'), null); // a broken link must not stop the page
+});
+test('read and none is not the same as not read yet', () => {
+  assert.match(core.costText({ tokens: null, gpu_sec: null, partial: true }), /not read yet/);
+  assert.match(core.costText({ tokens: 0, gpu_sec: 0, partial: false }), /No model call and no GPU time/);
+  assert.equal(core.costText({ tokens: 0, gpu_sec: 0, partial: true }), null);
+  assert.equal(core.costText({ tokens: 5, gpu_sec: 0, partial: false }), null);
+});
+test('a list that stopped early says how far back it goes, also when it found nothing', () => {
+  const clock = (t) => 'at ' + t;
+  assert.match(core.listNote({ cut: true, back_to: 7 }, 200, clock), /Listed back to at 7/);
+  assert.match(core.listNote({ cut: true, back_to: 7 }, 0, clock), /None found back to at 7/);
+  assert.match(core.listNote({ cut: false }, 0, clock), /No exchange with a stored path/);
+  assert.equal(core.listNote({ cut: false }, 3, clock), '');
 });
 test('the comet only crosses between two stored steps, and waits at a hole', () => {
   const beats = [{ t: 0, n: 1, target: 't1' }, { t: 1, n: 2, target: 'prime' }, { t: 1, hole: 'pause', seconds: 200 }, { t: 201, n: 1, target: 't10' }];

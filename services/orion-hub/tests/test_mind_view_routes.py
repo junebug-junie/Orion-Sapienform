@@ -94,7 +94,11 @@ def test_an_id_with_no_path_is_a_different_reason_and_an_unknown_id_is_404(clien
 
 
 def test_tokens_not_read_yet_are_not_zero():
-    assert mr._work([{"calls": None, "gpu": None}])["tokens"] is None
+    unread = mr._work([{"calls": None, "gpu": None}])
+    assert unread["tokens"] is None and unread["partial"] is True
+    none = mr._work([{"calls": [], "gpu": []}])  # read, and there was none: most background work
+    assert (none["tokens"], none["gpu_sec"], none["partial"]) == (0, 0, False)
+    assert mr._work([{"calls": [], "gpu": []}, {"calls": None, "gpu": None}])["partial"] is True
     got = mr._work([{"calls": [{"holder": "orion-mind", "prompt_tokens": 5, "completion_tokens": 2}, {"holder": "http:anthropic", "prompt_tokens": 1}], "gpu": None}])
     assert got["tokens"] == 8 and got["gpu_sec"] is None and got["by"]["mind"]["tokens"] == 7 and got["by"]["model gateway"]["tokens"] == 1
 
@@ -119,6 +123,11 @@ def test_coverage_never_makes_the_page_wait_and_keeps_its_last_value_on_an_error
     def fails():
         raise RuntimeError("down")
     kept._work, kept._ttl = fails, 0
+    assert kept.get() == ["first"]  # the old value now, the new try on a thread
+    for _ in range(200):
+        if kept.error:
+            break
+        threading.Event().wait(0.01)
     assert kept.get() == ["first"] and kept.error == "down"
 
 
@@ -135,3 +144,61 @@ def test_the_now_allows_for_rows_that_arrive_late(monkeypatch):
     assert base["temporal_self_event"]["delay"] == 600.0
     assert base["grammar_acts"]["delay"] is None
     assert sum("ingested_at - occurred_at" in s and "FROM temporal_self_event\n" in s for s in asked) >= 1
+
+
+def test_a_stopped_bus_graph_is_not_a_set_of_dead_writers(monkeypatch):
+    monkeypatch.setattr(mr.sky, "_graph_client", lambda: None)
+    monkeypatch.setattr(mr.sky, "read_body", lambda _c, _n: {"services": [{"id": "orion-hub", "last": NOW - 7200}, {"id": "x", "last": None}]})
+    seen, error = mr._writers_seen(NOW)
+    assert "has not changed for 120 min" in error
+    out = mr.shape_state(mm.load_map(), now=NOW, lights={}, seen=seen, newest={"orion_want": (NOW - 900, None)}, graph_error=error,
+                         base={"orion_want": {"n": 500, "gap": 60.0, "delay": 0.0, "cites": {}}})
+    assert out["feeds"]["orion_want"]["status"] == "not_known"
+    monkeypatch.setattr(mr.sky, "read_body", lambda _c, _n: {"services": [{"id": "orion-hub", "last": NOW - 5}]})
+    assert mr._writers_seen(NOW)[1] is None
+
+
+def test_primes_catch_up_reads_only_some_curiosity_runs():
+    out = mr.shape_state(mm.load_map(), now=NOW, lights={}, seen={}, newest={}, base={}, graph_error=None)
+    assert out["feeds"]["curiosity_run"]["prime_catchup"] == "some rows"
+    assert out["feeds"]["replica_thought"]["prime_catchup"] == "each row"
+
+
+def _exchange_db(n, with_path):
+    """``n`` ids, newest first (id 0 at NOW). ``with_path(i)`` says whether id i has a stored path."""
+    def rows(sql, params, *_a):
+        if "AS corr" in sql:
+            return [{"corr": str(i), "last": NOW - i} for i in range(n)][:params["cap"]]
+        if "FROM bus_tract" in sql:
+            return [{"correlation_id": c, "steps": 3, "cut": False, "began": 1, "ended": 2} for c in params["ids"] if with_path(int(c))]
+        return [_row("gpu_wait", c, occurred_at=datetime.fromtimestamp(NOW - int(c), tz=timezone.utc)) for c in params["ids"]]
+    return rows
+
+
+def test_the_list_looks_past_exchanges_that_cannot_be_followed(client, monkeypatch):
+    monkeypatch.setattr(mr, "_rows", _exchange_db(1500, lambda i: i >= 1200))
+    got = client.get("/api/mind-view/exchanges?limit=200").json()
+    can = [e for e in got["exchanges"] if e["steps"]]
+    assert len(can) == 200 and can[0]["corr"] == "1200" and len(got["exchanges"]) == 1400
+    assert got["cut"] is True and got["back_to"] == NOW - 1399
+
+
+def test_the_list_is_whole_or_says_how_far_back_it_goes(client, monkeypatch):
+    monkeypatch.setattr(mr, "_rows", _exchange_db(500, lambda i: i % 2 == 0))
+    got = client.get("/api/mind-view/exchanges?limit=200&hours=24").json()
+    assert got["cut"] is True and got["back_to"] == got["exchanges"][-1]["t"]
+    monkeypatch.setattr(mr, "_rows", _exchange_db(300, lambda i: i % 2 == 0))
+    got = client.get("/api/mind-view/exchanges?limit=200").json()
+    assert (got["cut"], got["back_to"], len(got["exchanges"])) == (False, None, 300)
+    monkeypatch.setattr(mr, "SCAN_MAX_IDS", 400)
+    monkeypatch.setattr(mr, "_rows", _exchange_db(900, lambda i: False))
+    got = client.get("/api/mind-view/exchanges").json()
+    assert got["cut"] is True and got["back_to"] == NOW - 399
+
+
+def test_every_read_has_a_time_limit(monkeypatch):
+    asked = []
+    monkeypatch.setattr(mr, "_atlas_rows", lambda sql, params, timeout_ms=None: asked.append(timeout_ms) or [])
+    mr._rows("SELECT 1", {})
+    mr._coverage()
+    assert asked == [mr.READ_MS, mr.COVERAGE_MS]

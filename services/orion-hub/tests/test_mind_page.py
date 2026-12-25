@@ -65,6 +65,13 @@ def test_every_message_between_the_two_pages_has_a_listener():
         assert f"ev.data.type === '{kind}'" in VIEW, kind
 
 
+def test_what_was_asked_while_mind_loads_is_not_dropped():
+    """The frame cannot hear before its module ran. It says when it can, after the map is drawn, and the sky then answers."""
+    assert VIEW.index("build(); resize()") < VIEW.index("type: 'orion-mind:ready'")
+    ready = next(line for line in SKY_JS.splitlines() if "=== 'orion-mind:ready'" in line)
+    assert "'orion-mind:shown', on: mindShown" in ready and "mindAsked" in ready
+
+
 def test_every_element_the_script_asks_for_is_on_the_page():
     made_by_script = {"beats"}
     for ident in set(re.findall(r"\$\('([A-Za-z]+)'\)", VIEW)) - made_by_script:

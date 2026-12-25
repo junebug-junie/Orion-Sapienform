@@ -25,11 +25,13 @@ from fastapi import APIRouter, HTTPException, Query
 
 from orion.integration import mind_map as mm
 from orion.mind_atlas.normalize import normalize_node
+from orion.sky_trail.resolve import GRAPH_STALE_SEC
 from orion.sky_trail.verdicts import severity_of
-from orion.temporal_self.catchup import EPISODE_KINDS, SENSING_KINDS
+from orion.temporal_self.catchup import EPISODE_KINDS, SENSING_KINDS, SPLIT_KIND
 from orion.temporal_self.now import now_label
 from scripts import inner_sky_routes as sky
-from scripts.mind_atlas_routes import _json, _rows, shape_work_list
+from scripts.mind_atlas_routes import _json, shape_work_list
+from scripts.mind_atlas_routes import _rows as _atlas_rows
 
 logger = logging.getLogger("orion-hub.mind-view")
 
@@ -40,14 +42,21 @@ BASELINE_TTL_SEC = 3600.0  # 28-day gaps, delays and cites move slowly
 COVERAGE_TTL_SEC = 3600.0  # 18.5 s in one cold run: never on a page load
 MAX_LIGHTS = 20000
 ORDER_NOTE = "order of arrival, not cause"
+READ_MS, COVERAGE_MS = 15_000, 60_000  # a hung read must not hold one of Hub's worker threads
+# The exchange list looks at ids newest first, this many at a time, and stops at a bound it then reports.
+SCAN_CHUNK, SCAN_MAX_IDS, SCAN_SEC = 400, 12_000, 6.0
+
+
+def _rows(sql: str, params: Mapping[str, Any], timeout_ms: int = READ_MS) -> list[dict[str, Any]]:
+    return _atlas_rows(sql, params, timeout_ms=timeout_ms)
 
 
 # --------------------------------------------------------------------------- slow facts, kept for an hour
 
 
 class Kept:
-    """One value worked out at most once per ``ttl``. ``wait=False`` never makes a caller wait for it: it starts the
-    work on a thread and gives back what there is, which is None until the first result."""
+    """One value worked out at most once per ``ttl``. ``peek`` never makes a caller wait: it starts the work on a thread
+    and gives back what there is, which is None until the first result. ``get`` waits only for that first result."""
 
     def __init__(self, work, ttl: float) -> None:
         self._work, self._ttl = work, ttl
@@ -68,10 +77,12 @@ class Kept:
         return self.as_of is None or time.time() - self.as_of > self._ttl
 
     def get(self) -> Any:
-        with self._lock:
-            if self._stale():
-                self._run()
+        if self.value is None:
+            with self._lock:
+                if self.value is None:
+                    self._run()
             return self.value
+        return self.peek()
 
     def peek(self) -> Any:
         if self._stale() and not self._busy:
@@ -83,7 +94,7 @@ class Kept:
                 finally:
                     self._busy = False
 
-            threading.Thread(target=go, name="mind-coverage", daemon=True).start()
+            threading.Thread(target=go, name="mind-kept", daemon=True).start()
         return self.value
 
 
@@ -144,7 +155,7 @@ def _coverage() -> list[dict[str, Any]]:
                    JOIN (SELECT DISTINCT correlation_id FROM e WHERE correlation_id IS NOT NULL) i USING (correlation_id))
         SELECT e.source_kind AS kind, count(*) AS n, count(e.correlation_id) AS ids, count(p.correlation_id) AS paths
         FROM e LEFT JOIN p USING (correlation_id) GROUP BY 1 ORDER BY 2 DESC
-        """, {})]
+        """, {}, COVERAGE_MS)]
 
 
 BASELINES = Kept(_baselines, BASELINE_TTL_SEC)
@@ -197,6 +208,10 @@ def _writers_seen(now: float) -> tuple[dict[str, float], Optional[str]]:
         if s.get("last") is not None:
             node = normalize_node(s["id"])
             seen[node] = max(seen.get(node, 0.0), float(s["last"]))
+    # The bus always talks. When no service has a recent time, the graph's own recorder stopped, not the services.
+    newest = max(seen.values(), default=None)
+    if newest is None or now - newest > GRAPH_STALE_SEC:
+        return seen, "the bus graph is empty" if newest is None else f"the bus graph has not changed for {round((now - newest) / 60)} min"
     return seen, None
 
 
@@ -216,8 +231,8 @@ def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]],
         feeds[f.key] = {"part": f.part, "status": status, "last_happened": last, "last_arrived": arrived,
                         "window_sec": mm.window_sec(b["gap"], b["delay"]), "rows_28d": b["n"], "writer_last": writer_last,
                         "cites_28d": sums, "lights": list(lights.get(f.key, ())),
-                        # Prime's catch-up lists every row of some kinds and only counts others. It logs no cite.
-                        "prime_catchup": "each row" if f.kind in EPISODE_KINDS else "a count" if f.kind in SENSING_KINDS else None}
+                        # Prime's catch-up lists every row of some kinds, some rows of one, and only counts others. No cite is logged.
+                        "prime_catchup": "some rows" if f.kind == SPLIT_KIND else "each row" if f.kind in EPISODE_KINDS else "a count" if f.kind in SENSING_KINDS else None}
     direct = {f.part for f in m.feeds if f.kind is None and any(s != f.writer for s in m.readers.get(f.table, ()))}
     direct |= {f.part for f in m.feeds if f.kind in EPISODE_KINDS}
     has_feed = {f.part for f in m.feeds}
@@ -319,29 +334,46 @@ def exchanges(
     m = mm.load_map()
     part_of = {f.key: f.part for f in m.feeds if f.kind}
     kinds = [k for k, p in part_of.items() if (part is None or p == part) and (lane != "chat" or k == "chat_turn")]
-    # The ids first, by the filter. Then every row of those ids, so an exchange keeps its true lane and trouble.
-    events = _rows(
+    began = time.monotonic()
+    ids = _rows(
         """
-        WITH ids AS (SELECT correlation_id, max(occurred_at) AS last FROM temporal_self_event
-                     WHERE occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
-                       AND correlation_id IS NOT NULL AND source_kind = ANY(:kinds)
-                     GROUP BY 1 ORDER BY 2 DESC LIMIT 1000)
-        SELECT e.correlation_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json
-        FROM temporal_self_event e JOIN ids USING (correlation_id)
-        WHERE e.occurred_at > now() - make_interval(hours => :hours) AND e.occurred_at <= now()
-        ORDER BY e.occurred_at DESC
-        """, {"hours": hours, "kinds": kinds})
-    items = [i for i in shape_exchanges(events, {}, part_of)
-             if (lane == "all" or i["lane"] == lane) and (not trouble or i["trouble"])][:limit]
-    ids = {i["corr"] for i in items}
-    paths = {str(r["correlation_id"]): r for r in _rows(
-        """
-        SELECT correlation_id, sum(step_count) AS steps, bool_or(truncated) AS cut,
-               extract(epoch FROM min(segment_started_at)) AS began, extract(epoch FROM max(ended_at)) AS ended
-        FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
-        """, {"ids": sorted(ids)})} if ids else {}
-    kept = [i for i in shape_exchanges([e for e in events if str(e["correlation_id"]) in ids], paths, part_of)]
-    return {"as_of": time.time(), "exchanges": kept}
+        SELECT correlation_id AS corr, extract(epoch FROM max(occurred_at)) AS last FROM temporal_self_event
+        WHERE occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
+          AND correlation_id IS NOT NULL AND source_kind = ANY(:kinds)
+        GROUP BY 1 ORDER BY 2 DESC LIMIT :cap
+        """, {"hours": hours, "kinds": kinds, "cap": SCAN_MAX_IDS + 1})
+    out: list[dict[str, Any]] = []
+    seen = followable = 0
+    dropped = False
+    # Newest first, until there are ``limit`` that can be followed. What was not looked at is said, never dropped in silence.
+    while seen < min(len(ids), SCAN_MAX_IDS) and followable < limit and time.monotonic() - began < SCAN_SEC:
+        chunk = [str(r["corr"]) for r in ids[seen:min(seen + SCAN_CHUNK, SCAN_MAX_IDS)]]
+        seen += len(chunk)
+        # Every row of those ids, so an exchange keeps its true lane and trouble.
+        events = _rows(
+            """
+            SELECT correlation_id, source_kind, occurred_at, label, verdict, payload_json FROM temporal_self_event
+            WHERE correlation_id = ANY(:ids) AND occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
+            ORDER BY occurred_at DESC
+            """, {"hours": hours, "ids": chunk})
+        want = {i["corr"] for i in shape_exchanges(events, {}, part_of)
+                if (lane == "all" or i["lane"] == lane) and (not trouble or i["trouble"])}
+        paths = {str(r["correlation_id"]): r for r in _rows(
+            """
+            SELECT correlation_id, sum(step_count) AS steps, bool_or(truncated) AS cut,
+                   extract(epoch FROM min(segment_started_at)) AS began, extract(epoch FROM max(ended_at)) AS ended
+            FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
+            """, {"ids": sorted(want)})} if want else {}
+        for item in shape_exchanges([e for e in events if str(e["correlation_id"]) in want], paths, part_of):
+            if followable == limit:
+                dropped = True
+                break
+            out.append(item)
+            followable += item["steps"] is not None
+    cut = dropped or seen < len(ids)
+    # How far back the list is whole. Older exchanges in the window were not listed.
+    back_to = None if not cut else out[-1]["t"] if dropped else float(ids[seen - 1]["last"])
+    return {"as_of": time.time(), "exchanges": out, "cut": cut, "back_to": back_to}
 
 
 def _near(moment: Any) -> list[dict[str, Any]]:
@@ -357,14 +389,19 @@ def _near(moment: Any) -> list[dict[str, Any]]:
 
 
 def _work(segments: list[Mapping[str, Any]]) -> dict[str, Any]:
-    """Tokens and GPU seconds by the program that asked. None: not read yet, which is not zero."""
-    out: dict[str, Any] = {"tokens": None, "gpu_sec": None, "by": {}}
+    """Tokens and GPU seconds by the program that asked. None: not read yet. 0: read, and there was none.
+    ``partial``: some stretch of the path is not read yet, so a total can still grow."""
+    out: dict[str, Any] = {"tokens": None, "gpu_sec": None, "by": {}, "partial": False}
     for seg in segments:
         for column, key, fields in (("calls", "tokens", ("prompt_tokens", "completion_tokens")), ("gpu", "gpu_sec", ("held_sec",))):
             items = shape_work_list(seg.get(column))
-            for item in items if isinstance(items, list) else []:
+            if items is None:
+                out["partial"] = True
+                continue
+            out[key] = out[key] or 0
+            for item in items:
                 n = sum(float(item.get(f) or 0) for f in fields)
-                out[key] = (out[key] or 0) + n
+                out[key] += n
                 by = out["by"].setdefault(("model gateway" if item.get("door") else normalize_node(item.get("holder"))) or "unknown", {"tokens": 0, "gpu_sec": 0})
                 by[key] += n
     return out
@@ -388,7 +425,7 @@ def replay(correlation_id: str) -> dict[str, Any]:
     segments = _rows(
         """
         SELECT extract(epoch FROM segment_started_at) AS start, extract(epoch FROM ended_at) AS "end", steps, step_count,
-               truncated, calls, gpu, enriched_at
+               truncated, closed_by, calls, gpu
         FROM bus_tract WHERE correlation_id = :c ORDER BY segment_started_at LIMIT 100
         """, {"c": corr})
     for s in segments:

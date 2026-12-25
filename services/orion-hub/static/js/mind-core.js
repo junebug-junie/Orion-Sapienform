@@ -102,7 +102,7 @@
   }
 
   function holeText(b) {
-    if (b.hole === 'pause') return 'No message for ' + span(b.seconds) + '. Nothing was lost.';
+    if (b.hole === 'pause') return 'No stored step for ' + span(b.seconds) + '. ' + (b.restart ? 'The bus recorder restarted here, so steps may be missing.' : 'Work that stays inside one service is not stored.');
     return b.missing + (b.missing === 1 ? ' step is' : ' steps are') + ' missing here: ' + b.stored + ' of ' + (b.stored + b.missing) + ' stored (' + b.why + ').';
   }
   function countText(c) {
@@ -114,11 +114,23 @@
     return s.join(', ') + '.';
   }
 
+  // What it cost, in one line when there is no table to draw. Null: draw the table.
+  function costText(w) {
+    if (!w || (w.tokens == null && w.gpu_sec == null)) return 'Tokens and GPU time: not read yet.';
+    if (!w.tokens && !w.gpu_sec && !w.partial) return 'No model call and no GPU time.';
+    return null;
+  }
+  // Under the exchange list: what it does not hold. `clock` turns epoch seconds into words.
+  function listNote(d, shown, clock) {
+    if (d.cut) return (shown ? 'Listed back to ' : 'None found back to ') + clock(d.back_to) + '. Older ones in this window were not looked at.';
+    return shown ? '' : 'No exchange with a stored path matches in this window.';
+  }
+
   // #replay/<id> and #part/<name>: a view that can be sent as a link.
   function parseHash(hash) {
-    const h = decodeURIComponent(String(hash || '').replace(/^#/, ''));
+    let h; try { h = decodeURIComponent(String(hash || '').replace(/^#/, '')); } catch (_e) { return null; } // a broken link opens the plain view
     const m = /^(replay|part)\/(.+)$/.exec(h);
     return m ? { view: m[1], id: m[2] } : null;
   }
-  return { STATUS, ORDER, ago, span, tally, boxTally, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, parseHash, hash01 };
+  return { STATUS, ORDER, ago, span, tally, boxTally, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, parseHash, hash01 };
 });

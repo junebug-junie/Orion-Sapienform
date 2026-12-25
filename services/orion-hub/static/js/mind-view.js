@@ -167,7 +167,7 @@ function relabel(b) {
 let stateBusy = false;
 async function pollState() {
   if (stateBusy || !shown || document.hidden) return; stateBusy = true;
-  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'The bus graph could not be read, so a silent writer cannot be told from a quiet one.' : null); lightUp(); if (open && open.kind === 'parts') openParts(); }
+  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'A silent writer cannot be told from a quiet one now: ' + state.bus_error + '.' : null); lightUp(); if (open && open.kind === 'parts') openParts(); }
   catch (e) { problem('state', 'The lights could not be read: ' + e.message); }
   finally { stateBusy = false; }
 }
@@ -217,7 +217,7 @@ let replay = null, replaySeq = 0; const SPEEDS = [1, 3, 0.4]; let speed = 0;
 const titleOf = (t) => { const b = boxes.get(t); return b ? b.title : t; };
 const pathHue = (t) => (partOf.get(t) !== t ? LANE.chat : hue.get(t));
 async function startReplay(id, hint) {
-  const seq = ++replaySeq; stopReplay(); openRight('Reading the path…', []); setHash('replay/' + encodeURIComponent(id));
+  const seq = ++replaySeq; stopReplay(); openRight('Reading the path…', []); open = { kind: 'nopath' }; setHash('replay/' + encodeURIComponent(id));
   if (isPhone()) toggleLeft(false);
   let d; try { d = await get('replay/' + encodeURIComponent(id)); } catch (e) {
     if (seq === replaySeq) openRight('No such exchange', [el('p', null, e.status === 404 ? 'No stored row and no stored path has this id.' : 'The path could not be read: ' + e.message), el('p', 'mono muted', id)]); return;
@@ -261,12 +261,12 @@ function replayPanel() {
   if (d.counts.missing) out.push(el('div', 'flag red', d.counts.missing + ' steps of this path happened and were not stored. The red bands show where.'));
   out.push(el('p', 'muted', core.countText(d.counts)));
   if (d.chat) { out.push(el('h3', null, 'The words')); if (d.chat.prompt) out.push(el('div', 'words', d.chat.prompt)); if (d.chat.response) out.push(el('div', 'words', d.chat.response)); }
-  const w = d.work;
-  if (w && (w.tokens != null || w.gpu_sec != null)) {
+  const w = d.work, free = core.costText(w);
+  if (!free) {
     out.push(el('h3', null, 'What it cost')); const t = el('table'), tr = (c, ...x) => el('tr', null, ...x.map((v) => el(c, null, v)));
     t.append(tr('th', 'asked by', 'tokens', 'GPU s'), ...Object.entries(w.by).sort((a, b) => b[1].tokens - a[1].tokens || b[1].gpu_sec - a[1].gpu_sec).map(([k, v]) => tr('td', nice(k), Math.round(v.tokens).toLocaleString(), v.gpu_sec.toFixed(1))), tr('td', 'all', w.tokens == null ? 'not read' : Math.round(w.tokens).toLocaleString(), w.gpu_sec == null ? 'not read' : w.gpu_sec.toFixed(1)));
-    out.push(t);
-  } else out.push(el('p', 'muted', 'Tokens and GPU time: not read yet.'));
+    out.push(t); if (w.partial) out.push(el('p', 'muted', 'Part of this path is not read yet, so these totals can still grow.'));
+  } else out.push(el('p', 'muted', free));
   if (d.events.length) out.push(el('h3', null, 'Rows it left'), rowsList(d.events.map((e) => ({ t: e.t, feed: e.kind, label: e.label, ref: e.ref, sky: true }))));
   const det = el('details'); det.id = 'beats'; det.open = !isPhone();
   det.append(el('summary', null, 'Every stop, in ' + d.order_note));
@@ -302,7 +302,7 @@ function setLive(on) { live = on; $('btnLive').setAttribute('aria-pressed', Stri
 // ---------------------------------------------------------------- panels
 let open = null;
 function openRight(title, kids) { $('rTitle').textContent = title; $('rBody').replaceChildren(...kids); $('right').hidden = false; $('rBody').scrollTop = 0; $('btnKey').setAttribute('aria-pressed', 'false'); if (isPhone() && !$('left').hidden) toggleLeft(false); layout(); }
-function closeRight() { $('right').hidden = true; open = null; $('btnKey').setAttribute('aria-pressed', 'false'); setHash(''); refreshBoxes(); layout(); }
+function closeRight() { replaySeq++; $('right').hidden = true; open = null; $('btnKey').setAttribute('aria-pressed', 'false'); setHash(''); refreshBoxes(); layout(); }
 function rowsList(rows) {
   return el('ul', null, ...rows.map((r) => {
     const can = r.corr || (r.ref && r.sky && framed), b = el(can ? 'button' : 'div', 'row', String(r.label || nice(r.feed)), el('small', null, when(r.t) + ' · ' + nice(r.feed) + (r.corr ? ' · follow' : can ? ' · open in the sky' : '')));
@@ -321,7 +321,7 @@ function joinsOf(ids) {
 let partSeq = 0;
 async function openPart(id) {
   const b = boxes.get(id); if (!b) return; const seq = ++partSeq, p = b.part, out = [];
-  if (replay) { replaySeq++; stopReplay(); }
+  replaySeq++; stopReplay(); // also stops one that is still being read
   setHash('part/' + id);
   if (b.step) {
     out.push(el('p', 'ask', b.step.ask)); if (b.step.unseen) out.push(el('div', 'flag amber', b.step.unseen));
@@ -341,12 +341,13 @@ async function openPart(id) {
     out.push(el('p', 'muted', 'Stored by ' + [...writers].map(([w, t]) => w + (t ? ', on the bus ' + core.ago(state.as_of - t) + ' ago' : ', not seen on the bus')).join('; ') + '. That shows the service is up, not that each loop in it runs.'));
     const cites = {}; for (const f of feedsOf(p)) for (const [o, n] of Object.entries(f.cites_28d)) cites[o] = (cites[o] || 0) + n;
     const used = Object.entries(cites).sort((a, c) => c[1] - a[1]), direct = [...new Set(p.feeds.flatMap((f) => f.readers.filter((r) => r !== f.writer)))];
-    const whole = feedsOf(p).filter((f) => f.prime_catchup === 'each row').map((f) => nice(f.key));
+    const by = (how) => feedsOf(p).filter((f) => f.prime_catchup === how).map((f) => nice(f.key)), whole = by('each row'), some = by('some rows');
     out.push(el('h3', null, 'Who uses it'));
     if (used.length) out.push(el('p', null, 'Cited in 28 days by ' + used.map(([o, n]) => nice(o) + ' ' + n).join(', ') + '.'));
     if (whole.length) out.push(el('p', null, "Prime's catch-up reads each row of " + whole.join(', ') + '. That leaves no cite.'));
+    if (some.length) out.push(el('p', null, "Prime's catch-up reads some rows of " + some.join(', ') + ': the ones that moved or formed something.'));
     if (direct.length) out.push(el('p', null, 'Declared to read its tables: ' + direct.join(', ') + '. Rows cannot confirm it.'));
-    if (!used.length && !whole.length && !direct.length) out.push(el('p', 'muted', holdsAll(p) ? 'Every organ that reads the now. Their cites are counted at the part each row came from.' : 'No cite in 28 days and no declared reader. That cannot prove that nothing reads it.'));
+    if (!used.length && !whole.length && !some.length && !direct.length) out.push(el('p', 'muted', holdsAll(p) ? 'Every organ that reads the now. Their cites are counted at the part each row came from.' : 'No cite in 28 days and no declared reader. That cannot prove that nothing reads it.'));
   }
   out.push(...joinsOf(new Set([id])));
   const spot = el('div'); if (p.feeds.length) out.push(el('h3', null, 'Newest rows'), spot);
@@ -375,21 +376,22 @@ function openParts() {
   openRight('The parts', [k, nb, el('h3', null, 'Open one'), list, ...(ex.length ? [el('h3', null, 'Organs in no part'), ...ex.map(([o, why]) => el('p', null, nice(o) + ': ' + why))] : [])]);
   open = { kind: 'parts' }; $('btnKey').setAttribute('aria-pressed', 'true'); if (again) $('rBody').scrollTop = top; refreshBoxes();
 }
-async function followChat() { try { const d = await get('exchanges?lane=chat&hours=168&limit=5'), e = d.exchanges.find((x) => x.steps); if (e) startReplay(e.corr, 'chat'); else openRight('No chat turn', [el('p', null, 'No chat turn of the last 7 days has a stored path.')]); } catch (e) { problem('list', 'Exchanges could not be read: ' + e.message); } }
+async function followChat() { try { const d = await get('exchanges?lane=chat&hours=168&limit=5'), e = d.exchanges.find((x) => x.steps); if (e) startReplay(e.corr, 'chat'); else { openRight('No chat turn', [el('p', null, d.cut ? core.listNote(d, 0, when) : 'No chat turn of the last 7 days has a stored path.')]); open = { kind: 'nopath' }; } } catch (e) { problem('list', 'Exchanges could not be read: ' + e.message); } }
 
 // the exchange list
 let trouble = false, listSeq = 0, showDark = false;
-function toggleLeft(on) { if ($('left').hidden === !on) return; $('left').hidden = !on; $('btnList').setAttribute('aria-pressed', String(on)); if (on && isPhone()) { $('right').hidden = true; } if (on) loadList(); layout(); }
+function toggleLeft(on) { if ($('left').hidden === !on) return; $('left').hidden = !on; $('btnList').setAttribute('aria-pressed', String(on)); if (on && isPhone() && !$('right').hidden) { if (replay) $('right').hidden = true; else closeRight(); } if (on) loadList(); layout(); }
 async function loadList() {
   const seq = ++listSeq, q = new URLSearchParams({ lane: $('fLane').value, hours: $('fHours').value, limit: '200', trouble: String(trouble) }); if ($('fPart').value) q.set('part', $('fPart').value);
   try {
     const d = await get('exchanges?' + q); if (seq !== listSeq) return; problem('list', null);
     const can = d.exchanges.filter((e) => e.steps), dark = d.exchanges.length - can.length;
     $('dark').hidden = !dark; $('dark').textContent = (showDark ? 'Hide' : 'Show') + ' the ' + dark + ' with no stored path';
-    $('list').replaceChildren(...((showDark ? d.exchanges : can).length ? (showDark ? d.exchanges : can).map((e) => {
+    const rows = showDark ? d.exchanges : can, note = core.listNote(d, rows.length, when);
+    $('list').replaceChildren(...rows.map((e) => {
       const dot = el('span', 'dot'); dot.style.background = LANE[e.lane]; const b = el('button', 'row' + (replay && replay.id === e.corr ? ' on' : ''), dot, e.label, el('small', null, when(e.t) + ' · ' + (e.steps ? e.steps + ' steps, ' + core.span(e.seconds) + (e.cut ? ', cut' : '') : 'no stored path')));
       if (e.trouble) b.style.boxShadow = 'inset 3px 0 0 ' + SEV[e.trouble]; b.type = 'button'; b.addEventListener('click', () => { for (const o of $('list').querySelectorAll('.on')) o.classList.remove('on'); b.classList.add('on'); startReplay(e.corr, e.lane); }); return el('li', null, b);
-    }) : [el('li', 'muted', 'No exchange with a stored path matches in this window.')]));
+    }), ...(note ? [el('li', 'muted', note)] : []));
   } catch (e) { if (seq === listSeq) { problem('list', 'Exchanges could not be read: ' + e.message); $('list').replaceChildren(); } }
 }
 async function loadCoverage() {
@@ -448,9 +450,9 @@ function placeLabels() {
     const [w, h, d] = b.size, front = b.at.z + d / 2, top = b.at.y + h / 2, thin = h < 0.75 && !b.step;
     const a = screen(b.at.x - w / 2, top, front), c = screen(b.at.x + w / 2, top, front), wide = Math.abs(c[0] - a[0]);
     const lw = Math.max(wide, thin ? 220 : b.step ? 20 : 62); b.label.style.width = lw + 'px';
-    const x = (a[0] + c[0]) / 2, y = (a[1] + c[1]) / 2;
+    const x = (a[0] + c[0]) / 2, y = (a[1] + c[1]) / 2, above = thin && W >= 560; // on a phone there is no room above a thin box
     if (b.step && wide < 56) { if (!b.short) { b.short = true; b.label.style.fontSize = '9px'; } b.label.firstChild.textContent = b.title.split(' ')[0]; } else if (b.step) { b.label.style.fontSize = ''; b.short = false; b.label.firstChild.textContent = b.title; }
-    b.label.style.transform = 'translate(' + (x - lw / 2).toFixed(1) + 'px,' + (thin ? y - 3 : y + 3).toFixed(1) + 'px)' + (thin ? ' translateY(-100%)' : '');
+    b.label.style.transform = 'translate(' + (x - lw / 2).toFixed(1) + 'px,' + (above ? y - 3 : thin ? y : y + 3).toFixed(1) + 'px)' + (above ? ' translateY(-100%)' : '');
     b.label.style.opacity = Math.max(0.22, b.dim).toFixed(2);
     b.label.style.color = b.pulse > 0.3 ? '#fff' : '#' + b.edge.material.color.clone().lerp(C('#ffffff'), 0.62).getHexString();
   }
@@ -536,4 +538,4 @@ requestAnimationFrame(frame);
 if (!isPhone() && innerWidth >= 1100) toggleLeft(true);
 pollState().then(() => { if (!REDUCED && !core.parseHash(location.hash)) setLive(true); });
 setInterval(pollState, STATE_MS); setInterval(pollLive, LIVE_MS); setInterval(() => { if (!$('left').hidden && shown && !document.hidden && !$('left').contains(document.activeElement)) loadList(); }, 60000);
-go(location.hash);
+go(location.hash); toParent({ type: 'orion-mind:ready' }); // the sky answers with what was asked while this page loaded

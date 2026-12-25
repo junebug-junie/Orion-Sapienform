@@ -227,11 +227,12 @@ For Orion: this page draws their experience for someone else. It changes nothing
 
 ## As built, 2026-12-25
 
-Four things differ from the text above:
+Five things differ from the text above:
 
 - The routes are `/api/mind-view/*` in `mind_view_routes.py`. `mind_routes.py` and `/api/mind/runs` already belong to Hub's Mind runs pages.
 - There is no typed `read_by`. A table's readers come from `reads` in `postgres_table_writers.yaml`, and Prime's catch-up counts as a reader of each kind in its `EPISODE_KINDS`. Without that, Replicants would read "in shadow" while Prime reads every one of their rows.
 - The page is its own file, `static/mind.html`, laid over the sky in an iframe. `templates/index.html` did not change.
+- A pause does not say "nothing was lost". The recorder drops a stretch that stays inside one service, and it misses messages while it restarts. So a pause says "no stored step for 9 minutes", and names a restart when the stretch before it ended in one.
 - The cost filter and the gaps filter are not built. A replay prints its own tokens and GPU seconds, and joins that are not built can be shown or hidden.
 
 ## Files likely to touch

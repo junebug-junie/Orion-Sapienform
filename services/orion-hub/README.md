@@ -4099,7 +4099,8 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
   kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built.
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
-  order of arrival, not cause. A grey band is a pause (nothing lost), a red band is steps that were not stored.
+  order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
+  Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
 - **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
 - **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
 
@@ -4108,7 +4109,7 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 | `GET /api/mind-view/map` | the map |
 | `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites. 28-day figures are kept for an hour |
 | `GET /api/mind-view/part/{part}` | the newest rows of one part |
-| `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours |
+| `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
 | `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
 | `GET /api/mind-view/coverage` | per kind, how many rows can be followed. Null until worked out after a restart |
 

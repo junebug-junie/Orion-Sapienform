@@ -146,7 +146,7 @@ parts:
     organs: [day_letter]
     tables:
       temporal_self_day: {at: closed_at}
-      temporal_self_arc: {at: began_at, label: subject_label}
+      temporal_self_arc: {at: began_at, label: subject_ref}
 
   now:
     title: Orion's now

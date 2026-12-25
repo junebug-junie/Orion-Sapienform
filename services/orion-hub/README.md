@@ -4077,10 +4077,12 @@ new page. Read routes: `GET /api/mind-atlas/windows`, `/concept/{id}`, `/organ/{
   `degraded`, `claim_upheld=false`, `refused`, `unavailable`, `miscalibrated`, `unreliable`, `abandoned`, reading
   `no_read_evidence*`, `no producer close*`, `late:*`) lands as a red/amber comet and flares its part;
 - a link whose latest hop, within the last 10 min, is more than 3 of its own spreads slower than its own running
-  average (`latency_zscore > 3`, `count > 5`, the `/anomalies` rule, slower only) turns red with red pulses;
+  average (`latency_zscore > 3`, `count > 5`, the `/anomalies` rule, slower only) turns amber with amber pulses;
 - a service that was live and goes silent fades out through red.
 A guard that did not fire (`not_crossed`), a gate doing its job (`granted`) or a choice not to act is normal, not
-trouble. Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so it is sorted on purpose.
+trouble. **Click anything red or amber and the card opens with the reason.** A part lists its newest red and amber
+experiences of the last 12 h, each with its own reason; a link says how slow; a service says how long it has been silent.
+Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so it is sorted on purpose.
 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
@@ -4913,10 +4915,20 @@ on `orion:introspect:daydream_pictures:request`
 
 - **Find.** `query=` matches the caption's words (Postgres text search, a rare
   word counts for more than a common one; not a search by meaning). No query
-  lists the newest. `since=` and `limit=` (up to 5) narrow it. Any caller may
+  lists the newest. `kind=`, `since=` and `limit=` (up to 5) narrow it. Any caller may
   list. The SQL is in `orion/introspect/daydream_pictures.py`, in a READ ONLY
-  transaction. It reads the picture's hash, date and caption from
-  `reverie_visual_chain`, and none of the private seed text beside them.
+  transaction. Each picture has a kind:
+  - `daydream`: `reverie_visual_chain`. Only the hash, date and caption are read,
+    none of the private seed text beside them.
+  - `dream`: painted inside a dream, from `dreams.fragments`. Listed when the
+    dream has ended, with `extra.dream_id` for the `dreams` tool. A dream that
+    never finished saved no fragments, so its pictures are not found (8 of 357
+    files on 2026-12-24).
+  - `asked`: Orion asked for it with `dig paint`, from `orion_paint_notice`, with
+    the words they asked with. Those words are searched too.
+  - `file`: an image from Orion's own folder that they put on an earlier reply
+    (see "Show a file"), from `chat_history_log.client_meta`. Its text is the file's
+    name.
 - **Look.** `picture=<id or its first 12+ characters>` checks the file's hash,
   copies it into the running turn's folder in Orion's sandbox and returns the
   path. Orion opens it with the Read tool, as with an attached picture. Only a
@@ -4924,10 +4936,23 @@ on `orion:introspect:daydream_pictures:request`
   holds the running turns in memory, by correlation id. At most 4 per turn. The
   folder is removed when the turn ends, or kept if Hub stopped waiting for it. The
   next completed turn with a picture removes kept folders older than 24 hours.
+- **Show a file.** `path=<file>` with `show_juniper=true` puts an image from Orion's
+  own folder (`/mnt/orion-fcc`) on the reply: a drawing made with code, a crop, a
+  saved `dig look`. Links are followed first, and a file outside the folder is
+  refused. The bytes decide whether it is an image. Hub copies it into the chat
+  attachment store and keeps it there, so a camera frame shown this way outlives
+  the look folder's own sweep. A copy of a painting is shown as that painting. A
+  picture that came with a message (`attachments/`) is refused, so Juniper's
+  upload is never recorded as Orion's.
+- **Deploy order.** orion-durable-runs, then Hub, then the governor. An older
+  durable-runs leaves the new kinds out of the chat turn's `shown_to_juniper`.
+  Then reload any open Hub tab: a page loaded before the deploy draws the new
+  kinds as broken thumbnails.
 - **Show.** `show_juniper=true` puts the picture on the reply's final frame and
   in `client_meta.attachments` on the saved rows, as
-  `{"origin": "daydream", "sha256", "caption"}`. The page draws it with
-  `static/js/orion-picture.js`. It works only on a saved chat turn with
+  `{"origin", "sha256", "caption"}`. The origin is the kind above. The
+  page draws it with `static/js/orion-picture.js`, which holds one address per
+  origin. It works only on a saved chat turn with
   Juniper: not in a curiosity run, a no-write turn, or a relayed room message.
   Only from a page listed in `_SURFACES_THAT_DRAW_PICTURES`
   (`orion/hub/turn_orchestrator.py`), today Hub's main chat page. So not on the
@@ -4941,7 +4966,7 @@ on `orion:introspect:daydream_pictures:request`
   with the reason. A database failure is
   `daydream_pictures_unavailable; answer unknown`. Never an empty list.
 - **Log lines.** `daydream_pictures_introspect_answered corr=<id> turn=<turn id>
-  mode=<open|search|recent> items=<n> shown=<bool>` and
+  mode=<open|file|search|recent> items=<n> shown=<bool>` and
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.

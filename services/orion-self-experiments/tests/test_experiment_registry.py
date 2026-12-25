@@ -71,7 +71,7 @@ def test_daily_mutation_policy_widen_rejected() -> None:
             SelfExperimentCreateRequestV1(
                 experiment_type="runtime_drift_check",
                 question="Check lag.",
-                source="daily_metacog_v1",
+                source="daily_pulse_v1",
                 mutation_policy="proposal_only",
             ),
             experiment_id="exp-5",
@@ -88,7 +88,7 @@ def test_daily_proposal_type_forbidden() -> None:
             SelfExperimentCreateRequestV1(
                 experiment_type="memory_correction_candidate",
                 question="Propose correction.",
-                source="daily_metacog_v1",
+                source="daily_pulse_v1",
             ),
             experiment_id="exp-5b",
             created_at_utc=_now(),
@@ -100,13 +100,13 @@ def test_dedupe_key_stable() -> None:
     a = compute_dedupe_key(
         experiment_type="runtime_drift_check",
         question="Check lag.",
-        source="daily_metacog_v1",
+        source="daily_pulse_v1",
         source_ref="2026-06-16",
     )
     b = compute_dedupe_key(
         experiment_type="runtime_drift_check",
         question="Check lag.",
-        source="daily_metacog_v1",
+        source="daily_pulse_v1",
         source_ref="2026-06-16",
     )
     assert a == b
@@ -164,7 +164,7 @@ def test_api_dedupe_hit_returns_same_experiment_id(client) -> None:
     payload = {
         "experiment_type": "runtime_drift_check",
         "question": "Check transport reducer lag.",
-        "source": "daily_metacog_v1",
+        "source": "daily_pulse_v1",
         "source_ref": "2026-06-17",
     }
     first = client.post("/v1/experiments", json=payload)
@@ -204,7 +204,7 @@ def test_insert_record_dedupe_safe_is_atomic(tmp_path, monkeypatch) -> None:
     dedupe_key = compute_dedupe_key(
         experiment_type="runtime_drift_check",
         question="Check lag.",
-        source="daily_metacog_v1",
+        source="daily_pulse_v1",
         source_ref="2026-06-17",
     )
     record_a = SelfExperimentRecordV1(
@@ -213,7 +213,7 @@ def test_insert_record_dedupe_safe_is_atomic(tmp_path, monkeypatch) -> None:
             experiment_id=str(uuid4()),
             experiment_type="runtime_drift_check",
             question="Check lag.",
-            source="daily_metacog_v1",
+            source="daily_pulse_v1",
             source_ref="2026-06-17",
             created_at_utc=now,
         ),

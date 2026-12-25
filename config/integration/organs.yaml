@@ -438,6 +438,7 @@ organs:
     owed_acts: "writes what recent events mean, and no act row is written for it yet. Nothing holds it back since the attention winner test closed on 2026-12-24: it needs its own run_act_family (services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
     # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
+    # Step 4 (what came of a chat reply) is built switched off, reads the act ledger and writes only its own table, understanding_reply.
     # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md): the claims are turned into guesses, orion-prediction
     # settles them, and each settled guess is one expectation_result. Its surprise is null when an act or a forecast already
     # carries it. Three misses on one thing with no known cause are offered to Prime as a thread (orion/expecting/unexplained.py).

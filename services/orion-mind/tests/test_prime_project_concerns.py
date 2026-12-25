@@ -145,10 +145,16 @@ def test_the_tick_opens_a_second_attempt_when_the_key_says_two(monkeypatch):
 
     from app.settings import Settings
     from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1
-    from orion.prime.project_concerns import DEFAULT_ATTEMPTS_PER_DAY, concern_id_for
+    from orion.prime.project_concerns import (
+        DEFAULT_ATTEMPTS_PER_DAY,
+        MAX_ATTEMPTS_PER_DAY,
+        STEP_WINDOW,
+        concern_id_for,
+    )
 
     bounds = Settings.model_fields["PRIME_PROJECT_ATTEMPTS_PER_DAY"].metadata
-    assert [b.le for b in bounds if hasattr(b, "le")] == [6]               # the widest count the read can see
+    # The ceiling the service accepts is the ceiling the organ can count, so the two cannot drift apart.
+    assert [b.le for b in bounds if hasattr(b, "le")] == [MAX_ATTEMPTS_PER_DAY] == [STEP_WINDOW]
     assert [b.ge for b in bounds if hasattr(b, "ge")] == [1]
     assert Settings.model_fields["PRIME_PROJECT_ATTEMPTS_PER_DAY"].default == 2
     assert DEFAULT_ATTEMPTS_PER_DAY == 1                                     # the pace before the key existed

@@ -21,7 +21,11 @@ own default stays 1, so a caller that never reads a setting keeps the old pace).
 LARGEST of them, never the sum -- a step row and the intention that wrote it are one attempt:
 
 1. step rows closed today (``recent_step_closed_at``: this project's newest ``STEP_WINDOW`` closes,
-   falling back to ``last_step_closed_at`` when the read has no array, which can report at most 1);
+   falling back to ``last_step_closed_at`` when the read has no array, where it can report only 0 or 1).
+   A step row is any lane's work on the project, not only a concern Prime took on: issue #4524 asks how
+   many steps a project took in a day, and every step row is written through one store
+   (``orion/dig/project.py``, which Hub's project routes and the dig tool both use). So a step closed
+   from a turn, or from ``orion.dig project``, uses one of the same attempts;
 2. finished ``project_step`` intentions closed today, whatever their outcome, so an empty harness
    reply with no step row still counts -- the caller passes those counts from ``intentions.done``;
 3. project concerns that got their answer today (ended ``settled`` in ``concern_record``).
@@ -203,9 +207,12 @@ def steps_closed_today(row: Any, now: datetime) -> int:
     """How many of this project's steps closed on ``now``'s UTC calendar day.
 
     Reads the newest ``STEP_WINDOW`` closes (``recent_step_closed_at``), so the count is exact up to
-    ``STEP_WINDOW``. With no array on the row -- the bare read, or a hand-built row -- it falls back
-    to the single latest close and can report only 0 or 1. The array is newest-first, so a first entry
-    outside the day means no step closed today either way.
+    ``STEP_WINDOW``. The live read carries that array: ``_fetch_active_projects`` runs
+    ``ACTIVE_PROJECTS_SQL`` and only falls back to the bare read when the whole ``orion_project_step``
+    relation is missing -- and that fallback selects no step columns at all, so there the step lane
+    reports 0 and the intention and settled lanes carry the cap alone. With an array absent but a
+    ``last_step_closed_at`` present (a hand-built row) this reports only 0 or 1. The array is
+    newest-first, so a first entry outside the day means no step closed today either way.
     """
     times = _times(_field(row, "recent_step_closed_at"))
     if not times:
@@ -303,7 +310,9 @@ def project_attempts_today(intentions: Any, projects: Any, now: datetime) -> dic
     """
     done = getattr(intentions, "done", None) or []
     day = _utc_day(now)
-    closed_ids: list[str] = []
+    # Distinct concern ids: one concern is one attempt, however many rows its own retry left in ``done``
+    # (a refused carry and the carry that followed it share a ``concern_id``, and ``done`` keeps both).
+    closed_ids: set[str] = set()
     for item in done:
         if str(_field(item, "source") or "") != "project_step":
             continue
@@ -312,7 +321,7 @@ def project_attempts_today(intentions: Any, projects: Any, now: datetime) -> dic
             continue
         cid = str(_field(item, "concern_id") or "").strip()
         if cid:
-            closed_ids.append(cid)
+            closed_ids.add(cid)
     if not closed_ids:
         return {}
     out: dict[str, int] = {}

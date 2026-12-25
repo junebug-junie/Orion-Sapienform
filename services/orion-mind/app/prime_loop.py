@@ -1187,7 +1187,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         """How many attempts one project may use per UTC day (issue #4524).
 
         Passed as read: the opener turns an unread or out-of-range value into its own default (1, the pace
-        before the key existed) and holds any value to the widest attempt count the step read can see.
+        before the key existed) and holds any value to the widest attempt count the step read can see. That
+        clamp is for a caller that hands over something raw; a bad value in the environment fails
+        ``Settings`` validation first and the service does not start, as with every other bounded key here.
         """
         return getattr(self.s, "PRIME_PROJECT_ATTEMPTS_PER_DAY",
                        project_concerns.DEFAULT_ATTEMPTS_PER_DAY)

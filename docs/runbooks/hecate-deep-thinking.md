@@ -345,20 +345,31 @@ Verify the original deep profile is confirmed before releasing the hold.
 
 ### Lapilli challenger (Tinfield-1)
 
-**UNVERIFIED: no test window has run yet.** Files and build steps: `services/orion-lapilli-host/README.md`. The
+First window run on 2026-12-24: `docs/bench/2026-12-24-lapilli-tinfield-hecate/README.md`. Files and build steps: `services/orion-lapilli-host/README.md`. The
 test runs and decision rules are in
 `docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md`.
 
-**What the window costs.** About 3 hours, an estimate: nobody has loaded this pack on hecate yet. vLLM's own load took 7
+**What the window costs.** About 3 hours at most. The first window took 1 h 17 min from un-lend to lend, and the engine loads in about 1 minute. vLLM's own load took 7
 minutes and its context grid 37 minutes in November; Lapilli's published prompt reading is slower. Stop and go back at
 3 hours, finished or not. The 30 paired tasks are a separate, longer window with its own yes. Meanwhile:
 
-- **Deep Thinker chat is down.** That is Hub's "Agent + Deep" button, or the deep thinker picked under Compute. The
-  message gets no seat. Its first step waits up to 300 s, then the turn ends as `turn_deferred` and Hub shows a yellow
-  "Turn deferred" line. Nothing answers it later or sends it to another model: send it again after the window. Hub's
-  "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.
+- **Deep Thinker chat is down.** That is Hub's "Agent + Deep" button, or the deep thinker picked under Compute. Juniper's
+  messages there are durable runs (`HUB_CHAT_DURABLE_ENABLED=true` on Hub, checked 2026-12-24). The message gets no seat,
+  its page says it is waiting for a GPU, and it asks again by itself: each ask waits up to 300 s, with 15 s doubling to 5 min
+  between asks (`NO_GPU_WAIT_BASE_SECONDS` in the code, not the 60 s `DURABLE_RUNS_LISTENER_WAIT_BASE_SEC`, which is for
+  a service that is restarting). It stops asking about 1 hour after it was sent, because a whole attempt must still fit before its
+  deadline. An attempt is at most 2 hours: `ATTEMPT_MAX_SEC` (7200) in `services/orion-hub/scripts/durable_chat_delivery.py`,
+  or `HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC` when that is lower (8940 live on 2026-12-24). Then the page shows an error and it must be sent again. If the old engine is back within that
+  hour, the message is answered. It is never sent to another model. Later Deep Thinker messages wait behind it;
+  messages to ordinary chat or Agent have their own lanes and do not. Stop ends it. One short wait was seen live on 2026-12-24 (15 s, no attempt used, then
+  answered). The hour-long wait and the error at its end are read from the code (`listener_wait`, case `no_gpu`, in
+  `services/orion-durable-runs/app/admitted_graph.py`). To see it: each wait is a row in `durable_resource_events` (`event='run.listener_wait'`; inside `payload->'detail'` the
+  keys `case` = `no_gpu`, `waits` and `attempts_spent`; filter on `generated_at`), and the message's row in `chat_turn_path` gets `shown_at` and `shown_attempt` when it is
+  answered, or `unanswered_at` and `unanswered_reason` when it is not. Messages that still use live chat (a guest, the car, the game page) end after 300 s as "Turn deferred".
+  Hub's "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.
 - **A Deep Thinker turn already running** when the engines swap loses its model. Its next step (a tool step, or the
-  final check of the reply) waits 60 s and gets a 503. So drain first and swap only when none is running.
+  final check of the reply) waits 60 s and gets a 503. For a chat turn that uses up one of its 3 attempts, and the next one starts the
+  turn again and waits for a seat as above. So drain first and swap only when none is running.
 - **A project step marked as needing hecate** does not run. Its hecate session waits 20 minutes for the model, ends as
   `wake_failed` and tells Juniper. It does not use up the weekly allowance, but that concern is not tried again, and no
   new session starts for 6 hours. Before the window, check that no session is open (`orion_project_session`; it had no
@@ -368,8 +379,8 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
   were one Deep Thinker turn. The busiest 3 hours held about 300 leases. Put that number in the notice to Orion.
 - **Not touched:** ordinary chat, and Prime's thoughts, which use their own route.
 
-If durable chat turns are switched on before the window (`submit_durable_chat_turn` has no caller on main today), a Deep
-Thinker message may wait for its own deadline instead of ending after 300 s. Check that first and correct this list.
+Before the window, check that this is still on: `docker exec orion-athena-hub printenv HUB_CHAT_DURABLE_ENABLED` prints
+`true` (or nothing: the default is on). With `false`, every Deep Thinker message ends after 300 s as "Turn deferred".
 
 **1. Keep a way back.** The live container is the only one proven to run the drafter: it reads it from a file mounted by
 hand, `.orion/hecate-dflash-profiles.yaml` on hecate. `hecate-deep.sh stop` keeps that container. Do not run vLLM's
@@ -399,6 +410,9 @@ finish its current step, then goes back into the queue for circe's lanes. **Do n
 ```bash
 python3 scripts/orion_sql_read.py "select holder, kind, status, granted_at from gpu_pool_leases where role='agent-deep' and status in ('granted','recalling')"
 ```
+
+**The operator lane is shared.** Tell other coding sessions first: any of them can take the seat with `operator_lane_sync('agent-deep')`
+and get the test model. Check the served model name on every result. Pass `--context-slack 8` to `deep_context.py`.
 
 **3. Swap the engines.** Follow the Strata steps above, with three differences: render the candidate pool config with
 `--backend lapilli`, build the announcer with `services/orion-lapilli-host/scripts/hecate-lapilli.sh build`, and

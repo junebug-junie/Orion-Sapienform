@@ -2563,6 +2563,24 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expe
 
 **Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
 
+**Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
+
+What the grader said of the claims that cite a finding. `orion_readonly`, Orion's own read role, can run it: no operator is needed. `named`: a cited finding holds a name made from an id. `only_findings`: the claim cites nothing else, so the verdict is about the finding's sentence alone. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the words of a finding again, so they can differ from what the writer read. A verdict says whether the claim goes further than the cited words, not whether the finding is right.
+
+```sql
+WITH cited AS (
+  SELECT c.claim_id, c.version_id, count(f.finding_id) = count(*) AS only_findings,
+         bool_or(EXISTS (SELECT 1 FROM unnest(f.things) t WHERE t ~ '^(prior|reading_concept):')) AS named
+  FROM understanding_claim c CROSS JOIN LATERAL jsonb_array_elements(c.citations_json) x
+  LEFT JOIN exploration_finding f ON x->>'event_id' = 'exploration_finding:' || f.finding_id
+  GROUP BY 1, 2 HAVING count(f.finding_id) > 0)
+SELECT named, only_findings, coalesce((
+    SELECT CASE WHEN bool_or(g.thrown_out) THEN 'thrown_out'
+                ELSE max(g.grade_summary->'claims'->cited.claim_id->>'verdict') FILTER (WHERE g.grade_status = 'graded') END
+    FROM understanding_version_grade g WHERE g.version_id = cited.version_id), 'not_checked') AS verdict, count(*) AS n
+FROM cited GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+```
+
 ### Expecting
 
 After each new picture Orion says what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it came from. Design: `docs/superpowers/specs/2026-12-24-expecting-loop-design.md`. Switch: `UNDERSTANDING_EXPECTING_ENABLED` (ships on).
@@ -2583,9 +2601,20 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 
 **Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
-**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all its loops. A run that is already on its way still finishes. The rows stay.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### Reply outcomes (mind design step 4, built off)
+
+`UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.
+
+- **Before turning it on**, in this order. The switch stays off until the first two are done:
+  1. Issue #5921 is closed and live: `understanding_version.stored_at` exists and `STOOD_SQL` uses it. Without it, a reply written while a run waited for the GPU is credited to a picture that was not finished.
+  2. `manual_migration_understanding_reply_v1.sql` is applied. The deploy of this service needs it too, also with the switch off (`scripts/check_service_role_ready.py`).
+  3. `scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`, for Orion's own read.
+- **Off:** the switch back to `false` and a restart. The rows stay.
+- No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
 ## Feeling shadow node (Patch 1)
 

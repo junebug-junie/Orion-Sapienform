@@ -248,12 +248,12 @@ def test_the_switch_is_in_every_place_that_sets_it():
     assert "UNDERSTANDING_EXPECTING_ENABLED=${UNDERSTANDING_EXPECTING_ENABLED:-true}" in (service / "docker-compose.yml").read_text()
 
 
-def test_the_shadow_writes_only_its_own_five_tables():
-    """No event, no use, no act, and nothing else in the service reads the picture (test 2026-12-d stays blind to it)."""
+def test_the_shadow_writes_only_its_own_tables():
+    """The five of Step 1a, and the one of reply outcomes (off by default). No event, no use, no act, and only Expecting's parts read the picture beside them."""
     own = sorted(APP.glob("understanding_*.py"))
-    assert len(own) == 6
+    assert len(own) == 7
     written = {t for p in own for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", p.read_text())}
-    assert written == {"{table"}, "only the two _insert helpers build a write"
+    assert written == {"{table", "understanding_reply"}, "only the two _insert helpers and the reply loop build a write"
     tables = {t for p in own for t in re.findall(r"_insert\(\"(\w+)\"", p.read_text())}
     assert tables == {f"understanding_{t}" for t in ("version", "claim", "miss", "version_grade", "grader_check")}
     # Expecting's own parts: they read the claims to guess from them, and write one table more (test_expecting_postgres.py).

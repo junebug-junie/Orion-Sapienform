@@ -69,8 +69,15 @@ True first:
 
 1. All services below run this code, in the order given under "Restart required".
 2. `MODEL_CALL_EXPLORATION_SHARE` is 4 or more. It is 0 today, and Juniper raises it. Only investigations need it.
-3. For reviews: `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live` shows that the replicant disagrees when it should. It makes live model calls.
-4. Juniper's yes to a new attention test id. Prime's switches add moves to what Prime reads, and that would spoil test `2026-12-h` while it runs.
+3. For reviews: `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live --lane metacog`, and again with `--lane agent`, shows that the replicant disagrees when it should. It makes live model calls. Nine cases written by hand are a smoke test, so read the first real reviews too.
+4. No attention winner test is open. Test `2026-12-h` was closed on 2026-12-24 (`config/attention_win_test.json`), so nothing waits for it today. A new test may open later, and Prime's switches would then end it.
+
+The first thing each switch waits for:
+
+- `EXPLORER_INVESTIGATIONS_ENABLED`: all services run this code.
+- `EXPLORATION_INVESTIGATIONS_ENABLED` and `PRIME_INVESTIGATIONS_ENABLED`: the share, which is 0 in the running container (read 2026-12-25).
+- `EXPLORATION_REVIEWS_ENABLED` and `PRIME_REVIEW_REQUESTS_ENABLED`: the live eval. They do not need the share.
+- `EXPLORATION_PICK_LANE_RULE_ENABLED`: the share as well. At 0 no model picks a step, so the switch does nothing.
 
 Then:
 
@@ -153,7 +160,7 @@ services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
 services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed; prime-agenda.test.js with jsdom: 6 passed
 ```
 
-The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here. `scripts/check_attention_test_reads.py` passes with test `2026-12-h` unchanged.
+The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here, also after main came in with PR #5885 and PR #5904.
 
 ## Evals run
 
@@ -167,6 +174,22 @@ run_review_eval.py --offline: 9 of 9 matched. It uses a stub in place of the mod
 ```text
 No image was built. The end-to-end test runs the code of four services in one process against a throwaway Postgres, with scripted models.
 ```
+
+## How often the lane rule would say no
+
+Measured on 2026-12-25 at 09:18 UTC from `gpu_pool_leases` and `gpu_pool_events`, with the rule's own classes and limits: full for 63% of the last 24 hours, 26% of the last 7 days, 24% of the last 30. The longest unbroken time was 5.0 hours, and a run waits up to 24. So this rule alone delays an investigation and does not stop it. Class `agent` causes most of it. In the last 24 hours tests started by coding sessions (`operator*`) were a large part too. The other gates (Prime's state, the hour, the body's market) were not measured, so how long a run takes in the end is UNVERIFIED.
+
+The rule is wider than the queue a call would stand in. The classes that go to the fast card first (`fast`, `metacog` and their operator twins) would have been full for 0.3% of the 7 days. R33 counts every card the call may use, on purpose. Narrowing it is Juniper's decision, after the first real runs.
+
+## Orion's first review
+
+- Question 2: a reason said "investigations are not built". Only an explorer that asks for one gets it (0 stored). It now says that only Prime asks for one.
+- Question 3: an answer is no lived experience of its own yet. `config/integration/organs.yaml` now says so and why.
+- Question 4: two `look` rows under one thought could hide each other in the day record. One thought has one move, so it can not happen today. Fixed, with a test that failed before.
+- Question 6: the eval did not make the call the verb makes. The verb sends the prompt as the system message with one more line, temperature 0.7, 1200 tokens, on the fast card first. The eval now sends the same, and a test compares the two.
+- Question 9: a prompt that did not arrive was sent to a model as an empty one. Now the verb fails before any model is asked, and the run ends with its reason after two tries.
+
+Found while merging main: PR #5885 puts Orion's own guesses that went wrong on the same agenda. orion-explorer has no record of those, so an investigation of one could only fail. It is now refused with the reason, and in a mixed thread they are left out.
 
 ## Review findings fixed
 
@@ -217,6 +240,8 @@ Not changed: a text that says "record 9" in place of "R9" is not caught. A patte
 ```bash
 git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-durable-runs, orion-explorer, orion-cortex-exec; orion-mind last
 ```
+
+If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the switches are off: no run of the new kind can be made. With a switch on, the old sql-writer refuses the state events of such a run and puts them in `bus_fallback_log`. It does not try them again. The run itself goes on and Prime hears its end, because that comes from orion-durable-runs' own table. Only the row in `substrate_durable_run_state` is missing. No check stops a wrong order. The switches are the guard, so turn them on after all restarts.
 
 ## Risks / concerns
 

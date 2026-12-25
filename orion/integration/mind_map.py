@@ -59,7 +59,7 @@ PROOFS: dict[str, tuple[str, str, str]] = {
             min(e.occurred_at) FILTER (WHERE coalesce(e.payload_json->>'wake_reason', e.payload_json->>'wake_also') IS NOT NULL) OVER () AS since
           FROM temporal_self_event e WHERE e.source_kind = 'prime_thought' AND e.occurred_at > now() - make_interval(days => :days)) x
         WHERE occurred_at >= since"""),
-    "act_with_prime_parent": ("acts of other organs", "have an act of Prime as parent (Prime's act has no shared id, so no replay can show it)", """
+    "act_with_prime_parent": ("acts of other organs", "have an act stored under the name prime as parent (so this says nothing of wants, goals, projects or chores, and no replay can show it: Prime's act has no shared id)", """
         SELECT count(*) AS total, count(p.act_id) AS n, max(c.opened_at) FILTER (WHERE p.act_id IS NOT NULL) AS last
         FROM grammar_acts c LEFT JOIN grammar_acts p ON p.act_id = c.parent_act_id AND p.actor = 'prime'
         WHERE c.actor <> 'prime' AND c.opened_at > now() - make_interval(days => :days)"""),
@@ -270,8 +270,10 @@ def _said(v: Any) -> bool:
 
 
 def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mapping[str, Any], *,
-              channels: Iterable[str], services: Iterable[str], root: Path) -> list[str]:
-    """Every way the map can drift from the repo, as sentences that name the fix. Empty: it is true."""
+              channels: Iterable[str], services: Iterable[str], root: Path,
+              producers: Mapping[str, Iterable[str]] = {}) -> list[str]:
+    """Every way the map can drift from the repo, as sentences that name the fix. Empty: it is true.
+    ``producers``: service -> the channels that orion/bus/channels.yaml says it publishes on."""
     parts = raw.get("parts") or {}
     if not parts:
         return [f"{MAP}: no parts"]
@@ -354,6 +356,13 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
         for name, why in ((raw.get("shared") or {}).get(key) or {}).items():
             if not _said(why):
                 errs.append(f"shared.{key}.{name} in {MAP} has no reason.")
+
+    # The other way round: a service with a folder that may publish a step the map cannot place. A name without a folder is a script.
+    for service, names in producers.items():
+        lost = sorted({channel_key(n) for n in names if place(built, n, service)[0] == UNMAPPED})
+        if lost and normalize_node(service) in folders:
+            errs.append(f"service {service!r} publishes on {', '.join(lost[:3])}, and {MAP} gives it no place. Fix: add the service to one "
+                        f"part's services, or to shared.services with a reason.")
 
     errs += _twice("proof", [(j[4], f"{j[0]} -> {j[1]}") for j in raw.get("joins") or [] if isinstance(j, list) and len(j) == 5])
     seen: set[tuple[str, str]] = set()

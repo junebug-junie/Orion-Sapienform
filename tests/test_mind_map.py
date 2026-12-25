@@ -15,6 +15,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from orion.integration import mind_map as mm  # noqa: E402
+from scripts import check_integration_seam as seam  # noqa: E402
 
 
 def _yaml(path):
@@ -25,12 +26,12 @@ def _yaml(path):
 def repo():
     chans = [c["name"] for c in _yaml("orion/bus/channels.yaml")["channels"]]
     return {"raw": copy.deepcopy(_yaml(mm.MAP)), "organs": copy.deepcopy(_yaml(mm.ORGANS)), "writers": _yaml(mm.WRITERS),
-            "channels": chans, "services": [p.name for p in (REPO / "services").iterdir() if p.is_dir()], "root": REPO}
+            "producers": seam._producers(_yaml("orion/bus/channels.yaml")), "channels": chans, "services": [p.name for p in (REPO / "services").iterdir() if p.is_dir()], "root": REPO}
 
 
 def errs(repo):
     return mm.check_map(repo["raw"], repo["organs"], repo["writers"], channels=repo["channels"],
-                        services=repo["services"], root=repo["root"])
+                        services=repo["services"], root=repo["root"], producers=repo["producers"])
 
 
 def test_the_repo_map_is_true_and_places_every_organ_without_an_exemption(repo):
@@ -195,6 +196,14 @@ def test_a_path_over_the_cap_is_cut_just_before_its_last_step():
     out = mm.shape_replay(mm.load_map(REPO), [{"start": 0.0, "end": 9.0, "truncated": True, "step_count": 50, "steps": steps}], max_steps=4)
     assert [b.get("hole") or b["target"] for b in out["beats"]] == ["t6", "cut", "t10"]
     assert out["beats"][1]["missing"] == 46
+
+
+def test_a_service_that_may_publish_has_a_place_on_the_map(repo):
+    """Orion's third review of PR #5931: the map was checked against the repo, and never the repo against the map."""
+    del repo["raw"]["shared"]["services"]["whisper-tts"]
+    assert ["whisper-tts" in e and "orion:tts:result" in e for e in errs(repo)] == [True]
+    repo["producers"]["a-script"] = ["orion:new:thing"]  # no folder under services/: a script, not a service
+    assert len(errs(repo)) == 1
 
 
 def test_one_proof_belongs_to_one_join(repo):

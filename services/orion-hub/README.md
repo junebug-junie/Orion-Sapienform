@@ -4093,7 +4093,7 @@ Mind (`static/mind.html`, `static/js/mind-view.js`) draws the same rows as the p
 sky in an iframe made on the first click, and the sky stops drawing while it shows. It only reads.
 
 - **The boxes, arrows and words come from `config/mind_view/mind_map.yaml`.** Nothing is typed into the page. To add or move an
-  organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two.
+  organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two, or when a service that `channels.yaml` lets publish has no place on the map.
 - **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
   row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
 - **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the

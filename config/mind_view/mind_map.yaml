@@ -182,7 +182,7 @@ parts:
     pos: [-4.2, -4.8, 2.8]
     size: [2.8, 1.2, 1.6]
     kinds: [presence_transition, office_session, room_arrival]
-    note: A light is a change of presence, a sitting at the laptop or an arrival. Most changes of presence name nobody, because the camera did not confirm who it was. The weather and the time reach this part from Sensors.
+    note: A light is a change of presence, a sitting at the laptop or an arrival. The camera confirms who it was in few changes of presence, so most name nobody. A sitting carries a name, and nothing in the row says how sure that was. The weather and the time reach this part from Sensors.
 
   people:
     title: Other people
@@ -289,6 +289,20 @@ shared:
     gpu-lane-controller: Starts and stops the model servers for every part.
     mesh-guardian: Watches the machines for every part.
     notify: Sends messages out for every part.
+    whisper-tts: Turns text to speech and speech to text for Hub.
+    room-companion: Runs Claude as a guest in Orion's social room. A guest is no part of Orion.
+    juniper-affective-state: Asks for a reading of Juniper's face and voice. Whether that belongs to Other people is not decided.
+    affectgpt-worker: The model that makes that reading.
+    collapse-mirror: Takes in notes from many writers and passes them on.
+    meta-tags: Tags the notes and turns of every part.
+    signal-gateway: Rewrites the raw events of many organs in one form.
+    field-digester: Folds receipts of many parts into one state of the substrate.
+    heartbeat: An experiment on the shape of the whole event stream.
+    graph-compression: Groups the memory graph for recall.
+    world-model: A model service. No part owns it yet.
+    agent-council: A prototype that asks several model voices. No part owns it.
+    llamacpp-host: Serves models to every part.
+    vllm-host: Serves models to every part.
   channels:
     "orion:cockpit:hop": Progress notes for the Cockpit page.
     "orion:debug:turn:dossier": A debug copy of a turn.

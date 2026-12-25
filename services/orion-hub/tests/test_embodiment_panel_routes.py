@@ -12,7 +12,6 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.pool import StaticPool
 
 from orion.hub import live_turns
 from orion.schemas.physical_body_roam import PhysicalBodyOperatorRequestV1, PhysicalBodyRoamRequestV1
@@ -94,11 +93,13 @@ class FakeBus:
 
 
 @pytest.fixture
-def panel(monkeypatch):
+def panel(monkeypatch, tmp_path):
     cache = mod.RoamPanelCache()
     presence = pbp.PhysicalBodyPresenceCache()
     bus = FakeBus()
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # A file, so each thread has its own connection, as on Postgres. With one shared connection the end of a read
+    # rolled back a stored answer that was not committed yet (seen once in CI, 2026-12-25).
+    engine = create_engine(f"sqlite:///{tmp_path / 'hub.db'}")
     monkeypatch.setattr(mod, "roam_panel_cache", cache)
     monkeypatch.setattr(mod, "physical_body_presence", presence)
     monkeypatch.setattr(mod, "_bus", lambda: bus)

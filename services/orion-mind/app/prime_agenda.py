@@ -49,6 +49,7 @@ logger = logging.getLogger("orion-mind.prime")
 
 FINDINGS_READ_SEC = 60.0        # a nudge reads at once
 FINDINGS_PAGE = 200
+MISSES_PATH = "/expecting/findings"    # orion-durable-runs
 PAGES_MAX = 20                  # 4,000 findings in 72 h
 RESAVE_SEC = 60.0               # ``as_of`` tells a reader that orion-mind is alive
 CONTEXT_LIMIT = 50
@@ -270,6 +271,18 @@ class AgendaSide:
             since = page.findings[-1].found_at
         return list(found.values()), regions, list(reports.values()), f"more than {PAGES_MAX * FINDINGS_PAGE} findings in one read"
 
+    async def _read_misses(self, since: datetime) -> list[AgendaFindingV1]:
+        """Orion's own guesses that keep going wrong with no known cause (orion/expecting/unexplained.py). A failed read is logged and tried
+        again in a minute. It never counts against the explorers' findings: those are another service's."""
+        raw, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{MISSES_PATH}?" + urllib.parse.urlencode({"since": since.isoformat()}))
+        try:
+            if raw is not None:
+                return [AgendaFindingV1.model_validate(f) for f in raw["findings"]]
+        except (KeyError, TypeError, ValueError) as exc:
+            err = f"not a list of findings ({' '.join(str(exc).split())[:120]})"
+        logger.warning("prime_misses_unread err=%s", err)
+        return []
+
     def _own_refs(self) -> list[str]:
         """What Prime itself holds. Used when the working context could not be read: that is not the same as holding nothing."""
         out = []
@@ -310,8 +323,9 @@ class AgendaSide:
         if due or self._findings_nudged:
             self._findings_nudged, self._findings_tried_at = False, now
             back = now - LOOK_BACK
-            (found, regions, reports, err), held = await asyncio.gather(
-                self._read_findings(min(self.agenda.read_up_to or back, back)), self._read_held())
+            (found, regions, reports, err), held, misses = await asyncio.gather(
+                self._read_findings(min(self.agenda.read_up_to or back, back)), self._read_held(), self._read_misses(back))
+            found += misses
             if err:
                 logger.warning("prime_findings_unread err=%s read=%d", err, len(found))
             else:

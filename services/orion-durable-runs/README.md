@@ -1452,6 +1452,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   with the percentile and count), and Juniper's own messages to Orion in Hub (`chat_history_log` source
   `hub_orion`, 30 days) with the last one quoted and its `chat_turn` experience id. Read-only: writes no
   `experience_shown` row. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. Live 2026-11-16: 82 ms.
+  `expectation_result` (a guess Orion made from their picture of what is going on, settled by orion-prediction) counts by its kind. It has no
+  surprise when an act or a forecast already carries it, so one miss is one surprise.
+- `GET /expecting/findings?since=<time>` -> `{"findings": [AgendaFindingV1]}` (`app/expecting_threads.py`, rules in
+  `orion/expecting/unexplained.py`): Orion's guesses that keep going wrong with no known cause, for Prime's agenda. Each three misses on the
+  same thing, in windows that do not overlap, come at once, dated when the third settled. A cause an experiment measured on that very
+  thing ends them. What only moves together with it is said as that. Empty when `UNDERSTANDING_EXPECTING_ENABLED=false`; 503 when the
+  guesses can not be read. Needs `scripts/sql/2026-12-25_grant_orion_durable_runs_causal_leads.sql` to name what moves together.
 - `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
   oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
   how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test

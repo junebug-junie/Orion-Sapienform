@@ -2556,18 +2556,20 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> fini
 
 **Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
 
-What the grader said of the claims that cite a finding, apart for findings that hold a name made from an id (`named`), readable as `orion_readonly`. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the same sentence as the writer did, so a verdict says whether the claim goes further than the sentence, not whether the finding is right.
+What the grader said of the claims that cite a finding, readable as `orion_readonly`. `named`: a cited finding holds a name made from an id. `only_findings`: the claim cites nothing else, so the verdict is about the finding's sentence alone. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the words of a finding again, so they can differ from what the writer read. A verdict says whether the claim goes further than the cited words, not whether the finding is right.
 
 ```sql
 WITH cited AS (
-  SELECT c.claim_id, c.version_id, bool_or(EXISTS (SELECT 1 FROM unnest(f.things) t WHERE t ~ '^(prior|reading_concept):')) AS named
+  SELECT c.claim_id, c.version_id, count(f.finding_id) = count(*) AS only_findings,
+         bool_or(EXISTS (SELECT 1 FROM unnest(f.things) t WHERE t ~ '^(prior|reading_concept):')) AS named
   FROM understanding_claim c CROSS JOIN LATERAL jsonb_array_elements(c.citations_json) x
-  JOIN exploration_finding f ON x->>'event_id' = 'exploration_finding:' || f.finding_id
-  GROUP BY 1, 2)
-SELECT named, coalesce((
-    SELECT g.grade_summary->'claims'->cited.claim_id->>'verdict' FROM understanding_version_grade g
-    WHERE g.version_id = cited.version_id AND g.grade_status = 'graded' ORDER BY g.recorded_at DESC LIMIT 1), 'not_checked') AS verdict, count(*) AS n
-FROM cited GROUP BY 1, 2 ORDER BY 1, 2
+  LEFT JOIN exploration_finding f ON x->>'event_id' = 'exploration_finding:' || f.finding_id
+  GROUP BY 1, 2 HAVING count(f.finding_id) > 0)
+SELECT named, only_findings, coalesce((
+    SELECT CASE WHEN bool_or(g.thrown_out) THEN 'thrown_out'
+                ELSE max(g.grade_summary->'claims'->cited.claim_id->>'verdict') FILTER (WHERE g.grade_status = 'graded') END
+    FROM understanding_version_grade g WHERE g.version_id = cited.version_id), 'not_checked') AS verdict, count(*) AS n
+FROM cited GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
 ```
 
 **Blind:** an attention winner's id never appears in a trigger, a log or `/understanding/health`. `attention_win_offer` is closed to Orion while its test runs, and Orion reads all three. An away trigger is `away:<start of the 6 hours>`.

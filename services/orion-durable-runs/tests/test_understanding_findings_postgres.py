@@ -138,7 +138,7 @@ def test_the_readmes_query_counts_the_verdicts_on_claims_that_cite_a_named_findi
         await find(pool, "plain", [A, B, C], at=t)
         await find(pool, "named", [A, "prior:self:sleeps-badly", C], at=t)
 
-        async def version(name, claims, graded):
+        async def version(name, claims, graded, thrown_out=False):
             await rows(pool, "INSERT INTO understanding_version (version_id, created_at, trigger_kind, trigger_ref, model_id, route, elapsed_ms) "
                              "VALUES (%s, %s, 'chat_turn', 't', 'm', 'r', 1) RETURNING version_id", (name, t))
             for claim_id, events in claims.items():
@@ -149,11 +149,17 @@ def test_the_readmes_query_counts_the_verdicts_on_claims_that_cite_a_named_findi
                 await rows(pool, "INSERT INTO understanding_version_grade (grade_event_id, version_id, grade_status, producer_model_id, grade_summary, "
                                  "recorded_at) VALUES (%s, %s, 'graded', 'm', %s::jsonb, %s) RETURNING version_id",
                            (name, name, json.dumps({"claims": {c: {"verdict": v} for c, v in graded.items()}}), t))
-        await version("v1", {"c1": ["exploration_finding:named", "exploration_finding:plain"], "c2": ["exploration_finding:plain"], "c3": ["chat_turn:t"]},
+            if thrown_out:      # a second row, and the graded one stays (UnderstandingGrader._throw_out)
+                await rows(pool, "INSERT INTO understanding_version_grade (grade_event_id, version_id, grade_status, producer_model_id, grade_summary, "
+                                 "recorded_at, thrown_out) VALUES (%s, %s, 'thrown_out', 'm', '{}'::jsonb, %s, true) RETURNING version_id",
+                           (name + "-out", name, t))
+        await version("v1", {"c1": ["exploration_finding:named", "exploration_finding:plain"], "c2": ["exploration_finding:plain", "chat_turn:t"], "c3": ["chat_turn:t"]},
                       {"c1": "not_supported", "c2": "supported", "c3": "supported"})
         await version("v2", {"c4": ["exploration_finding:named"]}, None)
+        await version("v3", {"c5": ["exploration_finding:plain"]}, {"c5": "supported"}, thrown_out=True)
         got = await rows(pool, query)
-        assert [(r["named"], r["verdict"], r["n"]) for r in got] == [(False, "supported", 1), (True, "not_checked", 1), (True, "not_supported", 1)]
+        assert [(r["named"], r["only_findings"], r["verdict"], r["n"]) for r in got] == [
+            (False, False, "supported", 1), (False, True, "thrown_out", 1), (True, True, "not_checked", 1), (True, True, "not_supported", 1)]
     asyncio.run(with_database(scenario))
 
 

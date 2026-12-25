@@ -180,6 +180,13 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
         "Nobody has declared it blind. The market sets the arm and the outcome in one step, so a later read cannot change "
         "that row. Juniper may still choose to close it.",
     ),
+    OpenExperiment(
+        "arousal_spell_understanding",
+        ("orion/feeling/shift.py:understanding_arm",),
+        "a public hash of understanding_version.trigger_ref, and the understanding_feeling line in the log of orion-durable-runs",
+        "Off by default (AROUSAL_SPELL_UNDERSTANDING_ENABLED). A run that was shown a long arousal spell reads so in its own prompt, "
+        "and a claim that cites the spell keeps the words. The comparison counts what such runs claim. It does not take Orion as blind.",
+    ),
 )
 
 #: Random, and not an experiment on Orion. Reason -> the draws ("path:function") it covers.
@@ -271,6 +278,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
     "plan_night": ("services/orion-prediction/app/town_hold.py:TownHoldRunner._run_night",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
+    "understanding_arm": ("services/orion-durable-runs/app/understanding_store.py:feeling_part",),
     "stable_draw": ("orion/autonomy/shed_act.py:arm_for", "orion/autonomy/shed_act.py:stable_draw"),
 }
 

@@ -1,7 +1,8 @@
 """choice_sitting (issue #5348) is kept from curiosity, and from nobody else.
 
-Curiosity's now is in the prompt of the "Who am I now?" sitting, whose 14-day trial (issue #5679) must see the same kinds of material on
-every day. The holds for the attention winner test (Prime, and the dream, memory, reverie and letter that reach Prime) ended with it.
+It was put there because curiosity's now was in the prompt of the "Who am I now?" sitting, whose 14-day trial (issue #5679) must see the
+same kinds of material on every day. Since Rev 11 that sitting is told as a story and is not shown curiosity's now; the hold stays until it
+is lifted on purpose. The holds for the attention winner test (Prime, and the dream, memory, reverie and letter that reach Prime) ended with it.
 """
 from __future__ import annotations
 
@@ -27,14 +28,18 @@ def test_nothing_is_held_for_an_attention_test():
 
 
 def test_the_who_am_i_now_sitting_is_not_shown_them():
-    # Hub reads this now for every curiosity line, the self.now sitting included (curiosity_investigation._read_now).
+    # Hub reads this now for every other curiosity line (curiosity_investigation._read_now).
     assert KIND in HELD_FROM_READERS["curiosity"]
 
 
 def test_the_trials_own_pass_comment_says_to_lift_curiositys_hold():
     # The trial ends on counts, not on a date, and the count was paused on 2026-12-24. So the daily check that posts the pass says it.
-    says = "choice_sitting" in (REPO / "scripts/post_self_now_gate_changes.py").read_text(encoding="utf-8")
-    assert says == (KIND in HELD_FROM_READERS.get("curiosity", ())), "lift the hold and drop the reminder together"
+    # It reads the list itself, so it names every kind held then, and none once the hold is lifted.
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    held = held_from_curiosity()
+    assert set(held) == set(HELD_FROM_READERS.get("curiosity", ()))
+    assert all(f"`{kind}`" in lift_the_hold(held) for kind in held)
 
 
 def test_the_letters_roundup_quotes_a_sitting():

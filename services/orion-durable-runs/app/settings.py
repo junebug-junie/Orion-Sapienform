@@ -436,6 +436,10 @@ class Settings(BaseSettings):
     # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
     living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
     living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
+    # Mind design step 6 (orion/feeling/shift.py): when Orion has been at one arousal level for longer than is usual for them,
+    # the stored event that opened it says so, and Understanding may cite it. Half of the runs are held back, to compare.
+    # false: no spell is read and no evidence text changes.
+    arousal_spell_understanding_enabled: bool = Field(False, alias="AROUSAL_SPELL_UNDERSTANDING_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

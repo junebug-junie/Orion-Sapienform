@@ -993,6 +993,8 @@ services:
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
+    # - config/mind_view/mind_map.yaml (mind_view_routes.py builds its SQL from it): every table of the Mind view. Rule 8 of
+    #   scripts/check_integration_seam.py fails on one that is missing here.
     # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
     #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
@@ -1077,6 +1079,7 @@ services:
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation
     - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
@@ -1130,6 +1133,10 @@ services:
     - public.temporal_self_arc
     - public.temporal_self_day
     - public.thought_decision
+    - public.understanding_claim
+    - public.understanding_miss
+    - public.understanding_miss_answer
+    - public.understanding_version
     - public.vision_ask_picture_verdict
     - public.vision_crop_observation
     - public.vision_events
@@ -1433,14 +1440,16 @@ services:
       ref: services/orion-hub/scripts/curiosity_answer_checks.py
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
     - name: public.self_concept_history
       privileges: [UPDATE, SELECT]
       # Live UPDATE path: Hub stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id on
-      # standing self.now rows (services/orion-hub/scripts/curiosity_investigation.py via
-      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), in addition
+      # standing self.now rows (services/orion-hub/scripts/self_now_sitting_run.py via
+      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), and withdrawn_at /
+      # withdrawn_reason when Orion takes an answer back
+      # (services/orion-hub/scripts/self_answer_withdrawal_listener.py), in addition
       # to the one-shot backfill script services/orion-hub/scripts/backfill_self_answer_full_text.py.
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
       primary_basis: direct code write
       shared_writers:
       - service: orion-sql-writer
@@ -2498,6 +2507,9 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    # experience_use, substrate_attention_schema, orion_scope.temporal_self_event: ATTENTION_REACTIONS_ENABLED and
+    # AROUSAL_SPELL_ATTENTION_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    - public.experience_use
     - public.grammar_events
     - public.orion_ask
     - public.orion_biometrics_summary
@@ -2508,8 +2520,10 @@ services:
     - public.retro_watch_look
     - public.retro_watch_preference
     - public.substrate_attention_frames
+    - public.substrate_attention_schema
     - public.substrate_field_applied_deltas
     - public.substrate_hub_presence
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_individual_pair_verdict
     - public.vision_rollup
@@ -2650,6 +2664,9 @@ services:
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_schema
     - public.substrate_durable_run_state
+    # ORION_REVERIE_AGENDA_THREADS_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    # The view, not the table: a blind experiment's arm must not reach a prompt.
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_percept_expectation
     - public.vision_scene_inventory

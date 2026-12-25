@@ -237,7 +237,7 @@ def test_the_share_of_turns_is_still_all_of_them():
 
 def test_an_arm_orion_can_know_is_named():
     known = reg.known_arms()
-    assert set(known) == {"cooling_act", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
+    assert set(known) == {"arousal_spell_understanding", "cooling_act", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
 
 
 def test_the_cooling_arm_can_still_be_worked_out_from_a_want_id():

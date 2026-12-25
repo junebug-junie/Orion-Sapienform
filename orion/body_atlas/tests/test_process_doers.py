@@ -229,6 +229,29 @@ def test_a_doer_that_is_not_a_service_part_is_unmatched_not_linked():
     assert atlas.unmatched["observed_trace"] == ["zelda-dojo-live-0"]
 
 
+def test_none_unmatched_entry_and_none_evidence_key_do_not_crash_the_sort():
+    """Issue #4596: sorted() on unmatched used to raise TypeError when a set held None."""
+    from orion.body_atlas.build import NONE_UNMATCHED
+
+    parent = S.ProcessIn(name="dream.carry", family="durable_workflow", runner="orion-durable-runs",
+                         declared=True, children=[("ghost.workflow", 1)])
+    parent.children.append((None, 1))  # short CSV row: child field missing
+    store = S.StoreIn(name="orphan", store="falkordb", rows=1,
+                      links=[("no-such-svc", "uses", "declared_env", "x")])
+    store.links.append(("also-missing", "uses", None, "y"))
+    body = S.BodyInputs(processes=[
+        parent,
+        S.ProcessIn(name="reverie.visual", family="durable_workflow", runner="orion-durable-runs",
+                    declared=True),
+    ], stores=[store])
+    atlas = build_atlas(CATALOG, None, now=NOW, body=body)
+    assert atlas.unmatched["observed_child_run"] == sorted(["ghost.workflow", NONE_UNMATCHED])
+    assert NONE_UNMATCHED in atlas.unmatched
+    assert atlas.unmatched[NONE_UNMATCHED] == ["also-missing"]
+    assert all(isinstance(k, str) for k in atlas.unmatched)
+    assert all(isinstance(n, str) for names in atlas.unmatched.values() for n in names)
+
+
 # --- the real fixture ---------------------------------------------------------------------
 
 def _fixture():

@@ -533,7 +533,22 @@ def _add_body(body: BodyInputs, parts: dict[str, PartV1], flows: dict, link, *, 
         if len(cands) > 1:  # a runner-only process would just repeat its runner fact
             parts[name].facts["work_split"] = ", ".join(
                 f"{t} {share:.0%}" for t, share in _shares(edges, name)[:3])
-    return {k: sorted(v) for k, v in sorted(unmatched.items())}
+    return _sorted_unmatched(unmatched)
+
+
+# Last defence for issue #4596: a None key or value used to crash sorted() with TypeError.
+NONE_UNMATCHED = "(none)"
+
+
+def _unmatched_label(value: object) -> str:
+    return NONE_UNMATCHED if value is None else str(value)
+
+
+def _sorted_unmatched(unmatched: dict) -> dict[str, list[str]]:
+    labelled: dict[str, set[str]] = defaultdict(set)
+    for key, values in unmatched.items():
+        labelled[_unmatched_label(key)].update(_unmatched_label(v) for v in values)
+    return {k: sorted(v) for k, v in sorted(labelled.items())}
 
 
 def _add_calls(body: BodyInputs, parts: dict[str, PartV1], known: set[str], host_names: list[str], link,

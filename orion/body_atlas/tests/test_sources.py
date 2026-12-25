@@ -299,6 +299,108 @@ def test_psql_notices_are_not_rows():
     assert S.psql_rows(Noisy(), "x") == [{"node": "athena", "last_seen": "2026-10-29 20:00:00+00"}]
 
 
+def test_psql_rows_raises_on_a_short_row():
+    class Short:
+        def run(self, sql, flags):
+            return "parent,child,runs\ndream.carry,reverie.visual,3\nperl: warning: Setting locale failed.\n", 0
+
+    try:
+        S.psql_rows(Short(), "x")
+    except RuntimeError as exc:
+        msg = str(exc)
+        assert "short" in msg.lower()
+        assert "perl: warning: Setting locale failed." in msg
+    else:
+        raise AssertionError("short psql row must raise, not yield None fields")
+
+
+def test_psql_rows_keeps_stderr_error_lines_out_of_csv():
+    class Split:
+        def run(self, sql, flags):
+            raise AssertionError("body-map read must use run_csv, not the joined run()")
+
+        def run_csv(self, sql, flags):
+            stdout = "parent,child,runs\ndream.carry,reverie.visual,3\n"
+            stderr = (
+                "perl: warning: Setting locale failed.\n"
+                "perl: warning: Falling back to the standard locale (\"C\").\n"
+            )
+            return stdout, stderr, 0
+
+    assert S.psql_rows(Split(), "x") == [
+        {"parent": "dream.carry", "child": "reverie.visual", "runs": "3"}
+    ]
+
+
+def test_psql_rows_permission_denied_still_reads_stderr_from_run_csv():
+    class Denied:
+        def run(self, sql, flags):
+            raise AssertionError("joined run() must not be the body-map path")
+
+        def run_csv(self, sql, flags):
+            return "", "ERROR:  permission denied for table vision_events\n", 3
+
+    try:
+        S.psql_rows(Denied(), "x")
+    except RuntimeError as exc:
+        assert "needs GRANT SELECT ON vision_events TO orion_readonly" in str(exc)
+    else:
+        raise AssertionError("denied read must raise")
+
+
+def test_gather_short_child_row_is_unread_and_build_does_not_see_none(tmp_path):
+    from orion.body_atlas.build import build_atlas
+    from orion.body_atlas.tests.test_build import NOW
+    from orion.body_atlas.tests.test_process_doers import CATALOG
+
+    class LocaleJunk(FakeSql):
+        def run(self, sql, flags):
+            out, code = super().run(sql, flags)
+            if code == 0 and "child_run_ids" in sql:
+                # a real unmatched child plus a locale warning parsed as a short CSV row
+                out = out + "dream.carry,ghost.workflow,1\nperl: warning: Setting locale failed.\n"
+            return out, code
+
+    body = S.gather_body(_root(tmp_path), CHANNELS, live=S.LiveReaders(sql=LocaleJunk()))
+    read = next(r for r in body.reads if "child_run_ids" in r.name)
+    assert read.status == "unread"
+    assert "short" in read.detail.lower()
+    for proc in body.processes:
+        assert all(child is not None for child, _runs in proc.children)
+        assert proc.name != "perl: warning: Setting locale failed."
+    atlas = build_atlas(CATALOG, None, now=NOW, body=body)
+    for names in atlas.unmatched.values():
+        assert all(isinstance(n, str) for n in names)
+
+
+def test_body_map_psql_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatch):
+    import subprocess
+
+    from orion.evals.model_replay import sandbox
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    seen: list[dict] = []
+
+    def fake_run(argv, **kw):
+        seen.append({"argv": list(argv), **kw})
+        return subprocess.CompletedProcess(argv, 0, stdout="BEGIN\nn\n1\nROLLBACK\n", stderr="")
+
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    monkeypatch.delenv("ORION_MESH_EDGE_PG_DSN", raising=False)
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    runner = ReadOnlyPsql()
+    assert hasattr(runner, "run_csv"), "body map needs a CSV read that keeps stderr out"
+    stdout, stderr, code = runner.run_csv("SELECT 1 AS n", ["--csv", "-q"])
+    assert code == 0
+    assert "1" in stdout
+    argv = seen[0]["argv"]
+    env = seen[0]["env"]
+    docker_lc = any(a == "LC_ALL=C.utf8" or a.endswith("LC_ALL=C.utf8") for a in argv)
+    env_lc = bool(env) and env.get("LC_ALL") == "C.utf8"
+    assert docker_lc or env_lc
+
+
 def test_scratch_rule_keeps_real_words():
     for g in ("orion_testimony", "orion_smoker", "foo_t_bar", "orion_tested_ideas"):
         assert not S.is_scratch_graph(g), g

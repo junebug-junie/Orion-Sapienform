@@ -47,11 +47,15 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     # Juniper turned one of Orion's cameras off or on: something she did to Orion's senses, not a sensor reading.
     "camera_switch",
+    # A camera answered a question Prime asked. Prime is shown it first in its next thought; this keeps it in the order it was lived.
+    "camera_answer",
     # One sitting in which Orion chose what to read, test or tell Juniper, and the weekly measure of how linked the organs were
     # (one row a week). Both were held back until the attention winner test closed on 2026-12-24.
     "choice_sitting", "integration_measure",
     # A guess of Orion's own came due: what they expected from their picture of what is going on, and what came of it.
     "expectation_result",
+    # A camera's name for somebody reached Orion in a turn, or Juniper said such a name was wrong. Rare, once per person and visit.
+    "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
 })

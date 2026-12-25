@@ -94,3 +94,10 @@ def test_payload_surface_context_is_copied_not_aliased():
     ctx = _run({"surface_context": surface})
     surface["input_modality"] = "typed"
     assert ctx["metadata"]["surface_context"]["input_modality"] == "spoken"
+
+
+@pytest.mark.parametrize("payload, left_out", [
+    ({"source": "retro_commentary"}, True), ({"chat_history_source": "retro_guest"}, True),
+    ({}, False), ({"source": "curiosity"}, False), ({"surface_context": {"surface": "retro", "player": "juniper"}}, False)])
+def test_a_turn_a_game_guest_can_read_gets_no_names_from_the_cameras(payload, left_out):
+    assert bool(_run(payload).get("leave_names_out")) is left_out

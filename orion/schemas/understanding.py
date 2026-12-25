@@ -44,7 +44,8 @@ UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "su
                                   "time_up",  # its expect_by passed, and it went unanswered twice
                                   "over_limit",  # more than MAX_CLAIMS
                                   "record_lost"]  # its guesses did 20 to 1 worse than the usual rate
-UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the two reasons the model can give
+UnderstandingDropRefusal = Literal["no_reason", "bad_reason",  # a drop needs one of the two reasons the model can give
+                                   "no_event"]  # and, when the model is shown Orion's own words, an event that shows it
 UnderstandingMissOutcome = Literal["nothing_changed", "no_valid_claims", "model_error", "capped", "skipped_presence_off"]
 UnderstandingRefusalReason = Literal[
     "unresolved_ref",  # a citation of an event that does not exist, or no citation at all
@@ -60,6 +61,8 @@ UnderstandingRefusalReason = Literal[
     "unlinked_replacement",  # says it replaces a claim, and shares no event, no result and no subject with it
     "over_limit",  # a new claim that found the picture full
     "record_lost",  # the words of a claim that already lost its record
+    "unsaid_name",  # a name from Orion's words about themself that no event it cites says
+    "from_self",  # copies Orion's words about themself, which no event it cites says (orion/understanding/self_context.py)
 ]
 
 
@@ -111,6 +114,8 @@ class UnderstandingDroppedClaimV1(_Forbid):
     detail: Optional[str] = Field(default=None, max_length=200)  # may be the model's own words: never decide by it
     # A stored claim took its place, so it is not lost, whatever the reason says. Never true for one the model ended.
     merged: bool = False
+    # What the model said shows it, of the stored events the claim did not rest on. Asked for only beside Orion's own words (step 9b).
+    event_ids: list[str] = Field(default_factory=list)
 
 
 class _RunCounts(_Forbid):

@@ -16,18 +16,20 @@ from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 from sqlalchemy import text
 
+from .camera_words import HOW, PLACES
+
 logger = logging.getLogger(__name__)
 
 NAMES_FOR = timedelta(minutes=60)
 CORRECTIONS_FOR = timedelta(hours=24)
 MAX_NAMES = 4
 MAX_CORRECTIONS = 3
-# Every camera of config/vision_frame_router.yaml that sees people (tests/test_face_names.py). A raw word never reaches the turn.
-PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the walkway", "doorbell": "at the door"}
-HOW = {"face": "from the face", "face_enlarged": "from a small face"}
+KNEW = "People your cameras knew by their face: "      # how the first line starts
+WRONG = "Names your cameras got wrong: "      # how the second line starts
 
 NAMES_SQL = text(
-    "SELECT DISTINCT ON (b.person_label, b.stream_id) b.person_label, b.stream_id, b.top_clue, b.ended_at FROM vision_visit_belief b "
+    "SELECT DISTINCT ON (b.person_label, b.stream_id) b.belief_id, b.visit_id, b.visit_kind, b.person_label, b.stream_id, b.top_clue, b.ended_at "
+    "FROM vision_visit_belief b "
     "WHERE NOT b.shadow AND b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.ended_at > CAST(:since AS timestamptz) "
     "AND b.ended_at <= CAST(:now AS timestamptz) "
     # Juniper said this one is wrong. seen_at is the belief's started_at, and a checked belief never changes.
@@ -42,6 +44,7 @@ CORRECTIONS_SQL = text(
 class FaceNames(NamedTuple):
     lines: tuple = ()
     status: str = "quiet"     # "quiet" | "unread" | "names=1 corrections=2", rows read; context.py adds " cut" when a full brief cut the line
+    told: tuple = ()          # the rows whose names are in the line (at most MAX_NAMES), as orion.schemas.situation.FaceNameToldV1 fields
 
 
 def _place(stream: str) -> str:
@@ -54,13 +57,33 @@ def _clock(at: datetime, now: datetime, tz: Any) -> str:
     return clock if at.date() == today else f"{clock} on {at.strftime('%B %-d')}"
 
 
+def newest(rows: Sequence[Mapping[str, Any]]) -> list:
+    return sorted(rows, key=lambda r: r["ended_at"], reverse=True)[:MAX_NAMES]
+
+
 def names_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Optional[str]:
-    rows = sorted(rows, key=lambda r: r["ended_at"], reverse=True)[:MAX_NAMES]
+    rows = newest(rows)
     if not rows:
         return None
-    return "People your cameras knew by their face: " + "; ".join(
+    return KNEW + "; ".join(
         f"{r['person_label']} {_place(r['stream_id'])}, last seen {_clock(r['ended_at'], now, tz)} ({HOW.get(r['top_clue'], 'from a picture')})"
         for r in rows) + "."
+
+
+def arrived(line: str, labels: Sequence[str], text_: str) -> int:
+    """How many names of ``line`` (names_line's order) are in ``text_`` with their whole entry. A full brief cuts the line at its end."""
+    lo, hi = 0, len(line)
+    while lo < hi:      # the longest start of the line that is in the text
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if line[:mid] in text_ else (lo, mid - 1)
+    at = len(KNEW)
+    for n, label in enumerate(labels):
+        start = line.find(label, at)
+        end = line.find(")", start + len(label)) if start >= 0 else -1      # an entry ends with "(from the face)"
+        if end < 0 or end >= lo:
+            return n
+        at = end + 1
+    return len(labels)
 
 
 def corrections_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Optional[str]:
@@ -69,7 +92,7 @@ def corrections_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) 
     said = [f"at {_clock(r['seen_at'], now, tz)} {_place(r['stream_id'])} your cameras took somebody for {r['said_label']}. Juniper says it was "
             + (r["true_label"] if r["true_label"] else "somebody else") for r in rows[:MAX_CORRECTIONS]]
     more = len(rows) - len(said)
-    return ("Names your cameras got wrong: " + "; ".join(said) + (f"; and {more} more" if more > 0 else "")
+    return (WRONG + "; ".join(said) + (f"; and {more} more" if more > 0 else "")
             + ". What you remember from those moments may carry the wrong name.")
 
 
@@ -84,4 +107,6 @@ def fetch_face_names(engine: Any, *, now: datetime, tz: Any) -> FaceNames:
         logger.warning("situation_face_names_read_failed err=%s", exc)
         return FaceNames(status="unread")
     lines = tuple(x for x in (names_line(names, now, tz), corrections_line(wrong, now, tz)) if x)
-    return FaceNames(lines, f"names={len(names)} corrections={len(wrong)}" if lines else "quiet")
+    told = tuple({"belief_id": r["belief_id"], "visit_id": r["visit_id"], "visit_kind": r["visit_kind"], "person_label": r["person_label"], "stream_id": r["stream_id"],
+                  "top_clue": r["top_clue"], "last_seen_at": r["ended_at"]} for r in newest(names))
+    return FaceNames(lines, f"names={len(names)} corrections={len(wrong)}" if lines else "quiet", told)

@@ -20,6 +20,12 @@ Loop (one thread; the outbox pump runs on a second thread):
    effort), then the same gate. RC drives inside an armed session are stored
    as demonstrations. Lease and demonstration facts live in app/session.py.
 
+7. Free roam (spec 2026-12-25): inside a roam window Juniper opens from the Hub
+   panel, the roam driver (app/roam.py) sends a motor line about four times a
+   second from the camera reflex. This file only wires it in: the listeners,
+   one tick per step, and the serial facts it needs. The single-command path
+   above is unchanged for a session armed at the car.
+
 Nothing here retries motion. A lost link fails the in-flight command; the
 firmware session check refuses anything formed before a reboot anyway.
 """
@@ -49,14 +55,15 @@ from app.bus import (
 from app.motion_gate import TELEMETRY_FRESH_S, Admission, GateView, MotionRequest, admit
 from app.motion_table import command_for
 from app.retina_link import PIN_TIMEOUT_S, RetinaLink, interpret_witness
+from app.roam import OPERATOR_REQUEST_CHANNEL, ROAM_REQUEST_CHANNEL, RoamConfig, RoamDriver
 from app.session import (
     DEFAULT_MINUTES, DEFAULT_MOVES, DEMO_QUIET_S, ENDED_BY_OPERATOR, LABEL_TTL_S, MIN_GAP_S, RC_DEMO_REASON,
-    RC_PROOF_WINDOW_S, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, Demo, Lease, SessionConfig, clean_who,
-    ended_refusal_word, new_lease,
+    RC_PROOF_WINDOW_S, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_MIN_GAP_S, Demo, Lease, SessionConfig,
+    clean_who, ended_refusal_word, new_lease,
 )
 from app.serial_protocol import (
-    BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello, format_motor_v2,
-    format_stop, parse_line,
+    MAX_TTL_MS, MIN_TTL_MS, BootBanner, HelloReply, MotorAck, MotorNak, Telemetry, format_hello,
+    format_motor_v2, format_stop, parse_line, speed_cap_for,
 )
 from app.store import HEARTBEAT_MAX_AGE_S, BodyStore
 from app.transport import Transport
@@ -76,6 +83,8 @@ BOOT_WAIT_S = 2.5        # Uno resets when the port opens; boot line follows
 HELLO_RETRY_S = 1.0
 ACK_TIMEOUT_S = 0.3
 SETTLE_AFTER_TTL_S = 0.4
+# A jog longer than one motor line: the next line is written this long before the one running ends.
+JOG_RESEND_LEAD_S = 0.35
 REOPEN_BACKOFF_S = 2.0
 NETWORK_UP_WINDOW_S = 15.0
 CLIENT_IDLE_S = 5.0
@@ -114,6 +123,10 @@ class Pending:
     session_id: Optional[str] = None
     human_label: Optional[str] = None
     label_by: Optional[str] = None
+    # A jog from the Hub panel (free roam spec): the motor line is written again, with a new seq and no
+    # stop between, until hold_until. resends counts those extra lines.
+    hold_until: Optional[float] = None
+    resends: int = 0
 
 
 class Runtime:
@@ -125,6 +138,7 @@ class Runtime:
         retina: Optional[RetinaLink] = None, proc_asound_root: Optional[str] = None,
         session_config: Optional[SessionConfig] = None,
         request_listener: Optional[RequestListener] = None,
+        roam_config: Optional[RoamConfig] = None,
     ) -> None:
         self.t = transport
         self.store = store
@@ -175,6 +189,9 @@ class Runtime:
         self._requests: queue.Queue = queue.Queue(maxsize=REQUEST_QUEUE_MAX)
         self.requests_dropped = 0
         self.requests_bad = 0
+        # Free roam (app/roam.py): the window lease ops, the roam loop, its requests and its status lines.
+        self.roam = RoamDriver(self, roam_config)
+        self.roam_listeners: list[RequestListener] = []
         self._restore_session()
 
     # ------------------------------------------------------------------ link
@@ -249,6 +266,7 @@ class Runtime:
                         self._finish("failed", "uno_session_changed")
                 self._next_hello = now_m  # re-open the new session promptly
             self._track_pending(p)
+            self.roam.on_telemetry(p)  # mode=rc, estop or a fault ends a roam
         elif isinstance(p, BootBanner):
             log(f"uno boot {p.version} proto={p.proto} session={p.session} reset={p.reset}")
             self.tracker.on_boot(p, now_w)
@@ -264,14 +282,19 @@ class Runtime:
             log(f"uno session open {p.session} fw={p.fw} fault={p.fault} estop={p.estop}")
         elif isinstance(p, MotorAck):
             pd = self.pending
-            if pd and p.cmd_id == pd.cmd_id and p.seq == pd.seq:
+            if self.roam.on_ack(p):
+                pass
+            elif pd and p.cmd_id == pd.cmd_id and p.seq == pd.seq:
                 pd.acked = True
                 pd.ack_mono = now_m
                 self.tracker.last_ack_rtt_ms = round((now_m - pd.sent_mono) * 1000, 1)
-                self._outcome(pd, "accepted", "uno ack")
+                if pd.resends == 0:
+                    self._outcome(pd, "accepted", "uno ack")
         elif isinstance(p, MotorNak):
             pd = self.pending
-            if pd and p.cmd_id == pd.cmd_id:
+            if self.roam.on_nak(p):
+                pass
+            elif pd and p.cmd_id == pd.cmd_id:
                 self._finish("rejected", f"uno_nak:{p.reason}")
         elif isinstance(p, str) and p.startswith("err"):
             log(f"uno {p}")
@@ -293,15 +316,22 @@ class Runtime:
                 self._pin(pd.req.action_id, pd.applied_wall, "orion", pd.req.ttl_ms)
 
     # --------------------------------------------------------------- motion
+    def speed_cap(self) -> int:
+        """The speed cap of the firmware on the car, from the hello reply: 255 on v2.1, 120 on v2.0 or
+        before a hello. Nothing above it is ever written to the port."""
+        return speed_cap_for(self.tracker.hello.fw if self.tracker.hello else None)
+
     def gate_view(self, req: MotionRequest) -> GateView:
         tr = self.tracker
         t = tr.telemetry
         return GateView(
             link_ready=tr.link_open and tr.link_ready, proto=tr.proto,
             telemetry_age_s=tr.telemetry_age(self.mono()), uno_mode=t.mode if t else None,
-            uno_fault=t.fault if t else 0, busy=self.pending is not None,
+            # A running roam owns the motors: a single move or a jog waits for it to end.
+            uno_fault=t.fault if t else 0, busy=self.pending is not None or self.roam.active,
             prior_status=self.store.action_status(req.action_id),
             orion_lease_live=self._lease_live_for(req.orion_lease_id),
+            window_live=self.roam.window() is not None, speed_cap=self.speed_cap(),
         )
 
     def _lease_live_for(self, lease_id: Optional[str]) -> bool:
@@ -345,8 +375,11 @@ class Runtime:
             # Juniper's label is for the next RC drive or nudge only (spec 6.4). A refused nudge keeps it.
             pd.human_label, pd.label_by = self._label
             self._label = None
-        log(f"motion send action_id={req.action_id} seq={seq} cmd={cmd_id} l={req.left} r={req.right} ttl={req.ttl_ms}")
-        self._send(format_motor_v2(session, seq, cmd_id, req.left, req.right, req.ttl_ms))
+        if req.total_ms is not None and req.total_ms > req.ttl_ms:
+            pd.hold_until = pd.sent_mono + req.total_ms / 1000.0
+        log(f"motion send action_id={req.action_id} seq={seq} cmd={cmd_id} l={req.left} r={req.right} ttl={req.ttl_ms}"
+            + (f" total_ms={req.total_ms}" if req.total_ms else ""))
+        self._send(format_motor_v2(session, seq, cmd_id, req.left, req.right, req.ttl_ms, max_speed=self.speed_cap()))
         return adm
 
     def _pending_housekeeping(self) -> None:
@@ -354,6 +387,18 @@ class Runtime:
         if pd is None:
             return
         now = self.mono()
+        if (pd.hold_until is not None and pd.acked and pd.applied is not None
+                and pd.hold_until - now >= MIN_TTL_MS / 1000.0
+                and pd.hold_until > pd.sent_mono + pd.ttl_s + 0.05     # the line running does not reach the end
+                and now - pd.sent_mono >= pd.ttl_s - JOG_RESEND_LEAD_S):
+            # A jog still has time to run: write the line again before the running one ends. A new seq,
+            # the same cmd_id, no stop between, so the wheels keep turning. Its ack is awaited like the first.
+            ttl_ms = int(min(MAX_TTL_MS, round((pd.hold_until - now) * 1000)))
+            pd.seq, self.next_seq = self.next_seq, self.next_seq + 1
+            pd.sent_mono, pd.ttl_s, pd.acked, pd.resends = now, ttl_ms / 1000.0, False, pd.resends + 1
+            self._send(format_motor_v2(pd.session, pd.seq, pd.cmd_id, pd.req.left, pd.req.right, ttl_ms,
+                                       max_speed=self.speed_cap()))
+            return
         if not pd.acked and now - pd.sent_mono > ACK_TIMEOUT_S:
             self._finish("failed", "no_ack_from_uno")
         elif now - pd.sent_mono > pd.ttl_s + SETTLE_AFTER_TTL_S:
@@ -534,6 +579,9 @@ class Runtime:
         ev = [f"who:{req.who}", f"source:{req.source}"]
         if pd:
             ev += [f"uno_session:{pd.session}", f"seq:{pd.seq}"]
+        if req.via_window:
+            # A jog from the Hub panel: nobody at the car, the open roam window allowed it.
+            ev.append("via:roam_window")
         extra: dict = {}
         if req.source == "orion":
             # Phase 6: Orion's reason and the lease id ride every outcome row of the action.
@@ -560,7 +608,8 @@ class Runtime:
             # Phase 4 typed copies of the evidence_refs strings. who is self-declared (issue #4511).
             # motion_observed comes only from the camera witness: the Uno ack is not motion.
             source=req.source, who=req.who,
-            requested_left=req.left, requested_right=req.right, requested_ttl_ms=req.ttl_ms,
+            # A jog's requested length is its whole length, not the length of one motor line.
+            requested_left=req.left, requested_right=req.right, requested_ttl_ms=req.total_ms or req.ttl_ms,
             uno_session=pd.session if pd else None, seq=pd.seq if pd else None,
             applied_at=_ts(pd.applied_wall) if pd and pd.applied_wall is not None and applied else None,
             **({} if witness is None else
@@ -597,6 +646,7 @@ class Runtime:
             self._sync_session()
             log(f"session ended lease={ls.lease_id} reason=runtime_restart (was {prev} before the restart)")
             self._publish_session_ended(ls, prev)
+        self.roam.close_cut_roam()
 
     def arm_session(self, *, who: object, minutes: int, moves: int, i_am_present: bool) -> dict:
         """Control-socket op "arm": mint a lease in pending_rc_proof. It goes live only on the RC proof."""
@@ -652,6 +702,7 @@ class Runtime:
         self._sync_session()
         log(f"session ended lease={ls.lease_id} reason={reason} moves={ls.moves_used}/{ls.moves_max}")
         self._publish_session_ended(ls, prev)
+        self.roam.on_lease_ended(reason)  # a roam does not outlive its window
         return True
 
     def _publish_session_ended(self, ls: Lease, prev_status: str) -> None:
@@ -742,6 +793,11 @@ class Runtime:
             return
         if self.pending is not None and self.pending.req.source == "orion":
             return  # a move in flight (at most 1 s) reaches its outcome first; _after_orion_move decides then
+        if ls.is_window:
+            # A roam window's budget is its time: no move count, no idle end (free roam spec).
+            if now >= ls.expires_mono:
+                self.end_session("expired")
+            return
         if ls.moves_used >= ls.moves_max:
             self.end_session("moves_used")
         elif now >= ls.expires_mono:
@@ -754,6 +810,12 @@ class Runtime:
         whose motion nobody observed (motion_observed NULL) never ends the lease."""
         ls = self.lease
         if ls is None or ls.status != "live":
+            return
+        if ls.is_window:
+            # A roam window stays open through a failed move or a takeover: closing it is Juniper's call,
+            # from the panel. E_STOP, a lost link and a new Uno session still end it (telemetry rules).
+            if status == "interrupted_manual_takeover":
+                ls.orion_hold = "rc_takeover"   # the remote took a move of Orion's: the next one waits for her
             return
         if status in ("failed", "timeout"):
             self.end_session(f"trouble:{status}")
@@ -786,7 +848,7 @@ class Runtime:
         self.tracker.rc_teach = True
         log(f"rc demonstration started action_id={d.action_id} kind={d.kind} label={d.human_label or '-'}")
         self._pin(d.action_id, now_w, "rc", None)
-        if takeover:
+        if takeover and not ls.is_window:
             # RC during an Orion move, or within TAKEOVER_WINDOW_S after one: Juniper took over.
             self.end_session("rc_takeover")
 
@@ -935,6 +997,25 @@ class Runtime:
             return self._refuse_admission(req, "lease_expired")
         if ls.moves_used >= ls.moves_max:
             return self._refuse_admission(req, "lease_moves_used")
+        if ls.is_window:
+            # A roam window (free roam spec): no RC freshness rule, and 1 s between Orion's moves. The
+            # 3 s after a mode=rc line stays, so no move starts inside an RC drive's after-frame wait.
+            wait = 0.0
+            if self._orion_last_end_mono is not None:
+                wait = WINDOW_MIN_GAP_S - (now_m - self._orion_last_end_mono)
+            if ls.last_rc_mono is not None:
+                wait = max(wait, MIN_GAP_S - (now_m - ls.last_rc_mono))
+            if wait > 0:
+                return self._refuse_admission(req, "too_soon", retry_after_s=round(max(0.1, wait), 1))
+            if ls.orion_hold:
+                # Juniper stopped the car by hand (STOP or the remote). Orion's single moves wait, like
+                # a roam start, until she starts a roam, jogs, or opens a new window.
+                return self._refuse_admission(req, f"held_after_{ls.orion_hold}")
+            # Effort: the window's speed ceiling is the limit, not the witness calibration.
+            if max(abs(left), abs(right)) > int(ls.speed_ceiling or 0):
+                return self._refuse_admission(req, "above_speed_ceiling")
+            adm = self.request_motion(req)
+            return "admitted" if adm.ok else f"gate:{adm.reason}"
         if ls.last_rc_mono is None or now_m - ls.last_rc_mono > self.cfg.rc_fresh_s:
             # Juniper moves the sticks once; the gap then runs from the end of that stick move.
             return self._refuse_admission(req, "rc_proof_stale", retry_after_s=MIN_GAP_S)
@@ -1163,7 +1244,13 @@ class Runtime:
                             "rejects_received": self.rejects_received,
                             # Phase 6: the label waiting for the next RC drive or nudge (None: none set).
                             "session_label": (self._pending_label() or (None,))[0],
-                            "orion_command_enabled": self.cfg.enabled})
+                            "orion_command_enabled": self.cfg.enabled,
+                            # Free roam: the switch, the firmware speed cap and the roam's own status.
+                            "roam_enabled": self.roam.cfg.enabled, "speed_cap": self.speed_cap(),
+                            "roam": self.roam.status().model_dump(mode="json")})
+            return
+        if op == "roam":
+            self._reply(c, self.roam.control(msg))
             return
         if op in ("arm", "end", "label"):
             self._reply(c, self._session_op(op, msg))
@@ -1229,6 +1316,7 @@ class Runtime:
         self._pending_housekeeping()
         self._session_housekeeping()
         self._drain_requests()
+        self.roam.tick()
         self._serve_control()
         self._publish_cadence()
 
@@ -1244,17 +1332,24 @@ class Runtime:
         th.start()
         ack_th = self.ack_listener.start(stop) if (self.ack_listener and self.require_ack) else None
         req_th = self.request_listener.start(stop) if self.request_listener is not None else None
+        # Free roam: Juniper's panel requests and the roam requests. Like Orion's move requests, a
+        # listener thread only puts the message in the roam inbox; the control loop decides.
+        for extra in self.roam_listeners:
+            extra.start(stop)
+        self.roam.out.start(stop)
         if self.retina is not None:
             self.retina.start(stop)
         log(f"run bus={'on' if self.pub.enabled else 'OFF (ORION_BUS_URL empty)'} node={self.tracker.node} "
             f"durable_ack={'on' if self.require_ack else 'off'} "
-            f"orion_command={'on' if self.cfg.enabled else 'OFF (ORION_BODY_ORION_COMMAND_ENABLED=0: arm refused)'}")
+            f"orion_command={'on' if self.cfg.enabled else 'OFF (ORION_BODY_ORION_COMMAND_ENABLED=0: arm refused)'} "
+            f"roam={'on' if self.roam.cfg.enabled else 'OFF (ORION_BODY_ROAM_ENABLED=0: window and roam refused)'}")
         try:
             while not stop.is_set():
                 try:
                     self.step()
                 except Exception as exc:  # noqa: BLE001 - one bad step must not end the body loop
                     log(f"step error (loop continues): {exc!r}")
+                    self.roam.end("fault", detail=f"runtime_error: {type(exc).__name__}")
                     if self.pending:
                         self._finish("failed", f"runtime_error: {type(exc).__name__}")
                     stop.wait(0.2)

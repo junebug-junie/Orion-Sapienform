@@ -12,6 +12,7 @@ from orion.cognition.skill_markers import (
     BODY_ROAM_SKILL_MARKER,
     HOST_MUTATING_SKILL_MARKERS,
     COMMISSION_LOOK_SKILL_MARKER,
+    PRIME_LOOK_SKILL_MARKER,
     COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
     MESH_REST_SKILL_MARKER,
@@ -70,6 +71,9 @@ def _family_for_skill(skill_id: str) -> str:
         return "runtime_housekeeping"
     if "nvidia_smi" in sid or "gpu.nvidia" in sid:
         return "gpu_presence"
+    # Its own family, above the family of all cameras: the capability bridge takes the first skill of a family.
+    if PRIME_LOOK_SKILL_MARKER in sid:
+        return "prime_look"
     if "skills.perception." in sid or ("perception" in sid and "look_at_camera" in sid):
         return "perception"
     # Its own family: the default below is the capability bridge's default family.

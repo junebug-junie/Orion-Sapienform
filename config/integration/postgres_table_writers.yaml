@@ -349,6 +349,8 @@ services:
     - public.chat_history_log
     - public.chat_turn_path
     - public.closet_env_sample
+    # read by temporal_self's name_told. orion/prime/intention_sources/turn_promise.py is reached too, and only Hub runs it.
+    - public.cockpit_turn_sighting
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
     - public.curiosity_offer_decisions
@@ -414,6 +416,7 @@ services:
     - public.reverie_visual_chain
     - public.scout_look
     - public.self_concept_history
+    - public.self_now_sitting
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema
@@ -445,9 +448,6 @@ services:
     - table: public.attention_win_offered
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: the same reach. Only Hub reads the offered win, when it orders the carry.
-    - table: public.cockpit_turn_sighting
-      at: orion/prime/intention_sources/turn_promise.py:FETCH_SQL
-      why: the same reach. Only Hub reads which kind of turn made a promise, when it orders the carry.
     tables:
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -1050,6 +1050,7 @@ services:
     - orion_scope.vision_individual_pair_verdict
     - orion_scope.vision_naming_answer
     - orion_scope.vision_visit_belief
+    - orion_scope.want_act_reach
     - public.aitown_chat_history_log
     - public.attention_salience_trace
     - public.attention_win_offered

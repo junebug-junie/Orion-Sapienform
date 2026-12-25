@@ -552,6 +552,13 @@ def test_a_claim_that_lost_its_record_leaves_with_its_words():
     assert new.dropped[0].claim_id == prev[1].claim_id and new.claims[0].claim_text.startswith("The fan is late")
 
 
+def test_lost_words_cannot_take_a_good_claim_out_by_replacing_it():
+    lost, good = "Orion wants a louder workshop.", picture(C(TEXT, ("a",)))
+    got = verify([C(lost, ("a",), carried_from_claim_id=good[0].claim_id)], version_id="v2", events=EVENTS, bodies=BODIES, concern_ids=(),
+                 previous=good, as_of=NOW, lost_texts={lost})
+    assert got.outcome == "nothing_changed" and got.refused_claims_by_reason == {"record_lost": 1}
+
+
 def test_a_replacement_needs_a_link_and_the_old_claim_stands_without_one():
     """The made-up twin of 2026-12-24: two replacements about something else are refused, the one about the same forecast is stored."""
     forecast = {i: ev(i, "prediction_surprise", f"the shelf was {w}", series_id="shelf.temp") for i, w in (("f1", "cool"), ("f2", "warm"))}

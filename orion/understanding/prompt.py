@@ -527,6 +527,9 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         if not fresh and not drops and not new_times:
             return ParsedReply(candidates=None, unread=unread, copied=copied, answers=answers)
         standing = list(shown.previous.values())
+    elif (answers or new_times) and not (keep or copies or fresh or root.get("dropped")):
+        # It answered what it was asked and said nothing about the picture. Reading that as the whole picture would empty it.
+        standing = list(shown.previous.values())
     else:
         standing = list({c.claim_id: c for c in (*keep, *copies)}.values())
     kept = [as_candidate(c) for c in standing if c.claim_id not in gone]
@@ -536,7 +539,15 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     asked = shown.due | {m.claim_id for m in shown.misses.values()}
     named = {c.carried_from_claim_id for c in kept}
     kept += [as_candidate(c) for c in shown.previous.values() if c.claim_id in asked - gone - named]
-    kept = [replace(c, expect_by=new_times[c.carried_from_claim_id]) if c.carried_from_claim_id in new_times else c for c in kept]
+    was = {c.claim_id: c for c in shown.previous.values()}
+
+    def on_time(c: CandidateClaim) -> CandidateClaim:
+        """With its new time. Also a claim written out again with a new link, unless it brought a time of its own; new words did not get it."""
+        old = was.get(c.carried_from_claim_id or "")
+        moved = old is not None and old.claim_id in new_times and (c.text, c.expect_by) == (old.claim_text, old.expect_by)
+        return replace(c, expect_by=new_times[old.claim_id]) if moved else c
+
+    kept, fresh = [on_time(c) for c in kept], [on_time(c) for c in fresh]
     return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()), unread=unread, copied=copied, answers=answers)
 
 

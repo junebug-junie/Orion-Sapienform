@@ -8,6 +8,7 @@ import pytest
 from orion.expecting.misses import Miss, answer_rows, big, miss_lines, records, waiting
 from orion.expecting.score import WAKE_LINE, wake_line
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
+from orion.understanding.gather import GatheredEvent
 from orion.understanding.prompt import build_prompt, parse_reply
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
@@ -106,6 +107,33 @@ def test_answers_are_read_and_a_drop_by_answer_leaves_the_picture():
     assert drop.candidates == () and [(d.claim_id, d.reason) for d in drop.drops] == [("uc_1", "contradicted")] and "The kite is down." in drop.drops[0].detail
     bad = parse_reply(json.dumps({"answers": [{"miss": "M7", "answer": "bad_luck"}, {"miss": "M1", "answer": "maybe"}], "keep": ["P1"]}), inputs)
     assert bad.answers == {} and bad.unread == 2
+
+
+def two_claims(misses, **first_kw):
+    cite = UnderstandingCitationV1(event_id="ev-a", source_kind="prime_thought", occurred_at=NOW - HOUR, label="the kite again")
+    previous = [UnderstandingClaimV1(claim_id="uc_1", claim_text=TEXT, citations=[cite], **first_kw),
+                UnderstandingClaimV1(claim_id="uc_2", claim_text="The workshop is quiet this week.", citations=[cite])]
+    return build_prompt([GatheredEvent("ev-b", "prime_thought", "prime", NOW - HOUR, "a string was found")], as_of=NOW, previous=previous,
+                        misses=misses, standing={"ev-a": "the kite again"})
+
+
+@pytest.mark.parametrize("empty", [{}, {"keep": [], "claims": [], "dropped": []}])
+def test_a_reply_that_only_answers_what_it_was_asked_empties_nothing(empty):
+    def after(answer):
+        got = parse_reply(json.dumps({**empty, "answers": [{"miss": "M1", "why": "She was out.", "answer": answer}]}), two_claims([shown()]))
+        return [c.carried_from_claim_id for c in got.candidates]
+    assert after("bad_luck") == ["uc_1", "uc_2"] and after("dropped") == ["uc_2"]
+    late = two_claims([], expects="She asks.", expect_by=NOW - HOUR)
+    moved = parse_reply(json.dumps({**empty, "new_times": [{"claim": "P1", "within_hours": 24}]}), late)
+    assert [(c.carried_from_claim_id, c.expect_by) for c in moved.candidates] == [("uc_1", NOW + 24 * HOUR), ("uc_2", None)]
+
+
+def test_a_new_time_also_reaches_the_claim_when_it_is_written_out_again_with_a_new_event():
+    late = two_claims([], expects="She asks.", expect_by=NOW - HOUR)
+    new = next(handle for handle, event in late.events.items() if event == "ev-b")
+    got = parse_reply(json.dumps({"keep": ["P2"], "claims": [{"text": TEXT, "evidence": [new]}], "new_times": [{"claim": "P1", "within_hours": 24}]}), late)
+    first = next(c for c in got.candidates if c.carried_from_claim_id == "uc_1")
+    assert "ev-b" in first.event_ids and first.expect_by == NOW + 24 * HOUR
 
 
 def test_a_claim_whose_time_is_up_is_asked_about_and_can_get_a_new_time():

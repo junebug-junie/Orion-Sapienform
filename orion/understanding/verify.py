@@ -235,8 +235,8 @@ def verify(
             return "empty_claim"
         if len(text) > CLAIM_TEXT_MAX:
             return "too_long"
-        if not olds and text in lost_texts:
-            return "record_lost"  # before it can take the place of a good claim on the same events
+        if text in lost_texts and not (olds and olds[0].claim_text == text):
+            return "record_lost"  # before it can take the place of a good claim, on the same events or by name
         cites: list[UnderstandingCitationV1] = []
         texts: list[str] = []
         problems: list[str] = []

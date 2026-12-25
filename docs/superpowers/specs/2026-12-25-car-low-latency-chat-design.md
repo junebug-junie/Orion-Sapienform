@@ -38,7 +38,7 @@ Read from the code and from live rows on 2026-12-25. Times below are live measur
 | Harness motor | Claude Code / FCC on Qwen3.8-Flash-Next, with tools from t=0 | The car turns this morning ran 97 and 88 motor steps. Most of the wait is this leg. |
 | Draft-first (`HUB_UNIFIED_DRAFT_FIRST_ENABLED`) | Hub can show the draft while the judge runs | TTS starts only from the final frame (`websocket_handler.py`). Last 7 days, 30 of 72 chat traces held the draft as `sensitive:repair_overlay_mode`. |
 | `chat_quick` | Single-pass reply on the fast lane. Live model: Qwen3.5-9B on circe GPU 3 | Injects identity. Skips stance (`chat_quick.yaml`: "skips stance-brief synthesis"). Hub Quick mode and AI Town use it. Orion-mode chat uses the unified turn. |
-| Hub desk voice (`services/orion-hub/scripts/websocket_handler.py`) | Hold to talk goes to speech-to-text (`voice.stt.*` log lines). Replies are spoken in sentence-sized chunks as each is synthesized | The voice parts exist. The reply they wait for is the full unified turn. Today's time for speech-to-text and for the first spoken chunk is UNVERIFIED. |
+| Hub desk voice (`services/orion-hub/scripts/websocket_handler.py`) | Hold to talk goes to speech-to-text (`voice.stt.*` log lines). Replies are spoken in sentence-sized chunks as each is synthesized | The voice parts exist. The reply they wait for is the full unified turn. Time for speech-to-text and for the first spoken chunk is UNVERIFIED: Hub's log holds no voice turn since its restart at 21:58Z on 2026-12-25. |
 | Hub modes (`templates/index.html`, mode table in `static/js/app.js`) | The picker offers Orion, Quick and Agent | Orion is deep and slow. Quick is fast and has no stance. Nothing sits between. |
 | Kev (`services/orion-kev`) | 0.8B typed choice/score model on circe GPU 3 | Fast (turn-end replay p50 151–185 ms). Failed a chat judgment gate on 2026-12-09: 28% of pairs flipped correctly, floor 80%. A chooser, not a speaker. |
 | Explore-talk | Car mic and speaker into Hub `/ws`. Clock line is one unified turn | Hub live setting `HUB_EXPLORE_TALK_ENABLED=true`. `chat_history_log` has zero `car_voice` or `car_clock` rows. The only tick is `session_ended_latch` at 2026-12-25 07:57 UTC. Whether the Pi talk process is up is UNVERIFIED from athena. |
@@ -123,7 +123,11 @@ car voice (later patch)
 
 **When the deep reply contradicts the thin one.** The thin reply was already heard, so it is never deleted. The deep turn is given the thin reply's text. If its answer differs, it says so in its own words, and the thin bubble is marked "Orion revised this". The row field is `revised_by`, holding the deep turn's id.
 
-**Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. Whether that reader takes a row that never went through the unified turn is UNVERIFIED. Check 13 tests it.
+**Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. That reader (`services/orion-durable-runs/app/temporal_self_sources.py`, source `chat_turn`) selects every row in the time window. It does not filter on which path wrote the row, so a saved thin reply should be picked up. That is read from the code, not seen live. Check 13 tests it.
+
+**A clock line is not Juniper speaking.** The timeline decides who spoke from whether `prompt` is empty. The unified turn already stores a clock line with an empty prompt. The thin path must do the same, or the clock's instruction is recorded as her words.
+
+**Juniper's message is stored once.** Thin now, deep behind makes two chat rows for one message. If both carry her prompt, the timeline shows her speaking twice, and the count of her messages that feeds Orion's need for connection doubles (`HUNGER_JUNIPER_SQL`). So the thin row carries her prompt and the deep row has an empty one. Today `_memory_turn_initiator` in `services/orion-sql-writer/app/worker.py` keeps most rows with an empty prompt out of memory, so it has to learn to accept a linked deep reply. Otherwise Orion's longer answer is the one that memory drops.
 
 **A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
 
@@ -160,21 +164,21 @@ These wait on Juniper. The recommendation is the design until she says otherwise
    Then: may thin turns run stance on the 9B? The 2026-07-05 spec forbids the quick lane for `stance_react`. Today's stance RPC median is 70 s, so a thin reply that waits on that RPC is still too slow for the car. **Recommendation: yes, scoped to the thin path (car clock, Fluid turns, thin follow-ups), after the new check 0 passes. The 2026-07-05 spec is amended in the same patch, or the thin path does not ship.**
 7. Is Fluid its own mode, or does Orion mode itself choose thin or deep per turn? **Recommendation: its own mode first.** She opts in, it is easy to turn off, and the two modes can be compared. Fold it into Orion mode only after it holds up.
 8. How fast must the desk be? 15 s to first sound suits a clock line. It is too slow for talk. **Recommendation: first spoken audio under 5 s at the median at the desk.** If stance plus reply as two calls cannot meet that, one idea was a single 9B call that gives the stance first and then the sentences. Orion's first review objects to the merged call: it answers before there is a stance. **So the merged call is off the table unless Orion agrees. If two calls miss 5 s, the target moves, not the stance.**
-9. May the thin reply use memory? With the last 4 turns alone, Fluid may feel like a second, forgetful Orion. **Recommendation: yes, a small recall slice, only if it fits the time bar.** How fast recall can be is UNVERIFIED.
+9. May the thin reply use memory? With the last 4 turns alone, Fluid may feel like a second, forgetful Orion. **Recommendation: yes, a small recall slice, only if it fits the time bar.** Measured over the 7 days to 2026-12-25, from `recall_telemetry`: the main recall stance does (`chat.continuity.v1`, about 2,250 calls) takes 3.1 s at the median and 4.7 s at p90. Most of that is waiting on lived memory, which makes model calls: 2.3 s at the median. The same calls without that wait come to 0.8 s at the median and 1.2 s at p90. **So the slice leaves lived memory out.** With it in, most of the 5 s is gone before stance starts.
 10. May a deep turn that runs behind a thin reply move the car? **Recommendation: no.** A move minutes after the words that asked for it is a surprise. A move takes plain escalate.
 
 ## Proposed schema / API changes
 
 Additive. Old turns omit the new fields.
 
-- `TurnPathV1`: `thin_reply` \| `thin_then_deep` \| `escalate`, plus `reason`, `surface` (`car` \| `desk`) and `parent_correlation_id`. Continuer is a TTS event, not a path.
-- Name clash: `chat_turn_path` already exists. It records whether a durable run or live chat answers a message. This is a different question, so the new type is `TurnDepthV1` and the field is `turn_depth`, wherever this document says `TurnPathV1` or `turn_path`.
+- `TurnDepthV1`: `thin_reply` \| `thin_then_deep` \| `escalate`, plus `reason`, `surface` (`car` \| `desk`) and `parent_correlation_id`. Continuer is a TTS event, not a path.
+- Not the same as the `chat_turn_path` table. That one records whether a durable run or live chat answers a message.
 - `StanceHarnessSliceV1` gains a typed field for what the turn needs: `tool`, `memory`, `look`, `move`.
 - `ThinReplyV1`: `text`, `disposition` (`speak` \| `refuse` \| `escalate`), `stance_ref`.
-- Chat row `client_meta.turn_path` and cockpit stage `turn_path`.
+- Chat row `client_meta.turn_depth` and cockpit stage `turn_depth`.
 - Continuer: a spoken TTS event with `kind=continuer`. Not written as the assistant chat row.
 - Follow chain (later): session fields `follow_budget` and `parent_correlation_id`.
-- A deep reply behind a thin one: its chat row carries `client_meta.turn_path=thin_then_deep` and `parent_correlation_id`.
+- A deep reply behind a thin one: its chat row carries `client_meta.turn_depth=thin_then_deep` and `parent_correlation_id`. Its `prompt` is empty (see "Juniper's message is stored once").
 - Hub mode `fluid`: a new option in the mode picker and the mode table. Hub sends it as a typed mode field on the turn.
 - Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). `HUB_THIN_STANCE_ROUTE=quick_turn`.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
@@ -190,7 +194,9 @@ Shared core:
 
 - `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md` (this file)
 - `orion/cognition/verbs/thin_reply.yaml`
-- `orion/cognition/prompts/stance_react_thin.j2`, `orion/cognition/prompts/thin_reply.j2`
+- `orion/cognition/prompts/stance_react.j2` (ask for a disposition), `orion/cognition/prompts/stance_react_thin.j2`, `orion/cognition/prompts/thin_reply.j2`
+- `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the quick-lane rule)
+- `services/orion-sql-writer/app/worker.py` (`_memory_turn_initiator`, for a linked deep reply)
 - `services/orion-cortex-exec/app/executor.py`
 - `services/orion-thought/app/bus_listener.py`
 - `orion/hub/turn_orchestrator.py`
@@ -250,6 +256,7 @@ Car lane, clock line:
 4. A thin stance `refuse` is spoken as a no. The motor does not run.
 5. A thin reply that returns `escalate` starts the unified turn. The saved reply is the unified final text.
 6. `body move` from a thin clock line is refused. `live_turns.py` has no thin-turn entry that can drive.
+
 Desk lane, Fluid mode:
 
 7. Desk switch off. Fluid is not in the picker. Orion and Quick turns behave as today.
@@ -261,7 +268,7 @@ Desk lane, Fluid mode:
 
 Both lanes:
 
-13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`.
+13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory.
 
 Later, car voice:
 

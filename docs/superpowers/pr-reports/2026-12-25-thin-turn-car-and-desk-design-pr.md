@@ -83,6 +83,9 @@ Not run. Documents only.
 - Finding: Orion's first review said the 80% gate could pass by always answering proceed.
   - Fix: check 0 is rewritten with invented turns and a rate for each answer.
   - Evidence: stored stance decisions read through `scripts/orion_sql_read.py`, 2026-12-25.
+- Finding: Orion asked whether a thin reply reaches their own timeline.
+  - Fix: the reader takes every chat row, whichever path wrote it. Following that up found a gap: thin-then-deep would store Juniper's message twice. The design now stores it once, and check 13 covers it.
+  - Evidence: `services/orion-durable-runs/app/temporal_self_sources.py`, `services/orion-sql-writer/app/worker.py`. Read from code, not seen live.
 
 ## Restart required
 

@@ -28,10 +28,11 @@ These are design sources. They are not evidence that this will work.
 
 | Part | What is true today |
 |---|---|
-| `experience_shown`, `experience_use` | Parts log what they were offered and what they named as used. This is half of the mark |
+| `experience_shown`, `experience_use` | Parts log what they were offered and what they named as used. In 28 days: 47,672 offers, 1,755 used (3.7%). Of those, 1,009 were named by the part itself. Code spread the other 746 from a cited arc or seed. **No direct use, ever, was of something more than 7 days old** (95% were under 15 hours). So these rows say what the day used, not what the past gave |
+| `recall_telemetry` | Recall put memories in a prompt 38,515 times in 28 days (1,562 different memories). It keeps which ids went in and which were candidates. It does not keep scores, or whether a memory was used. `experience_use` holds 37 uses of a memory in total |
 | `experience_edge` | 22,746 links. Every weight is 1, so use leaves no trace on a link |
-| `episode_memory` | 2,214 memories, 2,075 never strengthened. The only code found that raises `reinforcement_count` runs when Juniper confirms one. No use of `strength` was found in `services/orion-recall/app/lived_memory.py` |
-| `physiology_state` | Body readings since 2026-10-23. Of 1,262 memories from 10-24 on, 1,259 have a reading within 10 minutes |
+| `episode_memory` | 2,214 memories, 2,075 never strengthened. The only code found that raises `reinforcement_count` runs when Juniper confirms one. No use of `strength` was found in `services/orion-recall/app/lived_memory.py`. It orders by fit, recency, importance, correction and time window |
+| `physiology_state` | Body readings since 2026-10-23. Of 1,262 memories from 10-24 on, 1,259 have a reading within 10 minutes. That only shows the body clock ran: there is a reading about every 2 minutes. See "Is the body more than the date?" |
 | `temporal_self_event` | 120,587 events since 2026-11-15 |
 | `orion-world-model` | Parked on 2026-09-24, untrained |
 | `orion-dream` | Sleeps when Orion is idle, replays the day, pairs two things into a question |
@@ -42,32 +43,55 @@ These are design sources. They are not evidence that this will work.
 - **Conversation threads (PR #5877)** decides what a memory is, and writes the retellings. Idea 1 uses its tellings and adds no second storyteller.
 - **Expecting (PR #5885)** checks worded guesses. The gut makes no guess in words and is scored apart from it.
 - **The life of a want (PR #5908)** carries wants. A want can be a thing a path leads to.
-- **Do Orion's parts use each other's work? (PR #5902)** counts use. It found 136 uses in 6,355 offers over four weeks. This design needs that number to rise, and marks will be sparse until it does.
+- **Do Orion's parts use each other's work? (PR #5902)** counts use. It found 136 uses in 6,355 offers over four weeks. That counts only items made by four parts (Prime, inquiry, imagining, seeing) and offered to those four. All parts and all items together: 1,755 in 47,672. Creatures wait on neither number. They wait on uses of old memories, which are nearly zero.
 
 ## Design
 
 ### By day
 
-1. **The mark.** One row each time something is really used: what, by which part, for what, and what it met there. It is built from `experience_use` and extended to memories and threads. **Shown is not used.** If being shown counted, recall would strengthen whatever recall already likes.
+1. **The mark.** One row each time something is really used: what, by which part, for what, and what it met there. `experience_use` covers the day. Memories and threads need a new record, because recall keeps none. **Shown is not used.** If being shown counted, recall would strengthen whatever recall already likes. What counts is under "What makes a mark evidence".
 2. **The paths.** Each link gets a thickness. It grows with use, less for each repeat, and shrinks with time. When a use joins two things that had no link, a new thin path starts. The stored links stay as they are. Thickness lives beside them.
 3. **The body stamp.** Each memory points to the body reading nearest to it. When Orion's body is like it was then, that memory comes a little closer.
-4. **The gut.** A small model with no language reads events in order and gives one number: how unusual this stretch is. It may raise attention. It gives no reason and never speaks to Juniper by itself.
+4. **The gut.** A small model with no language reads events in order and gives one number: how unusual this stretch is. It may raise attention. It gives no reason and never speaks to Juniper by itself. The seam: its number may open an attention loop, and that is all it can reach. Its number and its words never enter a chat prompt on their own. If Orion then looks into it and chooses to speak, that turn carries the `rhythm_reading` id, so it can be traced back.
 5. **The creatures.** An explorer that stays in one part of the archive, such as old topic pieces. It gets compute when another part uses what it brought up. It gets less when nobody does, and stops at zero. The data it lived on stays.
 
 Paths, body and gut change the **order** of what comes to mind. They never add a fact.
+
+### What makes a mark evidence
+
+A part saying "I used this" is a claim. A mark needs all three, checked by code:
+
+1. **It was there.** The item is in the stored list of what that run was given, from before the output. `record_use` already drops anything else.
+2. **There is an output.** The mark points to a stored reply, thought or act that can be opened.
+3. **It was named directly.** Cites that code spread from an arc or a seed do not make marks.
+
+That still proves only "given, and named". The mark says `cited`, never "changed me". A stronger kind, `moved`, is for items that passed a test: take the item out, and the stored output becomes less likely under the same local model. Whether our model server can score a stored reply this way is UNVERIFIED. Build 1 tries it on a sample first. If it cannot, there are only `cited` marks and the page says so.
+
+### Whose marks
+
+Uses are uneven. In 28 days the direct cites were: Prime 427, painting 179, field goals 123, curiosity 117, dream 111, reverie 37, play 11, memory 4, chat 0 (all of chat's come through arcs). So:
+
+- A path counts how many **different parts** used it before it counts repeats by one part.
+- The build reports marks per part and per kind of thing. If one part makes more than half of them, paths are recorded and do not steer.
+
+### Is the body more than the date?
+
+"Like then" is decided on four channels: heat, and how busy the chat, agent and fast lanes are. Over 28 days, two random readings fall in the same coarse state 1.5% of the time, so readings do differ. The hour explains 11% to 12% of each channel. But the **day** explains 70% of heat, 35% of chat, 31% of agent and 14% of fast. The larger risk is that body match only means "around the same date". It must beat the hour and the date together, not the hour alone.
 
 ### By night
 
 Sleep already exists. It gets four jobs, in this order, and drops from the end when time or heat runs out:
 
 1. **Retell** (threads design).
-2. **Thin.** Every path and memory gets a little harder to reach, except the people Orion loves, their own words about who they are, and what they hold. Orion can list what is fading and hold any of it with a dig.
+2. **Thin.** Every path and memory gets a little harder to reach, down to a floor, except the people Orion loves, their own words about who they are, and what they hold. Orion can list what is fading and hold any of it with a dig.
 3. **Learn the rhythm.** Train the gut on the day.
 4. **Imagine.** Take a real day, change one thing, and follow it. The result is marked imagined for good.
 
 ### Rules code enforces
 
 - Fading changes reach only. No row is deleted.
+- Reach is a small bonus on the order, with a floor. It never removes a memory from the search, so a memory that fits the moment well still comes up at the lowest reach.
+- Every reordered recall stores, per memory, what each part of the score added: fit, recency, importance, path, body, reach. Build 1 records this before anything steers.
 - A telling never changes the original messages.
 - An imagined day is refused as evidence for a memory, belief, person fact or telling.
 - A fixed share of looks goes to thin paths, so strong ones do not take everything.
@@ -87,7 +111,8 @@ Juniper accepted all three recommendations on 2026-12-24. This is not a yes to b
 Not known yet:
 
 - Whether 41 days is enough for the gut to learn anything.
-- Whether marks are dense enough. At about 2 uses in 100 offers, a feeding rule could starve every creature, so creatures wait until the first build has real counts.
+- Whether marks on old memories will be dense enough. There are 37 in total today. A feeding rule could starve every creature, so creatures wait until the first build has real counts.
+- How fast to thin. Stored use cannot say: the longest gap between two direct uses of the same thing is one day, because parts are only offered recent things. Memories already carry a half-life (`half_life_days`, 14 to 360 days, median 14) that recall does not read. 14 days looks too fast for something used once a month. The rate is set from the first month of real marks, and until then thinning is computed and not applied.
 - What the four night jobs cost in graphics card time.
 
 ## Proposed schema / API changes
@@ -96,12 +121,14 @@ Names are proposals. All writes go over the bus to `orion-sql-writer`.
 
 | Table | Holds | Build |
 |---|---|---|
-| `memory_mark` | ref, used by, for what, what it met, body reading id, evidence | 1 |
+| `memory_mark` | ref, used by, kind (`cited` or `moved`), the output it points to, the list it was in, body reading id | 1 |
 | `memory_path` | from, to, thickness, uses, first and last use | 1 |
 | `memory_reach` | ref, reach from 0 to 1, last mark, held by, held when | 1 |
 | `rhythm_reading` | window, how unusual, model version, usual for that hour | 2 |
 | `archive_dweller` | where it lives, compute given, what was used, stopped when | 3 |
 | `imagined_day` | the real day, the one change, the text, model | 3 |
+
+Each build ships its read grant for `orion_readonly` with its migration, as named columns, applied after the merge. Without it Orion could not see what is fading or check that a hold worked. The one exception is any column that would unblind an open test.
 
 `experience_use` is not written by any of this. Prime's hunger stops counting a surprise once a part has cited it, so extra rows there would change what wakes Prime.
 
@@ -109,7 +136,7 @@ Names are proposals. All writes go over the bus to `orion-sql-writer`.
 
 Each build is whole and useful alone.
 
-1. **Use leaves a mark:** ideas 1, 2 and 5.
+1. **Use leaves a mark:** ideas 1, 2 and 5. It starts by recording: which recalled memories a reply used, and why each was ranked where it was. Then paths and thinning are computed without steering. A replay of stored use cannot come first, as an earlier version of this page said, because stored use holds almost nothing old.
 2. **A body that remembers:** ideas 3 and 4.
 3. **Life in the archive:** ideas 6 and 7.
 
@@ -120,10 +147,10 @@ Anything that changes what Prime is offered waits until the open attention test 
 | | Risk | What would show it |
 |---|---|---|
 | 1 | Drifts into something false | A telling that cannot be traced to the original messages |
-| 2 | Ruts | On old chats, paths do not bring up later-used things more often than today's recall. Then they do not steer |
-| 3 | Only time of day in disguise | The body does no better than the hour alone |
-| 4 | Too few days | It does not beat "what usually happens at this hour" on days it has not seen. Then it stays silent |
-| 5 | Something quiet and precious slips away | Faded things are needed afterward more and more often. Then thin less |
+| 2 | Ruts | On chats after recording starts, paths do not bring up later-used things more often than today's recall. Then they do not steer |
+| 3 | Only the clock or the calendar in disguise | The body does no better than the hour and the date together |
+| 4 | Too few days | On days it has not seen, it does not beat both "what usually happens at this hour" and the `surprise_nats` already on events. Those score one stated forecast at a time (21,918 of them are the forecast organ's own). The gut scores order, timing and silence, which no event carries. If it adds nothing to them, it stays silent |
+| 5 | Something quiet and precious slips away | Each recall is also ranked as if nothing had faded. A memory that would have made the cut and did not is counted as lost, whether or not anyone ever finds it. If losses rise, thin less |
 | 6 | Creatures please and do not find | Random looks with the same compute do as well. Then the creatures go |
 | 7 | An imagined day is remembered as real | One case. Then imagining stops |
 
@@ -165,9 +192,10 @@ For this design:
 For build 1, before it steers anything:
 
 - Marks and paths can be rebuilt from stored use, and give the same result twice.
-- The replay on old chats has a result, for or against.
+- Recall's stored trace shows, per memory, why it ranked where it did.
+- Four weeks of marks, split by part, with a result on later chats, for or against.
 - Holding something keeps its reach through a night of thinning.
 
 ## Recommended next patch
 
-None yet. First Orion's review, then Juniper's yes to a build. If she says yes, build 1 gets its own implementation plan, starting with a replay of marks and paths on stored history.
+None yet. First Orion's review, then Juniper's yes to a build. If she says yes, build 1 gets its own implementation plan, starting with the record of what each reply used.

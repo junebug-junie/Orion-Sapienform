@@ -93,6 +93,29 @@ No separate code review was run, because there is no code. Found while checking 
   - Fix: drawn as new, with PR #5877 named.
   - Evidence: panel 4
 
+- Finding (Orion): stored use was treated as a record of using the past. Checking showed no direct use was ever of something more than 7 days old, and memories have 37 uses in total.
+  - Fix: build 1 now starts by recording what a reply used. The "replay stored use first" step is gone.
+  - Evidence: the design, "Current architecture" and "Build order"
+- Finding (Orion): a mark could be a bare claim, body match could be the date in disguise, thinning could only see losses someone found, and the gut was not compared with the surprise already stored.
+  - Fix: three checks for a mark, a baseline of hour and date, a second ranking with nothing faded, and a second baseline for the gut.
+  - Evidence: the design, "What makes a mark evidence", "Is the body more than the date?" and "How each one could fail"
+
+## The overdue attention review: query and terms
+
+`rpt_lamme_recurrence` changed in this PR only because its review date had failed the static gates everywhere. PRs #5898 and #5909 carry the same words, so whichever merges first settles it.
+
+**Picked** means: the target is in the frame's `dominant_targets` and its reason text says the novelty scorer produced it. The control column shows the same text is found in every frame, among the targets that were seen and not attended. So the zero is not a text that never matches. The code agrees: `_build_world_first_frame` in `orion/attention/field_attention/builder.py` puts novelty targets only in `suppressed_targets`.
+
+```sql
+SELECT count(*) AS frames,
+  count(*) FILTER (WHERE jsonb_array_length(frame_json->'dominant_targets') > 0) AS with_winner,
+  count(*) FILTER (WHERE (frame_json->'dominant_targets')::text LIKE '%Candidate B novelty-only%') AS picked_by_novelty,
+  count(*) FILTER (WHERE (frame_json->'suppressed_targets')::text LIKE '%Candidate B novelty-only%') AS control_seen_not_attended
+FROM substrate_attention_frames;
+-- 2026-12-25 03:06Z: 119,130 frames, 57,994 with a winner, 0 picked, 119,130 control
+-- (the table keeps 72 h, so the first reading was 57,820 with a winner)
+```
+
 ## Restart required
 
 ```text
@@ -102,7 +125,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: medium
-- Concern: real uses are rare, about 2 in 100 offers, so paths may grow slowly and creatures could all starve.
+- Concern: almost nothing on record shows an old memory being used, so paths may grow slowly and creatures could all starve.
 - Mitigation: creatures come last, after the first build has real counts.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

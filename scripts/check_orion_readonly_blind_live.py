@@ -85,6 +85,8 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # Forward: a missing apply of the Layer 2 hourly table fails the gate (issue #4995).
                ROOT / "scripts/sql/2026-12-11_grant_orion_readonly_whole_body_structure.sql",
                ROOT / "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql",
+               # The checks on Orion's lived answers and their readings (PR #5878). Forward: a missing apply fails here.
+               ROOT / "scripts/sql/2026-12-24_grant_orion_readonly_self_answer_check.sql",
                # Which path answered a chat message; applied live 2026-12-22 (issue #5698).
                ROOT / "scripts/sql/2026-12-22_grant_orion_readonly_chat_turn_path.sql",
                # The experience graph, the working context, and the view that hides the shuffle mark (issue #5155).

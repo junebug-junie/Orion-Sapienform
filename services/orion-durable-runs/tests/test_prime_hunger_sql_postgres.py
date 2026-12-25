@@ -133,14 +133,15 @@ def test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_t
         async with pool.connection() as conn:
             for name, kind, s, payload in [
                     ("nobody", "action_outcome", 4.0, act), ("understanding", "action_outcome", 4.1, act), ("prime", "prediction_surprise", 4.2, {}),
-                    ("both", "prediction_surprise", 4.3, {}), ("arc", "prediction_surprise", 4.4, {}), ("dream", "prediction_surprise", BAR, {}),
+                    ("both", "prediction_surprise", 4.3, {}), ("then_dream", "prediction_surprise", 4.5, {}), ("arc", "prediction_surprise", 4.4, {}), ("dream", "prediction_surprise", BAR, {}),
                     ("no_kl", "action_outcome", 5.0, {**act, "surprise_kind": "kl"}), ("no_own", "action_outcome", 5.1, {**act, "dispatch_kind": "act:infer", "target_id": "prime"}),
                     ("no_used", "action_outcome", 5.2, {**act, "signal_id": "output_used"}), ("no_low", "prediction_surprise", 2.0, {}),
                     ("no_thought", "prime_thought", 5.3, {"surprise_kind": "surprisal"})]:
                 await add_event(conn, name, kind, s, payload)
             for i, (event_id, organ, ref) in enumerate([
                     ("understanding", "understanding", "uv_1"), ("prime", "prime", "prime_thought:1"), ("both", "understanding", "uv_1"),
-                    ("both", "prime", "prime_thought:2"), ("arc", "chat", "thought_decision:1|arc:a"), ("dream", "dream", "dream:1")]):
+                    ("both", "prime", "prime_thought:2"), ("arc", "chat", "thought_decision:1|arc:a"), ("dream", "dream", "dream:1"),
+                    ("then_dream", "understanding", "uv_1"), ("then_dream", "dream", "dream:2")]):
                 await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) VALUES (%s, %s, %s, %s, 's', %s)",
                                    (f"u{i}", event_id, organ, ref, AS_OF + timedelta(minutes=i)))
             relief = await (await conn.execute(SURPRISE_SQL, {
@@ -150,9 +151,9 @@ def test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_t
         rows, *_ = await hunger(pool)
         assert sorted(r["surprise_nats"] for r in rows) == sorted(r["surprise_nats"] for r in relief if r["first_used_at"] is None) == [4.0, 4.4]
         [day] = said["coalesce"]
-        assert len(relief) == day["surprises"] == 6
-        assert {k: day[k] for k in ("prime", "understanding", "prime_never", "others", "unused")} == {
-            "prime": 1, "understanding": 2, "prime_never": 1, "others": 1, "unused": 2}
+        assert len(relief) == day["surprises"] == 7
+        assert {k: day[k] for k in ("prime", "understanding", "only_understanding", "prime_never", "others", "unused")} == {
+            "prime": 1, "understanding": 3, "only_understanding": 1, "prime_never": 2, "others": 1, "unused": 2}
 
     with_db(run)
 

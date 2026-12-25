@@ -96,6 +96,7 @@ def hunger_sql(days: int, *, sentinel_road: bool = False) -> str:
 SELECT coalesce(json_agg(r ORDER BY r.day), '[]') FROM (
   SELECT (e.occurred_at AT TIME ZONE 'UTC')::date AS day, count(*) AS surprises, count(*) FILTER (WHERE f.organs[1] = 'prime') AS prime,
          count(*) FILTER (WHERE f.organs[1] = 'understanding') AS understanding,
+         count(*) FILTER (WHERE 'understanding' = ALL(f.organs)) AS only_understanding,
          count(*) FILTER (WHERE f.organs[1] = 'understanding' AND NOT 'prime' = ANY(f.organs)) AS prime_never,
          count(*) FILTER (WHERE f.organs[1] NOT IN ('prime', 'understanding')) AS others, count(*) FILTER (WHERE f.organs IS NULL) AS unused
   FROM temporal_self_event e
@@ -231,9 +232,9 @@ def hunger_text(days: Sequence[Mapping[str, Any]]) -> str:
     """``days``: hunger_sql."""
     if not days:
         return "No surprise that can make Prime hungry in these days."
-    total = {k: sum(d[k] for d in days) for k in ("surprises", "prime", "understanding", "prime_never", "others", "unused")}
-    say = "{surprises} surprises that can make Prime hungry; used first by Prime {prime}, by Understanding {understanding} (Prime never used " \
-          "{prime_never} of these), by another organ {others}, by nobody yet {unused}"
+    total = {k: sum(d[k] for d in days) for k in ("surprises", "prime", "understanding", "only_understanding", "prime_never", "others", "unused")}
+    say = "{surprises} surprises that can make Prime hungry; used first by Prime {prime}, by Understanding {understanding} (nobody else ever used " \
+          "{only_understanding} of these, Prime never {prime_never}), by another organ {others}, by nobody yet {unused}"
     return "\n".join([*(f"{d['day']}: " + say.format(**d) for d in days), "all: " + say.format(**total)])
 
 

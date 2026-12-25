@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from orion.curiosity.self_inquiry import STANDING_QUESTION
 from orion.curiosity.self_now_gather import (
@@ -189,3 +190,32 @@ def test_a_correction_recorded_alone_never_reads_as_agreed() -> None:
     assert "You recorded that Juniper agreed it was wrong" in _day_correction_record({**row, "agreed": True}).text
     alone = _day_correction_record({**row, "agreed": False}).text
     assert "You alone recorded it as wrong" in alone and "Agreed" not in alone
+
+
+class _DbRow:
+    """Reads like an asyncpg Record: keys and items, but not a Mapping."""
+
+    def __init__(self, **values: Any) -> None:
+        self._values = values
+
+    def keys(self):
+        return self._values.keys()
+
+    def __getitem__(self, key: str) -> Any:
+        return self._values[key]
+
+
+def test_a_database_row_keeps_the_name_of_what_was_taken_on_and_let_go() -> None:
+    from collections.abc import Mapping
+
+    from orion.curiosity.self_now_gather import NO_NAME, _let_go_record, _took_on_record
+
+    took = _DbRow(act_id="a1", at=_t(20), closed_at=None, outcome_value=None, outcome_note=None,
+                  text="Build the guessing game", detail=None)
+    let_go = _DbRow(act_id="a2", at=_t(20), outcome_note="dropped unresolved: it went quiet",
+                    text="Triage the old pull requests", detail=None)
+    assert not isinstance(took, Mapping)
+    assert _took_on_record(took).text.startswith("Build the guessing game")
+    assert _let_go_record(let_go).text.startswith("Triage the old pull requests")
+    unnamed = _DbRow(act_id="a3", at=_t(20), closed_at=None, outcome_value=None, outcome_note=None, text=None, detail=None)
+    assert _took_on_record(unnamed).text.startswith(NO_NAME)

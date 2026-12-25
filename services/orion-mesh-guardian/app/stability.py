@@ -318,6 +318,51 @@ def graph_inflation_alert(graph: str, channel_nodes: int, catalog_size: int) -> 
     ]
 
 
+DAMAGE_SCAN_FAILURES = 3  # cycles in a row; one restart costs one or two
+
+
+def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:
+    """The damaged-edge scan keeps failing. Silence would read as a healthy graph."""
+    if failures < DAMAGE_SCAN_FAILURES:
+        return []
+    return [
+        StabilityAlert(
+            key=f"graph_damage_unwatched:{graph}",
+            subject=graph,
+            kind="graph_damage_unwatched",
+            severity="error",
+            message=(
+                f"The check for damaged edges in {graph} failed {failures} times in a row ({error}). "
+                f"Nothing is watching that graph for damage, and the Inner Sky may be blank."
+            ),
+            context={"failures": failures, "error": error},
+        )
+    ]
+
+
+def damaged_edge_alert(graph: str, by_type: dict[str, int]) -> list[StabilityAlert]:
+    """An edge with no properties whose properties cannot be read: any read of them fails the whole
+    query (2026-12-24: Inner Sky lost every service). The caller has ruled out ordinary empty edges."""
+    damaged_edges = sum(by_type.values())
+    if damaged_edges <= 0:
+        return []
+    kinds = ", ".join(f"{name} {n}" for name, n in sorted(by_type.items()))
+    return [
+        StabilityAlert(
+            key=f"graph_damaged_edge:{graph}",
+            subject=graph,
+            kind="graph_damaged_edge",
+            severity="error",
+            message=(
+                f"Graph {graph} has {damaged_edges} damaged edge(s) ({kinds}). Reads that touch one "
+                f"fail, and the Inner Sky shows no services. Do not delete the edge or its nodes: that can "
+                f"crash FalkorDB, on 4.18.11 and on 4.24.1. Rebuild the graph without it and swap the names."
+            ),
+            context={"damaged_edges": damaged_edges, "by_type": by_type},
+        )
+    ]
+
+
 SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2, "critical": 3}
 
 

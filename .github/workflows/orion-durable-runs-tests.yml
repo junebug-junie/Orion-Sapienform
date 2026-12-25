@@ -344,6 +344,12 @@ on:
       - "services/orion-sql-db/manual_migration_prime_presence_v1.sql"
       - "scripts/sql/2026-12-16_grant_orion_*_prime_presence.sql"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     name: durable-runs — graph resume + contracts

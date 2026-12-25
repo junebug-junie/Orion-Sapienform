@@ -38,7 +38,8 @@ COUNT_WINDOW = timedelta(days=7)
 EARLIER_WINDOWS = 4
 #: Prime's label for a promise whose words it keeps out of the shared market. The words are in ``detail``.
 HELD_BACK_SUFFIX = "the words stay in my own thinking"
-NO_NAME = "(what it was about is no longer on record)"
+#: The words are looked up on Prime's choices. Some concerns were never on one, so this must not say they were lost.
+NO_NAME = "(no name for it was found on your choices)"
 #: The name is cut first, so the ending or the reason after it is not the part that gets lost.
 NAME_CHARS = 100
 
@@ -325,7 +326,8 @@ def fold_choices(rows: Sequence[Mapping[str, Any]]) -> tuple[NowChoice, ...]:
 
 
 def _name(row: Mapping[str, Any]) -> str:
-    name = _clip(_option_text(row), NAME_CHARS) if _option_text(row) else NO_NAME
+    words = _option_text(dict(row))  # an asyncpg Record is not a Mapping: passed as it is, every name was lost
+    name = _clip(words, NAME_CHARS) if words else NO_NAME
     return name if name[-1] in ".!?…" else f"{name}."
 
 

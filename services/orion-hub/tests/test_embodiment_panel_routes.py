@@ -19,6 +19,7 @@ from orion.schemas.physical_body_roam import PhysicalBodyOperatorRequestV1, Phys
 from scripts import body_roam_routes as roam_mod
 from scripts import embodiment_panel_routes as mod
 from scripts import physical_body_presence as pbp
+from scripts.embodiment_request_log import RequestLog
 
 HUB = Path(__file__).resolve().parents[1]
 PAGE = {"X-Requested-With": "orion-hub"}
@@ -111,11 +112,15 @@ def panel(monkeypatch):
         raise ConnectionError("room reader not wired in this test")
 
     monkeypatch.setattr(mod, "ROOM_READERS", {"cabinet": no_room, "office": no_room})
+    log = RequestLog(engine=lambda: engine)
+    monkeypatch.setattr(mod, "request_log", log)
+    monkeypatch.setattr(mod, "_stop_row", None)
+    cache.on_stop_change = mod._record_stop_change
     mod._reset_for_tests()
     app = FastAPI()
     app.include_router(mod.router)
     return SimpleNamespace(client=caller(app, "192.168.1.20"), app=app, cache=cache, presence=presence, bus=bus,
-                           engine=engine)
+                           engine=engine, log=log)
 
 
 def make_tables(engine, *, segments=True, mind=True):
@@ -819,3 +824,108 @@ def test_the_button_sits_next_to_rest_mode_and_the_page_loads_the_panel():
     assert "new CustomEvent('orion-hub-chat-message'" in app_js and "CHAT_EVENT = 'orion-hub-chat-message'" in panel_js
     assert "startTalking: () => startRecording()" in app_js and "stopTalking: () => stopRecording()" in app_js
     assert "new WebSocket" not in panel_js, "the panel uses the Hub chat's socket, never its own"
+
+
+# --- the stored row of each press ------------------------------------------------------------
+
+
+def request_table(engine):
+    ddl = (HUB.parents[1] / "services/orion-sql-db/manual_migration_body_operator_request_v1.sql").read_text()
+    create = ddl[ddl.index("CREATE TABLE"):ddl.index("CREATE INDEX")]
+    with engine.begin() as conn:
+        conn.execute(text(create))
+
+
+def rows(panel):
+    panel.log.drain()
+    with panel.engine.connect() as conn:
+        return [dict(r) for r in conn.execute(text("SELECT * FROM body_operator_request ORDER BY asked_at")).mappings()]
+
+
+def press_stop(panel):
+    return panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
+
+
+def test_an_unanswered_stop_is_stored_and_closes_when_the_car_stands_still(panel):
+    request_table(panel.engine)
+    press_stop(panel)
+    (row,) = rows(panel)
+    assert (row["op"], row["state"], row["caller_addr"], row["ok"]) == ("stop", "no_answer", "192.168.1.20", None)
+    assert row["sends"] >= 3 and row["taken_at"] is None and row["stopped_at"] is None
+    panel.cache.ingest_reply({"request_id": row["request_id"], "op": "stop", "ok": True})
+    panel.cache.ingest_status(status())
+    (row,) = rows(panel)
+    assert row["state"] == "no_answer" and row["taken_at"] and row["stopped_at"]
+
+
+def test_a_stop_that_never_left_the_hub_is_stored_and_still_open_after_a_restart(panel):
+    request_table(panel.engine)
+    panel.bus.fail = ConnectionError("no bus")
+    assert press_stop(panel).status_code == 503
+    (row,) = rows(panel)
+    assert row["state"] == "send_failed" and row["sends"] == 0
+    fresh = mod.RoamPanelCache()
+    fresh.on_stop_change = mod._record_stop_change
+    mod._stop_row = None
+    asyncio.run(mod._restore_open_stop(fresh))
+    assert fresh.snapshot()["stop"]["state"] == "unanswered" and fresh.snapshot()["stop"]["request_id"] == row["request_id"]
+    # What the car says after the restart lands in the same row, and the next restart finds nothing open.
+    fresh.ingest_reply({"request_id": row["request_id"], "op": "stop", "ok": True})
+    fresh.ingest_status(status())
+    assert rows(panel)[0]["stopped_at"]
+    again = mod.RoamPanelCache()
+    asyncio.run(mod._restore_open_stop(again))
+    assert again.snapshot()["stop"] == {"state": "none"}
+
+
+def test_a_stop_with_no_bus_at_all_is_held_and_stored(panel, monkeypatch):
+    request_table(panel.engine)
+    monkeypatch.setattr(mod, "_bus", lambda: None)
+    assert press_stop(panel).status_code == 503
+    assert rows(panel)[0]["state"] == "send_failed"
+    assert panel.client.get("/api/embodiment/overview").json()["stop"]["state"] == "unanswered"
+
+
+def test_a_stop_older_than_the_longest_window_is_not_brought_back(panel):
+    request_table(panel.engine)
+    press_stop(panel)
+    rows(panel)
+    with panel.engine.begin() as conn:
+        conn.execute(text("UPDATE body_operator_request SET asked_at = :t"), {"t": "2026-12-20 00:00:00.000000"})
+    fresh = mod.RoamPanelCache()
+    asyncio.run(mod._restore_open_stop(fresh))
+    assert fresh.snapshot()["stop"] == {"state": "none"}
+
+
+def test_a_stop_pressed_after_the_restart_wins_over_the_stored_one(panel):
+    request_table(panel.engine)
+    press_stop(panel)
+    rows(panel)
+    fresh = mod.RoamPanelCache()
+    fresh.stop_pressed("new-one")
+    asyncio.run(mod._restore_open_stop(fresh))
+    assert fresh.snapshot()["stop"]["request_id"] == "new-one"
+
+
+def test_a_jog_a_label_and_a_roam_keep_what_was_asked_and_what_the_car_said(panel):
+    request_table(panel.engine)
+    panel.bus.answer = reply_ok(action_id="hub-j1")
+    panel.client.post("/api/embodiment/operator", json={"op": "jog", "left": 120, "right": -120, "duration_ms": 700}, headers=PAGE)
+    panel.bus.answer = None
+    open_window(panel)
+    panel.client.post("/api/embodiment/roam", json={"op": "start", "intent": "find the window", "confirm_orion_stopped": True},
+                      headers=PAGE)
+    jog, roam = rows(panel)
+    import json
+
+    asked = json.loads(jog["detail"])
+    assert (asked["left"], asked["right"], jog["state"], bool(jog["ok"]), jog["sends"]) == (120, -120, "answered", True, 1)
+    assert (roam["route"], roam["op"], roam["state"]) == ("roam", "start", "no_answer")
+    assert json.loads(roam["detail"])["intent"] == "find the window"
+
+
+def test_a_press_works_when_no_row_can_be_written(panel):
+    panel.bus.answer = reply_ok()  # no table was made
+    assert press_stop(panel).json()["ok"] is True
+    panel.log.drain()
+    assert panel.log.failed_count >= 1

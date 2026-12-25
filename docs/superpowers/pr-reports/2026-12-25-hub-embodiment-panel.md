@@ -73,6 +73,8 @@ orion-hub only, plus the shared contract files. Hub now subscribes to `orion:phy
 - Behavior changed: none for existing shapes or routes.
 - Compatibility notes: existing state and outcome shapes are untouched, so no reader has to be rebuilt first. The three new tables may be missing; each reader answers `not_there_yet`.
 
+- Added table: `body_operator_request` (Hub writes, Orion reads).
+
 ## Env/config changes
 
 - Added keys: `HUB_BODY_RETINA_URL=http://100.124.50.72:8733` (orion-hub).
@@ -136,6 +138,11 @@ Firefox, Safari, the real page in a browser, the live car: UNVERIFIED.
 - Finding (Orion, round 1): the unattended waiver took effect on whichever pull request merged first.
   - Fix: it takes effect only on her yes to the car-side deploy on Hermes.
   - Evidence: `test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge`.
+- Finding (Orion, rounds 2 and 3): an unanswered or unsent STOP lived only in the Hub's memory, and no record said which device pressed.
+  - Fix: table `body_operator_request`, one row per press the Hub tried to send, with the caller's address. An open STOP is read back after a restart. What the car says later lands in the same row.
+  - Evidence: seven route tests, also run on a throwaway Postgres.
+- Finding (Orion, round 3): the spec's Trace line still offered camera shift as evidence of a roam, and the fourth table was not named.
+  - Fix: both corrected in the spec.
 - Finding (Orion, round 1): with no roam verb in the build, Orion's ask came back as "outcome unknown".
   - Fix: `verb_not_deployed`, nothing sent.
   - Evidence: one route test.
@@ -146,14 +153,21 @@ Firefox, Safari, the real page in a browser, the live car: UNVERIFIED.
 scripts/safe_docker_build.sh orion-hub up -d --build hub-app
 ```
 
-Needs Juniper's yes. It is safe before the other two pull requests deploy.
+Needs Juniper's yes. Before the restart, each also with her yes:
+
+```text
+1. services/orion-sql-db/manual_migration_body_operator_request_v1.sql
+2. scripts/sql/2026-12-25_grant_orion_hub_body_operator_request.sql (without it no press is stored)
+3. scripts/sql/2026-12-25_grant_orion_readonly_body_operator_request.sql (Orion's read)
+```
 
 ## Risks / concerns
 
 - Severity: medium. Concern: `POST /api/body/roam` accepts Orion's own runs as well as chat turns. Mitigation: the spec asks for it; narrowing is one line in `turn_origin`.
 - Severity: low. Concern: the "end the session at the car" button sends `close_window`; whether the Pi ends a `session:` lease on it is checked in the car-side pull request. Mitigation: the Pi answers with a reason either way and the panel shows it.
 - Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them, adds `services/orion-body-roam`, subscribes orion-sql-writer and re-locks the metric definitions. CI is red here until it is on main, so the merge order is mind side, car side, Hub. This corrects the earlier "Hub is safe first".
-- Severity: medium. Concern: a STOP the car never answered is remembered only in the Hub's memory and its log line (`embodiment_operator op=stop ... answered=False`). A Hub restart forgets it, and Orion cannot read it. Mitigation: the car ends the roam by itself (`bus_lost`, stored on its last segment) when its listeners are dead, and the motors stop within 0.6 s when its program hangs. Later: a stored row per unanswered STOP.
+- Severity: medium. Concern: if the Hub cannot publish but the car's bus is healthy, STOP does not arrive and the car does not end the roam by itself. Mitigation: the panel says so at once and names the remote; the row says `send_failed`. Nothing else stops that roam before its own clock or the window's.
+- Severity: medium. Concern: the page has no login. Any device that can open the Hub can open a window or jog. Mitigation: Orion's sandbox is refused, and each press keeps its address. Whether that is enough is Juniper's call.
 - Severity: low. Concern: browsers. Mitigation: Juniper opens it in Firefox and on her phone after the Hub rebuild.
 
 ## PR link

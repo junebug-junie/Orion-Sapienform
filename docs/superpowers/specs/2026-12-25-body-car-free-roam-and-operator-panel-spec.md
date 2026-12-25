@@ -24,7 +24,7 @@ What changes, as proposal mode asks:
 - **Capability:** Orion can drive continuously, steer by sight, and choose to roam, inside a time window Juniper opens from Hub. She does not have to be at the car.
 - **Data:** motor traces, camera frames looked at by the planner (already the percept store's kind of data), captions, a place memory of image embeddings, Kev's choices.
 - **Privacy:** none between Juniper and Orion. The car camera view leaves the Pi over Tailscale only. The room is not recorded: the planner keeps one frame per decision.
-- **Trace:** one roam that shows a status stream, stored segments with camera shift above zero, stored decisions with a Kev choice, and the same roam in the Hub panel.
+- **Trace:** one roam that shows a status stream, stored segments, Juniper's label that the car moved, stored decisions with a Kev choice, and the same roam in the Hub panel. Camera shift is stored beside the label. It is not evidence of motion by itself: it is not calibrated.
 - **Dangerous failure:** the car drives blind, drives after STOP, or falls down a drop. See "Safety".
 - **Roll back:** close the window (instant). Or `ORION_BODY_ROAM_ENABLED=0` on the Pi.
 
@@ -109,6 +109,10 @@ Tables (orion-sql-writer; columns mirror the shapes):
 - `embodied_roam_segment` (`segment_id` primary key, `roam_id`, `lease_id`, `seq_no`, `started_by`, `intent`, `why`, `correlation_id`, `started_at`, `ended_at`, `uno_session`, `speed_ceiling`, `trace` jsonb, `events` jsonb, `driven_share`, `shift_px_total`, `stuck_count`, `escapes`, `decision_ids` jsonb, `look_before`, `look_after`, `roam_ended_reason`, `node`, `received_at`, `stored_at`)
 - `body_roam_decision` (`decision_id` primary key, `roam_id`, `correlation_id`, `decided_at`, `intent`, `look_sha256`, `look_taken_at`, `caption`, `place_id`, `place_is_new`, `options` jsonb, `chosen_by`, `chosen`, `probabilities` jsonb, `kev_latency_ms`, `bias`, `pace`, `outcome`, `timings_ms` jsonb, `stored_at`)
 - `body_place` (`place_id` primary key, `first_seen_at`, `last_seen_at`, `visits`, `caption`, `sample_look_sha256`, `embedding` jsonb, `embedding_model`)
+- `body_roam_motion_model`, the fitted speed table (`model_id` primary key, `fitted_at`, `segments`, `samples`, `bins` jsonb, `fitted_by`). orion-body-roam writes it, one row per fit.
+- `body_operator_request` (`request_id` primary key, `route`, `op`, `who`, `caller_addr`, `asked_at`, `detail` jsonb, `state`, `sends`, `ok`, `reason`, `finished_at`, `taken_at`, `stopped_at`). orion-hub writes it, one row for each panel press it tried to send. `taken_at` and `stopped_at` are for a STOP.
+
+The pace speeds the Pi learned are not a table. The first event of every roam (`paces`, in `embodied_roam_segment.events`) names them.
 
 Orion's side:
 
@@ -143,7 +147,7 @@ The panel shows: the clock strip (now, window left, roam time, age of the last f
 No E_STOP button is fitted. What stops the car:
 
 1. The remote. Sticks win in the firmware and end the roam.
-2. STOP in the panel, and closing the window. STOP is sent again every 0.5 s until the car answers, for 10 s. The panel says "the car may still be moving" until the car took it.
+2. STOP in the panel, and closing the window. STOP is sent again every 0.5 s until the car answers, for 10 s. The panel says "the car may still be moving" until the car took it. Each STOP is a row in `body_operator_request`, so an open one survives a Hub restart and Orion can read it. If the Hub cannot reach the bus and the car can, STOP does not arrive: the remote is the only stop then, besides the clocks in point 8.
 3. Every motor line dies in 0.6 s unless re-sent.
 4. No fresh camera frame for 0.5 s: the car holds. For 5 s: the roam ends (`camera_blind`).
 5. The bus is unreachable for 10 s: the roam ends (`bus_lost`), because STOP could not arrive.

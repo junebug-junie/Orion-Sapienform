@@ -5939,7 +5939,8 @@ Rules the panel keeps:
 
 - Every number shows its age or says it is missing. A part that is down is never drawn as zero.
 - No answer from the car within the wait reads "No answer from the car. It may or may not have done it." It is not shown as a failure.
-- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. The Hub keeps this in memory, so a Hub restart forgets it.
+- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. A Hub restart brings an open STOP back from its stored row, if it is younger than the longest window (240 minutes).
+- Every press the Hub tried to send is one row in `body_operator_request` (`scripts/embodiment_request_log.py`): what was asked, from which address, how often it went out, what the car said, and for a STOP when the car took it and when it stood still. A press refused before sending has no row. Writing never delays a press; a failed write is logged and the press still goes out.
 - A roam stretch gets no "the camera saw motion" verdict. The shift is shown as a number, because it is not calibrated.
 - The start dialog says that no stop button is fitted on the car and that the stairs must be blocked.
 - A roam that Orion stopped is not started again silently. The panel says "Orion stopped the last roam" first, and the route refuses the start without `confirm_orion_stopped`.
@@ -5956,7 +5957,7 @@ Routes, all under `/api/embodiment`:
 | `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
 | `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
 
-The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. Reading stays open to Orion.
+The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. That is not a login: any other device that can open the Hub can press these buttons, and `who` is always stored as `juniper`. `caller_addr` in `body_operator_request` tells the devices apart. Reading stays open to Orion.
 
 The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
 

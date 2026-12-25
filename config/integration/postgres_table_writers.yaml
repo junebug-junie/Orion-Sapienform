@@ -1122,6 +1122,9 @@ services:
       - service: orion-durable-runs
         privileges: [UPDATE, SELECT]
         ref: services/orion-durable-runs/app/pr_review_brief_store.py
+    - name: public.body_operator_request
+      privileges: [SELECT, INSERT, UPDATE]
+      ref: services/orion-hub/scripts/embodiment_request_log.py
     - name: public.chat_turn_path
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/hub/chat_turn_path.py

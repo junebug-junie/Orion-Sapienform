@@ -59,6 +59,7 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 - `.github/workflows/aitown-patch-chain.yml`: runs the backup tests in CI
 - `scripts/backup/README.md`, `services/orion-ai-town/README.md`: how it works, install, restore
 - `deploy/systemd/orion-backup-databases.service`: the description said it backs up Convex, which was not true
+- `orion/sentience_striving_program/instruments.yaml`: not about the town. One overdue 90-day review failed Static repo gates on every pull request. This takes the review already done on PR #5911, word for word, so either can merge first
 
 ## Schema / bus / API changes
 

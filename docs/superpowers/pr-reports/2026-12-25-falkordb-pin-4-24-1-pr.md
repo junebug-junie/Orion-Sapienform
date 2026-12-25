@@ -16,7 +16,7 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 
 ## Related tickets
 
-- FalkorDB crashed while answering a large read, and the cause is unknown: issue #5896. This does not claim to fix it.
+- FalkorDB crashed while answering a large read. The bug is now found: issue #5896. This does not claim to fix it.
 - The explorer's graph login is lost at every FalkorDB restart: issue #5267. This does not change it. The README now says it.
 
 ## What this changes
@@ -29,7 +29,7 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 
 ## What this does not do
 
-- It is not a proven fix for the crash of 2026-12-24 20:23Z, which came back on 2026-12-25 at 07:49Z. What sets it off is now known: Hub reading all of Orion's lived answers. Why the server breaks on that read is not. I could not reproduce it.
+- It is not a proven fix for the crash of 2026-12-24 20:23Z, which came back on 2026-12-25 at 07:49Z. The bug is now found, and 4.24.1 has it too: FalkorDB writes one byte too far when it prints some lists. I crashed both versions with it on test servers.
 - It does not stop damaged entries from appearing. Their cause is unknown too.
 - It does not make deleting a damaged entry safe. On 4.24.1, deleting the edge does nothing, and deleting its node still crashes the server.
 - It does not record a restart that Docker does after a crash. Only restarts that go through a pull are recorded.
@@ -127,7 +127,10 @@ save running        no                        no
 - **What Redis checks there:** when the last piece of a reply is sent, its count of bytes still to send must be 0. It was 232.
 - **What it is not:** the damaged edge (that crash has a different trace), memory (536 MB used, no limit) or a save.
 - **Lost:** 6,643 graph changes since the save 132 s earlier. Some may have been written again since. Not checked.
-- **4.24.1:** it ships Redis 8.10.2 where 4.18.11 ships 8.6.3. The same check is still in 8.10.2, so a fix is not shown.
+- **The bug:** FalkorDB prints a list as text into a buffer (`_SIString_ToString` in its `src/value.c`). It checks for room for the string, not for the zero byte that ends it. A string that fills the buffer exactly writes one zero past the end. If a reply block sits there, its size changes from 20,456 (`0x4FE8`) to 20,224 (`0x4F00`). The difference is 232, the number in both crashes.
+- **Shown on test servers:** 60 nodes, each with a list that ends exactly on a 20,480 byte buffer. 4.18.11 crashed after 119 reads and 4.24.1 after 82, both within a second, with the same assertion and 232. With lists one character shorter, 1,600 reads on each version did not crash.
+- **Not shown:** the same crash from Orion's real lists. Two `LivedAnswer.evidence` lists (nodes 835 and 5971) end exactly on their buffer, a 512 byte one. That size did not crash in about 32,700 reads on either version. It needs a rarer memory layout.
+- **4.24.1 does not fix it.** The code is the same there and on FalkorDB's main branch today.
 - The full report is kept on athena in `~/.orion/falkordb-backups/crash-reports/`.
 
 ## Review findings fixed
@@ -174,8 +177,8 @@ A pull on athena restarts `orion-falkordb`. It needs Juniper's yes. Every graph 
 - Mitigation: the pull prints it each time, and the README says when to remove the file.
 
 - Severity: medium
-- Concern: the `reply_bytes` crash may also happen on 4.24.1. It hit twice in 12 hours on 4.18.11.
-- Mitigation: watch the restart count after the deploy. Making Hub's read smaller and less frequent is a separate change, not built.
+- Concern: the `reply_bytes` crash stays on 4.24.1. It hit twice in 12 hours on 4.18.11.
+- Mitigation: none in this PR. The way round it is to stop reading whole lists in the plain reply format: FalkorDB's compact format does not print lists as text. That is a separate change, not built.
 
 - Severity: medium
 - Concern: going back loses every graph write since the copy.

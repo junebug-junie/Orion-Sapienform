@@ -45,7 +45,7 @@ The living memory design (`docs/superpowers/specs/2026-12-24-living-memory-desig
 
 ## Outcome moved
 
-Recorded uses of a stored memory by chat: 0 today. In a partial trial on past chats (41 of 172 replies, the oldest ones), the reader named 27 of 151 offered memories as used (18%) and 5 of 136 decoys (4%). Read by hand by the building agent, 21 of the 27 named uses clearly hold up, 1 is doubtful and 5 are wrong.
+Recorded uses of a stored memory by chat: 0 today. In a trial on the 172 chat replies of the last 28 days, the reader named 102 of 793 offered memories as used (13%) and 13 of 594 decoys (2%). Read by hand by the building agent, 83 of the 102 named uses clearly hold up, 9 are doubtful and 10 are wrong. How many real uses it misses is not measured yet; the week-2 hand-read does that.
 
 ## Current architecture
 
@@ -91,15 +91,16 @@ static gates from orion-static-gates.yml: all pass
 ## Evals run
 
 ```text
-PARTIAL: python -m orion.living_memory.evals.run_memory_use_trial --days 28 --lane agent
-The GPU pool took the seat back after 41 of 172 replies (2026-11-27 to 2026-12-04, oldest first).
-Model qwen3.8-flash-next-iq3_s, the live reader's lane. 0 failed readings.
-Offered memories named as used: 27 of 151 (17.9%). Decoys named: 5 of 136 (3.7%).
-Gap, 95% interval: 6.9 to 21.9 points. Pass line: lower bound at least 5 points. Met on this part.
-18 of 41 replies used a memory; 16 of the 27 uses were of memories older than 7 days.
-Read by hand (the building agent, quote beside memory): 21 of 27 clearly hold, 1 doubtful, 5 wrong.
-The wrong ones match a common phrase or topic, not the memory. Missed uses were not counted.
-UNVERIFIED: the other replies (the run continues where it stopped), and how many real uses it misses.
+python -m orion.living_memory.evals.run_memory_use_trial --days 28 --lane agent
+PASS. All 172 replies read, 0 failed, in three seats (the GPU pool took the first two back; the run continued).
+Model qwen3.8-flash-next-iq3_s, on the live reader's lane, about 5 s a reply.
+Offered memories named as used: 102 of 793 (12.9%). Decoys named: 13 of 594 (2.2%).
+Gap, 95% interval: 7.8 to 13.7 points. Pass line: lower bound at least 5 points.
+68 of 172 replies used a memory; 93 different memories; 68 of the 102 uses were of memories older than 7 days.
+8 more claims were refused because their quote was not in the reply.
+Read by hand (the building agent, quote beside memory): 83 clearly hold, 9 doubtful, 10 wrong.
+The wrong ones mostly match a common phrase or topic, not the memory.
+UNVERIFIED: how many real uses it misses.
 ```
 
 ## Docker/build/smoke checks

@@ -128,6 +128,33 @@ sudo chown "$(whoami):$(id -gn)" /mnt/graphdb/falkordb
 
 Until then, a temporary writable path under the Fuseki data tree works for cutover testing (override `FALKORDB_DATA_DIR` in `.env`).
 
+## Version
+
+The version is pinned in `docker-compose.yml`, not in `.env`. To change it, change that line in a pull request.
+A pull that touches this service restarts FalkorDB. Every graph is unavailable while it reloads.
+
+Before that restart, `scripts/pre_rebuild.sh` saves the graphs and copies the file to
+`~/.orion/falkordb-backups/dump-<version>-<time>.rdb`. If the copy fails, the pull leaves FalkorDB alone.
+`make up`, `make rebuild` and the bring-up scripts do not run it. Run it by hand first.
+
+**An upgrade is one-way without that copy.** An older FalkorDB may refuse a newer file. 4.18.11 refuses the file
+4.24.1 writes. To go back, with Juniper's yes, and losing every graph write since the copy:
+
+1. Merge a revert of the version line. Do not pull yet.
+2. Stop the container.
+3. Put the copy in place. The data file belongs to root, so a container does it:
+
+```bash
+docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falkordb-backups:/backups:ro falkordb/falkordb:v4.24.1 /backups/<copy>.rdb /data/dump.rdb
+```
+
+4. Pull. The older version starts from the copy.
+
+Orion's own login, `orion_curiosity`, lives only in FalkorDB's memory. A restart drops it. Hub sets it again before
+each curiosity run.
+
+Move one major version at a time. FalkorDB's 6.4 notes say 4.x data must go through 4.24.0 first.
+
 ## What this is not
 
 - **Not the RDF store.** SPARQL / Fuseki lives under [`orion-rdf-store`](../orion-rdf-store/).

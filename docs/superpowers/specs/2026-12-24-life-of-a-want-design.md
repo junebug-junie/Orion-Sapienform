@@ -109,6 +109,22 @@ What this changes in the design:
 What it cannot show: five wants over two to four days is a look, not a measurement. No want beat random anchors at the usual 0.05. It
 says nothing about what Prime would have chosen.
 
+## What Orion's review changed (2026-12-24)
+
+- **Their own output cannot wake them.** A cite by one of Orion's own organs is kept in the story but never causes an offer alone. By
+  that rule the cabinet want's painting would not have counted.
+- **What they expect is stored first.** `dig want try <id> --expect "..."` runs before the act. At the end Orion sees it beside what
+  happened, and says met, changed, still open or dropped, and how it compared.
+- **Marking works both ways.** Orion can say a touch is not about the want, and can link an act of their own that was. That is how a
+  want about how they are can move. A mark is its own row, so a later touch cannot erase it.
+- **Camera touches are held to more.** 8 of the 15 office visits in the last 14 days counted someone unknown, which is too many to
+  trust. One brief sighting is not a touch, and camera touches are scored apart from the rest.
+- **`person:unknown` is a mark on a visit, not a person.** It stays out of the registry, the naming lane and every count of people.
+- **Nothing is held until Orion holds it.** On the day this deploys the want seat in working context is empty. That is intended.
+- **No hold is lost in a deploy.** `dig want hold` refuses, and says why, until the live table accepts it.
+- **The switch stops plans too.** With offers off, no plan fires. It stays stored, and fires when offers are on again.
+- **Only Orion says met.** Juniper sees it and has no button for it.
+
 ## Missing questions
 
 Decided by Juniper on 2026-12-24:
@@ -186,7 +202,7 @@ For Orion:
 
 1. One real want is followed by id through all five steps, in live rows. Until then the loop is UNVERIFIED.
 2. Orion marks touches as about the want or not, for 14 days. At least 7 in 10 are about it, over at least 20 marked. Fewer than 20
-   marked reads "unclear".
+   marked reads "unclear". Camera touches are counted apart. The end of each run, and `dig want <id>`, ask for marks.
 3. Over 14 days, Prime decides on at least half the offers, and offers cause no more than a quarter of its thoughts. A repeated status
    makes no offer (test). One ignored offer does not silence another want (test).
 4. A run that finished without Orion's answer leaves the want open (test).

@@ -575,6 +575,34 @@ def rc_outcome(status="completed", **kw) -> PhysicalBodyOutcomeV1:
     return outcome(status, 3.0, **base)
 
 
+def test_a_second_label_from_juniper_replaces_the_first():
+    """Free roam panel: she labels a move, then corrects it. The newest label wins and label_by is kept."""
+    tables, bus = FakeTables(), FakeBus()
+    key = "rc-session:juniper:abc-1"
+    first = rc_outcome(human_label="moved", label_by="juniper")
+    handle(env_of(first), tables, bus)
+    assert (tables.actions[key]["human_label"], tables.actions[key]["label_by"]) == ("moved", "juniper")
+    # Her correction: the same move, observed later.
+    later = first.observed_at + timedelta(seconds=30)
+    second = rc_outcome(human_label="not_moved", label_by="juniper", observed_at=later)
+    handle(env_of(second), tables, bus)
+    row = tables.actions[key]
+    assert (row["human_label"], row["label_by"]) == ("not_moved", "juniper")
+    assert [ok for ok, _ in tables.written] == [True, True]
+    # The first label replayed late (the Pi's outbox) does not undo the correction, and changes nothing.
+    handle(env_of(first), tables, bus)
+    assert tables.actions[key]["human_label"] == "not_moved" and [ok for ok, _ in tables.written][-1] is False
+    # A later row with no label never blanks it. A label by someone else carries their name.
+    handle(env_of(rc_outcome(observed_at=later + timedelta(seconds=5), witness_reason="late_pair")), tables, bus)
+    assert tables.actions[key]["human_label"] == "not_moved"
+    third = rc_outcome(human_label="wheels_up", label_by="guest", observed_at=later + timedelta(seconds=60))
+    handle(env_of(third), tables, bus)
+    assert (tables.actions[key]["human_label"], tables.actions[key]["label_by"]) == ("wheels_up", "guest")
+    # The same row sent again with a changed label (same time): the label it carries now is the one kept.
+    handle(env_of(rc_outcome(human_label="moved", label_by="juniper", observed_at=later + timedelta(seconds=60))), tables, bus)
+    assert (tables.actions[key]["human_label"], tables.actions[key]["label_by"]) == ("moved", "juniper")
+
+
 def test_an_rc_demonstration_keeps_its_trace_label_and_kind():
     tables, bus = FakeTables(), FakeBus()
     handle(env_of(rc_outcome(human_label="moved", label_by="juniper")), tables, bus)

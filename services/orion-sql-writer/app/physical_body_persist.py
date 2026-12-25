@@ -210,14 +210,22 @@ def merge_action_row(
         "uno_session": out.uno_session or legacy.get("uno_session"),
         "seq": out.seq if out.seq is not None else legacy.get("seq"),
         "cmd_id": out.command_id,
-        # Phase 6. why rides every outcome row of an Orion move; the session id rides Orion and RC rows;
-        # a label is given once, by a person, at drive time. Kept once known: a later row never blanks them.
+        # Phase 6. why rides every outcome row of an Orion move; the session id rides Orion and RC rows.
+        # Kept once known: a later row never blanks them.
         "why": out.why,
         "orion_session_id": out.orion_session_id,
-        "human_label": out.human_label,
-        "label_by": out.label_by,
         "demo_kind": out.demo_kind,
     }
+    # A label is a person's word, and she may change it: the newest label wins, with who gave it. Each label is
+    # kept on its timeline entry, so an old labelled row replayed late cannot undo a newer label. A row with no
+    # label never blanks one.
+    if not _missing(out.human_label):
+        for entry in timeline:
+            if entry.get("status") == out.status and entry.get("observed_at") == obs:
+                entry["human_label"], entry["label_by"] = out.human_label, out.label_by
+        labelled = [e for e in timeline if not _missing(e.get("human_label"))]
+        newest = max(labelled, key=lambda e: e.get("observed_at") or "")
+        row["human_label"], row["label_by"] = newest["human_label"], newest.get("label_by")
     for key, value in fills.items():
         if _missing(row.get(key)) and not _missing(value):
             row[key] = value

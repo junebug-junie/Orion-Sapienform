@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """orion-body-runtime CLI: run (daemon), status, nudge (attended), session (arm / end / label an
-Orion session at the car), listen (debug)."""
+Orion session at the car), window / roam / roam-status (free roam, on the Pi), listen (debug)."""
 
 from __future__ import annotations
 
@@ -150,6 +150,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     """Long-lived daemon: owns the port, publishes body state, serves the control socket."""
     from app.bus import AckListener, BusPublisher, RequestListener
     from app.retina_link import RetinaLink
+    from app.roam import OPERATOR_REQUEST_CHANNEL, ROAM_REQUEST_CHANNEL, RoamConfig
     from app.runtime import Runtime, log
     from app.session import SessionConfig
     from app.store import BodyStore
@@ -172,10 +173,18 @@ def cmd_run(args: argparse.Namespace) -> int:
         proc_asound_root=os.environ.get("ORION_BODY_PROC_ASOUND", "/proc/asound"),
         # Phase 6: session caps and the arm kill switch (ORION_BODY_ORION_COMMAND_ENABLED=0 refuses arm).
         session_config=SessionConfig.from_env(log=log),
+        # Free roam: ORION_BODY_ROAM_ENABLED=0 refuses the window and the roam.
+        roam_config=RoamConfig.from_env(),
     )
     rt.ack_listener = AckListener(bus_url, rt.on_stored_ack, log=log)
     # Phase 6: Orion's move requests. The listener thread only queues; the control loop decides.
     rt.request_listener = RequestListener(bus_url, rt.enqueue_action_request, log=log)
+    # Free roam: Juniper's panel requests and roam requests. Same pattern: the listener thread only queues.
+    rt.roam_listeners = [
+        RequestListener(bus_url, lambda raw: rt.roam.inbox.put("operator", raw), channel=OPERATOR_REQUEST_CHANNEL,
+                        log=log),
+        RequestListener(bus_url, lambda raw: rt.roam.inbox.put("roam", raw), channel=ROAM_REQUEST_CHANNEL, log=log),
+    ]
     rt.open_control_socket(os.environ.get("ORION_BODY_CONTROL_SOCKET", DEFAULT_CONTROL_SOCKET))
     # PID 1 in a container ignores SIGTERM unless a handler exists; without
     # this, docker stop waits 10 s and SIGKILLs (seen live 2026-12-08).
@@ -319,6 +328,34 @@ def cmd_session(args: argparse.Namespace) -> int:
             return 1
     print("session did not go live (no answer from the daemon in time)", file=sys.stderr)
     return 1
+
+
+def cmd_roam(args: argparse.Namespace) -> int:
+    """Free roam from the Pi (spec 2026-12-25), through the daemon's control socket. The Hub panel sends
+    the same things over the bus; this is the way in when Hub is not there.
+
+    window open|close, roam start|stop|forget, roam-status. Exit 0 when the daemon said ok."""
+    who = operator_name()
+    if args.cmd == "roam-status":
+        req = {"op": "roam", "do": "status"}
+    elif args.cmd == "window":
+        if args.action == "open":
+            req = {"op": "roam", "do": "window_open", "who": who, "minutes": args.minutes,
+                   "speed_ceiling": args.ceiling}
+        else:
+            req = {"op": "roam", "do": "window_close", "who": who}
+    elif args.action == "start":
+        req = {"op": "roam", "do": "start", "who": who, "intent": args.intent, "why": args.why,
+               "max_seconds": args.seconds}
+    else:
+        req = {"op": "roam", "do": args.action, "who": who}
+    try:
+        res = control_call(req)
+    except (OSError, ValueError) as exc:
+        print(f"daemon not reachable: {exc}", file=sys.stderr)
+        return 3
+    print(json.dumps(res, indent=2 if args.cmd == "roam-status" else None, sort_keys=True))
+    return 0 if res.get("status") == "ok" else 1
 
 
 def _session_from_daemon() -> dict:
@@ -695,8 +732,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status", help="Ask the running daemon for its current body state.")
 
     p_nudge = sub.add_parser("nudge", help="Attended nudge through the running daemon.")
-    p_nudge.add_argument("--left", type=int, default=40)
-    p_nudge.add_argument("--right", type=int, default=40)
+    # 110 is the table's "low" (orion/embodiment/body_motion_table.py). 40 showed nothing on 2026-12-25.
+    p_nudge.add_argument("--left", type=int, default=110)
+    p_nudge.add_argument("--right", type=int, default=110)
     p_nudge.add_argument("--ttl-ms", type=int, default=200)
     p_nudge.add_argument(
         "--i-am-present",
@@ -719,6 +757,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="Label the next RC drive or nudge: moved | not_moved | wheels_up | confounder:<word>.")
     p_sess.add_argument("--no-wait", action="store_true", help="Arm and return; do not wait for the RC proof.")
     p_sess.add_argument("--poll-s", type=float, default=0.5, help=argparse.SUPPRESS)
+
+    sub.add_parser("roam-status", help="Free roam: the window, the roam, the pace speeds and the camera reflex.")
+    p_win = sub.add_parser("window", help="Free roam: open or close a roam window (no RC proof; Juniper's "
+                                          "waiver of 2026-12-25).")
+    p_win.add_argument("action", choices=["open", "close"])
+    p_win.add_argument("--minutes", type=int, default=30, help="Window length, 1 to 240.")
+    p_win.add_argument("--ceiling", type=int, default=None,
+                       help="No speed above this while the window is open (default 200, or the firmware cap).")
+    p_roam = sub.add_parser("roam", help="Free roam: start or stop a roam in the open window, or forget the "
+                                         "learned pace speeds.")
+    p_roam.add_argument("action", choices=["start", "stop", "forget"])
+    p_roam.add_argument("--intent", default="look around", help="What the roam is for, in words.")
+    p_roam.add_argument("--why", default="started at the Pi", help="Why now, in words.")
+    p_roam.add_argument("--seconds", type=int, default=None, help="Roam length, 10 to 3600 (default 600).")
 
     p_talk = sub.add_parser(
         "talk",
@@ -746,6 +798,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_session(args)
     if args.cmd == "talk":
         return cmd_talk(args)
+    if args.cmd in ("roam-status", "window", "roam"):
+        return cmd_roam(args)
     return 2
 
 

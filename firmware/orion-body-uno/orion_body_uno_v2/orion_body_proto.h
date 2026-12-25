@@ -11,8 +11,8 @@
 //     stop
 //     m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>
 //   Uno -> Pi
-//     boot orion-body-uno v2.0 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
-//     hello proto=2 fw=v2.0 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
+//     boot orion-body-uno v2.1 proto=2 session=<hex8> reset=<por|ext|wdt|bod|other>
+//     hello proto=2 fw=v2.1 session=<hex8> last_seq=<n> fault=<n> estop=<nf|ok|latched>
 //     ok stop
 //     ack m <seq> <cmd_id> <left> <right> <ttl_ms>
 //     nak m <seq> <cmd_id> <parse|no_session|session|estop|replay|range>
@@ -26,6 +26,9 @@
 //   * Pi motion needs "hello" first for the current session.
 //   * seq must strictly increase within a session (replay / duplicate refused).
 //   * Speeds and TTL are range-checked; out of range is refused, never clamped.
+//     v2.1: the speed cap is the full analogWrite range (255). v2.0 capped at
+//     120, and full stick at 120 barely moved the car (2026-12-25). The Pi
+//     reads the cap from the fw version in the hello reply.
 //   * Commands expire at their TTL; expiry -> stop.
 //   * RC sticks outside the deadzone always win and clear any Pi command.
 //   * E_STOP latched (fitted sense only) -> STBY low, Pi command cleared,
@@ -43,8 +46,9 @@
 namespace obp {
 
 static const int PROTO_VERSION = 2;
-static const char FW_VERSION[] = "v2.0";
-static const int MAX_SPEED = 120;
+static const char FW_VERSION[] = "v2.1";
+// Raw analogWrite value. v2.0 was 120. The Pi runtime keeps 120 for a v2.0 Uno.
+static const int MAX_SPEED = 255;
 static const long MIN_TTL_MS = 100;
 static const long MAX_TTL_MS = 1000;
 static const int CMD_ID_MAX = 16;

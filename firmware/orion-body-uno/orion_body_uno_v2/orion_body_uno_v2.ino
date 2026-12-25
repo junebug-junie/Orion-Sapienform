@@ -1,4 +1,5 @@
-// Orion body Uno firmware v2.0 — FlySky RC + Pi protocol v2.
+// Orion body Uno firmware v2.1 — FlySky RC + Pi protocol v2.
+// v2.1 (2026-12-25): speed cap 255 (was 120). Nothing else changed.
 // ELEGOO Smart Robot Car V4.0 / TB6612. Hermes /dev/ttyUSB0, 115200 8N1.
 //
 // All protocol and arbitration rules live in orion_body_proto.h (shared with

@@ -44,6 +44,8 @@ def test_atlas_firmware_expected_matches_the_v2_sketch_version():
 
 
 def test_firmware_drift_reason():
+    assert body_state.firmware_drift("v2.1", "v2.1") is None
+    assert body_state.firmware_drift("v2.0", "v2.1") == "firmware v2.0 differs from expected v2.1"
     assert body_state.firmware_drift("v2.0", "v2.0") is None
     assert body_state.firmware_drift(None, "v2.0") is None
     assert body_state.firmware_drift("v1.2", None) is None

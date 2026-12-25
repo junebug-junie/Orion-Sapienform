@@ -1,0 +1,955 @@
+"""Free roam through the real loop: Runtime.step + the REAL firmware core (obp_sim) + a fake clock + a fake
+Retina. No hardware, no network, no bus.
+
+Spec: docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from app import roam as roam_mod
+from app.roam import Inbox, RoamConfig, RoamDriver
+from app.session import SessionConfig
+from app.store import BodyStore
+from orion.schemas.physical_body_roam import (
+    PhysicalBodyOperatorReplyV1, PhysicalBodyRoamSegmentV1, PhysicalBodyRoamStatusV1,
+)
+from p6 import Rig
+from sim import SimTransport, build_sim
+
+
+@pytest.fixture(scope="session")
+def sim_exe(tmp_path_factory):
+    return build_sim(tmp_path_factory.mktemp("sim_roam"))
+
+
+@pytest.fixture
+def rig(sim_exe):
+    r = Rig(sim_exe)
+    yield r
+    r.kill()
+
+
+class V20Sim(SimTransport):
+    """A car that still runs firmware v2.0: the boot and hello lines say so."""
+
+    def read_lines(self, timeout_s: float) -> list[str]:
+        return [line.replace("fw=v2.1", "fw=v2.0").replace("orion-body-uno v2.1", "orion-body-uno v2.0")
+                for line in super().read_lines(timeout_s)]
+
+
+def seqs(rig) -> list[int]:
+    return [int(line.split()[2]) for line in rig.motor_lines()]
+
+
+def speeds(rig) -> list[tuple[int, int]]:
+    return [(int(line.split()[4]), int(line.split()[5])) for line in rig.motor_lines()]
+
+
+def assert_ended(rig, reason: str, *, link_up: bool = True, status: bool = True) -> list[dict]:
+    """Every end: motors told to stop, the roam gone, the last segment carries the reason, a status says
+    phase ended, and no motor line follows by itself."""
+    drv = rig.rt.roam
+    assert drv.run is None and drv.ended is not None and drv.ended.reason == reason, drv.ended
+    assert rig.rt.tracker.active is None
+    segs = rig.segments()
+    assert segs, "the last segment is always queued"
+    for seg in segs:
+        PhysicalBodyRoamSegmentV1.model_validate(seg)
+    assert [s["roam_ended_reason"] for s in segs] == [None] * (len(segs) - 1) + [reason]
+    assert segs[-1]["events"][-1][1] == "ended"
+    if status:
+        ended = [s for s in rig.statuses() if s["phase"] == "ended"]
+        assert ended and ended[-1]["ended_reason"] == reason and (ended[-1]["left"], ended[-1]["right"]) == (0, 0)
+    raw = rig.tr.raw_written
+    if link_up and rig.motor_lines():
+        last_m = max(i for i, line in enumerate(raw) if line.startswith("m "))
+        assert "stop" in raw[last_m + 1:], "a stop line follows the last motor line"
+        n = len(rig.motor_lines())
+        rig.run(1.5)
+        assert len(rig.motor_lines()) == n, "an ended roam never sends another motor line by itself"
+    return segs
+
+
+# ------------------------------------------------------------------ the window
+def test_no_motor_line_with_the_window_closed(rig):
+    """Acceptance check 1: window closed -> a roam start is refused with a reason, nothing reaches the Uno."""
+    rig.boot()
+    st = rig.roam_req("start", lease_id="window:juniper:0000", intent="look around", why="curious")
+    assert st["accepted"] is False and st["refuse_reason"] == "no_window" and st["phase"] == "idle"
+    jog = rig.operator("jog", left=150, right=150, duration_ms=500)
+    assert jog["ok"] is False and jog["reason"] == "no_window"
+    rig.run(2.0)
+    assert rig.motor_lines() == []
+    assert rig.rt.roam.run is None and rig.rt.lease is None
+
+
+def test_open_window_mints_a_live_lease_with_no_rc_proof(rig):
+    rig.boot()
+    rep = rig.operator("open_window", minutes=45, speed_ceiling=180)
+    PhysicalBodyOperatorReplyV1.model_validate(rep)
+    assert rep["ok"] and rep["lease_id"].startswith("window:juniper:")
+    assert rep["detail"]["speed_ceiling"] == 180 and rep["detail"]["speed_cap"] == 255
+    assert rep["detail"]["paces"] == {"slow": 110, "cruise": 150, "fast": 180}
+    ls = rig.rt.lease
+    assert ls.status == "live" and ls.is_window and ls.speed_ceiling == 180 and ls.last_rc_mono is None
+    rig.run(0.3)
+    sess = rig.states()[-1]["orion_session"]
+    assert sess["lease_id"] == rep["lease_id"] and sess["status"] == "live" and sess["live_at"] is not None
+    assert rig.store.lease(rep["lease_id"])["status"] == "live", "kept in the Pi store like a session lease"
+    # One window at a time. A second open, and an arm at the car, are refused.
+    again = rig.operator("open_window", minutes=5)
+    assert again["ok"] is False and again["reason"] == "window_already_open"
+    assert rig.arm()["reason"] == "session_already_armed"
+    assert rig.motor_lines() == []
+
+
+def test_close_window_ends_the_lease_and_it_is_stored(rig):
+    lease_id = rig.open_window()
+    rep = rig.operator("close_window")
+    assert rep["ok"] and rep["lease_id"] == lease_id
+    assert rig.rt.lease.status == "ended" and rig.rt.lease.ended_reason == "window_closed"
+    rows = rig.session_ended_rows()
+    assert len(rows) == 1 and rows[0]["change_to"] == "window_closed"
+    assert rig.operator("close_window")["reason"] == "no_window"
+    # The old lease id is useless: a start that names it is refused.
+    st = rig.roam_req("start", lease_id=lease_id, intent="x", why="y")
+    assert st["accepted"] is False and st["refuse_reason"] == "no_window"
+
+
+def test_a_window_does_not_idle_out_and_ends_expired_at_its_time(sim_exe):
+    r = Rig(sim_exe, cfg=SessionConfig(idle_s=2.0))
+    try:
+        r.open_window(minutes=1)
+        r.run(10.0, dt=0.25)
+        assert r.rt.lease.status == "live", "the budget is the window's time, not activity"
+        r.run(51.0, dt=0.25)
+        assert r.rt.lease.status == "ended" and r.rt.lease.ended_reason == "expired"
+    finally:
+        r.kill()
+
+
+def test_the_switch_off_refuses_the_window_and_the_roam(sim_exe):
+    r = Rig(sim_exe, roam_cfg=RoamConfig(enabled=False))
+    try:
+        r.boot()
+        rep = r.operator("open_window", minutes=10)
+        assert rep["ok"] is False and rep["reason"] == "roam_disabled" and r.rt.lease is None
+        st = r.roam_req("start", lease_id="window:juniper:1", intent="x", why="y")
+        assert st["accepted"] is False and st["refuse_reason"] == "roam_disabled"
+        assert r.operator("jog", left=120, right=120, duration_ms=300)["reason"] == "roam_disabled"
+        assert r.motor_lines() == []
+    finally:
+        r.kill()
+    assert RoamConfig.from_env({}) == RoamConfig(enabled=True), "ships on"
+    assert RoamConfig.from_env({"ORION_BODY_ROAM_ENABLED": "0"}).enabled is False
+
+
+def test_a_session_armed_at_the_car_keeps_phase6_and_refuses_a_roam(rig):
+    ls = rig.go_live()
+    assert ls.lease_id.startswith("session:") and not ls.is_window
+    st = rig.roam_req("start", lease_id=ls.lease_id, intent="look around", why="curious")
+    assert st["accepted"] is False and st["refuse_reason"] == "session_lease_no_roam"
+    rep = rig.operator("open_window", minutes=10)
+    assert rep["ok"] is False and rep["reason"] == "session_already_armed"
+    assert rig.operator("jog", left=120, right=120, duration_ms=300)["reason"] == "no_window"
+    rig.run(1.0)
+    assert rig.motor_lines() == [] and rig.rt.lease.status == "live"
+
+
+def test_orion_single_moves_in_a_window_need_no_rc_and_a_one_second_gap(rig):
+    lease_id = rig.open_window()
+    verdict, a1 = rig.ask(lease_id)                      # no stick was ever moved
+    assert verdict == "admitted" and rig.motor_lines()[-1].endswith(" 110 110 300")
+    rig.run(0.8)                                         # 300 ms move + settle: it has ended
+    assert rig.rt.pending is None
+    verdict, a2 = rig.ask(lease_id)
+    assert verdict == "admission:too_soon"
+    assert 0 < rig.outcomes(a2)[0]["retry_after_s"] <= 1.0
+    rig.run(1.0)
+    verdict, _ = rig.ask(lease_id, effort="medium", motion="spin_left")
+    assert verdict == "admitted", "in a window the speed ceiling is the limit, not the witness calibration"
+    assert rig.motor_lines()[-1].endswith(" -150 150 300")
+    rig.finish_move()
+    assert rig.rt.lease.status == "live" and rig.rt.lease.moves_used == 2
+    assert rig.outcomes(a1)[-1]["orion_session_id"] == lease_id
+
+
+def test_a_table_speed_above_the_window_ceiling_is_refused(rig):
+    lease_id = rig.open_window(speed_ceiling=120)
+    verdict, action_id = rig.ask(lease_id, effort="medium")
+    assert verdict == "admission:above_speed_ceiling" and rig.motor_lines() == []
+    assert rig.ask(lease_id, effort="low")[0] == "admitted"
+
+
+def test_rc_in_a_window_is_recorded_and_the_window_stays_open(rig):
+    lease_id = rig.open_window()
+    rig.rc_drive(0.3)
+    assert rig.rt.wait_witnesses(5.0)
+    demos = [o for o in rig.outcomes() if o["source"] == "rc"]
+    assert demos and demos[-1]["orion_session_id"] == lease_id and demos[-1]["demo_kind"] == "drive"
+    assert rig.rt.lease.status == "live"
+    # 3 s after a mode=rc line no Orion move starts (the RC drive's after frame is still being taken).
+    assert rig.ask(lease_id)[0] == "admission:too_soon"
+
+
+# ------------------------------------------------------------------ the roam loop
+def test_roam_sends_motor_lines_with_rising_seq_and_no_stop_between(rig):
+    """Acceptance check 2: the status stream shows cruising and the motors are told speeds above 100."""
+    roam_id = rig.start_roam()
+    rig.run(3.0)
+    lines = rig.motor_lines()
+    assert 9 <= len(lines) <= 13, "about four a second"
+    s = seqs(rig)
+    assert s == sorted(set(s)) and all(b > a for a, b in zip(s, s[1:])), "seq strictly increases"
+    assert all(line.startswith("m ") for line in rig.written_since_first_motor_line()), \
+        "no stop between two motor lines: the new line replaces the old one in the firmware"
+    assert set(speeds(rig)) == {(150, 150)}, "open floor, no steer: cruise, straight on"
+    assert all(line.split()[-1] == "600" for line in lines), "each line lives 600 ms"
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("pi", 150, 150), "the firmware applied it"
+    st = rig.statuses()[-1]
+    PhysicalBodyRoamStatusV1.model_validate(st)
+    assert st["phase"] == "cruising" and st["roam_id"] == roam_id and (st["left"], st["right"]) == (150, 150)
+    assert st["free"] == [1.0] * 9 and st["shift_px"] == 3.0 and st["frame_age_ms"] <= 500
+    assert st["started_by"] == "juniper" and st["intent"] == "see the room"
+    # While it roams the body state says who drives.
+    snap = rig.rt.tracker.snapshot(rig.clock.wall(), rig.clock.mono())
+    assert (snap.control_mode, snap.command_owner, snap.active_action_id) == ("ORION_AUTONOMOUS", "orion_cortex", roam_id)
+    assert "note" not in snap.provenance, "no fault note: the tracker knows a roam is driving"
+    assert rig.rt.pending is None, "a roam is not one long pending command"
+
+
+def test_the_motor_line_ttl_stops_the_car_when_the_loop_stalls(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    assert rig.rt.tracker.telemetry.mode == "pi"
+    n = len(rig.motor_lines())
+    # The runtime hangs: no step runs. Only the Uno's own clock moves.
+    rig.clock.advance(0.7)
+    line = [x for x in rig.tr.read_lines(0) if x.startswith("t ")][-1]
+    assert "mode=stop" in line and "left=0 right=0" in line, line
+    assert len(rig.motor_lines()) == n
+
+
+def test_a_roam_started_by_orion_is_stored_as_orions(rig):
+    rig.start_roam(chooser="orion", intent="find the door", why="I heard it open")
+    rig.run(1.0)
+    rig.roam_req("stop", chooser="orion", roam_id=rig.rt.roam.run.roam_id)
+    segs = assert_ended(rig, "stopped_by_orion")
+    assert segs[-1]["started_by"] == "orion" and segs[-1]["intent"] == "find the door"
+    assert segs[-1]["why"] == "I heard it open"
+
+
+def test_one_roam_at_a_time_and_a_single_move_waits(rig):
+    lease_id = rig.open_window()
+    rig.start_roam(lease_id)
+    st = rig.roam_req("start", lease_id=lease_id, intent="again", why="y")
+    assert st["accepted"] is False and st["refuse_reason"] == "roam_running"
+    verdict, _ = rig.ask(lease_id)
+    assert verdict == "gate:busy", "a running roam owns the motors"
+    assert rig.operator("jog", left=120, right=120, duration_ms=300)["reason"] == "roam_running"
+
+
+def test_start_refusals_name_the_reason(rig):
+    lease_id = rig.open_window()
+    rig.run(0.2)
+    base = dict(intent="look", why="curious")
+    assert rig.roam_req("start", lease_id="window:juniper:other", **base)["refuse_reason"] == "lease_mismatch"
+    assert rig.roam_req("start", lease_id=lease_id, age_s=6.0, **base)["refuse_reason"] == "request_stale"
+    rig.fake.nav_floor_seen = False
+    rig.run(0.2)
+    assert rig.roam_req("start", lease_id=lease_id, **base)["refuse_reason"] == "camera_not_fresh"
+    rig.fake.nav_floor_seen = True
+    rig.run(0.2)
+    rig.tr.set_rc(0, 60)
+    rig.run(0.2)
+    assert rig.roam_req("start", lease_id=lease_id, **base)["refuse_reason"] == "rc_active"
+    rig.tr.set_rc(0, 0)
+    rig.run(0.3)
+    assert rig.roam_req("start", lease_id=lease_id, **base)["refuse_reason"] == "rc_active", "3 s after the sticks"
+    rig.run(3.5)
+    rig.pub.up = False
+    rig.run(11.0, dt=0.25)
+    rig.pub.up = True
+    assert rig.roam_req("start", lease_id=lease_id, **base)["refuse_reason"] == "bus_down"
+    assert rig.motor_lines() == [] and rig.rt.roam.run is None
+    st = rig.roam_req("start", lease_id=lease_id, **base)   # the refusal above reached the bus: it is back
+    assert st["accepted"] is True
+
+
+def test_an_obstacle_ahead_stops_forward_motion_and_turns_away(rig):
+    """Acceptance check 3, in the sim: the free floor ahead drops, the car slows, then turns in place."""
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_free = [0.9, 0.9, 0.8, 0.45, 0.45, 0.45, 0.2, 0.2, 0.2]
+    rig.run(0.6)
+    left, right = speeds(rig)[-1]
+    # Worked by hand: ahead 0.45 -> 110 + 40 * (0.45 - 0.25) / 0.45 = 128 for the outer wheel. The freest
+    # sector is hard left (turn -0.6), so the inner (left) wheel runs 128 * (1 - 0.8 * 0.6) = 66.
+    assert (left, right) == (66, 128), "slower than cruise, and turning to the freer left"
+    rig.fake.nav_free = [0.9, 0.9, 0.8, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2]
+    rig.run(0.6)
+    assert speeds(rig)[-1] == (-110, 110), "no forward motion: turn in place to the left"
+    assert rig.statuses()[-1]["phase"] == "avoiding"
+    assert any(s["phase"] == "avoiding" for s in rig.statuses())
+    rig.fake.nav_free = [1.0] * 9
+    rig.run(0.6)
+    assert speeds(rig)[-1] == (150, 150) and rig.statuses()[-1]["phase"] == "cruising"
+
+
+# ------------------------------------------------------------------ every end
+def test_end_rc_takeover_and_the_window_stays(rig):
+    """Acceptance check 5: the sticks end the roam within one telemetry line. It never resumes."""
+    lease_id = rig.start_roam and rig.open_window()
+    rig.start_roam(lease_id)
+    rig.run(1.0)
+    n = len(rig.motor_lines())
+    rig.tr.set_rc(0, 60)
+    rig.run(0.1)
+    assert rig.rt.roam.run is None and rig.rt.roam.ended.reason == "rc_takeover"
+    assert len(rig.motor_lines()) <= n + 1
+    rig.tr.set_rc(0, 0)
+    rig.run(0.2)
+    assert_ended(rig, "rc_takeover")
+    assert rig.rt.lease.status == "live", "the window stays: she restarts a roam from the panel"
+
+
+def test_end_stopped_by_juniper_and_the_window_stays(rig):
+    """Acceptance check 6: STOP -> motors at zero, roam ended stopped_by_juniper."""
+    rig.start_roam()
+    rig.run(1.0)
+    rep = rig.operator("stop")
+    assert rep["ok"] and rep["detail"]["roam_ended"]
+    assert rig.tr.raw_written[-1] == "stop"
+    rig.run(0.2)
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("stop", 0, 0)
+    assert_ended(rig, "stopped_by_juniper")
+    assert rig.rt.lease.status == "live"
+    # A stop with nothing running is still answered ok, and still writes a stop line.
+    n = len(rig.tr.raw_written)
+    assert rig.operator("stop")["ok"] and rig.tr.raw_written[n:] == ["stop"]
+
+
+def test_end_window_closed(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    assert rig.operator("close_window")["ok"]
+    assert_ended(rig, "window_closed")
+    assert rig.rt.lease.ended_reason == "window_closed"
+
+
+def test_end_window_expired(rig):
+    lease_id = rig.open_window(minutes=1)
+    rig.start_roam(lease_id, max_seconds=3600)
+    rig.run(61.0)
+    assert_ended(rig, "window_expired")
+    assert rig.rt.lease.ended_reason == "expired"
+
+
+def test_end_time_up(rig):
+    rig.start_roam(max_seconds=10)
+    rig.run(9.0)
+    assert rig.rt.roam.run is not None
+    rig.run(1.5)
+    assert_ended(rig, "time_up")
+    assert rig.rt.lease.status == "live"
+
+
+def test_end_stuck_after_three_escapes(rig):
+    """Acceptance check 4: the car against a wall. escaping shows within 2 s; after three escapes the roam
+    ends stuck. The window ceiling is the slow speed here, so there is no faster speed to try first."""
+    lease_id = rig.open_window(speed_ceiling=110)
+    rig.fake.nav_shift = 0.0
+    rig.start_roam(lease_id)
+    rig.run(2.2)
+    assert rig.rt.roam.run.phase == "escaping" and speeds(rig)[-1] == (-110, -110), "back up first"
+    assert any(s["phase"] == "escaping" for s in rig.statuses())
+    rig.run(12.0)
+    segs = assert_ended(rig, "stuck")
+    words = [e[1] for seg in segs for e in seg["events"]]
+    assert words.count("stuck") == 3 and words.count("escape") == 3
+    assert sum(s["stuck_count"] for s in segs) == 3 and sum(s["escapes"] for s in segs) == 3
+    assert (1, -1) in {(l // 110, r // 110) for l, r in speeds(rig)} or (-1, 1) in {
+        (l // 110, r // 110) for l, r in speeds(rig)}, "each escape spins after backing up"
+
+
+def test_end_camera_blind_holds_first(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_down = True          # Retina stops answering: the last frame only gets older
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "holding" and rig.tr.raw_written[-1] == "stop"
+    held = rig.statuses()[-1]
+    assert held["phase"] == "holding" and held["free"] is None and (held["left"], held["right"]) == (0, 0)
+    n = len(rig.motor_lines())
+    rig.run(3.0)
+    assert rig.rt.roam.run is not None and len(rig.motor_lines()) == n, "blind: no motor line"
+    rig.run(2.0)
+    segs = assert_ended(rig, "camera_blind")
+    assert "blind" in [e[1] for seg in segs for e in seg["events"]]
+
+
+def test_a_dark_frame_holds_and_a_fresh_frame_resumes(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_floor_seen = False   # too dark to tell floor from not floor
+    rig.run(0.6)
+    assert rig.rt.roam.run.phase == "holding"
+    rig.fake.nav_floor_seen = True
+    rig.run(0.6)
+    assert rig.rt.roam.run.phase == "cruising" and speeds(rig)[-1] == (150, 150)
+    assert ["blind", "resume"] == [e[1] for e in rig.rt.roam.run.seg.events if e[1] in ("blind", "resume")]
+
+
+def test_end_bus_lost(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.pub.up = False                # STOP from the panel could not arrive any more
+    rig.run(9.0)
+    assert rig.rt.roam.run is not None
+    rig.run(2.5)
+    assert rig.rt.roam.run is None and rig.rt.roam.ended.reason == "bus_lost"
+    rig.pub.up = True                 # the segment waited in the outbox and goes out now
+    assert_ended(rig, "bus_lost", status=False)
+
+
+def test_end_link_lost(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.tr.unplug()
+    rig.run(0.2)
+    assert_ended(rig, "link_lost", link_up=False)
+    assert rig.rt.lease.ended_reason == "link_lost"
+
+
+def test_end_uno_session_changed(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.tr._send_raw("#reboot 52aa0001")      # the Uno reset: new session, boot line
+    rig.run(0.5)
+    assert_ended(rig, "uno_session_changed")
+    assert rig.rt.lease.ended_reason == "uno_session_changed"
+
+
+def test_end_estop(sim_exe):
+    r = Rig(sim_exe, fitted=True)
+    try:
+        r.start_roam()
+        r.run(1.0)
+        r.tr.set_estop(True)
+        r.run(0.3)
+        assert_ended(r, "estop")
+        assert r.rt.lease.ended_reason == "estop"
+    finally:
+        r.kill()
+
+
+def test_end_fault(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.tr.write(("x" * 100 + "\n").encode())     # a line too long for the Uno: it sets a fault bit
+    rig.run(0.3)
+    assert rig.rt.tracker.telemetry.fault != 0
+    segs = assert_ended(rig, "fault")
+    assert segs[-1]["events"][-1][2].startswith("uno_fault:")
+
+
+def test_end_fault_on_a_refused_motor_line(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.rt.next_seq = 1                           # the next line replays an old seq: the Uno refuses it
+    rig.run(0.6)
+    segs = assert_ended(rig, "fault")
+    assert segs[-1]["events"][-1][2] == "uno_nak:replay"
+
+
+def test_end_runtime_restart(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.rt.shutdown()
+    assert_ended(rig, "runtime_restart", link_up=False)
+    assert rig.tr.raw_written[-1] == "stop"
+
+
+def test_every_end_reason_in_the_contract_is_one_the_driver_can_give():
+    from typing import get_args
+
+    from orion.schemas.physical_body_roam import RoamEndReason
+
+    tested = {"rc_takeover", "stopped_by_orion", "stopped_by_juniper", "window_closed", "window_expired",
+              "time_up", "stuck", "camera_blind", "bus_lost", "link_lost", "uno_session_changed", "estop",
+              "fault", "runtime_restart"}
+    assert tested == set(get_args(RoamEndReason)), "a new end reason needs a test above"
+    assert set(roam_mod._LEASE_END_TO_ROAM_END.values()) <= tested
+
+
+# ------------------------------------------------------------------ steer and the inbox
+def steer(rig, roam_id, **kw):
+    kw.setdefault("steer_ttl_s", 5.0)
+    return rig.roam_wire("steer", chooser="planner", roam_id=roam_id, **kw)
+
+
+def test_steer_leans_the_car_and_the_newest_wins(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    # Two steers arrive before the loop looks: only the newest is used.
+    rig.rt.roam.inbox.put("roam", steer(rig, roam_id, bias=-1.0, pace="slow", decision_id="d-old"))
+    rig.rt.roam.inbox.put("roam", steer(rig, roam_id, bias=1.0, pace="fast", decision_id="d-new"))
+    assert rig.rt.roam.inbox.steers_replaced == 1
+    rig.run(0.6)
+    st = rig.statuses()[-1]
+    assert st["steer"]["bias"] == 1.0 and st["steer"]["pace"] == "fast" and st["steer"]["decision_id"] == "d-new"
+    left, right = speeds(rig)[-1]
+    assert left > right > 0 and left == 200, "hard right at the fast pace, capped at the window ceiling"
+    answered = [s for s in rig.statuses() if s["accepted"] is not None and s["steer"]]
+    assert len(answered) == 1 and answered[0]["accepted"] is True, "the replaced steer was never answered"
+    assert rig.rt.roam.run.seg.decision_ids == ["d-new"]
+
+
+def test_a_steer_expires_and_the_car_goes_back_to_its_own_reflex(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    rig.roam_req("steer", chooser="planner", roam_id=roam_id, bias=-1.0, pace="slow", steer_ttl_s=2.0)
+    rig.run(1.0)
+    left, right = speeds(rig)[-1]
+    # Worked by hand: lean -1 gives turn -0.6. Outer wheel at the slow pace (110), inner 110 * (1 - 0.8 * 0.6) = 57.
+    assert (left, right) == (57, 110), "leaning left at the slow pace"
+    assert rig.statuses()[-1]["steer"] is not None
+    rig.run(1.6)
+    assert speeds(rig)[-1] == (150, 150) and rig.statuses()[-1]["steer"] is None
+    assert "steer_expired" in [e[1] for e in rig.rt.roam.run.seg.events]
+
+
+def test_a_steer_for_another_roam_is_refused(rig):
+    rig.start_roam()
+    st = rig.roam_req("steer", chooser="planner", roam_id="roam-gone", bias=0.5, pace="cruise", steer_ttl_s=5)
+    assert st["accepted"] is False and st["refuse_reason"] == "no_such_roam" and st["steer"] is None
+
+
+def test_set_intent_changes_what_the_roam_is_for(rig):
+    roam_id = rig.start_roam(chooser="orion")
+    st = rig.roam_req("set_intent", chooser="orion", roam_id=roam_id, intent="find the window")
+    assert st["accepted"] is True and st["intent"] == "find the window"
+    rig.operator("stop")
+    assert rig.segments()[-1]["intent"] == "find the window"
+
+
+def test_a_stop_is_never_dropped_by_a_flood(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    box = rig.rt.roam.inbox
+    for _ in range(40):
+        box.put("operator", rig.operator_wire("label", action_id="nope", label="moved"))
+    for _ in range(40):
+        box.put("roam", rig.roam_wire("set_intent", roam_id=roam_id, intent="spam"))
+    box.put("operator", rig.operator_wire("stop"))
+    assert box.dropped == 80 - Inbox.MAX_WAITING, "the flood is dropped past 16 waiting"
+    rig.run(0.1)
+    assert rig.rt.roam.run is None and rig.rt.roam.ended.reason == "stopped_by_juniper"
+    assert_ended(rig, "stopped_by_juniper")
+
+
+def test_inbox_lanes():
+    box = Inbox()
+
+    def env(op):
+        return json.dumps({"payload": {"op": op}}).encode()
+
+    for _ in range(Inbox.MAX_WAITING + 5):
+        box.put("operator", env("jog"))
+    box.put("roam", env("steer"))
+    box.put("roam", env("steer"))
+    box.put("roam", env("stop"))
+    box.put("operator", env("close_window"))
+    box.put("operator", b"not json")              # unreadable: it waits in the queue and the loop logs it
+    got = box.take()
+    assert [json.loads(raw)["payload"]["op"] for _k, raw in got[:2]] == ["stop", "close_window"], "stops first"
+    assert len(got) == 2 + Inbox.MAX_WAITING + 1 and box.dropped == 6 and box.steers_replaced == 1
+    assert json.loads(got[-1][1])["payload"]["op"] == "steer", "one steer, last"
+    assert box.take() == []
+
+
+def test_requests_that_cannot_be_read_do_not_leave_the_loop(rig):
+    rig.open_window()
+    box = rig.rt.roam.inbox
+    box.put("operator", b"\xff\xfe not json")
+    box.put("roam", json.dumps({"payload": {"request_id": "r-bad", "op": "start"}}).encode())
+    box.put("operator", json.dumps({"payload": {"request_id": "o-bad", "op": "jog"}}).encode())
+    box.put("operator", json.dumps({"payload": {"request_id": "o-odd", "op": "fly"}}).encode())
+    rig.run(0.2)
+    bad = [s for s in rig.statuses() if s["request_id"] == "r-bad"]
+    assert bad and bad[0]["accepted"] is False and bad[0]["refuse_reason"] == "request_invalid"
+    rep = [r for r in rig.replies() if r["request_id"] == "o-bad"]
+    assert rep and rep[0]["ok"] is False and rep[0]["reason"] == "request_invalid"
+    assert not [r for r in rig.replies() if r["request_id"] == "o-odd"], "an unknown op has no reply shape"
+    assert rig.rt.lease.status == "live" and rig.motor_lines() == []
+
+
+# ------------------------------------------------------------------ firmware v2.0
+def test_a_v20_uno_never_gets_a_speed_above_120(sim_exe):
+    r = Rig(sim_exe, transport_cls=V20Sim)
+    try:
+        r.boot()
+        assert r.rt.tracker.hello.fw == "v2.0" and r.rt.speed_cap() == 120
+        rep = r.operator("open_window", minutes=10, speed_ceiling=200)
+        assert rep["ok"] is False and rep["reason"] == "ceiling_above_firmware_cap"
+        assert rep["detail"] == {"speed_cap": 120, "firmware": "v2.0"}
+        lease_id = r.open_window()                   # no ceiling named: the firmware cap
+        assert r.rt.lease.speed_ceiling == 120
+        jog = r.operator("jog", left=150, right=150, duration_ms=400)
+        assert jog["ok"] is False and jog["reason"] == "gate:range" and r.motor_lines() == []
+        assert r.ask(lease_id, effort="medium")[0] == "admission:above_speed_ceiling"
+        assert r.operator("jog", left=120, right=-120, duration_ms=400)["ok"] is True
+        r.run(1.2)
+        r.start_roam(lease_id)
+        r.run(3.0)
+        assert r.motor_lines() and all(max(abs(l), abs(v)) <= 120 for l, v in speeds(r))
+        assert (120, 120) in speeds(r), "cruise is cut to the cap"
+    finally:
+        r.kill()
+
+
+# ------------------------------------------------------------------ segments
+def test_segments_are_at_most_30_s_valid_and_acked(sim_exe):
+    r = Rig(sim_exe, require_durable_ack=True)
+    try:
+        roam_id = r.start_roam(max_seconds=100, correlation_id="6b6f5a0e-5f0b-4f0e-9a51-0b0d1e5a7c42")
+        r.run(65.0)
+        r.operator("stop")
+        segs = r.segments()
+        assert len(segs) == 3 and [s["seq_no"] for s in segs] == [0, 1, 2]
+        for seg in segs:
+            row = PhysicalBodyRoamSegmentV1.model_validate(seg)
+            assert (row.ended_at - row.started_at).total_seconds() <= 30.5
+            assert 0 < len(row.trace) <= 240 and row.roam_id == roam_id and row.lease_id == r.rt.lease.lease_id
+            assert row.speed_ceiling == 200 and row.uno_session == "1a2b3c4d"
+        full = segs[0]
+        assert 100 <= len(full["trace"]) <= 125, "about four samples a second"
+        t_ms, left, right, ahead_pct, shift_x10, phase = full["trace"][5]
+        assert (left, right, ahead_pct, shift_x10, phase) == (150, 150, 100, 30, 0)
+        assert full["driven_share"] > 0.95 and full["shift_px_total"] > 100
+        assert segs[-1]["roam_ended_reason"] == "stopped_by_juniper"
+        # One outbox row per segment, id pbr-<segment_id>, carried in the envelope trace for the ack.
+        envs = [json.loads(b) for ch, b in r.pub.sent if ch == roam_mod.ROAM_SEGMENT_CHANNEL]
+        ids = [e["trace"]["outbox_event_id"] for e in envs]
+        assert ids == [f"pbr-{s['segment_id']}" for s in segs] and all(re.fullmatch(r"pbr-roam-[0-9a-f]{16}-\d{4}", i)
+                                                                      for i in ids)
+        assert envs[0]["kind"] == "physical_body.roam_segment.v1"
+        assert envs[0]["correlation_id"] == "6b6f5a0e-5f0b-4f0e-9a51-0b0d1e5a7c42"
+        assert all(r.store.is_acked(i) is False for i in ids), "sent, not done: each waits for sql-writer"
+        before = r.store.unacked_count()
+        r.rt.on_stored_ack({"event_ids": ids[:2], "rejected": {}})
+        assert [r.store.is_acked(i) for i in ids] == [True, True, False]
+        assert r.store.unacked_count() == before - 2
+    finally:
+        r.kill()
+
+
+def test_status_goes_out_about_once_a_second_while_a_window_is_open_and_not_before(rig):
+    rig.boot()
+    rig.run(3.0)
+    assert rig.statuses() == [], "no window: no status stream"
+    rig.open_window()
+    n = len(rig.statuses())
+    rig.run(5.0)
+    got = len(rig.statuses()) - n
+    assert 4 <= got <= 6
+    idle = rig.statuses()[-1]
+    assert idle["phase"] == "idle" and idle["lease_id"].startswith("window:") and idle["speed_ceiling"] == 200
+    assert idle["free"] == [1.0] * 9, "the camera reflex shows in the panel before any roam"
+    rig.operator("close_window")
+    rig.run(0.2)
+    last = rig.statuses()[-1]
+    assert last["lease_id"] is None and last["phase"] == "idle"
+    n = len(rig.statuses())
+    rig.run(3.0)
+    assert len(rig.statuses()) == n
+    # Status lines never enter the durable outbox.
+    assert not [1 for _eid, body in rig.store.outcome_rows("x")] and "roam:status" not in "".join(
+        row.channel for row in rig.store.pending(500))
+
+
+def test_a_status_says_ended_for_a_few_seconds_then_idle(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.operator("stop")
+    rig.run(2.0)
+    assert rig.statuses()[-1]["phase"] == "ended" and rig.statuses()[-1]["ended_reason"] == "stopped_by_juniper"
+    rig.run(5.0)
+    assert rig.statuses()[-1]["phase"] == "idle" and rig.statuses()[-1]["roam_id"] is None
+
+
+# ------------------------------------------------------------------ learning
+def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
+    store = BodyStore(":memory:")
+    r = Rig(sim_exe, store=store)
+    try:
+        r.fake.nav_shift = 0.0                      # open floor, motors on, the view does not move
+        r.start_roam()
+        r.run(1.8)
+        assert r.rt.roam.floors == {"slow": 165, "cruise": 165}, "150 did not move it: one step up"
+        assert speeds(r)[-1] == (165, 165)
+        r.run(1.6)
+        assert speeds(r)[-1] == (180, 180), "still no shift a second later: one more step"
+        r.fake.nav_shift = 2.5                      # 180 moves the car: learning stops here
+        r.run(4.0)
+        assert r.rt.roam.floors == {"slow": 180, "cruise": 180} and speeds(r)[-1] == (180, 180)
+        assert store.roam_floors() == {"slow": 180, "cruise": 180}, "kept in the Pi store"
+        r.operator("stop")
+        learned = [e for seg in r.segments() for e in seg["events"] if e[1] == "learned"]
+        assert [e[2] for e in learned] == [["cruise", 165], ["cruise", 180]]
+        # A new driver on the same store (a restart) starts from what was learned.
+        again = RoamDriver(r.rt)
+        assert again.floors == {"slow": 180, "cruise": 180}
+        p = again.paces(200)
+        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (180, 180, 200)
+        assert r.rt.roam.control({"do": "forget"}) == {"status": "ok", "cleared": 2}
+        assert store.roam_floors() == {} and r.rt.roam.floors == {}
+    finally:
+        r.kill()
+
+
+def test_learning_stops_at_the_window_ceiling_then_the_car_is_stuck(rig):
+    lease_id = rig.open_window(speed_ceiling=170)
+    rig.fake.nav_shift = 0.0
+    rig.start_roam(lease_id)
+    rig.run(6.0)
+    assert max(max(abs(l), abs(v)) for l, v in speeds(rig)) == 170, "never above the ceiling"
+    assert rig.rt.roam.floors == {"slow": 170, "cruise": 170}
+    words = [e[1] for e in rig.rt.roam.run.seg.events]
+    assert "stuck" in words and "escape" in words
+
+
+# ------------------------------------------------------------------ jog and label
+def test_jog_runs_its_whole_length_as_one_labelable_move(rig):
+    lease_id = rig.open_window()
+    rep = rig.operator("jog", left=200, right=180, duration_ms=2500, who="juniper")
+    assert rep["ok"] and rep["action_id"].startswith("jog-")
+    action_id = rep["action_id"]
+    rig.run(0.3)
+    snap = rig.rt.tracker.snapshot(rig.clock.wall(), rig.clock.mono())
+    assert (snap.control_mode, snap.command_owner) == ("HUB_MANUAL", "hub_lease")
+    rig.run(1.9)                                   # 2.2 s in: still driving
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("pi", 200, 180)
+    rig.run(1.3)                                   # 3.5 s in: over
+    assert rig.rt.tracker.telemetry.mode == "stop" and rig.rt.pending is None
+    lines = rig.motor_lines()
+    assert 3 <= len(lines) <= 5 and all(" 200 180 " in line for line in lines)
+    assert len({line.split()[3] for line in lines}) == 1, "one command id"
+    s = seqs(rig)
+    assert all(b > a for a, b in zip(s, s[1:]))
+    raw = rig.written_since_first_motor_line()
+    assert raw[:len(lines)] == lines and raw[len(lines)] == "stop", "no stop until the jog is over"
+    outs = rig.outcomes(action_id)
+    assert [o["status"] for o in outs] == ["accepted", "applied", "completed", "completed"], \
+        "one accepted row, however many lines; the fourth is the camera witness follow-up"
+    done = outs[2]
+    assert (done["source"], done["who"], done["orion_session_id"]) == ("attended_operator", "juniper", lease_id)
+    assert (done["requested_left"], done["requested_right"], done["requested_ttl_ms"]) == (200, 180, 2500)
+    assert "via:roam_window" in done["evidence_refs"] and done["human_label"] is None
+    assert (done["applied_left"], done["applied_right"]) == (200, 180)
+
+    # Her label, after the fact, reaches the stored move.
+    lab = rig.operator("label", action_id=action_id, label="moved", who="juniper")
+    assert lab["ok"] and lab["action_id"] == action_id
+    relabeled = rig.outcomes(action_id)[-1]
+    assert (relabeled["human_label"], relabeled["label_by"]) == ("moved", "juniper")
+    assert (relabeled["status"], relabeled["observed_at"]) == (done["status"], done["observed_at"]), \
+        "same row for sql-writer: same action, status and time"
+    env = [json.loads(b) for ch, b in rig.pub.sent if json.loads(b)["payload"].get("human_label") == "moved"][-1]
+    assert re.fullmatch(rf"pbo-{action_id}-completed-label-[0-9a-f]{{8}}", env["trace"]["outbox_event_id"])
+    missing = rig.operator("label", action_id="jog-never-happened", label="not_moved")
+    assert missing["ok"] is False and missing["reason"] == "action_not_found"
+
+
+def test_jog_refusals(rig):
+    rig.open_window()
+    late = rig.operator("jog", left=150, right=150, duration_ms=500, age_s=6.0)
+    assert late["ok"] is False and late["reason"] == "request_stale"
+    rig.tr.set_rc(0, 60)
+    rig.run(0.2)
+    busy = rig.operator("jog", left=150, right=150, duration_ms=500)
+    assert busy["ok"] is False and busy["reason"] == "gate:rc_owns_motors" and busy["action_id"]
+    assert rig.motor_lines() == []
+
+
+def test_stop_ends_a_jog_now(rig):
+    rig.open_window()
+    action_id = rig.operator("jog", left=200, right=200, duration_ms=5000)["action_id"]
+    rig.run(1.5)
+    rep = rig.operator("stop")
+    assert rep["detail"]["command_stopped"] == action_id and rig.tr.raw_written[-1] == "stop"
+    rig.run(0.2)
+    assert rig.rt.tracker.telemetry.mode == "stop" and rig.rt.pending is None
+    n = len(rig.motor_lines())
+    rig.run(4.0)
+    assert len(rig.motor_lines()) == n, "no more lines after a stop"
+    final = rig.outcomes(action_id)[-1]
+    assert final["status"] == "failed" and final["reason"] == "stopped_by_operator"
+
+
+# ------------------------------------------------------------------ talk
+def test_talk_is_refused_until_its_switch_is_on(rig, monkeypatch):
+    monkeypatch.delenv("ORION_BODY_TALK_ENABLED", raising=False)
+    rig.boot()
+    assert rig.operator("talk", talk_seconds=3)["reason"] == "no_window"
+    rig.open_window()
+    rep = rig.operator("talk", talk_seconds=3)
+    assert rep["ok"] is False and rep["reason"] == "talk_disabled"
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+    monkeypatch.delenv("ORION_BODY_HUB_WS_URL", raising=False)
+    assert rig.operator("talk", talk_seconds=3)["reason"] == "talk_no_hub_url"
+
+
+def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
+    from app import talk_once
+
+    seen = {}
+
+    def fake_record(seconds):
+        seen["seconds"] = seconds
+        return "UklGRg==", {"capture_device": "card1 (C920)"}
+
+    async def fake_send(url, lease_id, clip, meta, *, on_sent):
+        seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta)
+        on_sent()
+
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+    monkeypatch.setenv("ORION_BODY_HUB_WS_URL", "ws://hub.test/ws")
+    real = talk_once.talk
+    monkeypatch.setattr(talk_once, "talk", lambda s, lease, **kw: real(s, lease, record=fake_record, send=fake_send, **kw))
+    lease_id = rig.open_window()
+    assert rig.operator("talk", talk_seconds=4, request_id="talk-1") is None, "the answer comes from the talk thread"
+    rig.rt.roam._talk.join(5.0)
+    rep = [r for r in rig.replies() if r["request_id"] == "talk-1"]
+    assert len(rep) == 1 and rep[0]["ok"] is True and rep[0]["op"] == "talk"
+    assert rep[0]["detail"]["sent"] is True and rep[0]["detail"]["capture_device"] == "card1 (C920)"
+    assert seen == {"seconds": 4.0, "url": "ws://hub.test/ws", "lease_id": lease_id, "clip": "UklGRg==",
+                    "meta": {"capture_device": "card1 (C920)"}}
+    assert rig.motor_lines() == [], "talk never moves the car"
+
+
+def test_talk_once_says_why_nothing_was_sent():
+    from app import talk_once
+
+    def no_mic(seconds):
+        raise RuntimeError("ORION_BODY_AUDIO_MIC is unset")
+
+    async def never(*a, **kw):
+        raise AssertionError("nothing to send")
+
+    res = talk_once.talk(2, "window:j:1", env={}, record=no_mic, send=never)
+    assert res["sent"] is False and res["reason"] == "mic_failed" and "AUDIO_MIC" in res["error"]
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: (None, None), send=never)
+    assert res["sent"] is False and res["reason"] == "no_audio_captured"
+
+    async def hub_down(*a, **kw):
+        raise ConnectionRefusedError("hub not listening")
+
+    told = []
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("UklGRg==", None), send=hub_down,
+                         on_result=told.append)
+    assert res["sent"] is False and res["reason"] == "hub_unreachable" and len(told) == 1
+
+
+def test_record_clip_opens_the_mic_only_for_the_seconds_asked(monkeypatch):
+    from app import talk_once
+
+    class Proc:
+        returncode = 0
+        terminated = False
+
+        def terminate(self):
+            self.terminated = True
+
+        def communicate(self, timeout=None):
+            return b"RIFF" + b"\0" * 200, b""
+
+    proc, slept = Proc(), []
+    clip, _meta = talk_once.record_clip(3.0, spawn=lambda: proc, sleep=slept.append)
+    assert slept == [3.0] and proc.terminated and clip.startswith("UklGR")
+
+
+# ------------------------------------------------------------------ the Pi CLI and its socket ops
+def test_control_socket_roam_ops(rig):
+    rig.boot()
+    ctl = rig.rt.roam.control
+    assert ctl({"do": "start", "intent": "look", "why": "test"})["reason"] == "no_window"
+    opened = ctl({"do": "window_open", "who": "juniper", "minutes": 20, "speed_ceiling": 190})
+    assert opened["status"] == "ok" and opened["lease_id"].startswith("window:juniper:")
+    assert ctl({"do": "window_open", "who": "juniper", "minutes": 0})["reason"] == "window_already_open"
+    rig.run(0.2)
+    started = ctl({"do": "start", "intent": "look around", "why": "started at the Pi", "max_seconds": 30})
+    assert started["status"] == "ok" and started["roam_id"].startswith("roam-")
+    rig.run(1.0)
+    st = ctl({"do": "status"})
+    assert st["roam"]["phase"] == "cruising" and st["speed_cap"] == 255 and st["roam_enabled"] is True
+    assert st["paces"] == {"slow": 110, "cruise": 150, "fast": 190} and st["nav"]["free"] == [1.0] * 9
+    assert ctl({"do": "stop"})["status"] == "ok" and rig.rt.roam.ended.reason == "stopped_by_juniper"
+    assert ctl({"do": "window_close"})["status"] == "ok"
+    assert ctl({"do": "window_open", "minutes": 999})["reason"] == "minutes_out_of_range"
+    assert ctl({"do": "nonsense"}) == {"status": "rejected", "reason": "unknown_op"}
+    assert ctl({"do": "start", "intent": "", "why": "x"}) == {"status": "rejected", "reason": "bad_request"}
+
+
+def test_cli_words_become_control_socket_requests(monkeypatch, capsys):
+    from app import cli
+
+    sent = []
+    monkeypatch.setenv("ORION_BODY_OPERATOR", "juniper")
+    monkeypatch.setattr(cli, "control_call", lambda req, timeout=5.0: sent.append(req) or {"status": "ok"})
+    assert cli.main(["window", "open", "--minutes", "40", "--ceiling", "180"]) == 0
+    assert cli.main(["roam", "start", "--intent", "find the door", "--why", "bored", "--seconds", "120"]) == 0
+    assert cli.main(["roam-status"]) == 0
+    assert cli.main(["roam", "stop"]) == 0
+    assert cli.main(["window", "close"]) == 0
+    assert sent == [
+        {"op": "roam", "do": "window_open", "who": "juniper", "minutes": 40, "speed_ceiling": 180},
+        {"op": "roam", "do": "start", "who": "juniper", "intent": "find the door", "why": "bored", "max_seconds": 120},
+        {"op": "roam", "do": "status"},
+        {"op": "roam", "do": "stop", "who": "juniper"},
+        {"op": "roam", "do": "window_close", "who": "juniper"},
+    ]
+    monkeypatch.setattr(cli, "control_call", lambda req, timeout=5.0: {"status": "rejected", "reason": "no_window"})
+    assert cli.main(["roam", "start"]) == 1
+    capsys.readouterr()
+
+
+# ------------------------------------------------------------------ the nav link
+def test_nav_link_counts_each_frame_once_and_keeps_the_last_good_answer(rig):
+    link, fake = rig.link, rig.fake
+    assert link.nav() is None and link.take_shift() == (None, 0.0)
+    fake.nav_shift = 2.0
+    link.poll_nav_once()
+    link.poll_nav_once()                      # the same frame again (the clock did not move)
+    assert link.take_shift() == (2.0, 2.0), "one frame, one shift"
+    rig.clock.advance(0.1)
+    fake.nav_shift = 0.5
+    link.poll_nav_once()
+    rig.clock.advance(0.1)
+    fake.nav_shift = 4.0
+    link.poll_nav_once()
+    assert link.take_shift() == (4.0, 4.5) and link.take_shift() == (None, 0.0)
+    good = link.nav()
+    fake.nav_free = [1.0] * 8                 # a malformed answer
+    rig.clock.advance(0.1)
+    link.poll_nav_once()
+    assert link.nav() == good and "nine numbers" in link.last_nav_error
+    fake.nav_free = [1.0] * 8 + [1.5]
+    link.poll_nav_once()
+    assert link.nav() == good
+    fake.nav_down = True
+    link.poll_nav_once()
+    assert link.nav() == good and "ConnectionRefusedError" in link.last_nav_error
+    assert link.nav_wanted is False, "polled only while a window is open"
+    rig.open_window()
+    assert link.nav_wanted is True
+    rig.operator("close_window")
+    assert link.nav_wanted is False

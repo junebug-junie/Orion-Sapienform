@@ -15,14 +15,14 @@ from orion.embodiment.body_motion_table import (
 from orion.schemas.physical_body import BodyEffort, BodyMotion
 
 EXPECTED = {
-    ("forward", "low"): (40, 40),
-    ("forward", "medium"): (60, 60),
-    ("back", "low"): (-40, -40),
-    ("back", "medium"): (-60, -60),
-    ("spin_left", "low"): (-40, 40),
-    ("spin_left", "medium"): (-60, 60),
-    ("spin_right", "low"): (40, -40),
-    ("spin_right", "medium"): (60, -60),
+    ("forward", "low"): (110, 110),
+    ("forward", "medium"): (150, 150),
+    ("back", "low"): (-110, -110),
+    ("back", "medium"): (-150, -150),
+    ("spin_left", "low"): (-110, 110),
+    ("spin_left", "medium"): (-150, 150),
+    ("spin_right", "low"): (110, -110),
+    ("spin_right", "medium"): (150, -150),
 }
 
 
@@ -35,17 +35,32 @@ def test_table_covers_exactly_the_schema_words() -> None:
     assert {e for _, e in SPEEDS} == set(get_args(BodyEffort))
 
 
-def test_no_speed_above_sixty() -> None:
-    assert MAX_TABLE_SPEED == 60
-    assert max(abs(v) for pair in SPEEDS.values() for v in pair) == 60
+def test_no_speed_above_medium() -> None:
+    assert MAX_TABLE_SPEED == 150
+    assert max(abs(v) for pair in SPEEDS.values() for v in pair) == 150
+
+
+def test_roam_pace_words_have_starting_speeds() -> None:
+    from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
+
+    assert ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 200}
+    assert [ROAM_PACE_SPEEDS[p] for p in ROAM_PACE_ORDER] == sorted(ROAM_PACE_SPEEDS.values())
+    assert max(ROAM_PACE_SPEEDS.values()) <= ROAM_DEFAULT_CEILING <= 255
+
+
+def test_a_row_stored_before_the_speed_change_still_reads_as_its_words() -> None:
+    # 40 and 60 were low and medium until 2026-12-25. Old embodied_action rows carry them.
+    assert words_for_speeds(40, 40) == ("forward", "low")
+    assert words_for_speeds(-60, 60) == ("spin_left", "medium")
+    assert words_for_speeds(40, 60) is None
 
 
 def test_words_round_trip_and_never_guess() -> None:
     for words, (left, right) in SPEEDS.items():
         assert speeds_for(*words) == (left, right)
         assert words_for_speeds(left, right) == words
-    assert words_for_speeds(41, 40) is None
-    assert words_for_speeds(None, 40) is None
+    assert words_for_speeds(111, 110) is None
+    assert words_for_speeds(None, 110) is None
     assert words_for_speeds(120, 120) is None
 
 

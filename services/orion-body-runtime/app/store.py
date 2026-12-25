@@ -141,6 +141,50 @@ class BodyStore:
         cur = int(self._meta_get(k) or 0)
         self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, str(cur + n)))
 
+    def meta_get(self, k: str) -> Optional[str]:
+        with self._lock:
+            return self._meta_get(k)
+
+    def meta_set(self, k: str, v: str) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)", (k, str(v)))
+
+    # --- roam: learned pace floors (free roam spec 2026-12-25) ------------------
+    _ROAM_FLOOR_PREFIX = "roam_floor:"
+
+    def roam_floors(self) -> dict[str, int]:
+        """The lowest speed each pace word is driven at, as the roam driver learned it. {} when nothing
+        was learned: the table in orion/embodiment/body_motion_table.py stands."""
+        with self._lock:
+            rows = self._db.execute("SELECT k, v FROM meta WHERE substr(k, 1, ?) = ?",
+                                    (len(self._ROAM_FLOOR_PREFIX), self._ROAM_FLOOR_PREFIX)).fetchall()
+        out: dict[str, int] = {}
+        for k, v in rows:
+            try:
+                out[k[len(self._ROAM_FLOOR_PREFIX):]] = int(v)
+            except ValueError:
+                continue
+        return out
+
+    def save_roam_floor(self, pace: str, speed: int) -> None:
+        self.meta_set(self._ROAM_FLOOR_PREFIX + pace, str(int(speed)))
+
+    def clear_roam_floors(self) -> int:
+        with self._lock:
+            cur = self._db.execute("DELETE FROM meta WHERE substr(k, 1, ?) = ?",
+                                   (len(self._ROAM_FLOOR_PREFIX), self._ROAM_FLOOR_PREFIX))
+            return max(0, cur.rowcount)
+
+    def outcome_rows(self, action_id: str) -> list[tuple[str, str]]:
+        """(event_id, body) of every outcome row of one action still in the outbox, oldest first.
+        Done rows are pruned 24 h after their ack, so an older action has none."""
+        prefix = f"pbo-{action_id}-"
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT event_id, body FROM outbox WHERE channel = ? AND substr(event_id, 1, ?) = ? ORDER BY id ASC",
+                (OUTCOME_CHANNEL_NAME, len(prefix), prefix)).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
     def dropped_total(self) -> int:
         with self._lock:
             return int(self._meta_get("outbox_dropped") or 0)

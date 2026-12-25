@@ -53,12 +53,14 @@ shrink.
 `MIRROR_PATTERN=orion:*` records every channel, so every model request and reply on the bus is in here with its full text.
 
 - **As a row:** 24 h to about 26.5 h, as above.
-- **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 602 free pages sampled on
-  2026-12-25, 599 were all zeros and 3 were being refilled with new rows. That comes from how this image's SQLite is
-  built. No code here asks for it, and a different base image could end it.
+- **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 3,000 free pages drawn at random on
+  2026-12-25, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. That comes
+  from how this image's SQLite is built (`PRAGMA secure_delete` is 1 there, from the compile option `SECURE_DELETE`).
+  No code here asks for it, and a different base image could end it.
 - **In `bus_mirror.sqlite-wal`: no time limit.** The file (617 MB) is overwritten from its start and never shrunk, so
-  its tail keeps old pages until a long write reaches them. On 2026-12-25 it held 62 row heads older than 24 h. The
-  oldest was 31.8 h old, and the oldest row in the table was 25.7 h old.
+  its tail keeps old pages until a long write reaches them. On 2026-12-25 it held the first page of 62 rows that the
+  table no longer had. The oldest was 31.8 h old, and the oldest row in the table was 25.7 h old. A restart does not
+  always clear it: the file was older than the last start of the container.
 
 To show that a text is gone, search the bytes of both files as well as the table. A row is JSON over 4 KB pages, so a
 phrase can be escaped or cut by a page end: search for several short ones.

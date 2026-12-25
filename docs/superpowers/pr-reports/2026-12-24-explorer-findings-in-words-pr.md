@@ -56,7 +56,7 @@ Findings of 7 days with a sentence: 120 of 310 connections, 14 of 14 gaps, 6 of 
 
 ## Tests
 
-After the third review, main merged in, on a throwaway Postgres 16: orion-explorer 169 passed (5 new).
+After the third review, main merged in, on a throwaway Postgres 16: orion-explorer 169 passed (5 new). Five cases fail when the fix is taken out.
 
 After merging main with PR #5885 (Expecting) on 2026-12-25:
 
@@ -118,7 +118,7 @@ Four questions. The first review answer was wrong or thin on each of these point
 
 - **How long a prompt is kept.** "About 24 hours" was too short. The recording is pruned about every 1.5 to 1.8 hours, not every hour, so a row lives 24 to about 26.5 hours. The oldest row seen was 25 h 33 min old. The bus-mirror README said that service was stopped. It runs, and the README says so now.
 - **Prompt heads in a log.** cortex-exec logs the first characters of each prompt. For a pick that is only the fixed instructions, because the records come later in the template. That was an accident of the order. A test pins it now, on the real plan and the real call.
-- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words in a row of what was said to Orion (with Orion's own replies it is 280, see the third review). It is withheld on that route now. The names of 13 people were readable there too, and are withheld now. Sentences there fall from 480 to 179 for the findings of 30 days. Seven of 909 other texts repeat what was said to Orion (27 with Orion's replies), and 100 repeat a memory in other records, such as Prime's own thoughts. Those stay. Three texts do both. The pick and Understanding still read memories.
+- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat, six or more words in a row (the query is under the third review). It is withheld on that route now. People's names were readable there too, and are withheld now. Sentences there fall from 480 to 179 for the findings of 30 days. A few other texts repeat a chat, and more repeat a memory in other records, such as Prime's own thoughts. Those stay. The pick and Understanding still read memories.
 - **Slow reads.** `/health` lumped every question that was not asked into one count. `model_picks.unasked_by_cause` splits it: `read_too_slow`, or the name of the error.
 
 Also: a year in a name stays, since 468 of 12,861 stored names hold one ("1951 refugee convention"), and a test says so. The durable-runs README has the query that shows the grader's verdict on claims that cite a finding, and a test runs that query. It returns no row today, because no live claim cites one.
@@ -132,7 +132,7 @@ A second agent reviewed these changes before the push. Six findings, all real. F
 Seven questions. What changed:
 
 - **How long a prompt really stays.** "About a day" was true for a row and not for its bytes. Measured, see the next section.
-- **How many memories repeat a chat.** 129 counted only what was said to Orion. With Orion's replies it is 280 of 727. The query is below. Memories were already withheld on the route, so nothing about that choice changes.
+- **How many memories repeat a chat.** The first count took only what was said to Orion and left out Orion's replies, so it was too low. The query is below. Memories were already withheld on the route, so nothing about that choice changes.
 - **Who can read the route.** The port is open on every address of athena, so "no login" means any machine that reaches athena. The README says so.
 - **A look that spent its own time.** It would have read words for 0.05 s and blamed the database. Now it reads nothing and says `look_time_spent`, with the seconds left. The same name is used when a read is cut off by what was left of the look and not by the full 5 s. It starts no rest. The read's time limit is put back to what it was.
 - **The first live sign with a share of 0** is named under "How to turn it on".
@@ -144,16 +144,16 @@ Seven questions. What changed:
 | Store | How long |
 |---|---|
 | Rows of `/mnt/postgres/bus-mirror/data/bus_mirror.sqlite` | 24 to about 26.5 hours. Longer if the service is stopped |
-| Free pages of that file | Zeroed on delete: 599 of 602 sampled pages were zeros, and 3 were being refilled |
-| `bus_mirror.sqlite-wal` beside it (617 MB) | **No time limit.** It held 62 row heads over 24 hours old, the oldest 31.8 hours |
+| Free pages of that file | Zeroed on delete. Of 3,000 free pages drawn at random, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. In 1.5 GB of the file, drawn at random, no row older than the table's oldest was found |
+| `bus_mirror.sqlite-wal` beside it (617 MB) | **No time limit.** It held the first page of 62 rows that the table no longer has, the oldest 31.8 hours old. None of the 62 was a model request. The middle pages of a long message carry no time, so an old prompt can not be ruled out |
 | `/data/parquet` (`MIRROR_PARQUET_DIR`) | Made at every start, empty, nothing writes to it |
 | `/mnt/postgres/dumps/bus-mirror/bus_mirror.sqlite` (104.5 GB) | **No expiry.** Bus traffic of 2026-01-09 to 2026-04-07, model prompts included. No pick can be in it, because it ended before explorers existed |
 
-No job in the repo copies the recording. The nightly backups take `/mnt/scripts` and named databases. If `MIRROR_DATA_DIR` were unset, the recording would move into the checkout and the nightly `/mnt/scripts` backup would keep up to 14 copies. Jobs set up only on the host were not checked.
+No job in the repo copies the recording. The nightly backups take `/mnt/scripts` and named databases. If `MIRROR_DATA_DIR` were unset, the recording would move into the checkout and the nightly `/mnt/scripts` backup would keep up to 14 copies. On the host, the account's crontab, `/etc/cron.d`, `/etc/cron.daily` and the systemd timers hold no other copy job (root's own crontab could not be read).
 
 ### Memories that repeat a chat
 
-Run with `python3 scripts/orion_sql_read.py`. Lower case, everything but letters, digits and apostrophes becomes one space, six words in a row, all stored chats. On 2026-12-25: 727 memories, 280 repeat a chat, 129 a prompt, 172 a reply; 228 with chats of the last 120 days. If punctuation is kept and only case and spaces are folded, 120 days give 166, which is Orion's count of 165.
+Run with `python3 scripts/orion_sql_read.py`. Lower case, everything but letters, digits and apostrophes becomes one space, six words in a row, all stored chats. It was run twice on 2026-12-25 with the same result. The results are not written here, because this repo is public. With `'\s+'` in place of `'[^a-z0-9'']+'` (only case and spaces folded) and 120 days, it gives Orion's own count within one.
 
 ```sql
 WITH mem AS (
@@ -193,8 +193,8 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 
 ## Risks
 
-- **Medium:** the bus recording's `-wal` file has no time limit, so a prompt can outlive its row there. That is so for every model call today and is not changed here. A periodic `PRAGMA wal_checkpoint(TRUNCATE)` in `orion-bus-mirror` would bound it.
-- **Low:** with the switch on, `GET /exploration/chain/{id}` shows words of Orion's records, such as wants and thoughts, to any machine that reaches athena. 6 of 181 sentences repeat six words of one of Orion's replies, and 1 of what was said to Orion.
+- **Medium:** the bus recording's `-wal` file has no time limit, so a prompt can outlive its row there. That is so for every model call today and is not changed here. A periodic `PRAGMA wal_checkpoint(TRUNCATE)` in `orion-bus-mirror` would bound it. That changes a running service with both switches off, so it is Juniper's to ask for and not in this pull request.
+- **Low:** with the switch on, `GET /exploration/chain/{id}` shows words of Orion's records, such as wants and thoughts, to any machine that reaches athena. A few of those sentences still repeat six words of a chat.
 - **Medium:** with the explorer switch on, one question reads up to 11 statements where it read one. They share 5 s. Over 986 rebuilt choices of 2 days, read one at a time as `orion_readonly`: median 0.003 s, 99th percentile 0.23 s, longest 0.72 s. Not measured inside the live explorer.
 - **Low:** `evidence.py` now has a source called `finding`. A new reader of the rules has to treat it as unreadable without words.
 

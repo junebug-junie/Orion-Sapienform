@@ -112,7 +112,7 @@ None.
 
 ## Deploy
 
-Pulling this rebuilds one service, `orion-hub` (dry run on 2026-12-25). Hub was rebuilt in 28 s in the last deploy, and a chat reply in flight is cut off. The only cause is the review date in `orion/sentience_striving_program/instruments.yaml`, which Hub also shows on its sentience program board. The design files deploy nothing.
+This pull request rebuilds nothing on athena (dry run on 2026-12-25, after merging main). It is docs only. A pull of main also brings whatever else was merged, and that has its own restarts.
 
 ## Status
 

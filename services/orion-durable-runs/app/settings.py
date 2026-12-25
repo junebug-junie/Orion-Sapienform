@@ -425,9 +425,8 @@ class Settings(BaseSettings):
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
     # Mind design step 4 (app/understanding_replies.py): for each closed chat reply, the picture that stood, and whether Juniper wrote again,
-    # against how often she writes in that half hour of the day anyway. The next picture is shown one line of it as context. "expired" is no miss.
-    # READ BEFORE TURNING ON: that usual rate knows only the clock. In the replay of PR #5885 it said 48% where 86% happened, so every reply
-    # looks better than usual. Put the rate of PR #5885 in usual_rate() first. Needs manual_migration_understanding_reply_v1.sql.
+    # against the chance the act ledger stated for it when the act opened. The next picture is shown one line of it as context. "expired" is no miss.
+    # Needs manual_migration_understanding_reply_v1.sql. It changes the picture's prompt: wait until the shadow's own review is over.
     understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.

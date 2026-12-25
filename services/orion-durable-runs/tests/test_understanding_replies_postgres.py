@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -20,7 +20,7 @@ from test_understanding_run_postgres import request
 from understanding_world import MINUTE, ROOT, Model, add_turn, brief, bus, claim, counts, make_tables, now_utc, rows
 
 from app.settings import Settings
-from app.understanding_replies import COLUMNS, USUAL_RULE, UnderstandingReplies, read_result, usual_rate
+from app.understanding_replies import COLUMNS, USUAL_RULE, UnderstandingReplies, read_result
 from app.understanding_shadow import UnderstandingShadow, build_understanding_router
 from app.understanding_store import gather_run, record_skip
 from orion.schemas.understanding import UnderstandingDroppedClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1
@@ -31,7 +31,7 @@ GRANT = ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.
 HOUR = timedelta(hours=1)
 ON = {"UNDERSTANDING_REPLY_OUTCOMES_ENABLED": True}
 ACTS = """CREATE TABLE grammar_acts (act_id text PRIMARY KEY, actor text, signal_id text, correlation_id text, opened_at timestamptz, closed_at timestamptz,
-  horizon_sec float8, outcome_value float8, outcome_source text, outcome_note text)"""
+  horizon_sec float8, outcome_value float8, outcome_source text, outcome_note text, predicted float8, predicted_n int)"""
 CONTEXT = "How things stand now (context only, not evidence):\n"
 
 
@@ -39,13 +39,11 @@ async def new_tables(pool):
     async with pool.connection() as conn:
         await conn.execute(MIGRATION.read_text(), prepare=False)
         await conn.execute(ACTS)
-        for column in ("created_at timestamp", "source text", "client_meta jsonb", "session_id text", "user_id text", "speaker text", "spark_meta jsonb"):
-            await conn.execute(f"ALTER TABLE chat_history_log ADD COLUMN {column}")
 
 
-async def add_reply(pool, name, *, at, value, source="resolver", note=None, actor="hub.chat_reply", closed=30 * MINUTE):
-    await rows(pool, "INSERT INTO grammar_acts VALUES (%s, %s, 'juniper_replied', %s, %s, %s, 1800, %s, %s, %s) RETURNING act_id",
-               (name, actor, "corr-" + name, at, at + closed if closed else None, value, source, note))
+async def add_reply(pool, name, *, at, value, source="resolver", note=None, actor="hub.chat_reply", closed=30 * MINUTE, predicted=0.6):
+    await rows(pool, "INSERT INTO grammar_acts VALUES (%s, %s, 'juniper_replied', %s, %s, %s, 1800, %s, %s, %s, %s, 40) RETURNING act_id",
+               (name, actor, "corr-" + name, at, at + closed if closed else None, value, source, note, predicted))
 
 
 def boot(pool, saver, store, gpu, model, **switches):
@@ -64,11 +62,11 @@ def shadow(replies=None):
     return UnderstandingShadow(pool=None, redis_getter=lambda: None, submit=None, judge=None, notify=None, replies=replies)
 
 
-def test_it_is_built_switched_off_and_the_switch_names_the_weak_rate():
+def test_it_is_built_switched_off_and_the_switch_is_in_compose():
     env = (ROOT / "services/orion-durable-runs/.env_example").read_text()
     compose = (ROOT / "services/orion-durable-runs/docker-compose.yml").read_text()
     assert Settings.model_fields["understanding_reply_outcomes_enabled"].default is False
-    assert "\nUNDERSTANDING_REPLY_OUTCOMES_ENABLED=false\n" in env and "48% where 86% happened" in env.split("UNDERSTANDING_REPLY_OUTCOMES_ENABLED=")[0][-600:]
+    assert "\nUNDERSTANDING_REPLY_OUTCOMES_ENABLED=false\n" in env
     assert "UNDERSTANDING_REPLY_OUTCOMES_ENABLED=${UNDERSTANDING_REPLY_OUTCOMES_ENABLED:-false}" in compose
 
 
@@ -78,14 +76,6 @@ def test_expired_and_void_are_unknown_and_never_a_miss():
     for changed in ({"outcome_source": "expired"}, {"outcome_note": "void: the hub was down"}, {"outcome_value": None}):
         result, why = read_result({**act, **changed})
         assert result == "unknown" and why
-
-
-def test_the_usual_rate_is_for_that_time_of_day_and_needs_a_week():
-    at = datetime(2026, 12, 20, 18, tzinfo=timezone.utc)
-    turns = [at - timedelta(days=k) + 10 * MINUTE for k in range(1, 29) if k % 2] + [at + MINUTE]
-    got = usual_rate(turns, at - timedelta(days=40), at, 1800.0)
-    assert got.days == 28 and got.rate == pytest.approx(14.5 / 29), "a turn after the reply is no history"
-    assert usual_rate(turns, at - timedelta(days=5), at, 1800.0) is None
 
 
 def test_the_code_the_table_and_orions_grant_name_the_same_columns():
@@ -129,17 +119,13 @@ def test_switched_off_a_run_is_what_it_was_and_needs_no_new_table():
 
 
 @postgres
-def test_a_reply_is_read_against_her_usual_rate_and_the_next_picture_is_told():
+def test_a_reply_is_read_against_the_ledgers_own_chance_and_the_next_picture_is_told():
     async def scenario(pool, saver, store):
         await make_tables(pool)
         await new_tables(pool)
         gpu, t = await InProcessPool().boot(), now_utc()
         first = await add_turn(pool, "t1", at=t - 5 * HOUR)
         at = t - 2 * HOUR
-        for k in range(1, 29):  # she writes in this half hour on every second day
-            when = at - timedelta(days=k) + (10 * MINUTE if k % 2 else 3 * HOUR)
-            await rows(pool, "INSERT INTO chat_history_log (id, prompt, response, created_at) VALUES (%s, 'hello', 'hi', %s::timestamptz AT TIME ZONE "
-                             "current_setting('TimeZone')) RETURNING id", (f"h{k}", when))
         model = Model({"claims": [claim()]}, {"nothing_changed": True})
         rt = boot(pool, saver, store, gpu, model, **ON)
         assert await run(rt, store, "mind-understanding-1", first, t - 5 * HOUR) == "completed" and CONTEXT + "none" in model.calls[0].prompt
@@ -147,35 +133,42 @@ def test_a_reply_is_read_against_her_usual_rate_and_the_next_picture_is_told():
         await add_reply(pool, "early", at=t - 6 * HOUR, value=1.0)
         await add_reply(pool, "wrote", at=at, value=1.0)
         await add_reply(pool, "silent", at=at + MINUTE, value=0.0)
+        await add_reply(pool, "no-chance", at=at + 2 * MINUTE, value=1.0, predicted=None)
+        await add_reply(pool, "too-old", at=t - 72 * HOUR, value=1.0)
         await add_reply(pool, "lost", at=at, value=0.0, source="expired")
         await add_reply(pool, "open", at=at, value=None, closed=None)
         await add_reply(pool, "outreach", at=at, value=1.0, actor="hub.outreach")
         before = await rows(pool, "SELECT * FROM grammar_acts ORDER BY act_id")
         part = rt.understanding_replies
         part.now = lambda: now_utc() - 2 * MINUTE  # a run reads what was written a minute ago or more
-        assert await part.tick() == 4 and await part.tick() == 0
+        assert await part.tick() == 5 and await part.tick() == 0
         got = {r["act_id"]: r for r in await rows(pool, "SELECT * FROM understanding_reply")}
-        assert set(got["wrote"]) == set(COLUMNS) and set(got) == {"early", "wrote", "silent", "lost"}
+        assert set(got["wrote"]) == set(COLUMNS) and set(got) == {"early", "wrote", "silent", "lost", "no-chance"}
         assert got["early"]["version_id"] is None and got["wrote"]["version_id"] == version["version_id"]
         assert got["wrote"]["picture_age_sec"] == pytest.approx(3600) and got["wrote"]["usual_rule"] == USUAL_RULE
-        assert got["wrote"]["usual"] == pytest.approx(14.5 / 28) and got["wrote"]["usual_n"] == 27
-        assert got["wrote"]["gap"] == pytest.approx(13.5 / 28) and got["silent"]["gap"] == pytest.approx(-14.5 / 28)
+        assert got["wrote"]["usual"] == 0.6 and got["wrote"]["usual_n"] == 40
+        assert got["wrote"]["gap"] == pytest.approx(0.4) and got["silent"]["gap"] == pytest.approx(-0.6)
+        assert got["no-chance"]["result"] == "wrote" and {got["no-chance"][c] for c in ("usual", "usual_n", "usual_rule", "gap")} == {None}
         assert (got["lost"]["result"], got["lost"]["gap"]) == ("unknown", None) and "expired" in got["lost"]["unknown_why"]
         assert await rows(pool, "SELECT * FROM grammar_acts ORDER BY act_id") == before, "the ledger is only read"
 
+        assert await part.lines(t - 3 * HOUR, now_utc()) == [], "two replies are too few to say anything"
+        await add_reply(pool, "third", at=at + 3 * MINUTE, value=1.0)
+        assert await part.tick() == 1
         second = await add_turn(pool, "t2", at=now_utc())
         assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"
-        line = ("Since the last picture, Juniper wrote again within half an hour after 1 of 2 of Orion's chat replies. Counted by the time of day alone, she "
-                "writes in such a half hour about 1.0 times in 2 anyway.")
+        line = ("Since the last picture, Juniper wrote again within half an hour after 2 of 3 of Orion's chat replies. After Orion's earlier replies she "
+                "did so about 1.8 times in 3.")
         assert CONTEXT + line in model.calls[-1].prompt
         assert (await counts(pool))["temporal_self_event"] == 2, "only the two turns: no row of its own reaches the chronicle"
 
         app = FastAPI()
         app.include_router(build_understanding_router(lambda: shadow(part)))
         report = await part.report(14)
-        by = {r["result"]: r for r in report["by_result"]}
-        assert (by["wrote"]["n"], by["wrote"]["with_a_picture"]) == (2, 1) and by["silent"]["gap"] == pytest.approx(-14.5 / 28)
-        assert len(report["recent"]) == 4 and by["unknown"]["gap"] is None
+        by = {r["result"]: r for r in report["by_result"] if r["usual_rule"]}
+        assert (by["wrote"]["n"], by["wrote"]["with_a_picture"]) == (3, 2) and by["silent"]["gap"] == pytest.approx(-0.6)
+        assert len(report["recent"]) == 6 and by["unknown"]["gap"] is None
+        assert report["closed_without_a_row"] == 1, "one closed before the loop looks back: a hole, not quiet"
         await rt.close()
     asyncio.run(with_database(scenario))
 
@@ -221,5 +214,24 @@ def test_a_reply_after_a_look_that_ended_every_claim_had_no_picture():
         await rt.understanding_replies.tick()
         got = {r["act_id"]: (r["version_id"], r["picture_age_sec"]) for r in await rows(pool, "SELECT * FROM understanding_reply")}
         assert got["before"][0] == version["version_id"] and got["after"] == (None, None)
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@postgres
+def test_a_picture_did_not_stand_before_its_run_had_begun_and_the_model_had_answered():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        await new_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t - 5 * HOUR)
+        rt = boot(pool, saver, store, gpu, Model({"claims": [claim()]}), **ON)
+        assert await run(rt, store, "mind-understanding-1", first, t) == "completed"
+        await rows(pool, "UPDATE understanding_version SET created_at = %s, elapsed_ms = 30000 RETURNING version_id", (t - 4 * HOUR,))
+        await add_reply(pool, "during", at=t - 4 * HOUR + timedelta(seconds=80), value=1.0)
+        await add_reply(pool, "after", at=t - 4 * HOUR + timedelta(seconds=100), value=1.0)
+        await rt.understanding_replies.tick()
+        got = {r["act_id"]: r["version_id"] for r in await rows(pool, "SELECT * FROM understanding_reply")}
+        assert got["during"] is None and got["after"]
         await rt.close()
     asyncio.run(with_database(scenario))

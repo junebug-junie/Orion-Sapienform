@@ -142,7 +142,7 @@ def build_understanding_router(shadow_of: Callable[[], Optional[UnderstandingSha
 
     @router.get("/replies")
     async def read_replies(days: int = Query(14, ge=1, le=60)) -> dict[str, Any]:
-        """Whether Juniper wrote again after Orion's chat replies, against how often she writes at that time of day anyway."""
+        """Whether Juniper wrote again after Orion's chat replies, against the chance the act ledger stated for it."""
         replies = on().replies
         if replies is None:
             raise HTTPException(503, "reply outcomes are not read (UNDERSTANDING_REPLY_OUTCOMES_ENABLED)")

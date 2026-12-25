@@ -10,7 +10,7 @@ The mind design (issue #5159). This is its step 4: read what came of a reply. Ju
 
 - The Understanding shadow (Step 1a, `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`) writes the picture. This reads its versions.
 - The act ledger already opens an act for each chat reply and closes it when Juniper writes again, or after half an hour. This only reads those acts.
-- PR #5885 is the design of step 3 (Expecting). Its replay found the weakness named below. Step 3 is not in this change.
+- PR #5885 is the design of step 3 (Expecting). Step 3 is not in this change, and this does not wait for it.
 
 ## Related tickets
 
@@ -18,23 +18,24 @@ The mind design (issue #5159). This is its step 4: read what came of a reply. Ju
 
 ## What this changes
 
-Nothing while the switch is off. Turned on, each finished chat reply gets one row: which picture stood, whether Juniper wrote again within half an hour, and how often she writes in that half hour of the day anyway. The next picture is shown one line of that, as context that no claim can cite.
+Nothing while the switch is off. Turned on, each finished chat reply gets one row: which picture stood, whether Juniper wrote again within half an hour, and the chance the act ledger stated for that when the reply was made. From three replies on, the next picture is shown one line of that, as context that no claim can cite.
 
 ## What this does not do
 
 - It does not say whether a reply was good. The act-consequence design (branch `docs/act-consequence-design`) advises against a general measure of whether acts mattered, so none is built.
-- **The usual rate is weak, and it favours the replies.** It knows only the time of day. Juniper writes far more often when she wrote a moment ago, and a reply always follows a message of hers. In the replay of PR #5885 this rate said 48% where 86% happened. Every reply will look better than usual until the rate of PR #5885 replaces it.
+- **It does not say that Orion's replies do better than no reply.** "Usual" is the running rate of Orion's own earlier chat replies, so a gap means "unlike the earlier ones". That number is almost flat (it varies by about half a point), so for now a gap says little more than the outcome itself.
+- It departs from step 4 of the mind design, which asks for a rate by the time of day. Measured on 228 closed chat replies of 28 days, where 61.0% were followed by a message: the ledger said 61.2%, the time of day alone said 17.9%, and the rate of PR #5885 said 31.2%. The last two are too low because a reply always follows a message of Juniper's.
 - No reply is shown the picture today. A row says which picture stood, not what the reply was made from.
-- A version's time is when its run read the world, plus the model's time. A wait for the GPU in between is not known, so a reply written during that wait can be given a picture that was not finished yet.
-- It does not touch the act ledger or its stated chances. Prime's hunger reads those.
+- A version's time is when its run read the world, plus the model's time. The minute a run waits for late rows is added too. A wait for the GPU in between is not known, so a reply written during that wait can be given a picture that was not finished yet.
+- It only reads the act ledger. Prime's hunger reads the same stated chance, so one act has one expectation.
 
 ## Summary
 
 - New switch `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, default `false`.
 - New loop `app/understanding_replies.py` in orion-durable-runs, every 60 s: one `understanding_reply` row per closed act of a chat reply. "expired" and void acts are `unknown`, never a miss.
 - One line in the next picture's prompt, in the "How things stand now" section that already existed and was always empty.
-- `GET /understanding/replies?days=14`: counts per result and the mean gap to the usual rate, and the last 50 rows.
-- The usual rate sits in one function, `usual_rate()`. `usual_rule` is stored on each row, so rows of an old and a new rate are never averaged together.
+- `GET /understanding/replies?days=14`: counts per result, the mean gap to the usual rate, the last 50 rows, and how many closed replies have no row.
+- The usual rate is `grammar_acts.predicted`, stamped when the act opened. `usual_rule` is stored on each row, so rows of an old and a new rate are never averaged together.
 
 ## Outcome moved
 
@@ -75,7 +76,7 @@ orion-durable-runs only: the Understanding shadow's loops, its gather step and i
 ```text
 services/orion-durable-runs, on a throwaway Postgres 16: test_understanding_replies_postgres, _run_postgres, _poll_postgres, _shadow_postgres,
 _health, _grade_postgres, test_admission_runtime_postgres
-117 passed
+117 passed (before Orion's review; test_understanding_replies_postgres has 9 tests after it, all pass)
 orion/understanding
 302 passed (one compares the prompt with the prompt.py of main, by hash)
 the whole services/orion-durable-runs suite, run again by the session that opened the pull request
@@ -106,6 +107,13 @@ One review by a subagent: three low findings, all fixed, and no blocking one.
   - Fix: it has its own field in `/understanding/health`.
   - Evidence: `test_a_missing_table_costs_the_line_and_not_the_picture`.
 
+- Finding (Orion's review): the time-of-day rate is wrong at half an hour, and it gave one act two expectations.
+  - Fix: the act ledger's own stated chance is used, and the time-of-day code is gone.
+- Finding (Orion's review): a picture counted as standing about a minute before its run had begun.
+  - Fix: that minute is added. Evidence: `test_a_picture_did_not_stand_before_its_run_had_begun_and_the_model_had_answered`.
+- Finding (Orion's review): one reply was enough for the line, and a hole in the rows read as quiet.
+  - Fix: three replies at least, and the route says how many closed replies have no row.
+
 Found while building: rows are picked for the prompt by when they were written, because one that closed just before a picture would otherwise be in no picture's line.
 
 ## Restart required
@@ -115,17 +123,16 @@ orion-durable-runs, once, after the merge and with Juniper's yes. While the swit
 **To turn it on**, in this order:
 
 1. The migration `manual_migration_understanding_reply_v1.sql` is applied, and orion_durable_runs has its rights on the table.
-2. Better first: the usual rate of PR #5885 is in `usual_rate()`, with a new `USUAL_RULE` name.
-3. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07).
-4. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
+2. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07).
+3. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
 
 **To turn it off:** set it to `false` and restart. The rows stay.
 
 ## Risks / concerns
 
-- Severity: medium, only when on
-- Concern: the clock rate makes every reply look better than usual, and the picture's model reads that number.
-- Mitigation: the line says that it is counted by the time of day alone. The switch's comment says to replace the rate first.
+- Severity: low, only when on
+- Concern: a claim could repeat the context line in its own words while it cites other events. No rule in the code stops that. The judge that grades a version can mark such a claim as not supported, but that does not remove it. Not tested.
+- Mitigation: no line is shown under three replies.
 - Severity: low
 - Concern: other work changes the same lines of `understanding_store.py`, `understanding_shadow.py` and `admission_runtime.py` (step 3 is paused on `feat/mind-expecting-loop`).
 - Mitigation: the changes here are small, and each is one optional argument.

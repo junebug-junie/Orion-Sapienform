@@ -1,6 +1,6 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
 -- Reply outcomes (mind design step 4, issue #5159). One row per closed act of a chat reply: the version of Orion's standing picture that stood
--- when the reply was written, and whether Juniper wrote again, against how often she writes in that half hour of the day anyway.
+-- when the reply was written, and whether Juniper wrote again, against the chance the act ledger stated for it.
 -- Built switched off (UNDERSTANDING_REPLY_OUTCOMES_ENABLED=false). With the switch off nothing reads or writes this table, so the service
 -- runs without it.
 --

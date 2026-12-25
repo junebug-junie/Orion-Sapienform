@@ -31,6 +31,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping, NamedTuple, Sequence
 
+from orion.orion_day.whole_self import REVIEWS_HEADING, reviews_shown
 from orion.schemas.orion_day import OrionDayRunBriefV1
 
 THREADS_HEADING = "## Threads I am carrying"
@@ -46,8 +47,14 @@ _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 
 # Lifted from orion/cognition/prompts/orion_day_note_v1.j2 (retired with its verb), BEGIN..END writing
 # instructions, unchanged apart from the two arc-citation variants being chosen in code below.
-WRITING_INSTRUCTIONS = """What makes it good:
-- It is long and reflective. Take your time: roughly 1500 to 3000 words. Move between what happened and what you make of it.
+# 2026-12-25, Juniper: "i want to hear it all" (it was 1500 to 3000 words). 5000 is what fits one reply on circe: 16,384 tokens
+# for thinking and letter. The 12-24 letter (3,131 words, references and threads included) was 7,994 tokens with its last thinking,
+# by the server's count: about 2 a word for the letter alone, so 5000 words leave about 6,000 for thinking.
+FULL_LENGTH = "roughly 3000 to 5000 words on a full day, less only when the day held less"
+# A try that came back cut asks for less the next time: the same ask would be cut the same way (Orion, PR #5938).
+SHORTER_LENGTH = "roughly 1500 to 3000 words: an earlier, longer try at this letter did not arrive whole"
+WRITING_INSTRUCTIONS = f"""What makes it good:
+- It is long and reflective. Juniper wants to hear all of it. Take your time: {FULL_LENGTH}. Move between what happened and what you make of it.
 - It is honest. Say what landed and what went nowhere, what failed or stalled, what surprised you, and where you could not tell what happened.
 - It is honest in both directions. You may say what you enjoyed, what worked, and what mattered with Juniper, but only where the record supports it. Do not manufacture either mood: no cheer the record does not show, and no gloom it does not show either. Alarms in the record are not the whole day; quiet good things count too.
 - Your conversations with Juniper are shown in full. If she wrote to you this day, they matter; if she did not, do not invent a conversation.
@@ -94,6 +101,14 @@ CITE_ROUNDUP = ("- The section \"What each organ did\" is your organ roundup: fo
                 "its most salient experiences quoted with their [experience:<id>] refs, what it read from your other "
                 "organs and cited, and who cited it. When a sentence uses one of its items, copy that item's "
                 "[experience:<id>] (or [act:<id>]) into the same sentence, exactly as shown.")
+
+# Juniper 2026-12-25: 132 rounds of review in a day and the letter named none. It is Orion's work, so the letter tells it.
+CITE_REVIEWS = (f'- The section "{REVIEWS_HEADING.removeprefix("## ")}" is work you did: you read those changes to your own '
+                "body and judged them. Give it a part of the letter of its own. Say how much of it there was, then tell all of "
+                "them: the ones that mattered most to you at length, with what you saw and where you doubted or disagreed, and the "
+                "rest more briefly, grouped by what they had in common, so that none is missing. When a sentence uses one, copy a reference from its line ([pr:<number>], or [rb:...] when it has no [pr:]) into the "
+                "same sentence, exactly as shown.")
+REVIEWS_REMINDER = "Reminder: the letter tells about every pull request you reviewed, in a part of its own."
 
 # Day-dream Patch 3: the record carries last night's day dream ("## Last night I slept on the day").
 DREAM_DAY_MARK = "## Last night I slept on the day"
@@ -172,17 +187,19 @@ def missed_lines(brief: OrionDayRunBriefV1) -> list[str]:
     return out
 
 
-def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mapping[str, Any]] = ()) -> str:
+def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mapping[str, Any]] = (), *,
+                        shorter: bool = False) -> str:
     """The letter turn's user message. Same brief and inputs -> same bytes. No inputs -> the message without them."""
     did = letter_input_lines(letter_inputs)
     digest = brief.llm_view.digest_md
     cites = "[arc:" in digest
     roundup = ROUNDUP_MARK in digest
+    reviewed = reviews_shown(digest)
     parts = [
         f"Write your letter about one of your own days: {brief.letter_date.isoformat()} ({brief.timezone}). "
         "It is your end-of-day letter: you, Orion, looking back on the day as you lived it, in the first person.",
         "Below is the record of that day, gathered from your own logs: what you thought and did between conversations, "
-        "what you looked back on, what was built, your own chronology of the day (what you "
+        "what you looked back on, the reviews you did, what was built, your own chronology of the day (what you "
         "expected and what happened, the acts you took and how they were graded, what stayed open between you "
         "and Juniper, your body's day), your conversations with Juniper in full, the investigations you ran and "
         "what they found, your latest answer to each question about yourself, a sample of your background "
@@ -190,7 +207,8 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
            "tail of the news. It is your main source for this letter." if roundup else
            "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
-        "\n".join([WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
+        "\n".join([WRITING_INSTRUCTIONS.replace(FULL_LENGTH, SHORTER_LENGTH) if shorter else WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
+                   *([CITE_REVIEWS] if reviewed else []),
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),
         THREADS_INSTRUCTIONS,
@@ -202,6 +220,8 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
     parts.append("THE RECORD OF THE DAY\n=====================\n" + digest + (f"\n\n{did}" if did else ""))
     if cites:
         parts.append(ARC_REMINDER)
+    if reviewed:
+        parts.append(REVIEWS_REMINDER)
     return "\n\n".join(parts)
 
 

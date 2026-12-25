@@ -16,10 +16,12 @@ Self-now rung 4: capacities read through the Viable System Model (`docs/superpow
 
 ## Related tickets
 
-- Capacities gaps crashed with a TypeError while sorting unmatched atlas names: issue #4596. This closes it.
+- Capacities gaps crashed with a TypeError while sorting unmatched atlas names: issue #4596. This does not close it on merge. The code fix is here; the ticket closes with the live proof below in a comment.
 - Live proof of the reminiscence gap hop after PR #4552 was partial: issue #4621. This does not close that ticket.
 
-Fixes #4596
+Refs #4596
+
+Issue #4596 closes when, after the pull, one of Orion's turns (TCP path, `ORION_MESH_EDGE_PG_DSN` set) runs `LANG=xx_YY.UTF-8 LC_ALL=xx_YY.UTF-8 python -P -m orion.dig capacities gaps` and it exits 0 with gap lines. On main that same command exits 1 with the TypeError (Orion's own run, 2026-12-25).
 
 ## What this changes
 

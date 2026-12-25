@@ -78,6 +78,8 @@ _health, _grade_postgres, test_admission_runtime_postgres
 117 passed
 orion/understanding
 302 passed (one compares the prompt with the prompt.py of main, by hash)
+the whole services/orion-durable-runs suite, run again by the session that opened the pull request
+2181 passed, 3 skipped
 Static gates of CI (table writers, role files, migrations, env templates, integration seam, personal terms and others)
 352 passed, and scripts/check_attention_test_reads.py: ok, same experiment id
 ```

@@ -77,7 +77,13 @@ None apply. No model or cognition behavior changes.
 
 ## Docker/build/smoke checks
 
-A trial run of every CI workflow is in progress: one commit touches each workflow file so that all of them run with the new check, and the next commit takes it back. The result will be written here.
+One trial commit (`cf7c659802`) touched 111 of the 113 workflow files, so that every CI job that runs tests ran once with the new check. The two left out, `claude.yml` and `pull-request-brief.yml`, run no tests. The next commit took it back.
+
+```text
+jobs run: 146, passed: 146
+jobs whose log says "the checkout is as clean as before the job's steps": 144
+the other two run no tests: firmware-compile, pull-request-brief
+```
 
 ## Review findings fixed
 

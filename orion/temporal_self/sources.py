@@ -1789,7 +1789,7 @@ def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
         label=clip(f"Orion was told a name: {name} {PLACES.get(row.get('stream_id'), 'at another camera')}, last seen "
                    f"{_name_moment(seen, tz_name)} ({HOW.get(row.get('top_clue'), 'from a picture')})"),
         privacy_class="juniper_chat",
-        payload={"belief_id": row["belief_id"], "visit_id": visit, "said_label": name, "stream_id": row.get("stream_id"),
+        payload={"belief_id": row["belief_id"], "visit_id": visit, "visit_kind": row.get("visit_kind"), "said_label": name, "stream_id": row.get("stream_id"),
                  "last_seen_at": seen.isoformat(), "top_clue": row.get("top_clue"),
                  "brief_row": f"cockpit_turn_sighting:{row.get('correlation_id')}#{row.get('seq')}",
                  "available_at": as_utc(row.get("traced_at")).isoformat()})
@@ -1799,7 +1799,7 @@ def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     """Juniper said a camera's name for somebody was wrong (vision_name_correction). Time: when she said it.
 
     It says Orion was told that name only when the name_told moment is there (told_event_id): was_told on the row means the name could
-    have reached Orion. Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words (_REVISED)."""
+    have reached Orion. An empty true_label (a stranger, or a name Orion may not read) is "somebody else": it names only the wrong name. Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words (_REVISED)."""
     from orion.situational.face_names import PLACES
 
     said, seen, at = str(row.get("said_label") or "").strip(), as_utc(row.get("seen_at")), as_utc(row.get("corrected_at"))
@@ -1813,7 +1813,9 @@ def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     return _event(
         kind="name_correction", table="vision_name_correction", ref=row.get("correction_id"), at=at, tz_name=tz_name,
         subject_ref=None, related_refs=[told] if told else [], label=clip(label), privacy_class="juniper_chat",
-        payload={"correction_id": row.get("correction_id"), "said_label": said, "true_label": true or None, "stream_id": row.get("stream_id"),
+        # The visit's keys are None for a body match: it has no belief row.
+        payload={"correction_id": row.get("correction_id"), "belief_id": row.get("belief_id"), "visit_id": row.get("visit_id"),
+                 "visit_kind": row.get("visit_kind"), "said_label": said, "true_label": true or None, "stream_id": row.get("stream_id"),
                  "seen_at": seen.isoformat(), "told_event_id": told, "withdrawn_at": back.isoformat() if back else None,
                  "available_at": (back or at).isoformat()})
 

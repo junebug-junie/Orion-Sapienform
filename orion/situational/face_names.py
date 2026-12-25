@@ -27,7 +27,7 @@ PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the
 HOW = {"face": "from the face", "face_enlarged": "from a small face"}
 
 NAMES_SQL = text(
-    "SELECT DISTINCT ON (b.person_label, b.stream_id) b.belief_id, b.visit_id, b.person_label, b.stream_id, b.top_clue, b.ended_at "
+    "SELECT DISTINCT ON (b.person_label, b.stream_id) b.belief_id, b.visit_id, b.visit_kind, b.person_label, b.stream_id, b.top_clue, b.ended_at "
     "FROM vision_visit_belief b "
     "WHERE NOT b.shadow AND b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.ended_at > CAST(:since AS timestamptz) "
     "AND b.ended_at <= CAST(:now AS timestamptz) "
@@ -90,6 +90,6 @@ def fetch_face_names(engine: Any, *, now: datetime, tz: Any) -> FaceNames:
         logger.warning("situation_face_names_read_failed err=%s", exc)
         return FaceNames(status="unread")
     lines = tuple(x for x in (names_line(names, now, tz), corrections_line(wrong, now, tz)) if x)
-    told = tuple({"belief_id": r["belief_id"], "visit_id": r["visit_id"], "person_label": r["person_label"], "stream_id": r["stream_id"],
+    told = tuple({"belief_id": r["belief_id"], "visit_id": r["visit_id"], "visit_kind": r["visit_kind"], "person_label": r["person_label"], "stream_id": r["stream_id"],
                   "top_clue": r["top_clue"], "last_seen_at": r["ended_at"]} for r in newest(names))
     return FaceNames(lines, f"names={len(names)} corrections={len(wrong)}" if lines else "quiet", told)

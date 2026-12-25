@@ -65,7 +65,7 @@ class World:
             " shadow, started_at, ended_at, decided_at) VALUES (%s, %s, 'story', 'walkway', 'known', %s, 'face', 'm', %s, %s, %s, now())"
             " ON CONFLICT (belief_id) DO UPDATE SET shadow = EXCLUDED.shadow",
             ("b-" + visit, visit, name, shadow, started, started + 5 * MIN))
-        return {"belief_id": "b-" + visit, "visit_id": visit, "person_label": name, "stream_id": "walkway", "top_clue": "face",
+        return {"belief_id": "b-" + visit, "visit_id": visit, "visit_kind": "story", "person_label": name, "stream_id": "walkway", "top_clue": "face",
                 "last_seen_at": (started + 5 * MIN).isoformat()}
 
     async def turn(self, corr, at, told=(), *, steps=3, trace=True, text=None):
@@ -127,7 +127,8 @@ def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
         assert row["label"] == "Orion was told a name: Zelda on the walkway, last seen 10:45 am on February 20 (from the face)"
         assert (row["correlation_id"], row["occurred_at"], row["verdict"]) == ("turn-1", T0 + 5 * MIN, None)
         assert row["related_refs"] == ["vision_visit_belief:b-v1"]
-        assert row["p"]["belief_id"] == "b-v1" and row["p"]["brief_row"] == "cockpit_turn_sighting:turn-1#2"
+        assert [row["p"][k] for k in ("belief_id", "visit_id", "visit_kind")] == ["b-v1", "v1", "story"]
+        assert row["p"]["brief_row"] == "cockpit_turn_sighting:turn-1#2"
         assert row["p"]["privacy_class"] == "juniper_chat"
         assert w.chronicle.moved_total == 0
         # another visit of the same person is its own moment
@@ -172,8 +173,30 @@ def test_a_correction_is_its_own_moment_and_the_first_stays_as_it_was():
         rows = await w.rows()
         assert rows[0] == first
         assert rows[1]["event_id"] == "name_correction:c1" and rows[1]["related_refs"] == [first["event_id"]]
+        assert [rows[1]["p"][k] for k in ("correction_id", "belief_id", "visit_id", "visit_kind")] == ["c1", "b-v1", "v1", "story"]
         assert rows[1]["label"] == ("Juniper said a name Orion was told was wrong: at 10:40 am on February 20 on the walkway "
                                     "the cameras took somebody for Zelda. She said it was Link")
+
+    in_world(scenario)
+
+
+def test_a_withheld_name_still_points_at_the_first_moment_and_names_nobody_new():
+    """true_label is empty when she said a stranger, or typed a name the check for GitHub would not know (sitting_routes.py): that name
+    stays on her own check row."""
+    async def scenario(w):
+        await w.turn("turn-1", T0 + 5 * MIN, [await w.belief()])
+        await w.run(T0 + HOUR)
+        (first,) = await w.rows()
+        await w.conn.execute(
+            "INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, seen_at, picked_at,"
+            " verdict, true_label) VALUES ('k-c1', 's', 'belief', 'b-v1', 'walkway', 'face', 'Zelda', true, %s, now(), 'wrong', 'Quillon (mail)')",
+            (T0 - 20 * MIN,))
+        await w.correct("c1", w.at + MIN, true=None)
+        await w.run(w.at + HOUR)
+        kept, said = await w.rows()
+        assert kept == first and said["related_refs"] == [first["event_id"]] and said["p"]["told_event_id"] == first["event_id"]
+        assert said["label"].endswith("the cameras took somebody for Zelda. She said it was somebody else")
+        assert said["p"]["true_label"] is None and "Quillon" not in json.dumps(said, default=str)
 
     in_world(scenario)
 
@@ -188,6 +211,8 @@ def test_a_correction_with_no_told_moment_does_not_say_orion_was_told():
         one, two = await w.rows()
         assert one["label"].startswith("Juniper said a name the cameras gave was wrong: ") and one["label"].endswith("She said it was somebody else")
         assert one["related_refs"] == [] and one["p"]["true_label"] is None and "Ganon" in two["label"]
+        assert one["p"]["visit_id"] == "v1" and one["p"]["told_event_id"] is None       # the visit is known, the telling is not
+        assert two["p"]["visit_id"] is None and two["p"]["correction_id"] == "c2"
 
     in_world(scenario)
 

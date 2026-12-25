@@ -798,7 +798,7 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
     # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
     SourceQuery("name_told", """
 SELECT DISTINCT ON (n.told->>'visit_id', n.told->>'person_label')
-  n.told->>'belief_id' AS belief_id, n.told->>'visit_id' AS visit_id, n.told->>'person_label' AS said_label, n.told->>'stream_id' AS stream_id,
+  n.told->>'belief_id' AS belief_id, n.told->>'visit_id' AS visit_id, n.told->>'visit_kind' AS visit_kind, n.told->>'person_label' AS said_label, n.told->>'stream_id' AS stream_id,
   n.told->>'top_clue' AS top_clue, n.told->>'last_seen_at' AS last_seen_at, s.correlation_id, s.seq,
   s.ts AT TIME ZONE 'UTC' AS told_at, t.created_at AT TIME ZONE 'UTC' AS traced_at
 FROM cockpit_turn_sighting c
@@ -821,13 +821,14 @@ ORDER BY n.told->>'visit_id', n.told->>'person_label', t.created_at, s.seq
     # its words; one taken back before it was stored never becomes a moment. told_event_id: the name_told moment of that person and visit
     # (seen_at is the belief's started_at). A name whose belief is silent is never said here.
     SourceQuery("name_correction", """
-SELECT n.correction_id, n.stream_id, n.said_label, n.true_label, n.seen_at, n.corrected_at, n.withdrawn_at, f.event_id AS told_event_id
+SELECT n.correction_id, n.stream_id, n.said_label, n.true_label, n.seen_at, n.corrected_at, n.withdrawn_at,
+  v.belief_id, v.visit_id, v.visit_kind, v.event_id AS told_event_id
 FROM vision_name_correction n
 LEFT JOIN LATERAL (
-  SELECT e.event_id FROM vision_visit_belief b JOIN temporal_self_event e ON e.source_kind = 'name_told'
+  SELECT b.belief_id, b.visit_id, b.visit_kind, e.event_id FROM vision_visit_belief b LEFT JOIN temporal_self_event e ON e.source_kind = 'name_told'
     AND e.payload_json->>'visit_id' = b.visit_id AND e.payload_json->>'said_label' = b.person_label
   WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label AND b.started_at = n.seen_at
-  ORDER BY e.occurred_at LIMIT 1) f ON true
+  ORDER BY e.occurred_at NULLS LAST, b.decided_at DESC LIMIT 1) v ON true
 WHERE n.was_told
   AND ((n.withdrawn_at IS NULL AND n.corrected_at >= %(lo)s AND n.corrected_at < %(hi)s)
     OR (n.withdrawn_at >= %(lo)s AND n.withdrawn_at < %(hi)s

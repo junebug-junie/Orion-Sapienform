@@ -85,7 +85,7 @@ def test_the_brief_keeps_the_ids_of_the_names_it_says_and_of_no_other(monkeypatc
     from orion.situational import context as situation
     from orion.situational.tests.test_camera_eyes import _brief_text, _cfg, _stub
 
-    rows = [{"belief_id": f"b{i}", "visit_id": f"v{i}", "person_label": f"Person{i}", "stream_id": "walkway", "top_clue": "face",
+    rows = [{"belief_id": f"b{i}", "visit_id": f"v{i}", "visit_kind": "story", "person_label": f"Person{i}", "stream_id": "walkway", "top_clue": "face",
              "ended_at": NOW - timedelta(minutes=i)} for i in range(6)]
 
     class Row:
@@ -115,7 +115,7 @@ def test_a_cut_line_told_nobody():
     from orion.situational import context as situation
 
     def told(compact):
-        one = FaceNameToldV1(belief_id="b", visit_id="v", person_label="Ash", stream_id="walkway", last_seen_at=NOW)
+        one = FaceNameToldV1(belief_id="b", visit_id="v", visit_kind="room", person_label="Ash", stream_id="walkway", last_seen_at=NOW)
         diag = SituationDiagnosticsV1(provider_status={"perception_face_names": "names=1"}, face_names_told=[one])
         situation._note_cut_face_names(SimpleNamespace(perception=SimpleNamespace(face_names="Ash was here."), diagnostics=diag),
                                        SimpleNamespace(compact_text=compact))

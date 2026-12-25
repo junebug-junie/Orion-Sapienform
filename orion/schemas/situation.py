@@ -743,6 +743,7 @@ class FaceNameToldV1(BaseModel):
 
     belief_id: str
     visit_id: str
+    visit_kind: Literal["story", "room"]
     person_label: str
     stream_id: str
     top_clue: Optional[str] = None

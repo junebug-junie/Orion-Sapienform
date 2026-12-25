@@ -249,7 +249,7 @@ TemporalSourceKind = Literal[
     "integration_measure",
     # Issue #5348: one sitting in which Orion chose something outside Prime (personality_choice, lanes reading, curiosity,
     # outreach): one event per sitting, however many options they picked. Prime's own choices stay personality_choice.
-    # Experience only (no arc folds it), no magnitude: salience NULL. Not shown to Prime or curiosity yet
+    # Experience only (no arc folds it), no magnitude: salience NULL. Not shown to curiosity
     # (orion/temporal_self/now.py HELD_FROM_READERS). ADDITIVE on TemporalNowItemV1: an older reader drops the item and logs temporal_now_item_dropped, so deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
     "choice_sitting",

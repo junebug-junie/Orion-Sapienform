@@ -52,7 +52,7 @@ CREATE TABLE world_pulse_read_seed (seed_id text PRIMARY KEY, request_id text, t
 CREATE TABLE harness_turn_trace (correlation_id text, run_artifact jsonb);
 CREATE TABLE prediction_reachable_forecast (origin timestamptz, p real);
 CREATE TABLE vision_scene_inventory (stream_id text, observed_at timestamptz);
-CREATE TABLE equilibrium_service_transitions (service text, transitioned_at timestamptz, to_status text);
+CREATE TABLE equilibrium_service_transitions (service text, transitioned_at timestamptz, to_status text, down_since_ts timestamptz);
 ALTER TABLE grammar_acts ADD COLUMN signal_id text, ADD COLUMN horizon_at timestamptz, ADD COLUMN outcome_source text;
 ALTER TABLE episode_memory ADD COLUMN invalid_at timestamptz;
 """
@@ -232,5 +232,45 @@ def test_a_picture_a_guess_a_miss_and_an_answer():
         finally:
             prediction.stop()
             await rt.close()
+
+    asyncio.run(with_database(scenario))
+
+
+def test_one_silence_feeds_hunger_once_however_many_guesses_it_answers():
+    """"Within 3 hours", "within 12 hours" and the act "she replies to my message" are all wrong for one reason: she did not write."""
+    async def scenario(pool, saver, store):
+        await make_world(pool)
+        now = now_utc()
+        start = now - 20 * HOUR
+
+        async def guess(name, opened, hours, settled, *, result="did_not_happen", family="juniper_message", nats=3.0):
+            await rows(pool, """INSERT INTO mind_expectation (expectation_id, version_id, run_id, with_picture, claim_ids, root_claim_ids, item_key, family,
+                item_text, usual, usual_n, usual_kind, opened_at, deadline, act_id, orion_can_cause, word, stated, why, placed_at)
+                VALUES (%s, 'v', %s, true, '{}', '{}', %s, %s, 'Juniper writes to me', 0.86, 28, 'quiet', %s, %s, NULL, false, 'much more', 0.96, 'w', %s)
+                RETURNING 1""", (name, name, name, family, opened, opened + hours * HOUR, opened))
+            await rows(pool, "INSERT INTO mind_expectation_result (expectation_id, result, surprise_nats, weight, settled_at) VALUES (%s, %s, %s, -1, %s) "
+                             "RETURNING 1", (name, result, nats, settled))
+
+        await guess("exp_3h", start, 3, now - 9 * HOUR)
+        await guess("exp_12h", start, 12, now - 3 * HOUR)
+        await guess("exp_wrote", start, 12, now - 3 * HOUR + MINUTE, result="happened")  # another result is another surprise
+        await guess("exp_street", start, 12, now - 3 * HOUR, family="street_event")
+        await guess("exp_small", start - 60 * HOUR, 3, now - 10 * HOUR, nats=1.0)  # too small to be told, so it hides nothing
+        await guess("exp_later", start - 60 * HOUR, 12, now - 8 * HOUR)
+        await guess("exp_act", start - 40 * HOUR, 3, now - 7 * HOUR)
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE grammar_acts ADD COLUMN IF NOT EXISTS surprise_nats double precision, ADD COLUMN IF NOT EXISTS surprise_kind text")
+        await rows(pool, """INSERT INTO grammar_acts (act_id, actor, verb, signal_id, opened_at, horizon_at, closed_at, outcome_value, surprise_nats, surprise_kind)
+            VALUES ('a1', 'hub.outreach', 'say', 'juniper_replied', %s, %s, %s, 0, 3.0, 'surprisal') RETURNING 1""",
+                   (start - 41 * HOUR, start - 36 * HOUR, start - 36 * HOUR))
+        chronicle = Chronicler(store=ChronicleStore(pool), reader=SourceReader(pool, TZ), now=now_utc,
+                               cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=0.0, backfill_days=1))
+        for _ in range(80):
+            assert (out := await chronicle.step())["error"] is None, out["error"]
+            got = {r["event_id"].split(":")[1]: r["surprise_nats"] for r in
+                   await rows(pool, "SELECT event_id, surprise_nats FROM temporal_self_event WHERE source_kind = 'expectation_result'")}
+            if len(got) == 7:
+                break
+        assert got == {"exp_3h": 3.0, "exp_12h": None, "exp_wrote": 3.0, "exp_street": 3.0, "exp_small": 1.0, "exp_later": 3.0, "exp_act": None}
 
     asyncio.run(with_database(scenario))

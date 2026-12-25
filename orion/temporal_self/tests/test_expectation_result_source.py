@@ -8,6 +8,7 @@ import pytest
 
 from orion.prime.hunger import surprise_needs
 from orion.temporal_self import sources as S
+from orion.temporal_self.now import now_label
 
 T = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
@@ -28,13 +29,13 @@ def _hunger(e):
 def test_a_guess_that_missed_says_what_was_expected_and_wakes_the_surprise_need_once():
     e = S.expectation_result(_row())
     assert (e.event_id, e.source_table, e.source_ref) == ("expectation_result:exp_1", "mind_expectation_result", "exp_1")
-    assert e.label == "a kite is seen: I said 94% (usually 80%), and it did not happen" and e.verdict == "did_not_happen"
+    assert e.label == "it did not happen, I said 94% (usually 80%): a kite is seen" and e.verdict == "did_not_happen"
     assert e.occurred_at == T and "understanding_claim:c1" in e.related_refs
     assert len(_hunger(e)) == 1
 
 
-@pytest.mark.parametrize("elsewhere", [{"act_id": "a1", "usual_kind": "act_kind"}, {"usual_kind": "forecast"}])
-def test_a_miss_about_an_act_or_a_forecast_carries_no_surprise_of_its_own(elsewhere):
+@pytest.mark.parametrize("elsewhere", [{"act_id": "a1", "usual_kind": "act_kind"}, {"usual_kind": "forecast"}, {"surprise_told": True}])
+def test_a_miss_whose_surprise_is_told_elsewhere_carries_no_surprise_of_its_own(elsewhere):
     e = S.expectation_result(_row(**elsewhere))
     assert e.payload.get("surprise_nats") is None and "surprise_kind" not in e.payload and _hunger(e) == []
     assert ("act:a1" in e.related_refs) == ("act_id" in elsewhere)
@@ -42,7 +43,14 @@ def test_a_miss_about_an_act_or_a_forecast_carries_no_surprise_of_its_own(elsewh
 
 def test_a_result_nobody_could_see_says_why():
     e = S.expectation_result(_row(result="unknown", unknown_reason="the camera was off", surprise_nats=None, weight=None))
-    assert e.verdict == "unknown" and e.label.endswith("nobody could see: the camera was off") and e.payload.get("surprise_nats") is None
+    assert e.verdict == "unknown" and e.label.startswith("nobody could see (the camera was off)") and e.payload.get("surprise_nats") is None
+
+
+def test_a_long_promise_still_says_what_came_of_it():
+    """Prime's catch-up, the now and the picture's evidence show at most 200 characters of a label."""
+    for result, words in (("did_not_happen", "it did not happen"), ("happened", "it happened")):
+        e = S.expectation_result(_row(item_text="I keep this promise by tonight: " + "listen to the fan and write it down, " * 9, result=result))
+        assert words in now_label(e.source_kind, e.label, e.verdict, e.payload)
 
 
 def test_the_guess_without_the_picture_is_never_an_event():

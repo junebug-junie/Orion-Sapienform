@@ -2119,14 +2119,14 @@ def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     """One settled guess Orion made with their standing picture (mind_expectation joined to mind_expectation_result, orion-prediction).
     Time: settled_at, when the answer was known. The same guess made without the picture is a comparison, never an experience.
 
-    surprise_nats is None when the guess was about an act or a forecast: that surprise has its own event already, and one surprise feeds
-    Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
+    surprise_nats is None when the guess was about an act or a forecast, or when an overlapping one already told the same surprise
+    (``surprise_told``, temporal_self_sources.py): it has its own event already, and one surprise feeds Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
     if not row.get("with_picture") or row.get("result") not in ("happened", "did_not_happen", "unknown"):
         return None
     stated, usual = _finite(row.get("stated")), _finite(row.get("usual"))
     if stated is None or usual is None:
         return None
-    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast"
+    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast" or bool(row.get("surprise_told"))
     surprise = None if elsewhere else _finite(row.get("surprise_nats"))
     payload: dict[str, Any] = {
         "stated_p": stated, "usual_p": usual, "usual_n": row.get("usual_n"), "word": row.get("word"), "weight": _finite(row.get("weight")),
@@ -2134,8 +2134,9 @@ def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
         "opened_at": _iso(row.get("opened_at")), "deadline": _iso(row.get("deadline")), "orion_can_cause": bool(row.get("orion_can_cause"))}
     if surprise is not None:
         payload |= {"surprise_nats": surprise, "surprise_kind": "surprisal"}
+    # What came of it goes first: every reader cuts a label at its end, and a promise in Orion's own words can be long.
     came = {"happened": "it happened", "did_not_happen": "it did not happen",
-            "unknown": f"nobody could see: {row.get('unknown_reason') or 'no reason stored'}"}[row["result"]]
+            "unknown": f"nobody could see ({clip(row.get('unknown_reason') or 'no reason stored', 80)})"}[row["result"]]
     refs = [f"act:{row['act_id']}"] if row.get("act_id") else []
     refs += [f"understanding_claim:{c}" for c in row.get("claim_ids") or ()]
     if row.get("seen_ref") and row["seen_ref"] not in refs:
@@ -2143,7 +2144,7 @@ def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     return _event(
         kind="expectation_result", table="mind_expectation_result", ref=row.get("expectation_id"), at=row.get("settled_at"), tz_name=tz_name,
         subject_ref=None, correlation_id=row.get("run_id"), related_refs=refs,
-        label=clip(f"{row.get('item_text')}: I said {stated:.0%} (usually {usual:.0%}), and {came}"), verdict=row["result"], payload=payload)
+        label=clip(f"{came}, I said {stated:.0%} (usually {usual:.0%}): {row.get('item_text')}"), verdict=row["result"], payload=payload)
 
 
 # --------------------------------------------------------------------------- code-review body-change briefs

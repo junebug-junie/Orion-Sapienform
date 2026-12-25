@@ -29,8 +29,8 @@ Read from the live database on 2026-12-24 at 23:35 UTC, over the last 24 hours.
 |---|---|
 | 4,308 sky rows. 2,090 (49%) carry a correlation id. 16 of 41 kinds stamp one. | A sky light without an id cannot start a replay. The click says so, and offers the lights near it in time, marked "near in time, not on a path". |
 | Of the 2,090 with an id, 1,383 (66%) have a stored path in `bus_tract`. Counted by distinct id it is lower: 1,065 of 1,818 (59%) on 2026-12-25 at 03:03 UTC. It differs by kind: `chat_turn` 17 of 17, `attention_row` 553 of 1,189, `prime_thought` 0 of 43. | About a third of all lights can be replayed today. The surface shows coverage per kind, never one blended percent. A light with an id and no path says "no stored path". |
-| A stored path names services, not organs. In the paths of 24 hours, about 75,000 steps carry names like `orion-harness-governor` and `cortex-exec`. Only `dream` is also an organ in the registry. | Placing the 25 organs is not enough to light a box. The map also places steps, by channel and by service. Shared services are named as shared. |
-| 341 of 1,411 stored stretches are marked cut. Of the 17 chat turns, 5 have a cut stretch and 7 are stored in two stretches. | Replay joins the stretches of one id in time order. A cut stretch says "path cut: 5 of 9 steps stored". |
+| A stored path names services, not organs. In 24 hours, the paths whose id is on a sky row hold about 75,000 steps. (All bus paths together hold about 661,000, mostly camera and GPU traffic with no sky row.) Those steps carry names like `orion-harness-governor` and `cortex-exec`. Only `dream` is also an organ in the registry. | Placing the 25 organs is not enough to light a box. The map also places steps, by channel and by service. Shared services are named as shared. |
+| 341 of 1,411 stored stretches that belong to a sky row are marked cut. Over all bus traffic it is far lower, 903 of 197,848 (0.5%), because most of that is paths of 2 to 5 steps. Of the 17 chat turns, 5 have a cut stretch and 7 are stored in two stretches. | Replay joins the stretches of one id in time order. A cut stretch says "path cut: 5 of 9 steps stored". A second stretch is a pause, not a cut. |
 | `vision_percept` (580), `prediction_surprise` (560) and `action_outcome` (355) stamp no id at all. | Replay is thin for the camera, prediction and acting until those producers stamp one. That work is outside this design and is named in "Non-goals". |
 | The sky feed already returns each light's id (`corr` in `shape_event`, `services/orion-hub/scripts/inner_sky_routes.py`). | No new feed is needed to carry the id across the switch. |
 | `GET /api/mind-atlas/tract/{correlation_id}` already returns one id's stored steps in order of arrival, with its model calls and GPU holds. | Replay reads that route. The order is "order of arrival, not cause", and the surface keeps that label. |
@@ -55,15 +55,26 @@ Each box shows two separate things.
 
 **Status, worked out by code for each feed.** A feed is one kind of row a part draws its lights from. A part can have many, and each has its own window:
 
-- **running:** a row arrived inside this feed's window.
-- **quiet:** no row inside the window, and the service that writes it was seen on the bus. Quiet is not shown as calm.
-- **writer not seen:** no row inside the window, and that service has not been seen either.
+- **running:** the newest row happened inside this feed's window.
+- **quiet:** it did not, and the service that writes it was seen on the bus. Quiet is not shown as calm.
+- **writer not seen:** it did not, and that service has not been seen either.
 - **not known:** the writer could not be checked. The reason is shown.
-- **rare:** fewer than 30 rows in 28 days, so there is no honest window. Only the time of the last row is shown.
+- **rare or late:** fewer than 30 rows in 28 days, or rows that can land more than a day late, so there is no honest window. Only the time of the last row is shown.
+- **never:** the registry declares this kind, and no row was ever stored. `integration_measure` is one today: its first weekly result is due on 2026-12-28.
+- **retired:** the registry says the kind has no producer any more, since a date. `reverie_chain` and `expectation_verdict` ended on 2026-11-24.
+
+Every state names the organ that declares the kind.
+
+**One clock.** The window, the newest row and the gaps all use `occurred_at`, when the thing happened. A backfill of old rows therefore cannot make a dead feed look alive. But most rows reach the sky about 6 minutes after they happened. A window made of gaps alone would call `attention_row` quiet at all times: its long gaps are under 6 minutes, and its newest row is always about 6 minutes old. So a window is the 99th percentile of the feed's gaps plus the 99th percentile of its delay (`ingested_at` minus `occurred_at`), both over 28 days. The box shows both times: "last happened" and "last arrived".
 
 The box lists its feeds, such as "4 running, 1 quiet, 1 rare". It never folds them into one word, so a busy feed cannot hide a silent one. "Seen on the bus" means the service published something. It does not prove that the loop inside it that writes this row is alive, and the panel says so.
 
-**Reader, declared in the map.** Rows cannot show that nothing reads them. So each part has a typed `read_by`: the modules that read its output, or an empty list with a reason. An empty list draws the box as "in shadow (declared)", beside its status and not in place of it. This is not `reads_now` in `organs.yaml`. That field says whether an organ reads the now, which is the other direction. Two checks keep it honest: CI fails when a `read_by` module does not name the feed's table or route, and the panel shows how many times those rows were cited in 28 days (`experience_use`). A part declared unread whose rows are cited shows the conflict.
+**Readers.** Rows cannot show that nothing reads them. There are two kinds of reader, and the panel keeps them apart:
+
+- **Through the now.** These organs are already in `organs.yaml` (`reads_now`), and the seam check already proves that the module exists, reads the now and records cites. The map does not repeat them. The panel shows the cites of this part's rows in 28 days, by citing organ (`experience_use`).
+- **Direct.** A module that reads the feed's own table. The map lists it in `read_by` as an organ and a module. CI checks that the module exists and names the table or route. A direct read logs no cite, so the panel says "declared, cannot be confirmed from rows".
+
+A part is drawn "in shadow" when it has no direct reader and none of its rows was cited in 28 days. The label says exactly that. In the 28 days to 2026-12-25, 12 of the 25 organs cited a sky row and 13 did not. For those 13, no cite means "cannot tell", and never "does not read".
 
 A part with a design and no table is a **proposal**.
 
@@ -89,12 +100,23 @@ One exchange is selected at a time, by its correlation id. Three ways to pick it
 2. click a chat turn;
 3. paste an id.
 
-Mind then dims everything else and plays the stored steps from the first one, with a scrubber, play and pause. The map places a step by its channel first, then by its service. A step on a shared service, such as the bus writer or the model gateway, is shown in a strip named "shared machinery". A step the map does not place is shown in a strip named "not on the map". Each replay prints the three counts. A stretch with no stored step is shown as a gap, in red, and never as quiet.
+Mind then dims everything else and plays the stored steps from the first one, with a scrubber, play and pause. The map places a step by its channel first, then by its service. Three strips hold the steps that light no box, and each replay prints all the counts:
+
+- **shared machinery:** a service that serves many parts, such as the bus writer.
+- **outside the mind:** a run tagged `operator:`, which a person or a coding session started, and a model call's door (`llm-gateway`, `http:anthropic`, `http:openai`). The organ that asked is lit, and the door is not.
+- **not on the map:** a step the map does not place.
+
+The `http:` names say which format a call arrived in at Orion's own gateway. They do not mean that an outside company's model was called. Two different holes are drawn differently:
+
+- **Pause.** The recorder starts a new stretch when an id has had no message for 2 minutes. The time between two stretches is drawn grey, as "no message for 9 minutes". Nothing was lost.
+- **Cut.** Steps happened and were not stored. This is drawn red, with the number missing and where. There are two causes: channel changes on the first service before the path reached a second one, and paths over 200 steps, where the steps just before the last are missing.
+
+A replay prints these for its own path only. No overall rate is shown.
 
 A light that cannot be replayed says which of three reasons holds:
 
 - **no id:** this kind stamps none, or this row has none;
-- **no stored path:** the row has an id, and `bus_tract` has nothing for it;
+- **no stored path:** the row has an id, and `bus_tract` has nothing for it. For a row under 5 minutes old it says "not stored yet", because a path is written only after 2 quiet minutes;
 - **no rows:** the feed had no row in the window, so there is no light to click.
 
 "Live" follows the newest id as it arrives.
@@ -116,11 +138,19 @@ Start with these. Each one only dims or sizes what is drawn. None adds numbers t
 
 Juniper's ask: new sessions must not let this go stale.
 
-- **One map file,** `config/integration/mind_map.yaml`. Per part: its name, its question, the organs in it, its feeds (table, kind, window, writing service), the channels and services whose steps belong to it, `read_by`, its joins to other parts, and the design it comes from. One list, `shared`, names the services that belong to no single part.
+- **One map file,** `config/integration/mind_map.yaml`. Per part: its name, its question, the organs in it, the channels and services whose steps belong to it, its direct readers (`read_by`), its joins to other parts, and the design it comes from. One list, `shared`, names the services that belong to no single part.
+- **Feeds are derived, not typed again.** A part's feeds are the kinds its organs declare in `organs.yaml`. Two things are typed, because nothing else holds them:
+  - `kinds`: single kinds a part takes from an organ placed elsewhere. Attention, "the thought that won" and Acting are parts with no organ of their own. Proposed: "the thought that won" takes `attention_row`, Attention takes `attention_loop_raised`, `attention_loop_verdict` and `field_dominance_run`, all from metacognition, and Acting takes `action_outcome` from prediction. The organ's other kinds stay with the organ.
+  - `tables`: feeds kept outside the sky table, such as `understanding_version`, and `grammar_acts` for Acting.
+- **The writing service is derived too.** It comes from `config/integration/postgres_table_writers.yaml`, by the feed's table. A kind that is written straight to the sky table has no such entry, so the map names its writer.
+- **Retired kinds** move from a comment in `organs.yaml` to a field, `retired_sources`, with a date and a reason, like `retired_acts`.
 - **CI fails when the map drifts.** `scripts/check_integration_seam.py` gets these rules:
   - every organ in `organs.yaml` is in exactly one part, or in `exempt_parts` with a reason. None fails, and two fails;
+  - a kind is in exactly one part, and a kind a part takes must still be declared by an organ;
+  - a part that is not a proposal and not exempt has at least one feed, so no box can stay dark with CI green;
   - a channel or service is in at most one part, or in `shared`;
-  - a `read_by` module names the feed it is said to read;
+  - a service name in the map is a folder under `services/`, folded by the rule the Mind Atlas already uses (`orion/mind_atlas/normalize.py`: `orion-hub` and `hub` are one). A longer live name folds to the folder it starts with, so `vision-retina-office` is `vision-retina`. On 2026-12-25 this folded all 41 live service names, with doors and `operator:` tags set apart;
+  - a `read_by` module exists and names the feed it is said to read;
   - every organ, table and module a part names exists;
   - a join names two parts that exist;
   - a part with no table names a design file that exists.
@@ -142,17 +172,17 @@ Not seen by the check: a part whose meaning changed while its organs stayed. Tha
   - `GET /api/mind/part/{name}`: the newest rows of one part.
 - **Reused as they are:** `/api/inner-sky/events`, `/api/inner-sky/explain`, `/api/mind-atlas/tract/{correlation_id}`.
 - **What one page load reads.** `/api/mind/state` runs one grouped count over 24 hours of `temporal_self_event` (9 ms, by index), the newest row per feed (58 ms when it reads the whole table of about 121,000 rows), a count on each feed stored in another table, and one read of the bus graph that `/api/inner-sky/state` already does. It never touches `bus_tract` (1.9 million rows).
-- **Coverage is not read on a page load.** Per-kind path coverage took 18.5 s in one live run, with 4,483 lookups. Hub works it out at most once an hour, holds it in memory, and shows its age. A replay reads one id by primary key (0.1 s for a turn of 115 steps).
+- **Coverage is not read on a page load.** Per-kind path coverage took 18.5 s in one live run, with 4,483 lookups. The same query took 0.05 s when the rows were already in the database's memory. Hub works it out in the background at most once an hour and holds it in memory with its time. After a Hub restart there is no last value: the page says "not worked out yet" until the first result, and never shows an old one. A replay reads one id by primary key (0.1 s for a turn of 115 steps).
 - **No new table, no bus channel, no model call, no env key.**
 
 ## Metric gate
 
 One new derived value: a feed's status.
 
-1. **Provenance:** a count of rows of that kind, the newest row's time, and the last time the writing service was seen in the bus graph. The declared reader is not part of it.
+1. **Provenance:** a count of rows of that kind, the newest row's `occurred_at`, and the last time the writing service was seen in the bus graph. Readers are not part of it.
 2. **Independence:** it is not a new signal. It is the same rows the sky draws, by kind, plus a sighting the sky already reads. Nothing reads it but this page.
 3. **Theory:** none needed. It is a count and a clock.
-4. **Live check:** owed in patch 2, per feed: a window shorter than the usual gap would flicker to "quiet". Each window is the 99th percentile of that feed's own gaps over 28 days. They differ widely: 6 minutes for `attention_row`, 3 days for `presence_transition`, though its median gap is 3 minutes.
+4. **Live check:** owed in patch 2, per feed: a window shorter than the usual gap would flicker to "quiet". Each window is the 99th percentile of that feed's own gaps plus that of its delay, over 28 days. They differ widely: about 14 minutes for `attention_row`, over 3 days for `presence_transition`, though its median gap is 3 minutes.
 5. **Already there?** The self-monitor grades faculties. It does not say whether rows arrive. `dig organs` reports per organ, per day.
 6. **Reversible:** one file, one loader, three routes.
 
@@ -170,7 +200,7 @@ For Orion: this page draws their experience for someone else. It changes nothing
 
 ## Files likely to touch
 
-`config/integration/mind_map.yaml` (new), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
+`config/integration/mind_map.yaml` (new), `config/integration/organs.yaml` (`retired_sources`), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
 
 ## Non-goals
 
@@ -197,7 +227,9 @@ For Orion: this page draws their experience for someone else. It changes nothing
 - With the writer stopped in a test, the feed reads "writer not seen", not "quiet".
 - A click on a sky light with a stored path plays the same steps, in the same order, as `bus_tract` holds.
 - A click on a light with no id, and on one with an id and no path, gives two different reasons and starts no replay.
-- A cut path says how many steps are missing.
+- A cut path says how many steps are missing, and a pause between two stretches is not drawn as a cut.
+- A live `attention_row` feed reads "running" at any moment of a normal hour, and a backfill of old rows does not make a stopped feed read "running".
+- CI fails on a part with no feed, no proposal and no exemption.
 - The page works in Firefox and in Safari on a phone.
 
 ## Recommended next patch

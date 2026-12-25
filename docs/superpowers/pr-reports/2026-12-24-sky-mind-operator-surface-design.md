@@ -88,7 +88,17 @@ None.
   - Fix: every panel of the example loop says they are invented; `loop.png` and `part.png` were made again.
 - Finding (while checking Orion's point 8): stored paths name services, not organs, so replay would have lit almost no box.
   - Fix: the map also places steps by channel and service, with a strip for shared services.
-- CI: the static gate failed because one entry in `orion/sentience_striving_program/instruments.yaml` passed its 90-day review limit at midnight UTC. The entry was read against the code and the live table, still holds, and its review date is now 2026-12-25.
+- Finding (Orion, round 2): the sky's two clocks were not named, and a gap-only window would have called the busiest feed quiet at all times, because rows arrive about 6 minutes late.
+  - Fix: one clock (`occurred_at`), and the window adds the feed's own delay.
+- Finding (Orion, round 2): feeds were typed twice.
+  - Fix: feeds come from `organs.yaml`, and the writer from `postgres_table_writers.yaml`.
+- Finding (Orion, round 2): a part with no organ could stay dark with CI green.
+  - Fix: such a part takes single kinds, and CI fails on a part with no feed.
+- Finding (Orion, round 2): two stretches read as a cut path.
+  - Fix: a pause is grey and nothing was lost; a cut is red, with its count and place.
+- Finding (Orion, round 2): operator runs and model doors had no place.
+  - Fix: they are drawn outside the mind.
+- CI: the static gate failed because one entry in `orion/sentience_striving_program/instruments.yaml` passed its 90-day review limit at midnight UTC. The entry was read against the code and the live table, still holds, and its review date is now 2026-12-25, with a note of what was read. Draft PR #5908 carries the same date change.
 
 ## Risks
 

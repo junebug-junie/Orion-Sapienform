@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Orion sky and mind storyboard</title>
-<meta name="claude:search" content="A 3D storyboard for an operator surface that toggles between Inner Sky and Mind. Drag to orbit, click a part of the mind to open it, and step through the Expecting loop from guess to Prime with working numbers. Dark night-sky scene with glowing boxes, moving pulses and a six-frame strip. Also a mind map, architecture walkthrough or interactive design mock.">
+<meta name="claude:search" content="A 3D storyboard for an operator surface that toggles between Inner Sky and Mind. Drag to orbit, click a part of the mind to open it, and step through the Expecting loop from guess to Prime with made-up example numbers that are not Orion's. Dark night-sky scene with glowing boxes, moving pulses and a six-frame strip. Also a mind map, architecture walkthrough or interactive design mock.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
@@ -543,7 +543,7 @@ function select(id){
 }
 function drill(on){
   S.mode="mind"; S.sel="expecting"; S.drill=on; pressMode(); if(on) closeReplay(true);
-  if(on) setNow("Expecting","Proposal, not built. The numbers in the panel follow the design's own rules.");
+  if(on) setNow("Expecting","Proposal, not built. The numbers in the panel are made up, to show the design's rules.");
   syncFrame(); aim(); render();
 }
 function setStep(n){ S.step=Math.max(1,Math.min(5,n)); if(!S.drill){ drill(true); return; } syncFrame(); render(); }

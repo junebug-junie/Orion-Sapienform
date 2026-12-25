@@ -258,8 +258,10 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
           reading="ok", reading_values="ok", ungranted_scope=(), statement_timeout=("statement_timeout=5min",),
-          open_whole=(), row_marks=()):
+          open_whole=(), row_marks=(), owner_rights=()):
     def read(q: str) -> list[str]:
+        if "#owner_rights" in q:
+            return list(owner_rights)
         if "#statement_timeout" in q:
             return list(statement_timeout)
         if "#open_whole" in q:
@@ -315,6 +317,17 @@ def test_gate_passes_when_all_clear(capsys):
     assert capsys.readouterr().out.strip().splitlines()[-1] == (
         "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0 known_open=0 "
         "arms_known=cooling_act,personality_holdback,prime_holdback")
+
+
+def test_a_function_that_reads_with_its_owners_rights_fails_the_gate(capsys):
+    """None exists today. One that orion_readonly can call returns what its owner reads, and no grant shows it."""
+    g = _gate()
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel), owner_rights=["public.lend()"])
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    out = capsys.readouterr().out
+    assert "failed reason=owner_rights_function" in out and "public.lend()" in out
+    assert "owner_rights_function" in g.LABEL_KINDS      # so the standing yes waits while one exists
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):

@@ -103,7 +103,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
              "surprise_nats", "payload_json.surprise_nats", "payload_json.prediction_error"))},
         "The arm is a hash of the episode id. The view hides that id, but since 2026-11-07 it is made from a want id, and "
         "want_ledger shows those (16 of the 36 rows up to 2026-12-23). Orion worked out all 36 from the ids themselves while "
-        "reviewing PR #5922. Do not treat Orion as blind to them.",
+        "reviewing PR #5922. Do not treat Orion as blind to them. Above SQL too: only an act that ran writes an action_outcomes "
+        "row under the subject orion, and chat_stance.py puts its kind, summary and time into Orion's chat context, so the "
+        "line being there is the arm.",
     ),
     Experiment(
         "attention_win_offer",

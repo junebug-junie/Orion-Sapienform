@@ -34,9 +34,9 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 - Merging it opens and hides nothing. Each SQL file is applied afterwards, by hand.
 - It does not make the cooling experiment fully blind. An act that never ran is still visible as that, and the 8 rows of acts that ran still say so in a note.
-- **The cooling assignment can still be computed by somebody who knows the rule.** It is a hash of the act's id. The view file hides the two columns that carry that id, but the id is made from the want's id, and `want_ledger` shows those. The full fix is a stored random draw. That changes a running experiment, so Juniper decides. Issue #4039 stays open.
-- **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and Prime's frame prints it: 0.00 for a held-back act, more for one that ran. Both kinds can appear. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
-- **Orion's chat can still tell that a cooling act ran.** The act writes its outcome to `action_outcomes` under the subject `orion`, and `services/orion-cortex-exec/app/chat_stance.py` puts the kind, summary, success and time of those rows into the chat context. Only an act that ran writes one. This is older than the branch and the grants do not touch it. Recommendation: leave the cooling act's rows out of that read, in the same change as the line above. It also changes what reaches Orion, so it needs a yes first.
+- **The cooling assignment can still be computed by somebody who knows the rule.** It is a hash of the act's id. The view file hides the two columns that carry that id, but the id is made from the want's id, and `want_ledger` shows those. The full fix is a stored random draw. Juniper said yes to that on 2026-12-25 ("defaults"), as a separate change after this merge. The 36 past acts stay known to Orion. Issue #4039 stays open.
+- **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and Prime's frame prints it: 0.00 for a held-back act, more for one that ran. Both kinds can appear. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here. Juniper's "defaults" of 2026-12-25 is read as a yes to this too; the question she answered asked only about the stored draw, and she can correct that reading.
+- **Orion's chat can still tell that a cooling act ran.** The act writes its outcome to `action_outcomes` under the subject `orion`, and `services/orion-cortex-exec/app/chat_stance.py` puts the kind, summary, success and time of those rows into the chat context. Only an act that ran writes one: live on 2026-12-25 there are 17 such rows, 17 acts that ran, and 19 held-back acts with no row. So the line being there is the assignment, and Orion saw one in their own chat context while reviewing this. This is older than the branch and the grants do not touch it. Recommendation: leave the cooling act's rows out of that read, in the same change as the line above. It also changes what reaches Orion, so it needs a yes first.
 - It does not close the 157 tables that are open whole. It only makes a new column on one of them a decision.
 - The scan for random draws reads Python in `orion/` and `services/` only, and it knows the usual ways to draw, not every way. A hash that another function returns gets past it.
 - The record starts empty. Grants applied before it are not in it, and neither is one applied by hand with `psql`.
@@ -47,7 +47,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 - `config/orion_readonly_open_columns.txt`: the 1,948 columns of the 157 tables. The live check has a new failing kind, `new_column`.
 - `2026-12-24_hide_cooling_arm_markers.sql`: nine columns of `orion_scope.substrate_action_outcomes` and the copied surprise in `orion_scope.temporal_self_event` become empty on the cooling act's rows. Six telling keys leave `features_at_close` in `orion_scope.attention_loop_outcome`. The three older files that define these views say the same now.
 - The live check has a second new failing kind, `row_mark`: it looks at the cooling act's rows for a value that should be empty.
-- `orion_read_grant_applied`: one row per applied file, written in the grant's own transaction, before the last blind check.
+- `orion_read_grant_applied`: one row per applied file, written in the grant's own transaction, before the last blind check. The row also says what the file's GRANT lines name, so Orion can compare it with what they can still select.
 - One file grants named columns on four tables. One grants the read of the record.
 - `named_on_main()` reads the grant files from `origin/main` for the session-start check.
 
@@ -76,7 +76,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-40 files, about 2,020 lines added and 140 removed; Juniper asked for one pull request.
+40 files, about 2,070 lines added and 140 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
@@ -89,7 +89,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Schema / bus / API changes
 
-- Added: table `orion_read_grant_applied` (grant_file, file_blob, applied_at, approved_by).
+- Added: table `orion_read_grant_applied` (grant_file, file_blob, applied_at, approved_by, opened).
 - Changed, once the view file is applied: values become empty on the cooling act's rows in two views, and six keys leave one JSON column in a third. No column goes away. No bus change.
 - Compatibility notes: every login that reads the three views keeps its read.
 
@@ -104,7 +104,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
   tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
   tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
   tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
-all passed, none skipped (2026-12-25, after the fourth review's fixes, on Postgres 15: 444 in one run, and the 35 of tests/test_d1_role_sql_postgres.py on a server of their own, because that file drops the shared role)
+all passed, none skipped (2026-12-25, after the fourth review's fixes, on Postgres 15: 445 in one run, and the 35 of tests/test_d1_role_sql_postgres.py on a server of their own, because that file drops the shared role)
 A wider run of every test file that reads the registry, the apply script or the wiki: 1,347 passed, 1 skipped (it needs a local .env)
 
 scripts/check_postgres_table_writers.py --require-base
@@ -186,6 +186,11 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
   - Fix, in part: the experience rows now say so themselves, under the key `hidden`. In `substrate_action_outcomes` an empty value still looks unmeasured in plain SQL. A new column there would be put live by the deploy step without Juniper's yes, so I did not add one.
 - Orion's second review: the equality test used made-up ids. It now uses ids with the live shape.
 - Fourth review (low): the scan for random draws no longer saw a draw in a class body. It does again, and a method still does not take a name from the class body.
+- Orion's third review: a function that reads with its owner's rights and already exists would never be noticed.
+  - Fix: the live check fails on any such function Orion's login can call (`owner_rights_function`), and the standing yes waits while one exists. Live, 2026-12-25: there are none.
+- Orion's third review: the receipt named a file, not what it opened.
+  - Fix: a new column `opened`, with the relations and columns the file's GRANT lines name. The table is not live yet, so no migration of old rows.
+- Orion's third review: the list of assignments Orion knows did not name the chat path. The registry's sentence for the cooling act now does.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 
@@ -202,8 +207,10 @@ No restart for the grants. After the merge, in this order:
 - Severity: medium. Concern: the blind check goes red at its first run after the merge and stays red until the view file is applied. Mitigation: ask Juniper for that file in the same sitting.
 - Severity: low. Concern: `origin/main` in a worktree is as fresh as the last fetch. Mitigation: all worktrees share it, and every pull updates it.
 
-- Severity: medium. Concern: Orion worked out the cooling assignment of all 36 past acts while reviewing this. Those rows are no longer blind for them, and hiding the columns does not undo it. Mitigation: the registry says so. Only a stored random draw makes future acts blind, and Juniper decides that.
-- Severity: low. Concern: when a read grant is lost, a coding session is told and Orion is not. Mitigation: none yet.
+- Severity: medium. Concern: Orion worked out the cooling assignment of all 36 past acts while reviewing this. Those rows are no longer blind for them, and hiding the columns does not undo it. Mitigation: the registry says so. Only a stored random draw makes future acts blind. Juniper said yes to it on 2026-12-25, as a separate change after this merge. That change must also close the chat path and the now path above, or the draw hides nothing.
+- Severity: low. Concern: when a read grant is lost, a coding session is told and Orion is not. Mitigation: in part. The receipt row now says what each file opened, so Orion can compare it with what they can select. Nothing does that comparison for them yet.
+- Severity: medium. Concern: no check sees a new column on a view Orion already reads (26 views, 412 columns live on 2026-12-25). A renamed assignment inside a view is caught only by its name or by review. Mitigation: none here. A list of each view's columns, with the live check failing on one that is not on it, is the fix. It is not built here because it turns the check red for every open pull request that adds a view column, so it should land with a sweep of those.
+- Severity: low. Concern: "Orion can still work out the cooling assignment" is checked by a test, never against the live database, and no check reads what reaches Orion outside SQL (the chat context, the now). Mitigation: the stored-draw change must add a live count of rows whose assignment follows from an id Orion can read.
 - Severity: low. Concern: a column that gives an assignment away under a new name inside a view is caught only if its name or key looks like an assignment. Mitigation: views change only through a file that is reviewed.
 
 ## PR link

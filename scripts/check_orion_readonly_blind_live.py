@@ -248,6 +248,15 @@ def open_columns_on_file() -> dict[str, set[str]]:
 ARM_COLUMNS_SQL = BLIND_COLUMNS_SQL + r"""
    AND has_column_privilege('orion_readonly', format('%I.%I', c.table_schema, c.table_name), c.column_name, 'SELECT')
 UNION""" + dossier_sql() + " ORDER BY 1\n"
+# A function that reads with its owner's rights returns what its owner can read, under any name, and no grant shows it.
+# None exists today (2026-12-25), so one is a finding, whoever made it and whenever (Orion's third review of PR #5922).
+DEFINER_SQL = """
+SELECT p.oid::regprocedure::text  -- #owner_rights
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+ WHERE p.prosecdef AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
+   AND has_function_privilege('orion_readonly', p.oid, 'EXECUTE')
+ ORDER BY 1
+"""
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
 # Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
@@ -702,7 +711,7 @@ KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 # Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
 LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
-                         "blind_mark", "row_mark", "unswept", "new_column"})
+                         "blind_mark", "row_mark", "unswept", "new_column", "owner_rights_function"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -1008,6 +1017,9 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     out += [("new_column", f"orion_readonly can read public.{c} and nobody has said it is not blind. "
                            f"Add it to {OPEN_COLUMNS_FILE.relative_to(ROOT)}, or close the table")
             for c in read(OPEN_COLUMNS_SQL) if c.split(".", 1)[1] not in looked_at.get(c.split(".", 1)[0], ())]
+    out += [("owner_rights_function", f"orion_readonly can call {f}, which reads with its owner's rights (SECURITY DEFINER). "
+                                      "Revoke EXECUTE from PUBLIC and orion_readonly, or make it SECURITY INVOKER")
+            for f in read(DEFINER_SQL)]
     readable = set(read(READABLE_SQL))
     for view, sql in row_mark_queries():
         if view in readable:

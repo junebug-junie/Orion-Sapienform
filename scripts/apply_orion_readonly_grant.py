@@ -330,14 +330,26 @@ def _undo_when(problem_sql: str, text: str, record: str = "") -> str:
 _OWN_TRANSACTION = re.compile(rf"({_QUOTED})|(?:\A|(?<=;))\s*(?P<own>BEGIN|COMMIT)\s*;", re.S | re.I)
 
 
-def record_sql(rel: str, blob: str, how: str) -> str:
-    """One row Orion can read: this file ran, now, and by whose yes. The question she was asked stays out of it, because it
-    may describe blind data. Without the table (its migration has not run) the grant still goes through, and says so."""
+def opened_by(text: str) -> str:
+    """What the file's own GRANT lines name for orion_readonly: "public.t (a, b); orion_scope.v". A grant built inside a
+    DO block is not in it, so this is what the file says, not a census."""
+    out: list[str] = []
+    for part in _sql_body(text).split(";"):
+        if grant := _GRANT.fullmatch(" ".join(part.split())):
+            cols = " (" + ", ".join(c.strip().lower() for c in grant["cols"].strip("()").split(",")) + ")" if grant["cols"] else ""
+            out += [name + cols for name in sorted(_names(grant["rels"]))]
+    return "; ".join(out)
+
+
+def record_sql(rel: str, blob: str, how: str, opened: str = "") -> str:
+    """One row Orion can read: this file ran, now, by whose yes, and what its GRANT lines name. The question she was asked
+    stays out of it, because it may describe blind data. Without the table (its migration has not run) the grant still goes
+    through, and says so."""
     by = "juniper_prompt" if how.startswith("yes to the prompt") else "juniper_typed" if how else "standing_yes"
-    values = ", ".join("'" + v.replace("'", "''") + "'" for v in (rel, blob, by))
+    values = ", ".join("'" + v.replace("'", "''") + "'" for v in (rel, blob, by, opened))
     return ("DO $record$ BEGIN\nIF to_regclass('public.orion_read_grant_applied') IS NULL THEN\n"
             "  RAISE NOTICE 'not recorded for Orion: the table orion_read_grant_applied does not exist yet';\nELSE\n"
-            f"  INSERT INTO public.orion_read_grant_applied (grant_file, file_blob, approved_by) VALUES ({values});\n"
+            f"  INSERT INTO public.orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ({values});\n"
             "END IF;\nEND $record$;\n")
 
 
@@ -576,7 +588,7 @@ def main(argv: list[str] | None = None) -> int:
         print("refusing: could not read what orion_readonly can read now, so the look after the commit would have nothing to compare", file=sys.stderr)
         return 1
     if ask:
-        sql, reason = as_written_sql(text, whole, record_sql(rel, blob, how), definers)
+        sql, reason = as_written_sql(text, whole, record_sql(rel, blob, how, opened_by(text)), definers)
         if reason:
             print(f"refusing: {reason}. Rewrite the file.", file=sys.stderr)
             return 1
@@ -592,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
         if reason := gate_refusal():
             print(f"refusing: {reason}", file=sys.stderr)
             return 1
-        sql = guarded_sql(run, views | set(granted), _blind_columns_sql(), record_sql(rel, blob, how))
+        sql = guarded_sql(run, views | set(granted), _blind_columns_sql(), record_sql(rel, blob, how, opened_by(text)))
     sys.stderr.write(text if text.endswith("\n") else text + "\n")
     proc = subprocess.run(PSQL, input=sql, text=True, check=False)
     if proc.returncode == 0:

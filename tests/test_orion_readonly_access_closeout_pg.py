@@ -247,7 +247,7 @@ def test_each_applied_file_leaves_one_row_orion_can_read(db):
     for _ in range(2):
         _exec(db, MIGRATION.read_text())
     assert _columns(db, "public.orion_read_grant_applied") == set()
-    assert _run(db, _plain(mod, RECORD, mod.record_sql("scripts/sql/r.sql", "b1", ""))).returncode == 0
+    assert _run(db, _plain(mod, RECORD, mod.record_sql("scripts/sql/r.sql", "b1", "", mod.opened_by(RECORD.read_text())))).returncode == 0
     asked, why = mod.as_written_sql(grant, [], mod.record_sql("scripts/sql/a.sql", "b2", "yes to the prompt: it opens the secret thing"))
     assert why == "" and "secret thing" not in asked
     assert _run(db, asked).returncode == 0
@@ -255,6 +255,10 @@ def test_each_applied_file_leaves_one_row_orion_can_read(db):
     refused = _run(db, plain("", "GRANT SELECT (id) ON public.dream_cycle TO orion_readonly;"))
     assert refused.returncode != 0 and "blind data" in refused.stderr              # no grant, so no row
 
+    told = _exec(db, "SET ROLE orion_readonly; SELECT opened FROM orion_read_grant_applied WHERE grant_file = 'scripts/sql/r.sql'")
+    assert told == [("public.orion_read_grant_applied (grant_file, file_blob, applied_at, approved_by, opened)",)]
+    assert mod.opened_by("GRANT SELECT ON orion_scope.b, public.a TO orion_readonly; GRANT SELECT (X, y) ON public.c TO orion_readonly; "
+                         "GRANT SELECT ON public.d TO someone_else; -- GRANT SELECT ON public.e TO orion_readonly") == "orion_scope.b; public.a; public.c (x, y)"
     seen = _exec(db, "SET ROLE orion_readonly; SELECT grant_file, file_blob, approved_by FROM orion_read_grant_applied WHERE applied_at <= now() ORDER BY applied_at")
     assert seen == [("scripts/sql/r.sql", "b1", "standing_yes"), ("scripts/sql/a.sql", "b2", "juniper_prompt"),
                     ("scripts/sql/it's.sql", "b10b", "juniper_typed")]

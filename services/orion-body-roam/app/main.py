@@ -21,7 +21,7 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, Hunter
 from orion.embodiment.roam.places import PlaceMemory
 
 from app.clients import Clients
-from app.place_store import PlaceStore
+from app.place_store import PlaceStore, keep_opening
 from app.planner import Config, Deps, Planner
 from app.service import SEGMENT_CHANNEL, STATUS_CHANNEL, RoamService
 from app.settings import get_settings
@@ -49,9 +49,10 @@ async def lifespan(app: FastAPI):
     chassis: list[Any] = []
 
     _store = PlaceStore(_settings.postgres_uri)
-    await asyncio.to_thread(_store.connect)
-    remembered = await asyncio.to_thread(_store.load_places) if _store.available else []
-    _places = PlaceMemory(remembered, threshold=_settings.place_distance_threshold)
+    remembered = await asyncio.to_thread(_store.open)
+    _places = PlaceMemory(remembered or [], threshold=_settings.place_distance_threshold)
+    # The database was down: keep trying beside the planner. Ends at once when there is no database URL.
+    store_task = asyncio.create_task(keep_opening(_store, _places)) if remembered is None else None
 
     clients = Clients(_settings)
     bus = OrionBusAsync(url=_settings.orion_bus_url, enabled=_settings.orion_bus_enabled)
@@ -72,7 +73,8 @@ async def lifespan(app: FastAPI):
                   save_place=save_place),
         config=Config(kev_model=_settings.kev_model, detect_prompts=_settings.detect_prompt_list,
                       steer_ttl_s=_settings.steer_ttl_s, status_max_age_s=_settings.status_max_age_s,
-                      frame_max_age_ms=_settings.frame_max_age_ms, blocked_free=_settings.blocked_free,
+                      frame_max_age_ms=_settings.frame_max_age_ms,
+                      steer_frame_max_age_s=_settings.steer_frame_max_age_s, blocked_free=_settings.blocked_free,
                       slow_free=_settings.slow_free, fast_free=_settings.fast_free),
         places=_places)
     service = RoamService(
@@ -94,7 +96,9 @@ async def lifespan(app: FastAPI):
     finally:
         _stop.set()
         loop_task.cancel()
-        await asyncio.gather(loop_task, return_exceptions=True)
+        if store_task is not None:
+            store_task.cancel()
+        await asyncio.gather(loop_task, *([store_task] if store_task is not None else []), return_exceptions=True)
         for c in chassis:
             try:
                 await c.stop()

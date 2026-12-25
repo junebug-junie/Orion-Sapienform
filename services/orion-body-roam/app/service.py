@@ -41,6 +41,8 @@ REQUEST_CHANNEL = "orion:physical_body:roam:request"
 DECISION_CHANNEL = "orion:body_roam:decision"
 # A roam whose status stopped arriving is dropped after this long. One stale_roam decision is stored first.
 FORGET_STALE_ROAM_S = 60.0
+# The bus waits up to a minute for a stuck connection. A steer is no use that late, so it gets this long.
+PUBLISH_TIMEOUT_S = 2.0
 
 Publish = Callable[[str, BaseEnvelope], Awaitable[Any]]
 
@@ -61,6 +63,7 @@ class RoamService:
         self.enabled, self.period_s = enabled, period_s
         self._learn, self.learn_delay_s = learn, learn_delay_s
         self._mono, self._sleep = mono, sleep
+        self.publish_timeout_s = PUBLISH_TIMEOUT_S
         self.roam: Optional[RoamView] = None
         self._stale_said_for: Optional[str] = None
         self._correlation: dict[str, str] = {}
@@ -126,14 +129,21 @@ class RoamService:
     async def _publish(self, channel: str, kind: str, payload: Any, correlation_id: str) -> None:
         env = BaseEnvelope(kind=kind, source=self.source, correlation_id=envelope_correlation_id(correlation_id),
                            payload=payload.model_dump(mode="json"))
-        await self.publish(channel, env)
+        await asyncio.wait_for(self.publish(channel, env), self.publish_timeout_s)
 
     async def emit(self, result: StepResult) -> None:
-        """The steer first (it is what the car waits for), then the decision row."""
+        """The steer first (it is what the car waits for), then the decision row. When the bus did not
+        confirm the steer, the row keeps Kev's choice, claims no steer and says steer_unconfirmed: it may
+        or may not have reached the car. The Pi's segment names the decisions whose steer it took."""
         d: BodyRoamDecisionV1 = result.decision
         if result.steer is not None:
             req: PhysicalBodyRoamRequestV1 = result.steer
-            await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req, d.correlation_id)
+            try:
+                await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req, d.correlation_id)
+            except Exception as exc:  # noqa: BLE001 - the row below is the record of it
+                logger.warning("roam_steer_unconfirmed roam_id=%s decision_id=%s err=%s", d.roam_id, d.decision_id,
+                               type(exc).__name__)
+                d = d.model_copy(update={"bias": None, "pace": None, "outcome": "steer_unconfirmed"})
         await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d, d.correlation_id)
         self.counts[d.outcome] = self.counts.get(d.outcome, 0) + 1
         self.last_decision = {"decision_id": d.decision_id, "roam_id": d.roam_id, "outcome": d.outcome,

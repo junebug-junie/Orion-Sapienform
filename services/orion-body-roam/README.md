@@ -39,6 +39,13 @@ Nothing is made up. The step is stored with `chosen_by: reflex_only`, no choice,
 | `vision_down` | the percept store, the caption, the detector or the embedding failed | options from the free floor alone, no caption, no place |
 | `kev_down` | Kev did not answer in time, or answered off contract | everything seen, no choice |
 | `stale_roam` | the status is old, or the roam ended while the step ran | what was seen, no steer |
+| `intent_changed` | the roam was given a new intent while the step ran | what was seen, and the intent the step began with |
+| `frame_too_old` | the models took so long that the frame passed `BODY_ROAM_STEER_FRAME_MAX_AGE_S` | what was seen, and the frame's age as `frame_age` in `timings_ms` |
+
+One more: `steer_unconfirmed` (`chosen_by: kev`). Kev chose, but the bus did not confirm the steer within 2 s. The row
+keeps the choice and claims no steer. The Pi's segments name the decisions whose steer they took.
+
+No single answer is waited for longer than `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, and a place save no longer than 1 s.
 
 The Pi's own reflex keeps driving in every one of these. A steer that is not renewed runs out by itself.
 
@@ -49,8 +56,9 @@ The Pi's own reflex keeps driving in every one of these. A steer that is not ren
   share of samples followed by a stuck event within 2 s. It is a report. Nothing reads it to drive yet.
   By hand: `python -m orion.embodiment.roam.learn --dsn <url>` (`--no-store` only prints).
 
-It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers. Places then last
-only until a restart, and `/health` says why under `place_store`.
+It logs in as its own role `orion_body_roam` (`BODY_ROAM_PG_DSN`). With no database it still steers, and `/health`
+says why under `place_store`. A database that was down at the start is tried again after 5 s, then twice as long
+each time, up to every 5 minutes. When it answers, the stored places are read and the ones made meanwhile are saved.
 
 ## Before the first start
 

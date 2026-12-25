@@ -96,6 +96,14 @@ class PlaceMemory:
     def places(self) -> list[Place]:
         return list(self._places.values())
 
+    def remember(self, places: Iterable[Place]) -> list[Place]:
+        """Add stored places read late. Returns the places that were here and are not among them. A view
+        seen both before and now keeps both places: decision rows already name the newer id."""
+        stored = {p.place_id: p for p in places}
+        only_here = [p for pid, p in self._places.items() if pid not in stored]
+        self._places = {**stored, **self._places}
+        return only_here
+
     def get(self, place_id: str) -> Optional[Place]:
         return self._places.get(place_id)
 

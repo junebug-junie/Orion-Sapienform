@@ -56,6 +56,9 @@ class Settings(BaseSettings):
     # A frame older than this is no frame.
     frame_max_age_ms: int = Field(1500, gt=0, alias="BODY_ROAM_FRAME_MAX_AGE_MS")
 
+    # Never steer from a frame older than this. The models take time: the frame is checked again before the steer.
+    steer_frame_max_age_s: float = Field(5.0, gt=0, alias="BODY_ROAM_STEER_FRAME_MAX_AGE_S")
+
     # --- vision on athena ---
     percept_store_url: str = Field("http://100.92.216.81:8021/percepts", alias="BODY_ROAM_PERCEPT_STORE_URL")
     percept_store_token: str = Field("", alias="BODY_ROAM_PERCEPT_STORE_TOKEN")

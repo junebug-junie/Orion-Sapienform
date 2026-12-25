@@ -60,6 +60,7 @@ class World:
         self.detect_prompts: list[list[str]] = []
         self.saved_places: list = []
         self.on_kev = None  # a hook run while "Kev thinks"
+        self.on_caption = None  # the same, while the caption model works
 
     async def _give(self, name, value):
         self.calls.append(name)
@@ -83,6 +84,8 @@ class World:
         return await self._give("detect", self.look)
 
     async def caption_(self, sha):
+        if self.on_caption is not None:
+            self.on_caption()
         return await self._give("caption", self.caption)
 
     async def embed(self, sha):
@@ -482,3 +485,106 @@ def test_a_failed_fit_is_said_not_hidden():
         return rig
 
     assert run(go()).svc.last_learn.startswith("fit failed: RuntimeError: no database")
+
+
+# ------------------------------------------------------------------ the frame and the intent, checked again before the steer
+@pytest.mark.parametrize("slow", ["caption", "kev"])
+def test_a_frame_that_grew_old_while_a_model_worked_is_not_steered_from(slow):
+    async def go():
+        rig = await started(Rig())
+
+        def dawdle():
+            rig.clock.t += 6.0
+            rig.svc.roam.received_mono = rig.clock.t  # the roam's own status stayed fresh
+
+        setattr(rig.world, f"on_{slow}", dawdle)
+        await rig.svc.tick()
+        return rig
+
+    d = _reflex_only(run(go()), "frame_too_old")
+    # The row says how old, and keeps what was seen.
+    assert d.timings_ms["frame_age"] > 6000 and d.look_sha256 == SHA and d.caption is not None
+
+
+def test_a_step_inside_the_frame_limit_still_steers():
+    async def go():
+        rig = await started(Rig())
+        rig.world.on_kev = lambda: setattr(rig.clock, "t", rig.clock.t + 3.0)
+        await rig.svc.tick()
+        return rig
+
+    assert len(run(go()).steers()) == 1
+
+
+def test_a_picture_older_than_the_floor_reading_counts_as_old():
+    async def go():
+        rig = await started(Rig())
+        rig.world.frame = Frame(jpeg=b"\xff\xd8jpeg", taken_at=T0 - timedelta(seconds=20))
+        await rig.svc.tick()
+        return rig
+
+    _reflex_only(run(go()), "no_frame")
+
+
+def test_an_intent_changed_during_the_step_sends_no_steer_and_the_row_keeps_the_old_intent():
+    async def go():
+        rig = await started(Rig())
+
+        def re_aim():  # what on_status does: the new status replaces the old one in the same view
+            rig.svc.roam.status = status(intent="come back to the desk")
+
+        rig.world.on_caption = re_aim
+        await rig.svc.tick()
+        return rig
+
+    rig = run(go())
+    d = _reflex_only(rig, "intent_changed")
+    assert d.intent == "find the door"
+    # Every question of the step was about the intent the row names.
+    assert {b["state"]["intent"] for b in rig.world.kev_bodies} == {"find the door"}
+
+
+# ------------------------------------------------------------------ nothing is waited for without an end
+async def _hang(*_):
+    await asyncio.sleep(3600)
+
+
+def test_a_place_save_that_hangs_does_not_hold_the_steer():
+    async def go():
+        rig = await started(Rig())
+        rig.svc.planner.deps.save_place = _hang
+        rig.svc.planner.cfg.save_place_timeout_s = 0.02
+        await asyncio.wait_for(rig.svc.tick(), 2.0)
+        return rig
+
+    assert len(run(go()).steers()) == 1
+
+
+@pytest.mark.parametrize("dep,outcome", [("fetch_nav", "no_frame"), ("store_percept", "vision_down"),
+                                         ("embed", "vision_down"), ("ask_kev", "kev_down")])
+def test_a_stage_that_never_answers_ends_as_that_stages_failure(dep, outcome):
+    async def go():
+        rig = await started(Rig())
+        rig.svc.planner.cfg.steer_frame_max_age_s = 0.05
+        setattr(rig.svc.planner.deps, dep, _hang)
+        await asyncio.wait_for(rig.svc.tick(), 2.0)
+        return rig
+
+    _reflex_only(run(go()), outcome)
+
+
+def test_a_steer_the_bus_does_not_confirm_is_not_claimed():
+    async def go():
+        rig = await started(Rig())
+        rig.svc.publish_timeout_s = 0.05
+        send = rig.svc.publish
+
+        async def publish(channel, msg):
+            await (_hang() if channel == REQUEST_CHANNEL else send(channel, msg))
+
+        rig.svc.publish = publish
+        await asyncio.wait_for(rig.svc.tick(), 2.0)
+        return rig
+
+    (d,) = run(go()).decisions()
+    assert (d.chosen_by, d.chosen, d.bias, d.pace, d.outcome) == ("kev", "left", None, None, "steer_unconfirmed")

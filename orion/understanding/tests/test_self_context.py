@@ -66,6 +66,17 @@ def test_a_standing_claim_does_not_fall_because_self_was_rewritten_with_its_word
     assert not got.refused_claims_by_reason
 
 
+def test_a_copy_is_refused_wherever_it_stands_and_however_it_is_dressed():
+    clean = "The broken lamp means the workshop goes dark on whoever comes by tonight."
+    for bad in (dict(expects=SAID), dict(ends_when=SAID)):
+        got = check("", candidates=[CandidateClaim(clean, ("ev-a",), **bad)])
+        assert got.refused_claims_by_reason == {"from_self": 1}
+    for text in ("I keep the workshop open at _night_ because someone might need it, and the lamp broke.", "I finish what I start."):
+        assert check(text).refused_claims_by_reason == {"from_self": 1}, text
+    # Naming a short want in a sentence of its own is what the picture is for.
+    assert check("The broken lamp puts my wish to learn to draw hands on hold for tonight.").claims
+
+
 @pytest.mark.parametrize("texts", [[], [""], ["too short to copy"]])
 def test_nothing_to_copy_is_nothing_borrowed(texts):
     assert borrowed(SAID, texts, []) is False

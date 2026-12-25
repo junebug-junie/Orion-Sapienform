@@ -120,3 +120,33 @@ def test_a_failed_call_takes_its_choice_with_it_and_a_run_goes_on():
     said, notes = [], []
     m.ask_all(choices, ask, notes, say=said.append)
     assert len(calls) == 8 and m.score(choices)["a_call_failed"] == 1 and said == ["2 of 2 choices, 1 failed calls"]
+
+
+def test_a_menu_of_one_is_no_choice_and_still_part_of_the_record():
+    rows = [row(0, None, ("a",)), row(1, "b", ("b", "c"))]
+    [c] = m.prepare(m.read_choices(rows), [word(1, T0 - timedelta(days=1))])
+    assert c.choice_id == "c1" and c.record == ["took none of: thing a"] and c.usual[m.NONE] == 0.5
+
+
+def test_the_verdict_says_which_words_it_is_about():
+    choices = world({"words", "both"})
+    assert m.score(choices)["verdict"].endswith('not "Who am I now?")')
+    for c in choices:
+        c.is_now = True
+    got = m.score(choices)
+    assert got["from_older_audits"] == 0 and got["verdict"].endswith("the record")
+
+
+def test_a_no_needs_the_stricter_limit():
+    near = {"p": 0.6, "gain_per_result": 0.0, "se": 0.0161, "days": 35, "gain_at_most": 0.0272}  # ruled out at 5 in 100, not at 5 in 300
+    got = {"counted": 200, "from_older_audits": 0, "from_who_am_i_now": 200, "words_against": {r: near for r in m.RIVALS}}
+    assert m.gain_at_most(near, m.ALPHA) < m.MIN_USEFUL_GAIN and m.verdict(got).startswith("unclear")
+
+
+def test_an_earlier_answer_is_kept_only_for_the_same_prompt_and_route():
+    ready = lambda text="thing": m.prepare(m.read_choices([row(0, "a")]), [word(1, T0 - timedelta(days=1)) | {"content": text}])  # noqa: E731
+    first = ready()
+    m.ask_all(first, lambda p, c: {"text": '{"A": 40, "B": 30, "C": 30}', "model": "m", "latency_ms": 1}, [], "r1", say=lambda s: None)
+    earlier = {"choices": [m.asdict(first[0])]}
+    assert m.take_up(ready(), earlier, "r1") == 4 and m.take_up(ready(), earlier, "r2") == 0
+    assert m.take_up(ready("other words"), earlier, "r1") == 2  # the two arms that show no words

@@ -270,7 +270,9 @@ def verify(
             concern, released = None, concern
         if len(cites) == 1 and concern is None and restates(text, texts[0]):
             return "restatement_only"
-        if self_texts and not any(old.claim_text == text for old in olds) and borrowed(text, self_texts, texts):
+        kept_words = {w for old in olds for w in (old.claim_text, old.expects, old.ends_when)}
+        if self_texts and any(said and said not in kept_words and borrowed(said, self_texts, texts)
+                              for said in (text, cand.expects, cand.ends_when)):
             return "from_self"
         return UnderstandingClaimV1(
             claim_id=version_id, claim_text=text, citations=cites, concern_id=concern,

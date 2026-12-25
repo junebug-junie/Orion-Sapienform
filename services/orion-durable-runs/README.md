@@ -2567,9 +2567,9 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expe
 
 Switch: `UNDERSTANDING_READS_SELF_ENABLED` (ships off, until the first "Who am I now?" story is accepted). On, the model that writes the picture is also shown Orion's own words, whole: the current answer to "Who am I now?" (`self:definition`, the same row chat reads), up to 5 wants that were not dropped, and `page:juniper`. Code: `orion/understanding/self_context.py`.
 
-- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them is refused as `from_self`, unless an event it cites says those words. Understanding never writes Self.
+- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them (or all its words, when it has fewer), in its text, `expects` or `ends_when`, is refused as `from_self`, unless an event it cites says those words. Understanding never writes Self.
 - **No answer, no section.** Without a current answer, or when it cannot be read, the prompt is exactly the old one. A page or wants that cannot be read are left out and named.
-- **What a run was shown:** its last event, `detail.self_shown` (row ids, how many wants, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `unread`). Never the words.
+- **What a run was shown:** its last event, `detail.self_shown` (row ids, how many wants, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `unread`, or `not_asked` when there was nothing to ask the model). Each read may take 5 seconds, then it counts as unread. Never the words.
 
 ### Expecting
 

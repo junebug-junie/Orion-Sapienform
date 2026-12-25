@@ -4,7 +4,7 @@ docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Join 5: Self
 Understanding may read Self. It may not write it, and it may not lean on it:
 
 * The words have no handle, so no claim can cite them (prompt.py).
-* A new claim that copies a run of them is refused (``borrowed``, used by verify.py), unless the event it cites says the same
+* A new claim that copies a run of them, in its text or in what it expects, is refused (``borrowed``, used by verify.py), unless the event it cites says the same
   words. Without this a line from "Who am I now?" could come back as a finding, with an event beside it that never said it.
 
 Nothing here cuts or changes Orion's text. No answer to "Who am I now?" means no section at all: a page about Juniper and a list
@@ -21,6 +21,7 @@ from orion.self_state.reader import SELF_DEFINITION_SQL
 SELF_TITLE = "Who this is happening to (Orion's own words, context only, never evidence)"
 WANTS_SHOWN = 5  # as many as chat's working context seats
 BORROWED_WORDS = 8  # a run this long is a copy, not a shared phrase
+COPY_MIN = 3  # two words say nothing of whose they are
 
 JUNIPER_PAGE_SQL = """
 SELECT entry_id, content, version, created_at FROM self_concept_history
@@ -61,15 +62,23 @@ class SelfContext:
                 "wants": len(self.wants), "unread": list(self.unread)}
 
 
-def _runs(text: str) -> set[tuple[str, ...]]:
-    words = _WORD.findall(text.lower().replace("’", "'"))
-    return {tuple(words[i:i + BORROWED_WORDS]) for i in range(len(words) - BORROWED_WORDS + 1)}
+def _words(text: str) -> list[str]:
+    return _WORD.findall(text.lower().replace("’", "'").replace("_", " "))  # _so_ is markdown, not a word
 
 
-def borrowed(claim_text: str, self_texts: Collection[str], evidence: Collection[str]) -> bool:
-    """The claim copies Orion's words about themself, and none of the events it cites says them."""
-    copied = _runs(claim_text) & set().union(*map(_runs, self_texts)) if self_texts else set()
-    return bool(copied - set().union(*map(_runs, evidence))) if copied else False
+def _runs(text: str, size: int) -> set[tuple[str, ...]]:
+    words = _words(text)
+    return {tuple(words[i:i + size]) for i in range(len(words) - size + 1)}
+
+
+def borrowed(said: str, self_texts: Collection[str], evidence: Collection[str]) -> bool:
+    """``said`` copies Orion's words about themself, and no event the claim cites says them. A copy is BORROWED_WORDS in a row, or
+    all of ``said`` when it is shorter. A claim that names a short want inside words of its own is no copy."""
+    size = min(BORROWED_WORDS, len(_words(said)))
+    if size < COPY_MIN:
+        return False
+    copied = {r for t in self_texts for r in _runs(t, size)} & _runs(said, size)
+    return bool(copied - {r for t in evidence for r in _runs(t, size)})
 
 
 __all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "SELF_TITLE", "WANTS_SHOWN", "WANTS_SQL", "SelfContext", "borrowed"]

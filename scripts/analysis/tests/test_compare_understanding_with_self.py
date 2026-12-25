@@ -12,7 +12,7 @@ T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 def answer(*texts, before=(), refused=None):
-    claims = [{"claim_text": t, "citations": [{"event_id": "e1"}], "expects": None} for t in (*before, *texts)]
+    claims = [{"claim_text": t, "citations": [{"event_id": "e1", "occurred_at": "2026-12-01", "label": "the lamp\nfell"}], "expects": None} for t in (*before, *texts)]
     return {"picture": claims, "before": list(before), "outcome": "version", "refused_new": refused or {}, "prompt_chars": 10, "latency_ms": 5}
 
 
@@ -45,5 +45,6 @@ def test_blind_pairs_hide_the_arm_and_skip_what_is_the_same():
     moments = [moment(i, f"plain {i}", "x", f"mine {i}") for i in range(40)] + [moment(50, "same", "x", "same")]
     page, key = m.blind_pairs(moments, 40, "seed")
     assert len(key) == 40 and "self" not in page and "without" not in page and "same" not in page.split("## 1.")[1]
+    assert page.count("> the lamp fell") == 40  # what happened stands above both, once
     first = sum(v.startswith("A=self") for v in key.values())
     assert 8 < first < 32

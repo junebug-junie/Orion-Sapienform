@@ -86,12 +86,12 @@ def test_the_switch_ships_off_and_reads_nothing():
     asyncio.run(with_database(scenario))
 
 
-@pytest.mark.parametrize("have,why", [("nothing", "unread"), ("an empty answer", "no_answer_yet")])
+@pytest.mark.parametrize("have,why", [("nothing", "unread"), ("an empty answer", "no_answer_yet"), ("only audits", "no_answer_yet")])
 def test_without_an_answer_the_picture_is_made_as_before(have, why):
     async def scenario(pool, saver, store):
         await make_tables(pool)
         if have != "nothing":
-            await add_self(pool, answer=" ")
+            await add_self(pool, answer=" " if have == "an empty answer" else None)
         model = Model({"claims": [claim()]})
         detail = await one_run(pool, saver, store, model, UNDERSTANDING_READS_SELF_ENABLED=True)
         assert SELF_TITLE not in model.calls[0].prompt and "stays up with me" not in model.calls[0].prompt
@@ -107,3 +107,26 @@ def test_wants_that_cannot_be_read_are_named_and_the_rest_is_shown():
         me, why = await store_mod.read_self(pool)
         assert why is None and me.refs() == {"definition": "sd-now", "juniper": "pj", "wants": 0, "unread": ["wants"]}
     asyncio.run(with_database(scenario))
+
+
+def test_a_locked_table_does_not_hold_the_run(monkeypatch):
+    monkeypatch.setattr(store_mod, "SELF_READ_SEC", 0.3)
+
+    async def scenario(pool, saver, store):
+        await add_self(pool)
+        async with pool.connection() as other:
+            async with other.transaction():
+                await other.execute("LOCK TABLE self_concept_history IN ACCESS EXCLUSIVE MODE")
+                assert await asyncio.wait_for(store_mod.read_self(pool), 5) == (None, "unread")
+        me, why = await store_mod.read_self(pool)
+        assert why is None and me.definition["entry_id"] == "sd-now"  # the pool is whole again
+    asyncio.run(with_database(scenario))
+
+
+def test_a_run_with_nothing_to_ask_says_the_words_were_not_shown():
+    from app.understanding_graph import finish_detail
+
+    read = {"shown": {"definition": "sd-now"}, "why_not": None}
+    asked = lambda yes: finish_detail({"gathered": {"self": read}, "reply": {"asked": yes}})  # noqa: E731
+    assert (asked(False)["self_shown"], asked(False)["self_why_not"]) == (None, "not_asked")
+    assert asked(True)["self_shown"] == {"definition": "sd-now"}

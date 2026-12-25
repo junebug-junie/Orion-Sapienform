@@ -47,9 +47,9 @@ SELECT entry_id, content, version, created_at FROM self_concept_history
 WHERE concept_id = 'page:juniper' AND produced_by = 'core_page_fold' ORDER BY created_at
 """
 WANTS_THEN_SQL = f"""
-SELECT words FROM orion_want_event w WHERE action = 'spoke' AND at < %(at)s AND NOT EXISTS (
-  SELECT 1 FROM orion_want_event d WHERE d.want_id = w.want_id AND d.status = 'dropped' AND d.at < %(at)s)
-ORDER BY at DESC LIMIT {WANTS_SHOWN}
+SELECT words FROM (SELECT DISTINCT ON (want_id) want_id, words, status, at FROM orion_want_event WHERE at < %(at)s
+                   ORDER BY want_id, (status = 'dropped') DESC, at DESC) w
+WHERE status <> 'dropped' ORDER BY at DESC, want_id LIMIT {WANTS_SHOWN}
 """
 _WORD = re.compile(r"[\w']+")
 
@@ -79,7 +79,8 @@ def sheet_for(moment: Mapping[str, Any], evidence: Mapping[str, str]) -> Sheet:
 
 
 def summary(moments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {"moments": len(moments)}
+    out: dict[str, Any] = {"moments": len(moments), "self_was_who_am_i_now": sum(bool(m.get("self_is_now")) for m in moments),
+                           "self_was_an_older_audit": sum("self" in m and not m.get("self_is_now") for m in moments)}
     for arm in ARMS:
         runs = [m[arm] for m in moments if arm in m]
         said = Counter(v for m in moments for k, v in (m.get("verdicts") or {}).items() if k.startswith(arm + "|"))
@@ -104,11 +105,14 @@ def blind_pairs(moments: Sequence[Mapping[str, Any]], n: int, seed: str) -> tupl
     draw = random.Random(seed)
     usable = [m for m in moments if "self" in m and new_claims(m["without"]) and new_claims(m["self"])
               and {c["claim_text"] for c in new_claims(m["without"])} != {c["claim_text"] for c in new_claims(m["self"])}]
-    key, parts = {}, ["# Which one says better what these events mean to Orion?\n\nSame moment, same events. Pick A, B or neither for each."]
+    key, parts = {}, ["# Which one says better what these events mean to Orion?\n\nSame moment, same events. Pick A, B or neither for each. A claim that the events do not bear out is not better."]
     for i, m in enumerate(sorted(draw.sample(usable, min(n, len(usable))), key=lambda m: m["as_of"]), 1):
         order = draw.sample(["without", "self"], 2)
         key[str(i)] = f"A={order[0]} B={order[1]}"
         parts.append(f"## {i}. {m['as_of'][:16]}")
+        # What both answers rest on, together, so that a claim can be held against it.
+        rests_on = {x["event_id"]: (x["occurred_at"], x["label"]) for arm in order for c in new_claims(m[arm]) for x in c["citations"]}
+        parts.append("What happened:\n" + "\n".join(f"> {' '.join(label.split())}  " for _, label in sorted(rests_on.values())))
         parts += [f"**{letter}**\n" + "\n".join(f"- {c['claim_text']}" for c in new_claims(m[arm])) for letter, arm in zip("AB", order)]
     return "\n\n".join(parts) + "\n", key
 
@@ -159,7 +163,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 prompt_chars=len(shown.prompt), previous=run.previous, prompt=shown.prompt)
                 bench._ask_and_verify(conn, alt, shown, ask, **{**checks, "version_id": alt.correlation_id}, self_texts=who.texts() if who else ())
                 moment[arm] = {**vars(alt), "before": sorted(before)}
-            moment["self_refs"] = me.refs() if me else None
+            moment["self_refs"], moment["self_is_now"] = (me.refs(), bool(me.definition["is_now"])) if me else (None, None)
             moments.append(moment)
             save()
 

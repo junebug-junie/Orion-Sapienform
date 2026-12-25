@@ -29,6 +29,13 @@ The rules below were written before any result was opened. Change them only with
 * **Yes** needs the words to beat all three rivals (the usual rate, nothing, the record), each with p <= ALPHA. **No**: against one of
   them a gain of MIN_USEFUL_GAIN is ruled out. Else **unclear**. Under MIN_COUNTED choices it is always unclear.
 
+Changed on 2026-12-25 after the first run had been scored, all three from a code review that had not seen the result:
+
+* A menu of one thing is left out. Prime records a refusal of one, and never a pick, so its answer was always "none".
+* "No" is now tested at ALPHA / 3 for each rival. Three chances at ALPHA gave a false "no" about 15 times in 100.
+* The output says how many choices rest on an answer to "Who am I now?" and how many on the older audits of Orion's parts, and the
+  verdict says so when most rest on audits.
+
 Orion is not shown the result while the question is asked again and again: a self-description written to score well is no longer
 one. So this prints to the person who runs it, ``--out`` is private (mode 600), and no result belongs in a PR or an issue. It reads
 the database read-only, writes nothing there, and waits for a free seat like any background call."""
@@ -88,9 +95,11 @@ class Choice:
     picked: str  # an option's key, or NONE
     words_id: str = ""
     words: str = ""
+    is_now: bool = False  # an answer to "Who am I now?", not an older audit
     record: list[str] = field(default_factory=list)
     usual: dict[str, float] = field(default_factory=dict)
     said: dict[str, Optional[dict[str, float]]] = field(default_factory=dict)
+    asked_as: dict[str, str] = field(default_factory=dict)  # arm -> hash of route and prompt
 
     @property
     def day(self) -> str:
@@ -150,12 +159,12 @@ def _past_line(c: Choice) -> str:
 
 def prepare(everything: Sequence[Choice], words: Sequence[Mapping[str, Any]]) -> list[Choice]:
     """The choices to ask about, each with only what was there before it."""
-    asked = once_a_day(everything)
+    asked = [c for c in once_a_day(everything) if len(c.options) > 1]
     for c in asked:
         before = [w for w in words if w["created_at"] < c.at]
         now = [w for w in before if w["is_now"]] or before  # as SELF_DEFINITION_SQL picks it
         if now:
-            c.words_id, c.words = now[-1]["entry_id"], now[-1]["content"].strip()
+            c.words_id, c.words, c.is_now = now[-1]["entry_id"], now[-1]["content"].strip(), bool(now[-1]["is_now"])
         c.record = [_past_line(p) for p in [p for p in everything if p.at < c.at][-RECORD:]]
         c.usual = usual_rate(c, [p for p in asked if p.day < c.day])
     return [c for c in asked if c.words]
@@ -222,7 +231,8 @@ def score(choices: Sequence[Choice]) -> dict[str, Any]:
     mean = lambda arm: round(sum(map(sum, by_day[arm].values())) / len(counted), 4)  # noqa: E731
     out: dict[str, Any] = {
         "asked": len(choices), "a_call_failed": len(choices) - len(good), "counted": len(counted), "days": len(days[BURN_IN:]),
-        "took_none": sum(c.picked == NONE for c in counted), "different_words": len({c.words_id for c in counted})}
+        "took_none": sum(c.picked == NONE for c in counted), "different_words": len({c.words_id for c in counted}),
+        "from_who_am_i_now": sum(c.is_now for c in counted), "from_older_audits": sum(not c.is_now for c in counted)}
     if len(by_day["words"]) >= 2:
         out["loss"] = {a: mean(a) for a in by_day}
         out["last_size"] = {a: sizes[a][-1] for a in ARMS}
@@ -234,7 +244,18 @@ def score(choices: Sequence[Choice]) -> dict[str, Any]:
     return out
 
 
+def gain_at_most(test: Mapping[str, Any], alpha: float) -> float:
+    from scipy import stats
+
+    return test["gain_per_result"] + float(stats.t.ppf(1 - alpha, df=test["days"] - 1)) * test["se"]
+
+
 def verdict(got: Mapping[str, Any]) -> str:
+    about = " (mostly about the older audits, not \"Who am I now?\")" if got["from_older_audits"] > got["from_who_am_i_now"] else ""
+    return _verdict(got) + about
+
+
+def _verdict(got: Mapping[str, Any]) -> str:
     if got["counted"] < MIN_COUNTED or "words_against" not in got:
         return f"unclear: {got['counted']} counted choices, {MIN_COUNTED} needed"
     tests = got["words_against"]
@@ -242,19 +263,36 @@ def verdict(got: Mapping[str, Any]) -> str:
         return "unclear: too few days"
     if all(t["p"] <= ALPHA for t in tests.values()):
         return "yes: the words beat the usual rate, no words, and the record"
-    out = [r for r, t in tests.items() if t["gain_at_most"] < MIN_USEFUL_GAIN]
+    out = [r for r, t in tests.items() if gain_at_most(t, ALPHA / len(RIVALS)) < MIN_USEFUL_GAIN]
     return f"no: a useful gain is ruled out against {', '.join(out)}" if out else "unclear: neither shown nor ruled out"
 
 
 # ----------------------------------------------------------------------------------------------- the run
 
-def ask_all(choices: Sequence[Choice], ask: Callable[[str, str], Mapping[str, Any]], notes: list[dict[str, Any]],
+def asked_as(c: Choice, arm: str, route: str) -> str:
+    return hashlib.sha256(f"{route}|{prompt_for(c, arm)}".encode()).hexdigest()[:16]
+
+
+def take_up(choices: Sequence[Choice], earlier: Mapping[str, Any], route: str) -> int:
+    """Puts back the answers of an earlier run whose prompt and route were the same, letter for letter."""
+    had, n = {c["choice_id"]: c for c in earlier["choices"]}, 0
+    for c in choices:
+        old = had.get(c.choice_id, {})
+        for arm in ARMS:
+            if old.get("said", {}).get(arm) and old.get("asked_as", {}).get(arm) == asked_as(c, arm, route):
+                c.said[arm], c.asked_as[arm] = old["said"][arm], old["asked_as"][arm]
+                n += 1
+    return n
+
+
+def ask_all(choices: Sequence[Choice], ask: Callable[[str, str], Mapping[str, Any]], notes: list[dict[str, Any]], route: str = "",
             save: Callable[[], None] = lambda: None, say: Callable[[str], None] = print) -> None:
     for i, c in enumerate(choices, 1):
         for arm in ARMS:
             if c.said.get(arm):
                 continue
             note: dict[str, Any] = {"choice_id": c.choice_id, "arm": arm}
+            c.asked_as[arm] = asked_as(c, arm, route)
             try:
                 reply = ask(prompt_for(c, arm), f"{CALLER}-{uuid.uuid4()}")
                 note.update(reply=reply["text"], model=reply["model"], latency_ms=reply["latency_ms"])
@@ -288,16 +326,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         since = datetime.fromisoformat(args.since)
         choices = [c for c in choices if c.at >= since]
     choices = choices[:args.first] if args.first else choices
+    notes: list[dict[str, Any]] = []
     if args.resume:
-        had = {c["choice_id"]: c["said"] for c in json.loads(Path(args.resume).expanduser().read_text())["choices"]}
-        for c in choices:
-            c.said = {a: v for a, v in had.get(c.choice_id, {}).items() if v}
+        earlier = json.loads(Path(args.resume).expanduser().read_text())
+        notes += earlier["calls"]
+        print(f"{take_up(choices, earlier, args.route)} answers kept")
     print(json.dumps({"rows": len(everything), "asked_about": len(choices), "days": len({c.day for c in choices}),
                       "took_none": sum(c.picked == NONE for c in choices), "different_words": len({c.words_id for c in choices}),
                       "answers_each": dict(sorted(Counter(len(c.answers) for c in choices).items()))}, indent=2), flush=True)
     if args.no_model:
         return 0
-    notes: list[dict[str, Any]] = []
     result: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(), "route": args.route}
 
     def save() -> None:
@@ -309,7 +347,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                             headers={"X-Orion-Caller": CALLER, "X-Orion-Correlation-Id": corr})
 
     started = time.monotonic()
-    ask_all(choices, ask, notes, save, lambda line: print(line, flush=True))
+    ask_all(choices, ask, notes, args.route, save, lambda line: print(line, flush=True))
     took = [n["latency_ms"] for n in notes if "latency_ms" in n]
     print(json.dumps({"calls": len(notes), "failed": sum("error" in n for n in notes), "minutes": round((time.monotonic() - started) / 60, 1),
                       "call_ms_median": bench.percentile(took, 0.5), "call_ms_p95": bench.percentile(took, 0.95)}, indent=2))

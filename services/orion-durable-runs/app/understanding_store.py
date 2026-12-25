@@ -132,13 +132,19 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
     return [Concern(c.concern_id, c.text) for c in state.concerns], held_now_refs(state), ref
 
 
+SELF_READ_SEC = 5.0
+
+
 async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
     """(Orion's current words about themself, why there are none). On a connection of its own, and it never raises: the picture is
     then made without a self, as before, and the run's last event says why."""
     async def one(name: str, sql: str) -> list[dict[str, Any]]:
-        try:
+        async def read() -> list[dict[str, Any]]:
             async with pool.connection() as conn:
                 return await _all(conn, sql)
+
+        try:
+            return await asyncio.wait_for(read(), SELF_READ_SEC)  # a locked table must not hold the run
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_self_unread part=%s err=%s: %s", name, type(exc).__name__, str(exc)[:200])
             unread.append(name)
@@ -146,7 +152,8 @@ async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
 
     unread: list[str] = []
     definition = await one("definition", SELF_DEFINITION_SQL)
-    if not definition or not (definition[0]["content"] or "").strip():
+    # Without a change_note it is an older kind of answer, an audit of parts: not who Orion is.
+    if not definition or definition[0]["change_note"] is None or not (definition[0]["content"] or "").strip():
         return None, "unread" if unread else "no_answer_yet"
     juniper = [r for r in await one("juniper", JUNIPER_PAGE_SQL) if (r["content"] or "").strip()]
     wants = [r["words"] for r in await one("wants", WANTS_SQL) if (r["words"] or "").strip()]

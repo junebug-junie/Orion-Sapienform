@@ -73,6 +73,13 @@ class UnderstandingState(TypedDict, total=False):
     expect: dict[str, Any] | None   # app/expecting_step.py: the menu while guessing, then how it ended
 
 
+def self_detail(read: dict[str, Any], asked: bool) -> dict[str, Any]:
+    """Which of Orion's own words the model was shown, by row id. Read and not shown, when the model had nothing to be asked."""
+    if read.get("shown") and not asked:
+        return {"self_shown": None, "self_why_not": "not_asked"}
+    return {"self_shown": read.get("shown"), "self_why_not": read.get("why_not")}
+
+
 def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """No claim text: this goes on the bus."""
     brief, result, reply = state.get("brief") or {}, state.get("result") or {}, state.get("reply") or {}
@@ -84,7 +91,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "events_shown": gathered.get("events_shown"), "elapsed_ms": reply.get("elapsed_ms"),
             "model": reply.get("model"), "gpu_role": reply.get("role"),
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
-            "self_shown": (gathered.get("self") or {}).get("shown"), "self_why_not": (gathered.get("self") or {}).get("why_not"),
+            **self_detail(gathered.get("self") or {}, bool(reply.get("asked"))),
             "expecting": expecting_detail(state)}
 
 

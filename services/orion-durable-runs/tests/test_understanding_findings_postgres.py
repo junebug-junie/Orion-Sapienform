@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -124,6 +125,36 @@ def test_a_finding_without_words_supports_nothing_and_the_log_says_why_without_i
         assert "'replaced': 1" in line and "'no_words': 2" in line and "fan" not in line
     with caplog.at_level("INFO"):
         asyncio.run(with_database(scenario))
+
+
+def test_the_readmes_query_counts_the_verdicts_on_claims_that_cite_a_named_finding_apart():
+    import re
+    text = (ROOT / "services/orion-durable-runs/README.md").read_text()
+    [query] = [q for q in re.findall(r"```sql\n(.*?)\n```", text, re.S) if "understanding_version_grade" in q and "exploration_finding" in q]
+
+    async def scenario(pool, saver, store):
+        await world(pool)
+        t = now_utc()
+        await find(pool, "plain", [A, B, C], at=t)
+        await find(pool, "named", [A, "prior:self:sleeps-badly", C], at=t)
+
+        async def version(name, claims, graded):
+            await rows(pool, "INSERT INTO understanding_version (version_id, created_at, trigger_kind, trigger_ref, model_id, route, elapsed_ms) "
+                             "VALUES (%s, %s, 'chat_turn', 't', 'm', 'r', 1) RETURNING version_id", (name, t))
+            for claim_id, events in claims.items():
+                cited = json.dumps([{"event_id": e, "source_kind": e.split(":")[0]} for e in events])
+                await rows(pool, "INSERT INTO understanding_claim (claim_id, version_id, claim_text, citations_json, created_at) "
+                                 "VALUES (%s, %s, 'words', %s::jsonb, %s) RETURNING claim_id", (claim_id, name, cited, t))
+            if graded:
+                await rows(pool, "INSERT INTO understanding_version_grade (grade_event_id, version_id, grade_status, producer_model_id, grade_summary, "
+                                 "recorded_at) VALUES (%s, %s, 'graded', 'm', %s::jsonb, %s) RETURNING version_id",
+                           (name, name, json.dumps({"claims": {c: {"verdict": v} for c, v in graded.items()}}), t))
+        await version("v1", {"c1": ["exploration_finding:named", "exploration_finding:plain"], "c2": ["exploration_finding:plain"], "c3": ["chat_turn:t"]},
+                      {"c1": "not_supported", "c2": "supported", "c3": "supported"})
+        await version("v2", {"c4": ["exploration_finding:named"]}, None)
+        got = await rows(pool, query)
+        assert [(r["named"], r["verdict"], r["n"]) for r in got] == [(False, "supported", 1), (True, "not_checked", 1), (True, "not_supported", 1)]
+    asyncio.run(with_database(scenario))
 
 
 def test_no_table_of_findings_costs_only_the_findings_and_a_lost_database_fails_the_run(monkeypatch):

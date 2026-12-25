@@ -103,6 +103,10 @@ Later the same day origin/main (724288dd04) was merged again. One conflict, two 
   orion/prime, integration, temporal_self, understanding and the three table tests 2149 passed; orion-mind 923 passed; orion-vision-council 184 passed;
   the cortex-exec look tests passed. The rest is left to the checks on the pull request.
 After Orion's first review, with origin/main merged once more (2026-12-25 18:36Z, no conflict): 2150, 924 and 186 passed in the same three groups.
+After Orion's second review, with origin/main (97bd4f7d32) merged (no conflict, no code of this branch changed): 2143 passed in orion/prime, integration,
+  temporal_self, understanding and two of the table tests; orion-mind 929 passed. The vision council was not run again.
+One test fails here and fails on origin/main too: tests/test_blind_registry.py::test_a_new_column_on_a_table_orion_reads_whole_is_decided. Two columns
+  of PR #5941 are not in config/orion_readonly_open_columns.txt. This branch touches neither. PR #5942 adds them.
 
 An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
 test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
@@ -264,8 +268,28 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 - Mitigation: the store deletes it by its own time limit. No lasting copy is made.
 
 - Severity: low
-- Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.
-- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route. `POST /debug/foveal-probe` beside it already answers questions about the office picture without a login, today. What is new is the walkway camera. A token on one of the two would protect little, so whether both get one is Juniper's decision before the switch (issue #5951).
+- Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex. `POST /prime/look-answer` on orion-durable-runs has none either, and its port is published too: once the switch is on, anyone who reaches it can write a made-up camera answer that Orion would read and could cite.
+- Mitigation: both routes answer 404 while the switch is off. The first takes one look at a time and stores nothing. `POST /debug/foveal-probe` beside it already answers questions about the office picture without a login, today. What is new is the walkway camera. A token on one of the two would protect little, so whether they get one is Juniper's decision before the switch (issue #5951). The recommendation is one token on all three routes.
+
+- Severity: medium
+- Concern (Orion's second review): an answer stored on a late try (5, 30 or 120 minutes) leaves an act that says `failed:` beside an experience that exists. The first close wins, so nothing corrects it.
+- Mitigation: the self-monitor reads `failed:` as "did not run", not as a wrong guess, and the note names the row. Planned before the switch: the act stays open until the answer is stored or the last try failed.
+
+- Severity: medium
+- Concern (Orion's second review): when orion-mind is down, or looks are off, until a look's act is past its horizon, the ledger closes it as `expired` and the self-monitor counts that as a wrong guess (`refuted`). It was only a look nobody waited for.
+- Mitigation: none yet. Planned before the switch: orion-mind sends its own close also when it is late. The first close wins, so that can not overwrite one.
+
+- Severity: low
+- Concern (Orion's second review): nothing checks that `PRIME_LOOK_ENABLED` is the same in the three services. orion-mind on with one of the others off gives failed looks that use up the day's six.
+- Mitigation: each case is told to Prime with its reason. The order for turning on puts orion-mind last. Check the other two routes first with an empty body: 404 is off, 422 is on.
+
+- Severity: low
+- Concern (Orion's second review): no single test holds the chain of time limits (95, 90, 85, 80, 75 and 20 seconds, from orion-mind to the wait for a seat).
+- Mitigation: each part has its own test. Planned before the switch: one test for the chain.
+
+- Severity: low
+- Concern (Orion's second review): the who-uses-whose table gives no rate under 200 offers, and the spec judges at 30 answered looks. It does not say how many answers were never offered.
+- Mitigation: the counts are printed even without a rate. Planned before the switch: a count of answers that were never offered to Prime.
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

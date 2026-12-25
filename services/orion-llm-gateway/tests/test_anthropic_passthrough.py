@@ -319,6 +319,19 @@ class TestAnthropicPassthroughHTTP:
         assert response.status_code == 200
         assert configured_routes.calls[0]["holder"] == "http:anthropic/my-script"
 
+    @patch("app.passthrough_proxy.httpx.AsyncClient")
+    def test_caller_header_that_matches_a_bus_holder_is_refused(
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any
+    ) -> None:
+        response = client.post(
+            "/v1/messages",
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "cortex-exec"},
+            json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 400
+        mock_client_cls.assert_not_called()
+        assert configured_routes.calls == []
+
     @pytest.mark.parametrize("content", [1, {"text": "invalid block container"}])
     def test_invalid_hook_context_never_takes_a_lease(
         self, client: TestClient, content: Any, configured_routes: Any

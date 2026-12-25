@@ -97,13 +97,15 @@ Send this header on `POST /v1/chat/completions` and `POST /v1/messages`:
 X-Orion-Caller: ai-town
 ```
 
-The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. It does not check the name against a service, and it does not fold case. No header, or a name that does not match, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. Names stay free: there is no allowlist, and case is kept. A name that matches a real bus or service holder (`orion-mind`, `cortex-exec`, `vision-council`, and the rest of `BUS_HOLDER_NAMES`) is refused with HTTP 400 (issue #4641). No header, or a name that does not match the character rule, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+
+FCC / harness chat sends `X-Orion-Caller: fcc` on the Anthropic door (issue #4260).
 
 This header is for a program that calls the door itself: curl, a service, or Claude Code. It is not for a page in a browser. The Anthropic door's OPTIONS response allows `content-type`, `x-api-key`, `anthropic-version`, and `anthropic-beta`. It does not allow `x-orion-caller` or `x-orion-operator-holder`. The OpenAI door has no OPTIONS handler. A browser preflight cannot attach the name. The curl below is the client this contract is for.
 
 The `http:` prefix stays. Cortex-exec's admission cue skips holders matching `http:%`, so a named HTTP caller is still not counted as Orion's own wait.
 
-A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly (the heat report's AI Town label, the town-hold experiment) keep matching unnamed calls. A named caller is a different holder string. Those exact matches are not updated here, because no live client sends the header yet (issue #4616).
+A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly keep matching unnamed calls. FCC chat sends `X-Orion-Caller: fcc`, and the heat and physiology reports treat `http:anthropic/fcc` as harness. AI Town still omits the header (issue #4616).
 
 Operator evals on an operator work class send `X-Orion-Operator-Holder: operator:<name>` instead. When that header is accepted, it wins over `X-Orion-Caller`.
 

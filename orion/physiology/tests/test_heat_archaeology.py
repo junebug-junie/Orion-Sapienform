@@ -152,6 +152,7 @@ def test_otsu_rejects_one_moded_load_and_accepts_two_moded():
 
 def test_holder_groups():
     assert ha.holder_group("http:anthropic", None) == ("harness", False)
+    assert ha.holder_group("http:anthropic/fcc", None) == ("harness", False)
     assert ha.holder_group("http:openai", None) == ("ai-town", False)
     assert ha.holder_group("durable-runs:abc", "reverie.visual") == ("run:reverie.visual", True)
     assert ha.holder_group("durable-runs:abc", None) == ("run:?", True)

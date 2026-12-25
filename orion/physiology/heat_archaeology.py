@@ -103,9 +103,13 @@ CAVEATS = (
     "restart counts (docker inspect -f '{{.RestartCount}}').",
 )
 
-# Exact keys. http:openai/ai-town misses this map and is printed as the raw holder.
-# Widen the map before a client sends X-Orion-Caller. Issue #4616.
-HOLDER_LABELS = {"http:anthropic": "harness", "http:openai": "ai-town"}
+# Exact keys. Keep the bare door label for unnamed calls. FCC chat now sends
+# X-Orion-Caller: fcc, so http:anthropic/fcc is the same harness group.
+HOLDER_LABELS = {
+    "http:anthropic": "harness",
+    "http:anthropic/fcc": "harness",
+    "http:openai": "ai-town",
+}
 RESERVATION_PREFIX = "durable-runs:"
 
 

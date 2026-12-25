@@ -75,6 +75,100 @@ _OPERATOR_HOLDER_RE = re.compile(r"operator:[A-Za-z0-9_.:-]{1,64}")
 CALLER_HEADER = "x-orion-caller"
 _CALLER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
+# Real bus / service holders. An HTTP caller may not take one of these names
+# (issue #4641). Names stay free otherwise: there is no allowlist. Match is
+# case-insensitive so `Orion-Mind` cannot sit next to `orion-mind`.
+BUS_HOLDER_NAMES = frozenset({
+    "LLMGateway",
+    "LLMGatewayService",
+    "agent-council",
+    "cocreation-signals",
+    "collapse-mirror",
+    "cortex-exec",
+    "cortex-gateway",
+    "cortex-orch",
+    "curiosity-peer",
+    "dream",
+    "gpu-cluster-power",
+    "hub",
+    "llama-cola-host",
+    "llamacpp-host",
+    "llm-gateway",
+    "meta-tags",
+    "neural-host",
+    "notify",
+    "orion-actions",
+    "orion-attention-runtime",
+    "orion-biometrics",
+    "orion-body-roam",
+    "orion-bus",
+    "orion-bus-mirror",
+    "orion-bus-tap",
+    "orion-chat-memory",
+    "orion-cortex-exec",
+    "orion-docker-door",
+    "orion-dream",
+    "orion-durable-runs",
+    "orion-embodiment",
+    "orion-energy",
+    "orion-equilibrium-service",
+    "orion-exo-exploration",
+    "orion-explorer",
+    "orion-field-digester",
+    "orion-gpu-pool",
+    "orion-graph-compression",
+    "orion-graphiti-adapter",
+    "orion-hardware-watch",
+    "orion-harness-governor",
+    "orion-heartbeat",
+    "orion-hub",
+    "orion-hub-retro",
+    "orion-hub-retro-watch",
+    "orion-memory-consolidation",
+    "orion-memory-crystallizer",
+    "orion-mesh-guardian",
+    "orion-mind",
+    "orion-office-env",
+    "orion-ollama-host",
+    "orion-pageindex",
+    "orion-prediction",
+    "orion-recall",
+    "orion-self-experiments",
+    "orion-social-memory",
+    "orion-social-room-bridge",
+    "orion-sql-writer",
+    "orion-substrate-runtime",
+    "orion-thought",
+    "orion-topic-foundry",
+    "orion-vector-host",
+    "orion-vector-writer",
+    "orion-vision-council",
+    "orion-vllm-host",
+    "orion-voip-endpoint",
+    "orion-world-pulse",
+    "orion-zwave",
+    "power-guard",
+    "recall",
+    "room-companion",
+    "sql-writer",
+    "state-journaler",
+    "state-service",
+    "substrate-telemetry",
+    "topic-foundry",
+    "vision-council",
+    "vision-edge",
+    "whisper-tts",
+})
+_BUS_HOLDER_NAMES_FOLDED = frozenset(name.casefold() for name in BUS_HOLDER_NAMES)
+
+
+class CallerNameCollision(ValueError):
+    """X-Orion-Caller matched a real bus/service holder."""
+
+
+def caller_name_collides(name: str) -> bool:
+    return str(name or "").strip().casefold() in _BUS_HOLDER_NAMES_FOLDED
+
 
 def _operator_holder(request: Request, route_key: str) -> Optional[str]:
     raw = (request.headers.get(OPERATOR_HOLDER_HEADER) or "").strip()
@@ -93,6 +187,8 @@ def holder_for(request: Request, route_key: str, default: str) -> str:
         return named
     caller = (request.headers.get(CALLER_HEADER) or "").strip()
     if caller and _CALLER_RE.fullmatch(caller):
+        if caller_name_collides(caller):
+            raise CallerNameCollision(caller)
         return f"{default}/{caller}"
     return default
 

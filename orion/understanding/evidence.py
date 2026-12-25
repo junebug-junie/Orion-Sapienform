@@ -104,6 +104,8 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
+    # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
+    "name_told", "name_correction",
     "reverie_chain", "expectation_verdict",  # retired
 })
 

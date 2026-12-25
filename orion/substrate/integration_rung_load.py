@@ -115,6 +115,8 @@ ADDED_LATER: dict[str, str] = {
     "camera_switch": "added 2026-12-24, after the parts were frozen; left out on 2026-12-24 for having no history yet",
     "choice_sitting": "added 2026-12-24, after the parts were frozen; left out because a reading, a curiosity run or a message already counts",
     "expectation_result": "added 2026-12-25, after the parts were frozen; left out because it is computed from what other parts did",
+    "name_told": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
+    "name_correction": "added 2026-12-25, after the parts were frozen; left out for having no history yet",
 }
 
 

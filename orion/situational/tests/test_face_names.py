@@ -75,3 +75,51 @@ def test_the_turn_reads_the_lines_on_every_path_of_the_room_read(monkeypatch):
     ctx = asyncio.run(situation._build_perception_context(_cfg(perception_enabled=True, street_stream_ids=["walkway"]), diag))
     assert not ctx.available and "- Names line. Wrong line.\n" in _brief_text(ctx)
     assert diag.provider_status["perception_face_names"] == "names=1 corrections=1"
+
+
+def test_the_brief_keeps_the_ids_of_the_names_it_says_and_of_no_other(monkeypatch):
+    """temporal_self's name_told reads this list as what a turn carried (services/orion-durable-runs/app/temporal_self_sources.py)."""
+    import asyncio
+
+    from orion.schemas.situation import SituationDiagnosticsV1
+    from orion.situational import context as situation
+    from orion.situational.tests.test_camera_eyes import _brief_text, _cfg, _stub
+
+    rows = [{"belief_id": f"b{i}", "visit_id": f"v{i}", "person_label": f"Person{i}", "stream_id": "walkway", "top_clue": "face",
+             "ended_at": NOW - timedelta(minutes=i)} for i in range(6)]
+
+    class Row:
+        def __init__(self, row): self._mapping = row
+
+    class Conn(_Conn):
+        def execute(self, sql, *a): return [Row(r) for r in rows] if sql is fn.NAMES_SQL else []
+
+    class Engine:
+        def connect(self): return Conn(False)
+
+    named = fn.fetch_face_names(Engine(), now=NOW, tz=TZ)
+    assert [t["belief_id"] for t in named.told] == ["b0", "b1", "b2", "b3"]          # the line has room for four
+    assert all((t["person_label"] in named.lines[0]) for t in named.told) and "Person4" not in named.lines[0]
+
+    _stub(monkeypatch, None)
+    monkeypatch.setattr(situation, "fetch_face_names", lambda *a, **k: named)
+    diag = SituationDiagnosticsV1()
+    asyncio.run(situation._build_perception_context(_cfg(perception_enabled=True, street_stream_ids=["walkway"]), diag))
+    assert [t.visit_id for t in diag.face_names_told] == ["v0", "v1", "v2", "v3"]
+
+
+def test_a_cut_line_told_nobody():
+    from types import SimpleNamespace
+
+    from orion.schemas.situation import FaceNameToldV1, SituationDiagnosticsV1
+    from orion.situational import context as situation
+
+    def told(compact):
+        one = FaceNameToldV1(belief_id="b", visit_id="v", person_label="Ash", stream_id="walkway", last_seen_at=NOW)
+        diag = SituationDiagnosticsV1(provider_status={"perception_face_names": "names=1"}, face_names_told=[one])
+        situation._note_cut_face_names(SimpleNamespace(perception=SimpleNamespace(face_names="Ash was here."), diagnostics=diag),
+                                       SimpleNamespace(compact_text=compact))
+        return diag.face_names_told, diag.provider_status["perception_face_names"]
+
+    assert told("- Ash was here.\n")[0][0].belief_id == "b"
+    assert told("- Ash was") == ([], "names=1 cut")

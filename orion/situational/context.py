@@ -56,6 +56,7 @@ from orion.vision.room_visit import FRESH as VISIT_FRESH
 from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
+    FaceNameToldV1,
     AffectContextV1,
     AgendaContextV1,
     CabinetContextV1,
@@ -971,10 +972,12 @@ async def build_situation_for_ctx(
 
 
 def _note_cut_face_names(brief: SituationBriefV1, fragment: SituationPromptFragmentV1) -> None:
-    """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived."""
+    """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived,
+    and no name of it counts as told (face_names_told, read by the temporal_self source name_told)."""
     line = brief.perception.face_names
     if line and line not in fragment.compact_text:
         brief.diagnostics.provider_status["perception_face_names"] += " cut"
+        brief.diagnostics.face_names_told = []
 
 
 def _presence_from_ctx(ctx: dict[str, Any], cfg: SituationSettings, now: datetime) -> PresenceContextV1:
@@ -1946,6 +1949,7 @@ async def _build_perception_context(
     diagnostics.provider_status["perception_face_names"] = named.status
     if named.lines:
         update["face_names"] = " ".join(named.lines)
+        diagnostics.face_names_told = [FaceNameToldV1(**row) for row in named.told]
     return room.model_copy(update=update) if update else room
 
 

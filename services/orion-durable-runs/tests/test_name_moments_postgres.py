@@ -1,0 +1,273 @@
+"""name_told and name_correction on real Postgres: the live tables' own columns, the real queries, the real store.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each test makes its own schema.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+REPO_ROOT, SERVICE = Path(__file__).resolve().parents[3], Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE), str(SERVICE / "tests"), str(SERVICE / "evals")]
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+
+TZ = "America/Denver"
+T0 = datetime(2027, 2, 20, 18, tzinfo=timezone.utc)      # 11 am for Juniper
+MIN, HOUR = timedelta(minutes=1), timedelta(hours=1)
+KINDS = ["name_told", "name_correction"]
+# The live columns (psql \d, 2026-12-25).
+TURNS_DDL = """
+CREATE TABLE cockpit_turn_sighting (correlation_id varchar NOT NULL, seq integer NOT NULL, ts timestamp NOT NULL, stage varchar NOT NULL,
+  visor_line varchar NOT NULL DEFAULT '', status varchar NOT NULL DEFAULT 'ok', summary jsonb NOT NULL DEFAULT '{}', raw jsonb NOT NULL,
+  producer varchar NOT NULL DEFAULT 'hub', created_at timestamp NOT NULL DEFAULT now(), PRIMARY KEY (correlation_id, seq));
+CREATE TABLE IF NOT EXISTS harness_turn_trace (correlation_id varchar PRIMARY KEY, created_at timestamp NOT NULL, updated_at timestamp NOT NULL DEFAULT now(),
+  run_artifact jsonb, workflow text, chat_correlation_id text);
+"""
+BELIEF_DDL = (REPO_ROOT / "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql").read_text()
+
+
+class World:
+    """One database, the real reader and store, and the steps the chronicle takes with them."""
+
+    def __init__(self, conn, pool):
+        from app.temporal_self_chronicle import ChronicleConfig, Chronicler
+        from app.temporal_self_sources import SourceReader
+        from app.temporal_self_store import ChronicleStore
+        from orion.temporal_self import ReducerConfig
+
+        self.conn, self.reader, self.at = conn, SourceReader(pool, TZ), T0
+        self.chronicle = Chronicler(store=ChronicleStore(pool), reader=self.reader, now=lambda: self.at,
+                                    cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0))
+
+    async def run(self, until):
+        while self.at < until:
+            self.at += 10 * MIN
+            assert (await self.chronicle.step())["error"] is None
+
+    async def rows(self):
+        return await (await self.conn.execute(
+            "SELECT event_id, label, occurred_at, correlation_id, related_refs, verdict, payload_json AS p FROM temporal_self_event"
+            " WHERE source_kind = ANY(%s) ORDER BY ingested_at, event_id", (KINDS,))).fetchall()
+
+    async def belief(self, name="Zelda", *, visit="v1", shadow=False, started=T0 - 20 * MIN):
+        await self.conn.execute(
+            "INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, answer_kind, person_label, top_clue, model_version,"
+            " shadow, started_at, ended_at, decided_at) VALUES (%s, %s, 'story', 'walkway', 'known', %s, 'face', 'm', %s, %s, %s, now())"
+            " ON CONFLICT (belief_id) DO UPDATE SET shadow = EXCLUDED.shadow",
+            ("b-" + visit, visit, name, shadow, started, started + 5 * MIN))
+        return {"belief_id": "b-" + visit, "visit_id": visit, "person_label": name, "stream_id": "walkway", "top_clue": "face",
+                "last_seen_at": (started + 5 * MIN).isoformat()}
+
+    async def turn(self, corr, at, told=(), *, steps=3, trace=True, text=None):
+        """What Hub and the governor store of one turn. ``text``: the brief, when it is not the one that says every name."""
+        naive = at.replace(tzinfo=None)
+        raw = {"compact_text": text if text is not None else "Names: " + "; ".join(t["person_label"] for t in told),
+               "diagnostics": {"provider_status": {}, "face_names_told": list(told)}}
+        for seq, stage, body in ((0, "ingress", {}), (2, "situation", raw)):
+            await self.conn.execute("INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, raw) VALUES (%s, %s, %s, %s, %s::jsonb)",
+                                    (corr, seq, naive, stage, json.dumps(body)))
+        if trace:
+            await self.conn.execute("INSERT INTO harness_turn_trace (correlation_id, created_at, run_artifact) VALUES (%s, %s, %s::jsonb)",
+                                    (corr, naive + 2 * MIN, json.dumps({"step_count": steps})))
+
+    async def correct(self, cid, at, said="Zelda", true=None, *, was_told=True, seen=T0 - 20 * MIN):
+        await self.conn.execute(
+            "INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, was_told, seen_at, corrected_at)"
+            " VALUES (%s, %s, 'walkway', %s, %s, %s, %s, %s)", (cid, "k-" + cid, said, true, was_told, seen, at))
+
+    async def take_back(self, cid, at):
+        await self.conn.execute("UPDATE vision_name_correction SET withdrawn_at = %s WHERE correction_id = %s", (at, cid))
+
+
+def in_world(scenario, *, beliefs=True, turns=True):
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    import temporal_self_fixture_db as fdb
+
+    async def go():
+        schema = "name_moments_" + uuid4().hex[:10]
+        async with await AsyncConnection.connect(DSN, autocommit=True) as admin:
+            await admin.execute(f'CREATE SCHEMA "{schema}"')
+            try:
+                async with AsyncConnectionPool(DSN, min_size=1, max_size=3, open=False, kwargs={
+                        "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "options": f"-c search_path={schema}"}) as pool:
+                    async with pool.connection() as conn:
+                        await fdb.create_schema(conn)
+                        if beliefs:
+                            await conn.execute(BELIEF_DDL, prepare=False)
+                        if turns:
+                            await conn.execute(TURNS_DDL, prepare=False)
+                        await scenario(World(conn, pool))
+            finally:
+                await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+    asyncio.run(go())
+
+
+def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
+    async def scenario(w):
+        told = await w.belief()
+        await w.turn("turn-1", T0 + 5 * MIN, [told])
+        await w.turn("turn-2", T0 + 9 * MIN, [told])
+        await w.turn("turn-3", T0 + 40 * MIN, [told])
+        await w.run(T0 + 2 * HOUR)
+        (row,) = await w.rows()
+        assert row["label"] == "Orion was told a name: Zelda on the walkway, last seen 10:45 am on February 20 (from the face)"
+        assert (row["correlation_id"], row["occurred_at"], row["verdict"]) == ("turn-1", T0 + 5 * MIN, None)
+        assert row["related_refs"] == ["vision_visit_belief:b-v1"]
+        assert row["p"]["belief_id"] == "b-v1" and row["p"]["brief_row"] == "cockpit_turn_sighting:turn-1#2"
+        assert row["p"]["privacy_class"] == "juniper_chat"
+        assert w.chronicle.moved_total == 0
+        # another visit of the same person is its own moment
+        await w.turn("turn-4", w.at + MIN, [await w.belief(visit="v2", started=T0 + HOUR)])
+        await w.run(w.at + HOUR)
+        assert [r["p"]["visit_id"] for r in await w.rows()] == ["v1", "v2"]
+
+    in_world(scenario)
+
+
+@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no model step", "old brief", "silent since"])
+def test_a_name_that_never_reached_orion_is_no_moment(never):
+    async def scenario(w):
+        told, at = await w.belief(), T0 + 5 * MIN
+        if never == "cut":
+            await w.turn("t", at, [], text="a full brief")
+        elif never == "not in the text":
+            await w.turn("t", at, [told], text="a full brief")
+        elif never == "no record of the turn":
+            await w.turn("t", at, [told], trace=False)
+        elif never == "no model step":
+            await w.turn("t", at, [told], steps=0)
+        elif never == "old brief":               # stored before the list existed, or by the chat path that has none
+            await w.turn("t", at, [told])
+            await w.conn.execute("UPDATE cockpit_turn_sighting SET raw = raw #- '{diagnostics,face_names_told}'")
+        elif never == "silent since":
+            await w.turn("t", at, [told])
+            await w.belief(shadow=True)
+        await w.run(T0 + 2 * HOUR)
+        assert await w.rows() == []
+
+    in_world(scenario)
+
+
+def test_a_correction_is_its_own_moment_and_the_first_stays_as_it_was():
+    async def scenario(w):
+        await w.turn("turn-1", T0 + 5 * MIN, [await w.belief()])
+        await w.run(T0 + HOUR)
+        (first,) = await w.rows()
+        await w.correct("c1", w.at + MIN, true="Link")
+        await w.run(w.at + HOUR)
+        rows = await w.rows()
+        assert rows[0] == first
+        assert rows[1]["event_id"] == "name_correction:c1" and rows[1]["related_refs"] == [first["event_id"]]
+        assert rows[1]["label"] == ("Juniper said a name Orion was told was wrong: at 10:40 am on February 20 on the walkway "
+                                    "the cameras took somebody for Zelda. She said it was Link")
+
+    in_world(scenario)
+
+
+def test_a_correction_with_no_told_moment_does_not_say_orion_was_told():
+    async def scenario(w):
+        await w.belief()
+        await w.correct("c1", T0 + MIN)                                    # she named nobody Orion may read
+        await w.correct("c2", T0 + MIN, said="Ganon", true="Link")         # a body match: it has no belief row
+        await w.correct("c3", T0 + MIN, said="Impa", was_told=False)
+        await w.run(T0 + HOUR)
+        one, two = await w.rows()
+        assert one["label"].startswith("Juniper said a name the cameras gave was wrong: ") and one["label"].endswith("She said it was somebody else")
+        assert one["related_refs"] == [] and one["p"]["true_label"] is None and "Ganon" in two["label"]
+
+    in_world(scenario)
+
+
+def test_a_correction_taken_back_says_so_and_touches_nothing_else():
+    async def scenario(w):
+        await w.turn("turn-1", T0 + 5 * MIN, [await w.belief()])
+        await w.run(T0 + HOUR)
+        (first,) = await w.rows()
+        await w.correct("c1", w.at + MIN, true="Link")
+        await w.run(w.at + HOUR)
+        said = (await w.rows())[1]
+        await w.take_back("c1", w.at + MIN)
+        await w.correct("c2", w.at + MIN, true="Saria")                    # a changed answer: the old row goes back, a new one comes
+        await w.run(w.at + HOUR)
+        rows = {r["event_id"]: r for r in await w.rows()}
+        assert len(rows) == 3 and rows[first["event_id"]] == first
+        back = rows["name_correction:c1"]
+        assert back["label"].startswith("Juniper took back a correction of a name Orion was told: ") and "Link" not in back["label"]
+        assert back["p"]["withdrawn_at"] and [s["label"] for s in back["p"]["supersedes"]] == [said["label"]]
+        assert back["occurred_at"] == said["occurred_at"] and rows["name_correction:c2"]["label"].endswith("Saria")
+        assert w.chronicle.moved_total == 0
+
+    in_world(scenario)
+
+
+def test_a_correction_taken_back_before_it_was_stored_is_no_moment():
+    async def scenario(w):
+        await w.correct("c1", T0 + MIN, true="Link")
+        await w.take_back("c1", T0 + 2 * MIN)
+        await w.run(T0 + 2 * HOUR)
+        assert await w.rows() == []
+
+    in_world(scenario)
+
+
+def test_a_silent_name_is_never_said_in_a_correction():
+    async def scenario(w):
+        await w.belief(shadow=True)
+        await w.correct("c1", T0 + MIN, true="Link")
+        await w.run(T0 + HOUR)
+        assert await w.rows() == []
+
+    in_world(scenario)
+
+
+@pytest.mark.parametrize("there", [{"beliefs": False}, {"turns": False}])
+def test_a_missing_table_costs_only_these_moments(there):
+    async def scenario(w):
+        await w.run(T0 + HOUR)          # step() reports an error when any read fails
+        assert await w.rows() == []
+
+    in_world(scenario, **there)
+
+
+def test_without_the_read_grant_the_chronicle_goes_on():
+    async def scenario(w):
+        role = "nm_" + uuid4().hex[:8]
+        schema = (await (await w.conn.execute("SELECT current_schema() AS s")).fetchone())["s"]
+        told = await w.belief()
+        await w.turn("t", T0 + 5 * MIN, [told])
+        await w.conn.execute(f'CREATE ROLE {role}; GRANT USAGE ON SCHEMA "{schema}" TO {role};'
+                             f'GRANT SELECT ON ALL TABLES IN SCHEMA "{schema}" TO {role}; REVOKE SELECT ON cockpit_turn_sighting FROM {role}', prepare=False)
+        try:
+            async with w.reader._pool.connection() as conn:
+                await conn.execute(f"SET ROLE {role}")
+                class One:                                          # the reader on that login
+                    def connection(self):
+                        return self
+                    async def __aenter__(self):
+                        return conn
+                    async def __aexit__(self, *exc):
+                        return None
+                from app.temporal_self_sources import SourceReader
+                read = lambda: SourceReader(One(), TZ).read(T0, T0 + HOUR, ticks=False)  # noqa: E731
+                assert (await read())[1] == []
+                await w.conn.execute(f"GRANT SELECT ON cockpit_turn_sighting TO {role}")
+                assert [e.source_kind for e in (await read())[1]] == ["name_told"]
+                await conn.execute("RESET ROLE")
+        finally:
+            await w.conn.execute(f"DROP OWNED BY {role}; DROP ROLE {role}", prepare=False)
+
+    in_world(scenario)

@@ -69,7 +69,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                       "camera_switch", "integration_measure", "choice_sitting", "expectation_result"}
+                                       "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                       "name_told", "name_correction"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -134,6 +135,11 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":
             return feeling_row
+        if kind == "name_told":
+            return {"belief_id": "b1", "visit_id": "v1", "said_label": "Zelda", "stream_id": "walkway", "top_clue": "face", "last_seen_at": T,
+                    "correlation_id": "c", "seq": 2, "told_at": T, "traced_at": T}
+        if kind == "name_correction":
+            return {"correction_id": "n1", "said_label": "Zelda", "stream_id": "walkway", "seen_at": T, "corrected_at": T}
         if kind == "expectation_result":
             return {"expectation_id": "exp_1", "with_picture": True, "item_text": "a kite is seen", "stated": 0.7, "usual": 0.5,
                     "result": "happened", "settled_at": T}

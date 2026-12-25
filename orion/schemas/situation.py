@@ -736,6 +736,19 @@ class ReverieContextV1(BaseModel):
     source: str = "unavailable"
 
 
+class FaceNameToldV1(BaseModel):
+    """One name of the face-names line, with the camera's belief behind it (vision_visit_belief)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    belief_id: str
+    visit_id: str
+    person_label: str
+    stream_id: str
+    top_clue: Optional[str] = None
+    last_seen_at: datetime
+
+
 class SituationDiagnosticsV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -743,6 +756,9 @@ class SituationDiagnosticsV1(BaseModel):
     provider_errors: dict[str, str] = Field(default_factory=dict)
     relevance_reasons: list[str] = Field(default_factory=list)
     generated_with_partial_context: bool = False
+    # The names that are in this brief's own text; empty when a full brief cut the line. It rides to cockpit_turn_sighting (stage
+    # situation, raw.diagnostics), where the temporal_self source name_told reads which names a turn carried.
+    face_names_told: list[FaceNameToldV1] = Field(default_factory=list)
 
 
 class SituationBriefV1(BaseModel):

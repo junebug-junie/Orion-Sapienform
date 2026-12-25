@@ -364,7 +364,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 #              the same kinds of material on every day. So a kind that starts during the trial goes here too.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction"}),
 }
 
 

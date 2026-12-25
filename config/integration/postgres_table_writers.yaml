@@ -331,6 +331,7 @@ services:
     - public.chat_history_log
     - public.chat_turn_path
     - public.closet_env_sample
+    - public.cockpit_turn_sighting
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
     - public.curiosity_offer_decisions

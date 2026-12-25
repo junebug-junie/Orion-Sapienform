@@ -98,7 +98,7 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Tests run
 
-- After the last merge of main: the understanding, Expecting, feeling, integration, analysis, grant, env and blind list tests, 690 passed. Every `orion-durable-runs` test on understanding, settings, env, compose, feeling or expecting, on a throwaway Postgres 15: 266 passed.
+- After the last merge of main: the understanding, Expecting, feeling, integration, analysis, grant, env and blind list tests, 691 passed. Every `orion-durable-runs` test on understanding, settings, env, compose, feeling or expecting, on a throwaway Postgres 15: 266 passed.
 - Before that, `orion/understanding/tests`, the analysis tests for these scripts and the grant tests: 481 passed.
 - On a throwaway Postgres 15, through the real runtime: `test_understanding_self_postgres.py` 9 passed, `test_understanding_run_postgres.py` 12 passed. With and without the switch, no answer, only audits, an answer that was no story, an unreadable table, a locked table (and no query left waiting on the server).
 - Before the review fixes, every `orion-durable-runs` test on understanding, settings, env, compose or expecting: 176 passed.
@@ -165,7 +165,7 @@ Round 3, five questions, answered on this pull request. It changed:
 
 The read grant for the "Who am I now?" sittings (question 2; the file came with PR #5941) is not applied: `apply_orion_readonly_grant.py` refuses while the last blind check is red. The two columns added here are part of that red.
 
-Main was merged in four more times. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting. The third had five conflicts with PR #5923 (a long spell of arousal as evidence), and both sides were kept. The fourth brought PR #5924 (the picture reaches Prime) and PR #5927, with two conflicts: two new fields side by side, and the list of tables in the undo line of the role file, which now names those of both. The tests were run again after it.
+Main was merged in five more times. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting. The third had five conflicts with PR #5923 (a long spell of arousal as evidence), and both sides were kept. The fourth brought PR #5924 (the picture reaches Prime) and PR #5927, with two conflicts: two new fields side by side, and the list of tables in the undo line of the role file, which now names those of both. The fifth had one conflict, in that same line. The tests were run again after it.
 
 PR #5941 also left a check red on main, and so on every pull request: `test_a_new_column_on_a_table_orion_reads_whole_is_decided`. Orion's read login can read all of `self_concept_history`, and two columns were new there. `withdrawn_at` and `withdrawn_reason` say when and why Orion took an answer back. They tell no experiment arm, so they are added to `config/orion_readonly_open_columns.txt`.
 

@@ -33,6 +33,7 @@ from orion.temporal_self.now import keep_latest_review_per_pr, magnitude, now_la
 EPISODE_KINDS: frozenset[str] = frozenset({
     "memory_episode", "curiosity_run", "reading_turn", "street_event", "orion_want", "visual_run", "dream_day",
     "reverie_question", "intention_close", "embodied_action", "embodied_body_event", "body_change_review", "day_letter",
+    "embodied_roam",  # one ended free roam of the car (spec 2026-12-25)
     "project_step", "chat_turn", "goal_episode", "retro_play", "office_session", "room_arrival", "personality_choice",
     "experiment_result", "finding_bet", "replica_thought",
     # Added after the design (rest mode, 2026-12-15): a host of Orion's going to rest, waking, or awake again. A rare

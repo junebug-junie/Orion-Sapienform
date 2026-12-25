@@ -134,7 +134,7 @@ parts:
     size: [2.8, 1.2, 1.6]
     organs: [reverie, painting, dream, curiosity, reading, camera, body, prediction, metacognition, memory, play, exploration, physical_body, rhythm]
     channels: ["orion:reverie:visual", "orion:reading:lifecycle", "orion:metacog:trace", "orion:metacog:sql-write", "orion:equilibrium:metacog:trigger", "orion:journal"]
-    services: [dream, curiosity-peer, retro, embodiment, body-runtime, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
+    services: [dream, curiosity-peer, retro, embodiment, body-runtime, body-roam, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
 
   replicants:
     title: Replicants

@@ -1355,3 +1355,93 @@ def test_body_traverse_step_failure_reason_is_never_a_false_green():
     out = verb_adapters.SkillVerbOutput(ok=False, status="unknown", final_text="x",
                                         error={"message": "outcome_unknown:no terminal outcome within 5.4 s"})
     assert out.model_dump()["ok"] is False and out.model_dump()["error"]["message"].startswith("outcome_unknown")
+
+
+# --- skills.body.roam.v1 (free roam spec 2026-12-25) ---------------------------------------------
+
+_OWN_RUN_ORIGIN = {**_CHAT_ORIGIN, "utterance_origin": "orion"}
+_ROAM_ARGS = {"op": "start", "intent": "find the kitchen door", "why": "I have not seen that side."}
+
+
+def _roam_request(*, origin=_CHAT_ORIGIN, skill_args=None) -> PlanExecutionRequest:
+    req = _plan_request("skills.body.roam.v1", skill_args=_ROAM_ARGS if skill_args is None else skill_args)
+    if origin is not None:
+        req.context["turn_origin"] = origin
+    return req
+
+
+def _roam_with(monkeypatch, **patch):
+    from orion.embodiment import body_roam_verb as br
+
+    monkeypatch.setattr(br.roam, "__kwdefaults__", {**br.roam.__kwdefaults__, **patch})
+    return br
+
+
+def test_body_roam_is_registered_active_and_never_resolved_by_a_semantic_verb():
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+
+    assert registry.get("skills.body.roam.v1") is verb_adapters.BodyRoamVerb
+    refresh_verb_activation_cache()
+    assert is_active("skills.body.roam.v1", node_name="athena")
+    assert "skills.body.roam.v1" not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+
+def test_body_roam_refuses_machine_dispatch_and_a_request_with_no_origin(monkeypatch):
+    def no_read(url, timeout):
+        raise AssertionError("a refused origin must not read the Hub")
+
+    _roam_with(monkeypatch, get=no_read)
+    for origin in (None, {**_OWN_RUN_ORIGIN, "policy_dispatch_only": True}, {**_CHAT_ORIGIN, "capability_bridge": True},
+                   {**_OWN_RUN_ORIGIN, "workflow_subverb": True}, {**_OWN_RUN_ORIGIN, "trigger_source": "orion-actions"}):
+        out, effects = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request(origin=origin)))
+        assert not out.ok and out.status == "refused" and effects == []
+        assert out.metadata["skill_result"]["why_code"] == "origin_not_allowed"
+        assert out.error == {"message": "refused:origin_not_allowed"}
+        assert out.final_text == out.metadata["skill_result"]["summary"]
+
+
+@pytest.mark.parametrize("origin", [_CHAT_ORIGIN, _OWN_RUN_ORIGIN])
+def test_body_roam_from_a_chat_turn_or_orions_own_run_reads_only_the_hub_body_state(monkeypatch, origin):
+    seen = []
+
+    def fake_get(url, timeout):
+        seen.append(url)
+        return {"status": "live", "state": {"orion_session": None}}
+
+    br = _roam_with(monkeypatch, get=fake_get)
+    out, _ = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request(origin=origin)))
+    assert not out.ok and out.status == "refused"
+    assert out.metadata["skill_name"] == br.SKILL and out.metadata["skill_result"]["why_code"] == "no_window"
+    assert seen == [str(verb_adapters.settings.body_inspect_hub_url).rstrip("/") + "/api/physical-body/state"]
+
+
+def test_body_roam_with_a_window_but_no_bus_is_refused_and_a_session_lease_is_not_a_window(monkeypatch):
+    lease = {"lease_id": "window:juniper:1", "status": "live",
+             "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat()}
+    _roam_with(monkeypatch, get=lambda url, timeout: {"status": "live", "state": {"orion_session": lease}})
+    out, _ = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request()))
+    assert not out.ok and out.error == {"message": "refused:bus_unavailable"}
+    lease["lease_id"] = "session:juniper:1"
+    out, _ = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request()))
+    assert not out.ok and out.error == {"message": "refused:not_a_window"}
+
+
+def test_body_roam_ok_is_true_only_for_accepted(monkeypatch):
+    from orion.embodiment import body_roam_verb as br
+
+    def canned(status, why_code, sent):
+        async def fake_roam(**kwargs):
+            assert set(kwargs) == {"args", "origin", "bus", "source", "correlation_id", "hub_base_url", "timeout_sec"}
+            return {"status": status, "why_code": why_code, "sent": sent, "request_id": "orion-roam-1", "op": "start",
+                    "summary": f"roam start: {status}"}
+        return fake_roam
+
+    cases = {("accepted", None, True): (True, "success", None),
+             ("refused", "roam_already_running", True): (False, "refused", "refused:roam_already_running"),
+             ("outcome_unknown", "no_answer", True): (False, "unknown", "outcome_unknown:no_answer")}
+    for (status, why_code, sent), (ok, out_status, message) in cases.items():
+        monkeypatch.setattr(br, "roam", canned(status, why_code, sent))
+        out, effects = asyncio.run(verb_adapters.BodyRoamVerb().execute(VerbContext(meta={}), _roam_request()))
+        assert (out.ok, out.status, effects) == (ok, out_status, [])
+        assert (out.error or {}).get("message") == message and out.final_text == f"roam start: {status}"

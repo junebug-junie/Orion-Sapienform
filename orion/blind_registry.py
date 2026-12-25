@@ -246,6 +246,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
         "orion/curiosity/self_question_pool.py:pick_question",
         "orion/embodiment/resolver.py:resolve_destination",
+        "services/orion-thought/app/reverie_dice.py:deal_hand",
         "services/orion-dream/app/story.py:story_material",
         "services/orion-vision-retina/app/sources.py:MockFrameSource.read",
     ),

@@ -173,6 +173,23 @@ services:
     - name: public.substrate_node_prediction_error_baseline
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-attention-runtime/app/store.py
+  orion-body-roam:
+    writer: true
+    role: orion_body_roam
+    current_role: orion_body_roam
+    dsn_env_keys: [BODY_ROAM_PG_DSN, POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: false
+    # The planner of the body car's free roam (spec 2026-12-25). It keeps the place memory and the fitted speed
+    # table, and reads the stored segments for the fit (orion/embodiment/roam/learn.py).
+    reads: [public.embodied_roam_segment]
+    tables:
+    - name: public.body_place
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-body-roam/app/place_store.py
+    - name: public.body_roam_motion_model
+      privileges: [INSERT]
+      ref: orion/embodiment/roam/learn.py
   orion-cortex-exec:
     writer: true
     role: orion_cortex_exec
@@ -325,6 +342,7 @@ services:
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
+    - public.body_roam_decision
     - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
@@ -341,6 +359,7 @@ services:
     - public.durable_run_workflow
     - public.embodied_action
     - public.embodied_body_event
+    - public.embodied_roam_segment
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
@@ -1006,6 +1025,7 @@ services:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
+    - orion_scope.curiosity_question_ask
     - orion_scope.dream_day
     - orion_scope.experience_shown_shuffle
     - orion_scope.exploration_work
@@ -1034,6 +1054,8 @@ services:
     - public.aitown_chat_history_log
     - public.attention_salience_trace
     - public.attention_win_offered
+    - public.body_place
+    - public.body_roam_decision
     - public.bus_tract
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
@@ -1052,6 +1074,7 @@ services:
     - public.durable_run_workflow
     - public.embodied_action
     - public.embodied_body_event
+    - public.embodied_roam_segment
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1184,6 +1207,9 @@ services:
       - service: orion-durable-runs
         privileges: [UPDATE, SELECT]
         ref: services/orion-durable-runs/app/pr_review_brief_store.py
+    - name: public.body_operator_request
+      privileges: [SELECT, INSERT, UPDATE]
+      ref: services/orion-hub/scripts/embodiment_request_log.py
     - name: public.chat_turn_path
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/hub/chat_turn_path.py
@@ -1895,6 +1921,12 @@ services:
     - name: public.embodied_body_event
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/embodied_body.py
+    - name: public.embodied_roam_segment
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/body_roam.py
+    - name: public.body_roam_decision
+      privileges: [INSERT]
+      ref: services/orion-sql-writer/app/models/body_roam.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py
@@ -2642,13 +2674,16 @@ services:
     - public.episode_memory
     - public.episode_memory_event
     - public.episode_memory_evidence
+    - public.episode_memory_referent
     - public.grammar_acts
     - public.harness_turn_trace
+    - public.journal_entries
     - public.memory_crystallization_history
     - public.memory_crystallizations
     - public.person
     - public.person_fact
     - public.prediction_turn_self_bet
+    - public.retro_line
     - public.self_concept_history
     - public.self_signal_outcome_association
     - public.substrate_attention_broadcast_log

@@ -58,7 +58,7 @@ Run on a throwaway Postgres 16, importing this worktree:
 
 - orion-explorer service: 156 passed. The planted eval passes.
 - The shared rules, the explorer role, Understanding and its benchmark: 522 passed, 1 skipped (needs its own database variable).
-- orion-durable-runs, the Understanding, exploration, settings and compose tests: 173 passed. The rest of that suite (2,008 tests) was not run here.
+- orion-durable-runs, the whole suite: 2,178 passed, 3 skipped.
 
 Gates that passed: attention test reads (test 2026-12-h, still 60 named things), env template parity, env and compose parity for both services, table writers, cortex routing, integration seam, metric lineage, definition drift, leased lane callers, async routes, sentience instruments (static), `git diff --check`.
 
@@ -77,7 +77,7 @@ A second agent reviewed the diff. All eight findings were real. Fixed:
 7. Hashes and dates in a belief's id were shown as words.
 8. On is stricter for a reading without journal words. That is meant, and the README says so.
 
-Found after the review, by running one test file alone: the switch was read from the service-wide settings, so nine existing Understanding tests failed unless another file had set the environment first. The runtime sets it once now, for the run, the grader and the routes together.
+Found after the review, by running one test file alone: the switch was read from the service-wide settings, so nine existing Understanding tests failed unless another file had set the environment first. The runtime sets it once now, for the run, the grader and the routes together. The second agent did not see this last fix. The session that opened the pull request read it, and ran the whole suite again at that commit.
 
 ## Choices made
 
@@ -108,3 +108,5 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 ## Shared files touched
 
 `config/integration/postgres_table_writers.yaml`, `orion/understanding/evidence.py`, `scripts/analysis/benchmark_understanding_prompt.py`, `services/orion-durable-runs/{app/settings.py,app/admission_runtime.py,.env_example,docker-compose.yml,README.md}`, `.github/workflows/orion-durable-runs-tests.yml`, `.github/workflows/orion-explorer-tests.yml`.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

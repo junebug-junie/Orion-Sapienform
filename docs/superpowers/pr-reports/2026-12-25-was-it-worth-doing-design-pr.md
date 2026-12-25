@@ -91,7 +91,7 @@ None. Nothing runs.
 ## Review findings fixed
 
 - Three separate reviewers attacked the first design, which proposed a measure. All three wanted most of it cut. The findings and what was done are in a table at the end of that page.
-- Orion's first review, 11 questions. Fixed: the acts are split by how they were matched; the painting credit is split in three; the claim that Prime's links are hidden from Orion was wrong; the first answer is written before any tool; no answer enters the story before step 9c is measured; Orion can choose one act a day.
+- Orion's first review, 11 questions. Fixed: the acts are split by how they were matched; the painting credit is split by route; the claim that Prime's links are hidden from Orion was wrong; the first answer is written before any tool; no answer enters the story before step 9c is measured; Orion can choose one act a day.
 - The newer page has had no adversarial review. Two other sessions checked it for overlap, and it changed: numbered records in place of typed ids, its own daily place, and no acts that carry a want.
 
 ## Restart required

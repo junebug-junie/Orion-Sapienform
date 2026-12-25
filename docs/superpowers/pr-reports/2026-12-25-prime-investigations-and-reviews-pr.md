@@ -106,17 +106,22 @@ orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request
 
 ## Files changed
 
-- `orion/schemas/exploration_commission.py`, `agenda.py`, `durable_run.py`, `registry.py`: the shapes
-- `orion/exploration/investigation.py`, `lane_rule.py`, `commission_work.py`: the rules
-- `orion/curiosity/replica/review.py` and `evals/run_review_eval.py`: the replicant's review and its cases
-- `orion/prime/` (`agenda`, `agenda_acts`, `agenda_view`, `answers`, `processes`, `reads`, `thought`): moves, agenda, frame
-- `services/orion-durable-runs/app/commission*.py`: who may start, the run, one model call
-- `services/orion-explorer/app/investigations.py`: the record and its reads
-- `services/orion-mind/app/prime_agenda.py`, `prime_loop.py`: asking and hearing
-- `services/orion-hub/static/js/prime-agenda.js`, `orion/dig/mind.py`: display
-- `config/gpu_pool.yaml`, `orion/llm/routes.py`, `services/orion-llm-gateway/app/fast_thinking.py`: the class and route `commission`
+- `orion/schemas/{exploration_commission,agenda,durable_run,registry}.py`, `orion/bus/channels.yaml`: the shapes and the channels
+- `orion/exploration/{investigation,lane_rule,commission_work,commission_look,rules,call_budget}.py`: the rules
+- `orion/curiosity/replica/review.py`, `evals/run_review_eval.py` and its cases: the replicant's review
+- `orion/prime/{agenda,agenda_acts,agenda_view,answers,processes,reads,state,thought}.py`: moves, agenda, frame
+- `orion/cognition/`: two prompts, three verbs, `skill_markers.py`, `skills_manifest.py`
 - `orion/orion_day/whole_self.py`: the day record reads whether the work ran
 - `orion/core/llm_json.py`: `not_said`, whether a sentence a model was asked for is an answer
+- `orion/expecting/unexplained.py`, `orion/physiology/binding.py`, `orion/dig/mind.py`, `orion/llm/routes.py`: the readers that meet the new kind, family or route
+- `config/`: `gpu_pool.yaml`, `integration/organs.yaml`, `physiology/{contract,families}.yaml`, `rhythm/clocks.yaml`
+- `services/orion-durable-runs/app/{commission_calls,commission_graph,commissions,exploration_pick,admission_runtime,main,settings}.py`: who may start, the run, one model call
+- `services/orion-explorer/app/{investigations,agenda_page,store,main,settings}.py`: the record and its reads
+- `services/orion-mind/app/{prime_agenda,prime_gate_side,prime_loop,process_reads,settings}.py`: asking and hearing
+- `services/orion-cortex-exec/app/{actions_skill_registry,executor,settings,verb_adapters}.py`: the verbs
+- `services/orion-llm-gateway/app/fast_thinking.py`, `services/orion-prediction/app/store.py`, `services/orion-hub/static/js/prime-agenda.js`: the route, the class, the display
+- `.env_example` and compose of durable-runs, explorer, mind and cortex-exec; README of the first three
+- Tests beside all of these, `services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py`, `tests/conftest.py`, `tests/test_prime_{investigation,closed}_loop_postgres.py`, and four CI workflows
 
 Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/prime/state.py`, `orion/core/llm_json.py`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, four CI workflows, and the `.env_example`, compose and README files of the four services.
 
@@ -143,10 +148,11 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
-After Orion's third review and main with PR #5932, with throwaway Postgres 16 servers:
+After Orion's third review and main up to PR #5941, with throwaway Postgres 16 servers:
+orion/{prime,exploration,orion_day,curiosity,schemas,physiology,rhythm,gpu_pool,llm,understanding,integration,dig}: 5040 passed, 50 skipped
+services/orion-mind: 898 passed
 tests/test_prime_investigation_loop_postgres.py and the older closed loop, many times: see "Orion's third review"
 services/orion-durable-runs/tests/test_commission_run_postgres.py (a run killed in a model call goes on): 27 passed, ten times in a row
-orion/{prime,exploration,orion_day,curiosity,graph,world_pulse_read} and tests/test_no_plain_falkor_reads.py: 2672 passed, 49 skipped
 Not run again on this machine: the other suites below and the static gates. CI runs them.
 
 After main came in with PR #5916, PR #5920, PR #5914, PR #5906 and PR #5922, with a throwaway Postgres 16:
@@ -251,9 +257,14 @@ An independent review of these changes found, and this branch fixes: a borrower'
 
 ## Orion's third review
 
-- Question 1, the end-to-end test that failed once: a test limit was too short. The test waited 5 seconds for cortex-exec to listen on the bus. A process that is frozen for some seconds misses that. This is before Prime asks for anything, so before the restart. The limit is now 30 seconds. What never comes still fails.
+**Question 1: the end-to-end test that failed once.** The likely cause is a fault in the test, before the restart, and no ordering bug.
 
-| The restart test, how it was run | Passed | Failed |
+- **Likely cause.** The command named the file twice, once by name and once by a glob, so the test ran twice in one process. The second run stops with `NameError: name 'Any' is not defined`: orion-durable-runs' test module was still tied to the `app` of the first run, and LangGraph looks types up by module name. That is while the run's steps are built, before Prime asks for anything. It fails every time: 3 of 3 in one session and 2 of 2 in another. The counts match the first failure (1 failed, 2 passed), and one bad command explains why the next 66 runs passed. The text of the first failure is lost, so this is inferred and not proven.
+- **Fixed.** Each test now loads the services anew, and a second test runs the whole loop again in the same process. The same command then passed 3 of 3.
+- **A second weakness, also fixed.** The test waited 5 seconds for cortex-exec to listen on the bus. A process frozen for up to 4 seconds at a time missed that ("nobody listens on the bus"), also before Prime asks for anything. The limit is now 30 seconds. What never comes still fails.
+- **The text is kept from now on.** Any failure of the two closed-loop tests writes its full text, every local value and the machine's load to a file in `/tmp/orion-test-failures-<uid>` (or `ORION_TEST_FAILURES_DIR`), and names the file.
+
+| The restart test, once in each process | Passed | Failed |
 |---|---|---|
 | A new process each time, 12 at once on 6 cores (up to 4 times slower) | 248 | 0 |
 | A forked process each time, no freezes, or freezes of up to 0.4 s or 1.5 s | 591 | 0 |
@@ -261,18 +272,15 @@ An independent review of these changes found, and this branch fixes: a borrower'
 | The same, freezes of up to 4 s, limit 30 s (now) | 83 | 0 |
 | The same, freezes of up to 1.5 s, limit 30 s (now) | 53 | 0 |
 
-  All four failures have the same text:
+No run failed at the restart or after it. These runs were made before the services were loaded anew for each test. The table leaves out the failures of one batch after 18:18:20 UTC: that batch filled this machine's root disk (see "Risks"), and those failures are the full disk's.
 
-  ```text
-  tests/test_prime_closed_loop_postgres.py: AssertionError: nobody listens on the bus
-  assert 2675137.435574855 < 2675136.095956558
-  ```
+Another session slowed the database instead, after the fix: 7 of 7 passed with delays of up to 0.6 s, and 0 of 3 with delays of up to 2.5 s. Those three stop before the restart, because the explorers' findings were not read. That limit of the test stays.
 
-  No run failed at the restart or after it. The text of the first failure is lost, so that it was this one is likely and not proven. CI keeps the full text of any failure in its log.
+It is also not the only test of a restart. This one restarts orion-mind. `test_killed_in_a_call_it_goes_on_and_does_not_start_again` in orion-durable-runs kills a run inside a model call and goes on with it; its file passed ten times in a row.
 
-  The table leaves out the failures of one batch after 18:18:20 UTC. That batch filled this machine's root disk (see "Risks"), and its later failures are the full disk's.
-- Question 2: this branch did edit `orion/sentience_striving_program/instruments.yaml` (bf51bca59f). The same edit then reached main on its own (bcc7075ffe), so it is no longer in the diff. The report had already lost the line in 613bb57b8f, which was not pushed.
-- Question 3: both day-letter lines and the refused line stay as they are.
+**Question 2.** This branch did edit `orion/sentience_striving_program/instruments.yaml` (bf51bca59f). The same edit reached main through PR #5898 (bcc7075ffe), so it is not in the diff any more and not in the list above. The list missed other files that are in the diff. It is complete now.
+
+**Question 3.** Both day-letter lines and the refused line stay as they are.
 
 ## Meeting PR #5916 and PR #5920
 

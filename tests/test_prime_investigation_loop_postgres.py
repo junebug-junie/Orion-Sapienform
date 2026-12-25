@@ -26,7 +26,10 @@ from tests.test_prime_closed_loop_postgres import (DSN, DURABLE, ENV, EXPLORER, 
 pytestmark = pytest.mark.skipif(not DSN, reason="PRIME_LOOP_TEST_DSN is not set")
 
 SWITCHED_ON = {"EXPLORER_INVESTIGATIONS_ENABLED": "true", "PRIME_INVESTIGATIONS_ENABLED": "true", "PRIME_REVIEW_REQUESTS_ENABLED": "true",
-               "COMMISSION_WORK_RUNS_URL": DURABLE}
+               "COMMISSION_WORK_RUNS_URL": DURABLE,
+               # Prime counts as away after three ticks without a save, and this test saves only when it ticks by hand. On a very slow database the
+               # explorers' first looks took longer than the 45 s of the live pace, and then nothing more was looked at.
+               "PRIME_TICK_SEC": "120"}
 LOOKED = {"claim": "The two share one record.", "would_be_false_if": "that record is older than both", "open": ["O1"]}
 ENOUGH = {**LOOKED, "open": []}
 ANSWER = {"verdict": "not_connected", "claim": "[R1] says nothing of the other.", "for": [], "against": ["R1"], "still_open": ["who was there"],
@@ -34,8 +37,15 @@ ANSWER = {"verdict": "not_connected", "claim": "[R1] says nothing of the other."
 STANCE = {"stance": "challenge", "reason": "the two dates are weeks apart"}
 
 
-@pytest.fixture(scope="module")
+def _tests_of_runs() -> list[str]:
+    """What was imported from orion-durable-runs' own tests. They hold on to the ``app`` they were imported with."""
+    root = str(REPO / "services/orion-durable-runs/tests")
+    return [n for n, m in list(sys.modules.items()) if str(getattr(m, "__file__", None) or "").startswith(root)]
+
+
+@pytest.fixture
 def services():
+    """New for every test: a cortex-exec that was stopped does not listen again, and the runs' test module must meet this test's ``app``."""
     import types
 
     from orion.core.verbs.registry import registry
@@ -51,6 +61,8 @@ def services():
         env.setitem(sys.modules, "spacy.language", types.SimpleNamespace(Language=object))
     durable_tests = str(REPO / "services/orion-durable-runs/tests")
     path = list(sys.path)
+    for name in _tests_of_runs():
+        del sys.modules[name]
     try:
         sv = SimpleNamespace(explorer=load("orion-explorer", "main", "settings"), mind=load("orion-mind", "main", "prime_loop", "process_reads", "settings"),
                              durable=load("orion-durable-runs", "main", "experience_graph", "commissions"))
@@ -63,13 +75,19 @@ def services():
         yield sv
     finally:
         sys.path[:] = path
-        for m in _apps():
+        for m in (*_tests_of_runs(), *_apps()):
             del sys.modules[m]
         sys.modules.update(before)
         env.undo()
 
 
 def test_prime_asks_and_the_answer_comes_back_across_a_restart(services, databases, wires, monkeypatch):  # noqa: F811
+    asyncio.run(_loop(services, databases, wires, monkeypatch))
+
+
+# The same test once more in one process. Until 2026-12-25 the second one failed before it asked for anything (NameError in LangGraph): the runs'
+# test module was still the one of the first ``app``. A glob that named this file twice was enough.
+def test_it_comes_back_a_second_time_in_the_same_process(services, databases, wires, monkeypatch):  # noqa: F811
     asyncio.run(_loop(services, databases, wires, monkeypatch))
 
 

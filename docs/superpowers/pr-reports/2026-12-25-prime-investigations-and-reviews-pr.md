@@ -1,0 +1,205 @@
+## Why this exists
+
+Explorers bring Prime findings such as "these two things are joined", and nobody checks whether that means anything. Prime could keep a finding or set it aside, but could not have it tested. Juniper asked on 2026-12-24 for everything unbuilt to be built with its switch off.
+
+## The broader arc
+
+Orion's lasting presence and mesh cognition (issue #5159). The design is `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`. This is the rest of its step 7b, after the explorers' model pick. Step 8, longer pieces of work, comes after it and is not built here.
+
+## What came before
+
+- PR #5581 made the counter of model calls. This spends from it.
+- PR #5667 gives back calls that a crash left open. This leans on that when a run dies.
+- PR #5703 and PR #5772 let a small model choose an explorer's next step while Prime is at rest. This uses the same gates and adds the lane rule they named and nothing read.
+
+## Related tickets
+
+- The plan for all of this, in stages. This does one of its steps: issue #5159.
+- Nobody had seen Orion's replicant disagree with Prime. Closed on 2026-12-20, but its test cases judge Prime's own questions and not findings, so the review switch still waits: issue #5099.
+- That test can not make the same call the live replicant makes, and nothing repeats it. Not solved here: issue #5593.
+- A review of a finding had no wording and no test cases of its own. This adds both, written by hand: issue #5594.
+- The counter needed real callers, and the rule about full lanes needed a reader. This adds both: issue #5619.
+- A thought that begins while an explorer's model call waits does not stop that call. The same is true here: issue #5789.
+
+## What this changes
+
+Nothing while the switches are off, and all are off.
+
+With them on:
+
+- Prime can ask for an **investigation** of a thread. It opens up to 12 records, says what the claim is and what would make it false, opens what could show that, and answers "connected", "not connected" or "unclear", with the records for and against and what is still open. The end wakes Prime once.
+- Prime can ask a **replicant** to support, challenge or refuse one finding. Prime sees it at the next thought.
+- Every no is kept with its reason, and Prime is told.
+- Juniper sees both in Hub's list of Prime's findings and in `dig mind-now`.
+
+## What this does not do
+
+- It does not turn anything on, and it opens no longer pieces of work (step 8).
+- It does not send the question an investigation proposes to curiosity. Prime reads it and decides.
+- It does not raise Prime's activation to the design's DEEP WORK level. That level does not exist yet.
+- It does not stop an investigation when Prime steers or closes its thread.
+- **UNVERIFIED live.** No real model has answered either prompt. Whether the replicant disagrees with a bad finding is not known.
+
+## Summary
+
+- One durable workflow, `exploration.commission`, does both kinds. A restart goes on where it stopped, and the same request never starts a second run.
+- Limits: one investigation at a time, at most 4 in 24 hours, inside `MODEL_CALL_EXPLORATION_SHARE`; one open review for each thread. Each model attempt is one reservation.
+- Code refuses text or lists that cite a record the run did not open, and "connected" when no record outside the findings was opened to test the claim.
+- Lane rule R33: no call while a request of the same or higher priority has waited 10 minutes on a card the call could use, or one gave up in the last hour. An unread pool counts as full.
+- Run records carry `parent_request_id`, and a second investigation of a thread stands in the first one's work chain. Step 8 can build on that.
+
+Choices I made where the design was open, for Juniper to overrule:
+
+- A run ends after 24 hours. After a no it waits 5 minutes. Two unusable answers at one step end it. A request older than 4 minutes starts nothing.
+- Only a finished investigation wakes Prime. Reviews, refusals and failures wait for the next thought.
+- An investigation's answer never counts as support for its thread.
+- A review counts in the day's calls and its band, not in the exploration share.
+- `explore.investigation` is tier 2 in `config/physiology/families.yaml`. The tier is hers to set.
+- Two fixed first-person lines were added to the day record in `orion/orion_day/whole_self.py`, in the style of the lines beside them: "I asked for one of my threads to be investigated." and "I asked my replicant to review a finding." Orion or Juniper may want other words.
+
+### How to turn it on
+
+True first:
+
+1. All services below run this code, in the order given under "Restart required".
+2. `MODEL_CALL_EXPLORATION_SHARE` is 4 or more. It is 0 today, and Juniper raises it. Only investigations need it.
+3. For reviews: `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live` shows that the replicant disagrees when it should. It makes live model calls.
+4. Juniper's yes to a new attention test id. Prime's switches add moves to what Prime reads, and that would spoil test `2026-12-h` while it runs.
+
+Then:
+
+1. orion-explorer: `EXPLORER_INVESTIGATIONS_ENABLED=true` (both kinds need it).
+2. orion-durable-runs: `EXPLORATION_INVESTIGATIONS_ENABLED=true`, or `EXPLORATION_REVIEWS_ENABLED=true`, or both.
+3. orion-mind, last: `PRIME_INVESTIGATIONS_ENABLED=true`, or `PRIME_REVIEW_REQUESTS_ENABLED=true`, or both.
+
+`EXPLORATION_PICK_LANE_RULE_ENABLED` (orion-durable-runs) stands alone. It makes the explorers' model pick keep the lane rule too.
+
+### How to turn it off
+
+Set the orion-mind switches to `false` first: Prime is not offered the moves any more, and still hears how open work ends. Then the two in orion-durable-runs: a run under way ends itself as "it was switched off". The explorer's switch goes last, after open runs have ended, because it closes their records. What was already asked stays on the agenda.
+
+## Outcome moved
+
+None yet. With the switches on, a finding can be tested before Prime builds on it.
+
+## Current architecture
+
+Explorers follow stored links and make findings. orion-mind keeps them in threads on Prime's agenda. Prime could answer a thread, or send an explorer to look again.
+
+## Architecture touched
+
+orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request, two that ask a model), orion-durable-runs (the run and its gates), orion-explorer (the record), Hub and dig (display).
+
+## Files changed
+
+- `orion/schemas/exploration_commission.py`, `agenda.py`, `durable_run.py`, `registry.py`: the shapes
+- `orion/exploration/investigation.py`, `lane_rule.py`, `commission_work.py`: the rules
+- `orion/curiosity/replica/review.py` and `evals/run_review_eval.py`: the replicant's review and its cases
+- `orion/prime/` (`agenda`, `agenda_acts`, `agenda_view`, `answers`, `processes`, `reads`, `thought`): moves, agenda, frame
+- `services/orion-durable-runs/app/commission*.py`: who may start, the run, one model call
+- `services/orion-explorer/app/investigations.py`: the record and its reads
+- `services/orion-mind/app/prime_agenda.py`, `prime_loop.py`: asking and hearing
+- `services/orion-hub/static/js/prime-agenda.js`, `orion/dig/mind.py`: display
+
+Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, three CI workflows, and the `.env_example`, compose and README files of the four services.
+
+## Schema / bus / API changes
+
+- Added: `AgendaWorkV1` and `PrimeAgendaV1.work`; the shapes in `exploration_commission.py`; workflow `exploration.commission`; `POST` and `GET /exploration/commissions` (orion-durable-runs); `/exploration/investigations…` and `GET /exploration/evidence` (orion-explorer); verbs `investigate_thread`, `review_finding`, `skills.exploration.commission_work.v1`; family `explore.investigation`
+- Removed: none
+- Renamed: none
+- Behavior changed: none while off
+- Compatibility notes: `work` is left out of the saved agenda while it is empty, and older readers ignore it. Consumers of `DurableRunStateV1` refuse the new workflow name until they run this code.
+- Migrations and grants: none. `exploration_work` already allows `kind = 'investigator'`, and orion-explorer already writes it.
+
+## Env/config changes
+
+- Added keys: orion-explorer `EXPLORER_INVESTIGATIONS_ENABLED`; orion-durable-runs `EXPLORATION_INVESTIGATIONS_ENABLED`, `EXPLORATION_REVIEWS_ENABLED`, `EXPLORATION_PICK_LANE_RULE_ENABLED`, `EXPLORATION_EXPLORER_URL`, `EXPLORATION_HUB_URL`; orion-cortex-exec `COMMISSION_WORK_RUNS_URL`, `COMMISSION_WORK_TIMEOUT_SEC`; orion-mind `PRIME_INVESTIGATIONS_ENABLED`, `PRIME_REVIEW_REQUESTS_ENABLED`
+- Every switch is `false`. The addresses and the timeout are unused while off.
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes
+- local `.env` synced: yes, for these four services. Nothing was restarted.
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+services/orion-durable-runs, with a throwaway Postgres 16: 2212 passed, 3 skipped
+services/orion-mind: 883 passed
+services/orion-explorer, with Postgres: 153 passed
+orion/{prime,exploration,physiology,schemas,curiosity,mindloop,rhythm,orion_day,dig}: 3540 passed, 42 skipped, 1 failed
+  The one, orion/dig/tests/test_body_whole.py, hung in "git archive" (orion/dig/__main__.py:298, not changed here) until that process was
+  stopped by hand. Its file passes alone (4 passed), and the same suites passed twice before without the hang.
+tests/test_prime_investigation_loop_postgres.py (end to end, with a restart), the older closed loop and the agenda contract: 22 passed
+services/orion-cortex-exec, each file in its own process: 1488 passed, 30 failed. The same 30 fail on origin/main at ec9ab727ee.
+  Run before the review fixes, which do not touch that service; tests/test_skill_verbs.py passes after them (59)
+services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
+services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed; prime-agenda.test.js with jsdom: 6 passed
+35 repo checks: 34 pass. check_sentience_instruments.py fails on "rpt_lamme_recurrence: unlock narrative unreviewed for 91d", which this
+  branch does not touch
+```
+
+The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here. `scripts/check_attention_test_reads.py` passes with test `2026-12-h` unchanged.
+
+## Evals run
+
+```text
+run_review_eval.py --offline: 9 of 9 matched. It uses a stub in place of the model, so it proves the harness and nothing about the replicant.
+--live: not run. This lane makes no live model calls.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built. The end-to-end test runs the code of four services in one process against a throwaway Postgres, with scripted models.
+```
+
+## Review findings fixed
+
+A review by a subagent found nine problems. All are fixed, each with a test:
+
+- Finding: "what would make it false" and the question for curiosity could cite a record that was not opened.
+  - Fix: all text goes through the same check, also in lower case, and an option that was only offered is refused.
+- Finding: the step that should break the claim was mostly offered the findings' own records.
+  - Fix: each finding gets its turn, every second option lies outside the findings, and only those count as a test of the claim.
+- Finding: with more than 20 open requests orion-mind would never hear any end.
+  - Fix: it asks in parts of 20.
+- Finding: the explorer's record could stay "running" for ever after a lost reply.
+  - Fix: it is closed by the request's id, and the end is not told until it is closed or 25 hours have passed.
+- Finding: a share of 1 to 3 calls accepted a run that could never start.
+  - Fix: refused with the reason.
+- Finding: a counter that broke in the middle was no wait, and could lose a good reply.
+  - Fix: before the call it is a wait; after it the reply is kept and the sweeper settles the bill.
+- Finding: one end could wake Prime twice when older ends filled the list.
+  - Fix: the thread that woke Prime is shown first.
+- Finding: a late request started a run nobody heard.
+  - Fix: a request older than 4 minutes is refused.
+- Finding: a finished review made investigations look recently done to the body.
+  - Fix: each kind looks at its own last end.
+
+Not changed: a text that says "record 9" in place of "R9" is not caught. A pattern for it would also catch "a record 3 days older".
+
+## Restart required
+
+```bash
+git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-durable-runs, orion-explorer, orion-cortex-exec; orion-mind last
+```
+
+## Risks / concerns
+
+- Severity: medium
+  - Concern: nobody has seen a local model do either job. It may defend every claim, or give no usable answer.
+  - Mitigation: both kinds are off. An unusable answer ends the run with its reason. Run the live eval first.
+- Severity: low
+  - Concern: a call can land on chat's card for up to 120 seconds, and a thought that begins meanwhile does not stop it (issue #5789).
+  - Mitigation: the lane rule, Prime's state and the body's market are asked before every call.
+- Severity: low
+  - Concern: the hand-written review cases may be easier than real findings (issue #5594).
+  - Mitigation: none here.
+
+## PR link
+
+Not opened. Juniper has not asked for a pull request yet.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

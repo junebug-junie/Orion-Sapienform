@@ -79,7 +79,7 @@ def fetch_observed(client: Any) -> ObservedBus:
         return [r for r in (client.graph_query(cypher) or []) if isinstance(r, dict)]
 
     return ObservedBus(
-        # values may arrive as strings (non-compact replies): int(float()) takes both
+        # values may arrive as strings (FalkorDB sends doubles as text): int(float()) takes both
         publishes=[(str(r["source"]), str(r["channel"]), int(float(r["count"] or 0)), float(r["last_seen"] or 0))
                    for r in rows(_PUBLISH_CYPHER)],
         causal=[(str(r["source"]), str(r["target"]), int(float(r["count"] or 0)), float(r["last_seen"] or 0))

@@ -4184,6 +4184,17 @@ channels:
     since: "2026-10-11"
     description: "orion-introspect record_correction tool RPC. Orion records a correction to a claim in an Orion's Day letter that a conversation with Juniper, or Orion's own check on a chat or curiosity turn, established was wrong (chat_correlation_id is NULL unless Juniper agreed in that chat). Hub checks the ref names a real note paragraph or carry item and that every prior id exists in orion_worldview (read only), then writes one orion_day_correction row; nothing else. It changes no belief: the next curiosity run is offered it and re-tests the named priors itself. Reply on orion:introspect:result:<correlation_id>."
 
+  - name: "orion:introspect:withdraw_self_answer:request"
+    kind: "request"
+    schema_id: "IntrospectRequestV1"
+    message_kind: "introspect.tool.request.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-hub"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "orion-introspect withdraw_self_answer tool RPC. Orion takes back one of their own accepted answers to who they are (a self:definition row), with a reason. Hub stamps withdrawn_at and withdrawn_reason on that row; its words are never changed. Readers of the current answer then skip it. Reply on orion:introspect:result:<correlation_id>."
+
   - name: "orion:introspect:queue_curiosity_focus:request"
     kind: "request"
     schema_id: "IntrospectRequestV1"
@@ -4495,7 +4506,7 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-12-24"
-    description: "One row per run of the substrate ladder watch (scripts/check_substrate_ladder_liveness.py --record, host cron every 10 minutes through make substrate-ladder-watch; a host script, so no service is its producer). It carries the whole watch's result (green, red, cannot_check), what the organ acts check said word for word, and which organs still owe acts. orion-sql-writer appends it to orion_ladder_watch_run (insert-only), which Orion reads as orion_readonly. A check that could not run is cannot_check, never ok. Pub/sub: a run published while orion-sql-writer is down is lost, so a gap in the table means the watch or the writer was down."
+    description: "One row per run of the substrate ladder watch (scripts/check_substrate_ladder_liveness.py --record, host cron every 10 minutes through make substrate-ladder-watch; a host script, so no service is its producer). It carries the whole watch's result (green, red, cannot_check), what the organ acts check said word for word, and which organs still owe acts. orion-sql-writer appends it to orion_ladder_watch_run (insert-only), which Orion reads as orion_readonly. A check that could not run is cannot_check, never ok. Pub/sub: a run published while orion-sql-writer is down is lost. run_seq counts runs on the host: a skipped number is a lost row, no skipped number across a hole in time means no run got as far as being counted. run_counter names the counter; a lost one starts again at 1 under a new name. red_checks names the red checks (64 at most), and red_checks_total counts them all."
 
   # Orion project lifecycle (safe-sandbox Swing B slice 1). dig project publishes;
   # sql-writer mirrors to orion_project for ReadOnlyPsql list/close checks.

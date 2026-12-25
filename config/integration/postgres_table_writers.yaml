@@ -680,6 +680,9 @@ services:
     - name: public.understanding_miss_answer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/expecting_store.py
+    - name: public.understanding_reply
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_replies.py
     - name: public.understanding_version
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
@@ -784,6 +787,37 @@ services:
       tables:
       - public.episode_memory
       - public.episode_memory_referent
+      - public.temporal_self_event
+    - at: orion/exploration/words.py:ENERGY_SQL
+      tables:
+      - public.orion_energy_attribution_hourly
+    - at: orion/exploration/words.py:MEMORY_SQL
+      tables:
+      - public.episode_memory
+    - at: orion/exploration/words.py:ORGAN_SQL
+      tables:
+      - public.temporal_self_event
+    - at: orion/exploration/words.py:PROJECT_SQL
+      tables:
+      - public.orion_project
+    - at: orion/exploration/words.py:REFERENT_SQL
+      tables:
+      - public.episode_memory_referent
+    - at: orion/exploration/words.py:SCOUT_SQL
+      tables:
+      - public.scout_look
+    - at: orion/exploration/words.py:WANT_SQL
+      tables:
+      - public.orion_want_event
+    - at: orion/understanding/sql.py:BODY_SQL
+      tables:
+      - public.chat_history_log
+      - public.curiosity_run_outcomes
+      - public.episode_memory
+      - public.journal_entries
+      - public.world_pulse_read_seed
+    - at: orion/understanding/sql.py:EVENTS_BY_ID_SQL
+      tables:
       - public.temporal_self_event
     tables:
     - name: public.exploration_finding
@@ -957,6 +991,8 @@ services:
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
+    # - config/mind_view/mind_map.yaml (mind_view_routes.py builds its SQL from it): every table of the Mind view. Rule 8 of
+    #   scripts/check_integration_seam.py fails on one that is missing here.
     # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
     #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
@@ -1041,6 +1077,7 @@ services:
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation
     - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
@@ -1094,6 +1131,10 @@ services:
     - public.temporal_self_arc
     - public.temporal_self_day
     - public.thought_decision
+    - public.understanding_claim
+    - public.understanding_miss
+    - public.understanding_miss_answer
+    - public.understanding_version
     - public.vision_ask_picture_verdict
     - public.vision_crop_observation
     - public.vision_events
@@ -1397,14 +1438,16 @@ services:
       ref: services/orion-hub/scripts/curiosity_answer_checks.py
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
     - name: public.self_concept_history
       privileges: [UPDATE, SELECT]
       # Live UPDATE path: Hub stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id on
-      # standing self.now rows (services/orion-hub/scripts/curiosity_investigation.py via
-      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), in addition
+      # standing self.now rows (services/orion-hub/scripts/self_now_sitting_run.py via
+      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), and withdrawn_at /
+      # withdrawn_reason when Orion takes an answer back
+      # (services/orion-hub/scripts/self_answer_withdrawal_listener.py), in addition
       # to the one-shot backfill script services/orion-hub/scripts/backfill_self_answer_full_text.py.
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
       primary_basis: direct code write
       shared_writers:
       - service: orion-sql-writer
@@ -2715,6 +2758,9 @@ operator_writes:
 - table: public.vision_person_model_eval
   ref: services/orion-sql-writer/evals/run_person_recognition_eval.py
   why: --write inserts one row per held-out eval; an operator eval, not the running service
+- table: public.orion_read_grant_applied
+  ref: scripts/apply_orion_readonly_grant.py
+  why: one row per applied grant file, in the grant's own transaction; a coding session or Juniper runs it on the host
 operator_superuser_env:
 - path: .env_example
   reason: 'Root operator env: host-side migration and drift tooling (scripts/apply_post_pull_migrations.py, orion/sql_migration_drift.py).

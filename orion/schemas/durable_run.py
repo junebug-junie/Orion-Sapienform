@@ -177,7 +177,7 @@ DurableRunStatusV1 = Literal[
 # Additive optional keys an older `forbid` reader would reject even as null.
 _OPTIONAL_ADDITIVE_KEYS = (
     "retrieval_query", "focus", "parent_act_id", "require_lookup", "workdir", "rendered_prior_run_id",
-    "self_question_id", "shown_day_correction_ids",
+    "self_question_id",
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
     "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
@@ -275,12 +275,6 @@ class CuriosityRunBriefV1(BaseModel):
     # if Orion omitted s.question_id on :SelfDefinition. Omitted when None.
     # ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before orion-hub.
     self_question_id: str | None = Field(default=None, max_length=120)
-    # Additive, self.now only: orion_day_correction ids shown in this sitting's
-    # prompt, so Hub's cite check can verify that an ungranted table cite was
-    # actually shown to Orion during this sitting (survives Hub restart). Omitted
-    # when None. ADDITIVE ON A `forbid` MODEL: deploy orion-durable-runs before
-    # orion-hub.
-    shown_day_correction_ids: list[str] | None = None
     # Additive, investigate only: the curiosity focus this run took (orion/schemas/curiosity_focus.py),
     # forwarded on CuriosityTurnRequestV1 so the governor anchors it through compaction. ADDITIVE ON
     # A `forbid` MODEL: deploy orion-cortex-orch and orion-durable-runs before orion-hub.

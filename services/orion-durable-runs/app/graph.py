@@ -28,6 +28,7 @@ from app.pool_hold import NO_HOLD
 from orion.curiosity.incident_report import NO_STRUCTURED_VERDICT
 from orion.durable_runs.turn_identity import durable_turn_correlation_id
 from orion.curiosity.journal import MaterialCounts, build_investigation_journal_entry
+from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
@@ -326,6 +327,10 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
             # An unfinalized draft (never through response repair) is not journaled as a
             # finished investigation; the urgent report carries it, marked UNFINISHED.
             return {"journal_entry_id": None}
+        if brief.self_question_id == SELF_NOW_QUESTION_ID:
+            # Orion's answer about who they are is kept on self_now_sitting, and a draft is not theirs yet. The turn's
+            # text is only a status line.
+            return {"journal_entry_id": None}
         hops = [(int(n), str(note)) for n, note in (state.get("hops") or [])]
         entry = build_investigation_journal_entry(
             material=MaterialCounts(
@@ -406,7 +411,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         str(brief.get("self_question_id") or "").strip()
         or (str(selfdef.get("question_id") or "").strip() if isinstance(selfdef, dict) else "")
     )
-    shown_day_correction_ids = brief.get("shown_day_correction_ids")
     return {
         "line": str(brief.get("line") or "investigate"),
         "self_definition": selfdef,
@@ -415,7 +419,8 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         "reach_out": bool(outcome.get("reach_out")),
         "reach_out_why": str(outcome.get("reach_out_why") or "")[:1000],
         "continue_line": bool(outcome.get("continue_line")),
-        "finding_text": text[:FINDING_TEXT_CAP],
+        # A "Who am I now?" run's text is Hub's status line, not something Orion found.
+        "finding_text": "" if self_question_id == SELF_NOW_QUESTION_ID else text[:FINDING_TEXT_CAP],
         "journal_entry_id": state.get("journal_entry_id"),
         "attempts": int(state.get("attempt") or 0),
         # Door-A: when finish kept the run's pool hold, Hub composes under it (GpuLeaseRefV1).
@@ -431,12 +436,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
         # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.made_of).
         **({"self_question_id": self_question_id} if self_question_id else {}),
-        # Present only when a self.now sitting showed orion_day_correction rows.
-        **(
-            {"shown_day_correction_ids": list(shown_day_correction_ids)}
-            if isinstance(shown_day_correction_ids, list) and shown_day_correction_ids
-            else {}
-        ),
     }
 
 

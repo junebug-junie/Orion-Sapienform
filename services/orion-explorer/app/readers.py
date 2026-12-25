@@ -20,12 +20,14 @@ from typing import Any, Iterable, Optional, Sequence, get_args
 from uuid import UUID
 
 from orion.exploration.labels import LABELS_SQL
+from orion.exploration.words import FindingWords, Words, read_finding_words, read_words
 from orion.dig import project as dig_project
 from orion.dig import wants as dig_wants
 from orion.exploration.domains import DOMAIN_OF, domain_of
 from orion.exploration.rules import Start
 from orion.exploration.trail import Opened, StoredLink
 from orion.refs import canonical_ref, ref_kind
+from orion.schemas.exploration import ExplorationFindingV1
 from orion.schemas.temporal_self import TemporalSourceKind
 
 NEIGHBOURS = 100
@@ -505,6 +507,21 @@ class Readers:
         """ref -> its kind and its own words. A ref with no words is left out: a model could not judge it."""
         rows = await self.rows(LABELS_SQL, refs=sorted(set(refs)))
         return {r["ref"]: (str(r["kind"]), words) for r in rows if (words := " ".join(str(r["label"] or "").split())[:300])}
+
+    async def words(self, refs: Iterable[str], *, limit_sec: float) -> dict[str, Words]:
+        """Every ref with its words, or why it has none (orion/exploration/words.py). Its statements share ``limit_sec``; raises when that is over."""
+        was = self._limit_sec
+        self.limit(limit_sec)
+        try:
+            async with asyncio.timeout(self._limit_sec):
+                return await read_words(lambda sql, params: self.rows(sql, **params), refs)
+        finally:
+            self._limit_sec = was
+
+    async def finding_words(self, found: Iterable[ExplorationFindingV1]) -> dict[str, FindingWords]:
+        """finding_id -> what it found. For an HTTP answer: what was said in a chat, and what a memory says, stay in the database."""
+        self.limit(3.0)         # each statement: a page does not wait on a slow database
+        return await read_finding_words(lambda sql, params: self.rows(sql, **params), [f.model_dump() for f in found], private=False)
 
     async def degrees(self, refs: Iterable[str]) -> dict[str, int]:
         refs = sorted(set(refs))

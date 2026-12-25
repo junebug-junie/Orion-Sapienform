@@ -51,6 +51,12 @@ None yet, because it is off. The number step 2 must move is measured: Juniper's 
 - **The refused-claims limit reads Expecting's new reasons right.** A claim refused because the picture is full, or because the same words had lost their record, is not a bad claim, so it does not count. Without this, a full picture could have shut itself off from every reader. A rewrite that passed now counts beside the ones that were refused. Evidence: `test_the_breaker_counts_what_the_model_got_wrong_and_nothing_else`, `test_a_rewrite_that_passed_counts_for_the_breaker_and_a_kept_claim_does_not`. The review of the merge found it.
 - **Expecting itself is as on main.** Its guesses, its events and its threads do not depend on these switches.
 
+## What changed when main brought PR #5916, PR #5920 and PR #5922
+
+- **The list of blind experiments moved** to `orion/blind_registry.py`. The hold-back is registered there as `prime_picture_holdback`, with its draw and the hidden column. The hand-written list in `orion/sky_trail/blind.py` is gone, as on main.
+- **Reply outcomes (PR #5920) and findings in words (PR #5916)** meet this work in the function that builds a picture run. They change what the run is given; this PR changes who gets its result. Each is off by default and none reads another's switch.
+- **Issue #5921 is mostly done by this PR.** It asks for `understanding_version.stored_at`: the column, its default and Orion's read grant are here. Left for it: `STOOD_SQL` in `app/understanding_replies.py` must use the column. That comes before `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, not before the switches here.
+
 ## Can a changed stance reach an attention test? Yes
 
 None is open now. This is why the guard stays in the code.
@@ -107,7 +113,7 @@ The attention winner's test is no longer a wait: it closed on 2026-12-24. If a n
    - What an older one does, tried with the code of origin/main on a made-up event. Readers of the now drop the line and log it. Prime's catch-up fails as a whole, and stays unread until orion-mind is rebuilt, so orion-mind is the one that matters. orion-attention-runtime reads the now too, but only links to kinds it lists, so its order does not matter.
    - orion-dream needs no rebuild for this. It never reads the now: orion-durable-runs reads it for the dream and hands over an id, an organ and a line of text, with no kind.
    - The receipt, in one line. Each must print True: `for c in orion-athena-thought orion-athena-hub orion-mind orion-athena-prediction orion-athena-explorer; do echo -n "$c "; docker exec $c python3 -c "from typing import get_args; from orion.schemas.temporal_self import TemporalSourceKind as K; print('understanding_version' in get_args(K))"; done`
-4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It needs Juniper's yes.
+4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It only grants plain reads of named columns, so her standing yes of 2026-12-23 covers it once it is on main (`.agents/wiki/access.md`). Apply it with `scripts/apply_orion_readonly_grant.py`, whose check of the text finds nothing to refuse.
    - The receipt has two halves, both before a switch. On the host: `python3 scripts/check_orion_readonly_blind_live.py` ends in ok. It goes through `docker exec`, so Orion's turns cannot run it. From one of Orion's own turns: `python3 scripts/orion_sql_read.py "SELECT count(*) FROM intent_head_start"` gives a number, and the same for `prime_picture_arm` gives permission denied.
 5. `/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/prime_picture_holdback.py --hunger` is run and its output kept, for the days to compare with. Then again each week.
 

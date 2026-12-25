@@ -148,7 +148,9 @@ def test_both_blind_lists_count():
     """Four tables are only on the dossier's list, and the first version of the check opened them."""
     from orion.sky_trail.blind import BLIND_COLUMNS
     sql = _apply()._blind_columns_sql()
-    assert _apply()._live_check().dossier_blind() == {t: {c.split(".")[0] for c in cols} for t, cols in BLIND_COLUMNS.items()}
+    listed = _apply()._live_check().dossier_blind()
+    assert all({c.split(".")[0] for c in cols} <= listed[t] for t, cols in BLIND_COLUMNS.items())
+    assert listed["scout_look"] >= {"picked_by", "reach"}      # closed by a window, so no dossier hides it
     for table in BLIND_COLUMNS:
         assert f"'public.{table}." in sql, table
     assert len(BLIND_COLUMNS) > 5 and "arm_propensities" in sql
@@ -268,3 +270,8 @@ def test_a_commit_after_an_escaped_quote_is_taken_out():
 
 def test_a_comment_mark_inside_a_dollar_quote_stays():
     assert "$$a -- b$$" in _apply()._sql_body("SELECT $$a -- b$$; -- gone")
+
+
+def test_the_last_check_is_valid_sql_when_nothing_waits_on_a_decision():
+    mod = _apply()
+    assert "col <> ALL (ARRAY[" in mod.sealed_sql([]) and "NOT IN ()" not in mod.sealed_sql([])

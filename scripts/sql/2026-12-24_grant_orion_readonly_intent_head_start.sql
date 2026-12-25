@@ -5,7 +5,7 @@
 -- intent_head_start: for each message of Juniper's, whether the turn started from Orion's standing picture. No message text.
 --
 -- prime_picture_arm is NOT here and must never be: it says which of Prime's thoughts the picture was held back from, and Orion
--- is blind to that until the comparison is read (orion/sky_trail/blind.py). The REVOKE below pins it closed.
+-- is blind to that until the comparison is read (orion/blind_registry.py). The REVOKE below pins it closed.
 --
 -- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent.
 -- Apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql

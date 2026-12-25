@@ -6,7 +6,7 @@
 --                                   earlier, because the run waits for a model seat. A version from before this file stays
 --                                   NULL, and is then never made into an experience.
 -- prime_picture_arm                 BLIND. One row per Prime thought that could have had the picture: was it shown, or held back.
---                                   Never grant it to orion_readonly (orion/sky_trail/blind.py). Never log the arm.
+--                                   Never grant it to orion_readonly (orion/blind_registry.py). Never log the arm.
 -- intent_head_start                 one row per message of Juniper's while INTENT_HEAD_START_ENABLED is on: did the turn start
 --                                   from the picture, or run Mind as before, and why.
 --

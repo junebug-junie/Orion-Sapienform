@@ -1194,6 +1194,17 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             await self._look_at_stretch(now)
         return inputs, now
 
+    def _project_attempts_per_day(self) -> Any:
+        """How many attempts one project may use per UTC day (issue #4524).
+
+        Passed as read: the opener turns an unread or out-of-range value into its own default (1, the pace
+        before the key existed) and holds any value to the widest attempt count the step read can see. That
+        clamp is for a caller that hands over something raw; a bad value in the environment fails
+        ``Settings`` validation first and the service does not start, as with every other bounded key here.
+        """
+        return getattr(self.s, "PRIME_PROJECT_ATTEMPTS_PER_DAY",
+                       project_concerns.DEFAULT_ATTEMPTS_PER_DAY)
+
     async def _open_project_concerns(self, now: datetime) -> None:
         """One concern per active project that has none held or waiting. A failed read skips the tick."""
         try:
@@ -1202,7 +1213,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             logger.warning("prime_project_concerns_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
             return
         open_refs: set[str] = set()
-        attempted: set[str] = set()
+        attempts: dict[str, int] = {}
         used: set[str] = set()
         if self._intentions_on():
             finished = project_concerns.finished_ids(self.intentions)
@@ -1214,8 +1225,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             if ended:
                 logger.info("prime_project_concerns_reused_id_ended n=%d ids=%s", len(ended), ",".join(ended))
             open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
-            # intentions.done, source project_step, closed today. No new column.
-            attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
+            # intentions.done, source project_step, closed today: per-project counts. No new column.
+            attempts = project_concerns.project_attempts_today(self.intentions, rows or [], now)
         ideas: list[dict[str, Any]] = []
         ideas_unread = False
         try:
@@ -1227,8 +1238,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if ideas_unread:
             # A failed read is not an empty shelf. Seating a project still happens. The clock stays.
             self.state, added = project_concerns.open_missing_project_concerns(
-                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-                used_ids=used, choice=None)
+                self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+                attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=None)
             if added:
                 stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
                          if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
@@ -1255,8 +1266,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                            type(exc).__name__)
         if clock_unread:
             self.state, added = project_concerns.open_missing_project_concerns(
-                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-                used_ids=used, choice=None)
+                self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+                attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=None)
             if added:
                 stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
                          if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
@@ -1278,8 +1289,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 n=clock.choice_n + 1, idea_n=len(ideas), born=born,
                 text=f"{len(ideas)} idea{'s' if len(ideas) != 1 else ''} on the shelf, and a project slot is free")
         self.state, added = project_concerns.open_missing_project_concerns(
-            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-            used_ids=used, choice=offer)
+            self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+            attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=offer)
         if offer is not None and any(
                 (c.event_ref or "").startswith(project_choice.CHOICE_PREFIX)
                 for c in (*self.state.concerns, *self.state.waiting) if c.concern_id in added):

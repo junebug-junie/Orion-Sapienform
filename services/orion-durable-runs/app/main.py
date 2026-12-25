@@ -1116,7 +1116,8 @@ async def lifespan(app: FastAPI):
 
                 understanding = UnderstandingShadow(
                     pool=admission.pool, redis_getter=lambda: rpc_bus.redis, submit=admission.submit, judge=runner.verb_payload,
-                    notify=hub_notifier(_settings), expecting=_settings.understanding_expecting_enabled)
+                    notify=hub_notifier(_settings), expecting=_settings.understanding_expecting_enabled,
+                    replies=admission.understanding_replies)
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
                 if _settings.understanding_reaches_prime_enabled:
@@ -1419,7 +1420,7 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
-        # Understanding Step 1a (shadow): are its three loops alive. The figures are at GET /understanding/health.
+        # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,

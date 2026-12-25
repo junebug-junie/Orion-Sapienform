@@ -22,7 +22,7 @@ def row(i, picked, options=("a", "b"), at=None, **extra):
 
 
 def word(i, at, now=False):
-    return {"entry_id": f"w{i}", "content": f"words {i}", "created_at": at, "is_now": now}
+    return {"entry_id": f"w{i}", "content": f"words {i}", "created_at": at, "is_now": now, "is_story": False}
 
 
 def test_the_docstring_states_the_numbers_the_code_uses():
@@ -130,16 +130,16 @@ def test_a_menu_of_one_is_no_choice_and_still_part_of_the_record():
 
 def test_the_verdict_says_which_words_it_is_about():
     choices = world({"words", "both"})
-    assert m.score(choices)["verdict"].endswith('not "Who am I now?")')
+    assert m.score(choices)["verdict"].endswith("before the story)")
     for c in choices:
-        c.is_now = True
+        c.is_story = True
     got = m.score(choices)
-    assert got["from_older_audits"] == 0 and got["verdict"].endswith("the record")
+    assert got["from_before_the_story"] == 0 and got["verdict"].endswith("the record")
 
 
 def test_a_no_needs_the_stricter_limit():
     near = {"p": 0.6, "gain_per_result": 0.0, "se": 0.0161, "days": 35, "gain_at_most": 0.0272}  # ruled out at 5 in 100, not at 5 in 300
-    got = {"counted": 200, "from_older_audits": 0, "from_who_am_i_now": 200, "words_against": {r: near for r in m.RIVALS}}
+    got = {"counted": 200, "from_before_the_story": 0, "from_a_story": 200, "words_against": {r: near for r in m.RIVALS}}
     assert m.gain_at_most(near, m.ALPHA) < m.MIN_USEFUL_GAIN and m.verdict(got).startswith("unclear")
 
 

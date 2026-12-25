@@ -21,7 +21,7 @@ from orion.schemas.understanding import (
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
-from orion.understanding.self_context import JUNIPER_PAGE_SQL, SELF_DEFINITION_SQL, WANTS_SQL, SelfContext
+from orion.understanding.self_context import JUNIPER_PAGE_SQL, SELF_DEFINITION_SQL, STORY_SQL, WANTS_SQL, SelfContext
 from orion.understanding.record import NO_NEW_EVENTS, UnderstandingRecord, miss_id_for, version_id_for
 from orion.understanding.sql import (
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
@@ -138,10 +138,10 @@ SELF_READ_SEC = 5.0
 async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
     """(Orion's current words about themself, why there are none). On a connection of its own, and it never raises: the picture is
     then made without a self, as before, and the run's last event says why."""
-    async def one(name: str, sql: str) -> list[dict[str, Any]]:
+    async def one(name: str, sql: str, params: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
         async def read() -> list[dict[str, Any]]:
             async with pool.connection() as conn:
-                return await _all(conn, sql)
+                return await _all(conn, sql, params)
 
         try:
             return await asyncio.wait_for(read(), SELF_READ_SEC)  # a locked table must not hold the run
@@ -152,9 +152,10 @@ async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
 
     unread: list[str] = []
     definition = await one("definition", SELF_DEFINITION_SQL)
-    # Without a change_note it is an older kind of answer, an audit of parts: not who Orion is.
-    if not definition or definition[0]["change_note"] is None or not (definition[0]["content"] or "").strip():
+    if not definition or not (definition[0]["content"] or "").strip():
         return None, "unread" if unread else "no_answer_yet"
+    if not await one("story", STORY_SQL, {"entry_id": definition[0]["entry_id"]}):
+        return None, "unread" if unread else "before_the_story"
     juniper = [r for r in await one("juniper", JUNIPER_PAGE_SQL) if (r["content"] or "").strip()]
     wants = [r["words"] for r in await one("wants", WANTS_SQL) if (r["words"] or "").strip()]
     return SelfContext(definition[0], juniper[0] if juniper else None, wants, tuple(unread)), None

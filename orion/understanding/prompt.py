@@ -102,7 +102,7 @@ _MISS_RULE = """- Under "Guesses that went wrong" is what you expected because o
 """
 # Only with ``self_lines``. Without them the prompt is what it was, letter for letter (tested).
 _SELF_RULE = """- Under "Who this is happening to" are Orion's own words about who they are, what they want and who Juniper is to them. Read the events as things that happen to that someone. A claim then says what an event changes for "me", what it brings closer or puts at risk, or what of "mine" it touches. When an event touches none of it, say what it means without it.
-- Those words are not events. Never repeat them as a claim, and never make a claim that only they support.
+- Those words are not events. Never repeat them as a claim, not in other words either, and never make a claim that only they support. What they say about Juniper is for seeing why an event matters: about her, a claim says only what the events show.
 """
 _ASKED = """
 Answer with one JSON object and nothing else:

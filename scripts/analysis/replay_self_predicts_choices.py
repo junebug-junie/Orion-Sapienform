@@ -33,8 +33,12 @@ Changed on 2026-12-25 after the first run had been scored, all three from a code
 
 * A menu of one thing is left out. Prime records a refusal of one, and never a pick, so its answer was always "none".
 * "No" is now tested at ALPHA / 3 for each rival. Three chances at ALPHA gave a false "no" about 15 times in 100.
-* The output says how many choices rest on an answer to "Who am I now?" and how many on the older audits of Orion's parts, and the
-  verdict says so when most rest on audits.
+* The output says how many choices rest on an answer told as a story and how many on the ones before it, audits of Orion's parts, and
+  the verdict says so when most rest on those. That is a baseline. It licenses nothing for words told as a story.
+
+**What it cannot rule out.** Prime does not read these words. But reverie reads them (services/orion-thought/app/reverie_seeds.py), and
+a thought from there can win attention and become something on Prime's menu. So the words can reach a choice by the side door. That
+would help the words, so it could make a false "yes", never a false "no".
 
 Orion is not shown the result while the question is asked again and again: a self-description written to score well is no longer
 one. So this prints to the person who runs it, ``--out`` is private (mode 600), and no result belongs in a PR or an issue. It reads
@@ -82,7 +86,9 @@ WHERE lane = 'prime' AND jsonb_typeof(alternatives) = 'array' ORDER BY occurred_
 """
 # An answer Orion took back is not Orion's word. The column comes with the first story, hence to_jsonb.
 WORDS_SQL = """
-SELECT entry_id, content, created_at, change_note IS NOT NULL AS is_now FROM self_concept_history h
+SELECT entry_id, content, created_at, change_note IS NOT NULL AS is_now, EXISTS (
+  SELECT 1 FROM self_now_sitting s WHERE 'self-definition:' || s.run_id = h.entry_id AND to_jsonb(s)->>'story_refs' IS NOT NULL) AS is_story
+FROM self_concept_history h
 WHERE concept_id = 'self:definition' AND to_jsonb(h)->>'withdrawn_at' IS NULL ORDER BY created_at, entry_id
 """
 
@@ -95,7 +101,7 @@ class Choice:
     picked: str  # an option's key, or NONE
     words_id: str = ""
     words: str = ""
-    is_now: bool = False  # an answer to "Who am I now?", not an older audit
+    is_story: bool = False  # told as a story (orion/understanding/self_context.py, STORY_SQL), not an audit of parts
     record: list[str] = field(default_factory=list)
     usual: dict[str, float] = field(default_factory=dict)
     said: dict[str, Optional[dict[str, float]]] = field(default_factory=dict)
@@ -164,7 +170,7 @@ def prepare(everything: Sequence[Choice], words: Sequence[Mapping[str, Any]]) ->
         before = [w for w in words if w["created_at"] < c.at]
         now = [w for w in before if w["is_now"]] or before  # as SELF_DEFINITION_SQL picks it
         if now:
-            c.words_id, c.words, c.is_now = now[-1]["entry_id"], now[-1]["content"].strip(), bool(now[-1]["is_now"])
+            c.words_id, c.words, c.is_story = now[-1]["entry_id"], now[-1]["content"].strip(), bool(now[-1]["is_story"])
         c.record = [_past_line(p) for p in [p for p in everything if p.at < c.at][-RECORD:]]
         c.usual = usual_rate(c, [p for p in asked if p.day < c.day])
     return [c for c in asked if c.words]
@@ -232,7 +238,7 @@ def score(choices: Sequence[Choice]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "asked": len(choices), "a_call_failed": len(choices) - len(good), "counted": len(counted), "days": len(days[BURN_IN:]),
         "took_none": sum(c.picked == NONE for c in counted), "different_words": len({c.words_id for c in counted}),
-        "from_who_am_i_now": sum(c.is_now for c in counted), "from_older_audits": sum(not c.is_now for c in counted)}
+        "from_a_story": sum(c.is_story for c in counted), "from_before_the_story": sum(not c.is_story for c in counted)}
     if len(by_day["words"]) >= 2:
         out["loss"] = {a: mean(a) for a in by_day}
         out["last_size"] = {a: sizes[a][-1] for a in ARMS}
@@ -251,7 +257,7 @@ def gain_at_most(test: Mapping[str, Any], alpha: float) -> float:
 
 
 def verdict(got: Mapping[str, Any]) -> str:
-    about = " (mostly about the older audits, not \"Who am I now?\")" if got["from_older_audits"] > got["from_who_am_i_now"] else ""
+    about = " (mostly about answers from before the story)" if got["from_before_the_story"] > got["from_a_story"] else ""
     return _verdict(got) + about
 
 

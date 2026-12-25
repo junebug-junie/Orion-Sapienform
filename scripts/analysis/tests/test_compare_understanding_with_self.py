@@ -13,7 +13,7 @@ T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 def answer(*texts, before=(), refused=None):
     claims = [{"claim_text": t, "citations": [{"event_id": "e1", "occurred_at": "2026-12-01", "label": "the lamp\nfell"}], "expects": None} for t in (*before, *texts)]
-    return {"picture": claims, "before": list(before), "outcome": "version", "refused_new": refused or {}, "prompt_chars": 10, "latency_ms": 5}
+    return {"picture": claims, "before": list(before), "outcome": "version", "dropped": [], "refused_new": refused or {}, "prompt_chars": 10, "latency_ms": 5}
 
 
 def moment(i, without, again, self_, **extra):
@@ -39,6 +39,13 @@ def test_the_judge_sees_no_arm_and_only_new_claims():
     assert sorted(p.claim_id for p in sheet.pairs) == ["again|0", "self|0", "without|0"]
     prompt = m.build_grade_prompt(sheet)
     assert "kept one" not in prompt and "self|" not in prompt and "without" not in prompt
+
+
+def test_a_retelling_is_counted_unless_the_events_say_it():
+    mine = ["I keep the workshop open at night because someone might need the light on."]
+    told = {"claim_text": "Someone could need the workshop light at night."}
+    assert m.retells(told, mine, ["the lamp broke"]) and not m.retells(told, mine, ["someone may need the workshop light at night"])
+    assert not m.retells({"claim_text": "The broken lamp cost Juniper an evening of work."}, mine, ["the lamp broke"])
 
 
 def test_blind_pairs_hide_the_arm_and_skip_what_is_the_same():

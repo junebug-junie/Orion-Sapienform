@@ -395,6 +395,7 @@ services:
     - public.reverie_visual_chain
     - public.scout_look
     - public.self_concept_history
+    - public.self_now_sitting
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_frames
     - public.substrate_attention_schema

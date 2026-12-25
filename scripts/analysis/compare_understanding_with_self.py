@@ -42,6 +42,7 @@ from replay_self_predicts_choices import WORDS_SQL  # noqa: E402
 
 CALLER = "understanding-with-self"
 ARMS = ("without", "again", "self")
+RETOLD_MIN = 0.4
 PAGES_SQL = """
 SELECT entry_id, content, version, created_at FROM self_concept_history
 WHERE concept_id = 'page:juniper' AND produced_by = 'core_page_fold' ORDER BY created_at
@@ -72,6 +73,15 @@ def likeness(a: Sequence[Mapping[str, Any]], b: Sequence[Mapping[str, Any]]) -> 
     return len(one & two) / len(one | two) if one and two else None
 
 
+def retells(claim: Mapping[str, Any], self_texts: Sequence[str], evidence: Sequence[str]) -> bool:
+    """The claim is mostly made of one sentence of Orion's own words that its events do not say: a copy in other words. Rough, and only
+    worth something beside the arms that never saw the words."""
+    long = lambda t: {w for w in _WORD.findall(t.lower()) if len(w) > 3}  # noqa: E731
+    mine = long(claim["claim_text"]) - set().union(*map(long, evidence))
+    share = max((len(mine & long(s)) for t in self_texts for s in re.split(r"[.!?\n]+", t)), default=0)
+    return share >= 2 and share / len(long(claim["claim_text"])) >= RETOLD_MIN
+
+
 def sheet_for(moment: Mapping[str, Any], evidence: Mapping[str, str]) -> Sheet:
     pairs = [Pair(f"{arm}|{i}", c["claim_text"], texts, "real") for arm in ARMS if arm in moment for i, c in enumerate(new_claims(moment[arm]))
              if (texts := tuple(evidence[x["event_id"]] for x in c["citations"] if x["event_id"] in evidence))]
@@ -79,8 +89,8 @@ def sheet_for(moment: Mapping[str, Any], evidence: Mapping[str, str]) -> Sheet:
 
 
 def summary(moments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {"moments": len(moments), "self_was_who_am_i_now": sum(bool(m.get("self_is_now")) for m in moments),
-                           "self_was_an_older_audit": sum("self" in m and not m.get("self_is_now") for m in moments)}
+    out: dict[str, Any] = {"moments": len(moments), "self_was_a_story": sum(bool(m.get("self_is_story")) for m in moments),
+                           "self_was_from_before_the_story": sum("self" in m and not m.get("self_is_story") for m in moments)}
     for arm in ARMS:
         runs = [m[arm] for m in moments if arm in m]
         said = Counter(v for m in moments for k, v in (m.get("verdicts") or {}).items() if k.startswith(arm + "|"))
@@ -88,6 +98,8 @@ def summary(moments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "asked": len(runs), "outcomes": dict(Counter(r["outcome"] for r in runs)), "new_claims_passed": sum(len(new_claims(r)) for r in runs),
             "refused": dict(sum((Counter(r["refused_new"]) for r in runs), Counter())), "judged": dict(said),
             "supported_share": round(said["supported"] / sum(said.values()), 3) if said else None,
+            "retell_orions_words": sum(k.startswith(arm + "|") for m in moments for k in m.get("retold", ())),
+            "standing_claims_lost": dict(Counter(d["reason"] for r in runs for d in r["dropped"] if not d.get("merged"))),
             "claims_that_look_ahead": sum(bool(c.get("expects")) for r in runs for c in new_claims(r)),
             "prompt_chars_median": bench.percentile([r["prompt_chars"] for r in runs], 0.5),
             "call_ms_median": bench.percentile([r["latency_ms"] for r in runs if r["latency_ms"] is not None], 0.5)}
@@ -163,7 +175,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 prompt_chars=len(shown.prompt), previous=run.previous, prompt=shown.prompt)
                 bench._ask_and_verify(conn, alt, shown, ask, **{**checks, "version_id": alt.correlation_id}, self_texts=who.texts() if who else ())
                 moment[arm] = {**vars(alt), "before": sorted(before)}
-            moment["self_refs"], moment["self_is_now"] = (me.refs(), bool(me.definition["is_now"])) if me else (None, None)
+            moment["self_refs"], moment["self_is_story"] = (me.refs(), bool(me.definition["is_story"])) if me else (None, None)
+            moment["self_texts"] = me.texts() if me else []
             moments.append(moment)
             save()
 
@@ -171,7 +184,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         judge = asker(args.judge_route, 1200) if args.judge_route else None
         for m in moments if judge else ():
             claims = [UnderstandingClaimV1.model_validate(c) for a in ARMS if a in m for c in new_claims(m[a])]
-            sheet = sheet_for(m, bench.read_standing(conn, claims, datetime.fromisoformat(m["as_of"])))
+            evidence = bench.read_standing(conn, claims, datetime.fromisoformat(m["as_of"]))
+            m["retold"] = [f"{a}|{i}" for a in ARMS if a in m for i, c in enumerate(new_claims(m[a]))
+                           if retells(c, m["self_texts"], [evidence.get(x["event_id"], "") for x in c["citations"]])]
+            sheet = sheet_for(m, evidence)
             if not sheet.pairs:
                 continue
             try:

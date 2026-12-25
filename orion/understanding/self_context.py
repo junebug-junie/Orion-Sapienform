@@ -7,7 +7,7 @@ Understanding may read Self. It may not write it, and it may not lean on it:
 * A new claim that copies a run of them, in its text or in what it expects, is refused (``borrowed``, used by verify.py), unless the event it cites says the same
   words. Without this a line from "Who am I now?" could come back as a finding, with an event beside it that never said it.
 
-Nothing here cuts or changes Orion's text. No answer to "Who am I now?" means no section at all: a page about Juniper and a list
+Nothing here cuts or changes Orion's text. Without an answer that was told as a story there is no section at all: a page about Juniper and a list
 of wants do not say who Orion is."""
 from __future__ import annotations
 
@@ -27,6 +27,13 @@ JUNIPER_PAGE_SQL = """
 SELECT entry_id, content, version, created_at FROM self_concept_history
 WHERE concept_id = 'page:juniper' AND produced_by = 'core_page_fold'
 ORDER BY created_at DESC LIMIT 1
+"""
+# The answers before the story are audits of parts, and a change note does not tell the two apart. What does is the sitting that
+# wrote the row: it kept the story it was shown (the same link as EARLIER_ANSWER_SQL in orion/curiosity/self_now_sitting.py). The
+# column comes with the story's own migration, hence to_jsonb: before it, no row is a story.
+STORY_SQL = """
+SELECT 1 AS yes FROM self_now_sitting s
+WHERE 'self-definition:' || s.run_id = %(entry_id)s AND to_jsonb(s)->>'story_refs' IS NOT NULL
 """
 WANTS_SQL = f"""
 WITH {_HEADS}
@@ -81,4 +88,4 @@ def borrowed(said: str, self_texts: Collection[str], evidence: Collection[str]) 
     return bool(copied - {r for t in evidence for r in _runs(t, size)})
 
 
-__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "SELF_TITLE", "WANTS_SHOWN", "WANTS_SQL", "SelfContext", "borrowed"]
+__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "SELF_TITLE", "STORY_SQL", "WANTS_SHOWN", "WANTS_SQL", "SelfContext", "borrowed"]

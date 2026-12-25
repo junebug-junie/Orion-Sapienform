@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's parts are meant to act on each other's work, and mostly they do not. This design shows where that breaks, from Orion's own records, and proposes what to fix first.
+Orion's parts are meant to act on each other's work, and mostly they do not. This design shows where that breaks, from Orion's own records, and proposes how to find the first fix.
 
 ## The broader arc
 
@@ -21,26 +21,28 @@ Epic issue #5159, Orion's persistent presence and mesh cognition. This arc is tr
 
 ## What this changes
 
-Nothing in the running system yet. Juniper gets a table of which part uses whose work, and one proposed fix: tell Prime what changed in the room. Today, 663 of the 694 camera items Prime was offered in four weeks were the same furniture list, and Prime used one of the 694.
+Nothing in the running system. Juniper gets a table of which part uses whose work, the reason sight is hardly used, and one side trial to run after 2027-01-06. For most of these four weeks Orion's only room camera looked at an empty room, and 663 of the 694 camera items Prime was offered were the same furniture list.
 
 ## What this does not do
 
-- It does not build the fix. That changes what Orion is given to think with, so it needs Juniper's yes.
+- It does not propose the first fix any more. "Tell Prime what changed" was replayed on 531 readings and does not work.
+- It does not run the trial. That needs Juniper's yes.
 - It does not prove influence. "Used" means a part named an item as something it drew on.
 - It does not change the live weekly test.
 
 ## Summary
 
 - The goal, in plain words: what Orion sees, reads and dreams should change what they think and do next.
-- What the records say: the four parts were offered each other's work 6,355 times in four weeks and used it 136 times.
-- The weakest link is sight to Prime: offered 788 times, used twice.
-- Proposed first fix: offer a camera item only when the room changed, then count again after two weeks.
+- What the records say: the four parts were offered each other's work 5,660 times in four weeks and used it 120 times.
+- The weakest links are sight to Prime (788 offered, 2 used) and sight to inquiry (623 offered, 2 used).
+- The first fix, offering a camera item only when the room changed, was replayed and dropped: the list of things flickers, and the freed places stay empty.
+- Proposed instead: once the laptop camera has two weeks of records, try on the side whether Prime uses the camera's sentence more than its list of things.
 - The first version, a test of timing patterns between two or three parts, was tried on made-up data and dropped. Its notes and script stay as evidence.
 - That work also checked the live weekly test. It can say "one system" when the parts only share very uneven days. With days as uneven as Orion's really are, that happens in about 1.5% of made-up windows.
 
 ## Outcome moved
 
-The arc now has a named broken link and a way to tell whether a fix worked.
+The arc now has a named broken link, one fix ruled out before it was built, and a way to test the next.
 
 ## Current architecture
 
@@ -55,7 +57,7 @@ None at runtime. One offline script, its tests, evidence, a design, and one CI j
 - `docs/superpowers/specs/2026-12-24-integration-pairs-and-triples-design.md`: the design
 - `scripts/integration_pairs_probe.py`: the made-up-data trial (`--hint`, `--swings`, `--live-swings`)
 - `orion/substrate/tests/test_integration_pairs_probe.py`: its tests
-- `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/`: the queries, and the notes and results of the dropped version
+- `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/`: the queries, the replay of the first fix (`what_changed_replay.py`, `what_changed.json`), and the notes and results of the dropped version
 - `.github/workflows/integration-rung-tests.yml`: runs the new tests
 - `docs/superpowers/pr-reports/2026-12-24-integration-pairs-design-pr.md`: this report
 
@@ -99,6 +101,16 @@ Not run. Nothing in a service image changes behavior.
 - Finding (Orion): a rounding slip, an unnamed pass, zeros where a rate does not apply, no record of the inputs.
   - Fix: all four corrected.
   - Evidence: the notes, `results.json`, `inputs.json`
+
+- Finding (Orion, second review): what counts as "the room changed", and what takes the freed places?
+  - Fix: replayed on 531 readings. The rule fails on both, so it is dropped.
+  - Evidence: `what_changed_replay.py`, `what_changed.json`
+- Finding (while answering): the table counted uses that code adds by itself.
+  - Fix: only uses a part named itself are counted. 136 of 6,355 became 120 of 5,660.
+  - Evidence: `used_by_part.sql`
+- Finding (Orion, second review): one check was true by construction, one had a shrinking base, and one could be the same count twice.
+  - Fix: the checks are rewritten, with a floor of 200 offers and no target.
+  - Evidence: the design
 
 The rest are about the dropped version:
 

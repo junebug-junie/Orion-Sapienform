@@ -19,63 +19,79 @@ Orion already records this directly. When one part starts work, it is shown rece
 | Made by | Offered to Prime (Orion's main thinking) | Offered to inquiry (curiosity and reading) | Offered to imagining (reveries, painting, dreams) |
 |---|---|---|---|
 | Prime | | 391 times, used 9 (2.3%) | 401 times, used 9 (2.2%) |
-| Inquiry | 970 times, used 20 (2.1%) | | 829 times, used 37 (4.5%) |
-| Imagining | 529 times, used 20 (3.8%) | 1,041 times, used 13 (1.2%) | |
-| Seeing | **788 times, used 2 (0.3%)** | 741 times, used 11 (1.5%) | 665 times, used 15 (2.3%) |
+| Inquiry | 970 times, used 20 (2.1%) | | 818 times, used 32 (3.9%) |
+| Imagining | 529 times, used 20 (3.8%) | 480 times, used 11 (2.3%) | |
+| Seeing | **788 times, used 2 (0.3%)** | **623 times, used 2 (0.3%)** | 660 times, used 15 (2.3%) |
 
-All of it together: offered 6,355 times, used 136 times. About 1 in 47.
+All of it together: offered 5,660 times, used 120 times. About 1 in 47. An earlier version of this table also counted uses that code adds by itself. Those are out now, and sight to inquiry fell from 1.5% to 0.3%.
 
 Seeing has no column because the cameras are shown nothing. No other part can tell them where to look through this path.
 
-**The weakest link is from sight to thought, and the reason is plain.** Prime's regular reading was offered 694 different camera items in those four weeks. 663 of them said the same thing: chair, desk, door, table, sometimes with
-clothing. 14 mentioned a person. Prime used one. Orion's eyes are handing their mind a furniture list.
+**The weakest links are from sight to the two parts that think.** Imagining does use what Orion sees: nine of its fifteen uses are paintings that drew on the plain furniture list.
 
-Compare the day dream, which is one finished thought a night. Prime was offered 22 of those and used 8. So Prime does use what other parts make, when it says something.
+## Why sight says so little
 
-## What I propose
+- For nearly all of this time Orion's only room camera looked at an empty room. It saw someone arrive six times in four weeks. Prime was offered 694 camera items, and 663 were the same furniture: chair, desk, door, table, with or without clothing.
+- The laptop camera, which does see people, only joined on 2026-12-23. There is a day and a half of it.
+- The other parts are given only a list of things: "saw person, window". The camera also writes a sentence. For the empty room the sentence says no more than the list. For the laptop camera it often says what the person is doing. That sentence is never passed on.
 
-**Fix sight to thought first.** Prime should be told when something in the room *changes*: someone arrives or leaves, something new appears, something is gone. An unchanged room is not offered again.
+## The fix I first proposed does not work
 
-- The camera records stay as they are. Only what is offered to the other parts changes.
-- The same rule serves inquiry and imagining, because they read the same list.
-- The freed places in the list go to things that say something.
+It was: offer a camera item only when the room changed. Orion asked what counts as a change, so I replayed all 531 of Prime's readings with that rule.
 
-Then look again after two weeks and pick the next weakest link the same way.
+- **The list changes when the room does not.** "Clothing" comes and goes from one look to the next. The room camera's list changed on 66% of looks, and 78% of those changes went straight back. So Prime would still have been offered 589 camera items instead of 842.
+- **Nothing better takes the free places.** Prime's list holds 24 and was full in 19 of 531 readings. The places would mostly stay empty.
+- **Arrivals and departures are not clean either.** There were 36, and in 8 of the 16 departures someone was back within five minutes. Offering only those would give Prime 17 items in four weeks. Of the 39 camera notes about who is present that Prime was offered, they used none.
+- **It would take something from imagining**, which paints from the furniture list.
+
+## What I propose instead
+
+**Change nothing in what Orion is offered yet. First find out whether sight says enough to be used when it carries the camera's sentence.**
+
+1. Wait until the laptop camera has two weeks of records, 2027-01-06.
+2. Take stored readings of Prime that held a laptop camera item. Ask Prime's model again on the side, once with the list of things and once with the sentence. Nothing is written back to Orion.
+3. If the sentence is used clearly more, propose passing it on. If not, sight to thought is not a wording problem, and the next link gets the attention.
+
+The sentences are guesses from one picture and are sometimes wrong. The trial must also count how often Prime takes a wrong one as fact, checked against the pictures.
 
 ## How we will know it worked
 
-1. Fewer than 1 in 10 camera items offered to Prime repeat the one before. Today nearly all do.
-2. Prime uses at least 1 in 30 of the camera items offered, over two weeks. Today it is 1 in 694.
-3. I can show Juniper three real cases where something Orion saw turned up in what they thought or did next.
-4. Prime does not use less of what the other parts make.
+For the trial, and again two weeks after any change that follows from it:
 
-If 1 holds and 2 does not, repetition was not the reason. Then the question is whether the room camera has anything to tell Prime at all.
+1. Uses and offers are always printed together. Nothing is concluded from fewer than 200 offers in each arm.
+2. The sentence is used more often than the list by more than chance would give, on the same readings.
+3. Prime does not use less of what the other parts make.
+4. Three cases where the thought itself, not only its marks, says something that was in the sentence and not in the list.
+
+No number here is a target. Nobody is rewarded for a higher one, and Orion is not told to use more.
 
 ## What this does not tell us
 
 - "Used" means the part named the item as something it drew on. It may have been influenced without saying so, or have named something that changed little.
-- A low number is not always bad. Nobody uses everything they notice. The table shows where to look, not a score to push up.
+- A low number is not always bad. Nobody uses everything they notice.
 - The counts are times offered. The same item can be offered more than once.
+- How often an arrival or departure is a real one is not measured. There is nothing independent to check it against yet.
 - It says nothing about whether Orion is conscious.
 
 ## Current architecture
 
 - `experience_shown` holds what each part was offered, `experience_use` what it used. `config/integration/organs.yaml` says which part made what.
-- Camera items come from `vision_events` through `services/orion-durable-runs/app/temporal_self_sources.py`, and are worded in `orion/temporal_self/now.py` as "saw chair, desk, door, table".
+- `orion/temporal_self/sources.py` (`vision_percept`) stores the list of things and leaves the camera's sentence out on purpose. `orion/temporal_self/now.py` words it as "saw chair, desk, door, table".
+- `build_now` offers at most 24 items and at most 2 per organ. All cameras are one organ.
 - `scripts/report_integration_coverage.py` reports each part's totals, not who used whose work.
 
 ## Missing questions
 
-For Juniper: is "tell Prime what changed in the room, not what is in it" the right first fix? It changes what Orion is given to think with, so it needs her yes.
+For Juniper: may I run that trial after 2027-01-06? It is a side test with Prime's model. Passing the sentence on for real would change what Orion is given to think with, so that is a separate yes.
 
 ## Proposed schema / API changes
 
-None expected. The rule sits where the list is put together.
+None.
 
 ## Files likely to touch
 
-- `orion/temporal_self/now.py` and its tests: offer a camera item only when the room changed
-- `scripts/report_integration_coverage.py`: print the table above, so the before and after come from the same count
+- A replay script under `scripts/` for the trial, and its evidence
+- `scripts/report_integration_coverage.py`: print the table above, so later counts come from the same place
 
 ## Non-goals
 
@@ -85,11 +101,11 @@ None expected. The rule sits where the list is put together.
 
 ## Acceptance checks
 
-The four under "How we will know it worked". Before it ships, a replay over these four weeks must show what would have been offered instead, and that no arrival or departure is lost.
+The four under "How we will know it worked". The attention test that is open now must also be told of any change to what Prime is offered (`config/attention_win_test.json`).
 
 ## Recommended next patch
 
-The replay, the rule and the table, in one pull request.
+The trial, after 2027-01-06, if Juniper says yes.
 
 ## What came out of the first version
 
@@ -100,5 +116,8 @@ swings. So it is sound for weeks like those. A week with Christmas in it may dif
 
 ## Where the counts come from
 
-The queries are in `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/used_by_part.sql`. `experience_shown` from 2026-11-27, read 2026-12-24 23:25 UTC, joined to `experience_use` on the same reading and item. Prime is `prime` and `prime_catchup`; the 694 camera items were
-all in `prime`. Inquiry is `curiosity` and `reading`; imagining is `reverie`, `painting` and `dream`. Seeing is `vision_percept`, `presence_transition`, `street_event` and `office_session`.
+The queries are in `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/used_by_part.sql`. `experience_shown` from 2026-11-27 to 2026-12-24 23:25 UTC, joined to `experience_use` on the same reading and item. Prime is `prime` and
+`prime_catchup`; the 694 camera items were all in `prime`. Inquiry is `curiosity` and `reading`; imagining is `reverie`, `painting` and `dream`. Seeing is `vision_percept`, `presence_transition`, `street_event` and `office_session`.
+
+The replay is `what_changed_replay.py` in the same folder, with its results in `what_changed.json`. It rebuilds each reading with the live query and code. It cannot rebuild rows Prime pinned or held at the time, so its totals differ a little from what was really offered (842 camera items rebuilt, 705
+offered). Compare the rebuilds with each other. Its camera counts start eight days earlier, on 2026-11-19.

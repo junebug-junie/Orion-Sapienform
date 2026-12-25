@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from scripts.backup import orion_backup_ai_town as town
+from scripts.backup.orion_backup_mnt_scripts import prune_successful_snapshots
 from scripts.backup.orion_backup_databases import (
     TOWN_COPY_MAX_AGE_HOURS,
     Target,
@@ -70,22 +71,76 @@ def test_a_file_changed_in_transit_fails(tmp_path):
         town.check_checksums(tmp_path, facts)
 
 
+def _kept(root: Path, name: str, **tables: int) -> None:
+    (root / name).mkdir(parents=True)
+    (root / name / "checked.json").write_text(json.dumps({"tables": tables}))
+
+
 @pytest.mark.parametrize("messages, inputs, warned, refused", [
     (100, 100, [], False), (90, 10, ["inputs"], False), (10, 100, ["messages"], True), (0, 0, ["inputs", "messages"], True),
 ])
 def test_rows_missing_since_the_last_copy(tmp_path, messages, inputs, warned, refused):
     """Trimmed tables may shrink; losing over half of the rest is refused."""
-    last = tmp_path / "2026-12-25T10-00-00Z-1"
-    last.mkdir()
-    (last / "checked.json").write_text(json.dumps({"tables": {"messages": 100, "inputs": 100}}))
+    _kept(tmp_path, "2026-12-25T10-00-00Z-1", messages=100, inputs=100)
     log: list[str] = []
     counts = {"messages": messages, "inputs": inputs}
     if refused:
         with pytest.raises(RuntimeError, match="history fell from 100"):
-            town.check_against_last_copy(counts, tmp_path, log=log)
+            town.check_against_kept_copies(counts, tmp_path, log=log)
     else:
-        town.check_against_last_copy(counts, tmp_path, log=log)
+        town.check_against_kept_copies(counts, tmp_path, log=log)
     assert [line.split()[1] for line in log] == warned
+
+
+def test_a_slow_loss_is_measured_from_the_fullest_copy(tmp_path):
+    """60% of the night before every night never trips a check against the newest copy only."""
+    _kept(tmp_path, "2026-12-25T10-00-00Z-1", messages=100)
+    _kept(tmp_path, "2026-12-26T10-00-00Z-1", messages=60)
+    with pytest.raises(RuntimeError, match="fell from 100 rows in 2026-12-25T10-00-00Z-1 to 36"):
+        town.check_against_kept_copies({"messages": 36}, tmp_path, log=[])
+
+
+def test_the_first_copy_is_measured_from_the_hand_made_one(tmp_path):
+    town.check_against_kept_copies({"messages": town.FIRST_HISTORY}, tmp_path, log=[])
+    with pytest.raises(RuntimeError, match="hand-made copy of 2026-12-24"):
+        town.check_against_kept_copies({"messages": 1200, "inputs": 200_000}, tmp_path, log=[])
+
+
+def test_a_copy_set_aside_by_name_is_never_pruned(tmp_path):
+    """README: how to keep the world from before a rule change."""
+    names = ["before-first-rule-change", *(f"2026-12-{d:02d}T10-00-00Z-1" for d in range(1, 21))]
+    for name in names:
+        (tmp_path / name).mkdir()
+    prune_successful_snapshots(tmp_path, keep=1, max_age_days=1, now=dt.datetime(2027, 6, 1, tzinfo=dt.timezone.utc))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-12-20T10-00-00Z-1", "before-first-rule-change"]
+
+
+@pytest.mark.parametrize("numbers, following, embedding, refused, warned", [
+    ([7, 8, 9], 10, "e1", False, 0),
+    ([7, 8], 10, "e1", True, 0),        # counter read after an input the export missed
+    ([7, 8, 9, 10], 10, "e1", True, 0),  # and the other way round
+    ([7, 9], 10, "e1", True, 0),
+    ([7, 8, 9], None, "e1", True, 0),
+    ([7, 8, 9], 10, "gone", False, 1),
+    ([], None, "e1", False, 0),
+])
+def test_an_export_that_mixes_two_moments(tmp_path, numbers, following, embedding, refused, warned):
+    tables = {
+        "inputs": [{"engineId": "g", "number": float(n)} for n in numbers],
+        "inputCounters": [{"engineId": "g", "nextNumber": float(following)}] if following else [],
+        "memories": [{"embeddingId": embedding}],
+        "memoryEmbeddings": [{"_id": "e1"}],
+    }
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
+        for name, docs in tables.items():
+            z.writestr(f"{name}/documents.jsonl", "".join(json.dumps(d) + "\n" for d in docs))
+    log: list[str] = []
+    if refused:
+        with pytest.raises(RuntimeError, match="mixes two moments"):
+            town.check_same_moment(tmp_path / "a.zip", log=log)
+    else:
+        town.check_same_moment(tmp_path / "a.zip", log=log)
+    assert len(log) == warned
 
 
 def test_a_part_of_the_export_the_check_cannot_compare_is_refused(tmp_path):
@@ -167,7 +222,7 @@ def job(tmp_path, monkeypatch):
                 "image": "sha256:" + "a" * 64, "cli": "1.0.0"}
 
     monkeypatch.setattr(town, "export_from_circe", export)
-    monkeypatch.setattr(town, "restore_check", lambda *a, **kw: {"worlds": 1})
+    monkeypatch.setattr(town, "restore_check", lambda *a, **kw: {"messages": town.FIRST_HISTORY})
     snapshots = tmp_path / "backups" / "n" / "db" / "ai-town" / "snapshots"
     return lambda: town.main(["--disk", str(tmp_path), "--notify-url", ""]), markers, alerts, snapshots
 
@@ -217,14 +272,36 @@ def test_marker_is_the_line_and_the_file_pre_rebuild_reads(monkeypatch):
 NOW = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.timezone.utc)
 
 
+def _checked_copy(disk: Path, name: str) -> Path:
+    copy = disk / "backups" / "n" / "db" / "ai-town" / "snapshots" / name
+    copy.mkdir(parents=True)
+    (copy / "export.zip").write_bytes(b"town")
+    (copy / "checked.json").write_text(json.dumps({"sha256": {"export.zip": hashlib.sha256(b"town").hexdigest()}}))
+    return copy
+
+
 @pytest.mark.parametrize("name, status", [
     ("2026-12-26T10-00-00Z-1", "success"), ("2026-12-25T10-00-00Z-1", "failure"),
     (".incomplete-2026-12-26T10-00-00Z-1", "failure"), (None, "failure"),
 ])
 def test_age_check(tmp_path, name, status):
     if name:
-        (tmp_path / "backups" / "n" / "db" / "ai-town" / "snapshots" / name).mkdir(parents=True)
+        _checked_copy(tmp_path, name)
     assert check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False).status == status
+
+
+@pytest.mark.parametrize("damage, reason", [
+    (lambda copy: (copy / "export.zip").write_bytes(b"other"), "not the file that was checked"),
+    (lambda copy: (copy / "export.zip").unlink(), "could not read"),
+    (lambda copy: (copy / "checked.json").unlink(), "could not read"),
+    (lambda copy: (copy / "checked.json").write_text("{"), "could not read"),
+])
+def test_a_damaged_newest_copy_is_not_called_a_copy(tmp_path, damage, reason):
+    copy = _checked_copy(tmp_path, f"{NOW:%Y-%m-%dT%H-%M-%SZ}-1")
+    assert check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False).status == "success"
+    damage(copy)
+    outcome = check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False)
+    assert outcome.status == "failure" and reason in outcome.error_summary
 
 
 def test_an_unmounted_town_disk_is_named_as_that(tmp_path):

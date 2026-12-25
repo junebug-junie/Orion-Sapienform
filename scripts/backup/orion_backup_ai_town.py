@@ -3,11 +3,12 @@
 
 The town runs on circe, so the database job beside this file cannot reach it. This
 job asks circe for a Convex export (the town keeps running), copies it here, and
-keeps it only when both checks pass:
+keeps it only when these checks pass:
 
 1. every file's SHA-256 here equals the one taken on circe;
 2. the export loads into a throwaway server of the same version as the live one and
-   exports again with every table identical, and the saved world is in it.
+   exports again with every table identical, and the saved world is in it;
+3. rows the town writes together are all there, and most of its history still is.
 
 Then it writes the copy's time to circe. services/orion-ai-town/scripts/pre_rebuild.sh
 reads that file and refuses a town deploy when it is missing or over 24 hours old.
@@ -52,6 +53,9 @@ COPIED_FILES = ("export.zip", "server-settings.env")
 MIN_DOCUMENTS = 1000
 # The town deletes old rows from these on purpose (vacuumOldEntries in upstream's crons.ts).
 TRIMMED_TABLES = ("inputs", "memories", "memoryEmbeddings")
+# Rows outside those tables in the copy made by hand on 2026-12-24 (221,776 documents in all):
+# the reference until a first copy is kept here.
+FIRST_HISTORY = 71_667
 
 
 def _run(cmd: list[str], *, log: list[str], timeout: int, stdin: str | None = None,
@@ -166,26 +170,54 @@ def compare_exports(original: Path, restored: Path) -> dict[str, int]:
     return counts
 
 
-def check_against_last_copy(counts: dict[str, int], snapshots: Path, *, log: list[str]) -> None:
+def check_same_moment(export: Path, *, log: list[str]) -> None:
+    """Rows the town writes in one step must all be in the export, or it mixes two moments.
+    Each input takes the next number from a counter (nextInputNumber in the town's
+    abstractGame.ts), and each memory is saved with its embedding. The restore check cannot
+    see this: it compares the export with itself."""
+    rows: dict[str, list[dict]] = {}
+    with zipfile.ZipFile(export) as archive:
+        names = set(archive.namelist())
+        for table in ("inputs", "inputCounters", "memories", "memoryEmbeddings"):
+            name = f"{table}/documents.jsonl"
+            rows[table] = [json.loads(line) for line in archive.open(name) if line.strip()] if name in names else []
+    numbers: dict[str, list[float]] = {}
+    for row in rows["inputs"]:
+        numbers.setdefault(row["engineId"], []).append(row["number"])
+    following = {row["engineId"]: row["nextNumber"] for row in rows["inputCounters"]}
+    for engine, used in numbers.items():
+        if following.get(engine) != max(used) + 1 or len(used) != max(used) - min(used) + 1:
+            raise RuntimeError(
+                f"the export mixes two moments: {len(used)} inputs numbered {min(used):.0f} to {max(used):.0f}, "
+                f"but the town's counter says {following.get(engine)} comes next"
+            )
+    embeddings = {row["_id"] for row in rows["memoryEmbeddings"]}
+    lost = sum(row["embeddingId"] not in embeddings for row in rows["memories"])
+    if lost:  # only a warning: the town trims the two tables in separate steps
+        log.append(f"WARNING: {lost} memories have no embedding in the export")
+
+
+def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: list[str]) -> None:
     """The restore check compares an export with itself, so it cannot see rows the export
-    left out. The last kept copy is the outside reference: refuse a town that lost over half
-    its history since, and warn about any single table that did."""
-    kept = sorted(p for p in snapshots.glob("[0-9]*/checked.json"))
-    if not kept:
-        log.append("no earlier copy to compare the row counts with")
-        return
-    before = json.loads(kept[-1].read_text())["tables"]
-    for table, was in sorted(before.items()):
-        if counts.get(table, 0) * 2 < was:
-            log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
+    left out. The kept copies are the outside reference. Refuse a town with under half the
+    history of the fullest one (not the newest: a slow loss would drag that down with it),
+    and warn about any single table that halved since the newest."""
+    kept = {p.parent.name: json.loads(p.read_text())["tables"] for p in sorted(snapshots.glob("[0-9]*/checked.json"))}
 
     def history(tables: dict[str, int]) -> int:
         return sum(n for t, n in tables.items() if t not in TRIMMED_TABLES)
 
-    if history(counts) * 2 < history(before):
+    if kept:
+        for table, was in sorted(kept[max(kept)].items()):
+            if counts.get(table, 0) * 2 < was:
+                log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
+        fullest = max(kept, key=lambda name: history(kept[name]))
+        most, remedy = history(kept[fullest]), f"move the older copies out of {snapshots}"
+    else:
+        fullest, most, remedy = "the hand-made copy of 2026-12-24", FIRST_HISTORY, "lower FIRST_HISTORY in this job"
+    if history(counts) * 2 < most:
         raise RuntimeError(
-            f"the town's history fell from {history(before)} to {history(counts)} rows since {kept[-1].parent.name}; "
-            f"if that is intended, move the older copies out of {snapshots}"
+            f"the town's history fell from {most} rows in {fullest} to {history(counts)}; if that is intended, {remedy}"
         )
 
 
@@ -288,10 +320,11 @@ def capture_town(dest: Path, *, log: list[str]) -> None:
     dest.mkdir(parents=True)
     facts = export_from_circe(dest, run_name=dest.name.removeprefix(".incomplete-"), log=log)
     check_checksums(dest, facts)
+    check_same_moment(dest / "export.zip", log=log)
     tag = ensure_server_image(root / "server-images", facts["image"], log=log)
     counts = restore_check(dest / "export.zip", tag=tag, cli_version=facts["cli"],
                            cli_dir=root / "cli" / facts["cli"], scratch=dest / "restore-scratch", log=log)
-    check_against_last_copy(counts, dest.parent, log=log)
+    check_against_kept_copies(counts, dest.parent, log=log)
     (dest / "checked.json").write_text(json.dumps(
         {"sha256": {n: facts[n] for n in COPIED_FILES}, "server_image": facts["image"], "convex_cli": facts["cli"],
          "documents": sum(counts.values()), "tables": counts}, indent=2) + "\n")

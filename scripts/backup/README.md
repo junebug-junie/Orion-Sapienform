@@ -389,9 +389,11 @@ keeps running while it does. Each night it:
 3. loads the export into a throwaway server of the same version as the live one, exports it
    again, and checks that every table is identical, that the saved world has residents, and
    that there are at least 1,000 documents (an emptied town exports cleanly too). It also
-   compares row counts with the last kept copy: any table that lost over half its rows gives a
-   warning, and a town that lost over half its history (not counting the tables it trims on
-   purpose) is refused;
+   compares row counts with the kept copies: any table that lost over half its rows since the
+   newest one gives a warning, and a town with under half the history of the fullest one (not
+   counting the tables it trims on purpose) is refused. The first run compares with the count
+   from the copy made by hand on 2026-12-24. Last, it refuses an export that mixes two moments:
+   the numbers of the town's inputs must run without a gap up to the town's own counter;
 4. keeps the copy, then writes its time to circe:
    `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
 
@@ -403,6 +405,11 @@ with the same retention (14 copies, 14 days, never below 7). `server-images/` ho
 server version, because the registry no longer has it. The copy made by hand on 2026-12-24 is
 in `/mnt/storage-lukewarm/backups/ai-town/`, and nothing here deletes it.
 
+**Keep the world from before a rule change.** Retention only deletes folders named by date, so a
+copy under another name stays for good. Before Orion's first rule change goes live, on athena, in
+`/mnt/storage-lukewarm/backups/<node>/db/ai-town/snapshots`:
+`cp -a "$(ls -d [0-9]* | tail -1)" before-first-rule-change`
+
 **An old copy stops a town deploy.** `services/orion-ai-town/scripts/pre_rebuild.sh` reads the
 time on circe and refuses when it is missing or over 24 hours old. Take a fresh copy with the
 manual command below, then deploy again. The copy needs the town's backend running: if it is
@@ -410,7 +417,7 @@ stopped, first run `scripts/safe_docker_build.sh orion-ai-town up -d --wait back
 A deploy that skips `pre_rebuild.sh` misses this check.
 
 **An old copy raises an alarm.** The database job above fails its run and sends the critical
-card when the newest town copy is missing or over 24 hours old. It runs from a systemd timer,
+card when the newest town copy is missing, over 24 hours old, or no longer the file that was checked. It runs from a systemd timer,
 not from this job's crontab, so it notices when the town job never started.
 
 Install (athena's crontab, no root needed; 10:00 UTC is two hours before the database job in

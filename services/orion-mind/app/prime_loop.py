@@ -280,6 +280,7 @@ from orion.prime.thought import (
     shown_experience_ids,
     shows_now,
     shows_organ_replies,
+    shows_want,
     summary_note,
     woke_note,
     system_prompt,
@@ -1841,7 +1842,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         # The act must outlive the run it orders: a project step's deadline counts from the order, not the concern.
         horizon = it.order_horizon_for(concern, not_before or now)
         hsec = it.act_horizon_sec(horizon, now)
-        act = it.make_act(concern.concern_id, source=adapter.SOURCE, horizon_sec=hsec)
+        act = it.make_act(concern.concern_id, source=adapter.SOURCE, horizon_sec=hsec, event_ref=concern.event_ref)
         if not await self._open(act, it.INTENTION_COMPONENT, at=now):
             self._tell(f"my take-on of concern {concern.concern_id} was not recorded (the act ledger did not take "
                        "it); nothing was ordered")
@@ -2421,7 +2422,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if is_letter and not letter_told and op.pending_close is None:
             note, ended = await self._end_letter(op, outcome, note)
             asked = True
-        act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec)
+        act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec, event_ref=op.event_ref)
         if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=note[:500]):
             # Only the close is retried next check, never the lifecycle (review M1).
             self.intentions = it.update_open(self.intentions, op.model_copy(update={"pending_close": {
@@ -2527,6 +2528,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
+                                                    wants=shows_want(self.state, inputs),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal

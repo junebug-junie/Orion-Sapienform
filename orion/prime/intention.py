@@ -68,6 +68,7 @@ from orion.prime.intention_sources import (
     turn_promise,
 )
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
+from orion.prime.wants import goal_ref_of
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
 
@@ -377,11 +378,13 @@ def parse_not_before(raw: Any, now: datetime, horizon: Optional[datetime]) -> tu
     return when, None
 
 
-def make_act(concern_id: str, *, source: str, horizon_sec: float) -> ActV1:
+def make_act(concern_id: str, *, source: str, horizon_sec: float, event_ref: Optional[str] = None) -> ActV1:
+    """``event_ref``: the concern's. An act for a want names the want in ``goal_ref``. Its 1 says that a reply was stored, never that the
+    want is met: only Orion's own turn says that."""
     return build_act(actor=ACTOR, verb="make", key=f"{OBJECT_PREFIX}{concern_id}",
     **act_signal_for("make", ACTOR, horizon_sec=float(horizon_sec), basis=MAKE_BASIS),
                      object_ref=f"{OBJECT_PREFIX}{concern_id}",
-                     test_before=f"intention_source:{source}")
+                     test_before=f"intention_source:{source}", goal_ref=goal_ref_of(event_ref))
 
 
 def act_horizon_sec(horizon_at: datetime, now: datetime) -> float:
@@ -427,9 +430,14 @@ def same_thing_open(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
     if adapter_for(concern.event_ref) is not FALLBACK:
         return None
     words = {c.concern_id: c.text for c in concerns}
-    key = _same_ref(_same_again_key(carry_ref(concern), concern.concern_id, concern.text))
+
+    def key(ref: str, concern_id: str, text: Optional[str]) -> str:
+        # Two offers of one want are the same thing while a run is open. ``cooling`` still goes by the offer: a new touch is news.
+        return goal_ref_of(ref) or _same_ref(_same_again_key(ref, concern_id, text))
+
+    mine = key(carry_ref(concern), concern.concern_id, concern.text)
     return next((o for o in st.open if o.source == FALLBACK.SOURCE and o.concern_id != concern.concern_id
-                 and _same_ref(_same_again_key(o.event_ref, o.concern_id, words.get(o.concern_id))) == key), None)
+                 and key(o.event_ref, o.concern_id, words.get(o.concern_id)) == mine), None)
 
 
 def may_have_started(op: PrimeIntentionOpenV1) -> bool:

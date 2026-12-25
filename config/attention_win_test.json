@@ -1,7 +1,10 @@
 {
-  "test_id": "2026-12-h",
+  "test_id": "2026-12-i",
   "open": true,
   "known_changes": {
+    "2026-12-i": [
+      "Prime is now offered a want Orion holds when something touches it or its plan comes due (family want.touched, ORION_WANT_OFFERS_ENABLED, PR #5908, live with the deploy of that pull request). Juniper chose on 2026-12-24 to restart the test for this, not to wait for it to end: the days of 2026-12-h are spent. Both halves of the test get the offers from the same moment. The two-hour rule noted under 2026-12-h is in both halves too."
+    ],
     "2026-12-h": [
       "PRIME_CONCERN_DECIDE_ENABLED, live with the deploy of docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md: Prime decides on each concern in about 2 hours, can take on several things in one answer, and thinks more often (one more wake for a concern no thought was told to decide on). Both arms of the test get it from the same moment."
     ],
@@ -42,6 +45,7 @@
     "YOUR LAST READING",
     "durable-runs: Prime's signals are charged=on",
     "durable-runs: care in the event list=on",
+    "durable-runs: offers of wants Orion holds=on",
     "durable-runs: reads bid=on",
     "durable-runs: the body economy=on",
     "durable-runs: the chronicle=on",

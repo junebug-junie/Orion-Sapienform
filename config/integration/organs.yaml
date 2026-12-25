@@ -352,11 +352,13 @@ organs:
   wants:
     owed_acts: "Orion says, changes or drops a want with dig want. Each is stored in orion_want_event and none is an act"
     # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
-    # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
+    # in their own words with `dig want` (spoke / changed / dropped; held / rested / waiting / met since the life of a want,
+    # docs/superpowers/specs/2026-12-24-life-of-a-want-design.md), from inside the turn that said it. Each act
     # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
     # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
     temporal_sources: [orion_want]
-    channels: ["orion:dig:want"]
+    # orion:dig:want:touch: Orion's mark on one touch of a held want (about it, or not). It corrects a record; it is no experience of its own.
+    channels: ["orion:dig:want", "orion:dig:want:touch"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   rhythm:
@@ -450,6 +452,7 @@ unproven_acts:
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
   attention.win: "a nomination, not a new experience: the thing that won is already an experience of the organ it came from (a forecast miss, a camera scene, a page opened), and what Prime does with the offer is Prime's own recorded thought and act. The reader has no model and makes no choice from other organs' now. Design 2026-12-15 (attention winner steers), patch 3."
+  want.touched: "a nomination, not a new experience: a want Orion already said and holds (an orion_want experience of organ wants), brought back because of a record some other organ already made (a conversation, a visit, a reading), or because a plan of Orion's own came due. The loop has no model and matches exact ids only, so it chooses nothing and has nothing to cite. What Prime does with it is Prime's own recorded thought and act, and that act carries goal_ref want:<id>. Design 2026-12-24 (life of a want)."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

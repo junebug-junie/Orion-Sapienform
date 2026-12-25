@@ -96,6 +96,8 @@ cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT
 _cooling_act_task: asyncio.Task | None = None
 attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while ATTENTION_WIN_OFFERS_ENABLED
 _attention_wins_task: asyncio.Task | None = None
+want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orion holds, and their offers to Prime
+_want_life_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -879,6 +881,7 @@ async def lifespan(app: FastAPI):
     global integration_clock, _integration_clock_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
+    global want_life, _want_life_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -1042,6 +1045,13 @@ async def lifespan(app: FastAPI):
                         test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
+        if _checkpointer_cm is None:
+            logger.warning("want_life_not_started reason=no_db")
+        else:
+            from app.want_life import WantLifeLoop
+
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled)
+            _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1324,6 +1334,9 @@ async def lifespan(app: FastAPI):
             _cooling_act_task.cancel()
         if _attention_wins_task is not None:
             _attention_wins_task.cancel()
+        if _want_life_task is not None:
+            _want_life_task.cancel()
+            await asyncio.gather(_want_life_task, return_exceptions=True)
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1400,6 +1413,8 @@ async def health() -> dict[str, Any]:
         "cooling_act": cooling_act.health() if cooling_act is not None else None,
         # Blind: wins seen today and errors by type only (app/attention_win_offers.py).
         "attention_wins": attention_wins.health() if attention_wins is not None else None,
+        # The life of a want: held wants, touches and offers, in counts only (app/want_life.py).
+        "want_life": want_life.health() if want_life is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -2370,6 +2385,23 @@ async def act_by_id(act_id: str):
     if row is None:
         raise HTTPException(404, f"act {act_id} is not on the act ledger")
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(row).items()}
+
+
+@app.get("/wants/{want_id}/story")
+async def want_story(want_id: str, limit: int = 6000):
+    """What happened to one of Orion's wants, oldest first, folded from its rows (orion/wants/story.py), or 404. Read-only and never
+    written by a model. ``unread`` names a table that could not be read, so a missing part is not taken for "nothing happened"."""
+    from app.want_life import read_story
+    from orion.schemas.orion_want import WANT_ID_RE
+
+    if not WANT_ID_RE.fullmatch(want_id):
+        raise HTTPException(422, "a want id looks like want_ + 12 hex characters")
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    story = await read_story(_checkpointer_cm, want_id, limit=max(200, min(int(limit), 40_000)))
+    if story is None:
+        raise HTTPException(404, f"no want {want_id}")
+    return story
 
 
 @app.get("/temporal-self/threads")

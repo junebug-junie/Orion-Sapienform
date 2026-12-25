@@ -716,6 +716,15 @@ whatever id its concern has by then, waits before it can be taken on again: 24 h
 spacing aside); written in other words it is a new one. The refusal says which it was and when it can go again. The turn is told the
 command that opens where the concern came from, or that none does (`own_choice.how_to_open`). The concern's words and the why are quoted in the turn's prompt as notes, not instructions.
 
+**A want Orion holds** (`want:<want_id>:<offer_id>`, `orion/prime/wants.py`; design
+`docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`). orion-durable-runs offers it when a new record touches the want or its
+plan comes due (family `want.touched`). The offer wakes Prime at once, inside the 24 thoughts a day, and is quieted for each want
+apart. A newer offer waits while Prime still has an older one of the same want, for at most three quarters of its life. Prime can
+take it on, ask Juniper, wait, or let it go. A plan to wait is stored by a short take-on turn with `dig want wait`, because only a turn
+of Orion's writes a want. The take-on goes through `own_choice` and its act carries `goal_ref = want:<want_id>`. Its turn stores what it
+expects before it acts (`dig want try`). At the end it compares, answers met, changed, still open or no longer wanted, and marks the
+touches that have no mark yet. A dropped or undecided concern leaves the want held, and a finished run never marks it met.
+
 **A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs to cancel it, also when the order's
 answer was lost (the run may exist) and when the run could not be read 30 times in a row. Not when the run ended, when Hub
 refused the order, or when the carry turn already answered the concern. The act closes at once either way. When

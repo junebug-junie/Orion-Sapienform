@@ -107,6 +107,8 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
+  want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
+                         `want help` has the forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -2744,7 +2746,7 @@ def _project_psql():
 
 
 def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
-    """`want`: save, change, drop, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
+    """`want`: save, change, drop, hold, rest, wait on, meet, or open one of Orion's wants (orion/dig/wants.py; issue #4693)."""
     from orion.dig import wants
 
     try:
@@ -2756,7 +2758,7 @@ def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
 
 
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
-    """`wants [<words>]`: Orion's active wants, or every want holding those words."""
+    """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
 
     try:

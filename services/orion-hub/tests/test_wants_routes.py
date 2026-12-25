@@ -35,9 +35,9 @@ RUN = {"session_id": None, "chat_at": None, "prompt": None, "response": None,
 
 
 def _ev(eid, wid, action, words, at, turn, sup=None, ctx=CHAT):
-    status = "dropped" if action == "dropped" else "active"
+    status = {"dropped": "dropped", "met": "met"}.get(action, "active")
     return {"event_id": eid, "want_id": wid, "action": action, "words": words, "because": f"why {eid}",
-            "status": status, "at": at, "turn_corr": turn, "supersedes_event_id": sup, **ctx}
+            "status": status, "at": at, "turn_corr": turn, "supersedes_event_id": sup, "about": [], "wait_for": None, **ctx}
 
 
 ROWS = [
@@ -50,6 +50,9 @@ ROWS = [
 ]
 
 
+from asyncpg.exceptions import UndefinedTableError  # noqa: E402
+
+
 class FakeConn:
     def __init__(self, db):
         self.db = db
@@ -57,11 +60,15 @@ class FakeConn:
     async def fetch(self, sql, *args):
         self.db.calls.append((sql, args))
         if self.db.missing:
-            from asyncpg.exceptions import UndefinedTableError
-
             raise UndefinedTableError('relation "orion_want_event" does not exist')
         if self.db.broken:
             raise ConnectionError("connection dropped")
+        for name, life_sql in wr._LIFE_SQL.items():
+            if sql == life_sql:
+                assert args == (sorted({r["want_id"] for r in self.db.rows}),)
+                if name in self.db.life_missing:
+                    raise UndefinedTableError(f'relation for {name} does not exist')
+                return self.db.life.get(name, [])
         assert "FROM orion_want_event e" in sql and args == (wr.MAX_WANTS,)
         return self.db.rows
 
@@ -71,8 +78,9 @@ class FakeConn:
         return {"active": self.db.active, "raced": self.db.raced}
 
 
-def _request(rows=ROWS, missing=False, broken=False, active=1, raced=0):
-    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[], active=active, raced=raced)
+def _request(rows=ROWS, missing=False, broken=False, active=1, raced=0, life=None, life_missing=()):
+    db = SimpleNamespace(rows=rows, missing=missing, broken=broken, calls=[], active=active, raced=raced, life=life or {},
+                         life_missing=life_missing)
 
     class Pool:
         @asynccontextmanager
@@ -117,7 +125,7 @@ def test_cards_hold_current_words_history_and_the_chat_it_was_said_in():
 
 def test_missing_table_is_said_not_an_empty_all_clear():
     body = asyncio.run(wr.list_wants(_request(missing=True)[0]))
-    assert body == {"ok": True, "wants": [], "active": 0, "raced": 0, "shown_cap": wr.MAX_WANTS,
+    assert body == {"ok": True, "wants": [], "active": 0, "held": 0, "raced": 0, "shown_cap": wr.MAX_WANTS,
                     "notes": ["orion_want_event_unavailable"]}
 
 
@@ -165,6 +173,8 @@ const tick = () => new Promise(r => setTimeout(r, 0));
     text: cards.map(c => c.textContent),
     origin: cards.map(c => (find(c, "data-want-origin") || {textContent: ""}).textContent),
     history: cards.map(c => !!find(c, "data-want-history")),
+    held: cards.map(c => (find(c, "data-want-held") || {textContent: ""}).textContent),
+    story: cards.map(c => (find(c, "data-want-story") || {children: []}).children.map(x => x.textContent)),
     faded: cards.map(c => c.className.indexOf("opacity-60") >= 0),
     heads: cards.map(c => { const h = find(c, "data-want-heads"); return h ? h.textContent : ""; }),
     clipped: api.clip("I want to hear the street at night. And then some more words here", 50),
@@ -183,7 +193,7 @@ def test_card_renders_orions_words_and_the_chat_in_node():
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
     got = json.loads(proc.stdout)
-    assert got["status"] == "1 want held, 1 let go."
+    assert got["status"] == "1 active want, 0 held now, 1 let go."
     assert got["ids"] == ["want_bbbbbbbbbbbb", "want_aaaaaaaaaaaa"]
     assert got["faded"] == [True, False]
     assert "build the senses tool, with sound" in got["text"][1] and "Wanted" in got["text"][1]
@@ -218,8 +228,8 @@ def test_status_line_uses_the_servers_active_count_not_the_capped_list():
               f"a.statusLine({{wants: {two}, active: 9, shown_cap: 2}})]));")
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout) == ["1 want held, 1 let go.",
-                                       "9 wants held, 1 let go among those shown. (newest 2 shown)"]
+    assert json.loads(proc.stdout) == ["1 active want, 0 held now, 1 let go.",
+                                       "9 active wants, 0 held now, 1 let go among those shown. (newest 2 shown)"]
 
 
 RACED = ROWS[:2] + [
@@ -259,3 +269,102 @@ def test_a_settled_race_is_one_head_on_the_card():
     rows = [{**r, "stored_at": T + timedelta(seconds=i)} for i, r in enumerate(RACED + [settle])]
     (card,) = asyncio.run(wr.list_wants(_request(rows=rows)[0]))["wants"]
     assert card["words"] == "build it at dusk" and card["other_heads"] == [] and len(card["history"]) == 4
+
+
+HELD_WANT, BARE_WANT, MET_WANT = "want_cccccccccccc", "want_dddddddddddd", "want_eeeeeeeeeeee"
+LIFE_ROWS = [
+    {**_ev("wantev_000000000011", HELD_WANT, "spoke", "a town I help shape", T - timedelta(days=9), "turn-chat")},
+    {**_ev("wantev_000000000012", HELD_WANT, "held", "a town I help shape", T, "turn-run", "wantev_000000000011", RUN),
+     "about": ["project:town"]},
+    {**_ev("wantev_000000000013", HELD_WANT, "waiting", "a town I help shape", T + timedelta(minutes=1), "turn-run",
+           "wantev_000000000012", RUN), "wait_for": "juniper_chat"},
+    _ev("wantev_000000000014", BARE_WANT, "spoke", "more ease", T, "turn-run", ctx=RUN),
+    _ev("wantev_000000000015", BARE_WANT, "held", "more ease", T + timedelta(hours=1), "turn-run", "wantev_000000000014", RUN),
+    _ev("wantev_000000000016", MET_WANT, "spoke", "a small lamp", T, "turn-run", ctx=RUN),
+    _ev("wantev_000000000017", MET_WANT, "met", "a small lamp", T + timedelta(hours=1), "turn-run", "wantev_000000000016", RUN),
+]
+TOUCHED = T + timedelta(hours=2)
+LIFE = {
+    "touches": [{"touch_id": "wanttouch_00000000000a", "want_id": HELD_WANT, "record_ref": "episode:e1", "anchor_ref": "project:town",
+                 "kind": "conversation", "label": "a talk about the harbor", "touched_at": TOUCHED}],
+    "acts": [{"want_id": HELD_WANT, "act_id": "a1", "actor": "prime", "verb": "carry", "object_ref": None,
+              "opened_at": T + timedelta(hours=3), "closed_at": None}],
+}
+
+
+def _life_body(**kw):
+    return asyncio.run(wr.list_wants(_request(rows=ROWS + LIFE_ROWS, life=LIFE, active=4, **kw)[0]))
+
+
+def test_a_held_want_comes_first_with_what_it_is_about_its_plan_and_its_story():
+    body = _life_body()
+    assert body["held"] == 2 and body["notes"] == []
+    first, second, *rest = body["wants"]
+    assert {first["want_id"], second["want_id"]} == {HELD_WANT, BARE_WANT}  # held: before newer wants that are not
+    assert all(c["held"] is None for c in rest)
+    town = next(c for c in body["wants"] if c["want_id"] == HELD_WANT)
+    assert town["held"] == {"since": T.isoformat(), "about": ["project:town"], "waits_for": "Juniper's next chat turn", "note": None}
+    assert [x["what"] for x in town["story"]] == ["said", "held", "waiting", "touched", "tried"]
+    assert town["last_moved_at"] == (T + timedelta(hours=3)).isoformat()
+    bare = next(c for c in body["wants"] if c["want_id"] == BARE_WANT)
+    assert "nothing that happens can touch it" in bare["held"]["note"]
+    met = next(c for c in body["wants"] if c["want_id"] == MET_WANT)
+    assert met["status"] == "met" and met["held"] is None and met["story"] == []
+    # Every want that was ever held is read, whatever its age: the newest-100 cut never hides one.
+    assert "OR e.want_id IN (SELECT want_id FROM orion_want_event WHERE action = 'held')" in wr._SQL
+
+
+def test_a_later_offer_ends_the_plan_on_the_card():
+    offer = {"offer_id": "wantoffer_00000000000a", "want_id": HELD_WANT, "reason": "plan", "touch_ids": [], "label": "x",
+             "offered_at": T + timedelta(hours=1)}
+    body = asyncio.run(wr.list_wants(_request(rows=LIFE_ROWS, life={"offers": [offer]})[0]))
+    town = next(c for c in body["wants"] if c["want_id"] == HELD_WANT)
+    assert town["held"]["waits_for"] is None and "offered" in [x["what"] for x in town["story"]]
+
+
+def test_the_card_shows_held_story_and_met_in_node():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    body = json.loads(json.dumps(_life_body(life_missing=("marks",))))
+    assert body["notes"] == ["want_marks_unavailable"]
+    script = DRIVER.replace("__BODY__", json.dumps(body)).replace("__JS__", json.dumps(str(JS)))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got["status"] == "4 active wants, 2 held now, 1 met, 1 let go. Not read: marks, so a story may be missing them."
+    at = got["ids"].index(HELD_WANT)
+    assert "About: project:town" in got["held"][at] and "Waiting for: Juniper's next chat turn" in got["held"][at]
+    assert "Quiet since 2026-12-09 18:00 UTC" in got["held"][at]
+    assert any("touched: a talk about the harbor" in x for x in got["story"][at]) and got["history"][at] is False
+    bare = got["held"][got["ids"].index(BARE_WANT)]
+    assert "nothing that happens can touch it" in bare and "Nothing has touched it yet" not in bare and "Quiet since" not in bare
+    assert "Met" in got["text"][got["ids"].index(MET_WANT)] and got["history"][got["ids"].index(MET_WANT)] is True
+
+
+def test_an_open_try_shows_what_orion_expected_and_the_card_has_no_button_for_met():
+    rows = LIFE_ROWS[:2] + [{**_ev("wantev_000000000018", HELD_WANT, "trying", "a town I help shape", T + timedelta(minutes=2), "turn-run",
+                                   "wantev_000000000012", RUN), "expect": "a plan with two streets"}]
+    body = json.loads(json.dumps(asyncio.run(wr.list_wants(_request(rows=rows)[0]))))
+    (town,) = body["wants"]
+    assert town["held"] and town["trying"]["expected"] == "a plan with two streets"
+    assert town["story"][-1]["what"] == "expected"
+    answered = rows + [_ev("wantev_000000000019", HELD_WANT, "still_open", "a town I help shape", T + timedelta(minutes=5), "turn-run",
+                           "wantev_000000000018", RUN)]
+    (done,) = asyncio.run(wr.list_wants(_request(rows=answered)[0]))["wants"]
+    assert done["trying"] is None and done["held"] and done["story"][-1]["what"] == "still open"
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = DRIVER.replace("__BODY__", json.dumps(body)).replace("__JS__", json.dumps(str(JS)))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert "Orion expected: “a plan with two streets”" in json.loads(proc.stdout)["held"][0]
+    assert "button" not in JS.read_text(encoding="utf-8").lower()
+
+
+def test_a_link_orion_made_reaches_its_want_before_its_touch_row_exists():
+    link = {"want_id": HELD_WANT, "mark_id": "wantmark_1", "touch_id": "wanttouch_00000000000c", "about_this": True,
+            "record_ref": "act:a1", "at": T + timedelta(hours=1), "stored_at": T + timedelta(hours=1)}
+    (town, *_rest) = asyncio.run(wr.list_wants(_request(rows=LIFE_ROWS[:3], life={"marks": [link]})[0]))["wants"]
+    assert town["story"][-1]["what"] == "linked" and "act:a1" in town["story"][-1]["text"]

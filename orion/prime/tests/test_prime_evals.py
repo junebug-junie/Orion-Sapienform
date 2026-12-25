@@ -43,7 +43,7 @@ def test_thoughts_and_cadence_buckets():
 
 
 def test_frame_eval_passes_on_the_live_fixture():
-    results = run_prime_frame_eval.run()
+    results = [*run_prime_frame_eval.run(), run_prime_frame_eval._decide_check(), run_prime_frame_eval._want_check()]
     assert all(ok for _, ok, _ in results), [r for r in results if not r[1]]
 
 

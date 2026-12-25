@@ -122,6 +122,8 @@ says nothing about what Prime would have chosen.
 - **`person:unknown` is a mark on a visit, not a person.** It stays out of the registry, the naming lane and every count of people.
 - **Nothing is held until Orion holds it.** On the day this deploys the want seat in working context is empty. That is intended.
 - **No hold is lost in a deploy.** `dig want hold` refuses, and says why, until the live table accepts it.
+- **A plan keeps its moment.** A plan for Juniper's next chat, or for a clock time, does not wait out the 24 hours between offers. At
+  most 3 such offers per want a day, so waiting can not turn into a loop.
 - **The switch stops plans too.** With offers off, no plan fires. It stays stored, and fires when offers are on again.
 - **Only Orion says met.** Juniper sees it and has no button for it.
 

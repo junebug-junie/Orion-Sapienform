@@ -29,8 +29,31 @@ MAX_WORDS_CHARS = 1000
 MAX_BECAUSE_CHARS = 1000
 MAX_ALSO_SUPERSEDES = 8
 
-WantAction = Literal["spoke", "changed", "dropped"]
-WantStatus = Literal["active", "dropped"]
+WantAction = Literal["spoke", "changed", "dropped", "held", "rested", "waiting", "met", "trying", "still_open"]
+WantStatus = Literal["active", "dropped", "met"]
+
+# The life of a want (design 2026-12-24-life-of-a-want). Orion holds a few wants; new records that point at an anchor touch them.
+ORION_WANT_TOUCH_MARK_KIND = "orion.want.touch_mark.v1"
+ORION_WANT_TOUCH_MARK_CHANNEL = "orion:dig:want:touch"
+MAX_HELD = 5
+MAX_ABOUT = 8
+HUB_REFS = frozenset({"person:juniper", "person:orion"})  # in most memories, so a link to one says nothing
+UNKNOWN_PERSON_REF = "person:unknown"
+WAIT_NEXT_TOUCH = "next_touch"
+WAIT_JUNIPER_CHAT = "juniper_chat"
+WAIT_AT_PREFIX = "at:"
+TOUCH_ID_RE = re.compile(r"wanttouch_[0-9a-f]{12}")
+
+
+def check_wait_for(value: str) -> str:
+    """``next_touch``, ``juniper_chat``, or ``at:<ISO time with a zone>``."""
+    if value in (WAIT_NEXT_TOUCH, WAIT_JUNIPER_CHAT):
+        return value
+    if value.startswith(WAIT_AT_PREFIX):
+        when = datetime.fromisoformat(value[len(WAIT_AT_PREFIX):].replace("Z", "+00:00"))
+        if when.tzinfo is not None:
+            return value
+    raise ValueError(f"wait_for is next_touch, juniper_chat or at:<time with a zone>, got {value!r}")
 
 
 def new_want_id() -> str:
@@ -42,7 +65,9 @@ def new_event_id() -> str:
 
 
 class OrionWantEventV1(BaseModel):
-    """One act on one want: spoke (a new want), changed (new words, same want), dropped (no longer wanted)."""
+    """One act on one want: spoke (a new want), changed (new words, same want), dropped (no longer wanted), held (carried
+    for now, with what it is about), rested (put back), waiting (held, with a plan), trying (an act
+    begins, with what Orion expects), still_open (it ended and the want is not met yet), met (Orion says it came true)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -62,6 +87,12 @@ class OrionWantEventV1(BaseModel):
     # Other heads this event also ends. Only when two turns answered the same version at once (a raced want):
     # one change or drop then supersedes every head, so the want has one head again and keeps all its history.
     also_supersedes: list[str] = Field(default_factory=list, max_length=MAX_ALSO_SUPERSEDES)
+    # held only: exact refs of what the want is about. Empty is allowed, and then nothing can touch it.
+    about: list[str] = Field(default_factory=list, max_length=MAX_ABOUT)
+    # trying only: what Orion expects to come of it, stored before the act so the result can be compared with it.
+    expect: Optional[str] = Field(default=None, max_length=MAX_BECAUSE_CHARS)
+    # waiting only: what brings the want back to Prime.
+    wait_for: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("want_id")
     @classmethod
@@ -109,7 +140,47 @@ class OrionWantEventV1(BaseModel):
                 raise ValueError("also_supersedes names each other head once, never supersedes_event_id again")
         if self.event_id == self.supersedes_event_id or self.event_id in self.also_supersedes:
             raise ValueError("an event never supersedes itself (the want would have no head)")
-        want_status = "dropped" if self.action == "dropped" else "active"
+        want_status = {"dropped": "dropped", "met": "met"}.get(self.action, "active")
         if self.status != want_status:
             raise ValueError(f"a {self.action} event leaves the want {want_status}, not {self.status}")
+        if self.about and self.action != "held":
+            raise ValueError("only a held event says what the want is about")
+        if len(set(self.about)) != len(self.about) or any(":" not in r or not r.strip() == r for r in self.about):
+            raise ValueError("about names each exact ref once, as <kind>:<id>")
+        if HUB_REFS & set(self.about):
+            raise ValueError("Juniper and Orion are in most memories, so a want can not be anchored to either")
+        if (self.expect is not None) != (self.action == "trying") or (self.expect is not None and not self.expect.strip()):
+            raise ValueError("a trying event, and only that, says what Orion expects")
+        if (self.wait_for is not None) != (self.action == "waiting"):
+            raise ValueError("a waiting event, and only that, names what it waits for")
+        if self.wait_for is not None:
+            check_wait_for(self.wait_for)
+        return self
+
+
+class OrionWantTouchMarkV1(BaseModel):
+    """Orion's own word on one touch: it is about this want, or it is not. The newest mark counts. With ``want_id`` and
+    ``record_ref`` Orion links a record nothing had linked, such as an act of their own."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["orion.want.touch_mark.v1"] = "orion.want.touch_mark.v1"
+    mark_id: str = Field(default_factory=lambda: f"wantmark_{uuid4().hex[:12]}")
+    touch_id: str
+    about_this: bool
+    want_id: Optional[str] = Field(default=None, max_length=64)
+    record_ref: Optional[str] = Field(default=None, max_length=256)
+    at: datetime
+    turn_corr: str = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _shape(self) -> "OrionWantTouchMarkV1":
+        if not TOUCH_ID_RE.fullmatch(self.touch_id):
+            raise ValueError("touch_id must match wanttouch_<12 hex>")
+        if (self.want_id is None) != (self.record_ref is None):
+            raise ValueError("a link names both the want and the record")
+        if self.want_id is not None and not (WANT_ID_RE.fullmatch(self.want_id) and ":" in (self.record_ref or "") and self.about_this):
+            raise ValueError("a link is about_this, with a want id and an exact <kind>:<id> record")
+        if self.at.tzinfo is None:
+            raise ValueError("at must be timezone-aware")
         return self

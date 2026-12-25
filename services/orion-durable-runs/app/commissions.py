@@ -210,14 +210,14 @@ class Commissions:
 
 def build_deps(settings: Any, *, pool: Callable[[], Any], dsn: Callable[[], str], market: Callable[[], Any], call: Callable[..., Awaitable[dict[str, Any]]],
                prime_no: Callable[[], Awaitable[Optional[str]]], now: Callable[[], datetime]) -> tuple[CommissionDeps, CommissionReads]:
-    reads = CommissionReads(explorer_url=settings.exploration_explorer_url, hub_url=settings.exploration_hub_url, pool=pool)
-    calls = CommissionCalls(dsn, settings.exploration_call_share, market=market, call=call, prime_no=prime_no, now=now)
+    reads = CommissionReads(explorer_url=getattr(settings, "exploration_explorer_url", ""), hub_url=getattr(settings, "exploration_hub_url", ""), pool=pool)
+    calls = CommissionCalls(dsn, getattr(settings, "exploration_call_share", 0), market=market, call=call, prime_no=prime_no, now=now)
     return CommissionDeps(calls=calls, is_on=lambda ask: is_on(settings, ask), open_work=reads.open_work, step=reads.step, end_work=reads.end_work,
                           evidence=reads.evidence, curiosity_runs=reads.curiosity_runs, want_since=reads.want_since, now=now), reads
 
 
 def is_on(settings: Any, ask: str) -> bool:
-    return bool(settings.exploration_investigations_enabled if ask == "investigate" else settings.exploration_reviews_enabled)
+    return bool(getattr(settings, f"exploration_{'investigations' if ask == 'investigate' else 'reviews'}_enabled", False))
 
 
 __all__ = ["CommissionReads", "Commissions", "build_deps", "is_on", "request_of"]

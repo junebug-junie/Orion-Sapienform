@@ -2384,12 +2384,27 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so these
+# two fields read the same for each side of that blind test (issue #4858).
+REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
+
+
+def _blind_replica_act(row: dict) -> dict:
+    """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's.
+    By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
+    apart. Every other actor's row is returned as stored."""
+    from orion.temporal_self.sources import REPLICA_ACTORS
+
+    if row.get("actor") not in REPLICA_ACTORS:
+        return row
+    return {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
 
 
 @app.get("/acts/{act_id}")
 async def act_by_id(act_id: str):
     """One act ledger row (grammar_acts) by id, or 404. Read-only. The resolver for reference kind
-    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``."""
+    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
+    curiosity-replica act two fields are covered (``_blind_replica_act``)."""
     from orion.refs import KINDS
 
     if not KINDS["act"].id_re.fullmatch(act_id):
@@ -2400,7 +2415,7 @@ async def act_by_id(act_id: str):
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
     if row is None:
         raise HTTPException(404, f"act {act_id} is not on the act ledger")
-    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(row).items()}
+    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 
 @app.get("/temporal-self/threads")

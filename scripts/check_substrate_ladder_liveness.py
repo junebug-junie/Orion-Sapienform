@@ -52,7 +52,8 @@ no dedupe (one card per tick) -- repeated cards beat silence. That was the
 Record (``--record``, cron only): one row per run on ``orion:record:ladder_watch_run``, which
 orion-sql-writer stores in ``orion_ladder_watch_run`` for Orion to read: the result, what organ
 acts said, which organs still owe acts. This script's Postgres session stays read-only. A failed
-publish prints ``LADDER WATCH RECORD FAILED`` on stderr and changes no exit code. Logic:
+publish prints ``LADDER WATCH RECORD FAILED`` on stderr and changes no exit code. Each run is counted
+in ``run_seq`` beside the state file, so a lost row leaves a skipped number. Logic:
 ``orion/ladder_watch_record.py``.
 
 Exit codes: 0 green, 1 at least one red rung or skewed consumer,
@@ -807,7 +808,7 @@ def report_escalation(esc: Escalation, *, red: bool) -> bool:
     return esc.failed
 
 
-def record_run(report: ll.LadderReport, checked_at: datetime, repo: str) -> None:
+def record_run(report: ll.LadderReport, checked_at: datetime, repo: str, state_dir: str) -> None:
     """Publish this run's row, and say on stderr whether it went out. Never raises.
 
     Imported here, not at the top: the row needs pydantic and the bus client, and a host python
@@ -816,7 +817,7 @@ def record_run(report: ll.LadderReport, checked_at: datetime, repo: str) -> None
     try:
         from orion import ladder_watch_record
 
-        ok, detail = ladder_watch_record.record(report, checked_at, repo)
+        ok, detail = ladder_watch_record.record(report, checked_at, repo, state_dir)
     except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
         ok, detail = False, f"{exc.__class__.__name__}: {exc}"
     print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
@@ -908,7 +909,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.record:
         # After the card, so a bus that does not answer cannot delay a red one.
-        record_run(report, checked_at, args.repo)
+        record_run(report, checked_at, args.repo, os.path.dirname(args.state_file or default_state_file()) or ".")
 
     if escalation_failed:
         return EXIT_ESCALATION_FAILED

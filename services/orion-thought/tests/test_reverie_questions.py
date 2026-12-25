@@ -744,23 +744,66 @@ def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
 # --- Patch 2 seeds: rehearse, body_change, contradiction -------------------------------------------
 
 
-def test_rehearse_seed_from_promise_and_last_turn():
+def test_rehearse_seed_from_last_turn_only():
+    """Issue #4598: rehearse keeps Juniper's last turn and does not take the open-promise list."""
+    import inspect
+
     s = seeds()
+    assert "promises" not in inspect.signature(s.rehearse_seeds).parameters
     out = s.rehearse_seeds(
-        [{"act_id": "act_1", "quote": "I'll dig the walkway miss before we talk"}],
         {"correlation_id": "c9", "created_at": NOW, "prompt": "did the mail come?"},
         spent_refs=set(),
     )
     assert len(out) == 1 and out[0].kind == "rehearse"
-    assert "promise:act_1" in out[0].refs and "chat_turn:c9" in out[0].refs
-    assert "before we talk" in out[0].material and "mail come" in out[0].material
-    # Spent refs drop the seed when nothing remains
-    spent = {"promise:act_1", "chat_turn:c9"}
-    assert s.rehearse_seeds([{"act_id": "act_1", "quote": "x"}], 
-                            {"correlation_id": "c9", "prompt": "y"}, spent_refs=spent) == []
-    # Last turn alone is enough (no promises)
-    alone = s.rehearse_seeds([], {"correlation_id": "c1", "prompt": "hi", "created_at": NOW}, spent_refs=set())
-    assert alone[0].refs == ["chat_turn:c1"]
+    assert out[0].refs == ["chat_turn:c9"]
+    assert "mail come" in out[0].material
+    assert "Juniper's last turn is below" in out[0].material
+    assert "Open promise" not in out[0].material
+    assert "promise:" not in "".join(out[0].refs)
+    # Spent last turn drops the seed
+    assert s.rehearse_seeds(
+        {"correlation_id": "c9", "prompt": "y"}, spent_refs={"chat_turn:c9"}
+    ) == []
+    # No last turn -> no seed. Promises are not a fallback.
+    assert s.rehearse_seeds(None, spent_refs=set()) == []
+    assert s.rehearse_seeds({"correlation_id": "", "prompt": "hi"}, spent_refs=set()) == []
+
+
+def test_rehearse_reader_does_not_load_open_promises(monkeypatch):
+    """The quiet-stretch reader must not call fetch_promise_view (issue #4598)."""
+    r = rev()
+    monkeypatch.setattr(r.settings, "reverie_rehearse_enabled", True)
+
+    def boom(*_a, **_k):
+        raise AssertionError("rehearse must not load open promises")
+
+    monkeypatch.setattr("orion.grammar.promise_view.fetch_promise_view", boom)
+    monkeypatch.setattr(
+        "app.store.load_rehearse_last_turn",
+        lambda: {"correlation_id": "c1", "prompt": "hi", "created_at": NOW},
+    )
+    out = asyncio.run(r.rehearse_reader(set()))
+    assert len(out) == 1 and out[0].refs == ["chat_turn:c1"]
+    assert "Open promise" not in out[0].material
+    import inspect
+
+    assert "fetch_promise_view" not in inspect.getsource(r.rehearse_reader)
+
+
+def test_rehearse_reader_empty_without_last_turn_even_if_promises_exist(monkeypatch):
+    """Promises alone used to mint a rehearse seed. After the narrow they must not."""
+    from types import SimpleNamespace
+
+    r = rev()
+    monkeypatch.setattr(r.settings, "reverie_rehearse_enabled", True)
+    monkeypatch.setattr("app.store.load_rehearse_last_turn", lambda: None)
+    monkeypatch.setattr(
+        "orion.grammar.promise_view.fetch_promise_view",
+        lambda *_a, **_k: SimpleNamespace(
+            open_promises=[SimpleNamespace(id="act_1", quote="I'll dig the walkway miss")]
+        ),
+    )
+    assert asyncio.run(r.rehearse_reader(set())) == []
 
 
 def test_body_change_seed_uses_sha_and_paths_only():

@@ -14,7 +14,7 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   worker (not this pure gate): when focus-kind ``waiting_count`` is at or above ``max_waiting``, only
   focus-bound seeds pause (``backlog_waiting``); pool-bound kinds (body_change, contradiction) still
   mint. The waiting re-offer path still runs first and does not call the model.
-* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (open thread with Juniper), body change
+* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (Juniper's last turn), body change
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
   ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
@@ -430,8 +430,9 @@ def far_memory_seed(
 
 
 # --- rehearse (Patch 2) ----------------------------------------------------------------------------
-# Open thread with Juniper in a quiet stretch (she has already been away for the idle gate). NOT arrival
-# timing: Patch 0 found hour-of-week prediction is chance. Material = open promises + last Juniper turn.
+# Juniper's last turn, in a quiet stretch (she has already been away for the idle gate). NOT arrival
+# timing: Patch 0 found hour-of-week prediction is chance. Open promises stay on the owed-intent lane
+# (issue #4598, Juniper 2026-12-25): rehearse does not load them.
 
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE  # noqa: E402 -- after stdlib imports above
 
@@ -445,48 +446,31 @@ LIMIT 1
 
 
 def rehearse_seeds(
-    promises: Iterable[Mapping[str, Any]],
     last_turn: Mapping[str, Any] | None,
     *,
     spent_refs: set[str],
 ) -> list[ReverieSeedV1]:
-    """One seed for the open thread with Juniper: open promises and/or her last turn's topic.
+    """One seed from Juniper's last turn. Open promises are not material here (issue #4598).
 
-    ``promises`` rows are already resolved (``act_id``, ``quote``) by the live reader via
-    ``fetch_promise_view`` — this builder does not join the ledger. Skips when both sides are empty
-    or every ref is spent. Quiet stretch already means she has been away; this is rehearsal for the
-    next talk, not a prediction of when she arrives.
+    Skips when there is no last turn, or its ref is spent. Quiet stretch already means she has
+    been away; this is rehearsal for the next talk, not a prediction of when she arrives.
     """
-    refs: list[str] = []
-    lines: list[str] = []
-    for p in promises:
-        act_id = str(p.get("act_id") or p.get("id") or "").strip()
-        quote = " ".join(str(p.get("quote") or "").split())
-        if not act_id or not quote:
-            continue
-        ref = f"promise:{act_id}"
-        if ref in spent_refs:
-            continue
-        refs.append(ref)
-        lines.append(f'Open promise I have not kept yet ([act:{act_id}]): "{_clip(quote, 240)}"')
     turn = last_turn or {}
     corr = str(turn.get("correlation_id") or "").strip()
     prompt = " ".join(str(turn.get("prompt") or "").split())
-    if corr and prompt:
-        ref = f"chat_turn:{corr}"
-        if ref not in spent_refs:
-            refs.append(ref)
-            when = turn.get("created_at")
-            when_s = when.isoformat() if isinstance(when, datetime) else "recently"
-            lines.append(f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}")
-    if not refs or not lines:
+    if not corr or not prompt:
         return []
+    ref = f"chat_turn:{corr}"
+    if ref in spent_refs:
+        return []
+    when = turn.get("created_at")
+    when_s = when.isoformat() if isinstance(when, datetime) else "recently"
     material = (
-        "We left a thread open. Quiet stretch: she has been away. What should I find out before we talk "
-        "again?\n" + "\n".join(lines)
+        "Juniper's last turn is below. Quiet stretch: she has been away. What should I find out "
+        "before we talk again?\n"
+        f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}"
     )
-    thread_key = f"rehearse:{refs[0]}"
-    return [_seed("rehearse", material, refs[:MAX_REVERIE_SEED_REFS], thread_key)]
+    return [_seed("rehearse", material, [ref], f"rehearse:{ref}")]
 
 
 # --- body change (Patch 2) -------------------------------------------------------------------------

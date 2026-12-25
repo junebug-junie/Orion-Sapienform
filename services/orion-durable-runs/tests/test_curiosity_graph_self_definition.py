@@ -169,7 +169,6 @@ def test_brief_and_finish_detail_carry_self_now_fields_only_when_set() -> None:
     plain = CuriosityRunBriefV1(prompt="p", session_id="s", timeout_sec=1.0)
     dumped_plain = plain.model_dump(mode="json")
     assert "self_question_id" not in dumped_plain
-    assert "shown_day_correction_ids" not in dumped_plain
 
     now_brief = CuriosityRunBriefV1(
         prompt="p",
@@ -177,15 +176,12 @@ def test_brief_and_finish_detail_carry_self_now_fields_only_when_set() -> None:
         timeout_sec=1.0,
         line="self_inquiry",
         self_question_id="self.now",
-        shown_day_correction_ids=["11111111-1111-1111-1111-111111111111"],
     )
     dumped = now_brief.model_dump(mode="json")
     assert dumped["self_question_id"] == "self.now"
-    assert dumped["shown_day_correction_ids"] == ["11111111-1111-1111-1111-111111111111"]
 
     detail = finish_detail({"brief": dumped, "self_definition": {}})
     assert detail["self_question_id"] == "self.now"
-    assert detail["shown_day_correction_ids"] == ["11111111-1111-1111-1111-111111111111"]
 
 
 def test_a_who_am_i_now_sitting_is_not_journaled() -> None:

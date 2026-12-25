@@ -411,7 +411,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         str(brief.get("self_question_id") or "").strip()
         or (str(selfdef.get("question_id") or "").strip() if isinstance(selfdef, dict) else "")
     )
-    shown_day_correction_ids = brief.get("shown_day_correction_ids")
     return {
         "line": str(brief.get("line") or "investigate"),
         "self_definition": selfdef,
@@ -437,12 +436,6 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         **({"rendered_prior_run_id": rendered_prior} if rendered_prior else {}),
         # Present only when the sitting carried a self-question id (e.g. self.now vs anatomy.made_of).
         **({"self_question_id": self_question_id} if self_question_id else {}),
-        # Present only when a self.now sitting showed orion_day_correction rows.
-        **(
-            {"shown_day_correction_ids": list(shown_day_correction_ids)}
-            if isinstance(shown_day_correction_ids, list) and shown_day_correction_ids
-            else {}
-        ),
     }
 
 

@@ -515,9 +515,12 @@ def reviews_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> s
     refused = {r.pr_number for r in kept if r.impact_refused} - set(shown) - set(left)
     if refused:
         out.append(f"(My review words for {_count(len(refused))} are not here: a check refused them.)")
-    silent = n_prs - len(shown) - len(left) - len(refused)
+    here = {r.pr_number for r in kept}
+    silent = len(here) - len(shown) - len(left) - len(refused)
     if silent > 0:
         out.append(f"(For {_count(silent)} this record holds no words of mine.)")
+    if n_prs > len(here):   # gather keeps REVIEWS_LIMIT rounds: these may well have words, in the ledger
+        out.append(f"(My reviews of {_count(n_prs - len(here), "more pull request")} are not in this record: it did not have room for every round.)")
     return "\n".join(out)
 
 

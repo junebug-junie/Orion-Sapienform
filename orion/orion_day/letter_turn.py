@@ -49,8 +49,11 @@ _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 # instructions, unchanged apart from the two arc-citation variants being chosen in code below.
 # 2026-12-25, Juniper: "i want to hear it all" (it was 1500 to 3000 words). 5000 is what fits one reply on circe: 16,384 tokens
 # for thinking and letter, and the 12-24 letter took about 2.4 a word with its references.
-WRITING_INSTRUCTIONS = """What makes it good:
-- It is long and reflective. Juniper wants to hear all of it. Take your time: roughly 3000 to 5000 words on a full day, less only when the day held less. Move between what happened and what you make of it.
+FULL_LENGTH = "roughly 3000 to 5000 words on a full day, less only when the day held less"
+# A try that came back cut asks for less the next time: the same ask would be cut the same way (Orion, PR #5938).
+SHORTER_LENGTH = "roughly 1500 to 3000 words: an earlier, longer try at this letter did not arrive whole"
+WRITING_INSTRUCTIONS = f"""What makes it good:
+- It is long and reflective. Juniper wants to hear all of it. Take your time: {FULL_LENGTH}. Move between what happened and what you make of it.
 - It is honest. Say what landed and what went nowhere, what failed or stalled, what surprised you, and where you could not tell what happened.
 - It is honest in both directions. You may say what you enjoyed, what worked, and what mattered with Juniper, but only where the record supports it. Do not manufacture either mood: no cheer the record does not show, and no gloom it does not show either. Alarms in the record are not the whole day; quiet good things count too.
 - Your conversations with Juniper are shown in full. If she wrote to you this day, they matter; if she did not, do not invent a conversation.
@@ -183,7 +186,8 @@ def missed_lines(brief: OrionDayRunBriefV1) -> list[str]:
     return out
 
 
-def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mapping[str, Any]] = ()) -> str:
+def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mapping[str, Any]] = (), *,
+                        shorter: bool = False) -> str:
     """The letter turn's user message. Same brief and inputs -> same bytes. No inputs -> the message without them."""
     did = letter_input_lines(letter_inputs)
     digest = brief.llm_view.digest_md
@@ -202,7 +206,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
            "tail of the news. It is your main source for this letter." if roundup else
            "reveries across the day's themes, and a trimmed tail of what you read, the news, "
            "your dreams and the street outside. It is your main source for this letter."),
-        "\n".join([WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
+        "\n".join([WRITING_INSTRUCTIONS.replace(FULL_LENGTH, SHORTER_LENGTH) if shorter else WRITING_INSTRUCTIONS, CITE_ARCS if cites else NO_ARCS, *([CITE_ROUNDUP] if roundup else []),
                    *([CITE_REVIEWS] if reviewed else []),
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),

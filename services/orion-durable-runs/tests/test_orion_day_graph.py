@@ -621,3 +621,39 @@ def test_a_release_error_after_the_letter_keeps_the_letter():
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 1
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("bad, shorter", [
+    (("fail", "API Error: Claude's response exceeded the 16384 output token maximum. To configure this"), True),
+    (("fail", "the output cap cut the answer, and its first half did not come back after a compaction"), True),
+    (f"it opens in the middle {LETTER}", True),
+    (RuntimeError("rpc timeout"), False),
+    (("fail", "refused"), False),
+])
+def test_only_a_cut_letter_is_asked_for_shorter_the_next_time(bad, shorter):
+    from orion.orion_day.letter_turn import FULL_LENGTH, SHORTER_LENGTH
+
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        world.replies = [bad, LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        first, second = (t.prompt for t in world.turns)
+        assert FULL_LENGTH in first and SHORTER_LENGTH not in first
+        assert (SHORTER_LENGTH in second) is shorter and (FULL_LENGTH in second) is not shorter
+    asyncio.run(scenario())
+
+
+def test_the_finish_event_counts_the_reviews_the_letter_cites():
+    from app.orion_day_graph import reviews_cited
+    from orion.schemas.orion_day import BodyChangeReviewLetterV1
+
+    brief = make_brief()
+    when = brief.window_start + timedelta(hours=1)
+    reviews = [BodyChangeReviewLetterV1(brief_id=f"rb:{n}:aaaaaaaaaa", pr_number=n, written_at=when, impact="x") for n in (1, 2, 3, 4)]
+    brief = brief.model_copy(update={
+        "material": brief.material.model_copy(update={"body_change_reviews": reviews}),
+        "llm_view": brief.llm_view.model_copy(update={"included_refs": [r.brief_id for r in reviews[:3]]})})
+    got = reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief)
+    assert got == {"shown": 3, "cited": 2}
+    assert finish_detail({"brief": {}, "note_reviews": got})["note_reviews"] == got

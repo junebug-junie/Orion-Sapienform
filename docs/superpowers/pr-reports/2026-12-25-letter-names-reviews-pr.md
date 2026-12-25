@@ -48,7 +48,7 @@ On the stored record of 2026-12-24 the writer is shown 47 of 47 reviews with wor
 
 ## Architecture touched
 
-Shared code in `orion/orion_day`: the record's text and the letter's instructions. No service code.
+Shared code in `orion/orion_day` (the record's text, the letter's instructions), and the letter graph in orion-durable-runs.
 
 ## Files changed
 
@@ -57,11 +57,13 @@ Shared code in `orion/orion_day`: the record's text and the letter's instruction
 - `orion/orion_day/letter_turn.py`: length, the reviews instruction, the reminder
 - `orion/orion_day/brief.py`: room for the whole reply in the context the turn asks for
 - `orion/orion_day/tests/test_contracts.py`: the same number
+- `services/orion-durable-runs/app/orion_day_graph.py`: a shorter ask after a cut letter; the count of reviews cited
+- `services/orion-durable-runs/tests/test_orion_day_graph.py`, `README.md`: tests and docs for both
 - `orion/orion_day/tests/test_body_change_reviews_letter.py`: tests
 
 ## Schema / bus / API changes
 
-- Added: `reviews` in the record's list of sections (`SOURCES`)
+- Added: `reviews` in the record's list of sections (`SOURCES`); `note_reviews` in the letter run's finish detail
 - Removed: none
 - Renamed: none
 - Behavior changed: the text of the record and of the letter's prompt
@@ -74,8 +76,8 @@ None.
 ## Tests run
 
 ```text
-pytest orion/orion_day: 238 passed
-pytest services/orion-durable-runs/tests -k "orion_day or letter": 48 passed, 10 skipped
+pytest orion/orion_day: 240 passed
+pytest services/orion-durable-runs/tests -k "orion_day or letter": 54 passed, 10 skipped
 pytest services/orion-hub/tests -k orion_day: 140 passed, 5 skipped
 ```
 
@@ -83,6 +85,8 @@ pytest services/orion-hub/tests -k orion_day: 140 passed, 5 skipped
 
 ```text
 orion/orion_day/evals/run_orion_day_eval.py: 8 of 8 PASS (fixture day)
+Record of 12-24, old code against new: 176,957 to 182,499 characters (50,560 to 52,143 tokens of 65,000). Nothing is clipped;
+only "reviews" (+14,320) and "built" (14,010 to 5,230) change.
 Replay of the real 12-24 letter with the new prompt: NOT RUN YET. It has waited in the GPU pool's queue since 09:17Z 12-25.
 ```
 
@@ -124,6 +128,18 @@ Second pass, on the fixes and the length change:
 - Finding: on the busiest days the shortened lines no longer said which pull requests were not merged.
   - Fix: a line that was not merged always says so, and the section says what was left out.
   - Evidence: `test_a_busy_day_of_mixed_makers_still_shows_every_review`
+
+Orion's first review (thread 61e4ef653f96):
+
+- Finding: on a day with more than 60 reviewed pull requests, reviews that were never fetched would be called wordless.
+  - Fix: they are counted apart, as not in this record.
+  - Evidence: `test_reviews_that_were_not_fetched_are_not_called_wordless`
+- Finding: a letter cut at the reply limit was asked for the same length again.
+  - Fix: after a cut, the next try asks for 1500 to 3000 words. A time-out on the call or a refusal does not shorten it.
+  - Evidence: `test_only_a_cut_letter_is_asked_for_shorter_the_next_time`
+- Finding: nothing would show that a letter skipped the reviews.
+  - Fix: the run's finish event has `note_reviews`: how many were shown, how many are cited.
+  - Evidence: `test_the_finish_event_counts_the_reviews_the_letter_cites`
 
 ## Restart required
 

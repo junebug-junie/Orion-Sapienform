@@ -231,3 +231,20 @@ def test_a_day_without_reviews_gives_the_room_to_what_was_built():
     material = _busy(30, 60, body_change_reviews=[])
     built = ws.built_section(material.built, material)
     assert ws.BUILT_MAX_CHARS < len(built) < ws.REVIEWS_MAX_CHARS + 400 and built.count("- [pr:") == 35
+
+
+def test_reviews_that_were_not_fetched_are_not_called_wordless():
+    from orion.orion_day import whole_self as ws
+
+    material = _busy(3, 40, body_change_review_prs=70, body_change_review_passing=90)
+    text = ws.reviews_section(material.built, material)
+    assert "(My reviews of 67 more pull requests are not in this record" in text and "no words of mine" not in text
+
+
+def test_a_letter_that_came_back_cut_is_asked_for_shorter():
+    from orion.orion_day.letter_turn import FULL_LENGTH, SHORTER_LENGTH, build_letter_prompt
+
+    brief = brief_from_material(_gather(fx.FakeConn(reviews=[_row(IMPACT, 4812, impact="x", organ_ids=["organ:aaaaaaaaaa"])])))
+    first, second = build_letter_prompt(brief), build_letter_prompt(brief, shorter=True)
+    assert FULL_LENGTH in first and SHORTER_LENGTH not in first
+    assert SHORTER_LENGTH in second and FULL_LENGTH not in second

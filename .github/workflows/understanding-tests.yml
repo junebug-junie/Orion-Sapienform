@@ -3,6 +3,10 @@ on:
   pull_request:
     paths: &paths
       - 'orion/understanding/**'
+      - 'orion/expecting/**'
+      - 'orion/schemas/expecting.py'
+      - 'scripts/analysis/replay_expecting.py'
+      - 'scripts/analysis/tests/test_replay_expecting.py'
       - 'orion/schemas/understanding.py'
       - 'orion/schemas/registry.py'
       # A new source kind must be allowed or excluded by name (test_understanding_kind_partition).
@@ -43,4 +47,4 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/understanding-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py
+      - run: python -m pytest -q -p no:cacheprovider orion/understanding orion/expecting scripts/analysis/tests/test_benchmark_understanding_prompt.py scripts/analysis/tests/test_replay_expecting.py

@@ -115,6 +115,8 @@ on:
       - "orion/substrate/integration_*.py"
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
@@ -234,6 +236,8 @@ on:
       - "orion/substrate/integration_*.py"
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it

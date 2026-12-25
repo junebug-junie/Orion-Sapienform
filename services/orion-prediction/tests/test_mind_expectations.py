@@ -1,6 +1,6 @@
 """Expecting: the menu, the placed guesses and their settler (app/mind_expectations.py).
 
-The Postgres tests need ORION_ADMISSION_TEST_DSN, a disposable database (CI provides one). Each makes its own schema."""
+The Postgres tests need ORION_SCOUT_TEST_DSN, a disposable database (CI provides one). Each makes its own schema."""
 from __future__ import annotations
 
 import os
@@ -23,8 +23,8 @@ from orion.schemas.expecting import ExpectationMenuItemV1, MindExpectationResult
 REPO = Path(__file__).resolve().parents[3]
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
 GRANT = REPO / "scripts/sql/2026-12-25_grant_orion_readonly_mind_expectation.sql"
-DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
-postgres = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+DSN = os.getenv("ORION_SCOUT_TEST_DSN")
+postgres = pytest.mark.skipif(not DSN, reason="isolated ORION_SCOUT_TEST_DSN required")
 
 NOW = datetime(2026, 12, 10, 18, 0, tzinfo=timezone.utc)
 H = timedelta(hours=1)
@@ -143,6 +143,17 @@ def test_a_message_is_waited_for_as_long_as_the_one_hour_forecast_waits():
 def test_a_state_that_cannot_be_read_leaves_the_concerns_out():
     assert mx.parse_state(None) == mx.parse_state("{") == mx.parse_state("[]") == {}
     assert mx.parse_state('{"concerns": []}') == {"concerns": []}
+
+
+def test_the_service_image_has_everything_this_imports():
+    """The image installs requirements.txt only. A library that only another service has would stop the whole service at start."""
+    import subprocess
+    import sys
+
+    code = "import sys; sys.modules['sqlalchemy'] = None; sys.modules['asyncpg'] = None; import app.mind_expectations"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=REPO / "services/orion-prediction",
+                          env={**os.environ, "PYTHONPATH": f"{REPO}:."})
+    assert done.returncode == 0, done.stderr[-600:]
 
 
 def test_overlapping_windows_of_one_family_are_one_result():

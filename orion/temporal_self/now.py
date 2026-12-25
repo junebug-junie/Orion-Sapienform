@@ -338,6 +338,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Expecting: used only when a stored guess carries no label of its own.
+    "expectation_result": lambda p: (f"a guess of mine at {float(p['stated_p']):.0%}, answered" if p.get("stated_p") is not None
+                                     else "a guess of mine, answered"),
     # Body-change Patch 3: used only when a stored brief event carries no label of its own. Never "noticed".
     "body_change_review": lambda p: (f"reviewed PR #{p['pr_number']}" if p.get("pr_number") is not None
                                      else "reviewed a PR"),

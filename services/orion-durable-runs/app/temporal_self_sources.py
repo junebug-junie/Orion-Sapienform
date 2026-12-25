@@ -715,6 +715,14 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Expecting: one settled guess Orion made with their picture, available at settled_at (orion-prediction writes the row once,
+    # insert-only). The guess made without the picture is a comparison and never an event.
+    SourceQuery("expectation_result", """
+SELECT e.expectation_id, e.version_id, e.run_id, e.with_picture, e.claim_ids, e.item_text, e.family, e.usual, e.usual_n, e.usual_kind,
+  e.word, e.stated, e.act_id, e.orion_can_cause, e.opened_at, e.deadline, r.result, r.unknown_reason, r.seen_ref, r.surprise_nats, r.weight, r.settled_at
+FROM mind_expectation_result r JOIN mind_expectation e USING (expectation_id)
+WHERE e.with_picture AND r.settled_at >= %(lo)s AND r.settled_at < %(hi)s
+""", optional_table="mind_expectation_result", also_requires=("mind_expectation",)),
     # Code-review body-change Patch 3 (#4463): one written review brief, available when the mirror row turned written
     # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
     # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:

@@ -2114,6 +2114,38 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
 
+
+def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One settled guess Orion made with their standing picture (mind_expectation joined to mind_expectation_result, orion-prediction).
+    Time: settled_at, when the answer was known. The same guess made without the picture is a comparison, never an experience.
+
+    surprise_nats is None when the guess was about an act or a forecast: that surprise has its own event already, and one surprise feeds
+    Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
+    if not row.get("with_picture") or row.get("result") not in ("happened", "did_not_happen", "unknown"):
+        return None
+    stated, usual = _finite(row.get("stated")), _finite(row.get("usual"))
+    if stated is None or usual is None:
+        return None
+    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast"
+    surprise = None if elsewhere else _finite(row.get("surprise_nats"))
+    payload: dict[str, Any] = {
+        "stated_p": stated, "usual_p": usual, "usual_n": row.get("usual_n"), "word": row.get("word"), "weight": _finite(row.get("weight")),
+        "family": row.get("family"), "act_id": row.get("act_id"), "seen_ref": row.get("seen_ref"), "version_id": row.get("version_id"),
+        "opened_at": _iso(row.get("opened_at")), "deadline": _iso(row.get("deadline")), "orion_can_cause": bool(row.get("orion_can_cause"))}
+    if surprise is not None:
+        payload |= {"surprise_nats": surprise, "surprise_kind": "surprisal"}
+    came = {"happened": "it happened", "did_not_happen": "it did not happen",
+            "unknown": f"nobody could see: {row.get('unknown_reason') or 'no reason stored'}"}[row["result"]]
+    refs = [f"act:{row['act_id']}"] if row.get("act_id") else []
+    refs += [f"understanding_claim:{c}" for c in row.get("claim_ids") or ()]
+    if row.get("seen_ref") and row["seen_ref"] not in refs:
+        refs.append(str(row["seen_ref"]))
+    return _event(
+        kind="expectation_result", table="mind_expectation_result", ref=row.get("expectation_id"), at=row.get("settled_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("run_id"), related_refs=refs,
+        label=clip(f"{row.get('item_text')}: I said {stated:.0%} (usually {usual:.0%}), and {came}"), verdict=row["result"], payload=payload)
+
+
 # --------------------------------------------------------------------------- code-review body-change briefs
 #
 # docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md section 3 (Patch 3, issue #4463).
@@ -2630,6 +2662,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "feeling_transition": feeling_transition,
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
+    "expectation_result": expectation_result,
 }
 
 
@@ -2646,13 +2679,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure", "choice_sitting"})
+                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure", "personality_choice"})
+                                    "integration_measure", "personality_choice", "mind_expectation_result"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

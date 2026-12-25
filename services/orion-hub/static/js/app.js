@@ -8129,8 +8129,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      // Orion's own pictures live in another store; orion-picture.js draws them.
-      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
+      // orion-picture.js draws the pictures Orion put on a message.
+      if (!ref || !ref.sha256 || window.OrionPicture?.isOrions(ref)) return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;

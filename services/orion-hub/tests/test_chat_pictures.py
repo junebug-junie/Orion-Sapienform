@@ -73,3 +73,11 @@ def test_a_hung_database_cannot_hold_the_tray(monkeypatch) -> None:
         finally:
             chat_pictures._engine.cache_clear()
         assert time.monotonic() - started < 10
+
+
+def test_every_kind_keeps_its_origin_and_an_unknown_one_is_dropped() -> None:
+    from orion.schemas.introspect import PICTURE_ORIGINS
+
+    stored = [{"origin": o, "sha256": SHA, "caption": "x"} for o in (*PICTURE_ORIGINS, "somewhere", None)]
+    assert [p["origin"] for p in pictures_from_meta({"attachments": stored})] == list(PICTURE_ORIGINS)
+    assert daydream_picture(SHA, origin="somewhere") is None

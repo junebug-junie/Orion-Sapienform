@@ -4276,7 +4276,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-12-23"
-    description: "orion-introspect daydream_pictures tool RPC. Without picture: Orion's daydream pictures, newest or matched by caption words, from reverie_visual_chain in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
+    description: "orion-introspect daydream_pictures tool RPC. Without picture or path: Orion's pictures (daydream, dream, asked, file), newest or matched by caption words, from reverie_visual_chain, dreams, orion_paint_notice and chat_history_log.client_meta in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. With path and show_juniper: an image file from Orion's own folder goes on that turn's reply, and Hub keeps a copy in the chat attachment store. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
 
   - name: "orion:introspect:result:*"
     kind: "result"

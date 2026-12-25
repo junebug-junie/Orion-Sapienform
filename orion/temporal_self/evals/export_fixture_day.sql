@@ -25,8 +25,8 @@ FROM substrate_attention_broadcast_log WHERE generated_at >= :start AND generate
 -- shape. A missing picture is omitted (not null). A caption in the object is
 -- not selected. One object: the attach key is added with ||, so a new column
 -- goes in once. The state words are ATTACH_STATES (orion/temporal_self/attach_states.py).
--- attachments is the paintings the message carried to Juniper: origin 'daydream' with a 64-hex
--- sha256, those two keys only. Her own uploads and every written description stay out.
+-- attachments is the pictures Orion put on the message for Juniper: an origin in PICTURE_ORIGINS
+-- (orion/schemas/introspect.py) with a 64-hex sha256, those two keys only. Her own uploads and every written description stay out.
 SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_id,'session_id',session_id,
   'source',source,'created_at',created_at,'has_prompt',btrim(coalesce(prompt,'')) <> '',
   'unsolicited',coalesce((client_meta->>'unsolicited')::boolean, false))
@@ -42,10 +42,10 @@ SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_i
   END
   || COALESCE((
     SELECT jsonb_build_object('attachments', jsonb_agg(
-      jsonb_build_object('origin', 'daydream', 'sha256', lower(x.a->>'sha256')) ORDER BY x.n))
+      jsonb_build_object('origin', x.a->>'origin', 'sha256', lower(x.a->>'sha256')) ORDER BY x.n))
     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(client_meta->'attachments') = 'array'
       THEN client_meta->'attachments' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(a, n)
-    WHERE x.a->>'origin' = 'daydream' AND x.a->>'sha256' ~ '^[0-9a-fA-F]{64}$'
+    WHERE x.a->>'origin' IN ('daydream', 'dream', 'asked', 'file') AND x.a->>'sha256' ~ '^[0-9a-fA-F]{64}$'
     HAVING count(*) > 0), '{}'::jsonb)
 FROM chat_history_log WHERE created_at >= (:start)::timestamptz AT TIME ZONE 'UTC' AND created_at < (:end)::timestamptz AT TIME ZONE 'UTC';
 

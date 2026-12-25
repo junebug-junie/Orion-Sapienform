@@ -99,6 +99,10 @@ services/orion-cortex-exec:     pytest tests/test_skill_verbs.py -k prime_look  
 services/orion-cortex-exec:     pytest tests/test_prime_look_trace.py                    1 passed
 services/orion-mind:            pytest tests                                            922 passed
 
+Later the same day origin/main (724288dd04) was merged again. One conflict, two entries added to one workflow; both kept. Run again on that merge:
+  orion/prime, integration, temporal_self, understanding and the three table tests 2149 passed; orion-mind 923 passed; orion-vision-council 184 passed;
+  the cortex-exec look tests passed. The rest is left to the checks on the pull request.
+
 An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
 test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
 

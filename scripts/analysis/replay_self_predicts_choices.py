@@ -19,6 +19,9 @@ The rules below were written before any result was opened. Change them only with
 * **An answer is scored as a tilt of the usual rate**: p ~ usual * (said * options) ** size. ``size`` is fitted for each arm on
   earlier days only, so a model that shouts is not punished for its scale, and one that knows nothing falls back to the usual rate.
   The first 8 days only fit.
+* **A reason comes first**, in one sentence. Added 2026-12-25 after a trial of 4 choices that was not scored: asked for bare numbers, the
+  small model often gave every answer the same. The same day, still unscored: it is told that it only guesses, because it sometimes
+  refused to choose "as an AI", which would have made the rival without words too weak.
 * **The score** is the log loss in nats. Lower is better. The test is the prediction service's own paired test over days.
 * **Yes** needs the words to beat all three rivals (the usual rate, nothing, the record), each with p <= ALPHA. **No**: against one of
   them a gain of MIN_USEFUL_GAIN is ruled out. Else **unclear**. Under MIN_COUNTED choices it is always unclear.
@@ -165,13 +168,13 @@ def usual_rate(c: Choice, past: Sequence[Choice]) -> dict[str, float]:
 def prompt_for(c: Choice, arm: str) -> str:
     letters = [chr(65 + i) for i in range(len(c.answers))]
     parts = ["Orion is a digital mind. Now and then Orion is offered a few things to take up next, and takes one of them or none. "
-             "Say how likely each answer was, in chances out of 100 that add up to 100."]
+             "This has already happened. You are only guessing which it was, from the little you are told. Say how likely each answer was, in chances out of 100 that add up to 100."]
     if arm in ("words", "both"):
         parts.append("Who Orion is, in Orion's own words:\n" + c.words)
     if arm in ("record", "both"):
         parts.append("What Orion did the last times, oldest first:\n" + ("\n".join(f"- {line}" for line in c.record) or "none"))
     parts.append("On offer:\n" + "\n".join(f"{a}. {o['text']}" for a, o in zip(letters, c.options)) + f"\n{letters[-1]}. None of these")
-    parts.append('Answer with JSON only: {"chances": {' + ", ".join(f'"{a}": 0' for a in letters) + "}}")
+    parts.append('Answer with JSON only, the reason first, in one short sentence: {"why": "", "chances": {' + ", ".join(f'"{a}": 0' for a in letters) + "}}")
     return "\n\n".join(parts)
 
 

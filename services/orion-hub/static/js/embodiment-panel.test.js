@@ -37,6 +37,7 @@ test('a leaf that is not fitted says so, and a working one carries its age', () 
     'not reachable · 2 min ago · reader: last body state 120s old');
   assert.equal(P.leafWords({availability: 'unknown', reason: 'never observed'}, NOW).text, 'not known · age missing · never observed');
   assert.equal(P.leafWords(undefined, NOW).text, 'not reported');
+  assert.equal(P.leafWords({availability: 'not_fitted', reason: 'not_fitted'}, NOW).text, 'not fitted', 'a reason that only repeats the state is not said twice');
 });
 
 test('the window fact and the pill follow the lease and the roam', () => {
@@ -183,6 +184,7 @@ test('room readings show whatever the route returned, with units', () => {
     [{name: 'temp', value: '21.5 °C'}, {name: 'humidity', value: '40 %'}]);
   assert.deepEqual(P.roomRows({measurements: {cabinet_temp_c: 30, cabinet_pressure_hpa: 870.12}}),
     [{name: 'temp', value: '30 °C'}, {name: 'pressure', value: '870 hPa'}]);
+  assert.deepEqual(P.roomRows({rms: 0.0123, activity: 0.3, n: 40}), [{name: 'rms', value: '0.012'}, {name: 'activity', value: '0.3'}], 'a small number is not rounded to 0');
   assert.deepEqual(P.roomRows(null), []);
   assert.deepEqual(P.roomState({state: 'unreachable', reason: 'could not read it (TimeoutError)', reading: null}),
     {tone: 'bad', text: 'not reachable: could not read it (TimeoutError)'});
@@ -289,7 +291,7 @@ test('the panel is useful with only the car state: every part says what it is or
   for (const words of ['Car connected', 'Nobody. The motors are idle.', 'No window open', 'Roam: nothing heard yet', '4 min ago (Orion)',
     'Battery', 'not fitted', 'Stop button', 'Mic and speaker', 'not known · age missing',
     'Office', '21.5 °C', 'Closet', 'not reachable: could not read it (TimeoutError)', 'Cabinet', 'not read yet',
-    'missing: the car sends them only while a window is open', 'not measured',
+    'missing: the car sends them only while a window is open', 'not measured', 'missing: the car says them when a window opens',
     'Roam stretches are not stored yet', 'No choices yet', 'Not there yet: place memory comes with the planner build.',
     'the two single-move speeds', 'No stop button is fitted on the car']) {
     assert.ok(text.includes(words), 'the panel says: ' + words);
@@ -532,6 +534,31 @@ test('the camera says it is not reachable, and stops asking when the view is off
   await cameraTimer.fn();
   assert.equal(camCalls(), before + 1, 'closed: the timers are gone');
   assert.equal(page.doc.getElementById('embodimentModalRoot').classList.contains('hidden'), true);
+});
+
+test('a frame that arrives replaces the waiting words, and its age shows in the top bar', {skip}, async (t) => {
+  const page = harness(t);
+  const made = [];
+  globalThis.URL.createObjectURL = (blob) => { made.push(blob); return 'blob:frame-' + made.length; };
+  globalThis.URL.revokeObjectURL = () => {};
+  t.after(() => { delete globalThis.URL.createObjectURL; delete globalThis.URL.revokeObjectURL; });
+  const real = page.env.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (url.split('?')[0] !== '/api/embodiment/camera.jpg') return real(url, options);
+    return {ok: true, status: 200, json: async () => ({}), blob: async () => ({jpeg: true}),
+      headers: {get: (name) => (name === 'X-Frame-Ts' ? String(Date.now() / 1000 - 0.3) : null)}};
+  };
+  const panel = P.mount();
+  await panel.open();
+  await page.tick();
+  await page.tick();
+  const camera = page.q('camera');
+  assert.equal(camera.querySelector('img').getAttribute('src'), 'blob:frame-1');
+  assert.equal(camera.querySelector('.emb-cam-msg').hidden, true, 'the waiting words are gone');
+  assert.match(page.doc.getElementById('embodimentPanelStyle').textContent, /#embodimentModalDialog \[hidden\]\{display:none !important\}/,
+    'hidden wins over the display the overlay class sets (seen in a real browser 2026-12-25)');
+  await panel.refresh();
+  assert.match(page.doc.getElementById('embodimentPanelBody').textContent, /Last camera framejust now/);
 });
 
 test('when the Hub does not answer, the facts say so and nothing old stays on screen', {skip}, async (t) => {

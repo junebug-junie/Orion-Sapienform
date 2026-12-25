@@ -118,7 +118,7 @@
     const age = leaf.observed_at ? ageOf(leaf.observed_at, nowMs) : null;
     const parts = [word];
     if (leaf.availability !== 'not_fitted') parts.push(age === null ? 'age missing' : ageWords(age));
-    if (leaf.reason && leaf.availability !== 'observed') parts.push(String(leaf.reason));
+    if (leaf.reason && leaf.availability !== 'observed' && leaf.reason !== leaf.availability) parts.push(String(leaf.reason));
     return {tone, text: parts.join(' · ')};
   }
 
@@ -335,7 +335,8 @@
     const source = reading.sample || reading.measurements || reading;
     return Object.keys(source).filter((key) => num(source[key]) && !/(^|_)(age|ts|n|n_raw)(_|$)/.test(key)).map((key) => {
       const {name, unit} = unitOf(key);
-      const value = Math.abs(source[key]) >= 100 ? Math.round(source[key]) : Math.round(source[key] * 10) / 10;
+      const size = Math.abs(source[key]);
+      const value = size >= 100 ? Math.round(source[key]) : size >= 1 || size === 0 ? Math.round(source[key] * 10) / 10 : Number(source[key].toPrecision(2));
       return {name: name.replace(/^cabinet_|^office_|^closet_/, '').replace(/_/g, ' '), value: value + (unit ? ' ' + unit : '')};
     });
   }
@@ -380,6 +381,8 @@
 
   const CSS = [
     '#embodimentModalRoot.hidden{display:none}',
+    // A class that sets display would beat the hidden attribute. This keeps hidden meaning hidden.
+    '#embodimentModalDialog [hidden]{display:none !important}',
     '#embodimentModalRoot{position:fixed;inset:0;z-index:2147483646}',
     '#embodimentModalBackdrop{position:fixed;inset:0;background:rgba(0,0,0,.85)}',
     '#embodimentModalDialog{position:fixed;inset:1.5vh 1.5vw;display:flex;flex-direction:column;overflow:hidden;border:1px solid #374151;border-radius:14px;background:#030712;color:#e5e7eb;font-size:13px;z-index:2147483647}',
@@ -405,8 +408,9 @@
     '.emb-mark[data-kind=decision]{background:#c084fc;top:0;height:8px}.emb-mark[data-kind=stop]{background:#f87171;top:0;height:30px}',
     '.emb-tick{position:absolute;bottom:0;font-size:9px;color:#6b7280;border-left:1px solid #374151;padding-left:2px;height:100%}',
     '.emb-kick{display:flex;flex-wrap:wrap;gap:6px;padding:6px 12px;border-bottom:1px solid #1f2937}',
-    '.emb-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:10px 12px}',
-    '.emb-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}',
+    '.emb-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}',
+    '.emb-sub{background:#030712}',
+    '.emb-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px 12px}',
     '.emb-col{display:flex;flex-direction:column;gap:10px;min-width:0}',
     '.emb-card{border:1px solid #1f2937;border-radius:10px;background:#0b1220;padding:10px;min-width:0}',
     '.emb-card h3{margin:0 0 6px;font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:#93c5fd}',
@@ -438,12 +442,12 @@
     '.emb-chat{height:38vh;min-height:160px;overflow-y:auto;border:1px solid #1f2937;border-radius:8px;background:#030712;padding:6px}',
     '.emb-chat p{margin:0 0 6px;white-space:pre-wrap;overflow-wrap:anywhere}',
     '.emb-chat b[data-who=You]{color:#93c5fd}.emb-chat b[data-who=Orion]{color:#86efac}.emb-chat b{color:#fcd34d}',
-    '.emb-marks{position:relative;height:26px;font-size:10px;color:#9ca3af}',
+    '.emb-marks{position:relative;height:40px;font-size:10px;color:#9ca3af}',
     '.emb-marks span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap;border-top:6px solid #6b7280;padding-top:1px;text-align:center}',
     '.emb-decision{border-top:1px solid #1f2937;padding:6px 0}.emb-decision ul{margin:4px 0 0 16px;padding:0;list-style:disc;color:#d1d5db;font-size:11px}',
-    '@media (min-width:760px){.emb-grid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.emb-col.talk{grid-column:1 / -1}}',
+    '@media (min-width:760px){.emb-sub{position:sticky;top:0;z-index:2}.emb-grid{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}.emb-col.talk{grid-column:1 / -1}}',
     '@media (min-width:1180px){.emb-grid{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,.85fr)}.emb-col.talk{grid-column:auto}.emb-chat{height:56vh}}',
-    '@media (max-width:759px){#embodimentModalDialog{inset:0;border-radius:0;border:0;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}.emb-stop{min-width:84px}.emb-btn{padding:10px 12px}}',
+    '@media (max-width:759px){#embodimentModalDialog{inset:0;border-radius:0;border:0;height:100dvh;padding-top:env(safe-area-inset-top);padding-bottom:env(safe-area-inset-bottom)}.emb-stop{min-width:84px}.emb-btn{padding:10px 12px}.emb-head .emb-muted{display:none}.emb-top{padding:6px 10px}.emb-facts{grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 8px;font-size:11px}.emb-fact{flex-wrap:wrap;gap:0 4px}.emb-fact b{font-size:10px}}',
   ].join('\n');
 
   // ---------------------------------------------------------------- the panel
@@ -631,9 +635,7 @@
 
     host.append(
       top, notice,
-      h('div', {class: 'emb-strip-wrap'}, [stripScroll, stripNote]),
-      kick,
-      h('div', {class: 'emb-scroll'}, [h('div', {class: 'emb-grid'}, [
+      h('div', {class: 'emb-scroll'}, [h('div', {class: 'emb-sub'}, [h('div', {class: 'emb-strip-wrap'}, [stripScroll, stripNote]), kick]), h('div', {class: 'emb-grid'}, [
         h('div', {class: 'emb-col'}, [cameraCard, motorsCard, roamCard]),
         h('div', {class: 'emb-col'}, [sensorsCard, mindCard, plannerCard, movesCard]),
         h('div', {class: 'emb-col talk'}, [talkCard]),
@@ -804,6 +806,10 @@
       row('Times stuck', live ? String(s.stuck_count) : 'not known');
       row('Times it backed out', live ? String(s.escapes) : 'not known');
       row('Roam stretches stored', live ? String(s.segments_stored) : 'not known');
+      const inUse = state.overview && state.overview.paces_in_use;
+      row('Pace speeds the car uses', inUse && inUse.paces
+        ? Object.keys(inUse.paces).map((k) => k + ' ' + inUse.paces[k]).join(', ') + ' · said ' + ageWords(inUse.age_s)
+        : 'missing: the car says them when a window opens');
       const answer = state.overview && state.overview.last_car_answer;
       if (answer && answer.reply) {
         row("The car's last answer", answer.reply.op.replace(/_/g, ' ') + ': ' + (answer.reply.ok ? 'done' : 'no, ' + answer.reply.reason) + detailWords(answer.reply) + ' · ' + ageWords(answer.age_s));
@@ -821,7 +827,8 @@
       roamLine.textContent = lines.join(' ');
       const paces = o.pace_speeds || {};
       clear(marks);
-      (paces.marks || []).forEach((mark) => marks.append(h('span', {style: 'left:' + (mark.speed / SPEED_MAX * 100) + '%', text: mark.word + ' ' + mark.speed})));
+      // Every other mark sits a row lower, so two close speeds do not print over each other.
+      (paces.marks || []).forEach((mark, i) => marks.append(h('span', {style: 'left:' + (mark.speed / SPEED_MAX * 100) + '%;top:' + (i % 2 ? 15 : 0) + 'px', text: mark.word + ' ' + mark.speed})));
       marksNote.textContent = paces.state === 'ok' ? 'Marks: the speeds the car uses for each pace.'
         : paces.state === 'single_move_only' ? 'Marks: the two single-move speeds. The roam pace speeds are not in this build yet.'
         : 'Pace speeds are missing' + (paces.reason ? ': ' + paces.reason : '') + '.';

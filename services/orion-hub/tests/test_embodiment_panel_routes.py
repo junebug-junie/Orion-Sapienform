@@ -383,6 +383,16 @@ def test_an_answer_for_another_request_does_not_count(panel):
     assert panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()["answered"] is False
 
 
+def test_the_pace_speeds_the_car_says_it_uses_are_kept_with_their_age(panel):
+    assert panel.client.get("/api/embodiment/overview").json()["paces_in_use"]["state"] == "never_heard"
+    panel.bus.answer = reply_ok(lease_id="window:juniper:w9", detail={"speed_ceiling": 180, "paces": {"slow": 130, "cruise": 150, "fast": 180}})
+    panel.client.post("/api/embodiment/operator", json={"op": "open_window", "minutes": 30}, headers=PAGE)
+    panel.bus.answer = reply_ok()
+    panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)  # a later answer without them
+    in_use = panel.client.get("/api/embodiment/overview").json()["paces_in_use"]
+    assert in_use["paces"] == {"slow": 130, "cruise": 150, "fast": 180} and in_use["age_s"] < 2
+
+
 def test_the_car_refusing_is_shown_with_its_reason(panel):
     panel.bus.answer = lambda channel, payload: ("reply", {"request_id": payload["request_id"], "op": "jog", "ok": False,
                                                            "reason": "no_window"})
@@ -569,8 +579,27 @@ def test_body_roam_refuses_callers_and_turns_that_are_not_orions_chat(orion):
     with live_turns.opened("turn-1", browser_turn_outside_docker=True, origin="juniper"):
         assert orion.outside.post("/api/body/roam", json=ASK).json()["why_code"] == "caller"
     with live_turns.opened("turn-1", browser_turn_outside_docker=False, origin="background"):
-        assert orion.inside.post("/api/body/roam", json=ASK).json()["why_code"] == "not_her_chat"
+        assert orion.inside.post("/api/body/roam", json=ASK).json()["why_code"] == "not_orions_turn"
+    with live_turns.opened("turn-1", browser_turn_outside_docker=False, origin=""):
+        assert orion.inside.post("/api/body/roam", json=ASK).json()["why_code"] == "not_orions_turn"
     assert orion.cortex.asked == []
+
+
+def test_the_origin_mark_says_which_kind_of_turn_asked(orion):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True, origin="juniper"):
+        orion.inside.post("/api/body/roam", json=ASK)
+    with live_turns.opened("run-9", browser_turn_outside_docker=False, origin="orion"):
+        out = orion.inside.post("/api/body/roam", json={**ASK, "turn_id": "run-9"}).json()
+    assert [request.metadata["utterance_origin"] for request, _ in orion.cortex.asked] == ["juniper", "orion"]
+    assert out["status"] == "started"
+
+
+def test_dig_sends_no_why_for_a_bare_stop_or_a_reaim(orion):
+    with live_turns.opened("turn-1", browser_turn_outside_docker=True, origin="juniper"):
+        assert orion.inside.post("/api/body/roam", json={"turn_id": "turn-1", "op": "stop"}).status_code == 200
+        assert orion.inside.post("/api/body/roam", json={"turn_id": "turn-1", "op": "set_intent", "intent": "go back"}).status_code == 200
+    args = [request.metadata["skill_args"] for request, _ in orion.cortex.asked]
+    assert args == [{"op": "stop"}, {"op": "set_intent", "intent": "go back"}]
 
 
 def test_body_roam_timeout_is_outcome_unknown_and_a_stop_is_never_held_by_the_budget(orion):

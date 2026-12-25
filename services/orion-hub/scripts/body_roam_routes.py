@@ -5,7 +5,9 @@ It is the roam twin of `POST /api/body/move` (body_move_routes.py) and keeps tha
 
 1. The caller sends the id of the chat turn it runs in.
 2. The route answers only callers on a Docker network (Orion's turn sandbox), and only for a turn that is
-   running on this Hub now and came from Juniper's Hub chat.
+   running on this Hub now. Two kinds of turn pass, as the spec says ("from a chat turn or from their own
+   run"): a turn that came from Juniper's Hub chat, and one of Orion's own runs (the Hub started it with
+   origin "orion"). The route writes which one it was as utterance_origin; the verb accepts only those two.
 3. The Hub sends the Cortex request for skills.body.roam.v1. The verb's own checks, the open window and
    the Pi's admission all still apply. The Pi stores the roam as started_by=orion.
 4. The answer is the verb's result. No answer in time is "outcome_unknown", never "failed".
@@ -36,6 +38,9 @@ logger = logging.getLogger("orion-hub.body_roam")
 router = APIRouter(prefix="/api/body", tags=["body"])
 
 ROAM_VERB = "skills.body.roam.v1"
+# The two values of utterance_origin the verb accepts (orion/embodiment/body_roam_verb.py).
+CHAT_ORIGIN = "juniper"
+OWN_RUN_ORIGIN = "orion"
 RPC_TIMEOUT_SEC = 30.0
 
 
@@ -45,7 +50,8 @@ class BodyRoamRequest(BaseModel):
     turn_id: str = Field(..., min_length=1, max_length=200)
     op: Literal["start", "stop", "set_intent"]
     intent: Optional[str] = Field(default=None, max_length=280)
-    why: str = Field(..., min_length=1, max_length=280)
+    # start needs a why; the verb checks that. dig sends none for a bare stop or a re-aim.
+    why: Optional[str] = Field(default=None, max_length=280)
     max_seconds: Optional[int] = None
 
 
@@ -62,7 +68,16 @@ def _answer(status: str, reason: str, detail: str, **extra: Any) -> dict[str, An
     return out
 
 
-def build_roam_request(req: BodyRoamRequest, *, corr: str) -> Any:
+def turn_origin(turn: live_turns.LiveTurn) -> Optional[str]:
+    """The origin mark for the verb: "juniper" for her chat turn, "orion" for Orion's own run, else None."""
+    if turn.browser_turn_outside_docker:
+        return CHAT_ORIGIN
+    if turn.origin == OWN_RUN_ORIGIN:
+        return OWN_RUN_ORIGIN
+    return None
+
+
+def build_roam_request(req: BodyRoamRequest, *, corr: str, origin: str = "juniper") -> Any:
     from orion.schemas.cortex.contracts import CortexChatRequest
 
     args = {"op": req.op, "intent": req.intent, "why": req.why, "max_seconds": req.max_seconds}
@@ -75,8 +90,9 @@ def build_roam_request(req: BodyRoamRequest, *, corr: str) -> Any:
         trace_id=corr,
         metadata={
             "skill_args": {k: v for k, v in args.items() if v is not None},
-            # Gate mark only, as in body_move_routes: the ask is inside her chat turn. Not authorship.
-            "utterance_origin": "juniper",
+            # Gate mark only, as in body_move_routes: which kind of turn the ask is inside. Not authorship.
+            # The Pi stores the roam as started_by=orion either way.
+            "utterance_origin": origin,
             "body_roam_turn_id": req.turn_id,
         },
     )
@@ -98,9 +114,11 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
                            "stopped")
         return _refuse(req, "origin_not_allowed", f"turn {req.turn_id} is not a chat turn running on this Hub now",
                        "not_live")
-    if not turn.browser_turn_outside_docker:
+    origin = turn_origin(turn)
+    if origin is None:
         return _refuse(req, "origin_not_allowed",
-                       "this turn did not come from Juniper's Hub chat (a background, API or game turn)", "not_her_chat")
+                       "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)",
+                       "not_orions_turn")
     claimed = req.op != "stop"
     if claimed:
         busy = live_turns.claim_move(turn)
@@ -114,10 +132,10 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
         client = _cortex_client()
         if client is None:
             return _answer("refused", "bus_unavailable", "the Hub has no Cortex client", why_code="bus_unavailable")
-        logger.info("body_roam_ask turn=%s corr=%s op=%s", req.turn_id, corr, req.op)
+        logger.info("body_roam_ask turn=%s corr=%s op=%s origin=%s", req.turn_id, corr, req.op, origin)
         sent = True
         try:
-            resp = await client.chat(build_roam_request(req, corr=corr), correlation_id=corr,
+            resp = await client.chat(build_roam_request(req, corr=corr, origin=origin), correlation_id=corr,
                                      rpc_timeout_sec=RPC_TIMEOUT_SEC)
         except (TimeoutError, asyncio.TimeoutError):
             logger.warning("body_roam_unknown turn=%s corr=%s reason=cortex_timeout", req.turn_id, corr)

@@ -116,6 +116,9 @@ class RoamPanelCache:
         self._last_end: Optional[Dict[str, Any]] = None
         self._last_reply: Optional[PhysicalBodyOperatorReplyV1] = None
         self._last_reply_at: Optional[datetime] = None
+        # The pace speeds the car said it uses (open_window answer), with what it learned applied.
+        self._paces: Optional[Dict[str, int]] = None
+        self._paces_at: Optional[datetime] = None
         self._decisions: Deque[BodyRoamDecisionV1] = deque(maxlen=int(max_decisions))
         self._decision_received_at: Optional[datetime] = None
         self._waiters: Dict[str, "asyncio.Future[Any]"] = {}
@@ -148,9 +151,13 @@ class RoamPanelCache:
         reply = self._valid(PhysicalBodyOperatorReplyV1, payload, "operator_reply")
         if reply is None:
             return False
+        paces = reply.detail.get("paces")
         with self._lock:
             self._last_reply = reply
             self._last_reply_at = self._clock()
+            if isinstance(paces, dict) and paces and all(isinstance(v, int) and not isinstance(v, bool) for v in paces.values()):
+                self._paces = {str(k): int(v) for k, v in paces.items()}
+                self._paces_at = self._last_reply_at
         self._answer(reply.request_id, reply)
         return True
 
@@ -226,6 +233,7 @@ class RoamPanelCache:
         with self._lock:
             status, status_rx = self._status, self._status_received_at
             reply, reply_at = self._last_reply, self._last_reply_at
+            paces, paces_at = self._paces, self._paces_at
             decision_rx = self._decision_received_at
             received, invalid = self.received_count, self.invalid_count
         newest = self.decisions()[:1]
@@ -245,7 +253,11 @@ class RoamPanelCache:
         answer: Dict[str, Any] = {"state": "never_heard", "age_s": None, "reply": None}
         if reply is not None:
             answer = {"state": "ok", "age_s": _age_s(reply_at, now), "reply": reply.model_dump(mode="json")}
-        return {"roam": roam, "decision": decision, "last_car_answer": answer,
+        in_use: Dict[str, Any] = {"state": "never_heard", "age_s": None, "paces": None,
+                                  "reason": "the car says them when a window opens; none has opened since the Hub started"}
+        if paces is not None:
+            in_use = {"state": "ok", "age_s": _age_s(paces_at, now), "paces": paces}
+        return {"roam": roam, "decision": decision, "last_car_answer": answer, "paces_in_use": in_use,
                 "received_count": received, "invalid_count": invalid}
 
     # --- bus ---
@@ -463,13 +475,10 @@ LIMIT 1
 """
 
 
-def _first_int(source: Any, *keys: str) -> Optional[int]:
-    if not isinstance(source, dict):
-        return None
-    for key in keys:
-        value = source.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return int(value)
+def _first_int(source: Any, key: str) -> Optional[int]:
+    value = source.get(key) if isinstance(source, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
     return None
 
 
@@ -492,10 +501,10 @@ def action_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "started_at": _iso(started), "ended_at": _iso(ended), "duration_ms": duration_ms,
         "chooser": _chooser(row), "source": row.get("source"), "who": row.get("who"),
         "status": row.get("status"), "reason": row.get("reason"), "why": row.get("why"),
-        "asked_left": _first_int(requested, "left", "requested_left"),
-        "asked_right": _first_int(requested, "right", "requested_right"),
-        "asked_ms": _first_int(requested, "ttl_ms", "requested_ttl_ms", "duration_ms"),
-        "left": _first_int(applied, "left", "applied_left"), "right": _first_int(applied, "right", "applied_right"),
+        # Key names as orion-sql-writer stores them (checked against live rows 2026-12-25).
+        "asked_left": _first_int(requested, "left"), "asked_right": _first_int(requested, "right"),
+        "asked_ms": _first_int(requested, "ttl_ms"),
+        "left": _first_int(applied, "left"), "right": _first_int(applied, "right"),
         # None means the camera gave no verdict. witness_reason says why.
         "camera_saw_motion": row.get("motion_observed") if row.get("motion_observed") is None else bool(row.get("motion_observed")),
         "witness_reason": row.get("witness_reason"), "label": row.get("human_label"),
@@ -752,6 +761,7 @@ async def build_overview(*, now: Optional[datetime] = None) -> Dict[str, Any]:
         "orion_stopped_last_roam": bool(end["end"] and end["end"].get("reason") == ORION_STOPPED),
         "decision": live["decision"],
         "last_car_answer": live["last_car_answer"],
+        "paces_in_use": live["paces_in_use"],
         "last_move": {"parts": stored["last_move"]["parts"], "move": last_move,
                       "age_s": _age_s(_ts(last_move["at"]), now) if last_move else None},
         "counts": stored["counts"],

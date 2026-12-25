@@ -44,6 +44,8 @@ It opens no column that the old file would not have opened. Nothing is applied b
   live refusals: []
   ```
 
+- The Postgres test reads `prime_gate_daily` as `orion_readonly`. With `security_invoker = true` put in the file on purpose, it failed: "permission denied for table endogenous_outreach_decisions".
+- The test workflow now runs for every `manual_migration_prime_gate_v*.sql` and every `*_grant_orion_readonly_prime_gate*.sql`, not only the files that exist today.
 - New in the Postgres test: every column of the two tables, after every migration, is named by a grant file. A new one that is not fails CI.
 
 ## Schema, bus and settings

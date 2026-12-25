@@ -84,6 +84,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "events_shown": gathered.get("events_shown"), "elapsed_ms": reply.get("elapsed_ms"),
             "model": reply.get("model"), "gpu_role": reply.get("role"),
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
+            "self_shown": (gathered.get("self") or {}).get("shown"), "self_why_not": (gathered.get("self") or {}).get("why_not"),
             "expecting": expecting_detail(state)}
 
 
@@ -177,7 +178,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 # Not asked: the claims left are the parent's, so its model wrote them.
                 model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"], time_up=got.get("time_up") or (), lost_texts=lost,
-                misses=list(shown.misses.values()), wake_line=got.get("wake_line"))
+                misses=list(shown.misses.values()), wake_line=got.get("wake_line"),
+                self_texts=(got.get("self") or {}).get("texts") or ())
         stored = await deps.persist(state["run_id"], record, answers)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))

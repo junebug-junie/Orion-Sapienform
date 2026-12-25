@@ -21,6 +21,7 @@ from orion.schemas.understanding import (
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
+from orion.understanding.self_context import JUNIPER_PAGE_SQL, SELF_DEFINITION_SQL, WANTS_SQL, SelfContext
 from orion.understanding.record import NO_NEW_EVENTS, UnderstandingRecord, miss_id_for, version_id_for
 from orion.understanding.sql import (
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
@@ -131,9 +132,31 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
     return [Concern(c.concern_id, c.text) for c in state.concerns], held_now_refs(state), ref
 
 
+async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
+    """(Orion's current words about themself, why there are none). On a connection of its own, and it never raises: the picture is
+    then made without a self, as before, and the run's last event says why."""
+    async def one(name: str, sql: str) -> list[dict[str, Any]]:
+        try:
+            async with pool.connection() as conn:
+                return await _all(conn, sql)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_self_unread part=%s err=%s: %s", name, type(exc).__name__, str(exc)[:200])
+            unread.append(name)
+            return []
+
+    unread: list[str] = []
+    definition = await one("definition", SELF_DEFINITION_SQL)
+    if not definition or not (definition[0]["content"] or "").strip():
+        return None, "unread" if unread else "no_answer_yet"
+    juniper = [r for r in await one("juniper", JUNIPER_PAGE_SQL) if (r["content"] or "").strip()]
+    wants = [r["words"] for r in await one("wants", WANTS_SQL) if (r["words"] or "").strip()]
+    return SelfContext(definition[0], juniper[0] if juniper else None, wants, tuple(unread)), None
+
+
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime, expecting: bool = True) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about."""
+                     now: datetime, expecting: bool = True, reads_self: bool = False) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
+    ``reads_self``: the model is also shown Orion's own words about themself (step 9b)."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -160,11 +183,13 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_misses_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
     due = [c for c in previous if c.expect_by is not None and c.expect_by <= as_of]
+    me, no_self = await read_self(pool) if reads_self else (None, "switch_off")
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
         shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses,
+                             self_lines=me.lines() if me else (),
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
         unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}
@@ -185,6 +210,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
                       "misses": {h: m.plain() for h, m in shown.misses.items()}},
             "label_lost_by_kind": got.label_lost_by_kind,
+            "self": {"shown": me.refs() if me else None, "why_not": no_self, "texts": me.texts() if me else []},
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},

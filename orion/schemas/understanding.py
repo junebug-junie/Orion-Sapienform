@@ -60,6 +60,7 @@ UnderstandingRefusalReason = Literal[
     "unlinked_replacement",  # says it replaces a claim, and shares no event, no result and no subject with it
     "over_limit",  # a new claim that found the picture full
     "record_lost",  # the words of a claim that already lost its record
+    "from_self",  # copies Orion's words about themself, which no event it cites says (orion/understanding/self_context.py)
 ]
 
 

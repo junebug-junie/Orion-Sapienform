@@ -83,9 +83,11 @@ def build_run_end(
     lost_texts: Collection[str] = (),
     misses: Sequence[Miss] = (),
     wake_line: Optional[float] = None,
+    self_texts: Collection[str] = (),
 ) -> tuple[UnderstandingRecord, list[UnderstandingMissAnswerV1]]:
     """(the version or the miss, one answer per guess that was shown as gone wrong). ``time_up``, ``lost_texts``: as for
     ``verify``. ``misses``: the ones the model was shown. ``wake_line``: the line Feeling had set for this run.
+    ``self_texts``: as for ``verify``.
 
     ``concerns``: the ones Prime holds, id -> words. ``as_of`` is when the run read the world. It is stored as ``created_at``: the next run's window starts there, so
     an event that arrived while the model was thinking is never lost, and "my picture as of" is true."""
@@ -95,7 +97,7 @@ def build_run_end(
         results_of.setdefault(m.claim_id, set()).add(m.expectation_id)
     outcome, verified, _, _ = judge_reply(parsed, version_id=version_id, events=events, bodies=bodies,
                                           concern_ids=set(concerns), previous=tuple(previous), as_of=as_of, time_up=time_up,
-                                          results_of=results_of, lost_texts=lost_texts)
+                                          results_of=results_of, lost_texts=lost_texts, self_texts=self_texts)
     text_of = {c.claim_id: c.claim_text for c in (*previous, *verified.claims)}
     ended = {d.claim_id: d for d in verified.dropped if d.reason in MODEL_DROP_REASONS}
     answers = answer_rows(

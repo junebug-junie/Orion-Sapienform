@@ -45,6 +45,7 @@ from orion.schemas.understanding import (
     UnderstandingDroppedClaimV1,
 )
 from orion.understanding.evidence import ALLOWED_KINDS, event_payload, evidence_text
+from orion.understanding.self_context import borrowed
 
 EVIDENCE_MAX_AGE = timedelta(days=180)
 FINISHED_AFTER = timedelta(hours=72)
@@ -178,6 +179,7 @@ def verify(
     time_up: Collection[str] = (),
     results_of: Optional[Mapping[str, Collection[str]]] = None,
     lost_texts: Collection[str] = (),
+    self_texts: Collection[str] = (),
 ) -> Verified:
     """``candidates`` None: the model said nothing changed. The previous claims are then checked again, so one whose
     evidence is gone still leaves the picture.
@@ -188,7 +190,8 @@ def verify(
     ``time_up``: previous claims whose passed expect_by the model was already shown once before; they leave unless it now
     changed, dropped or gave them a new time. ``results_of``: previous claim -> the ids of its guesses that the model was
     asked about. A new wording of such a claim is an answer, so it is never "nothing changed". ``lost_texts``: the exact
-    words of claims whose record is lost."""
+    words of claims whose record is lost. ``self_texts``: Orion's words about themself that the model was shown; a new claim
+    may not copy them (self_context.borrowed)."""
     results_of = results_of or {}
     if candidates is None:
         candidates = [as_candidate(c) for c in previous]
@@ -267,6 +270,8 @@ def verify(
             concern, released = None, concern
         if len(cites) == 1 and concern is None and restates(text, texts[0]):
             return "restatement_only"
+        if self_texts and not any(old.claim_text == text for old in olds) and borrowed(text, self_texts, texts):
+            return "from_self"
         return UnderstandingClaimV1(
             claim_id=version_id, claim_text=text, citations=cites, concern_id=concern,
             expects=cand.expects, expect_by=cand.expect_by, ends_when=cand.ends_when,

@@ -2563,6 +2563,14 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expe
 
 **Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
 
+### Reading Self (step 9b)
+
+Switch: `UNDERSTANDING_READS_SELF_ENABLED` (ships off, until the first "Who am I now?" story is accepted). On, the model that writes the picture is also shown Orion's own words, whole: the current answer to "Who am I now?" (`self:definition`, the same row chat reads), up to 5 wants that were not dropped, and `page:juniper`. Code: `orion/understanding/self_context.py`.
+
+- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them is refused as `from_self`, unless an event it cites says those words. Understanding never writes Self.
+- **No answer, no section.** Without a current answer, or when it cannot be read, the prompt is exactly the old one. A page or wants that cannot be read are left out and named.
+- **What a run was shown:** its last event, `detail.self_shown` (row ids, how many wants, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `unread`). Never the words.
+
 ### Expecting
 
 After each new picture Orion says what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it came from. Design: `docs/superpowers/specs/2026-12-24-expecting-loop-design.md`. Switch: `UNDERSTANDING_EXPECTING_ENABLED` (ships on).

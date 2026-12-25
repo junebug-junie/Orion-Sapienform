@@ -646,6 +646,7 @@ class Runtime:
             self._sync_session()
             log(f"session ended lease={ls.lease_id} reason=runtime_restart (was {prev} before the restart)")
             self._publish_session_ended(ls, prev)
+        self.roam.close_cut_roam()
 
     def arm_session(self, *, who: object, minutes: int, moves: int, i_am_present: bool) -> dict:
         """Control-socket op "arm": mint a lease in pending_rc_proof. It goes live only on the RC proof."""

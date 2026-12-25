@@ -30,7 +30,7 @@ import threading
 import uuid
 from collections import deque
 from dataclasses import dataclass, field, replace
-from datetime import timezone
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, get_args
 
 from pydantic import ValidationError
@@ -40,7 +40,7 @@ from app.bus import decode_action_request, envelope_json
 from app.motion_gate import TELEMETRY_FRESH_S, MotionRequest
 from app.serial_protocol import MAX_TTL_MS, MotorAck, MotorNak, Telemetry, format_motor_v2, format_stop
 from app.session import (
-    REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_CLOSED, Lease, _flag, clean_who, new_window_lease,
+    ENDED_BY_OPERATOR, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_CLOSED, Lease, _flag, clean_who, new_window_lease,
 )
 from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1
@@ -114,6 +114,10 @@ _LEASE_END_TO_ROAM_END = {
 
 def log(msg: str) -> None:
     print(f"body-runtime {msg}", flush=True)
+
+
+def _utc(at: datetime) -> datetime:
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 @dataclass(frozen=True)
@@ -550,6 +554,7 @@ class RoamDriver:
         self._had_window = False
         self._deaf_since: Optional[float] = None
         self._talk: Optional[threading.Thread] = None
+        self._shown_move: Optional[str] = None   # the single move or jog the last status line was sent for
 
     # ------------------------------------------------------------- small facts
     @property
@@ -638,14 +643,30 @@ class RoamDriver:
                             "paces": {name: p.speed(name) for name in ROAM_PACE_ORDER}}
 
     def close_window(self) -> Answer:
+        """End whatever lease is open: the roam window, else the session armed at the car (live, or still
+        waiting for its stick proof). It only ever stops things."""
         ls = self.window()
         if ls is None:
-            return False, "no_window", {}
+            return self._close_session()
         roam = self.run.roam_id if self.run is not None else None
         self.rt.end_session(WINDOW_CLOSED)   # ends the roam too (on_lease_ended)
         if self.rt.pending is not None:
             self.rt._finish("failed", "window_closed")
         return True, None, {"lease_id": ls.lease_id, "roam_ended": roam}
+
+    def _close_session(self) -> Answer:
+        rt, ls = self.rt, self.rt.lease
+        if ls is None or not ls.armed:
+            return False, "no_window", {}
+        if rt.tracker.link_open:
+            rt._send(format_stop())   # motors first
+        # The lease ends before the move in flight is finished, so its reason is the operator's and not
+        # trouble:failed. When the stop line found the port gone, the lease already ended link_lost.
+        rt.end_session(ENDED_BY_OPERATOR)
+        if rt.pending is not None:
+            rt._finish("failed", "session_ended_by_operator")
+        log(f"session at the car ended from the panel lease={ls.lease_id} reason={ls.ended_reason}")
+        return True, None, {"lease_id": ls.lease_id, "roam_ended": None, "ended_reason": ls.ended_reason}
 
     def on_lease_ended(self, reason: str) -> None:
         """Called by Runtime.end_session for every lease end. A roam does not outlive its window."""
@@ -710,10 +731,11 @@ class RoamDriver:
         self.window().orion_hold = None   # she is driving again: Orion's moves and roam starts are free
         return True, None, {"action_id": action_id}
 
-    def label(self, action_id: str, label: str, by: object) -> Answer:
+    def label(self, action_id: str, label: str, by: object, at: datetime) -> Answer:
         """Juniper's label for a move that already ended. The Pi sends the move's last outcome row
         again with the label on it, under a new outbox id. sql-writer folds it into the same
-        embodied_action row and fills human_label there when it was empty."""
+        embodied_action row. at is when she asked: every label copies the same observed_at, so this is the
+        only fact that says which of two labels came later."""
         rows = [(eid, body) for eid, body in self.rt.store.outcome_rows(action_id)
                 if not eid.endswith("-witness") and "-label-" not in eid]
         if not rows:
@@ -722,7 +744,8 @@ class RoamDriver:
         final = [p for p in payloads if p.get("status") in TERMINAL_STATUSES]
         if not final:
             return False, "action_in_flight", {}
-        data = dict(final[-1], human_label=label, label_by=clean_who(by), traverse_acts=None, retry_after_s=None)
+        data = dict(final[-1], human_label=label, label_by=clean_who(by), labelled_at=_utc(at),
+                    traverse_acts=None, retry_after_s=None)
         try:
             out = PhysicalBodyOutcomeV1.model_validate(data)
         except ValidationError as exc:
@@ -811,6 +834,10 @@ class RoamDriver:
                        uno_session=tr.hello.session,
                        seg=Segment(seq_no=0, start_wall=wall, start_mono=now, last_mono=now))
         self.ended = None
+        try:
+            rt.store.save_open_roam(self._open_record(self.run, 0, wall))
+        except Exception as exc:  # noqa: BLE001 - the roam runs; only a restart during it would go unrecorded
+            log(f"open roam NOT saved roam_id={roam_id}: {exc!r}")
         tr.active = ActiveCommand(ROAM_SOURCE, roam_id, started_by, correlation_id)
         if rt.retina is not None:
             rt.retina.take_shift()   # shift from before the start is not this roam's
@@ -910,7 +937,11 @@ class RoamDriver:
             self._tick_run(r)
         now = self.rt.mono()
         has_window = self.window() is not None
-        if has_window and now - self._last_status >= STATUS_EVERY_S:
+        pd = self.rt.pending
+        move = None if pd is None else pd.req.action_id
+        moved, self._shown_move = move != self._shown_move, move
+        # A jog or single move that began or ended is a change in what the motors are told: say it at once.
+        if has_window and (moved or now - self._last_status >= STATUS_EVERY_S):
             self.publish_status()
         elif self._had_window and not has_window:
             self.publish_status()         # one last line: the window is gone
@@ -1096,20 +1127,73 @@ class RoamDriver:
                 segment_id=segment_id, roam_id=r.roam_id, lease_id=r.lease_id, seq_no=seg.seq_no,
                 started_by=r.started_by, intent=r.intent, why=r.why, correlation_id=r.correlation_id,
                 started_at=_ts(seg.start_wall), ended_at=_ts(seg.start_wall + dur), uno_session=r.uno_session,
-                speed_ceiling=int(rt.lease.speed_ceiling or ROAM_DEFAULT_CEILING) if rt.lease is not None
-                else ROAM_DEFAULT_CEILING,
+                speed_ceiling=self._ceiling(),
                 trace=seg.trace[:ROAM_TRACE_MAX_SAMPLES], events=seg.events[:200],
                 driven_share=round(min(1.0, seg.on_s / dur), 3) if dur > 0 else 0.0,
                 shift_px_total=round(seg.shift_total, 2), stuck_count=seg.stuck_count, escapes=seg.escapes,
                 decision_ids=list(seg.decision_ids), roam_ended_reason=ended_reason)
             event_id = f"pbr-{segment_id}"
-            rt.store.enqueue(event_id, ROAM_SEGMENT_CHANNEL,
-                             envelope_json(row, event_id=event_id, node=rt.tracker.node,
-                                           correlation_id=r.correlation_id),
-                             needs_ack=rt.require_ack, now=rt.wall())
+            # The last segment clears the open roam record; any other moves it to the next segment.
+            rt.store.enqueue_segment(
+                event_id, ROAM_SEGMENT_CHANNEL,
+                envelope_json(row, event_id=event_id, node=rt.tracker.node, correlation_id=r.correlation_id),
+                needs_ack=rt.require_ack, now=rt.wall(),
+                open_roam=None if ended_reason is not None
+                else self._open_record(r, seg.seq_no + 1, seg.start_wall + dur))
             r.segments_stored += 1
         except Exception as exc:  # noqa: BLE001 - the roam ends either way; say the row is missing
             log(f"roam segment NOT queued segment_id={segment_id} reason={ended_reason}: {exc!r}")
+            if ended_reason is not None:
+                # The roam did end, for another reason than a restart. The next start must not say otherwise.
+                try:
+                    rt.store.save_open_roam(None)
+                except Exception as exc2:  # noqa: BLE001
+                    log(f"open roam NOT cleared roam_id={r.roam_id}: {exc2!r}")
+
+    # ---------------------------------------------------- a roam cut by a restart
+    def _ceiling(self) -> int:
+        ls = self.rt.lease
+        return int(ls.speed_ceiling or ROAM_DEFAULT_CEILING) if ls is not None else ROAM_DEFAULT_CEILING
+
+    def _open_record(self, r: Run, seq_no: int, segment_start_wall: float) -> str:
+        """Just enough to close this roam after a crash. seq_no and the time name the segment that is not
+        stored yet. An intent set in the middle of a segment is kept from the next segment on."""
+        return json.dumps(dict(
+            roam_id=r.roam_id, lease_id=r.lease_id, seq_no=seq_no, started_by=r.started_by, intent=r.intent,
+            why=r.why, correlation_id=r.correlation_id, uno_session=r.uno_session,
+            speed_ceiling=self._ceiling(), segment_start_wall=segment_start_wall))
+
+    def close_cut_roam(self) -> None:
+        """Called once at start. The process before this one died in the middle of a roam (a clean stop
+        ends the roam itself), so its last segment was never written. Queue one that says so: nothing in it
+        is claimed about what the car did after the last stored moment. Queued and cleared in one
+        transaction, and its id is the id the lost segment would have had, so it can go out only once."""
+        rt = self.rt
+        try:
+            raw = rt.store.open_roam()
+            if raw is None:
+                return
+            try:
+                rec = json.loads(raw)
+                last_known = _ts(float(rec.pop("segment_start_wall")))
+                segment_id = f"{rec['roam_id']}-{int(rec['seq_no']):04d}"
+                row = PhysicalBodyRoamSegmentV1(
+                    segment_id=segment_id, started_at=last_known, ended_at=last_known, trace=[],
+                    events=[[0, "end_not_observed", f"the runtime restarted during the roam; last known "
+                             f"{last_known.isoformat()}, noticed {_ts(rt.wall()).isoformat()}"]],
+                    driven_share=0.0, shift_px_total=0.0, roam_ended_reason="runtime_restart", **rec)
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError) as exc:
+                log(f"open roam record unreadable, dropped: {exc!r}")
+                rt.store.save_open_roam(None)
+                return
+            event_id = f"pbr-{segment_id}"
+            new = rt.store.enqueue_segment(
+                event_id, ROAM_SEGMENT_CHANNEL,
+                envelope_json(row, event_id=event_id, node=rt.tracker.node, correlation_id=row.correlation_id),
+                needs_ack=rt.require_ack, now=rt.wall(), open_roam=None)
+            log(f"roam cut by a restart closed roam_id={row.roam_id} segment_id={segment_id} queued={new}")
+        except Exception as exc:  # noqa: BLE001 - the daemon must start; the record stays for the next start
+            log(f"roam cut by a restart NOT closed: {exc!r}")
 
     # ------------------------------------------------------------------ status
     def status(self, *, request_id: Optional[str] = None, accepted: Optional[bool] = None,
@@ -1140,6 +1224,9 @@ class RoamDriver:
                     expires_at=_ts(r.steer.expires_wall), decision_id=r.steer.decision_id)
         elif shown is not None:
             data.update(phase="ended", ended_reason=e.reason)
+        if r is None and rt.pending is not None:
+            # No roam, but a jog or a single move is in flight: the motors were told its speeds.
+            data.update(left=rt.pending.req.left, right=rt.pending.req.right)
         return PhysicalBodyRoamStatusV1(**data)
 
     def publish_status(self, *, correlation_id: Optional[str] = None, **answer: Any) -> PhysicalBodyRoamStatusV1:
@@ -1179,8 +1266,7 @@ class RoamDriver:
             self.publish_status(correlation_id=corr, request_id=rid, accepted=False, refuse_reason=STOPPED_FIRST)
 
     def _stale(self, requested_at) -> bool:
-        asked = requested_at if requested_at.tzinfo else requested_at.replace(tzinfo=timezone.utc)
-        return abs(self.rt.wall() - asked.timestamp()) > REQUEST_MAX_AGE_S
+        return abs(self.rt.wall() - _utc(requested_at).timestamp()) > REQUEST_MAX_AGE_S
 
     def handle_operator(self, raw: object) -> Optional[PhysicalBodyOperatorReplyV1]:
         """One PhysicalBodyOperatorRequestV1, on the control loop. Returns the reply it published, or
@@ -1215,7 +1301,7 @@ class RoamDriver:
         elif req.op == "jog":
             ok, why, detail = self.jog(req.who, req.left, req.right, req.duration_ms)
         elif req.op == "label":
-            ok, why, detail = self.label(req.action_id, req.label, req.who)
+            ok, why, detail = self.label(req.action_id, req.label, req.who, req.requested_at)
         else:
             ans = self.talk(req)
             if ans is None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 
 import pytest
 
@@ -1272,3 +1273,215 @@ def test_nav_link_counts_each_frame_once_and_keeps_the_last_good_answer(rig):
     assert link.nav_wanted is True
     rig.operator("close_window")
     assert link.nav_wanted is False
+
+
+# ------------------------------------------------------------------ a roam cut by a restart
+def crash(sim_exe, path, seconds: float):
+    """A roam runs, then the process dies: no shutdown, no last segment. Returns (roam_id, lease_id)."""
+    r = Rig(sim_exe, store=BodyStore(path))
+    try:
+        lease_id = r.open_window(speed_ceiling=180)
+        roam_id = r.start_roam(lease_id, chooser="orion", intent="find the door", why="I heard it open")
+        r.run(seconds)
+        assert r.rt.roam.active
+        assert all(s["roam_ended_reason"] is None for s in r.segments())
+        r.store.close()
+    finally:
+        r.kill()
+    return roam_id, lease_id
+
+
+def outbox_segments(store) -> list[dict]:
+    rows = store._db.execute("SELECT body FROM outbox WHERE channel = ? ORDER BY id",
+                             (roam_mod.ROAM_SEGMENT_CHANNEL,)).fetchall()
+    return [json.loads(b)["payload"] for (b,) in rows]
+
+
+@pytest.mark.parametrize("seconds,seq_no", [(2.0, 0), (32.0, 1)])
+def test_a_roam_cut_by_a_crash_is_closed_once_at_the_next_start(sim_exe, tmp_path, seconds, seq_no):
+    path = tmp_path / "body.sqlite"
+    roam_id, lease_id = crash(sim_exe, path, seconds)
+    for start in range(3):                       # the daemon starts three times
+        r = Rig(sim_exe, store=BodyStore(path), require_durable_ack=True)
+        try:
+            closing = [s for s in outbox_segments(r.store) if s["roam_ended_reason"]]
+            assert len(closing) == 1, f"start {start}: one ending, never two"
+            seg = closing[0]
+            PhysicalBodyRoamSegmentV1.model_validate(seg)
+            assert r.store.open_roam() is None
+            assert r.store.is_acked(f"pbr-{seg['segment_id']}") is False, "it waits for its durable ack"
+            assert (seg["roam_id"], seg["lease_id"], seg["seq_no"]) == (roam_id, lease_id, seq_no)
+            assert seg["segment_id"] == f"{roam_id}-{seq_no:04d}" and seg["roam_ended_reason"] == "runtime_restart"
+            assert (seg["started_by"], seg["intent"], seg["why"]) == ("orion", "find the door", "I heard it open")
+            assert seg["speed_ceiling"] == 180 and seg["uno_session"]
+            assert seg["trace"] == [] and seg["driven_share"] == 0.0 and seg["shift_px_total"] == 0.0
+            assert seg["started_at"] == seg["ended_at"], "no time is claimed after the last stored moment"
+            assert [e[1] for e in seg["events"]] == ["end_not_observed"]
+            if seq_no:
+                before = [s for s in outbox_segments(r.store) if s["seq_no"] == seq_no - 1]
+                assert before[0]["ended_at"] == seg["started_at"], "it follows the last stored segment"
+            r.store.close()
+        finally:
+            r.kill()
+
+
+def test_a_crash_between_queueing_and_clearing_leaves_the_roam_open_and_queues_it_once(sim_exe, tmp_path, monkeypatch):
+    path = tmp_path / "body.sqlite"
+    crash(sim_exe, path, 1.0)
+    real = BodyStore._set_open_roam
+
+    def dies(self, record):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(BodyStore, "_set_open_roam", dies)
+    r = Rig(sim_exe, store=BodyStore(path))      # the daemon still starts
+    try:
+        assert outbox_segments(r.store) == [] and r.store.open_roam() is not None, "both or neither"
+        r.store.close()
+    finally:
+        r.kill()
+    monkeypatch.setattr(BodyStore, "_set_open_roam", real)
+    r = Rig(sim_exe, store=BodyStore(path))
+    try:
+        assert len(outbox_segments(r.store)) == 1 and r.store.open_roam() is None
+    finally:
+        r.kill()
+
+
+@pytest.mark.parametrize("how", ["stop", "shutdown"])
+def test_a_roam_that_ended_normally_is_not_closed_again(sim_exe, tmp_path, how):
+    path = tmp_path / "body.sqlite"
+    r = Rig(sim_exe, store=BodyStore(path))
+    try:
+        r.start_roam()
+        r.run(1.0)
+        assert r.store.open_roam() is not None
+        r.operator("stop") if how == "stop" else r.rt.shutdown()
+        assert r.store.open_roam() is None
+        ended = outbox_segments(r.store)
+        r.store.close()
+    finally:
+        r.kill()
+    r = Rig(sim_exe, store=BodyStore(path))
+    try:
+        assert outbox_segments(r.store) == ended and len(ended) == 1
+    finally:
+        r.kill()
+
+
+def test_an_ending_that_could_not_be_queued_is_not_called_a_restart_later(rig, monkeypatch):
+    rig.start_roam()
+    rig.run(1.0)
+
+    def full(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rig.store, "enqueue_segment", full)
+    assert rig.operator("stop")["ok"]
+    assert rig.store.open_roam() is None
+
+
+def test_an_unreadable_open_roam_record_does_not_stop_the_daemon(sim_exe, tmp_path):
+    store = BodyStore(tmp_path / "body.sqlite")
+    store.save_open_roam('{"roam_id": "roam-1"}')
+    r = Rig(sim_exe, store=store)
+    try:
+        r.boot()
+        assert store.open_roam() is None and outbox_segments(store) == []
+    finally:
+        r.kill()
+
+
+def test_the_open_roam_is_written_once_at_the_start_and_once_per_segment(rig, monkeypatch):
+    writes = []
+    real = BodyStore._set_open_roam
+    monkeypatch.setattr(BodyStore, "_set_open_roam", lambda self, rec: (writes.append(rec), real(self, rec))[1])
+    rig.start_roam()
+    rig.run(65.0)
+    assert rig.rt.roam.active and len(writes) == 1 + len(rig.segments()) == 3
+
+
+# ------------------------------------------------------------------ what the motors were last told
+def test_status_shows_the_speeds_of_a_jog_and_of_a_single_move(rig):
+    lease_id = rig.open_window()
+    n = len(rig.statuses())
+    assert rig.operator("jog", left=140, right=-120, duration_ms=600)["ok"]
+    rig.run(0.1)
+    st = rig.statuses()[n]
+    assert (st["left"], st["right"], st["phase"]) == (140, -120, "idle"), "said at once, not at the next second"
+    assert (rig.rt.roam.status().left, rig.rt.roam.status().right) == (140, -120)
+    rig.run(1.2)
+    assert rig.rt.pending is None and (rig.statuses()[-1]["left"], rig.statuses()[-1]["right"]) == (0, 0)
+    assert rig.ask(lease_id)[0] == "admitted"
+    rig.run(0.1)
+    assert (rig.statuses()[-1]["left"], rig.statuses()[-1]["right"]) == (110, 110)
+
+
+# ------------------------------------------------------------------ labels, close, repeated stop
+def test_a_label_carries_the_time_juniper_asked_for_it(rig):
+    rig.open_window()
+    action_id = rig.operator("jog", left=150, right=150, duration_ms=300)["action_id"]
+    rig.finish_move()
+    # The second request was made first and arrives last.
+    assert rig.operator("label", action_id=action_id, label="moved")["ok"]
+    asked = rig.clock.wall()
+    assert rig.operator("label", action_id=action_id, label="not_moved", age_s=30.0)["ok"]
+    outs = rig.outcomes(action_id)
+    a, b = outs[-2:]
+    assert (a["human_label"], b["human_label"]) == ("moved", "not_moved") and a["observed_at"] == b["observed_at"]
+    ta, tb = (datetime.fromisoformat(o["labelled_at"]) for o in (a, b))
+    assert ta.timestamp() == pytest.approx(asked) and (ta - tb).total_seconds() == pytest.approx(30.0)
+    # An outcome with no label does not name the field: a reader built before it still accepts the row.
+    assert all("labelled_at" not in o for o in outs[:-2])
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_close_window_ends_a_session_armed_at_the_car(rig, live):
+    if live:
+        ls = rig.go_live()
+        assert rig.ask(ls.lease_id)[0] == "admitted"
+        rig.run(0.1)
+    else:
+        rig.boot()
+        rig.arm()
+        ls = rig.rt.lease
+        assert ls.status == "pending_rc_proof"
+    n = len(rig.tr.raw_written)
+    seen = []
+    real = rig.rt.end_session
+    rig.rt.end_session = lambda reason: (seen.append(rig.tr.raw_written[n:]), real(reason))[1]
+    rep = rig.operator("close_window")
+    assert rep["ok"] and rep["lease_id"] == ls.lease_id and rep["detail"]["ended_reason"] == "ended_by_operator"
+    assert seen[0] == ["stop"], "the motors stop before the lease ends"
+    assert ls.status == "ended" and ls.ended_reason == "ended_by_operator" and rig.rt.pending is None
+    rows = rig.session_ended_rows()
+    assert len(rows) == 1 and rows[0]["change_to"] == "ended_by_operator"
+    lines = len(rig.motor_lines())
+    rig.run(1.0)
+    assert len(rig.motor_lines()) == lines and rig.rt.tracker.telemetry.mode == "stop"
+    assert rig.operator("close_window")["reason"] == "no_window"
+
+
+def test_close_window_with_no_lease_is_no_window(rig):
+    rig.boot()
+    rep = rig.operator("close_window")
+    assert rep["ok"] is False and rep["reason"] == "no_window"
+
+
+def test_a_stop_repeated_under_one_request_id_is_harmless(rig):
+    """The panel sends STOP every 0.5 s until it is answered. Each copy: one more reply, one more stop line."""
+    rig.start_roam()
+    rig.run(1.0)
+    wire = rig.operator_wire("stop", request_id="op-stop-1")
+    n = len(rig.tr.raw_written)
+    for _ in range(3):
+        rig.rt.roam.inbox.put("operator", wire)
+    rig.run(0.05)
+    rig.rt.roam.inbox.put("operator", wire)      # one more, later
+    rig.run(0.05)
+    reps = [x for x in rig.replies() if x["request_id"] == "op-stop-1"]
+    assert len(reps) == 4 and all(x["ok"] for x in reps)
+    # The first writes two (the roam's own end, then STOP is STOP); every copy after it writes one.
+    assert rig.tr.raw_written[n:] == ["stop"] * 5
+    assert rig.rt.lease.status == "live", "the window stays open"
+    assert_ended(rig, "stopped_by_juniper")

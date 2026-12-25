@@ -34,13 +34,18 @@ def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id:
         corr = uuid.UUID(correlation_id) if correlation_id else uuid.uuid5(_NS, "corr:" + event_id)
     except ValueError:
         corr = uuid.uuid5(_NS, "corr:" + str(correlation_id))
+    payload = model.model_dump(mode="json")
+    if payload.get("labelled_at", "") is None:
+        # The outcome readers forbid unknown fields. A null here would make every outcome unreadable to a
+        # reader built before the field existed, so only a row that carries a label time names it.
+        del payload["labelled_at"]
     env = BaseEnvelope(
         id=uuid.uuid5(_NS, event_id),
         correlation_id=corr,
         kind=getattr(model, "kind"),
         source=ServiceRef(name="orion-body-runtime", node=node),
         trace={OUTBOX_TRACE_KEY: event_id},
-        payload=model.model_dump(mode="json"),
+        payload=payload,
     )
     return env.model_dump_json(by_alias=True)
 

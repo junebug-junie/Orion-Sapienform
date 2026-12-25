@@ -32,7 +32,7 @@ Nothing changes on the car until this is merged, deployed and flashed. None of i
 - Speeds are real: 110, 150 and 200 of 255, where the old moves used 40. The firmware allows 255 (was 120). Full remote stick gives 180 (was 120).
 - She can stop it with the remote, with STOP, or by closing the window. After the remote or STOP, Orion cannot drive again until she starts a roam, jogs the car, or opens a new window.
 - She can jog the car by hand from the panel and label any move afterwards.
-- Every stretch of roaming of at most 30 s is stored with what the motors were told and what the camera saw.
+- Every stretch of roaming of at most 30 s is stored with what the motors were told and what the camera saw. If the runtime crashes in the middle of a roam, the stretch it was in (up to 30 s) is lost, and the next start stores an ending that says it was not seen.
 
 ## What this does not do
 
@@ -64,7 +64,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 ## Architecture touched
 
 - `firmware/orion-body-uno`: speed cap and RC scale only. Protocol lines unchanged.
-- `services/orion-body-runtime`: new `app/roam.py` (window ops, inbox, reflex, driver), `app/talk_once.py`; `runtime.py` wires one roam tick per loop step and the window branch of Orion's admission; `session.py` gets the window lease; `motion_gate.py` and `serial_protocol.py` take the firmware's cap; `store.py` keeps learned pace floors; `bus.py` listeners report whether they are subscribed.
+- `services/orion-body-runtime`: new `app/roam.py` (window ops, inbox, reflex, driver), `app/talk_once.py`; `runtime.py` wires one roam tick per loop step and the window branch of Orion's admission; `session.py` gets the window lease; `motion_gate.py` and `serial_protocol.py` take the firmware's cap; `store.py` keeps learned pace floors and the one record of a running roam; `bus.py` listeners report whether they are subscribed.
 - `services/orion-vision-retina`: new `app/floor_nav.py`; `body_ring.py` runs it per frame and serves two routes; compose publishes port 8733 on the Tailscale address.
 - Shared: `orion/schemas/physical_body_roam.py`, `orion/bus/channels.yaml`, `orion/schemas/registry.py`, `orion/embodiment/body_motion_table.py`, `orion/body_atlas/physical_body_declared.py` (expected firmware v2.1).
 
@@ -86,7 +86,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 - Removed: none.
 - Renamed: none.
 - Behavior changed: move table `low` 40 to 110, `medium` 60 to 150 (on a v2.0 Uno `medium` is refused, not cut). In a roam window Orion's single moves need no stick freshness and wait 1 s between moves. New refusal words: `above_speed_ceiling`, `held_after_rc_takeover`, `held_after_stopped_by_juniper`, `stop_arrived_first`.
-- Compatibility notes: the hello line has no new token, so an older runtime still parses v2.1. The new runtime is safe on v2.0 firmware, only capped at 120. The review commits did not change the schema file, `channels.yaml` or the spec. `orion/embodiment/body_traverse.py` has no sentence for the two `held_after_*` words yet: Orion would see the bare word. That belongs to the mind-side pull request.
+- Compatibility notes: the hello line has no new token, so an older runtime still parses v2.1. The new runtime is safe on v2.0 firmware, only capped at 120. The first review commits did not change the schema files, `channels.yaml` or the spec. The later ones add `labelled_at` to `PhysicalBodyOutcomeV1` (optional, sent only on a label) and reword the STOP text in `channels.yaml` and the spec. A label sent to a sql-writer or Hub built before the field is refused as unknown, so sql-writer goes first (see Restart required). `orion/embodiment/body_traverse.py` has no sentence for the two `held_after_*` words yet: Orion would see the bare word. That belongs to the mind-side pull request.
 
 ## Env/config changes
 
@@ -102,7 +102,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 
 ```text
 cd services/orion-body-runtime && PYTHONPATH=<worktree> orion_dev/bin/python -m pytest -p no:cacheprovider tests -q
-  405 passed
+  419 passed   (last run with .venv/bin/python)
 cd services/orion-vision-retina && PYTHONPATH=<worktree> .venv/bin/python -m pytest -p no:cacheprovider \
     tests/test_floor_nav.py tests/test_body_ring.py tests/test_body_ring_pin.py tests/test_motion_witness.py \
     tests/test_body_frame_pointer_envelope.py -q
@@ -134,7 +134,29 @@ No image was built. Nothing ran on Hermes, the Pi or the car. UNVERIFIED there.
 
 ## Review findings fixed
 
-The `code-review` skill was not available in the review session or its subagent, so both passes were done by hand over `git diff origin/main...HEAD`.
+Added after Orion's round 1 on draft PR #5939 and a second look at this branch:
+
+- Finding: two labels for one move carried the same `observed_at`, so the store could not tell which came later.
+  - Fix: new optional field `labelled_at` on `PhysicalBodyOutcomeV1`, set to the time Juniper's request was made. It is left out of a message when it is empty, so a reader built before the field still accepts every unlabeled outcome.
+  - Evidence: `test_a_label_carries_the_time_juniper_asked_for_it`.
+- Finding: a roam cut by a daemon crash left no last segment, so the roam never became a memory.
+  - Fix: the Pi store keeps one small record of the running roam. The next start queues one closing segment (`runtime_restart`, empty trace, `driven_share` 0, event `end_not_observed`) and clears the record in the same transaction. It claims no time after the last stored moment.
+  - Evidence: `test_a_roam_cut_by_a_crash_is_closed_once_at_the_next_start` (crash in the first and in the second segment, three starts), `test_a_crash_between_queueing_and_clearing_leaves_the_roam_open_and_queues_it_once`, `test_a_roam_that_ended_normally_is_not_closed_again`, `test_an_ending_that_could_not_be_queued_is_not_called_a_restart_later`, `test_an_unreadable_open_roam_record_does_not_stop_the_daemon`, `test_the_open_roam_is_written_once_at_the_start_and_once_per_segment`.
+- Finding: the status said `left`/`right` 0 while a jog or a single move had the motors on.
+  - Fix: it reports that command's speeds while it is in flight, and a status goes out at once when one begins or ends.
+  - Evidence: `test_status_shows_the_speeds_of_a_jog_and_of_a_single_move`.
+- Finding: the panel button "End the session at the car" sends `close_window`, which answered `no_window` for a session armed at the car.
+  - Fix: with no window open, `close_window` stops the motors and ends that session (live or waiting for its stick proof) as `ended_by_operator`. No lease at all still answers `no_window`. `window close` on the Pi CLI does the same.
+  - Evidence: `test_close_window_ends_a_session_armed_at_the_car` (both states), `test_close_window_with_no_lease_is_no_window`.
+- Finding: the waiver line said it takes effect when a pull request merges.
+  - Fix: it takes effect only with Juniper's yes to the car-side deploy (same commit as on draft PR #5939).
+  - Evidence: `test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge`.
+- Checked: the panel now repeats STOP under one `request_id` until it is answered. Each copy adds one stop line and one reply and changes nothing else. A copy that arrives after Juniper started something new stops that too, which is the safe side.
+  - Evidence: `test_a_stop_repeated_under_one_request_id_is_harmless`.
+
+Mutation checks for this group: eleven single-line breaks, each turned at least one of these tests red. The files were restored and the suite is green.
+
+First review passes: the `code-review` skill was not available in the review session or its subagent, so both passes were done by hand over `git diff origin/main...HEAD`.
 
 - Finding: a STOP or close_window that failed validation (a field from a newer Hub), or whose handler raised, was dropped and the car kept driving.
   - Fix: such a request still ends the roam, ends a jog in flight and writes a stop line.
@@ -216,6 +238,6 @@ Roll back: close the window (instant), or set `ORION_BODY_ROAM_ENABLED=0` and re
 
 ## PR link
 
-Not opened. Branch: https://github.com/junebug-junie/Orion-Sapienform/tree/feat/body-free-roam
+Draft PR #5943: https://github.com/junebug-junie/Orion-Sapienform/pull/5943. Branch: https://github.com/junebug-junie/Orion-Sapienform/tree/feat/body-free-roam
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

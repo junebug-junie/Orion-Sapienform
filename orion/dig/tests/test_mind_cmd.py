@@ -189,6 +189,10 @@ def test_a_thread_shows_evidence_shared_sources_and_answers(out):
     assert 'Prime said: keep it, because "the runs stopped after the update" (2026-12-16 13:00Z)' in answered
 
 
+def test_a_guess_that_went_wrong_names_its_result_and_is_not_called_missing():
+    assert mind._evidence_lines({}, "miss-exp_1", {}) == ["    evidence: expectation_result:exp_1"]
+
+
 def test_evidence_that_cannot_be_read_is_not_missing_evidence(out):
     text = dig.cmd_thread(THREAD, out, Psql("exploration_finding"), get)
     assert text.startswith("COULD NOT READ the evidence: needs GRANT SELECT ON exploration_finding") and "not there" not in text

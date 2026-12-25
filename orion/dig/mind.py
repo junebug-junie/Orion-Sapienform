@@ -221,6 +221,8 @@ def _evidence(finding_ids: list[str], rows: Rows, unread: list[str]) -> Optional
 def _evidence_lines(found: Optional[dict[str, dict[str, Any]]], finding_id: str, words: Mapping[str, str]) -> list[str]:
     if found is None:
         return []
+    if finding_id.startswith("miss-"):  # a guess of Orion's that went wrong (orion/expecting/unexplained.py): no explorer found it
+        return [f"    evidence: expectation_result:{finding_id.removeprefix('miss-')}"]
     if finding_id not in found:
         return ["    evidence: the finding's own record is not there"]
     refs = found[finding_id]["evidence_refs"]

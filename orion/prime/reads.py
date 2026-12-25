@@ -66,6 +66,11 @@ def open_test_id() -> str:
     return json.loads(TEST_FILE.read_text())["test_id"]
 
 
+def test_is_open() -> bool:
+    """False once the test was closed by hand (``open`` in the file). orion-durable-runs then judges no win and makes no offer."""
+    return bool(json.loads(TEST_FILE.read_text())["open"])
+
+
 def expected_reads() -> list[str]:
     """What the pull request check says Prime reads, worked out from the example settings. The live list should be the same."""
     return json.loads(TEST_FILE.read_text())["prime_reads"]

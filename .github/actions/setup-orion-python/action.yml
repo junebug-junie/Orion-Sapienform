@@ -41,6 +41,8 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Fail the job if its steps leave files in the checkout
+      uses: ./.github/actions/clean-checkout-check
     - name: Set up Python ${{ inputs.python-version }}
       uses: actions/setup-python@v5
       with:

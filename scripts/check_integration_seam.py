@@ -30,7 +30,7 @@ What it detects (the spec's list, nothing more):
    cannot start to. ``unproven_acts`` (an actor with no live row yet) names a claimed actor, a date and a why;
    ``retired_acts`` (an organ's old actor: rows, but no code) names a date and a why. The live half in
    ``scripts/check_substrate_ladder_liveness.py`` reads both.
-8. every organ is in exactly one part of the mind in ``config/integration/mind_map.yaml``, or in its ``exempt_parts`` with a
+8. every organ is in exactly one part of the mind in ``config/mind_view/mind_map.yaml``, or in its ``exempt_parts`` with a
    reason, and everything that map names exists (``orion/integration/mind_map.py`` ``check_map``). The Mind view in Hub is
    drawn from that file, so an organ that is not placed would be missing from the picture.
 
@@ -96,7 +96,7 @@ class Inputs:
     base_ref: str = "origin/main"
     base_registry: Optional[Mapping[str, Any]] = None  # for listing NEW exemptions (reviewer read)
     notes: list[str] = field(default_factory=list)
-    mind: Optional[Mapping[str, Any]] = None  # config/integration/mind_map.yaml; gather() always reads it, None skips rule 8
+    mind: Optional[Mapping[str, Any]] = None  # config/mind_view/mind_map.yaml; gather() always reads it, None skips rule 8
     base_mind: Optional[Mapping[str, Any]] = None  # {} when the merge base has no map: then every exemption is new
     writers: Mapping[str, Any] = field(default_factory=dict)
     services: list[str] = field(default_factory=list)  # folders under services/

@@ -4092,7 +4092,7 @@ Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`)
 Mind (`static/mind.html`, `static/js/mind-view.js`) draws the same rows as the parts of the mind that made them. It lies over the
 sky in an iframe made on the first click, and the sky stops drawing while it shows. It only reads.
 
-- **The boxes, arrows and words come from `config/integration/mind_map.yaml`.** Nothing is typed into the page. To add or move an
+- **The boxes, arrows and words come from `config/mind_view/mind_map.yaml`.** Nothing is typed into the page. To add or move an
   organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two.
 - **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
   row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.

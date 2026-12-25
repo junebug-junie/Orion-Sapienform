@@ -20,6 +20,9 @@
 #   steps               only the turn: ten steps, each with its own channels and services.
 #   proposal            a design file. Only for a part that has no feed yet.
 #   note                what the lights in this box do not show.
+#
+# This file has its own folder, and holds retired_kinds itself, because only Hub needs it: config/integration/ is copied into
+# the images of services that carry Orion's work, and a changed box must not restart those.
 version: 1
 
 parts:
@@ -275,6 +278,11 @@ shared:
     "orion:debug:turn:dossier": A debug copy of a turn.
     "orion:cognition": Traces of every verb.
     "orion:grammar:event": Traces from every service. The service says whose it is.
+
+# kind -> {last, why}: nothing makes this kind any more. Its old rows still belong to its organ. Shown as retired, not as silent.
+retired_kinds:
+  reverie_chain: {last: 2026-11-24, why: "a reverie asks one question now; its adapter and reader are deleted"}
+  expectation_verdict: {last: 2026-11-24, why: "reveries stopped making expectations; its adapter and reader are deleted"}
 
 # organ -> why it is in no part. A disputed placement waits here.
 exempt_parts: {}

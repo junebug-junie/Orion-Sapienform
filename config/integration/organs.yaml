@@ -10,14 +10,11 @@
 #   * orion/grammar/act_links.py -- which organ an act belongs to (acts);
 #   * scripts/check_substrate_ladder_liveness.py -- the live half of the act rule (acts, unproven_acts);
 #   * scripts/report_integration_coverage.py (the live coverage report);
-#   * orion/dig/organs.py (`dig organs <date>`, the daily roundup in the day letter, integration patch 4);
-#   * orion/integration/mind_map.py -- the kinds each part of the Mind view draws (config/integration/mind_map.yaml).
+#   * orion/dig/organs.py (`dig organs <date>`, the daily roundup in the day letter, integration patch 4).
 #
 # Per organ:
 #   temporal_sources    TemporalSourceKind values this organ emits (each kind belongs to exactly one organ).
 #   exempt_emit         Required when temporal_sources is empty: why this organ does not emit yet.
-#   retired_sources     kind -> {last: YYYY-MM-DD, why}: a kind this organ no longer makes. It stays in temporal_sources,
-#                       because its old rows still belong here. The Mind view shows it as retired, not as silent.
 #   salience_magnitude  kind -> rule in orion/temporal_self/now.py MAGNITUDE_RULES. No rule: salience NULL.
 #   reads_now           The module that calls build_now / GET /temporal-self/now and records cites.
 #   exempt_read         Required when reads_now is null: why this organ does not read the now yet.
@@ -57,9 +54,6 @@ organs:
     # app/temporal_self_cue.py) and records its cites (#3499). The read holds the seed's refs (held=, #3783;
     # app/reverie.py seed_held_refs) so a question cites the shown experience its material is (rate finding, #3429).
     temporal_sources: [reverie_question, reverie_chain, expectation_verdict]
-    retired_sources:
-      reverie_chain: {last: 2026-11-24, why: "a reverie asks one question now; its adapter and reader are deleted"}
-      expectation_verdict: {last: 2026-11-24, why: "reveries stopped making expectations; its adapter and reader are deleted"}
     families: [thought.reverie]
     reads_now: services/orion-thought/app/temporal_self_cue.py
   painting:

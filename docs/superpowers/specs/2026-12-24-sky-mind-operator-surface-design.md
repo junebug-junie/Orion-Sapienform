@@ -138,12 +138,12 @@ Start with these. Each one only dims or sizes what is drawn. None adds numbers t
 
 Juniper's ask: new sessions must not let this go stale.
 
-- **One map file,** `config/integration/mind_map.yaml`. Per part: its name, its question, the organs in it, the channels and services whose steps belong to it, its direct readers (`read_by`), its joins to other parts, and the design it comes from. One list, `shared`, names the services that belong to no single part.
+- **One map file,** `config/mind_view/mind_map.yaml`. Per part: its name, its question, the organs in it, the channels and services whose steps belong to it, its direct readers (`read_by`), its joins to other parts, and the design it comes from. One list, `shared`, names the services that belong to no single part.
 - **Feeds are derived, not typed again.** A part's feeds are the kinds its organs declare in `organs.yaml`. Two things are typed, because nothing else holds them:
   - `kinds`: single kinds a part takes from an organ placed elsewhere. Attention, "the thought that won" and Acting are parts with no organ of their own. Proposed: "the thought that won" takes `attention_row`, Attention takes `attention_loop_raised`, `attention_loop_verdict` and `field_dominance_run`, all from metacognition, and Acting takes `action_outcome` from prediction. The organ's other kinds stay with the organ.
   - `tables`: feeds kept outside the sky table, such as `understanding_version`, and `grammar_acts` for Acting. Each names its time column. A row dated in the future does not count as happened: `prediction_weather_hourly` holds forecast hours up to two days ahead, and would otherwise read "running" with its writer dead. It uses `fetched_at`.
 - **The writing service is derived too.** It comes from `config/integration/postgres_table_writers.yaml`, by the feed's table. A kind that is written straight to the sky table has no such entry, so the map names its writer.
-- **Retired kinds** move from a comment in `organs.yaml` to a field, `retired_sources`, with a date and a reason, like `retired_acts`.
+- **Retired kinds** move from a comment in `organs.yaml` to a field in the map, `retired_kinds`, with a date and a reason, like `retired_acts`.
 - **CI fails when the map drifts.** `scripts/check_integration_seam.py` gets these rules:
   - every organ in `organs.yaml` is in exactly one part, or in `exempt_parts` with a reason. None fails, and two fails;
   - a kind is in exactly one part, and a kind a part takes must still be declared by an organ;
@@ -191,7 +191,7 @@ Not seen by the check: a part whose meaning changed while its organs stayed. Tha
 
 ## Proposed schema / API changes
 
-- **New file:** `config/integration/mind_map.yaml`, and a pure loader `orion/integration/mind_map.py`.
+- **New file:** `config/mind_view/mind_map.yaml`, and a pure loader `orion/integration/mind_map.py`.
 - **New read-only routes in Hub:**
   - `GET /api/mind-view/map`: the file as JSON.
   - `GET /api/mind-view/state`: per feed, the count of rows in its window, the newest row's time, the writer's last sighting, and the status. It carries its own `as_of`.
@@ -227,8 +227,9 @@ For Orion: this page draws their experience for someone else. It changes nothing
 
 ## As built, 2026-12-25
 
-Five things differ from the text above:
+Six things differ from the text above:
 
+- The map is `config/mind_view/mind_map.yaml`, and it holds the retired kinds itself (`retired_kinds`). `config/integration/` is copied into the images of four services that carry Orion's work, so a changed box would have restarted them.
 - The routes are `/api/mind-view/*` in `mind_view_routes.py`. `mind_routes.py` and `/api/mind/runs` already belong to Hub's Mind runs pages.
 - There is no typed `read_by`. A table's readers come from `reads` in `postgres_table_writers.yaml`, and Prime's catch-up counts as a reader of each kind in its `EPISODE_KINDS`. Without that, Replicants would read "in shadow" while Prime reads every one of their rows.
 - The page is its own file, `static/mind.html`, laid over the sky in an iframe. `templates/index.html` did not change.
@@ -237,7 +238,7 @@ Five things differ from the text above:
 
 ## Files likely to touch
 
-`config/integration/mind_map.yaml` (new), `config/integration/organs.yaml` (`retired_sources`), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_view_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
+`config/mind_view/mind_map.yaml` (new), `orion/integration/mind_map.py` (new), `scripts/check_integration_seam.py`, `tests/test_check_integration_seam.py`, `services/orion-hub/scripts/mind_view_routes.py` (new), `services/orion-hub/scripts/main.py`, `services/orion-hub/static/js/mind-view.js` (new), `services/orion-hub/static/inner-sky.html`, `services/orion-hub/static/js/inner-sky.js`, `services/orion-hub/templates/index.html`, `services/orion-hub/README.md`, `.agents/wiki/README.md`.
 
 ## Non-goals
 

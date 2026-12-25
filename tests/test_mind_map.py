@@ -1,4 +1,4 @@
-"""The Mind view's map (config/integration/mind_map.yaml) and its rules (orion/integration/mind_map.py): the repo's own
+"""The Mind view's map (config/mind_view/mind_map.yaml) and its rules (orion/integration/mind_map.py): the repo's own
 map is true, each way it can drift fails and names its fix, and a replay never hides a lost step."""
 
 from __future__ import annotations
@@ -67,6 +67,11 @@ def test_a_new_organ_fails_until_it_is_placed_or_exempt_with_a_reason(repo):
 def test_each_way_to_drift_fails(repo, change, says):
     change(repo["raw"]["parts"])
     assert any(says in e for e in errs(repo)), errs(repo)
+
+
+def test_a_retired_kind_must_be_real_and_dated(repo):
+    repo["raw"]["retired_kinds"] = {"no_such_kind": {"last": "2026-11-24", "why": "x"}}
+    assert len(errs(repo)) == 2 and "no organ declares" in errs(repo)[0] and "needs last" in errs(repo)[1]
 
 
 def test_a_join_to_nowhere_fails_and_a_turn_step_is_a_place(repo):

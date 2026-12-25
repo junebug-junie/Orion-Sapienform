@@ -33,7 +33,7 @@ def test_the_view_only_reads_and_only_the_mind_view_routes():
 
 def test_no_part_title_or_join_is_typed_into_the_page():
     """The map file is the only source, so a new organ shows up without touching this page."""
-    doc = yaml.safe_load((REPO / "config" / "integration" / "mind_map.yaml").read_text())
+    doc = yaml.safe_load((REPO / "config" / "mind_view" / "mind_map.yaml").read_text())
     for ident, part in doc["parts"].items():
         assert part["ask"] not in VIEW + PAGE, ident
         assert not re.search(rf"['\"]{re.escape(ident)}['\"]\s*:", VIEW), ident

@@ -1,4 +1,4 @@
-"""Orion's mind as a map: ``config/integration/mind_map.yaml``, its rules, and what the Mind view works out from rows.
+"""Orion's mind as a map: ``config/mind_view/mind_map.yaml``, its rules, and what the Mind view works out from rows.
 
 Pure functions, plus one cached file read. No database here: ``services/orion-hub/scripts/mind_view_routes.py`` reads the
 rows and hands them in. ``scripts/check_integration_seam.py`` rule 8 runs ``check_map`` in CI.
@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from orion.mind_atlas.normalize import is_door, normalize_node
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-MAP = "config/integration/mind_map.yaml"
+MAP = "config/mind_view/mind_map.yaml"
 ORGANS = "config/integration/organs.yaml"
 WRITERS = "config/integration/postgres_table_writers.yaml"
 SKY_TABLE = "temporal_self_event"
@@ -112,8 +112,7 @@ def build_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
     """Feeds are derived: an organ's kinds from organs.yaml, a table's writer from postgres_table_writers.yaml."""
     specs = organs.get("organs") or {}
     organ_of = {k: str(o) for o, s in specs.items() for k in (s or {}).get("temporal_sources") or []}
-    retired = {k: str((v or {}).get("last") or "") for s in specs.values()
-               for k, v in ((s or {}).get("retired_sources") or {}).items()}
+    retired = {k: str((v or {}).get("last") or "") for k, v in (raw.get("retired_kinds") or {}).items()}
     writer_of = table_writers(writers)
     taken = {k for s in (raw.get("parts") or {}).values() for k in (s or {}).get("kinds") or []}
     feeds: list[Feed] = []
@@ -269,13 +268,12 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
             errs.append(f"join {join[0]} -> {join[1]} is in {MAP} twice.")
         seen.add((join[0], join[1]))
 
-    for organ, spec in specs.items():
-        for kind, entry in ((spec or {}).get("retired_sources") or {}).items():
-            entry = entry if isinstance(entry, Mapping) else {}
-            if kind not in ((spec or {}).get("temporal_sources") or []):
-                errs.append(f"organ {organ!r}: retired source {kind!r} is not in its temporal_sources in {ORGANS}.")
-            if type(entry.get("last")) is not date or not _said(entry.get("why")):
-                errs.append(f"organ {organ!r}: retired source {kind!r} needs last: YYYY-MM-DD (unquoted) and a why.")
+    for kind, entry in (raw.get("retired_kinds") or {}).items():
+        entry = entry if isinstance(entry, Mapping) else {}
+        if kind not in organ_of:
+            errs.append(f"retired kind {kind!r} in {MAP} is a kind no organ declares in {ORGANS}.")
+        if type(entry.get("last")) is not date or not _said(entry.get("why")):
+            errs.append(f"retired kind {kind!r} in {MAP} needs last: YYYY-MM-DD (unquoted) and a why.")
     return errs
 
 

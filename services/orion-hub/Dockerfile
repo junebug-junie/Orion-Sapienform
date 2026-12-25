@@ -71,7 +71,7 @@ COPY config/field /app/config/field
 # Same COPY orion-durable-runs uses.
 COPY config/integration/organs.yaml /app/config/integration/organs.yaml
 # The Mind view (scripts/mind_view_routes.py): the map, and which service writes each table it draws.
-COPY config/integration/mind_map.yaml /app/config/integration/mind_map.yaml
+COPY config/mind_view/mind_map.yaml /app/config/mind_view/mind_map.yaml
 COPY config/integration/postgres_table_writers.yaml /app/config/integration/postgres_table_writers.yaml
 # Act-open helper (orion/grammar/output_used_families.py): hub.world_pulse_read and hub.retro_watch bet output_used
 # only when this file is in the image; without it they silently open artifact_produced.

@@ -1,6 +1,6 @@
 """Read-only feed for the Mind view (static/mind.html): Orion's mind as boxes, with stored rows as their lights.
 
-The boxes, arrows and words come from ``config/integration/mind_map.yaml``. The rules (what is running, where a bus step
+The boxes, arrows and words come from ``config/mind_view/mind_map.yaml``. The rules (what is running, where a bus step
 belongs) are in ``orion/integration/mind_map.py``. This module only reads rows and hands them over.
 
 * ``GET /api/mind-view/map`` -- the map.

@@ -572,11 +572,12 @@ def psql_rows(runner: SqlRunner, sql: str) -> list[dict[str, str]]:
         return []
     header = parsed[0]
     rows: list[dict[str, str]] = []
-    for raw in parsed[1:]:
+    for i, raw in enumerate(parsed[1:], start=1):
         if len(raw) < len(header):
-            clipped = ",".join(raw)[:160] or "(empty)"
+            src = lines[i] if i < len(lines) else ",".join(raw)
+            clipped = src[:160] or "(empty)"
             raise RuntimeError(f"short psql row: {clipped}")
-        rows.append({header[i]: raw[i] for i in range(len(header))})
+        rows.append({header[j]: raw[j] for j in range(len(header))})
     return rows
 
 

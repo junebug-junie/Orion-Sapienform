@@ -541,7 +541,9 @@ NONE_UNMATCHED = "(none)"
 
 
 def _unmatched_label(value: object) -> str:
-    return NONE_UNMATCHED if value is None else str(value)
+    if value is None:
+        return NONE_UNMATCHED
+    return value if isinstance(value, str) else str(value)
 
 
 def _sorted_unmatched(unmatched: dict) -> dict[str, list[str]]:

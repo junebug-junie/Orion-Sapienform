@@ -373,11 +373,37 @@ def test_gather_short_child_row_is_unread_and_build_does_not_see_none(tmp_path):
         assert all(isinstance(n, str) for n in names)
 
 
-def test_body_map_psql_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatch):
+def test_gather_run_csv_keeps_locale_warnings_off_the_child_read(tmp_path):
+    from orion.body_atlas.build import build_atlas
+    from orion.body_atlas.tests.test_build import NOW
+    from orion.body_atlas.tests.test_process_doers import CATALOG
+
+    class SplitSql(FakeSql):
+        def run(self, sql, flags):
+            raise AssertionError("live body map must read CSV through run_csv")
+
+        def run_csv(self, sql, flags):
+            stdout, code = FakeSql.run(self, sql, flags)
+            stderr = ""
+            if code == 0 and "child_run_ids" in sql:
+                stdout = stdout + "dream.carry,ghost.workflow,1\n"
+                stderr = "perl: warning: Setting locale failed.\n"
+            return stdout, stderr, code
+
+    body = S.gather_body(_root(tmp_path), CHANNELS, live=S.LiveReaders(sql=SplitSql()))
+    read = next(r for r in body.reads if "child_run_ids" in r.name)
+    assert read.status == "read"
+    procs = {p.name: p for p in body.processes}
+    assert ("ghost.workflow", 1) in procs["dream.carry"].children
+    assert all(p.name != "perl: warning: Setting locale failed." for p in body.processes)
+    atlas = build_atlas(CATALOG, None, now=NOW, body=body)
+    assert "ghost.workflow" in atlas.unmatched.get("observed_child_run", [])
+
+
+def _capture_psql(monkeypatch):
     import subprocess
 
     from orion.evals.model_replay import sandbox
-    from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
     seen: list[dict] = []
 
@@ -385,20 +411,39 @@ def test_body_map_psql_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatch):
         seen.append({"argv": list(argv), **kw})
         return subprocess.CompletedProcess(argv, 0, stdout="BEGIN\nn\n1\nROLLBACK\n", stderr="")
 
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
+    return seen
+
+
+def test_body_map_psql_docker_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatch):
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    seen = _capture_psql(monkeypatch)
     monkeypatch.setenv("LANG", "en_US.UTF-8")
     monkeypatch.delenv("LC_ALL", raising=False)
     monkeypatch.delenv("ORION_MESH_EDGE_PG_DSN", raising=False)
-    monkeypatch.setattr(sandbox.subprocess, "run", fake_run)
-    runner = ReadOnlyPsql()
-    assert hasattr(runner, "run_csv"), "body map needs a CSV read that keeps stderr out"
-    stdout, stderr, code = runner.run_csv("SELECT 1 AS n", ["--csv", "-q"])
-    assert code == 0
-    assert "1" in stdout
+    stdout, _stderr, code = ReadOnlyPsql().run_csv("SELECT 1 AS n", ["--csv", "-q"])
+    assert code == 0 and "1" in stdout
+    argv = seen[0]["argv"]
+    assert argv[:3] == ["docker", "exec", "-i"]
+    assert "LC_ALL=C.utf8" in argv
+    assert seen[0]["env"] is None
+
+
+def test_body_map_psql_tcp_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatch):
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    seen = _capture_psql(monkeypatch)
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    monkeypatch.delenv("LC_ALL", raising=False)
+    dsn = "postgresql://orion_readonly:unused@127.0.0.1:5432/conjourney"
+    stdout, _stderr, code = ReadOnlyPsql(dsn=dsn).run_csv("SELECT 1 AS n", ["--csv", "-q"])
+    assert code == 0 and "1" in stdout
     argv = seen[0]["argv"]
     env = seen[0]["env"]
-    docker_lc = any(a == "LC_ALL=C.utf8" or a.endswith("LC_ALL=C.utf8") for a in argv)
-    env_lc = bool(env) and env.get("LC_ALL") == "C.utf8"
-    assert docker_lc or env_lc
+    assert argv[0] == "psql" and "docker" not in argv
+    assert env["LC_ALL"] == "C.utf8"
+    assert env["LANG"] == "en_US.UTF-8"
 
 
 def test_scratch_rule_keeps_real_words():

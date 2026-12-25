@@ -22,7 +22,7 @@ from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, 
 
 from app import expecting_step
 from app.expecting_health import expecting_report
-from app.expecting_store import feeling_line
+from app.expecting_store import feeling_line, read_waiting
 from app.understanding_shadow import UnderstandingShadow, latest
 from app.understanding_store import read_picture
 from orion.expecting.score import WAKE_LINE
@@ -213,7 +213,7 @@ def test_no_seat_in_time_ends_the_run_and_never_holds_up_the_next_picture(monkey
     go(scenario)
 
 
-@pytest.mark.parametrize("when", ["while_the_model_answers", "after_it_was_placed"])
+@pytest.mark.parametrize("when", ["right_after_the_picture", "while_the_model_answers", "after_it_was_placed"])
 def test_killed_and_resumed_it_places_one_set(when):
     async def scenario(pool, saver, store, gpu, first, t):
         there = asyncio.Event()
@@ -226,6 +226,12 @@ def test_killed_and_resumed_it_places_one_set(when):
                 return await super().__call__(*args, **kwargs)
 
         class Dies(Prediction):
+            async def menu(self, at, words):
+                if when == "right_after_the_picture":
+                    there.set()
+                    await asyncio.Event().wait()
+                return await super().menu(at, words)
+
             async def place(self, got):
                 await super().place(got)
                 there.set()
@@ -240,8 +246,10 @@ def test_killed_and_resumed_it_places_one_set(when):
         before = await rows(pool, "SELECT * FROM mind_expectation ORDER BY expectation_id")
         assert len(before) == (4 if when == "after_it_was_placed" else 0)
 
+        assert (await counts(pool))["understanding_version"] == 1, "the picture was stored before the kill"
+
         # Asked again it would say something else. What was in the checkpoint is what stands.
-        alive = boot(pool, saver, store, gpu, Model(*answers) if when == "while_the_model_answers" else Model(), Prediction(pool))
+        alive = boot(pool, saver, store, gpu, Model() if when == "after_it_was_placed" else Model(*answers), Prediction(pool))
         assert (await drive_until_terminal(alive, store, FIRST))["terminal"] == "completed"
         after = await rows(pool, "SELECT * FROM mind_expectation ORDER BY expectation_id")
         assert len(after) == 4 and (after == before or not before) and (await counts(pool))["understanding_version"] == 1
@@ -320,6 +328,29 @@ def test_a_miss_nobody_answers_is_shown_twice_and_then_closed():
         got = await rows(pool, "SELECT shown_count, answer, reason FROM understanding_miss_answer ORDER BY answered_at")
         assert [(r["shown_count"], r["answer"]) for r in got] == [(1, "not_answered"), (2, "not_answered")] and "without a reason" in got[1]["reason"]
         assert await run(rt, store, "mind-understanding-4", "away:x", now_utc()) == "completed" and len(model.calls) == 3, "it is not shown a third time"
+        await rt.close()
+    go(scenario)
+
+
+def test_the_same_words_again_are_the_same_record():
+    """Dropped and written again, a claim gets a new id. Its guesses and their answers still belong to it."""
+    async def scenario(pool, saver, store, gpu, first, t):
+        rt, model, old = await first_picture(pool, saver, store, gpu, first, t)
+        await went_wrong(pool, "exp_a", old)
+        model.answers = [{"answers": [{"miss": "M1", "why": "She had asked about something else.", "answer": "dropped"}]}]
+        assert await run(rt, store, "mind-understanding-2", "expectation:exp_a", now_utc()) == "completed"
+        [answer] = await rows(pool, "SELECT answer FROM understanding_miss_answer")
+        assert answer["answer"] == "dropped" and [d["reason"] for d in (await rows(pool, "SELECT dropped_claims FROM understanding_miss"))[0]["dropped_claims"]] == ["contradicted"]
+        second = await add_turn(pool, "t2", at=now_utc())
+        model.answers = [{"claims": [claim()]}]
+        assert await run(rt, store, "mind-understanding-3", second, now_utc()) == "completed"
+        async with pool.connection() as conn:
+            _, [again] = await read_picture(conn)
+            assert again.claim_id != old and (await read_waiting(conn, [again], line=WAKE_LINE, now=now_utc()))[0] == [], "what was answered stays answered"
+        await went_wrong(pool, "exp_b", old, weight=-0.5)
+        async with pool.connection() as conn:
+            [[back], _] = await read_waiting(conn, [again], line=WAKE_LINE, now=now_utc())
+        assert (back.expectation_id, back.claim_id, back.root_claim_id, back.record) == ("exp_b", again.claim_id, old, pytest.approx(-1.4))
         await rt.close()
     go(scenario)
 

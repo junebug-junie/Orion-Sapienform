@@ -16,6 +16,10 @@ on:
       - 'services/orion-sql-db/manual_migration_understanding_v1.sql'
       - 'scripts/sql/2026-12-25_grant_orion_readonly_understanding_expecting.sql'
       - 'services/orion-sql-db/manual_migration_understanding_v2_expecting.sql'
+      - 'services/orion-sql-db/manual_migration_understanding_claim_text_idx_v1.sql'
+      # test_migrations_auto_apply: the pull must be able to run them.
+      - 'services/orion-sql-db/manual_migration_mind_expectation_v1.sql'
+      - 'orion/sql_migration_drift.py'
       - 'orion/temporal_self/now.py'
       - 'orion/integration/organs.py'
       - 'config/integration/organs.yaml'

@@ -360,8 +360,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 
 # Kinds one reader is not shown yet; every other reader of the now sees them.
-#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now, and it must see
-#              the same kinds of material on every day. So a kind that starts during the trial goes here too.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt showed curiosity's now, and it must see
+#              the same kinds of material on every day. So a kind that starts during the trial goes here too. All of them are the
+#              trial's to lift. Since Rev 11 the sitting is a story without curiosity's now, so the trial may not need this any more.
+#              scripts/post_self_now_gate_changes.py says to lift it when the trial passes, and once more if the issue closes first.
 #   play       its now goes into the game-comment prompt, and a guest can be the one playing: people's names stay out of it.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {

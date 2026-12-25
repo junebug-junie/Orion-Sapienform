@@ -94,6 +94,7 @@ Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They a
 - `orion/temporal_self/arcs.py`, `catchup.py`, `now.py`, `orion/understanding/evidence.py`, `orion/sky_trail/hops.py`, `orion/substrate/integration_rung_load.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: one line or two each, the lists of kinds
 - `orion/hub/turn_orchestrator.py`: no camera names in the brief of a game turn
 - `.github/workflows/orion-durable-runs-tests.yml`: two paths that start its tests
+- `config/orion_readonly_open_columns.txt`: the two columns PR #5941 added to `self_concept_history` (when and why Orion took an answer back). They tell no experiment arm. Without them a blind-check test fails on main and on every open pull request
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: one new read grant
 - tests beside them, and the README of `orion-durable-runs`
 
@@ -116,6 +117,8 @@ On a throwaway Postgres, after the last merge of feat/recognize-anyone:
 services/orion-durable-runs/tests/test_name_moments_postgres.py: 34 passed; before the last three tests, 61 with test_temporal_self_chronicle.py (told, cut, never told, corrected, withheld, taken back,
   tables missing, no grant, silent name)
 After merging main again on 2026-12-25: situation, temporal_self, understanding, ladder watch and grant tests: 1111 passed
+After the merge that brought in PRs #5931, #5934, #5938 and #5941: the same tests plus the mind map, seam, self-now and blind tests: 1772 passed and
+  1 failed; that one passes since the column list was fixed. Name moments, the chronicle and ref reads on a throwaway Postgres: 230 passed
 Before that: the chronicle's other tests and its neighbours in orion-durable-runs: 208 passed
 services/orion-sql-writer/tests/test_vision_belief.py: 27 passed
 orion/ neighbours (temporal_self, situational, sky_trail, understanding, schemas, integration, prime, hub, ...) and 10 root test

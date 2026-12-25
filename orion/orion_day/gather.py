@@ -63,6 +63,7 @@ from orion.cognition.chat_history_compactor.digest import stable_chat_compactor_
 from orion.cognition.compactor.index import build_compactor_index
 from orion.cognition.github_compactor.digest import stable_github_compactor_journal_entry_id
 from orion.dream.introspect_sql import H_COLS, HYPOTHESIS_BLIND_WHERE, NARRATIVE_WINDOW_SQL
+from orion.orion_day.juniper_chat import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
 from orion.orion_day.reminiscence_day import reminiscence_for_letter
 from orion.orion_day.temporal_core import render_temporal_core
 from orion.orion_day.whole_self import PRIME_DAY_SQL, SELF_DESCRIPTION_SQL, build_prime_day
@@ -220,27 +221,6 @@ ORDER BY occurred_at, event_id
 TEMPORAL_CORE_EVENTS_SQL = """
 SELECT event_id, source_kind, verdict, occurred_at, payload_json FROM temporal_self_event
 WHERE day_id = $1 AND event_id = ANY($2::text[]) AND ingested_at <= $3
-"""
-
-# Juniper's turns and Orion's unsolicited messages to her. created_at is UTC with no zone.
-# Only rows that are hers: Hub chat sources, or a NULL source sent from her browser (client_meta has
-# an origin; live 07-31..09-28). Not an agent's rpc ping (source 'hub') nor a Collapse Mirror block.
-# Not a game line either (game company patch 3, client_meta.source 'retro_commentary'): a line is said to whoever
-# holds the controller, often not her, and a 4-hour sitting can hold 30 of them; the sitting reaches the letter as
-# its play arc. A guest's chat-box turn (source 'retro_guest') never matches the source list.
-JUNIPER_CHAT_SOURCES = ["hub_orion", "hub_ws", "hub_http"]
-JUNIPER_CHAT_SQL = """
-SELECT id, correlation_id, created_at, prompt, response,
-       COALESCE((client_meta->>'unsolicited')::boolean, false) AS unsolicited
-FROM chat_history_log
-WHERE created_at >= ($1::timestamptz AT TIME ZONE 'UTC') AND created_at < ($2::timestamptz AT TIME ZONE 'UTC')
-  AND (
-    (COALESCE((client_meta->>'unsolicited')::boolean, false)
-     AND COALESCE(client_meta->>'source', '') <> 'retro_commentary')
-    OR (COALESCE(prompt, '') <> '' AND (source = ANY($3::text[])
-                                        OR (source IS NULL AND client_meta ? 'origin')))
-  )
-ORDER BY created_at, id
 """
 
 WALKWAY_DAY_STREAM = "walkway"

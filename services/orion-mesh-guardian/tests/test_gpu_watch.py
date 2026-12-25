@@ -295,6 +295,7 @@ async def test_stability_cycle_still_publishes_through_shared_path() -> None:
 
     service._check_bus_redis = nothing
     service._check_falkordb = nothing
+    service._check_bus_graph_damage = nothing
     await service.run_stability_checks(T0)
     assert [(c["service_id"], c["heartbeat_name"]) for c in cards] == [("s", "stability")]
 

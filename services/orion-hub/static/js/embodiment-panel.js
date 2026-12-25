@@ -15,6 +15,10 @@
   const NAV_MS = 1000;
   const PILL_MS = 30000;
   const CHAT_SYNC_MS = 2000;
+  // A read that has not answered by now is given up, so reads never pile up on the browser's few
+  // connections to the Hub and hold back a STOP. Her button presses have no such limit.
+  const READ_TIMEOUT_MS = 8000;
+  const CAMERA_TIMEOUT_MS = 5000;
   const TIMELINE_SPAN_MS = 60 * 60 * 1000; // the strip holds an hour; the view shows 15 minutes of it
   const TIMELINE_VIEW_MS = 15 * 60 * 1000;
   const CHAT_EVENT = 'orion-hub-chat-message';
@@ -370,8 +374,11 @@
   }
 
   // What she reads before a roam starts. Said plainly, every time.
-  function confirmStartText(intent, orionStopped) {
-    return (orionStopped ? 'Orion stopped the last roam. Start a new one anyway?\n\n' : 'Start a roam?\n\n')
+  function confirmStartText(intent, orionStopped, endUnreadable) {
+    const lead = orionStopped ? 'Orion stopped the last roam. Start a new one anyway?\n\n'
+      : endUnreadable ? 'The Hub could not read how the last roam ended, so it cannot tell whether Orion stopped it. Start a new one anyway?\n\n'
+      : 'Start a roam?\n\n';
+    return lead
       + 'What it is for: ' + intent + '\n\n'
       + 'No stop button is fitted on the car. The remote and the red STOP here are the stops.\n'
       + 'The camera cannot be trusted to see a drop. Block the stairs first.';
@@ -645,8 +652,24 @@
     // ---- calls
     function say(tone, text) { notice.dataset.tone = tone; notice.textContent = text; }
 
-    async function call(url, options) {
-      const resp = await root.fetch(url, options);
+    // fetch with a deadline. timeoutMs missing: no deadline (her button presses wait for the car).
+    async function fetchIn(url, options, timeoutMs) {
+      const Abort = root.AbortController;
+      if (!timeoutMs || typeof Abort !== 'function') return root.fetch(url, options);
+      const stopper = new Abort();
+      const timer = root.setTimeout(() => stopper.abort(), timeoutMs);
+      try {
+        return await root.fetch(url, Object.assign({}, options, {signal: stopper.signal}));
+      } catch (err) {
+        if (stopper.signal.aborted) throw new Error('no answer in ' + Math.round(timeoutMs / 1000) + ' s');
+        throw err;
+      } finally {
+        if (typeof root.clearTimeout === 'function') root.clearTimeout(timer);
+      }
+    }
+
+    async function call(url, options, timeoutMs) {
+      const resp = await fetchIn(url, options, timeoutMs);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         const detail = data && data.detail;
@@ -701,8 +724,9 @@
     function startRoam() {
       const what = intent.value.trim() || 'explore';
       const orionStopped = Boolean(state.overview && state.overview.orion_stopped_last_roam);
-      if (!root.confirm(confirmStartText(what, orionStopped))) return Promise.resolve(null);
-      return roam({op: 'start', intent: what, confirm_orion_stopped: orionStopped}, 'Start roam');
+      const endUnreadable = Boolean(state.overview && state.overview.last_roam_end_unreadable);
+      if (!root.confirm(confirmStartText(what, orionStopped, endUnreadable))) return Promise.resolve(null);
+      return roam({op: 'start', intent: what, confirm_orion_stopped: orionStopped || endUnreadable}, 'Start roam');
     }
 
     // ---- drawing
@@ -821,6 +845,7 @@
       if (!o) { roamLine.textContent = ''; return; }
       const lines = [];
       if (o.orion_stopped_last_roam) lines.push('Orion stopped the last roam.');
+      else if (o.last_roam_end_unreadable) lines.push('How the last roam ended could not be read, so whether Orion stopped it is not known.');
       else if (o.last_roam_end && o.last_roam_end.end) lines.push('The last roam ended because ' + (END_WORDS[o.last_roam_end.end.reason] || o.last_roam_end.end.reason) + ' (' + ageWords(ageOf(o.last_roam_end.end.at, now)) + ').');
       const s = o.roam && o.roam.status;
       if (roamRunning(o.roam) && s.intent) lines.push('Running now: "' + s.intent + '"' + (s.ends_at ? ', ' + spanWords(Math.max(0, (Date.parse(s.ends_at) - now) / 1000)) + ' left.' : '.'));
@@ -993,29 +1018,42 @@
     }
 
     // ---- reading
-    let readSeq = 0;
-    async function refresh() {
-      const seq = ++readSeq;
-      try {
-        const data = await call(API + '/overview', {cache: 'no-store'});
-        if (seq !== readSeq) return;
-        state.overview = data;
-        state.overviewError = null;
-      } catch (err) {
-        if (seq !== readSeq) return;
-        // An unknown state must not keep looking like the last known one.
-        state.overview = null;
-        state.overviewError = err.message;
-        if (pill) { pill.textContent = 'body ?'; pill.hidden = false; }
-      }
-      drawAll();
+    // One overview read at a time. A call that arrives while one is out asks for one more read after
+    // it and gets the same promise, so a slow Hub never has a pile of these waiting.
+    let readRun = null;
+    let readAgain = false;
+    function refresh() {
+      if (readRun) { readAgain = true; return readRun; }
+      readRun = (async () => {
+        do {
+          readAgain = false;
+          try {
+            state.overview = await call(API + '/overview', {cache: 'no-store'}, READ_TIMEOUT_MS);
+            state.overviewError = null;
+          } catch (err) {
+            // An unknown state must not keep looking like the last known one.
+            state.overview = null;
+            state.overviewError = err.message;
+            if (pill) { pill.textContent = 'body ?'; pill.hidden = false; }
+          }
+          drawAll();
+        } while (readAgain);
+      })().finally(() => { readRun = null; });
+      return readRun;
+    }
+    const poll = () => { if (!doc.hidden && !readRun) refresh(); };
+
+    let historyRun = null;
+    function loadHistory() {
+      if (!historyRun) historyRun = readHistory().finally(() => { historyRun = null; });
+      return historyRun;
     }
 
-    async function loadHistory() {
+    async function readHistory() {
       const [moves, decisions, places] = await Promise.all([
-        call(API + '/moves?limit=60', {cache: 'no-store'}).catch((err) => ({failed: err.message})),
-        call(API + '/decisions?limit=20', {cache: 'no-store'}).catch((err) => ({failed: err.message})),
-        call(API + '/places?limit=30', {cache: 'no-store'}).catch((err) => ({failed: err.message})),
+        call(API + '/moves?limit=60', {cache: 'no-store'}, READ_TIMEOUT_MS).catch((err) => ({failed: err.message})),
+        call(API + '/decisions?limit=20', {cache: 'no-store'}, READ_TIMEOUT_MS).catch((err) => ({failed: err.message})),
+        call(API + '/places?limit=30', {cache: 'no-store'}, READ_TIMEOUT_MS).catch((err) => ({failed: err.message})),
       ]);
       if (moves.failed) state.movesParts = {single_moves: {state: 'unreadable', reason: 'the Hub did not answer (' + moves.failed + ')'}, roam_segments: {state: 'unreadable', reason: 'the Hub did not answer'}};
       else {
@@ -1032,7 +1070,7 @@
     async function loadOlder() {
       if (!state.nextBefore) return;
       try {
-        const page = await call(API + '/moves?limit=60&before=' + encodeURIComponent(state.nextBefore), {cache: 'no-store'});
+        const page = await call(API + '/moves?limit=60&before=' + encodeURIComponent(state.nextBefore), {cache: 'no-store'}, READ_TIMEOUT_MS);
         const seen = new Set(state.moves.map((m) => m.kind + m.id));
         state.moves = state.moves.concat(page.moves.filter((m) => !seen.has(m.kind + m.id)));
         state.nextBefore = page.next_before;
@@ -1067,7 +1105,7 @@
       const source = state.camSource;
       try {
         if (source === 'car') {
-          const resp = await root.fetch(API + '/camera.jpg', {cache: 'no-store'});
+          const resp = await fetchIn(API + '/camera.jpg', {cache: 'no-store'}, CAMERA_TIMEOUT_MS);
           if (source !== state.camSource) return;
           if (!resp.ok) {
             const why = await resp.json().catch(() => ({}));
@@ -1080,10 +1118,10 @@
           camMsg.hidden = true;
           state.camNextAt = now + CAMERA_MS;
         } else {
-          const meta = await call('/api/vision/frames/latest?stream_id=' + encodeURIComponent(source), {cache: 'no-store'});
+          const meta = await call('/api/vision/frames/latest?stream_id=' + encodeURIComponent(source), {cache: 'no-store'}, CAMERA_TIMEOUT_MS);
           if (source !== state.camSource) return;
           if (meta.available === false) throw new Error('No frame from this camera (' + (meta.reason || 'no reason given') + ')');
-          const resp = await root.fetch('/api/vision/frames/latest/image?stream_id=' + encodeURIComponent(source) + '&t=' + now, {cache: 'no-store'});
+          const resp = await fetchIn('/api/vision/frames/latest/image?stream_id=' + encodeURIComponent(source) + '&t=' + now, {cache: 'no-store'}, CAMERA_TIMEOUT_MS);
           if (!resp.ok) throw new Error('No frame from this camera (HTTP ' + resp.status + ')');
           showFrame(await resp.blob());
           camMsg.hidden = !meta.stale;
@@ -1104,12 +1142,16 @@
       }
     }
 
+    let navBusy = false;
     async function navTick() {
-      if (!state.open || doc.hidden || !state.camOn || state.camSource !== 'car') return;
+      if (navBusy || !state.open || doc.hidden || !state.camOn || state.camSource !== 'car') return;
+      navBusy = true;
       try {
-        state.nav = await call(API + '/nav', {cache: 'no-store'});
+        state.nav = await call(API + '/nav', {cache: 'no-store'}, READ_TIMEOUT_MS);
       } catch (err) {
         state.nav = {state: 'unreachable', reason: 'the Hub did not answer (' + err.message + ')'};
+      } finally {
+        navBusy = false;
       }
       const now = Date.now();
       drawCameraNote(now);
@@ -1210,8 +1252,8 @@
       modal.setAttribute('aria-hidden', 'false');
       if (!state.open) {
         state.open = true;
-        every(OVERVIEW_MS, () => { if (!doc.hidden) refresh(); });
-        every(HISTORY_MS, () => { if (!doc.hidden) loadHistory(); });
+        every(OVERVIEW_MS, poll);
+        every(HISTORY_MS, () => { if (!doc.hidden && !historyRun) loadHistory(); });
         every(CAMERA_MS, cameraTick);
         every(NAV_MS, navTick);
         every(CHAT_SYNC_MS, syncChat);
@@ -1245,7 +1287,7 @@
     doc.addEventListener(CHAT_EVENT, () => { if (state.open) syncChat(); });
     doc.addEventListener('visibilitychange', () => { if (!doc.hidden) { refresh(); if (state.open) cameraTick(); } });
     // The pill on the button keeps up while the panel is closed.
-    root.setInterval(() => { if (!doc.hidden && !state.open) refresh(); }, PILL_MS);
+    root.setInterval(() => { if (!state.open) poll(); }, PILL_MS);
     refresh();
     return {open, close, refresh, loadHistory, runPlan, operator, startRoam, syncChat, state};
   }

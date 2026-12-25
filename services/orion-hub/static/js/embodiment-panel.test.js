@@ -209,6 +209,8 @@ test('the start dialog says the stops and the stairs, and leads with Orion havin
   assert.match(plain, /No stop button is fitted on the car\. The remote and the red STOP here are the stops\./);
   assert.match(plain, /Block the stairs/);
   assert.match(P.confirmStartText('explore', true), /^Orion stopped the last roam\./);
+  assert.match(P.confirmStartText('explore', false, true), /^The Hub could not read how the last roam ended/);
+  assert.match(P.confirmStartText('explore', true, true), /^Orion stopped the last roam\./);
 });
 
 // ---------------------------------------------------------------- with a page
@@ -571,4 +573,66 @@ test('when the Hub does not answer, the facts say so and nothing old stays on sc
   assert.match(text, /LinkThe Hub did not answer \(HTTP 500\)/);
   assert.doesNotMatch(text, /Car connected/);
   assert.deepEqual([page.doc.getElementById('embodimentPill').hidden, page.doc.getElementById('embodimentPill').textContent], [false, 'body ?']);
+});
+
+test('reads never pile up behind a slow Hub, and STOP still goes out while they wait', {skip}, async (t) => {
+  const page = harness(t);
+  const real = page.env.fetch;
+  const slow = new Set(['/api/embodiment/overview', '/api/embodiment/moves']);
+  const signals = [];
+  globalThis.fetch = (url, options) => {
+    const path = url.split('?')[0];
+    if (!slow.has(path)) return real(url, options);
+    page.calls.push({url, path, body: null, headers: {}});
+    signals.push(options && options.signal);
+    return new Promise(() => {}); // the Hub never answers
+  };
+  const panel = P.mount();
+  panel.open(); // not awaited: it waits for the overview, which never comes
+  await page.tick();
+  const count = (path) => page.calls.filter((c) => c.path === path).length;
+  for (const timer of page.intervals.filter((i) => i.ms === 2000 || i.ms === 10000 || i.ms === 30000)) {
+    for (let n = 0; n < 5; n += 1) timer.fn();
+  }
+  panel.refresh();
+  await page.tick();
+  assert.equal(count('/api/embodiment/overview'), 1, 'one overview read is out, however often the timer fires');
+  assert.equal(count('/api/embodiment/moves'), 1, 'one history read is out');
+  assert.ok(signals.every((s) => s && typeof s.aborted === 'boolean'), 'every read carries a deadline it can be cut off by');
+  page.q('stop').click();
+  await page.tick();
+  const stop = page.calls.find((c) => c.path === '/api/embodiment/operator');
+  assert.deepEqual(stop.body, {op: 'stop'}, 'STOP was sent while the reads were still waiting');
+  assert.equal(page.q('notice').textContent, 'STOP: The car took it.');
+});
+
+test('a read the Hub never answers is given up and said so', {skip}, async (t) => {
+  const page = harness(t);
+  const real = page.env.fetch;
+  globalThis.fetch = (url, options) => {
+    if (url.split('?')[0] !== '/api/embodiment/overview') return real(url, options);
+    // The test clock fires the deadline at once, so the signal is already cut.
+    return new Promise((resolve, reject) => { if (options.signal.aborted) reject(new Error('aborted')); });
+  };
+  const panel = P.mount();
+  await panel.open();
+  assert.match(page.doc.getElementById('embodimentPanelBody').textContent, /LinkThe Hub did not answer \(no answer in 8 s\)/);
+  assert.equal(page.doc.getElementById('embodimentPill').textContent, 'body ?');
+});
+
+test('when the last roam end could not be read, the start dialog says so and only her yes sends the confirm', {skip}, async (t) => {
+  const page = harness(t);
+  page.replies['/api/embodiment/overview'] = () => overview({last_roam_end_unreadable: true});
+  const panel = P.mount();
+  await panel.open();
+  assert.match(page.q('roam-line').textContent, /could not be read/);
+  page.env.confirmAnswers.push(false);
+  page.calls.length = 0;
+  page.q('start').click();
+  await page.tick();
+  assert.match(page.env.confirmAsked[0], /^The Hub could not read how the last roam ended/);
+  assert.equal(page.calls.filter((c) => c.path === '/api/embodiment/roam').length, 0, 'she said no: nothing sent');
+  page.q('start').click();
+  await page.tick();
+  assert.equal(page.calls.find((c) => c.path === '/api/embodiment/roam').body.confirm_orion_stopped, true);
 });

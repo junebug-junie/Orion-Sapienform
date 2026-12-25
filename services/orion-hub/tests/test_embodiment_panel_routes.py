@@ -272,6 +272,56 @@ def test_nav_is_passed_through(panel, monkeypatch):
     assert panel.client.get("/api/embodiment/nav").json() == {"state": "ok", "nav": nav}
 
 
+def test_a_car_answer_that_is_too_big_or_too_slow_is_cut_off(panel, monkeypatch):
+    monkeypatch.setattr(mod, "PI_FRAME_MAX_BYTES", 64)
+    monkeypatch.setattr(mod, "PI_NAV_MAX_BYTES", 64)
+    pi(monkeypatch, lambda request: httpx.Response(200, content=b"x" * 65, headers={"content-type": "image/jpeg"}))
+    big = panel.client.get("/api/embodiment/camera.jpg")
+    assert big.status_code == 502 and big.json()["state"] == "no_frame" and "over 64 bytes" in big.json()["reason"]
+    assert panel.client.get("/api/embodiment/nav").json() == {"state": "unreadable", "reason": "the car's answer was over 64 bytes"}
+
+    async def slow(request):
+        await asyncio.sleep(2.0)
+        return httpx.Response(200, content=b"late")
+
+    # Each read could be inside httpx's own per-read timeout; the whole call still has one deadline.
+    monkeypatch.setattr(mod, "PI_TOTAL_TIMEOUT_S", 0.05)
+    pi(monkeypatch, slow)
+    late = panel.client.get("/api/embodiment/camera.jpg")
+    assert late.status_code == 503 and late.json() == {"state": "unreachable", "reason": "camera not reachable (TimeoutError)"}
+    assert panel.client.get("/api/embodiment/nav").json()["state"] == "unreachable"
+
+
+def test_the_cars_frame_is_only_ever_served_as_a_picture(panel, monkeypatch):
+    pi(monkeypatch, lambda request: httpx.Response(200, content=b"<script>1</script>", headers={"content-type": "text/html"}))
+    got = panel.client.get("/api/embodiment/camera.jpg")
+    assert got.status_code == 200 and got.headers["content-type"] == "image/jpeg"
+    assert got.headers["x-content-type-options"] == "nosniff"
+    pi(monkeypatch, lambda request: httpx.Response(200, content=b"png", headers={"content-type": "image/png"}))
+    assert panel.client.get("/api/embodiment/camera.jpg").headers["content-type"] == "image/png"
+
+
+def test_stored_parts_are_read_by_one_caller_at_a_time(panel, monkeypatch):
+    import threading
+    import time as clock
+
+    reads = []
+    real = mod.read_moves
+
+    def slow_moves(**kw):
+        reads.append(1)
+        clock.sleep(0.1)
+        return real(**kw)
+
+    monkeypatch.setattr(mod, "read_moves", slow_moves)
+    threads = [threading.Thread(target=mod.read_db_parts, kwargs={"now": datetime.now(timezone.utc)}) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(reads) == 1, "four callers at once: one read, the rest took its answer"
+
+
 # --- history ---------------------------------------------------------------------------------
 
 
@@ -508,6 +558,44 @@ def test_a_later_roam_that_ended_another_way_clears_orions_stop(panel):
     t = datetime.now(timezone.utc)
     panel.cache.ingest_status(status("ended", roam_id="r1", ended_reason="stopped_by_orion", observed_at=(t - timedelta(minutes=9)).isoformat()))
     panel.cache.ingest_status(status("ended", roam_id="r2", ended_reason="time_up", observed_at=(t - timedelta(minutes=1)).isoformat()))
+    assert panel.client.post("/api/embodiment/roam", json={"op": "start"}, headers=PAGE).status_code == 200
+
+
+def test_orions_stop_stays_the_newest_end_when_the_car_names_its_time_in_another_zone(panel):
+    from datetime import timezone as tz
+
+    open_window(panel)
+    panel.bus.answer = accept()
+    t = datetime.now(timezone.utc)
+    panel.cache.ingest_status(status("ended", roam_id="r1", ended_reason="time_up", observed_at=(t - timedelta(minutes=9)).isoformat()))
+    # One minute ago, written five hours behind UTC: as text it sorts before the older UTC time.
+    newest = (t - timedelta(minutes=1)).astimezone(tz(timedelta(hours=-5))).isoformat()
+    panel.cache.ingest_status(status("ended", roam_id="r2", ended_reason="stopped_by_orion", observed_at=newest))
+    got = panel.client.post("/api/embodiment/roam", json={"op": "start"}, headers=PAGE)
+    assert got.status_code == 409 and got.json()["detail"]["code"] == "orion_stopped_last_roam"
+    assert panel.bus.sent == []
+
+
+def test_when_the_last_end_cannot_be_read_a_start_needs_her_confirm(panel, monkeypatch):
+    def broken():
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(mod, "_engine", broken)
+    open_window(panel)
+    panel.bus.answer = accept()
+    overview = panel.client.get("/api/embodiment/overview").json()
+    assert overview["last_roam_end_unreadable"] is True and overview["orion_stopped_last_roam"] is False
+    got = panel.client.post("/api/embodiment/roam", json={"op": "start"}, headers=PAGE)
+    assert got.status_code == 409 and got.json()["detail"]["code"] == "last_roam_end_unreadable"
+    assert got.json()["detail"]["sent"] is False and panel.bus.sent == []
+    ok = panel.client.post("/api/embodiment/roam", json={"op": "start", "confirm_orion_stopped": True}, headers=PAGE)
+    assert ok.status_code == 200 and len(panel.bus.sent) == 1
+
+
+def test_no_stored_table_yet_is_not_an_unreadable_end(panel):
+    open_window(panel)
+    panel.bus.answer = accept()
+    assert panel.client.get("/api/embodiment/overview").json()["last_roam_end_unreadable"] is False
     assert panel.client.post("/api/embodiment/roam", json={"op": "start"}, headers=PAGE).status_code == 200
 
 

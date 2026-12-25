@@ -78,6 +78,10 @@ ROAM_STATUS_LIVE_S = 5.0
 DECISION_RING_MAX = 40
 PI_TIMEOUT_S = 1.5
 PI_CONNECT_TIMEOUT_S = 0.8
+# httpx times each read, not the whole answer: a car that drips bytes would hold a request open for good.
+PI_TOTAL_TIMEOUT_S = 4.0
+PI_FRAME_MAX_BYTES = 4 * 1024 * 1024
+PI_NAV_MAX_BYTES = 64 * 1024
 DB_PART_TTL_S = 5.0
 ROOM_TIMEOUT_S = 3.0
 ORION_STOPPED = "stopped_by_orion"
@@ -89,7 +93,8 @@ def _utcnow() -> datetime:
 
 
 def _utc(dt: datetime) -> datetime:
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    """The same instant in UTC. Times are sorted as ISO text here, which is only right in one zone."""
+    return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
 
 def _age_s(at: Optional[datetime], now: datetime) -> Optional[float]:
@@ -589,12 +594,24 @@ def _count(table: str, column: str, since: datetime) -> Dict[str, Any]:
 
 
 _db_parts: Dict[str, Any] = {"at": 0.0, "value": None}
+_db_parts_lock = threading.Lock()
 
 
 def read_db_parts(*, now: datetime, mono: Callable[[], float] = time.monotonic) -> Dict[str, Any]:
-    """The stored parts of the overview. Read at most every few seconds, because the page asks often."""
+    """The stored parts of the overview. Read at most every few seconds, because the page asks often.
+
+    One reader at a time: callers that arrive during a slow read wait for its answer and do not start
+    their own, so a slow database cannot fill the thread pool with the same eight queries.
+    """
     if _db_parts["value"] is not None and mono() - _db_parts["at"] < DB_PART_TTL_S:
         return _db_parts["value"]
+    with _db_parts_lock:
+        if _db_parts["value"] is not None and mono() - _db_parts["at"] < DB_PART_TTL_S:
+            return _db_parts["value"]
+        return _read_db_parts_now(now=now, mono=mono)
+
+
+def _read_db_parts_now(*, now: datetime, mono: Callable[[], float]) -> Dict[str, Any]:
     since = now - timedelta(hours=24)
     newest = read_moves(limit=1, before=None)
     end = _read("embodied_roam_segment", LAST_END_SQL, {})
@@ -629,8 +646,11 @@ async def last_roam_end(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     stored = (await asyncio.to_thread(read_db_parts, now=now or _utcnow()))["last_end"]
     candidates = [e for e in (live, stored.get("end")) if e and e.get("at")]
     if not candidates:
-        return {"state": "not_known", "reason": f"nothing heard live; stored history: {stored['state']}", "end": None}
-    return {"state": "ok", "end": max(candidates, key=lambda e: e["at"])}
+        # could_not_read: the stored rows exist or may exist, and the Hub failed to read them. That is
+        # not the same as "no roam has ever ended", and a start must not treat it as such.
+        return {"state": "not_known", "reason": f"nothing heard live; stored history: {stored['state']}", "end": None,
+                "could_not_read": stored["state"] in ("unreadable", "no_database")}
+    return {"state": "ok", "end": max(candidates, key=lambda e: e["at"]), "could_not_read": False}
 
 
 # --------------------------------------------------------------------------------------
@@ -759,6 +779,7 @@ async def build_overview(*, now: Optional[datetime] = None) -> Dict[str, Any]:
         "roam": live["roam"],
         "last_roam_end": end,
         "orion_stopped_last_roam": bool(end["end"] and end["end"].get("reason") == ORION_STOPPED),
+        "last_roam_end_unreadable": bool(end.get("could_not_read")),
         "decision": live["decision"],
         "last_car_answer": live["last_car_answer"],
         "paces_in_use": live["paces_in_use"],
@@ -788,31 +809,63 @@ def _unreachable(what: str, exc: Exception) -> Dict[str, Any]:
     return {"state": "unreachable", "reason": f"{what} not reachable ({type(exc).__name__})"}
 
 
+class _TooBig(Exception):
+    pass
+
+
+async def _pi_get(path: str, *, max_bytes: int) -> tuple[int, Any, bytes]:
+    """One GET to the car: (status, headers, body). At most max_bytes are read and the whole call has one
+    deadline. The address comes from settings only; no part of it comes from the caller."""
+
+    async def fetch() -> tuple[int, Any, bytes]:
+        async with _http().stream("GET", f"{_retina_url()}{path}") as resp:
+            chunks: List[bytes] = []
+            size = 0
+            if resp.status_code == 200:
+                async for chunk in resp.aiter_bytes():
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise _TooBig()
+                    chunks.append(chunk)
+            return resp.status_code, resp.headers, b"".join(chunks)
+
+    return await asyncio.wait_for(fetch(), timeout=PI_TOTAL_TIMEOUT_S)
+
+
 @router.get("/camera.jpg")
 async def embodiment_camera() -> Response:
+    no_store = {"Cache-Control": "no-store"}
     try:
-        resp = await _http().get(f"{_retina_url()}/frame.jpg")
+        code, pi_headers, content = await _pi_get("/frame.jpg", max_bytes=PI_FRAME_MAX_BYTES)
+    except _TooBig:
+        return JSONResponse({"state": "no_frame", "reason": f"the car's picture was over {PI_FRAME_MAX_BYTES} bytes"},
+                            status_code=502, headers=no_store)
     except Exception as exc:  # noqa: BLE001 - the Pi is off, asleep or away: say so
-        return JSONResponse(_unreachable("camera", exc), status_code=503, headers={"Cache-Control": "no-store"})
-    if resp.status_code != 200 or not resp.content:
-        return JSONResponse({"state": "no_frame", "reason": f"the car answered HTTP {resp.status_code} with no picture"},
-                            status_code=502, headers={"Cache-Control": "no-store"})
-    headers = {"Cache-Control": "no-store"}
-    if resp.headers.get("X-Frame-Ts"):
-        headers["X-Frame-Ts"] = resp.headers["X-Frame-Ts"]
-    return Response(content=resp.content, media_type=resp.headers.get("content-type", "image/jpeg"), headers=headers)
+        return JSONResponse(_unreachable("camera", exc), status_code=503, headers=no_store)
+    if code != 200 or not content:
+        return JSONResponse({"state": "no_frame", "reason": f"the car answered HTTP {code} with no picture"},
+                            status_code=502, headers=no_store)
+    # Served from the Hub's own origin: only ever as a picture, whatever type the car names.
+    kind = str(pi_headers.get("content-type", "")).split(";")[0].strip().lower()
+    headers = {**no_store, "X-Content-Type-Options": "nosniff"}
+    if pi_headers.get("X-Frame-Ts"):
+        headers["X-Frame-Ts"] = pi_headers["X-Frame-Ts"]
+    return Response(content=content, media_type=kind if kind in ("image/jpeg", "image/png", "image/webp") else "image/jpeg",
+                    headers=headers)
 
 
 @router.get("/nav")
 async def embodiment_nav() -> Dict[str, Any]:
     try:
-        resp = await _http().get(f"{_retina_url()}/nav")
+        code, _, content = await _pi_get("/nav", max_bytes=PI_NAV_MAX_BYTES)
+    except _TooBig:
+        return {"state": "unreadable", "reason": f"the car's answer was over {PI_NAV_MAX_BYTES} bytes"}
     except Exception as exc:  # noqa: BLE001
         return _unreachable("camera", exc)
-    if resp.status_code != 200:
-        return {"state": "no_answer", "reason": f"the car answered HTTP {resp.status_code}"}
+    if code != 200:
+        return {"state": "no_answer", "reason": f"the car answered HTTP {code}"}
     try:
-        nav = resp.json()
+        nav = json.loads(content)
     except ValueError:
         return {"state": "unreadable", "reason": "the car's answer was not JSON"}
     if not isinstance(nav, dict):
@@ -955,6 +1008,12 @@ async def embodiment_roam(body: RoamBody, request: Request,
         if end["end"] and end["end"].get("reason") == ORION_STOPPED and not body.confirm_orion_stopped:
             raise _refuse("orion_stopped_last_roam",
                           "Orion stopped the last roam. Nothing was sent. Start again only if you mean to.")
+        if end.get("could_not_read") and not body.confirm_orion_stopped:
+            raise _refuse("last_roam_end_unreadable",
+                          "The Hub could not read how the last roam ended, so it cannot tell whether Orion stopped it. "
+                          "Nothing was sent. Start again only if you mean to.")
+        if end.get("could_not_read"):
+            logger.info("embodiment_roam_start_with_last_end_unreadable request_id=%s", request_id)
         if end["end"] and end["end"].get("reason") == ORION_STOPPED:
             logger.info("embodiment_roam_start_after_orion_stop request_id=%s last_roam=%s", request_id,
                         end["end"].get("roam_id"))

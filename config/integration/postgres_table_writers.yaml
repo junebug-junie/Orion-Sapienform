@@ -2102,6 +2102,10 @@ services:
     - name: public.orion_host_reach_census
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/orion_record.py
+    - name: public.orion_ladder_watch_run
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/ladder_watch.py
+      primary_basis: only writer
     - name: public.orion_metacog
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/metacog_entry.py

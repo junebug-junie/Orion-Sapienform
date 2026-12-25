@@ -49,6 +49,12 @@ no dedupe (one card per tick) -- repeated cards beat silence. That was the
 2026-09-26 incident: a root-owned state dir failed every run, 204 red runs
 (~34h) raised zero cards, and the only trace was a log line nobody read.
 
+Record (``--record``, cron only): one row per run on ``orion:record:ladder_watch_run``, which
+orion-sql-writer stores in ``orion_ladder_watch_run`` for Orion to read: the result, what organ
+acts said, which organs still owe acts. This script's Postgres session stays read-only. A failed
+publish prints ``LADDER WATCH RECORD FAILED`` on stderr and changes no exit code. Logic:
+``orion/ladder_watch_record.py``.
+
 Exit codes: 0 green, 1 at least one red rung or skewed consumer,
 2 could not complete a check (DB or docker unreachable) and nothing was red,
 4 --notify could not escalate: dedupe state unusable, or orion-notify did not
@@ -59,6 +65,7 @@ Usage:
     python scripts/check_substrate_ladder_liveness.py
     python scripts/check_substrate_ladder_liveness.py --json
     python scripts/check_substrate_ladder_liveness.py --notify
+    python scripts/check_substrate_ladder_liveness.py --notify --record   # what cron runs
     python scripts/check_substrate_ladder_liveness.py --list-consumers
     python scripts/check_substrate_ladder_liveness.py --test-escalation   # ONE labelled test card
 """
@@ -800,6 +807,22 @@ def report_escalation(esc: Escalation, *, red: bool) -> bool:
     return esc.failed
 
 
+def record_run(report: ll.LadderReport, checked_at: datetime, repo: str) -> None:
+    """Publish this run's row, and say on stderr whether it went out. Never raises.
+
+    Imported here, not at the top: the row needs pydantic and the bus client, and a host python
+    without them must still run the watch and raise its card.
+    """
+    try:
+        from orion import ladder_watch_record
+
+        ok, detail = ladder_watch_record.record(report, checked_at, repo)
+    except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
+        ok, detail = False, f"{exc.__class__.__name__}: {exc}"
+    print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
+          "This run has no row in orion_ladder_watch_run.", file=sys.stderr)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dsn", default=None, help="Postgres DSN (default $POSTGRES_URI, else localhost:55432)")
@@ -825,6 +848,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--notify-base-url", default=DEFAULT_NOTIFY_BASE_URL)
     ap.add_argument("--notify-api-token", default=os.getenv("NOTIFY_API_TOKEN"))
     ap.add_argument("--state-file", default=None)
+    ap.add_argument("--record", action="store_true",
+                    help="publish one row for this run (orion_ladder_watch_run); cron only, not for hand runs")
     ap.add_argument("--test-escalation", action="store_true",
                     help=f"send ONE card titled '{TEST_CARD_TITLE}' through orion-notify and exit (no checks run)")
     args = ap.parse_args(argv)
@@ -861,6 +886,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         print_human(report, verbose=args.verbose)
 
+    # Clock after the reads: the row says when the verdict was known, not when the card went out.
+    checked_at = datetime.now(timezone.utc)
+
     escalation_failed = False
     if args.notify:
         try:
@@ -877,6 +905,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 base_url=args.notify_base_url, token=args.notify_api_token, client=None,
             )
         escalation_failed = report_escalation(esc, red=report.red)
+
+    if args.record:
+        # After the card, so a bus that does not answer cannot delay a red one.
+        record_run(report, checked_at, args.repo)
 
     if escalation_failed:
         return EXIT_ESCALATION_FAILED

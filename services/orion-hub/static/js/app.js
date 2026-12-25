@@ -444,7 +444,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const selfExperimentsFilterSkill = document.getElementById('selfExperimentsFilterSkill');
   const selfExperimentsApplyFilters = document.getElementById('selfExperimentsApplyFilters');
   const selfExperimentsTriggerPulse = document.getElementById('selfExperimentsTriggerPulse');
-  const selfExperimentsTriggerMetacog = document.getElementById('selfExperimentsTriggerMetacog');
   const selfExperimentsActionStatus = document.getElementById('selfExperimentsActionStatus');
   const selfExperimentsModalRoot = document.getElementById('selfExperimentsModalRoot');
   const selfExperimentsModalBackdrop = document.getElementById('selfExperimentsModalBackdrop');
@@ -8130,8 +8129,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      // Orion's own pictures live in another store; orion-picture.js draws them.
-      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
+      // orion-picture.js draws the pictures Orion put on a message.
+      if (!ref || !ref.sha256 || window.OrionPicture?.isOrions(ref)) return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -11395,15 +11394,6 @@ document.addEventListener("DOMContentLoaded", () => {
     selfExperimentsTriggerPulse.addEventListener('click', async () => {
       try {
         await triggerSelfExperimentsDaily('pulse');
-      } catch (err) {
-        if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
-      }
-    });
-  }
-  if (selfExperimentsTriggerMetacog) {
-    selfExperimentsTriggerMetacog.addEventListener('click', async () => {
-      try {
-        await triggerSelfExperimentsDaily('metacog');
       } catch (err) {
         if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
       }

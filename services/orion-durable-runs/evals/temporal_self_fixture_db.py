@@ -38,6 +38,7 @@ from psycopg.types.json import Jsonb
 # stays this loader's own code, so a bug in the adapter's filter cannot hide by
 # being copied into the replay.
 from orion.temporal_self.attach_states import ATTACH_STATES as _ATTACH_STATES  # noqa: E402
+from orion.schemas.introspect import PICTURE_ORIGINS as _PICTURE_ORIGINS  # noqa: E402
 _ATTACH_SHA = re.compile(r"^[0-9a-f]{64}$")
 _log = logging.getLogger(__name__)
 
@@ -72,10 +73,10 @@ def _attach_pair(attach: Any) -> dict[str, str] | None:
 
 
 def _shown_list(items: Any) -> list[dict[str, str]]:
-    """Daydream hashes only. A caption, any other key, and any other origin stay out."""
-    return [{"origin": "daydream", "sha256": i["sha256"].lower()}
+    """Orion's own pictures only: origin and hash. A caption, any other key, and any other origin stay out."""
+    return [{"origin": i["origin"], "sha256": i["sha256"].lower()}
             for i in (items if isinstance(items, list) else [])
-            if isinstance(i, dict) and i.get("origin") == "daydream" and isinstance(i.get("sha256"), str)
+            if isinstance(i, dict) and i.get("origin") in _PICTURE_ORIGINS and isinstance(i.get("sha256"), str)
             and _ATTACH_SHA.fullmatch(i["sha256"].lower())]
 
 

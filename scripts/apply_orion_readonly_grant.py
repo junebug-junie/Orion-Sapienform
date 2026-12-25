@@ -25,8 +25,8 @@ then shows her a yes/no prompt, and this script refuses unless the running comma
 session she types yes at a terminal. No yes switches off the last check: a file after which orion_readonly could select a
 listed blind column under its own name, a table it opened whole, or an owner's-rights function it made, is undone (sealed_sql). Without --ask-juniper it also
 waits while the newest BLIND_GATE line is old or says a label may be readable (gate_refusal). Each applied file is one line in
-~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG), and one row in orion_read_grant_applied, which Orion can read. The row
-is written in the grant's own transaction (issue #5870).
+~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG), and one row in orion_read_grant_applied. Orion can read that
+table only after 2026-12-24_grant_orion_readonly_read_grant_applied.sql is applied. The row is written in the grant's own transaction (issue #5870).
 """
 from __future__ import annotations
 

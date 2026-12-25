@@ -65,6 +65,12 @@ on:
       - "tests/test_orion_explorer_role_sql.py"
       - ".github/workflows/orion-explorer-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   explorer:
     name: explorer — rules, ledger, readers and the role on a real Postgres

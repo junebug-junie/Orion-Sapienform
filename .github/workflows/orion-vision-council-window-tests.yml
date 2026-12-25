@@ -34,6 +34,12 @@ on:
       - 'services/orion-vision-host/evals/office_person_cutoff_eval.py'
       - 'services/orion-vision-host/evals/fixtures/**'
       - '.github/workflows/orion-vision-council-window-tests.yml'
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest

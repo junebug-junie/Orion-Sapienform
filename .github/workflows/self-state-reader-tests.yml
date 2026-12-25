@@ -113,6 +113,12 @@ on:
       - "tests/test_orion_readonly_temporal_self_progress_grant_sql.py"
       - ".github/workflows/self-state-reader-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   self-state:
     name: current-self reader -- unit + Postgres-backed

@@ -39,6 +39,12 @@ on:
       - "services/orion-durable-runs/docker-compose.yml"
       - "services/orion-durable-runs/app/settings.py"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   body-atlas:
     name: Body atlas — tests + organ structure + capacity roles + wire evals

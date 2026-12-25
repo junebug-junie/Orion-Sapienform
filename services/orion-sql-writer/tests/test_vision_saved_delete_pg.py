@@ -782,6 +782,8 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     world.individual("example", stream="carbon", bodies=[BODY_A, BODY_A])
     add("example-old", "example", old, "carbon")
     world.exemplar("example-old", "Marlow", source="confirm_pick_yes")
+    add("sitting-yes", None, old, "carbon")
+    world.exemplar("sitting-yes", "Marlow", source="visit_right")      # her yes to a whole visit: still 30 days
     add("was-example", "example", old, "carbon")
     world.exemplar("was-example", "Marlow", revoked=NOW)
     world.individual("walker", stream="walkway", bodies=[BODY_A])

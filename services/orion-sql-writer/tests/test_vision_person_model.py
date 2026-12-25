@@ -378,6 +378,19 @@ def test_not_a_person_labels_do_not_widen_the_alpha_split() -> None:
     assert pm.people_count(album, CFG, frozenset({"SKELETON"})) == 12      # names arrive casefolded
 
 
+def test_a_sitting_answer_on_an_unnamed_group_does_not_raise_that_persons_own_bar() -> None:
+    """"Yes, that was A" (source visit_right) is about pictures in a group nobody has named: still street, and it looks like A."""
+    mine = [_crop(f"m{j}", "unnamed", "2026-10-13", _vec(1)) for j in range(3)]
+    album = {"A": {1: _person("a", 0, 4) + mine[:1]}, "B": {1: _person("b", 1, 2)}}
+    street = _street()
+    alone = pm.fit_bar("A", "body", album, CFG, street)
+    beside = pm.fit_bar("A", "body", album, CFG, {**street, "unnamed": mine})
+    assert alone.bar.accept_at is not None and beside.bar.accept_at == alone.bar.accept_at
+    # For B it is still somebody else.
+    assert len(pm.fit_bar("B", "body", album, CFG, {**street, "unnamed": mine}).impostor_clusters) > len(
+        pm.fit_bar("B", "body", album, CFG, street).impostor_clusters)
+
+
 def test_a_not_a_person_label_never_gets_an_accept_bar() -> None:
     """Review finding: "probably A and B" names known people. A label outside the
     split must not be able to accept, or the split no longer bounds false accepts."""
@@ -537,6 +550,61 @@ def test_cycle_builds_albums_fits_bars_and_guesses(pg) -> None:
     # A guess never names the cluster.
     with pg.begin() as conn:
         assert conn.execute(text("SELECT label FROM vision_individual WHERE individual_id='unk-j'")).scalar() is None
+
+
+@needs_pg
+def test_the_live_cycle_applies_the_uniform_veto_and_survives_its_failure(pg, monkeypatch) -> None:
+    """Juniper stands in for a uniform wearer here. The Juniper-like stranger is in street clothes."""
+    from dataclasses import replace
+
+    from sqlalchemy import text
+
+    monkeypatch.setattr(pm, "UNIFORM_MIN_DAYS", 2)
+    monkeypatch.setattr(pm, "UNIFORM_MIN_REFERENCE", 4)
+    monkeypatch.setattr(pm, "uniform_mean",
+                        lambda crops: 0.01 if list(crops)[0].cluster[:2] in ("ju", "p1", "p2") else -0.06)
+
+    def cycle(cfg, minutes):
+        with pg.begin() as conn:
+            s = pm.run_person_model(conn, NOW + timedelta(minutes=minutes), cfg)
+            return s, {r[0]: r[1] for r in conn.execute(text(
+                "SELECT individual_id, person_label FROM vision_person_attribution WHERE revoked_at IS NULL"))}
+
+    with pg.begin() as conn:
+        _world(conn)
+    off, without = cycle(replace(CFG, uniform_veto_enabled=False), 0)
+    assert without["unk-j"] == "Juniper" and off["person_uniform_vetoes"] == off["person_uniform_judged"] == 0
+    on, with_it = cycle(CFG, 10)
+    assert "unk-j" not in with_it and "person_uniform_veto_error" not in on
+    assert on["person_uniform_vetoes"] == on["person_uniform_veto_dropped"] == len(without) - len(with_it) > 0
+    assert on["person_uniform_judged"] >= on["person_uniform_vetoes"] and on["person_uniform_unread"] == 0
+    assert set(with_it.values()).isdisjoint({"Juniper", "Person1", "Person2"})     # every wearer is ruled out
+    assert all(without[k] == v for k, v in with_it.items())                        # no name ever changes
+
+    def broken(crops):
+        raise RuntimeError("text vectors are stale")
+
+    monkeypatch.setattr(pm, "uniform_mean", broken)
+    s, guesses = cycle(CFG, 20)
+    assert guesses == without and s["person_uniform_veto_error"] == "text vectors are stale"
+
+    # Every read empty (another body model): a quiet day and a blind rule must not look alike.
+    monkeypatch.setattr(pm, "uniform_mean", lambda crops: None)
+    s, guesses = cycle(CFG, 25)
+    assert guesses == without and s["person_uniform_judged"] == s["person_uniform_vetoes"] == 0
+    assert "no group could be read" in s["person_uniform_veto_error"]
+    # One group from a new body model among old ones: no error yet, but it is counted.
+    monkeypatch.setattr(pm, "uniform_mean", lambda crops: None if list(crops)[0].cluster == "unk-j" else -0.06)
+    s, _guesses = cycle(CFG, 27)
+    assert s["person_uniform_unread"] == 1 and "person_uniform_veto_error" not in s
+
+    # A failing QUERY must not poison the transaction for the guesses after it.
+    def broken_sql(conn):
+        conn.execute(text("SELECT nothing FROM no_such_table"))
+
+    monkeypatch.setattr(pm, "not_a_person_names", broken_sql)
+    s, guesses = cycle(replace(CFG, alpha_split_people_only=False), 30)
+    assert guesses == without and "no_such_table" in s["person_uniform_veto_error"]
 
 
 @needs_pg
@@ -1348,6 +1416,182 @@ def test_eval_scores_both_arms_in_one_pass() -> None:
                                 and v["unsure_right_not_lower"])
 
 
+def _eval_with_reads(monkeypatch, street_read: float):
+    """B wears a uniform (0.02), A, C and D do not (-0.05); every picture of the street reads ``street_read``."""
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from dataclasses import replace
+
+    import run_person_recognition_eval as ev
+
+    album = {n: {1: [replace(c, stream="walkway") for c in _person(n.lower(), i, 24, seed=i)]}
+             for i, n in enumerate("ABCD")}
+    street = {}                      # five strangers like nobody, and three who look like A
+    for c in [c for cs in _street(5).values() for c in cs] + _person("like-a", 0, 3, seed=50):
+        street.setdefault(c.cluster, []).append(replace(c, stream="walkway"))
+    whose = {c.crop_id: n for n, pol in album.items() for c in pol[1]}
+    monkeypatch.setattr(pm, "uniform_mean", lambda cs: {"B": 0.02, None: street_read}.get(
+        whose.get(list(cs)[0].crop_id), -0.05))
+    return ev, album, street
+
+
+def test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    m = ev.evaluate(album, CFG, street)
+    u = m["uniform_veto"]
+    assert set(u["on"]) == set(m["age_veto"]["on"]) and sum(
+        u["on"][k] for k in ("correct_accept", "wrong_accept", "unsure", "reject", "no_album")) == m["clusters"]
+    assert u["people"]["a"]["wears"] is False and u["people"]["b"]["wears"] is True
+    assert u["people"]["b"]["median"] == 0.02
+    # A uniform on the street speaks against everybody guessed there who does not wear one.
+    guesses = {g["individual_id"]: g["person_label"] for g in pm.attribute(
+        street, album, pm.fit_all(album, CFG, street, street, frozenset()), {}, CFG)}
+    assert {s["individual_id"] for s in u["street"]} == {c for c, n in guesses.items() if n != "B"} != set()
+    assert all(s["why"] == "in_uniform" and s["effect"] in ("dropped", "weakened") for s in u["street"])
+    assert (u["street_groups"], u["street_unread"], u["street_guesses"]) == (len(street), 0, len(guesses))
+    assert len(u["street"]) <= u["street_judged"] <= u["street_guesses"]
+    # Blind is not the same as nothing to say.
+    whose_read = pm.uniform_mean
+    monkeypatch.setattr(pm, "uniform_mean", lambda cs: None if list(cs)[0].cluster in street else whose_read(cs))
+    blind = ev.evaluate(album, CFG, street)["uniform_veto"]
+    assert (blind["street_unread"], blind["street_judged"], blind["street"]) == (len(street), 0, [])
+    assert blind["street_guesses"] == len(guesses)
+
+
+def test_eval_uniform_arm_is_silent_on_a_camera_with_a_prior(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    u = ev.evaluate(album, CFG, street, veto_exempt_streams=frozenset({"walkway"}))["uniform_veto"]
+    assert u["street"] == [] and u["own_days_since"]["group_days"] == 0
+    assert u["street_groups"] == u["street_guesses"] == u["street_judged"] == 0
+    assert u["held_against_right_guess"] == u["held_against_wrong_guess"] == 0
+
+
+def test_eval_leaves_out_a_name_juniper_already_ruled_out(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    listed = {s["individual_id"]: s["name"] for s in ev.evaluate(album, CFG, street)["uniform_veto"]["street"]}
+    ruled = {cid: {"a", "b", "c", "d"} for cid in listed}
+    assert listed and ev.evaluate(album, CFG, street, blocked=ruled)["uniform_veto"]["street"] == []
+
+
+def test_eval_keeps_its_row_when_the_uniform_read_fails(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    whole = ev.evaluate(album, CFG, street)
+
+    def broken(_crops):
+        raise ValueError("text vectors are stale")
+
+    monkeypatch.setattr(pm, "uniform_mean", broken)
+    m = ev.evaluate(album, CFG, street)
+    assert m["uniform_veto"] == {"error": "text vectors are stale"}
+    assert all(m[k] == whole[k] for k in ("correct_accept", "wrong_accept", "unsure", "gate_passed", "age_veto"))
+
+
+@pytest.mark.parametrize("part", ["uniform_bars", "uniform_spread", "uniform_own_days", "pm.uniform_kinds",
+                                  "pm.uniform_bar", "pm.uniform_judged"])
+def test_eval_keeps_its_row_when_any_part_of_the_uniform_report_fails(monkeypatch, part) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    whole = ev.evaluate(album, CFG, street)
+
+    def broken(*_a, **_k):
+        raise RuntimeError("no such luck")
+
+    monkeypatch.setattr(pm if part.startswith("pm.") else ev, part.split(".")[-1], broken)
+    m = ev.evaluate(album, CFG, street)
+    assert m["uniform_veto"] == {"error": "no such luck"}
+    assert all(m[k] == whole[k] for k in ("correct_accept", "wrong_accept", "unsure", "gate_passed", "age_veto"))
+
+
+def test_five_own_days_on_a_camera_already_loosen_the_bar() -> None:
+    others = [d for n in ("v", "w") for d in _group_days(n, "2026-11", [0.03] * 15)]
+    mine = [("u", "walkway", f"2026-11-0{i}", v) for i, v in enumerate((-0.015, 0.01, 0.01, 0.01, 0.01), 1)]
+    assert pm.uniform_bar("u", "walkway", others + mine)[1] < 0.0 < pm.uniform_bar("v", "walkway", others + mine)[1]
+    # Four there and one elsewhere: they have a kind, and nothing of their own to go by on this camera.
+    moved = mine[:4] + [("u", "doorbell", "2026-11-05", 0.01)]
+    assert pm.uniform_bar("u", "walkway", others + moved)[1] == pytest.approx(0.03)
+
+
+def _group_days(name: str, month: str, reads) -> list:
+    return [(name, "walkway", f"{month}-{i // 3 + 1:02d}", v) for i, v in enumerate(reads)]
+
+
+def test_the_rule_is_judged_on_album_days_after_it_was_tuned() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 60)]
+    assert uniform_own_days(old)["verdict"] == "too few days"          # nothing after the tuning
+    calm = uniform_own_days(old + _group_days("a", "2027-01", [-0.05] * 50))
+    assert (calm["group_days"], calm["held_against_right_person"], calm["verdict"]) == (50, 0, "ok")
+    # A slow drift: every day reads a little more like a uniform. Judged with later days in the bar, a would
+    # lift their own bar and this would read as nearly free.
+    drift = uniform_own_days(old + _group_days("a", "2027-01", [-0.04 + i * 0.001 for i in range(50)]))
+    assert drift["verdict"] == "costs too much" and drift["by_person"]["a"]["held_against"] > 25
+    # Not judged on a camera with a prior: the rule never speaks there.
+    assert uniform_own_days(old + _group_days("a", "2027-01", [0.0] * 50),
+                            exempt_streams=frozenset({"walkway"}))["group_days"] == 0
+
+
+def test_the_cost_verdict_survives_thousands_of_days_and_names_the_newest_kind() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [(n, "walkway", f"2026-11-{i + 1:02d}", -0.05) for n in ("a", "b", "c") for i in range(20)]
+    long = [("a", "walkway", f"20{27 + i // 336}-{i // 28 % 12 + 1:02d}-{i % 28 + 1:02d}", v)
+            for i in range(350) for v in (-0.05, -0.05, -0.05, 0.0 if i % 3 == 0 else -0.05)]
+    out = uniform_own_days(old + long)
+    assert out["group_days"] == 1400 and out["verdict"] in ("ok", "costs too much")
+    # Street clothes first, on the walkway; later a uniform, seen at the doorbell (which sorts before it).
+    wearers = [(n, "doorbell", f"2026-11-{i + 1:02d}", 0.01) for n in ("v", "w") for i in range(20)]
+    turned = ([("t", "walkway", f"2026-12-{i + 1:02d}", -0.05) for i in range(20)] + [("t", "walkway", "2026-12-26", -0.05)]
+              + [("t", "doorbell", f"2027-{m:02d}-{i + 1:02d}", 0.01) for m in (1, 2) for i in range(25)])
+    assert uniform_own_days(old + wearers + turned)["by_person"]["t"]["why"] == "no_uniform"
+
+
+def test_one_badly_hurt_person_is_not_hidden_by_the_others() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 60)]
+    old += [d for n in ("u", "v", "w") for d in _group_days(n, "2026-11", [0.01] * 15)]
+    many = [d for n in ("a", "b") for d in _group_days(n, "2027-01", [-0.05] * 80)]
+    out = uniform_own_days(old + many + _group_days("u", "2027-01", [-0.05] * 3 + [-0.07] * 3 + [0.01] * 14))
+    assert out["by_person"]["u"]["why"] == "no_uniform" and out["by_person"]["u"]["held_against"] == 6
+    assert out["held_against_right_person"] / out["group_days"] < 0.05 and out["verdict"] == "costs too much"
+    assert out["over_the_limit"] == ["u"]
+    # Somebody the rule cannot speak about is not counted.
+    assert "x" not in uniform_own_days(old + _group_days("x", "2027-01", [-0.025] * 30))["by_person"]
+
+
+def test_the_report_names_the_days_each_bar_rests_on() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_bars, uniform_spread
+
+    days = [d for n, k in (("a", 30), ("b", 18), ("c", 6)) for d in _group_days(n, "2026-11", [-0.05] * k)]
+    rows = {r["name"]: r for r in uniform_bars(days)}
+    assert set(rows) == {"a", "b", "c"} and rows["a"]["reference_days"] == 24
+    assert rows["a"]["reference_days_by_person"] == {"b": 18, "c": 6} and rows["a"]["own_days"] == 30
+    assert rows["a"]["why"] == "in_uniform" and rows["a"]["bar"] == -0.05
+    assert uniform_bars(days, frozenset({"walkway"})) == []
+    # Somebody known only from the doorbell can still be judged on the walkway, so that bar is listed too.
+    far = [("d", "doorbell", f"2026-11-0{i}", -0.05) for i in range(1, 7)]
+    assert [r["own_days"] for r in uniform_bars(days + far) if r["name"] == "d" and r["camera"] == "walkway"] == [0]
+    s = uniform_spread(_group_days("a", "2026-11", [0.0, 0.1]))["a"]["walkway"]
+    assert (s["days"], s["low"], s["median"], s["high"]) == (2, 0.005, 0.05, 0.099)
+
+
+def test_judged_counts_only_guesses_with_a_read_and_a_bar() -> None:
+    days = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 20)]
+    guesses = [("x", "A"), ("y", "A"), ("z", "nobody"), ("w", "A")]
+    where = {"x": "walkway", "y": "doorbell", "z": "walkway", "w": "walkway"}
+    assert pm.uniform_judged(guesses, {"x": 0.0, "y": 0.0, "z": 0.0}, where, days) == 1
+    assert pm.uniform_judged(guesses, {}, where, days) == 0
+
+
+def test_uniform_kinds_claims_nothing_between_the_lines() -> None:
+    days = [(n, "walkway", f"d{i}", v) for n, v in (("up", 0.0), ("mid", -0.025), ("down", -0.05)) for i in range(5)]
+    assert {n: k["wears"] for n, k in pm.uniform_kinds(days + [("few", "walkway", "d", 0.0)]).items()} == {
+        "up": True, "mid": None, "down": False}
+
+
 @needs_pg
 def test_write_attributions_age_veto_resets_and_clears_on_revoke(pg) -> None:
     import json as _json
@@ -1565,6 +1809,140 @@ def test_settings_ship_the_clue_veto_on() -> None:
     assert person_model_config(Settings()).clue_veto_enabled is True
     assert person_model_config(Settings(VISION_PERSON_CLUE_VETO_ENABLED=False)).clue_veto_enabled is False
     assert "\nVISION_PERSON_CLUE_VETO_ENABLED=true\n" in (SERVICE / ".env_example").read_text()
+
+
+# --- uniform veto (design 2026-11-24, "Uniform or street clothes") ------------------------------------
+
+def _days(name: str, values, stream: str = "walkway") -> list:
+    return [(name, stream, f"2026-12-{i % 28 + 1:02d}", v) for i, v in enumerate(values)]
+
+
+# Two drivers and two neighbors, 20 days each: drivers 0.000 to 0.019, neighbors -0.069 to -0.050.
+_UP, _LOW = [i / 1000 for i in range(20)], [-0.069 + i / 1000 for i in range(20)]
+WORLD = _days("driver one", _UP) + _days("driver two", _UP) + _days("neighbor one", _LOW) + _days("neighbor two", _LOW)
+
+
+def test_uniform_against_reads_both_directions() -> None:
+    a = _days("a", _UP)          # a wears a uniform in their album
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD + a) == "no_uniform"
+    assert pm.uniform_against("A", "walkway", 0.01, WORLD + a) is None
+    b = _days("a", _LOW)         # the same person in street clothes
+    assert pm.uniform_against("A", "walkway", 0.01, WORLD + b) == "in_uniform"
+    assert pm.uniform_against("A", "walkway", -0.06, WORLD + b) is None
+
+
+def test_uniform_against_says_nothing_when_there_is_too_little_to_compare() -> None:
+    a = _days("a", _UP)
+    assert pm.uniform_against("A", "walkway", None, WORLD + a) is None                # no readable vector
+    assert pm.uniform_against("A", "", -0.05, WORLD + a) is None                      # camera unknown
+    assert pm.uniform_against("A", "doorbell", -0.05, WORLD + a) is None              # nobody known there
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD) is None                   # no album
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD + a[:4]) is None           # 4 album days
+    only_one = [d for d in WORLD if d[0] != "driver two"]
+    assert pm.uniform_against("A", "walkway", -0.05, only_one + a) is None            # one other wearer
+
+
+def test_uniform_bar_never_cuts_what_is_normal_for_the_person_and_own_days_never_tighten_it() -> None:
+    # 20 own days down to -0.040, half of them low: -0.035 is normal for them, though not for the other drivers.
+    own = _days("a", [-0.040] * 9 + [0.01] * 11)
+    assert pm.uniform_against("A", "walkway", -0.035, WORLD + own) is None
+    assert pm.uniform_against("A", "walkway", -0.050, WORLD + own) == "no_uniform"
+    # Too few of their days on THIS camera: the others' bar holds.
+    few = _days("a", [-0.040, 0.01, 0.01, 0.01]) + _days("a", [0.01] * 6, stream="doorbell")
+    assert pm.uniform_against("A", "walkway", -0.035, WORLD + few) == "no_uniform"
+    # A very steady album does not make its own bar stricter than the others'.
+    steady = _days("a", [0.019] * 20)
+    assert pm.uniform_against("A", "walkway", 0.005, WORLD + steady) is None
+
+
+def test_uniform_against_claims_nothing_about_somebody_between_the_two_kinds() -> None:
+    between = _days("a", [-0.025] * 20)
+    assert pm.uniform_against("A", "walkway", 0.05, WORLD + between) is None
+    assert pm.uniform_against("A", "walkway", -0.09, WORLD + between) is None
+    # Nor do they count as somebody to compare with: the drivers' bar needs two others.
+    one_driver = [d for d in WORLD if d[0] != "driver two"]
+    assert pm.uniform_against("driver one", "walkway", -0.09, one_driver + between) is None
+
+
+def _uniform_crop(cid: str, cluster: str, day: str, key: str, stream: str = "walkway") -> pm.Crop:
+    import json
+
+    from orion.vision import uniform_read as ur
+
+    v = pm.unit(json.loads(ur.TEXT_VECTORS_PATH.read_text())[key])
+    return pm.Crop(cid, cluster, day, {"body": v}, stream, ur.UNIFORM_MODEL_ID)
+
+
+def test_uniform_days_counts_a_group_once_a_day_and_leaves_out_things() -> None:
+    album = {"A": {1: [_uniform_crop("1", "g", "2026-12-01", "uniform"), _uniform_crop("2", "g", "2026-12-01", "uniform"),
+                       _uniform_crop("3", "g", "2026-12-02", "uniform")],
+                   -1: [_uniform_crop("4", "h", "2026-12-03", "street_clothes")]},
+             "Yard Skeleton": {1: [_uniform_crop("5", "s", "2026-12-01", "uniform")]}}
+    got = pm.uniform_days(album, frozenset({"yard skeleton"}))
+    assert [d[:3] for d in got] == [("a", "walkway", "2026-12-01"), ("a", "walkway", "2026-12-02")]
+    assert all(d[3] > 0 for d in got)
+
+
+def _on_walkway(clusters: dict) -> dict:
+    return {k: [_dc.replace(c, stream="walkway") for c in cs] for k, cs in clusters.items()}
+
+
+def test_uniform_veto_drops_the_question_and_never_asks_about_the_next_person() -> None:
+    album, bars, cl = _two_people()
+    cl = _on_walkway(cl)
+    (off,) = pm.attribute(cl, album, bars, {}, CFG)
+    assert (off["person_label"], off["band"]) == ("A", "unsure")
+    trace: dict = {}
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("a", _UP)),
+                        uniform_trace=trace) == []
+    assert trace == {"x": ("A", "no_uniform")}
+    # Only B, who is not the guess, would be ruled out: nothing changes.
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("b", _UP))) == [off]
+    # Nothing to read on this group: nothing changes.
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({}, WORLD + _days("a", _UP))) == [off]
+
+
+def test_uniform_veto_turns_an_accept_into_unsure_with_the_same_name() -> None:
+    album, bars, cl = _two_people()
+    cl, bars = _on_walkway(cl), dict(bars)
+    bars[("A", "body")] = pm.Bar("A", "body", 0.0, None, 19, 19)
+    (on,) = pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("a", _UP)))
+    assert (on["person_label"], on["band"], on["uniform_veto"]) == ("A", "unsure", "no_uniform")
+
+
+def test_uniform_veto_beside_two_accepts_and_beside_the_clue_veto() -> None:
+    album, bars, cl = _two_people()
+    cl = _on_walkway(cl)
+    against_a = ({"x": -0.06}, WORLD + _days("a", _UP))
+    both = {k: pm.Bar(b.person, b.channel, 0.0, None, 19, 19) for k, b in bars.items()}
+    assert pm.attribute(cl, album, both, {}, CFG)[0]["band"] == "unsure"          # accepted for two people
+    assert pm.attribute(cl, album, both, {}, CFG, uniforms=against_a) == []        # so it was a question: dropped
+    only_a = {**bars, ("A", "body"): pm.Bar("A", "body", 0.0, None, 19, 19)}
+    trace: dict = {}
+    (g,) = pm.attribute(cl, album, only_a, {}, CFG, uniforms=against_a, clue_trace=trace,
+                        clues=_clues({"A": {"stroller": (0, 189)}}))
+    assert (g["person_label"], g["band"], g["uniform_veto"]) == ("A", "unsure", "no_uniform") and "clue_veto" in g
+
+
+def test_uniform_veto_is_off_on_a_camera_with_a_prior() -> None:
+    album, bars, office = _office_world()
+    base = pm.attribute(office, album, bars, {}, CFG, priors=PRIORS)
+    cid, stream = next(iter(office)), pm.cluster_stream(next(iter(office.values())))
+    world = [(n, stream, d, v) for n, _s, d, v in WORLD]
+    everyone = [(p.casefold(), stream, d, v) for p in album for _n, _s, d, v in _days("x", _UP)]
+    name = base[0]["person_label"]
+    assert pm.uniform_against(name, stream, -0.06, world + everyone) == "no_uniform"   # it would speak
+    assert pm.attribute(office, album, bars, {}, CFG, priors=PRIORS,
+                        uniforms=({cid: -0.06}, world + everyone)) == base
+
+
+def test_settings_ship_the_uniform_veto_on() -> None:
+    from app.settings import Settings
+    from app.vision_individuals_loop import person_model_config
+
+    assert person_model_config(Settings()).uniform_veto_enabled is True
+    assert person_model_config(Settings(VISION_PERSON_UNIFORM_VETO_ENABLED=False)).uniform_veto_enabled is False
+    assert "\nVISION_PERSON_UNIFORM_VETO_ENABLED=true\n" in (SERVICE / ".env_example").read_text()
 
 
 @needs_pg

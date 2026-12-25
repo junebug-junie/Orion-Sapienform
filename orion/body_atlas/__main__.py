@@ -16,6 +16,7 @@ from pathlib import Path
 from orion.body_atlas.build import CATALOG_RELPATH, build_atlas, fetch_observed, load_catalog
 from orion.body_atlas.model import BodyAtlasV1
 from orion.body_atlas.sources import default_live_readers, gather_body
+from orion.graph.compact_reply import read_rows
 
 MAX_LINES = 40
 MAX_CHARS = 4000
@@ -24,12 +25,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class _RoGraphReader:
-    """``GRAPH.RO_QUERY`` over plain redis-py, for scalar-column reads only.
+    """Read-only graph rows over plain redis-py.
 
     orion.graph.falkor_client.RedisGraphQueryClient needs ``redis.commands.graph``, which
-    redis-py 6+ dropped; the harness container (where chat and curiosity run this) has 8.1.
-    Without ``--compact`` a collection column would come back as its string repr (see that
-    client's docstring), so this reader is only safe for the scalar queries in build.py.
+    redis-py 6+ dropped; the harness container (where chat and curiosity run this) has 8.
     RO_QUERY makes FalkorDB itself refuse any write.
     """
 
@@ -40,9 +39,7 @@ class _RoGraphReader:
         self._graph = graph
 
     def graph_query(self, cypher: str) -> list[dict]:
-        reply = self._r.execute_command("GRAPH.RO_QUERY", self._graph, cypher)
-        header, rows = reply[0], reply[1] if len(reply) > 1 else []
-        return [dict(zip(header, row)) for row in rows]
+        return read_rows(self._r, self._graph, cypher)
 
     def close(self) -> None:
         self._r.close()

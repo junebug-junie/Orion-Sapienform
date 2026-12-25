@@ -37,6 +37,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from orion.graph.compact_reply import read_rows  # noqa: E402
 from orion.curiosity.register import (  # noqa: E402
     ANSWER_CHARS,
     QUESTION_LINE,
@@ -109,7 +110,7 @@ def graph_rows(cypher: str) -> list[list]:
     import redis
 
     r = redis.Redis(host=GRAPH_HOST, port=GRAPH_PORT, decode_responses=True)
-    return r.execute_command("GRAPH.RO_QUERY", GRAPH_NAME, cypher)[1]
+    return [list(row.values()) for row in read_rows(r, GRAPH_NAME, cypher)]
 
 
 def _window(start: str, end: str, col: str) -> str:

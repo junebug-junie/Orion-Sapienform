@@ -595,7 +595,7 @@ class ThoughtSettings(BaseSettings):
     # --- Understanding Step 2: Intent's head start (app/intent_head_start.py) ---
     # On Juniper's own turns the stance starts from Orion's standing picture and Prime's block, and the message does not wait for a
     # Mind run. No picture, one older than the limit, or no fresh Prime block: Mind runs as before, and the row says why. Ships OFF.
-    # orion-durable-runs hands out no picture while the attention winner test is open, so until then "on" only falls back.
+    # orion-durable-runs hands out no picture while an attention winner test is open; then "on" only falls back. None is open since 2026-12-24.
     intent_head_start_enabled: bool = Field(False, alias="INTENT_HEAD_START_ENABLED")
     # Past 24 hours Intent does its full work (design rule 3).
     intent_head_start_max_age_sec: float = Field(86400.0, gt=0.0, le=86400.0, alias="INTENT_HEAD_START_MAX_AGE_SEC")

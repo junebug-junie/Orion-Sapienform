@@ -69,6 +69,8 @@ def test_the_breaker_counts_what_the_model_got_wrong_and_nothing_else():
     assert refused_share([run] * 2) == 0.5
     assert refused_share([run]) is None, f"under {BREAKER_MIN_CLAIMS} claims it says nothing"
     assert refused_share([]) is None
+    full = {**run, "refused_claims_by_reason": {"over_limit": 9, "record_lost": 9}, "refused_carried_by_reason": {}, "new_claims": 1}
+    assert refused_share([full] * 20) == 0.0, "a full picture is not a model that writes bad claims"
 
 
 def row(**kw):

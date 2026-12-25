@@ -48,6 +48,7 @@ None yet, because it is off. The number step 2 must move is measured: Juniper's 
 - **The attention winner's test is closed.** The guard below stays for the next one. Turning a switch on now takes effect at the next restart.
 - **One text for the picture.** Expecting had its own lines for a claim (`orion/expecting/view.py`), used by nobody. Its words now stand behind each claim of this PR's text: what the claim expects and by when, what would end it, how its guesses went, and the last miss. Off with `UNDERSTANDING_EXPECTING_ENABLED`. If the record can not be read, the picture goes out without it and the log says so. The text has no event ids in it, because a reader may cite only what its own reads list. Why a guess went wrong is not in it: Prime gets that as a thread.
 - **The "Who am I now?" trial (issue #5679)** must see the same kinds of material every day, so `understanding_version` is held from curiosity's now, like the other kinds that start during it.
+- **The refused-claims limit reads Expecting's new reasons right.** A claim refused because the picture is full, or because the same words had lost their record, is not a bad claim, so it does not count. Without this, a full picture could have shut itself off from every reader. A rewrite that passed now counts beside the ones that were refused. Evidence: `test_the_breaker_counts_what_the_model_got_wrong_and_nothing_else`, `test_a_rewrite_that_passed_counts_for_the_breaker_and_a_kept_claim_does_not`. The review of the merge found it.
 - **Expecting itself is as on main.** Its guesses, its events and its threads do not depend on these switches.
 
 ## Can a changed stance reach an attention test? Yes
@@ -67,7 +68,7 @@ orion-durable-runs hands the picture out and is the only writer. orion-mind asks
 - The event says only how many claims there are and how many were let go. A claim in it would reach the thoughts the picture is held back from.
 - Uses: at most 3 a run, as for every organ, new claims first, only events that run was shown.
 - The head start is for Juniper's turns only, and needs a fresh Prime block too. Such a turn stores no `mind_runs` artifact and no work shape.
-- Freshness limit: 24 h. Refused-claims limit: 0.5, provisional. On 2026-12-24 the code refused 4 of 25 new claims (16%), too few to set it from. (An earlier text said "4 of 71". That counted claims carried over from the version before, which the limit leaves out.)
+- Freshness limit: 24 h. Refused-claims limit: 0.5, provisional. At 2026-12-25 09:32 UTC the code had refused 5 of 33 claims that the model wrote or changed (15%), over 9 pictures, too few to set it from. (An earlier text said "4 of 71". That counted claims carried over from the version before, which the limit leaves out.)
 - An old picture is still handed to Prime, with its age, and a plain line when it is over a day old. That is the design's rule: hiding it would take it away just when Juniper comes back after days. Only the head start stops at 24 h, and then Mind runs.
 - A picture may be cited by Prime and by other organs, like any event. Only Understanding may not cite its own earlier pictures.
 - Explorers skip the new kind for now. Pictures stored before the migration never become events.
@@ -126,6 +127,7 @@ orion/{understanding,expecting,mindloop,prime,temporal_self,sky_trail,integratio
 orion-hub 456 passed, 75 skipped; orion-cortex-exec 355 passed (the tests that name what this touches)
 root tests that name what this touches: 1713 passed, 69 skipped, 1 xfailed, 3 failed. The same 3 fail on a clean copy of main (test_cognitive_substrate_phase4_dynamics.py, _phase9_consolidation.py)
 orion-prediction, whole suite: 844 passed, 30 skipped, 27 failed. The same 27 fail on a clean copy of main: prophet and statsmodels are not installed here
+after the review of the merge: orion/understanding and orion/expecting 427 passed; test_understanding_picture_postgres.py 17 passed
 ```
 
 After Orion's questions, on the tree merged with main at 371b0b7a0c:
@@ -242,7 +244,7 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
   - Since PR #5885 a wrong guess is an event that makes Prime hungry, and Understanding answers a wrong guess by citing it. So with the switch on, Understanding may still that hunger before Prime wakes for it. This makes the decision weigh more than the figures above say.
   - Leaving `understanding` out of the rule also changes what the relief learner (a shadow) counts: its cite would no longer be the moment a surprise was used. The rule is in both files, so both change together or they disagree.
   - Mitigation: none built. Juniper decides before the switch. My advice: leave cites by `understanding` out of that rule, and out of its copy in `app/relief_store.py`, at least while the comparison runs.
-- Severity: low, only when on. The comparison can look smaller than the effect is. A settled guess is an event in Orion's history, and its words come from the picture. So a thought the picture is held back from still hears a little of it. Both groups get those events.
+- Severity: low, only when on. The comparison can look smaller than the effect is. A settled guess is an event in Orion's history, and three misses on one thing are offered to Prime as a thread. Their words come from guesses made with the picture. So a thought the picture is held back from still hears a little of it. Both groups get them.
   - Mitigation: none. Holding Expecting's events back would change main's behaviour.
 - Severity: medium. The hold-back report can miss a real effect. With 100 thoughts in each group it finds a gap of about 20 points 8 times in 10, and a smaller one less often.
   - Mitigation: it prints the interval the true gap lies in. It says "the link goes" only when that whole interval is within 10 points. Otherwise it says "not decided", and the choice is Juniper's.

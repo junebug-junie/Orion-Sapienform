@@ -125,6 +125,10 @@ def test_the_picture_says_what_a_claim_expects_and_how_its_guesses_went(caplog):
         fresh = (await desk(pool).picture()).text
         assert 'expects: "The fan is looked at.", by ' in fresh and fresh.endswith("nothing it expected has been checked yet")
         await went_wrong(pool, "exp_a", c["claim_id"])
+        await rows(pool, "DELETE FROM mind_expectation_result RETURNING expectation_id")
+        assert "; 1 still open" in (await desk(pool).picture()).text
+        await rows(pool, "DELETE FROM mind_expectation RETURNING expectation_id")
+        await went_wrong(pool, "exp_a", c["claim_id"])
         await in_timeline(pool, "exp_a", now_utc())
         text = (await desk(pool).for_prime("prime_thought:a")).text
         assert "expected 1 thing, none came true" in text and "last wrong about" in text and text == (await desk(pool).picture()).text
@@ -135,6 +139,23 @@ def test_the_picture_says_what_a_claim_expects_and_how_its_guesses_went(caplog):
             await conn.execute("ALTER TABLE mind_expectation RENAME TO gone")
         kept = await desk(pool).picture()
         assert kept.usable and CLAIM in kept.text and "expects" not in kept.text and "understanding_picture_without_record" in caplog.text
+    go(scenario)
+
+
+@postgres
+def test_a_rewrite_that_passed_counts_for_the_breaker_and_a_kept_claim_does_not():
+    from app.understanding_picture import REFUSED_SQL
+
+    async def scenario(pool):
+        await reaching(pool)
+        for vid, words in (("uv_kept", "claim_text"), ("uv_changed", "'I heard the fan, and it still rattles.'")):
+            await rows(pool, f"""WITH v AS (INSERT INTO understanding_version SELECT (jsonb_populate_record(v, jsonb_build_object('version_id', '{vid}', 'created_at', now()))).*
+                FROM understanding_version v WHERE version_id NOT IN ('uv_kept', 'uv_changed') RETURNING 1)
+                INSERT INTO understanding_claim SELECT (jsonb_populate_record(c, jsonb_build_object('version_id', '{vid}', 'claim_id', '{vid}',
+                    'carried_from_claim_id', c.claim_id, 'claim_text', {words}))).* FROM understanding_claim c
+                WHERE version_id NOT IN ('uv_kept', 'uv_changed') RETURNING claim_id""")
+        got = await rows(pool, REFUSED_SQL.replace("SELECT v.refused", "SELECT v.version_id, v.refused").replace("UNION ALL\nSELECT", "UNION ALL\nSELECT miss_id,"), {"n": 20})
+        assert {r["version_id"]: r["new_claims"] for r in got if r["version_id"] in ("uv_kept", "uv_changed")} == {"uv_kept": 0, "uv_changed": 1}
     go(scenario)
 
 

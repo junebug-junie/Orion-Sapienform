@@ -32,6 +32,8 @@ STALE_AFTER = timedelta(hours=24)
 # The breaker. Under this many claims the share says nothing.
 BREAKER_RECORDS = 20
 BREAKER_MIN_CLAIMS = 20
+# Refused, and nothing is wrong with what they say: the picture was full, or the same words had lost their record (Expecting).
+NOT_A_BAD_CLAIM = frozenset({"over_limit", "record_lost"})
 
 _CHECKED = {
     "graded": "another model checked it against the events it cites",
@@ -56,10 +58,11 @@ def ago(then: datetime, now: datetime) -> str:
 
 def refused_share(records: Sequence[Mapping[str, Any]]) -> Optional[float]:
     """Of the claims the model wrote or changed in the newest runs, the share the code refused. A carried claim refused
-    because its evidence aged is not the model failing, so it is left out. None: too few claims to say.
+    because its evidence aged is not the model failing, so it is left out, and so is NOT_A_BAD_CLAIM. None: too few claims to say.
 
     ``records``: refused_claims_by_reason, refused_carried_by_reason, new_claims."""
-    refused = sum(max(0, sum(r["refused_claims_by_reason"].values()) - sum(r["refused_carried_by_reason"].values())) for r in records)
+    refused = sum(max(0, n - r["refused_carried_by_reason"].get(why, 0)) for r in records
+                  for why, n in r["refused_claims_by_reason"].items() if why not in NOT_A_BAD_CLAIM)
     whole = refused + sum(int(r["new_claims"] or 0) for r in records)
     return refused / whole if whole >= BREAKER_MIN_CLAIMS else None
 

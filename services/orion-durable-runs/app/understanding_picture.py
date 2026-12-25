@@ -34,15 +34,22 @@ logger = logging.getLogger("orion-durable-runs.understanding.picture")
 ORGAN = "understanding"
 MIGRATION = "services/orion-sql-db/manual_migration_understanding_reaches_prime_v1.sql"
 
-# The newest runs that read something, for the breaker.
+# The newest runs that read something, for the breaker. new_claims: written or changed, so a rewrite that passed counts like one that was refused.
 REFUSED_SQL = """
 SELECT v.refused_claims_by_reason, v.refused_carried_by_reason, v.created_at,
-       (SELECT count(*) FROM understanding_claim c WHERE c.version_id = v.version_id AND c.carried_from_claim_id IS NULL) AS new_claims
+       (SELECT count(*) FROM understanding_claim c LEFT JOIN understanding_claim p ON p.claim_id = c.carried_from_claim_id
+        WHERE c.version_id = v.version_id AND c.claim_text IS DISTINCT FROM p.claim_text) AS new_claims
 FROM understanding_version v
 UNION ALL
 SELECT refused_claims_by_reason, refused_carried_by_reason, created_at, 0 FROM understanding_miss
 WHERE outcome IN ('nothing_changed', 'no_valid_claims')
 ORDER BY created_at DESC LIMIT %(n)s
+"""
+# The guesses with no result yet. Only counted (orion/expecting/view.py tally).
+OPEN_GUESSES_SQL = """
+SELECT e.expectation_id, e.root_claim_ids FROM mind_expectation e
+WHERE e.with_picture AND e.root_claim_ids && %(roots)s::text[]
+  AND NOT EXISTS (SELECT 1 FROM mind_expectation_result r WHERE r.expectation_id = e.expectation_id)
 """
 # One answer per thought. Prime's thought ids are in the block that chat turns read, and a turn's tools can reach this service: a second
 # answer would tell which group the thought was in. Prime asks once per id, and every try of a thought has a new id.
@@ -129,8 +136,9 @@ class PictureDesk:
                 roots = await read_roots(conn, [UnderstandingClaimV1.model_validate(c) for c in claims])
                 params = {"roots": sorted(set(roots.values()))}
                 results, answers = await _all(conn, RESULTS_SQL, params), await _all(conn, ANSWERS_SQL, params)
+                still_open = await _all(conn, OPEN_GUESSES_SQL, params)
             # No event id: a reader may cite only what its own reads list, and this text is not one of them.
-            lines = picture_lines(claims, [{**r, "event_id": None} for r in results], now=now, roots=roots, answers=answers)
+            lines = picture_lines(claims, [*({**r, "event_id": None} for r in results), *still_open], now=now, roots=roots, answers=answers)
             return {line.claim_id: line.notes for line in lines}
         except Exception as exc:  # noqa: BLE001
             logger.warning("understanding_picture_without_record err=%s: %s", type(exc).__name__, str(exc)[:200])

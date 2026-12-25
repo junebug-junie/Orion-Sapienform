@@ -36,7 +36,9 @@ CREATE TABLE self_concept_history (
   reaffirmed_at timestamptz,
   reaffirmed_count integer,
   reaffirmed_run_id text,
-  reaffirmed_run_ids text[]
+  reaffirmed_run_ids text[],
+  withdrawn_at timestamptz,
+  withdrawn_reason text
 )
 """
 

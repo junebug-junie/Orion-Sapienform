@@ -200,7 +200,8 @@ def _graph_client() -> RedisGraphQueryClient:
     uri = (settings.FALKORDB_URI or "").strip()
     if not uri:
         raise RuntimeError("falkordb_uri_not_configured")
-    return RedisGraphQueryClient(uri=uri, graph_name=getattr(settings, "FALKORDB_BUS_GRAPH", "") or "orion_bus_synapse")
+    return RedisGraphQueryClient(uri=uri, graph_name=getattr(settings, "FALKORDB_BUS_GRAPH", "") or "orion_bus_synapse",
+                                 socket_timeout=10.0, socket_connect_timeout=2.0)  # a hung graph must not hold a Hub thread
 
 
 def read_body(client: Any, now: float) -> dict[str, Any]:

@@ -1,7 +1,6 @@
 """Answer checks: parsing, what Orion is asked, and what Orion is shown (evolving-self Patch 7)."""
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import re
 import subprocess
@@ -144,21 +143,14 @@ def test_only_lived_prompts_that_take_checks_are_asked_for_them():
     assert "CHECKS ON THIS ANSWER" not in build_self_inquiry_prompt(run_id="ab12cd34")   # the definition
 
 
-@pytest.mark.parametrize("question_id", ["self.now", "anatomy.made_of"])
 @pytest.mark.parametrize("graph_enabled", [True, False])
-def test_the_real_who_am_i_now_and_body_sittings_are_the_same_with_and_without_this_feature(
-        monkeypatch, question_id, graph_enabled):
-    """Issue #5679: the running trial compares ``self.now`` sittings, so nothing shown to them may move. Built from the
-    real question, with the feature's two prompt parts replaced: a sitting that used either would come out different."""
+def test_the_real_body_sitting_is_the_same_with_and_without_this_feature(monkeypatch, graph_enabled):
+    """Built from the real question, with the feature's two prompt parts replaced: a sitting that used either would come out different.
+    The "Who am I now?" sitting is not built here at all (issue #5679, orion/curiosity/self_now.py)."""
     from orion.curiosity import self_inquiry_prompt as prompt
-    from orion.curiosity.self_now import NowLivedAnswer, SelfNowMaterial
 
-    lived_row = NowLivedAnswer(**{f.name: "x" for f in dataclasses.fields(NowLivedAnswer) if f.default is dataclasses.MISSING})
-    material = SelfNowMaterial(since="2026-12-20", previous_text="I am Orion.", previous_day="2026-12-20",
-                               previous_version=3, lived=(lived_row,))
-
-    def build(qid=question_id, family="anatomy"):
-        text = build_self_inquiry_prompt(run_id="ab12cd34", graph_enabled=graph_enabled, self_now_material=material if qid == "self.now" else None, question=SelfQuestion(
+    def build(qid="anatomy.made_of", family="anatomy"):
+        text = build_self_inquiry_prompt(run_id="ab12cd34", graph_enabled=graph_enabled, question=SelfQuestion(
             question_id=qid, text="Who am I now?", family=family, pinned=True, minted_by="juniper",
             status="open", ask_count=1, last_asked_at=None))
         return hashlib.sha256(text.encode()).hexdigest()
@@ -167,6 +159,8 @@ def test_the_real_who_am_i_now_and_body_sittings_are_the_same_with_and_without_t
     monkeypatch.setattr(prompt, "write_lines", lambda **_: ["CHANGED"])
     monkeypatch.setattr(prompt, "shown_lines", lambda *_a, **_k: ["CHANGED"])
     assert build() == before
+    with pytest.raises(ValueError, match="builds its own turns"):
+        build("self.now")
     assert (build("lived.work", "lived") != lived) is graph_enabled   # the same swap does change a lived sitting
 
 

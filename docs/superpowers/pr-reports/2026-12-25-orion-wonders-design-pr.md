@@ -109,6 +109,7 @@ Section 1 was rewritten after the independent review, following Juniper. That re
 - Keeping sittings off chat's card is a guarantee for that card only. The rest of "never in Juniper's way" is best effort.
 - Keeping words out of the turn records needs new code in orion-harness-governor.
 - The main test may need 60 to 90 days of choices, and it can say the sittings add nothing.
+- After Orion's second review, main closed the attention test. The design now says Prime sees that a sitting happened from the first day, and that the "Who am I now?" trial does not see it while it runs.
 - The first questions and the challenge words were drafted by a coding session. Juniper has not approved them.
 
 ## Merge order

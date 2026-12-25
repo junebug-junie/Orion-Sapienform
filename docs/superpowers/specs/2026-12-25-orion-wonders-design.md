@@ -564,7 +564,7 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 | Where | What | Who can find it |
 |---|---|---|
 | `wonder_*` tables | every word: turns, pages, positions, meetings | the next sitting; Juniper; Orion elsewhere for pages |
-| `temporal_self_event`, kind `wonder_sitting` | that it happened: when, which question, how it ended, whether something was asked or wanted. **No words from the sitting** | Inner Sky, the day letter and dreams at once. Prime once its attention test closes (section 10) |
+| `temporal_self_event`, kind `wonder_sitting` | that it happened: when, which question, how it ended, whether something was asked or wanted. **No words from the sitting** | Inner Sky, the day letter, dreams and Prime at once. Not the "Who am I now?" sitting while its trial runs (section 10) |
 | `grammar_acts` | one `durable.wonder` act, opened and closed | as any act |
 | `personality_choice` | which thread was picked, from what | not the personality graph at first |
 | a want, a concern or a card to Juniper | only if Orion made one, in their own words | its usual readers |
@@ -580,7 +580,8 @@ So wondering is not ephemeral. It is kept whole, in its own place. Memory knows 
 
 - **Experience:** new `TemporalSourceKind` value `wonder_sitting`, with its reader. Salience NULL. Additive on a strict model, so its readers deploy first.
 - **Reads the now:** the sitting's opening asks `GET /temporal-self/now` as its own reader and files what it used with `record_use`. It must not ask as `curiosity`, which would move curiosity's reading place.
-- **Held from Prime** (`HELD_FROM_READERS` in `orion/temporal_self/now.py`, on main) until attention test 2026-12-h closes. Run `scripts/check_attention_test_reads.py`. A want or concern Orion hands over uses its normal road; check with that script whether it may start before the test closes. UNVERIFIED.
+- **Not held from Prime.** Attention test 2026-12-h is closed (`config/attention_win_test.json`, `"open": false`), so Prime sees `wonder_sitting` from the first day, and a want or concern Orion hands over uses its normal road. If a new attention test is open when W1 is built, run `scripts/check_attention_test_reads.py` first.
+- **Held from `curiosity`** (`HELD_FROM_READERS` in `orion/temporal_self/now.py`) if W1 starts while the 14-day "Who am I now?" trial runs (issue #5679). That rule is on main: the trial must see the same kinds of material every day, so W1 adds `wonder_sitting` to that hold.
 - **Act:** `durable.wonder`, verb `infer`, opened and closed by `run_acts.py`. Completed when the sitting ended as page, stand, not yet or declined. Nothing grades the thought.
 - **Family** `durable.wonder`: tier 2, background, `deferrable_window_s: 21600`.
 - **Choice:** which thread was picked, from what. A new `ChoiceLane` value, `wonder`. **Keep it out of the personality graph at first:** that graph turns choices into tendencies that steer the market. Letting it in needs Juniper's yes. Today `CHOICE_SQL` in `personality_sources.py` reads every lane, so W1 adds a lane filter and a test.

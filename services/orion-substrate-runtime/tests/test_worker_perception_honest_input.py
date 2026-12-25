@@ -167,5 +167,9 @@ def test_the_body_cars_view_feeds_no_node_by_default() -> None:
     worker._handle_perception_prediction_error_message(_message("body_car"))
     assert worker._last_perception_embedding_vector is None and worker._last_perception_stream_id is None
     worker._scene_change_observe.assert_not_called()
+    worker._settings.perception_log_only_stream_ids = "doorbell"  # a live .env that was never updated
+    worker._handle_perception_prediction_error_message(_message("body_car"))
+    assert worker._last_perception_stream_id is None
+    worker._scene_change_observe.assert_not_called()
     worker._handle_perception_prediction_error_message(_message("cam0"))
     assert worker._last_perception_stream_id == "cam0"

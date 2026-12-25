@@ -43,6 +43,8 @@ DECISION_CHANNEL = "orion:body_roam:decision"
 FORGET_STALE_ROAM_S = 60.0
 # The bus waits up to a minute for a stuck connection. A steer is no use that late, so it gets this long.
 PUBLISH_TIMEOUT_S = 2.0
+# The decision row waits longer: while the bus is stuck no steer can go out, so the loop loses nothing by waiting.
+DECISION_PUBLISH_TIMEOUT_S = 30.0
 
 Publish = Callable[[str, BaseEnvelope], Awaitable[Any]]
 
@@ -63,7 +65,7 @@ class RoamService:
         self.enabled, self.period_s = enabled, period_s
         self._learn, self.learn_delay_s = learn, learn_delay_s
         self._mono, self._sleep = mono, sleep
-        self.publish_timeout_s = PUBLISH_TIMEOUT_S
+        self.publish_timeout_s, self.decision_timeout_s = PUBLISH_TIMEOUT_S, DECISION_PUBLISH_TIMEOUT_S
         self.roam: Optional[RoamView] = None
         self._stale_said_for: Optional[str] = None
         self._correlation: dict[str, str] = {}
@@ -126,10 +128,11 @@ class RoamService:
             logger.warning("roam_learn_failed roam_id=%s err=%s", roam_id, self.last_learn)
 
     # ------------------------------------------------------------ bus out
-    async def _publish(self, channel: str, kind: str, payload: Any, correlation_id: str) -> None:
+    async def _publish(self, channel: str, kind: str, payload: Any, correlation_id: str,
+                       timeout_s: float) -> None:
         env = BaseEnvelope(kind=kind, source=self.source, correlation_id=envelope_correlation_id(correlation_id),
                            payload=payload.model_dump(mode="json"))
-        await asyncio.wait_for(self.publish(channel, env), self.publish_timeout_s)
+        await asyncio.wait_for(self.publish(channel, env), timeout_s)
 
     async def emit(self, result: StepResult) -> None:
         """The steer first (it is what the car waits for), then the decision row. When the bus did not
@@ -139,12 +142,19 @@ class RoamService:
         if result.steer is not None:
             req: PhysicalBodyRoamRequestV1 = result.steer
             try:
-                await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req, d.correlation_id)
+                await self._publish(REQUEST_CHANNEL, PHYSICAL_BODY_ROAM_REQUEST_KIND, req, d.correlation_id,
+                                    self.publish_timeout_s)
             except Exception as exc:  # noqa: BLE001 - the row below is the record of it
                 logger.warning("roam_steer_unconfirmed roam_id=%s decision_id=%s err=%s", d.roam_id, d.decision_id,
                                type(exc).__name__)
                 d = d.model_copy(update={"bias": None, "pace": None, "outcome": "steer_unconfirmed"})
-        await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d, d.correlation_id)
+        try:
+            await self._publish(DECISION_CHANNEL, BODY_ROAM_DECISION_KIND, d, d.correlation_id,
+                                self.decision_timeout_s)
+        except Exception:
+            # The row is gone. Counted, so /health shows it; the loop logs the error.
+            self.counts["decision_not_sent"] = self.counts.get("decision_not_sent", 0) + 1
+            raise
         self.counts[d.outcome] = self.counts.get(d.outcome, 0) + 1
         self.last_decision = {"decision_id": d.decision_id, "roam_id": d.roam_id, "outcome": d.outcome,
                               "chosen": d.chosen, "pace": d.pace, "bias": d.bias, "timings_ms": d.timings_ms,

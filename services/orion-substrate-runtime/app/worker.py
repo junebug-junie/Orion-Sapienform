@@ -2705,7 +2705,8 @@ class BiometricsSubstrateWorker:
             retention_days=self._settings.perception_baseline_retention_days,
         )
         now = datetime.now(timezone.utc)
-        if stream_id in _parse_stream_ids(
+        # The car's view is left out even when a live .env still holds the older list.
+        if stream_id == BODY_CAR_STREAM_ID or stream_id in _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
         ):

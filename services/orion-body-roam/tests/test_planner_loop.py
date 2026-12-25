@@ -588,3 +588,27 @@ def test_a_steer_the_bus_does_not_confirm_is_not_claimed():
 
     (d,) = run(go()).decisions()
     assert (d.chosen_by, d.chosen, d.bias, d.pace, d.outcome) == ("kev", "left", None, None, "steer_unconfirmed")
+
+
+def test_a_bus_stuck_longer_than_the_steer_limit_still_gets_the_row():
+    """The stall that makes a steer unconfirmed must not also lose the row that says so."""
+    async def go(row_limit):
+        rig = await started(Rig())
+        rig.svc.publish_timeout_s, rig.svc.decision_timeout_s = 0.05, row_limit
+        send = rig.svc.publish
+
+        async def publish(channel, msg):
+            await (_hang() if channel == REQUEST_CHANNEL else asyncio.sleep(0.2))
+            await send(channel, msg)
+
+        rig.svc.publish = publish
+        try:
+            await asyncio.wait_for(rig.svc.tick(), 3.0)
+        except asyncio.TimeoutError:
+            pass
+        return rig
+
+    (d,) = run(go(2.0)).decisions()
+    assert d.outcome == "steer_unconfirmed"
+    lost = run(go(0.05))
+    assert lost.decisions() == [] and lost.svc.counts == {"decision_not_sent": 1}

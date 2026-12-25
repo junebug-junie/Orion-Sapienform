@@ -341,6 +341,24 @@ def test_a_stop_with_a_silent_car_does_not_say_no_roam_is_running():
     assert "may still be roaming" in result["guidance"]
 
 
+@pytest.mark.parametrize("proj,why", [(projection(lease=False), "no_window"), (projection(lease_id=SESSION), "not_a_window"),
+                                      (projection(expires_in_s=-5), "window_expired"),
+                                      (projection(status="stale"), "roam_not_heard"),
+                                      (ConnectionError("down"), "roam_not_heard")])
+def test_a_stop_with_a_silent_car_asks_the_hub_only_whether_a_window_is_open(proj, why):
+    bus = FakeBus()
+    result, seen = run(args={"op": "stop"}, proj=proj, bus=bus)
+    assert_refused_before_send(result, bus, why)
+    assert len(seen) == 1
+
+
+def test_a_re_aim_with_a_silent_car_is_not_told_to_choose_stop():
+    bus = FakeBus()
+    result, _ = run(args={"op": "set_intent", "intent": "x"}, bus=bus)
+    assert_refused_before_send(result, bus, "roam_not_heard")
+    assert "Choose stop" not in result["guidance"]
+
+
 def test_set_intent_still_needs_the_window():
     bus = FakeBus(stream=[status_payload(phase="cruising", roam_id=ROAM_ID)])
     result, _ = run(args={"op": "set_intent", "intent": "x"}, proj=projection(status="stale"), bus=bus)

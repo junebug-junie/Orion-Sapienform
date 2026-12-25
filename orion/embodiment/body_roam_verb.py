@@ -15,6 +15,8 @@ Order:
    WINDOW lease Juniper opened from the Hub panel ("window:" prefix). A lease
    armed at the car ("session:") is for single moves and is refused here.
    op stop skips this step: a stop goes out whatever the Hub knows or not.
+   Only when the car stays silent is the Hub asked whether a window is open
+   at all: with none the car sends no regular status, and silence is normal.
 4. stop and set_intent need the running roam's id. The Hub state does not
    carry it, so it is read from the roam status stream (about one a second
    while a window is open), for at most FIND_ROAM_WAIT_S.
@@ -118,8 +120,8 @@ GUIDANCE = {
     "window_expired": "The roam window has run out. Juniper opens a new one from the Hub panel.",
     "body_state_unknown": "The body state could not be read, so nothing was sent. Choose again later.",
     "bus_unavailable": "Nothing was sent. Choose again later.",
-    "roam_not_heard": ("Nothing was sent. The car did not say what it is doing, so the roam's id is not known, and a "
-                       "stop needs it. The car may still be roaming. Choose stop again, or ask Juniper to press STOP."),
+    "roam_not_heard": ("Nothing was sent. The car did not say what it is doing, so the roam's id is not known. The car "
+                       "may still be roaming. Choose again, or, if the car must stop, ask Juniper to press STOP."),
     "no_roam": "No roam is running in this window, so there is nothing to stop or re-aim.",
 }
 PI_REFUSAL_GUIDANCE = "The car refused the request. why_code is the car's own reason word."
@@ -329,10 +331,10 @@ async def roam(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sour
     if clean is None:
         return _result(status=REFUSED, why_code="bad_args", detail=problem)
     op, lease_id = clean["op"], None
+    state_url = f"{hub_base_url.rstrip('/')}{body_inspect.STATE_PATH}"
     if op != "stop":  # a stop must not wait on, or be refused by, what the Hub knows
-        hub = hub_base_url.rstrip("/")
         try:
-            projection = await asyncio.to_thread(get, f"{hub}{body_inspect.STATE_PATH}", timeout_sec)
+            projection = await asyncio.to_thread(get, state_url, timeout_sec)
         except Exception as exc:  # noqa: BLE001 - any failure is "body state unknown", never a cached live
             return _result(status=REFUSED, why_code="body_state_unknown", args=clean,
                            detail=f"hub unreachable, body state unknown ({type(exc).__name__})")
@@ -385,6 +387,13 @@ async def roam(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sour
                            detail=f"bus error while sending or waiting ({type(exc).__name__})")
         # A bus error after the answer was read (while unsubscribing) does not undo a known answer.
     if early is not None:
+        if op == "stop" and early["why_code"] == "roam_not_heard":
+            try:
+                facts = window_facts(await asyncio.to_thread(get, state_url, timeout_sec), now=now())
+            except Exception:  # noqa: BLE001 - the Hub does not know either: the first answer stands
+                return early
+            if facts["why_code"] in ("no_window", "not_a_window", "window_expired"):
+                return _result(status=REFUSED, why_code=facts["why_code"], detail=facts["detail"], args=clean)
         return early
     if answer is None:
         return _result(status=OUTCOME_UNKNOWN, why_code="no_answer", sent=True, request_id=request_id,

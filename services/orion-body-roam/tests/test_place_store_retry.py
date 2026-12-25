@@ -109,3 +109,30 @@ def test_a_save_that_hangs_does_not_collect_threads(monkeypatch):
     t.join(5)
     with pytest.raises(OSError):  # the turn was given back
         store.save_place(_place([0.0, 1.0]))
+
+
+def test_a_visit_while_the_unsaved_places_are_written_is_not_written_back_older():
+    memory = PlaceMemory()
+    first = memory.observe([1.0, 0.0], model="m", at=T0).place
+    second = memory.observe([0.0, 1.0], model="m", at=T0).place
+
+    class Visited(LateStore):
+        def save_place(self, place):
+            if not self.saved:  # during the first save, the planner sees the other place again
+                memory.observe([0.0, 1.0], model="m", at=T0)
+            self.saved.append((place.place_id, place.visits))
+
+    async def sleep(_s):
+        return None
+
+    store = Visited(0, [])
+    asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
+    assert store.saved == [(first.place_id, 1), (second.place_id, 2)]
+
+
+def test_the_place_in_memory_wins_over_an_older_stored_copy():
+    memory = PlaceMemory()
+    old = memory.observe([1.0, 0.0], model="m", at=T0).place
+    new = memory.observe([1.0, 0.0], model="m", at=T0).place
+    assert (old.visits, new.visits) == (1, 2) and memory.remember([old]) == []
+    assert memory.get(old.place_id).visits == 2

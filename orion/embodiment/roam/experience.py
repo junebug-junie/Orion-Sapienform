@@ -80,11 +80,16 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
             driven_seconds += dur * share
     # Free floor ahead, averaged over the trace samples the Pi kept.
     free_sum = free_n = 0.0
+    shift_measured = False
     for s in segs:
         for sample in segment_samples({"trace": _json(s.get("trace")), "events": _json(s.get("events"))}):
+            shift_measured = shift_measured or sample.shift_px is not None
             if sample.free_ahead is not None:
                 free_sum += sample.free_ahead * sample.dt_s
                 free_n += sample.dt_s
+    shift_total = round(sum(_num(s.get("shift_px_total")) or 0.0 for s in segs), 1)
+    if not shift_total and not shift_measured:
+        shift_total = None  # never measured is not 0
     seqs = [s.get("seq_no") for s in segs if isinstance(s.get("seq_no"), int)]
     missing = (max(seqs) + 1 - len(set(seqs))) if seqs else None
 
@@ -128,7 +133,7 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "ended_at": ended_at.isoformat() if ended_at else None,
         "duration_s": round((ended_at - started_at).total_seconds(), 1) if started_at and ended_at else None,
         "driven_share": round(driven_seconds / seg_seconds, 3) if seg_seconds > 0 else None,
-        "shift_px_total": round(sum(_num(s.get("shift_px_total")) or 0.0 for s in segs), 1),
+        "shift_px_total": shift_total,
         "free_ahead_mean": round(free_sum / free_n, 3) if free_n > 0 else None,
         "stuck_count": sum(int(s.get("stuck_count") or 0) for s in segs),
         "escapes": sum(int(s.get("escapes") or 0) for s in segs),
@@ -168,7 +173,8 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         parts[0] += f" ({summary['intent']})"
     share = summary.get("driven_share")
     drive = f"motors on {round(share * 100)}% of the time" if share is not None else "motor time not recorded"
-    parts.append(f"{drive}, camera shift {summary.get('shift_px_total', 0):g} px")
+    shift = summary.get("shift_px_total")
+    parts.append(f"{drive}, camera shift {'not measured' if shift is None else f'{shift:g} px'}")
     if summary.get("stuck_count") or summary.get("escapes"):
         parts.append(f"stuck {_count(int(summary.get('stuck_count') or 0), 'time', 'times')}, "
                      f"{_count(int(summary.get('escapes') or 0), 'escape', 'escapes')}")

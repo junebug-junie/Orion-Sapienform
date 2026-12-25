@@ -149,6 +149,7 @@ async def keep_opening(store: PlaceStore, memory: PlaceMemory, *,
     logger.info("place_store_up stored=%s made_while_down=%s", len(stored), len(unsaved))
     for place in unsaved:
         try:
-            await asyncio.to_thread(store.save_place, place)
+            # The planner may have visited it again since: save what memory holds now.
+            await asyncio.to_thread(store.save_place, memory.get(place.place_id) or place)
         except Exception as exc:  # noqa: BLE001 - stored on its next visit
             logger.warning("roam_place_not_saved place_id=%s err=%s", place.place_id, type(exc).__name__)

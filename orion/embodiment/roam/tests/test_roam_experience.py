@@ -114,3 +114,11 @@ def test_a_roam_cut_by_a_crash_says_its_end_was_not_seen():
     assert first.startswith("I chose to roam for an unknown time") and "motor time not recorded" in first
     assert "0 s" not in first
     assert roam_summary([seg(0, ended="stuck")])["end_observed"] is True
+
+
+def test_a_camera_shift_nobody_measured_is_not_told_as_zero():
+    unmeasured = [[0, 150, 150, 80, -1, 0], [250, 150, 150, 80, -1, 0]]
+    s = roam_summary([seg(0, shift=0.0, ended="camera_blind", trace=unmeasured)])
+    assert s["shift_px_total"] is None and "camera shift not measured" in roam_label(s)
+    still = roam_summary([seg(0, shift=0.0, ended="stuck", trace=[[0, 150, 150, 80, 0, 0], [250, 150, 150, 80, 0, 0]])])
+    assert still["shift_px_total"] == 0.0 and "camera shift 0 px" in roam_label(still)

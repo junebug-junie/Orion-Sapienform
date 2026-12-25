@@ -221,6 +221,27 @@ Each fix below has a test that was seen to fail with the fix taken out.
   - Fix: the summary carries `end_observed`, and the label says "at least" the stored time, or an unknown time, and that the end was not seen.
   - Evidence: `test_a_roam_cut_by_a_crash_says_its_end_was_not_seen`.
 
+Second review, of the fixes themselves (a subagent, by hand; 30 pieces of the fixes taken out, 28 made a test fail, and the two gaps are closed or named here):
+
+- Finding: when the bus stalled long enough to leave a steer unconfirmed, the decision row that says so was dropped too.
+  - Fix: the row waits 30 s, the steer still 2 s. A row that is lost all the same is counted as `decision_not_sent`.
+  - Evidence: `test_a_bus_stuck_longer_than_the_steer_limit_still_gets_the_row`.
+- Finding: a steer held up on the bus could reach the car seconds later and be obeyed for its full life. Fixed on the car side (PR #5943): the Pi refuses a steer asked for more than 3 s before.
+- Finding: a camera shift nobody measured was told to Orion as "0 px". Now "not measured".
+  - Evidence: `test_a_camera_shift_nobody_measured_is_not_told_as_zero`.
+- Finding: with a silent car, a re-aim was told to "choose stop again", and a stop with no window open was told the car may still be roaming.
+  - Fix: one neutral sentence, and after silence the Hub is asked once whether a window is open.
+  - Evidence: `test_a_re_aim_with_a_silent_car_is_not_told_to_choose_stop`, `test_a_stop_with_a_silent_car_asks_the_hub_only_whether_a_window_is_open`.
+- Finding: the car's view was kept out of the room node only by an env list, so an old live `.env` would let it in.
+  - Fix: the code leaves it out as well. The live entry is still wanted, for the env check, but nothing breaks without it.
+  - Evidence: `test_the_body_cars_view_feeds_no_node_by_default`.
+- Finding: orion-signal-gateway made an outside-world signal from each car frame.
+  - Fix: its vision adapter skips `body_car`.
+  - Evidence: `orion/signals/tests/test_vision_adapter_body_car.py`.
+- Finding: the late reload could write an older copy of a place over a newer one.
+  - Evidence: `test_a_visit_while_the_unsaved_places_are_written_is_not_written_back_older`.
+- Not covered by a test: the 2 s statement limit on a place save (it needs a real Postgres that hangs).
+
 ## Restart required
 
 Nothing was deployed. Order for when Juniper says yes, each step needing her yes:
@@ -234,7 +255,7 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
    and put the role password in BODY_ROAM_PG_DSN.
 5. Rebuild the now's readers first: orion-thought, orion-hub, orion-mind, orion-prediction.
 6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
-   orion-vision-window, orion-vision-council and orion-field-digester, so the car's view is left out before the first roam.
+   orion-vision-window, orion-vision-council, orion-signal-gateway and orion-field-digester, so the car's view is left out before the first roam.
    orion-sql-writer and orion-hub must be on this build before the Pi sends a timed label.
 7. Start orion-body-roam on athena.
 8. The car side (PR #5943) and the Hub route (PR #5939) deploy on their own.
@@ -246,7 +267,7 @@ UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` sh
 
 - Severity: high. Concern: Orion cannot reach the verb, because no code sets origin `orion` on a Cortex request and the Hub route is not here. Mitigation: build the route in PR #5939 to the contract above.
 - Severity: high. Concern: the live orion-sql-writer `.env` lacks the two channels and two routes, so roam rows would not be stored and the Pi would never get an ack. Mitigation: add the four entries before the deploy.
-- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. orion-vision-window, the council, the substrate runtime and causal geometry leave the car's view out, each by its stream name. A new reader of that channel would have to do the same. Mitigation: a no-broadcast flag on the vision host if a fifth reader appears.
+- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. orion-vision-window, the council, the substrate runtime, the signal gateway and causal geometry leave the car's view out, each by its stream name. A new reader of that channel would have to do the same. Mitigation: a no-broadcast flag on the vision host if another reader appears.
 - Severity: medium. Concern: the bus does not keep order between segments. A segment that is stored after the roam's last one is kept as a row, but it is missing from Orion's memory of the roam and from the act's grade, which are both made once, when the last segment lands. Not fixed. Mitigation: `segments_missing` in the memory says how many were absent at that moment; the stored rows are whole.
 - Severity: low. Concern: a new vision or planner limit is a guess. If a normal step takes longer than 5 s, the planner looks but never steers, and every row says `frame_too_old`. Mitigation: read `timings_ms` after the first roam and set `BODY_ROAM_STEER_FRAME_MAX_AGE_S` from it.
 - Severity: medium. Concern: every threshold is hand-set (place distance 0.25, blocked 0.15, slow 0.35, fast 0.8, moved at 2 px of shift per driven second), and camera shift is unlabelled (issue #4744, issue #4970). Mitigation: after the first ten roams, read the fitted table and the decision rows and set them from data.

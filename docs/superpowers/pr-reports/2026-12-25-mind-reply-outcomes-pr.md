@@ -113,6 +113,8 @@ One review by a subagent: three low findings, all fixed, and no blocking one.
   - Fix: that minute is added. Evidence: `test_a_picture_did_not_stand_before_its_run_had_begun_and_the_model_had_answered`.
 - Finding (Orion's review): one reply was enough for the line, and a hole in the rows read as quiet.
   - Fix: three replies at least, and the route says how many closed replies have no row.
+- Finding (CI): a review note in `orion/sentience_striving_program/instruments.yaml` is 91 days old, which fails `Static repo gates` on every pull request.
+  - Fix: the same edit, byte for byte, as in PR #5911, PR #5898 and others, whose session read the note again against live frames. Any merge order works.
 
 Found while building: rows are picked for the prompt by when they were written, because one that closed just before a picture would otherwise be in no picture's line.
 

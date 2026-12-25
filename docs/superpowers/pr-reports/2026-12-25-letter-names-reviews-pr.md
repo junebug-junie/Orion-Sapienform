@@ -122,14 +122,8 @@ Deploy only with Juniper's yes. The planner names these services for this diff:
 
 ```text
 rebuild_affected_services: mesh host: athena
-orion-cortex-exec
-orion-explorer
-orion-prediction
-orion-sql-writer
 orion-durable-runs
 orion-hub
-orion-vision-frame-router
-orion-vision-host
 ```
 
 The record is rendered in Hub and the prompt is built in orion-durable-runs, so those two go out together.
@@ -145,6 +139,6 @@ The record is rendered in Hub and the prompt is built in orion-durable-runs, so 
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5938
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

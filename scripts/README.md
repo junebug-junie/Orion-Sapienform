@@ -171,7 +171,8 @@ numbers only inside one name. If the counter cannot be read or written, the cron
 state file, so a cron line with another `--state-file`, `TELEMETRY_ROOT` or `PROJECT` starts another
 counter. Nothing checks that a host has only one: two in use show as `counter_changed` on row after row.
 `green` means nothing is broken. It does not mean that every organ files acts: read
-`owing` for that. Read it as Orion:
+`owing` for that. Read it as Orion. `scripts/orion_sql_read.py` takes one query at a time, without the
+comment lines:
 
 ```sql
 SELECT run_seq, checked_at, watch_result, red_checks, red_checks_total, organ_acts_verdict, owing, organ_acts_line
@@ -225,10 +226,10 @@ How to read a lost number with the bus query:
 - `sent` above `stored`: the run reached the bus and `orion-sql-writer` did not store it. This holds
   in a `partial` bucket too, because its counts can only be too low.
 - The bucket exists, is not `partial`, and is not listed: the run never reached the bus. There
-  are three causes: the bus did not answer, the row was refused while it was built, or the run died
-  after it was counted. Only the cron log tells them apart. The first two print
-  `LADDER WATCH RECORD FAILED` with the reason. The third prints `watch run counted run_seq=<number>`
-  and nothing after it.
+  are three causes: the bus did not answer or has no address, the row was refused while it was built, or
+  the run died after it was counted. Only the cron log tells them apart. Search it for `run_seq=<number>`,
+  anywhere in a line. All three have `watch run counted`. The first two also have
+  `LADDER WATCH RECORD FAILED` with the reason. The third has no second line with that number.
 - The bucket is `partial` and not listed, or has no row: unknown. A bucket is `partial` when the
   bus mirror heard nothing for over 30 seconds, or started inside it. On 2026-12-25 that was 32
   of 286 buckets in 24 hours. `orion-sql-writer` stores the buckets too, so when it is down for long,

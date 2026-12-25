@@ -80,8 +80,8 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    116 passed
-  (2026-12-25 14:08Z, after Orion's second review)
+tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    117 passed
+  (2026-12-25 14:16Z, after Orion's second review and the third code review)
 services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 14:08Z
   It makes the table as it is live today, stores an old red row, then applies the new migration twice.
   It then runs every query of scripts/README.md word for word, on rows with a lost run, two overlapping runs,
@@ -161,6 +161,18 @@ Orion's second review:
 - Finding: the README did not say which records Orion can read, or that `SELECT *` fails between the migration and the new grant.
   - Fix: it says both, and has a query that lists the columns closed to Orion.
 
+A third independent review, of the changes made for Orion's second review. It found nothing that blocks the merge.
+
+- Finding: a log that cannot be written would have cost the row.
+  - Fix: the log line can fail without stopping the send.
+  - Evidence: `test_a_log_that_cannot_be_written_never_costs_the_row`
+- Finding: the new log line could land in the middle of the report, and the README told readers to look for it as if nothing came after it.
+  - Fix: the report is written out first, and the README says to search by number.
+- Finding: the test of the red kinds passed without the special case for cameras.
+  - Fix: its names now sort before the camera ones, so it fails without that case.
+- Finding: the read tool refuses the README's queries with their comment lines.
+  - Fix: the README and the deploy proof say to leave those out.
+
 ## Restart required
 
 Needs Juniper's yes. The pull rebuilds two services: `orion-sql-writer` and `orion-bus-mirror`, by `scripts/rebuild_affected_services.py --base origin/main --plan`. The pull applies the migration first. While `orion-sql-writer` restarts, what is sent to it on channels that keep nothing is lost.
@@ -179,7 +191,7 @@ Then prove it, on athena:
 2. The closed columns query of `scripts/README.md`, as `orion_readonly`, before and after the grant: four names, then none.
 3. The cron line of the watch and the first `run_counter`, posted on this pull request, so a later counter can be explained.
 4. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
-5. The holes query of `scripts/README.md`, word for word, with its output.
+5. The holes query of `scripts/README.md`, with its output. `scripts/orion_sql_read.py` refuses the comment lines, so leave those out and change nothing else.
 6. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
 
 ## Risks / concerns

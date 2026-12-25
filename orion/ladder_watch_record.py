@@ -182,6 +182,15 @@ def publish_watch_run(row: LadderWatchRunV1, bus_url: str, timeout: float = PUBL
     asyncio.run(_bounded())
 
 
+def _say(text: str) -> None:
+    """One whole line in the cron log. A log that cannot be written never costs the row."""
+    try:
+        sys.stdout.flush()  # the report is buffered: without this the line lands in the middle of it
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def record(
     report: ll.LadderReport,
     checked_at: datetime,
@@ -196,11 +205,11 @@ def record(
         counter, seq = next_run_seq(state_dir)
         said = f"run_seq={seq}"
         # Before the send: a run killed after this line leaves it as the only trace.
-        print(f"watch run counted {said} run_counter={counter}", file=sys.stderr, flush=True)
+        _say(f"watch run counted {said} run_counter={counter}")
     except Exception as exc:  # noqa: BLE001 - an uncounted row is better than no row
         counter, seq, said = None, None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
-        print(f"LADDER WATCH COUNTER FAILED: {exc.__class__.__name__}: {exc}. "
-              "Rows have no run_seq until it is fixed, so a lost row cannot be seen.", file=sys.stderr)
+        _say(f"LADDER WATCH COUNTER FAILED: {exc.__class__.__name__}: {exc}. "
+             "Rows have no run_seq until it is fixed, so a lost row cannot be seen.")
     try:
         row = build_watch_run(report, checked_at, seq, counter)
         bus_url = read_bus_url(repo)

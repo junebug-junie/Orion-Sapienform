@@ -201,12 +201,12 @@ def test_a_broad_outage_is_counted_and_never_adds_a_made_up_check():
 def test_a_storm_of_one_kind_never_hides_another():
     fields = {k: v for f, _ in RED.values() for k, v in f.items()}
     fields["skew"] = [ll.SkewResult(f"orion/schemas/{i:03}.py", "orion-hub", "hub", "skew", "why") for i in range(100)]
-    fields["rungs"] = [ll.RungResult(f"grammar:{i:03}", "stale", None, None, 600.0) for i in range(100)]
+    fields["rungs"] = [ll.RungResult(f"attention:{i:03}", "stale", None, None, 600.0) for i in range(100)]
     row = rec.build_watch_run(ll.LadderReport(**fields), T)
     assert len(row.red_checks) == MAX_ITEMS and row.red_checks_total == 205
     for _, start in RED.values():
         assert any(k.startswith(start) for k in row.red_checks), start
-    assert any(k.startswith("rung:grammar:") for k in row.red_checks)
+    assert any(k.startswith("rung:attention:") for k in row.red_checks)
 
 
 def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_path, monkeypatch, capsys):
@@ -236,6 +236,22 @@ def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_pat
         assert ok and stored[-1] is None and "run_seq=none (counter failed: ValueError" in detail
         assert "LADDER WATCH COUNTER FAILED" in capsys.readouterr().err
         assert counter.read_text() == bad  # never restarted quietly
+
+
+def test_a_log_that_cannot_be_written_never_costs_the_row(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_BUS_URL", "redis://bus:6379/0")
+    stored = []
+
+    class Full:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+        flush = lambda self: None  # noqa: E731
+
+    monkeypatch.setattr(rec.sys, "stderr", Full())
+    ok, _ = rec.record(ll.LadderReport(organ_acts=_acts()), T, str(tmp_path), str(tmp_path / "state"),
+                       publish=lambda row, url: stored.append(row.run_seq))
+    assert ok and stored == [1]
 
 
 def test_a_write_that_fails_keeps_the_last_number(tmp_path, monkeypatch):

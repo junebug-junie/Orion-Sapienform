@@ -31,7 +31,7 @@ ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL = REPO_ROOT / "services" / "orion-sql-db"
 MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
     "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1",
-    "vision_person_album_v1", "person_record_v1", "person_merge_v1", "vision_motion_story_v1")]
+    "vision_person_album_v1", "person_record_v1", "person_merge_v1", "vision_motion_story_v1", "vision_visit_belief_v1")]
 needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 JS = HUB_ROOT / "static" / "js" / "people.js"
 THUMB = "ab" * 32

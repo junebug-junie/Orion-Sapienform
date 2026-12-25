@@ -47,10 +47,13 @@ MESH_REST_SKILL_MARKER = "skills.mesh.rest."
 COMMISSION_LOOK_SKILL_MARKER = "skills.exploration.commission_look"
 # skills.integration.measure.v1 starts about a CPU-hour of work (issue #3296): it must never be offered as a read-only probe.
 INTEGRATION_MEASURE_SKILL_MARKER = "skills.integration.measure"
+# skills.perception.prime_look.v1 spends a model call and leaves an experience. Only a thought of Prime may use it.
+PRIME_LOOK_SKILL_MARKER = "skills.perception.prime_look"
 STATE_CHANGING_SKILL_MARKERS = (
     "compose_service_bringup",
     MESH_REST_SKILL_MARKER,
     COMMISSION_LOOK_SKILL_MARKER,
+    PRIME_LOOK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
 )
 

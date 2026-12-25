@@ -46,6 +46,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     # Juniper turned one of Orion's cameras off or on: something she did to Orion's senses, not a sensor reading.
     "camera_switch",
+    # A camera answered a question Prime asked. Prime is shown it first in its next thought; this keeps it in the order it was lived.
+    "camera_answer",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

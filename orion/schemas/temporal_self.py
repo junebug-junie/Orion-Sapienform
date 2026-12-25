@@ -247,6 +247,12 @@ TemporalSourceKind = Literal[
     # (orion/temporal_self/now.py HELD_FROM_READERS). ADDITIVE on TemporalNowItemV1: an older reader drops the item and logs temporal_now_item_dropped, so deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
     "choice_sitting",
+    # What one still picture showed when Prime asked a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md): the
+    # camera, the time of the picture, the question and the answer, "could not tell" included. orion-durable-runs inserts the row when
+    # orion-mind sends the answer (source_table prime_look). Experience only, no magnitude: salience NULL. No row while
+    # PRIME_LOOK_ENABLED is false in orion-mind. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before the first one is written. An older reader drops this item and keeps the rest.
+    "camera_answer",
 ]
 
 ArcKind = Literal[

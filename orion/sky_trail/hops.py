@@ -726,6 +726,7 @@ GENERIC_OK: dict[str, str] = {
     "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
     "letter_chore": "the row itself (temporal_self_event) holds the letter date, the verdict, the act and the run",
     "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
+    "camera_answer": "the row itself (temporal_self_event) holds the camera, the time of the picture, the question, the answer and the thought that asked",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
     "reverie_chain": "retired kind (history rows only); generic hop",

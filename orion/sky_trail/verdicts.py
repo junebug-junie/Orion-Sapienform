@@ -58,6 +58,8 @@ VERDICT_NORMAL = frozenset({
     "offered", "taken", "nothing_to_fix",
     # camera_switch
     "on", "off",
+    # camera_answer: the picture held the answer, or it did not. Neither is breakage; a look that failed leaves no row
+    "answered", "cannot_tell",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.

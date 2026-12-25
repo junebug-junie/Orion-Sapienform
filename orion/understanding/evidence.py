@@ -102,6 +102,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
+    "camera_answer",  # the same: allow it as EvidenceRule("template", ("question", "answer")) once a live row was read
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
     "reverie_chain", "expectation_verdict",  # retired
 })

@@ -58,6 +58,7 @@ from orion.prime.acts import CONCERN_HORIZON_SEC, clamp_hours, describe_effects
 from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
 from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
+from orion.prime.look import HEADER as LOOKED_HEADER, LookMoveV1, summary as look_summary
 from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.run_now import NORMAL_WAY, PROMPT as RUN_NOW_PROMPT, RunNowView, frame_lines as run_now_lines
 from orion.prime.slots import queue
@@ -191,7 +192,7 @@ class SteerMoveV1(BaseModel):
     domains: Any = None
 
 
-Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1], Field(discriminator="kind")]
+Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1, LookMoveV1], Field(discriminator="kind")]
 MOVE_KINDS = ("curiosity_focus", "regulate", "take_on", "commission_look", "steer")
 
 
@@ -598,6 +599,8 @@ class FrameInputs:
     told_juniper: Optional[list[str]] = None
     # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
     run_now: Optional[RunNowView] = None
+    # The lines of WHAT YOU ASKED A CAMERA (orion/prime/look.py). None: PRIME_LOOK_ENABLED is off or nothing was asked, and nothing is shown.
+    looked: Optional[list[str]] = None
     # concern_id -> until when Prime decides on it, or why its clock stands still (orion/prime/decide.py ``frame_lines``), shown under the
     # concern. None: PRIME_CONCERN_DECIDE_ENABLED is off.
     decide: Optional[dict[str, str]] = None
@@ -937,6 +940,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
         changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
                        "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
+        *([f"{LOOKED_HEADER} (one still picture each: what it showed then, not what is there now):\n" + "\n".join(inputs.looked)] if inputs.looked else []),
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
           if inputs.stretch_on else []),
@@ -1506,6 +1510,8 @@ def apply_answer(
                    else take_on_check(move, edited))
         if refusal is None:
             move = move.model_copy(update={"why": move.why[:600]})
+    elif isinstance(move, LookMoveV1):
+        pass  # checked where it is sent (services/orion-mind/app/prime_look_side.py)
     elif isinstance(move, RegulateMoveV1):
         refusal = regulate_refusal(move, state, receptors, now)
         if refusal is None:
@@ -1625,6 +1631,8 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
     elif isinstance(applied.move, SteerMoveV1):
         m = applied.move
         parts.append(f"move steer {m.action} {str(m.thread_id or m.request_id)[:60]}: {str(m.reason or '')[:120]!r}")
+    elif isinstance(applied.move, LookMoveV1):
+        parts.append(look_summary(applied.move))
     elif applied.move is not None:
         cites = f" refs {', '.join(f'{r.kind}:{r.id}' for r in applied.refs)}" if applied.refs else ""
         parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}" + (", a run now" if applied.move.wants_now else ""))

@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     FOVEAL_LLM_ROUTE: str = "chat"
     FOVEAL_HOST_TIMEOUT_SEC: float = 45.0
 
+    # Prime's look (POST /looks/prime, app/prime_look.py): one question Prime asked a camera, on the route Prime's own thoughts use
+    # (class chat, pool priority system: behind Juniper and the senses, and refused while the pool sheds). Not FOVEAL_LLM_ROUTE: `chat` is
+    # Juniper's priority. Nothing asks while PRIME_LOOK_ENABLED is false in orion-mind.
+    PRIME_LOOK_LLM_ROUTE: str = "prime"
+
     # Where captured frames already live on this node's local disk (read-only
     # mount -- same convention orion-vision-host itself uses via
     # VISION_FRAMES_DIR). The probe reads the newest .jpg here and uploads it

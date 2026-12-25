@@ -80,6 +80,21 @@ Evidence transition choke point: `services/orion-vision-council/app/evidence_tra
 
 Interpretations are retained in an in-memory ring buffer (max 20 items) for local debugging only; they are not persisted. Debug endpoints are unauthenticated — restrict network exposure in production.
 
+## Prime's look (`POST /looks/prime`)
+
+Prime (orion-mind) can ask a camera one question (`docs/superpowers/specs/2026-12-25-prime-looks-design.md`, ships off in orion-mind). The
+cortex verb `skills.perception.prime_look.v1` brings the question here, because this service has the pictures (`FOVEAL_FRAMES_DIR`), the
+percept store and the way to the gateway. `app/prime_look.py` takes the newest whole picture of that camera, at most 30 seconds old, and
+asks the chat model on `PRIME_LOOK_LLM_ROUTE` (default `prime`: pool priority `system`, behind Juniper, refused while the pool sheds).
+
+- The answer is always 200 with a `status`: `answered`, `cannot_tell`, `no_picture`, `failed`, `refused`, `unknown`.
+- An empty, cut-off or placeholder reply is `failed`. "Cannot tell" is a real answer.
+- One look at a time. It does not take the council's own turn at the gateway, so it cannot hold up scene interpretation.
+- Nothing is written here and the words are not logged. The picture goes to the percept store, which deletes it after an hour.
+- Cameras: office (`cam0`) and walkway. The doorbell and the laptop save no pictures in this folder.
+
+Tests: `tests/test_prime_look.py`. Eval: `orion/prime/evals/run_look_eval.py`.
+
 ## Foveal probe
 
 `docs/superpowers/specs/2026-08-12-perception-frontier-design.md`'s Foveal

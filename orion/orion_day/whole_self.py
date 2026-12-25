@@ -178,13 +178,14 @@ def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callab
     """One thought can take on several things beside its one move: each is said, in the note's order."""
     said: list[str] = []
     for seg in segments:
-        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
+        m = re.match(r"move (curiosity_focus|take_on|commission_look|steer|look)\b(.*)", seg, re.DOTALL)
         if m and m.group(1) == "take_on":
             cid = m.group(2).strip().split(" ", 1)[0].rstrip(":")
             what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
             said.append(f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started.")
         elif m:
             said.append({"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
+                         "look": "I asked a camera a question.",
                          "steer": "I changed a look under way."}[m.group(1)])
         elif seg.startswith("move refused:"):
             if not seg.startswith(("move refused: curiosity already has a focus", "move refused: one of my questions")):  # only a queue that was full

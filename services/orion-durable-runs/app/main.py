@@ -2232,6 +2232,28 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
 
 
+@app.post("/prime/look-answer")
+async def prime_look_answer(body: dict) -> dict:
+    """What a camera answered when Prime asked it a question (``CameraAnswerV1``), kept as one experience of the camera organ: one row of
+    ``temporal_self_event``, kind camera_answer. Idempotent: the first write wins. A look that failed is never sent here."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.camera_answers import store_answer
+    from orion.schemas.prime_look import CameraAnswerV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        answer = CameraAnswerV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    try:
+        return await store_answer(_checkpointer_cm, answer, _settings.orion_situation_timezone)
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "temporal_self_event could not be written") from exc
+
+
 @app.post("/temporal-self/now/use")
 async def temporal_self_now_use(body: dict):
     """Close a read at its run's end, with its cites (``ExperienceCitesV1``; ``cites`` may be empty). Each cite is

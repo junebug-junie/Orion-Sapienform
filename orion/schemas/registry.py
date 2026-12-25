@@ -111,6 +111,7 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
 )
+from orion.schemas.prime_look import CameraAnswerV1, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.agenda import (
     AgendaAnswerV1,
     AgendaDirectionV1,
@@ -1862,6 +1863,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CommissionedLookReportV1": CommissionedLookReportV1,
     "AgendaFindingV1": AgendaFindingV1,
     "AgendaFindingsPageV1": AgendaFindingsPageV1,
+    # Prime asks a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md). HTTP and cortex only, no bus channel.
+    "PrimeLookAskV1": PrimeLookAskV1,
+    "PrimeLookResultV1": PrimeLookResultV1,
+    "CameraAnswerV1": CameraAnswerV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,

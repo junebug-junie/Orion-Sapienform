@@ -1,0 +1,46 @@
+name: skills.perception.prime_look.v1
+label: Skills — Prime Asks a Camera (one question, one still picture)
+description: >
+  Take one question Prime asked a camera to orion-vision-council, which shows the newest picture and the
+  question to the chat model, and bring back what it says: answered, cannot_tell, no_picture, failed,
+  refused or unknown. Works only for a thought of Orion Prime: orion-mind sends it when Prime's answer makes
+  that move. No chat turn, planner or workflow can use it. No answer in time is unknown, never a success,
+  and is never tried again. This is not skills.perception.ask_camera.v1, whose model writes captions.
+category: ExecutiveControl
+priority: low
+interruptible: false
+can_interrupt_others: false
+requires_gpu: false
+requires_memory: false
+side_effect_level: moderate
+# Longer than the most orion-mind can be set to wait (PRIME_LOOK_TIMEOUT_SEC, at most 120 s), so orion-mind decides when it is over.
+timeout_ms: 130000
+max_recursion_depth: 0
+services: []
+input_schema:
+  type: object
+  properties:
+    look:
+      type: object
+      description: PrimeLookAskV1 (orion/schemas/prime_look.py).
+  required: [look]
+  additionalProperties: false
+output_schema:
+  type: object
+  properties:
+    status: {type: string}
+    reason: {type: string}
+    summary: {type: string}
+    look: {type: object}
+plan:
+  - name: skills.perception.prime_look.v1
+    description: Hand one question to orion-vision-council and wait for its answer (one HTTP call; the model call is the council's).
+    order: 0
+    services: []
+
+# A part of one of Prime's thoughts, which has already bid for itself. The model call takes its seat at the GPU pool like any other.
+physiology:
+  tier: 0
+  family: autonomic
+  lanes: []
+  deferrable_window_s: 0

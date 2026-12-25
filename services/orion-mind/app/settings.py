@@ -271,6 +271,15 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Prime can ask a camera one question and gets the answer in a later thought (docs/superpowers/specs/2026-12-25-prime-looks-design.md;
+    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and the attention test in
+    # config/attention_win_test.json is open on that. Turning it on needs a new test id and Juniper's yes. false = no move, no section in the
+    # frame, nothing sent, read or written.
+    PRIME_LOOK_ENABLED: bool = Field(default=False, alias="PRIME_LOOK_ENABLED")
+    # Looks in any 24 h. One a thought and one at a time come on top of it.
+    PRIME_LOOK_DAILY_LIMIT: int = Field(default=6, ge=0, le=48, alias="PRIME_LOOK_DAILY_LIMIT")
+    # How long an answer may take before the look ends as unknown. At most 120: the cortex verb itself gives up at 130.
+    PRIME_LOOK_TIMEOUT_SEC: float = Field(default=90.0, ge=30.0, le=120.0, alias="PRIME_LOOK_TIMEOUT_SEC")
     # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
     # setting, and both must be true. Ships false: a decision for Juniper.
     SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")

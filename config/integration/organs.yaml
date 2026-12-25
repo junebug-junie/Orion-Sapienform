@@ -125,7 +125,9 @@ organs:
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
     acts: [orion.look, orion.look_check, vision.ask, vision.room_arrival]
-    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch]
+    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch, camera_answer]
+    # camera_answer (2026-12-25): what one still picture showed when Prime asked. The act that asked is Prime's (actor prime, verb look); the
+    # seeing is this organ's. No magnitude: an answer has no size.
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:

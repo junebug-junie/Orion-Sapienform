@@ -235,6 +235,7 @@ from orion.prime.handback import (
 )
 from orion.prime import slots
 from orion.prime import presence as pres
+from orion.prime.look import OBJECT_PREFIX as LOOK_OBJECT_PREFIX, LookMoveV1
 from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
@@ -334,6 +335,7 @@ from orion.self_monitor.gate import GateDecision
 from .prime_agenda import DIRECTION_NOTE_MAX, AgendaSide, direction_note
 from .prime_decide_side import DecideSide
 from .prime_gate_side import GateSide
+from .prime_look_side import LookSide
 from .prime_run_now_side import RunNowSide
 
 logger = logging.getLogger("orion-mind.prime")
@@ -534,7 +536,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
 
 
-class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
+class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
@@ -587,6 +589,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         self._init_decide()
         self._init_gate_side()
         self._init_run_now()
+        self._init_look()
         self._intention_checked_at: dict[str, datetime] = {}
         # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
@@ -1174,6 +1177,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         self._run_contest(now)
         await self._maybe_settle(now)
         await self._settle_regulations(now)
+        if self._look_on():
+            await self._look_upkeep(now)
         await self._flush_concern_acts()
         if self._hunger_on():
             await self._hunger_upkeep(now, inputs)
@@ -1527,7 +1532,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        answer, err = parse_answer(parsed)
+        answer, err = self._parse_look(parsed)
         return self._several_take_ons(answer), err
 
     async def _after_think(self) -> None:
@@ -2513,10 +2518,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             inputs.standings = slots.standing_lines(self.state, now, taken_on=self._taken_on())
             inputs.waiting = slots.waiting_lines(self.state, now)
         processes_shown = await self._read_processes(inputs, now) if self._agenda_on() else None
+        inputs.looked = self._look_lines(inputs)
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
-        reply = await self._ask_model(system_prompt(receptors, events=inputs.event_mode,
+        reply = await self._ask_model(self._with_look(system_prompt(receptors, events=inputs.event_mode,
                                                     organ_replies=shows_organ_replies(inputs),
                                                     take_on=inputs.take_on, experiences=shows_now(inputs),
                                                     needs=inputs.needs is not None,
@@ -2527,7 +2533,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
-                                                    run_now=inputs.run_now is not None and not inputs.run_now.closed), frame)
+                                                    run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
+        await self._look_read(reply.kind == "model")
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
@@ -2782,7 +2789,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             params["since"] = since
         from orion.temporal_self.now import NOW_MAX_PINNED
 
-        include = ",".join([i for i in (n.experience_id for n in self._shown_needs) if i][:NOW_MAX_PINNED])
+        include = ",".join([i for i in (*self._look_pins(), *(n.experience_id for n in self._shown_needs)) if i][:NOW_MAX_PINNED])
         if include:
             params["include"] = include
         # #3783: what Prime holds, so rows about a held concern rank first. Repeated ``held=`` keys (refs may hold
@@ -2967,6 +2974,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             verb, ref = "make", f"{it.OBJECT_PREFIX}{move.concern_id}"
         elif isinstance(move, CommissionLookMoveV1):
             verb, ref = "look", f"{REQUEST_REF}{thought_id}"
+        elif isinstance(move, LookMoveV1):
+            verb, ref = "look", f"{LOOK_OBJECT_PREFIX}{str(move.camera).strip().lower()}"
         elif isinstance(move, SteerMoveV1):
             verb, ref = "look", f"steer:{move.action}:{move.thread_id or move.request_id}"
         else:
@@ -3081,6 +3090,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             why = self._agenda_move_check(processes_shown, thought_id)(applied.move)
             if why:
                 applied.move, applied.move_refusal = None, why
+        if isinstance(applied.move, LookMoveV1):
+            why = await self._look_check(applied.move)
+            if why:
+                applied.move, applied.move_refusal = None, why
         if applied.move is not None and applied.refs:
             unopened = await self._unresolved(applied.refs)
             if unopened:
@@ -3103,6 +3116,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 applied.move, applied.refs, applied.move_refusal = None, [], why
         if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
             why = await self._agenda_move(applied.move, processes_shown, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
+            if why:
+                applied.move, applied.move_refusal = None, why
+        if isinstance(applied.move, LookMoveV1):
+            why = await self._look_send(applied.move, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:

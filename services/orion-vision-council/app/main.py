@@ -15,6 +15,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, ChatRequestPayload, LLMMessage
+from orion.schemas.prime_look import LOOK_PATH, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.vision import (
     VisionWindowPayload,
     VisionEventPayload,
@@ -89,6 +90,7 @@ def _model_used_from_reply(payload) -> str | None:
         raw = payload.get("raw")
         value = raw.get("model") if isinstance(raw, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
+from .prime_look import PrimeLooker
 from .settings import Settings
 
 settings = Settings()
@@ -594,6 +596,7 @@ class CouncilService:
 
 
 service = CouncilService()
+prime_looker = PrimeLooker(settings)
 heartbeat_chassis: HeartbeatOnly | None = None
 
 
@@ -655,6 +658,13 @@ async def debug_last_interpretation():
 async def debug_recent_interpretations(limit: int = 10):
     limit = min(max(1, limit), _MAX_DEBUG_INTERPRETATIONS)
     return {"interpretations": service._recent_interpretations[-limit:]}
+
+
+@app.post(LOOK_PATH, response_model=PrimeLookResultV1)
+async def prime_look(ask: PrimeLookAskV1) -> PrimeLookResultV1:
+    """One question Prime asked a camera (app/prime_look.py). Asked by the cortex verb skills.perception.prime_look.v1 only, which checks
+    that Prime's own thought sent it. Always 200 with what became of it: a look that failed is an answer too."""
+    return await prime_looker.answer(service._rpc_bus, ask)
 
 
 @app.post("/debug/foveal-probe")

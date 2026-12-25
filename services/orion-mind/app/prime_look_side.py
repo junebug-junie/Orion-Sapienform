@@ -156,7 +156,7 @@ class LookSide:
         if not await self._put_look_or_nothing(look):
             return "the look could not be written down, so it was not asked"
         act = self._look_act(look)
-        if await self._open(act, lk.COMPONENT):
+        if await self._open(act, lk.COMPONENT, at=look.asked_at):
             await self._put_look(look.model_copy(update={"act_opened": True}))
         self._look_tasks[look.look_id] = asyncio.create_task(self._look_run(look, act.act_id), name=f"prime-look-{look.look_id}")
         if self._evidence_clock_on() and look.concern_id:

@@ -564,7 +564,7 @@ def test_the_time_of_the_answer_is_when_it_came_not_when_the_loop_got_to_it(mind
     m.settle()
     m.tick(45)                          # the loop was busy for 45 seconds
     assert m.looks[0].ended_at == T0 and m.answers[0]["answered_at"].startswith("2026-10-30T12:00:00")
-    assert m.act_times[:2] == [("act_opened", T0), ("act_closed", T0)]
+    assert m.act_times[:2] == [("act_opened", T0), ("act_closed", T0)]      # a second look may be open by now
 
 
 def test_an_answer_that_could_not_be_stored_at_first_waits_for_one_more_try(mind):

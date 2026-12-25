@@ -18,12 +18,13 @@ Orion's parts should work on each other instead of side by side. The design is `
 
 ## What this changes
 
-Nothing yet: it ships switched off (`PRIME_LOOK_ENABLED=false`). Once it is on, Prime can choose the move `look`, with a camera (office or walkway), a question and a reason. The newest picture, at most 30 seconds old, goes to Orion's chat model with the question. The answer, or an honest "can not tell", is kept as one experience of the camera and shown first in Prime's next thought, with the time of the picture and an id Prime can cite.
+Nothing yet: it ships switched off (`PRIME_LOOK_ENABLED=false` in orion-mind, orion-vision-council and orion-durable-runs; the last two answer 404). Once it is on, Prime can choose the move `look`, with a camera (office or walkway), a question and a reason. The newest picture, at most 30 seconds old, goes to Orion's chat model with the question. The answer, or an honest "can not tell", is kept as one experience of the camera and shown first in Prime's next thought, with the time of the picture and an id Prime can cite.
 
 ## What this does not do
 
 - It does not turn itself on. A new move changes what Prime reads, so turning it on is Juniper's yes. The attention test that was open when this was designed (`2026-12-h`) is now closed on main.
-- It does not name people, move a camera or take a picture on demand.
+- It does not move a camera or take a picture on demand.
+- It does not check the answer for names. The model is told not to say who a person is. That is an instruction and not a check, so a name it writes would be stored.
 - The doorbell and the laptop save no pictures in this folder, so they can not be asked. The prompt says so.
 - Only Prime can ask.
 
@@ -76,32 +77,37 @@ orion-vision-council already had a closer look: newest office picture, percept s
 
 ## Env/config changes
 
-- Added keys: orion-mind `PRIME_LOOK_ENABLED` (false), `PRIME_LOOK_DAILY_LIMIT` (6), `PRIME_LOOK_TIMEOUT_SEC` (90). orion-vision-council `PRIME_LOOK_LLM_ROUTE` (prime). orion-cortex-exec `PRIME_LOOK_COUNCIL_URL`.
+- Added keys: `PRIME_LOOK_ENABLED` (false) in three services: orion-mind, orion-vision-council, orion-durable-runs. orion-mind `PRIME_LOOK_DAILY_LIMIT` (6), `PRIME_LOOK_TIMEOUT_SEC` (90). orion-vision-council `PRIME_LOOK_LLM_ROUTE` (prime). orion-cortex-exec `PRIME_LOOK_COUNCIL_URL`.
 - Removed keys: none.
 - Renamed keys: none.
-- `.env_example` updated: yes, all three.
+- `.env_example` updated: yes, all four.
 - local `.env` synced: **no**. The sync writes the primary checkout's files, which this session may not do. The defaults in compose are the same values, so nothing breaks before the sync.
 - skipped keys requiring operator action: none.
 
 ## Tests run
 
 ```text
-Run on athena at the head of this branch, with origin/main (f05697fc1c) merged in. That merge had conflicts in six files, all of them two entries added to the same list.
+Run on athena at the head of this branch, with origin/main (919d93ef83) merged in. The first merge of main (f05697fc1c) had conflicts in six files, all of them two entries added to the same list.
 Both entries were kept each time.
 
-pytest orion/prime/tests/test_prime_look.py orion/prime/tests/test_prime_reads.py      130 passed
-services/orion-mind:            pytest tests/test_prime_look_loop.py                    36 passed
-services/orion-vision-council:  pytest tests                                           182 passed
-services/orion-durable-runs:    pytest tests (real Postgres)                          2214 passed, 1 skipped
+pytest orion/prime orion/integration orion/temporal_self and the three hold and table tests in tests/   1818 passed
+pytest tests/test_post_self_now_gate_changes.py tests/test_choice_sitting_hold.py tests/test_park_stale_tickets.py   61 passed
+services/orion-vision-council:  pytest tests                                           184 passed
+services/orion-durable-runs:    pytest tests/test_camera_answers.py tests/test_who_uses_whom_postgres.py (real Postgres)   5 passed
+services/orion-durable-runs:    pytest tests (real Postgres)                          2214 passed, 3 skipped (no database set for those three)
 services/orion-cortex-exec:     pytest tests/test_skill_verbs.py -k prime_look           1 passed
 services/orion-cortex-exec:     pytest tests/test_prime_look_trace.py                    1 passed
-services/orion-mind:            pytest tests                                            913 passed, 2 failed
-    The two failures come from this runner, which switches the bus off. Without that setting their files pass (15 passed).
+services/orion-mind:            pytest tests                                            922 passed
 
-Breaking the code on purpose: 13 of 13 breaks of the review fixes make a test fail, and so does putting the words back in the trace.
+An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
+test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
+
+Breaking the code on purpose: 13 of 13 breaks of the first review's fixes make a test fail, and so do 25 of 25 breaks of the second's.
 Off means off: the prompt, frame and readings (12319 texts) have the same hash as before this change.
 
-Every workflow whose paths this change touches was run here step by step, on throwaway Postgres and FalkorDB. The static gates and the
+After the second review the static gates and the Prime workflow ran again: all pass. The body economy gate had failed on the joined branch: the evidence
+script of the prime-reading check was not listed as a reader. It is listed now.
+Before the second review, every workflow whose paths this change touches was run here step by step, on throwaway Postgres and FalkorDB. The static gates and the
 workflows for Prime, durable runs, temporal self, understanding, dig, vision council, cortex-exec, self-monitor, self-state, explorer, letters,
 held turns and the integration test ran again after the last merge. The others ran on this branch with main at 919d93ef83.
 All pass, but for these:
@@ -117,7 +123,7 @@ Not run here: the two graphify storage tests (they are about the shared graphs),
 
 ```text
 python orion/prime/evals/run_look_eval.py
-  27 made-up replies: answered 10, cannot_tell 5, failed 12. All five checks ok.
+  29 made-up replies: answered 11, cannot_tell 6, failed 12. All five checks ok.
 python orion/prime/evals/run_look_eval.py --live
   Run once, 2026-12-25 09:45Z, 8 questions about objects in the empty office, real picture, real model, 15 s apart.
   answered 5, cannot tell 1, failed 2. Seconds: fastest 6.2, middle 15.2, slowest 20.8.
@@ -170,6 +176,45 @@ A review in a subagent found ten things. All are fixed, each with a test. Two of
   - Fix: it is when the answer came.
   - Evidence: `test_the_time_of_the_answer_is_when_it_came_not_when_the_loop_got_to_it`
 
+An independent review of the joined branch found twelve more. All twelve were true and are fixed. The tests are in `services/orion-mind/tests/test_prime_look_loop.py` unless named.
+
+- Finding: the live eval could not see a busy chat card, because it never asked the pool for its leases.
+  - Fix: it asks for them.
+  - Evidence: `orion/prime/tests/test_prime_look.py::test_the_live_eval_sees_who_is_using_the_chat_card`
+- Finding: `camera_answer` was not kept from the "Who am I now?" trial (issue #5679, still open, count paused on 2026-12-24).
+  - Fix: it is held with the others, and the reminder that lifts the hold names it.
+  - Evidence: `tests/test_choice_sitting_hold.py::test_a_cameras_answer_is_held_from_the_trial_too_and_from_nobody_else`
+- Finding: an answer could wake Prime before a thought could be shown it.
+  - Fix: the loop is called once, when the answer is stored or has failed to store twice.
+  - Evidence: `test_an_answer_calls_the_loop_when_a_thought_can_be_shown_it_and_only_once`
+- Finding: storing could hold the loop for 45 seconds.
+  - Fix: 4 seconds, and one answer a tick.
+  - Evidence: `test_storing_waits_seconds_and_not_the_time_an_order_may_take`
+- Finding: both new routes worked while the switch was off.
+  - Fix: the same key in both services, and 404 while it is off. An answer that is refused is offered five times at most.
+  - Evidence: `test_the_endpoint_is_not_there_while_the_switch_is_off`, `test_nothing_is_taken_while_the_switch_is_off`, `test_an_answer_the_other_side_does_not_take_is_offered_five_times_and_no_more`
+- Finding: a name can be stored.
+  - Fix: the office is described as "the office in the house". The spec, the READMEs and this report say the rule is an instruction and not a check. No word list.
+  - Evidence: `orion/prime/tests/test_prime_look.py::test_no_camera_is_described_by_a_person`
+- Finding: a look that was open when the switch went off ended days later with a false time and reason, and its act was opened and closed twice.
+  - Fix: it ends when its time ran out, the reason says "restarted, or switched off", and an act past its horizon is left to the ledger, which closed it.
+  - Evidence: `test_switched_off_during_a_look_and_on_again_days_later`
+- Finding: after a failed save and a restart, the stored experience and what Prime is told could differ.
+  - Fix: nothing is told, stored or closed before the end is saved.
+  - Evidence: `test_an_end_that_can_not_be_saved_is_not_told_stored_or_closed_until_it_is`, `test_a_try_to_store_that_can_not_be_counted_is_not_made`
+- Finding: a picture dated in the future passed as fresh.
+  - Fix: pictures more than 3 seconds ahead are skipped, however many there are.
+  - Evidence: `services/orion-vision-council/tests/test_prime_look.py::test_a_picture_dated_in_the_future_is_not_now`
+- Finding: "ANSWER: I cannot tell from this picture." counted as an answer.
+  - Fix: one rule for the marker's own words, and a plainer prompt. Other wordings are a known limit.
+  - Evidence: `test_only_words_about_the_picture_are_an_answer`, and two more made-up replies in the eval
+- Finding: `camera_answer` was missing from what seeing makes in the who-uses-whom table.
+  - Fix: added. No such row existed in the published window, so the nine numbers stay the same.
+  - Evidence: `tests/test_report_integration_coverage.py::test_part_membership_is_the_published_one_and_every_member_is_registered`
+- Finding: five behaviors had no test.
+  - Fix: tests for the listener check, the cancelled task, the renewed concern, and the two act times.
+  - Evidence: `test_an_act_the_first_process_could_not_open_is_opened_after_a_restart_at_the_time_it_was_asked` and additions to four older tests
+
 ## Restart required
 
 A merge rebuilds 27 services through the import graph (`python scripts/rebuild_affected_services.py --plan --base ORIG_HEAD`), because the schema registry and the act kinds changed. All of that is Juniper's yes. The five that carry the new behavior:
@@ -178,7 +223,17 @@ A merge rebuilds 27 services through the import graph (`python scripts/rebuild_a
 for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub orion-mind; do scripts/safe_docker_build.sh $s up -d --build; done
 ```
 
+How to turn it on later (Juniper's yes): once all of the above run this code, set `PRIME_LOOK_ENABLED=true` in orion-durable-runs, then in orion-vision-council, and in orion-mind last. Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is still open then, nothing more is needed: `camera_answer` is kept from it.
+
 ## Risks / concerns
+
+- Severity: medium
+- Concern: a name can be stored. Only the prompt forbids it. This would also happen when a question already holds a name.
+- Mitigation: none in code. The prompt tells the model to say "a person", and the office is no longer described by who works there.
+
+- Severity: low
+- Concern: "ANSWER: it is not clear from this picture" counts as an answer. Only the marker's own words after `ANSWER:` count as "can not tell".
+- Mitigation: Prime reads the words themselves. The count of "can not tell" may be too low.
 
 - Severity: medium
 - Concern: a busy chat card ends a look. 2 of 8 live questions got no turn within 20 seconds, and a look is not tried again.
@@ -190,7 +245,7 @@ for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub ori
 
 - Severity: low
 - Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.
-- Mitigation: one look at a time, and nothing is stored by the route.
+- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route.
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

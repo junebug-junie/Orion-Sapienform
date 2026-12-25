@@ -150,6 +150,10 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
 docker compose --env-file .env --env-file services/orion-sql-writer/.env -f services/orion-sql-writer/docker-compose.yml up -d --build
 ```
 
+## Also in this pull request
+
+- The overdue 90-day review of the recurrence instrument in `orion/sentience_striving_program/instruments.yaml`. It failed "Static repo gates" on every pull request from 2026-12-25. Same text as PR #5911, so they merge cleanly. That session did the review and its live numbers.
+
 ## Risks / concerns
 
 - Severity: low

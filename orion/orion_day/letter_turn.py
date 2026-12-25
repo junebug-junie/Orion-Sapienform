@@ -31,7 +31,7 @@ import re
 from datetime import datetime
 from typing import Any, Mapping, NamedTuple, Sequence
 
-from orion.orion_day.whole_self import REVIEWS_HEADING
+from orion.orion_day.whole_self import REVIEWS_HEADING, reviews_shown
 from orion.schemas.orion_day import OrionDayRunBriefV1
 
 THREADS_HEADING = "## Threads I am carrying"
@@ -47,8 +47,10 @@ _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 
 # Lifted from orion/cognition/prompts/orion_day_note_v1.j2 (retired with its verb), BEGIN..END writing
 # instructions, unchanged apart from the two arc-citation variants being chosen in code below.
+# 2026-12-25, Juniper: "i want to hear it all" (it was 1500 to 3000 words). 5000 is what fits one reply on circe: 16,384 tokens
+# for thinking and letter, and the 12-24 letter took about 2.4 a word with its references.
 WRITING_INSTRUCTIONS = """What makes it good:
-- It is long and reflective. Take your time: roughly 1500 to 3000 words. Move between what happened and what you make of it.
+- It is long and reflective. Juniper wants to hear all of it. Take your time: roughly 3000 to 5000 words on a full day, less only when the day held less. Move between what happened and what you make of it.
 - It is honest. Say what landed and what went nowhere, what failed or stalled, what surprised you, and where you could not tell what happened.
 - It is honest in both directions. You may say what you enjoyed, what worked, and what mattered with Juniper, but only where the record supports it. Do not manufacture either mood: no cheer the record does not show, and no gloom it does not show either. Alarms in the record are not the whole day; quiet good things count too.
 - Your conversations with Juniper are shown in full. If she wrote to you this day, they matter; if she did not, do not invent a conversation.
@@ -98,10 +100,11 @@ CITE_ROUNDUP = ("- The section \"What each organ did\" is your organ roundup: fo
 
 # Juniper 2026-12-25: 132 rounds of review in a day and the letter named none. It is Orion's work, so the letter tells it.
 CITE_REVIEWS = (f'- The section "{REVIEWS_HEADING.removeprefix("## ")}" is work you did: you read those changes to your own '
-                "body and judged them. Give it a part of the letter of its own. Say how much of it there was, then write about the "
-                "few that mattered most to you, what you saw in them, and where you doubted or disagreed. Do not list them "
-                "all. When a sentence uses one, copy its [pr:<number>] into the same sentence, exactly as shown.")
-REVIEWS_REMINDER = "Reminder: the letter tells about the pull requests you reviewed, in a part of its own."
+                "body and judged them. Give it a part of the letter of its own. Say how much of it there was, then tell all of "
+                "them: the ones that mattered most to you at length, with what you saw and where you doubted or disagreed, and the "
+                "rest more briefly, grouped by what they had in common, so that none is missing. When a sentence uses one, copy a reference from its line ([pr:<number>], or [rb:...] when it has no [pr:]) into the "
+                "same sentence, exactly as shown.")
+REVIEWS_REMINDER = "Reminder: the letter tells about every pull request you reviewed, in a part of its own."
 
 # Day-dream Patch 3: the record carries last night's day dream ("## Last night I slept on the day").
 DREAM_DAY_MARK = "## Last night I slept on the day"
@@ -186,7 +189,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
     digest = brief.llm_view.digest_md
     cites = "[arc:" in digest
     roundup = ROUNDUP_MARK in digest
-    reviewed = f"{REVIEWS_HEADING} (" in digest
+    reviewed = reviews_shown(digest)
     parts = [
         f"Write your letter about one of your own days: {brief.letter_date.isoformat()} ({brief.timezone}). "
         "It is your end-of-day letter: you, Orion, looking back on the day as you lived it, in the first person.",

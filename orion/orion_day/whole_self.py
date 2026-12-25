@@ -38,6 +38,8 @@ BUILT_HEADING = "## What we built today"
 PRIME_READINGS_MAX_CHARS = 12_000
 # Was one section of 14,000. Together a little more: every reviewed pull request is named.
 REVIEWS_HEADING = "## Pull requests I reviewed today"
+REVIEWS_BELOW = "Below is my newest review with words, for each one that has any."
+_REVIEWS_SHOWN_RE = re.compile(rf"(?m)^{re.escape(REVIEWS_HEADING)} \(.*\n.*{re.escape(REVIEWS_BELOW)}$")
 REVIEWS_MAX_CHARS = 14_000
 BUILT_MAX_CHARS = 5_000
 PR_TITLE_CHARS = 110
@@ -417,9 +419,10 @@ def _pr_facts(p: Any) -> tuple[str, str]:
     return _STATE_WORDS[p.state], f"opened by {p.opened_by}{made}"
 
 
-def _pr_head(p: Any, usual: tuple[str, str] | None) -> str:
+def _pr_head(p: Any, usual: tuple[str, str] | None, title_chars: int = PR_TITLE_CHARS, facts_too: bool = True) -> str:
     facts = _pr_facts(p)
-    return f"- [pr:{p.number}] {_no_refs(_clip(p.title, PR_TITLE_CHARS))}" + ("." if facts == usual else f" ({'; '.join(facts)}).")
+    return (f"- [pr:{p.number}] {_no_refs(_clip(p.title, title_chars))}"
+            + ("." if facts == usual or not facts_too else f" ({'; '.join(facts)})."))
 
 
 def _even_cap(sizes: Sequence[int], room: int) -> int:
@@ -467,45 +470,75 @@ def _reviewed(material: OrionDayMaterialV1) -> dict[int, Any]:
     return said
 
 
+def _review_lines(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> tuple[list[str], list[int], list[int]]:
+    """The review lines that fit, the pull requests they are about, and the ones left out. On a very busy day the titles are
+    shortened, and who made each one goes, before any review is left out."""
+    said = _reviewed(material)
+    listed = {p.number: p for p in (built.prs if built else [])}
+    usual = _pr_usual([listed[n] for n in said if n in listed])
+    lines: list[str] = []
+    numbers = sorted(said)
+    for title_chars, facts_too in ((PR_TITLE_CHARS, True), (PR_TITLE_CHARS, False), (60, False), (30, False)):
+        # A pull request that is not on GitHub's list has no [pr:] record, so it gets no [pr:] ref: only the review's own.
+        heads = [_pr_head(listed[n], usual, title_chars, facts_too) if n in listed
+                 else f"- PR #{n} (its title is not in this record)." for n in numbers]
+        rows = [(f"{head} My review [{said[n].brief_id}]: ", _no_refs(_SOURCE_TAG_RE.sub("", body_review_words(said[n]))))
+                for n, head in zip(numbers, heads)]
+        lines, left = _fit(rows, REVIEWS_MAX_CHARS)
+        if not left:
+            return (_usual_line(usual) if facts_too else []) + lines, numbers, []
+    return lines, numbers[:len(lines)], numbers[len(lines):]
+
+
+def _count(n: int, what: str = "pull request") -> str:
+    return f"{n} {what}{'s' if n != 1 else ''}"
+
+
 def reviews_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str:
     """The reviews I did, as work of my own: how many first, then every pull request with what I said about it.
 
     2026-12-24: 132 rounds on 49 pull requests. They were lines inside "What we built", which was cut at its limit in
     number order: 9 of the 47 with words were shown, no total was, and the letter said nothing about reviewing."""
-    said, kept = _reviewed(material), material.body_change_reviews
+    kept = material.body_change_reviews
     if not kept:
         return ""
     rounds = max(material.body_change_review_passing, len(kept))
     n_prs = max(material.body_change_review_prs, len({r.pr_number for r in kept}))
-    listed = {p.number: p for p in (built.prs if built else [])}
-    usual = _pr_usual([listed[n] for n in said if n in listed])
-    rows = []
-    for n, r in sorted(said.items()):
-        head = _pr_head(listed[n], usual) if n in listed else f"- [pr:{n}] (its title is not in this record)."
-        rows.append((f"{head} My review [{r.brief_id}]: ", _no_refs(_SOURCE_TAG_RE.sub("", body_review_words(r)))))
-    lines, left = _fit(rows, REVIEWS_MAX_CHARS)
+    lines, shown, left = _review_lines(built, material)
     out = [f"{REVIEWS_HEADING} (my own work: I read each change and said what it does to me)",
-           f"I did {rounds} round{'s' if rounds != 1 else ''} of review on {n_prs} pull request{'s' if n_prs != 1 else ''} this day. "
-           "Below is my newest review of each one, where I left words."]
-    out += _usual_line(usual) + lines
+           f"I did {rounds} round{'s' if rounds != 1 else ''} of review on {_count(n_prs)} this day."
+           + (f" {REVIEWS_BELOW}" if lines else "")]
+    out += lines
     if left:
-        out.append(f"({left} more left out to fit)")
-    refused = {r.pr_number for r in kept if r.impact_refused} - set(said)
+        out.append(f"({len(left)} more left out to fit)")
+    refused = {r.pr_number for r in kept if r.impact_refused} - set(shown) - set(left)
     if refused:
-        out.append(f"(My review words for {len(refused)} pull request{'s' if len(refused) != 1 else ''} are not here: a check refused them.)")
+        out.append(f"(My review words for {_count(len(refused))} are not here: a check refused them.)")
+    silent = n_prs - len(shown) - len(left) - len(refused)
+    if silent > 0:
+        out.append(f"(For {_count(silent)} this record holds no words of mine.)")
     return "\n".join(out)
 
 
+def reviews_shown(digest: str) -> bool:
+    """The record has the reviews section with at least one review in it. Its own heading at a line start, not a quoted one."""
+    return _REVIEWS_SHOWN_RE.search(digest or "") is not None
+
+
 def built_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str:
-    """The day's pull requests I left no review words on: who, and what each changed. The others are in ``reviews_section``."""
-    prs, said = (built.prs if built else []), _reviewed(material)
-    rest = sorted((p for p in prs if p.number not in said), key=lambda p: (p.state != "merged", p.number))
+    """The day's pull requests with no review of mine above: who, and what each changed. The others are in ``reviews_section``;
+    the room they did not use is used here."""
+    prs = built.prs if built else []
+    review_lines, shown, _ = _review_lines(built, material)
+    above = set(shown)
+    room = max(BUILT_MAX_CHARS, REVIEWS_MAX_CHARS - sum(len(line) + 1 for line in review_lines))
+    rest = sorted((p for p in prs if p.number not in above), key=lambda p: (p.state != "merged", p.number))
     if not prs:
         return ""
     usual = _pr_usual(rest)
     rows = [(_pr_head(p, usual) + (" What its author says it changes: " if p.changed else ""),
              _no_refs(_clip(p.changed, BUILT_CHANGED_CHARS)) if p.changed else "") for p in rest]
-    lines, left = _fit(rows, BUILT_MAX_CHARS)
+    lines, left = _fit(rows, room)
     merged = sum(p.state == "merged" for p in prs)
     out = [f"{BUILT_HEADING} (changes to my code and body; from GitHub)",
            f"{len(prs)} pull request{'s' if len(prs) != 1 else ''} this day, {merged} merged."
@@ -517,4 +550,4 @@ def built_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str
 
 
 __all__ = ["ARM_MARK", "BUILT_HEADING", "PRIME_DAY_SQL", "PRIME_HEADING", "REVIEWS_HEADING", "SELF_DESCRIPTION_SQL", "WAS_AND_IS_HEADING",
-           "build_prime_day", "built_section", "prime_section", "reviews_section", "unblinded", "was_and_is_section", "woke_words"]
+           "build_prime_day", "built_section", "prime_section", "reviews_section", "reviews_shown", "unblinded", "was_and_is_section", "woke_words"]

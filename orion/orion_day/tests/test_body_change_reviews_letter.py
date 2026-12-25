@@ -9,10 +9,11 @@ import asyncio
 from datetime import date, datetime, timedelta, timezone
 
 from orion.orion_day.brief import brief_from_material
-from orion.orion_day.budget import material_ref_records
+from orion.orion_day.budget import extract_refs, material_ref_records
 from orion.orion_day.day_input import render_day_input
 from orion.orion_day.gather import BODY_CHANGE_REVIEWS_SQL, _review_item, gather_orion_day
 from orion.orion_day.tests import fixtures as fx
+from orion.orion_day.whole_self import REVIEWS_HEADING
 from orion.orion_day.window import orion_day_window
 from orion.schemas.orion_day import BodyChangeReviewLetterV1, OrionDayMaterialV1
 
@@ -59,14 +60,14 @@ def test_the_flag_off_does_not_read_reviews():
     material = _gather(conn, body_change_reviews=False)
     assert material.body_change_reviews == [] and "reviews" not in material.sources
     assert all(sql != BODY_CHANGE_REVIEWS_SQL for sql, _args in conn.calls)
-    assert "## Reviews of changes to my body" not in render_day_input(material).digest_md
+    assert REVIEWS_HEADING not in render_day_input(material).digest_md
 
 
 def test_a_missing_review_table_names_the_gap_and_omits_the_section():
     conn = fx.FakeConn(fail={"reviews"}, reviews=[_row(IMPACT, 4812, impact="the grasp changed")])
     material = _gather(conn)
     assert material.body_change_reviews == [] and material.sources["reviews"].status == "error"
-    assert "## Reviews of changes to my body" not in render_day_input(material).digest_md
+    assert REVIEWS_HEADING not in render_day_input(material).digest_md
 
 
 def test_a_full_day_gives_every_pull_request_its_latest_round():
@@ -77,8 +78,9 @@ def test_a_full_day_gives_every_pull_request_its_latest_round():
     material = _gather(fx.FakeConn(reviews=rows))
     assert len(material.body_change_reviews) == 60 and material.sources["reviews"].truncated is True
     text = render_day_input(material).digest_md
-    assert "- [pr:4901] (its title is not in this record). My review [rb:4901:bbbbbbbbbb]: older touch" in text
-    assert text.count("- [pr:4900]") == 1
+    assert "- PR #4901 (its title is not in this record). My review [rb:4901:bbbbbbbbbb]: older touch" in text
+    assert text.count("- PR #4900 ") == 1
+    assert set(extract_refs(text)) <= set(material_ref_records(material))  # GitHub was not read: no dead [pr:] ref
 
 
 def test_the_higher_round_speaks_and_a_refused_claim_never_does():
@@ -171,3 +173,59 @@ def test_the_letter_is_asked_to_tell_the_reviews_only_when_there_are_some():
     asked, not_asked = prompt(_gather(fx.FakeConn(reviews=one))), prompt(_gather(fx.FakeConn(reviews=[])))
     assert CITE_REVIEWS in asked and asked.endswith(REVIEWS_REMINDER)
     assert CITE_REVIEWS not in not_asked and REVIEWS_REMINDER not in not_asked
+
+
+def _busy(n: int, title: int, **material):
+    from orion.schemas.orion_day import BuiltDayV1, BuiltPrV1
+
+    rows = [_row(f"rb:{5000 + i}:bbbbbbbbbb", 5000 + i, impact="word " * 120, organ_ids=["organ:aaaaaaaaaa"],
+                 written_at=WHEN - timedelta(minutes=i)) for i in range(n)]
+    prs = [BuiltPrV1(number=5000 + i, title="t" * title, state=("merged", "opened", "closed")[i % 3],
+                     opened_by=f"maker {i % 4}", changed="c" * 400) for i in range(n + 5)]
+    return _gather(fx.FakeConn(reviews=rows)).model_copy(update={"built": BuiltDayV1(prs=prs), **material})
+
+
+def test_a_busy_day_of_mixed_makers_still_shows_every_review():
+    from orion.orion_day import whole_self as ws
+
+    for n, title in ((49, 120), (60, 60), (60, 120)):
+        material = _busy(n, title)
+        text = ws.reviews_section(material.built, material)
+        assert text.count("My review [rb:") == n and "left out" not in text, (n, title)
+        assert f"{n} of them are above, with my review." in ws.built_section(material.built, material)
+
+
+def test_a_review_that_does_not_fit_is_not_said_to_be_above(monkeypatch):
+    from orion.orion_day import whole_self as ws
+
+    monkeypatch.setattr(ws, "REVIEWS_MAX_CHARS", 3_000)
+    material = _busy(60, 60)
+    text, built = ws.reviews_section(material.built, material), ws.built_section(material.built, material)
+    shown = text.count("My review [rb:")
+    assert 0 < shown < 60 and f"({60 - shown} more left out to fit)" in text
+    assert f"{shown} of them are above, with my review." in built and f"[pr:{5000 + shown}]" in built
+
+
+def test_reviews_without_words_are_counted_and_the_letter_is_not_asked_to_tell_them():
+    from orion.orion_day.letter_turn import CITE_REVIEWS, REVIEWS_REMINDER, build_letter_prompt
+
+    material = _gather(fx.FakeConn(reviews=[_row(CODE, 4813, atlas_gap=True)]))
+    prompt = build_letter_prompt(brief_from_material(material))
+    assert "I did 1 round of review on 1 pull request this day.\n(For 1 pull request this record holds no words of mine.)" in prompt
+    assert CITE_REVIEWS not in prompt and REVIEWS_REMINDER not in prompt and "Below is my newest" not in prompt
+
+
+def test_a_quoted_heading_is_not_the_section():
+    from orion.orion_day.whole_self import REVIEWS_BELOW, reviews_shown
+
+    assert reviews_shown(f"x\n{REVIEWS_HEADING} (mine)\nI did 2. {REVIEWS_BELOW}\n- a")
+    assert not reviews_shown(f"#### {REVIEWS_HEADING.removeprefix('## ')} (mine)\nI did 2. {REVIEWS_BELOW}\n- a")
+    assert not reviews_shown(f"I wrote {REVIEWS_HEADING} (mine)\nI did 2. {REVIEWS_BELOW}\n- a")
+
+
+def test_a_day_without_reviews_gives_the_room_to_what_was_built():
+    from orion.orion_day import whole_self as ws
+
+    material = _busy(30, 60, body_change_reviews=[])
+    built = ws.built_section(material.built, material)
+    assert ws.BUILT_MAX_CHARS < len(built) < ws.REVIEWS_MAX_CHARS + 400 and built.count("- [pr:") == 35

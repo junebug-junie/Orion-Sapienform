@@ -1,7 +1,9 @@
 """`paint`: queue a picture from this turn, or copy the newest one into the dig home.
 
 The dig does not call diffusion. Hub queues the run and later sends the picture
-in chat and by email. `paint last` only reads.
+in chat and by email. `paint last` only reads. An ask costs a GPU run and two
+messages, so an argument list that reads as a command flag is answered with the
+usage line instead of queued.
 """
 from __future__ import annotations
 
@@ -23,6 +25,8 @@ LAST_PATH = "/api/paint/last"
 FILE_PATH = "/api/paint/file"
 HTTP_TIMEOUT_SEC = 20.0
 DENVER = ZoneInfo("America/Denver")
+#: The two forms this command takes. Printed when the args are a request for help, or a stray flag.
+USAGE = 'usage: python -P -m orion.dig paint "<words of the picture>"   or   paint last'
 
 Post = Callable[[str, dict, float], Any]
 Get = Callable[[str, float], Any]
@@ -53,6 +57,28 @@ def _get(url: str, timeout: float) -> Any:
 
 def _not_queued(reason: str) -> str:
     return f"not queued: {reason}"
+
+
+def _stray_flag(args: list[str]) -> str:
+    """The first or last word when it reads as one of this command's flags: `--help`, `-h`.
+
+    A prompt is free-form words, so a flag at either end is the caller's typing, not the picture.
+    Live 2026-12-24: `paint --help` asked for a picture prompted `--help`, and it went out in chat
+    and by email. Only the shapes the dig itself takes count: `--` plus at least one more character,
+    or a single ASCII letter after one dash. `-5`, a bare `-`, `--` alone, `-ish` and `-élan` are
+    words. The cost is real and small: a picture whose first or last word is flag-shaped is refused,
+    and there is no `--` escape to get it back — the dig parses its arguments with
+    `argparse.REMAINDER`, which swallows the first `--` — so such a sentence is painted by putting
+    that word in the middle.
+    """
+    if not args:
+        return ""
+    for word in (args[0], args[-1]):
+        if len(word) > 2 and word.startswith("--"):
+            return word
+        if len(word) == 2 and word[0] == "-" and word[1].isascii() and word[1].isalpha():
+            return word
+    return ""
 
 
 def render_ask(body: dict[str, Any]) -> str:
@@ -141,6 +167,14 @@ def cmd_paint(
     getter = get or _get
     if args == ["last"]:
         return _last(base, getter, home or Path(env.get("ORION_DIG_HOME") or "/mnt/orion-fcc"))
+    flag = _stray_flag(args)
+    if flag:
+        return "\n".join([
+            _not_queued(f"{flag} reads as a command flag, not the words of a picture"),
+            USAGE,
+        ])
+    if args == ["help"]:
+        return USAGE
     tid = turn_id(env)
     if not tid:
         return _not_queued("this only works inside a turn")

@@ -43,6 +43,53 @@ def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():
     assert posts == []
 
 
+def test_a_stray_command_flag_is_never_an_asked_picture():
+    """Live 2026-12-24: `dig paint --help` asked for a picture prompted `--help`. It spent one of the
+    six day slots and a diffusion run, and the picture was sent in chat and by email."""
+    posts = []
+
+    def post(*args):
+        posts.append(args)
+
+    leading = cmd_paint(["--help"], post=post, environ=ENV)
+    short = cmd_paint(["-h"], post=post, environ=ENV)
+    trailing = cmd_paint(["a blue stair", "--verbose"], post=post, environ=ENV)
+    assert leading == "\n".join([
+        "not queued: --help reads as a command flag, not the words of a picture",
+        'usage: python -P -m orion.dig paint "<words of the picture>"   or   paint last',
+    ])
+    assert "-h reads as a command flag" in short
+    assert "--verbose reads as a command flag" in trailing
+    assert posts == []
+
+
+def test_help_and_words_that_only_look_like_flags_are_not_refused():
+    """`paint help` asks how to paint. `-5`, a bare `-`, `--` alone, `-ish`, `-élan`, and a
+    mid-prompt `--help` are the picture's words, and they still reach the Hub."""
+    seen = []
+
+    def post(url, payload, timeout):
+        seen.append(payload["prompt"])
+        return {
+            "status": "queued", "turn_correlation_id": "turn-7-full", "run_id": "run-1",
+            "prompt": payload["prompt"],
+        }
+
+    usage = cmd_paint(["help"], post=post, environ=ENV)
+    assert usage.startswith("usage:")
+    assert seen == []
+    cmd_paint(["-5", "degrees", "under", "a", "streetlight"], post=post, environ=ENV)
+    cmd_paint(["-", "a", "cat"], post=post, environ=ENV)
+    cmd_paint(["a", "--help", "on", "the", "wall"], post=post, environ=ENV)
+    cmd_paint(["-ish", "light", "at", "dusk"], post=post, environ=ENV)
+    cmd_paint(["-élan", "in", "the", "snow"], post=post, environ=ENV)
+    cmd_paint(["--", "a", "cat"], post=post, environ=ENV)
+    assert seen == [
+        "-5 degrees under a streetlight", "- a cat", "a --help on the wall",
+        "-ish light at dusk", "-élan in the snow", "-- a cat",
+    ]
+
+
 def test_a_queued_receipt_quotes_the_hub_prompt_and_the_full_turn_id():
     seen = []
 

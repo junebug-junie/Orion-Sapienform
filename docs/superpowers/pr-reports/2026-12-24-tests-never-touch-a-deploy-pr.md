@@ -56,6 +56,7 @@ The CI setup action and the rebuild planner. The action is JavaScript because a 
 - `tests/test_clean_checkout_check.py`, `tests/scripts/test_rebuild_affected_services.py`: tests
 - `.github/workflows/retro-preflight.yml`, `.github/workflows/dev-universe-tests.yml`, `.gitignore`: jobs that wrote into the repo folder on purpose
 - `.agents/wiki/deployments.md`, `.agents/wiki/testing.md`: the rules in words
+- `orion/sentience_striving_program/instruments.yaml`: not part of this work. A 90-day review ran out on 2026-12-25 and failed "Static repo gates" on this pull request. The review text is copied unchanged from PR #5911, which made the live reading.
 
 ## Schema / bus / API changes
 

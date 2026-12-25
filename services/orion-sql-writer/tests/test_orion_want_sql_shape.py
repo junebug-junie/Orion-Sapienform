@@ -67,7 +67,7 @@ def test_the_life_migration_is_run_by_hand_and_says_so():
 
     sql = LIFE.read_text(encoding="utf-8")
     rb = drift.parse_required_by(sql)
-    assert rb is not None and not rb.errors and set(rb.services) == {"orion-sql-writer", "orion-hub", "orion-durable-runs"}
+    assert rb is not None and not rb.errors and set(rb.services) == {"orion-sql-writer", "orion-hub", "orion-durable-runs", "orion-harness-governor"}
     # Only the two widened CHECKs keep it from being applied by the pull. Anything else refused here is a mistake.
     refused = drift.auto_apply_refusals(sql, {"orion_want_event", "orion_project"})
     assert refused and all("constraint" in r.lower() for r in refused), refused

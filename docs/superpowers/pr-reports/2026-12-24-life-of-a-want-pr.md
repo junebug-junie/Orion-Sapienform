@@ -91,6 +91,6 @@ A want can be followed by id from being held to an answer. Today that path does 
 - Medium: storing a plan costs one run, because Prime's thought cannot write one itself.
 - Medium: the camera rule removes brief double counts only. It cannot tell whether the extra person is unknown, so camera touches are scored apart.
 - Low: two turns at once could briefly hold six wants.
-- Unrelated: `check_sentience_instruments.py --static-only` fails since 2026-12-25, because the text for `rpt_lamme_recurrence` passed its 90-day review date.
+- Unrelated, fixed here: the text for `rpt_lamme_recurrence` passed its 90-day review date on 2026-12-25 and turned the static gates red for every pull request. It was read against `novelty_for_target`, which has not changed since, and is still right, so its date moves.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -59,7 +59,7 @@ def _run(svc: Path, tmp_path: Path, script: str = "pre_rebuild.sh", marker: Path
     env.pop("AITOWN_ALLOW_EXAMPLE_CARDS", None)
     env.update(
         AITOWN_BACKUP_ROOT=str(tmp_path / "backups"),
-        AITOWN_BACKUP_MARKER=str(marker or _marker(tmp_path)),
+        AITOWN_TEST_BACKUP_MARKER=str(marker or _marker(tmp_path)),
         # Records each convex call with its cwd, and whether the sim overlay
         # was already in place (codegen must see the patched tree).
         AITOWN_TEST_CONVEX=(
@@ -176,7 +176,7 @@ def test_seed_render_failure_leaves_no_example_seed(town, tmp_path):
 def test_codegen_failure_fails_pre_rebuild(town, tmp_path):
     env = os.environ.copy()
     env.update(
-        AITOWN_BACKUP_ROOT=str(tmp_path / "backups"), AITOWN_BACKUP_MARKER=str(_marker(tmp_path)),
+        AITOWN_BACKUP_ROOT=str(tmp_path / "backups"), AITOWN_TEST_BACKUP_MARKER=str(_marker(tmp_path)),
         AITOWN_TEST_BACKEND_UP="true", AITOWN_TEST_CONVEX="exit 4"
     )
     run = subprocess.run(["bash", str(town / "scripts" / "pre_rebuild.sh")], env=env, capture_output=True, text=True)

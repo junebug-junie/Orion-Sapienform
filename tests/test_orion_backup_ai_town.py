@@ -70,6 +70,24 @@ def test_a_file_changed_in_transit_fails(tmp_path):
         town.check_checksums(tmp_path, facts)
 
 
+@pytest.mark.parametrize("messages, inputs, warned, refused", [
+    (100, 100, [], False), (90, 10, ["inputs"], False), (10, 100, ["messages"], True), (0, 0, ["inputs", "messages"], True),
+])
+def test_rows_missing_since_the_last_copy(tmp_path, messages, inputs, warned, refused):
+    """Trimmed tables may shrink; losing over half of the rest is refused."""
+    last = tmp_path / "2026-12-25T10-00-00Z-1"
+    last.mkdir()
+    (last / "checked.json").write_text(json.dumps({"tables": {"messages": 100, "inputs": 100}}))
+    log: list[str] = []
+    counts = {"messages": messages, "inputs": inputs}
+    if refused:
+        with pytest.raises(RuntimeError, match="history fell from 100"):
+            town.check_against_last_copy(counts, tmp_path, log=log)
+    else:
+        town.check_against_last_copy(counts, tmp_path, log=log)
+    assert [line.split()[1] for line in log] == warned
+
+
 def test_a_part_of_the_export_the_check_cannot_compare_is_refused(tmp_path):
     path = _export(tmp_path / "a.zip")
     with zipfile.ZipFile(path, "a") as z:
@@ -192,7 +210,7 @@ def test_marker_is_the_line_and_the_file_pre_rebuild_reads(monkeypatch):
     town.write_marker("2026-12-25T10-00-00Z-42", "/backups/one")
     assert "'2026-12-25T10:00:00Z /backups/one'" in sent[0]
     pre = (REPO / "services/orion-ai-town/scripts/pre_rebuild.sh").read_text()
-    assert f"AITOWN_BACKUP_MARKER:-{town.MARKER}}}" in pre
+    assert f"AITOWN_TEST_BACKUP_MARKER:-{town.MARKER}}}" in pre
     assert f"AGE_S > {TOWN_COPY_MAX_AGE_HOURS * 3600} " in pre
 
 
@@ -206,7 +224,12 @@ NOW = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.timezone.utc)
 def test_age_check(tmp_path, name, status):
     if name:
         (tmp_path / "backups" / "n" / "db" / "ai-town" / "snapshots" / name).mkdir(parents=True)
-    assert check_town_copy_age(disk=tmp_path, node_name="n", now=NOW).status == status
+    assert check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False).status == status
+
+
+def test_an_unmounted_town_disk_is_named_as_that(tmp_path):
+    outcome = check_town_copy_age(disk=tmp_path, node_name="n", now=NOW)
+    assert outcome.status == "failure" and "is not mounted" in outcome.error_summary
 
 
 def test_an_unreadable_town_disk_is_reported_not_raised(monkeypatch, tmp_path):
@@ -214,7 +237,7 @@ def test_an_unreadable_town_disk_is_reported_not_raised(monkeypatch, tmp_path):
         raise OSError(5, "Input/output error")
 
     monkeypatch.setattr("scripts.backup.orion_backup_databases._last_good_utc", broken)
-    outcome = check_town_copy_age(disk=tmp_path, node_name="n", now=NOW)
+    outcome = check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False)
     assert outcome.status == "failure" and "Input/output error" in outcome.error_summary
 
 
@@ -223,6 +246,6 @@ def test_an_old_town_copy_fails_the_database_run_but_not_its_targets(tmp_path):
         dest.mkdir(parents=True)
 
     outcome = run_backup(storage_warm=tmp_path, node_name="n", targets=[Target("postgres", ok)], require_mount=False,
-                         age_checks=(lambda: check_town_copy_age(disk=tmp_path, node_name="n", now=NOW),))
+                         age_checks=(lambda: check_town_copy_age(disk=tmp_path, node_name="n", now=NOW, require_mount=False),))
     assert outcome.status == "failure"
     assert [(t["name"], t["status"]) for t in outcome.targets] == [("postgres", "success"), ("ai-town", "failure")]

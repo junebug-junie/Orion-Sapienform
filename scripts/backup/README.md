@@ -388,7 +388,10 @@ keeps running while it does. Each night it:
 2. checks that each file's SHA-256 here equals the one taken on circe;
 3. loads the export into a throwaway server of the same version as the live one, exports it
    again, and checks that every table is identical, that the saved world has residents, and
-   that there are at least 1,000 documents (an emptied town exports cleanly too);
+   that there are at least 1,000 documents (an emptied town exports cleanly too). It also
+   compares row counts with the last kept copy: any table that lost over half its rows gives a
+   warning, and a town that lost over half its history (not counting the tables it trims on
+   purpose) is refused;
 4. keeps the copy, then writes its time to circe:
    `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
 
@@ -423,8 +426,16 @@ Manual run, from the primary checkout:
 PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py
 ```
 
-Restoring into the live town replaces its world, so it needs Juniper's yes. On circe, with the
-chosen `export.zip` copied into `upstream/`:
+There is no override for a stale copy. Going without one is Juniper's call.
+
+`server-images/` is never pruned. One file is about 200 MB, and there is one per server version.
+
+Restoring into the live town replaces its world, so it needs Juniper's yes. Take a fresh copy
+of the current world first if the server still answers. An export holds the tables and stored
+files. It does not hold the functions, the settings (`server-settings.env` has those) or work
+the server had scheduled. After the import, push the functions with `post_rebuild.sh`, and wake
+the world as step 7 of `compact_convex_data.sh` does. On circe, with the chosen `export.zip`
+copied into `upstream/`:
 
 ```bash
 bash services/orion-ai-town/scripts/run_convex.sh import --replace-all -y export.zip

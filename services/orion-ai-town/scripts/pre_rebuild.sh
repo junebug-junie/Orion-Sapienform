@@ -23,7 +23,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="${ROOT}/upstream"
 
-MARKER="${AITOWN_BACKUP_MARKER:-/mnt/telemetry/orion-circe/ai-town/backup-checked.txt}"
+# There is no override: a fresh copy takes about 9 minutes, and going without one is Juniper's call.
+MARKER="${AITOWN_TEST_BACKUP_MARKER:-/mnt/telemetry/orion-circe/ai-town/backup-checked.txt}"
+if [[ -n "${AITOWN_TEST_BACKUP_MARKER:-}" ]]; then
+  echo "pre_rebuild: AITOWN_TEST_BACKUP_MARKER is set -- NOT reading the town's real backup time" >&2
+fi
 FRESH_COPY="take one first, on athena, from the primary checkout: PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py (it needs the town's backend up; if it is stopped, on circe: scripts/safe_docker_build.sh orion-ai-town up -d --wait backend)"
 TAKEN="" COPY=""
 if [[ -f "${MARKER}" ]]; then

@@ -67,12 +67,12 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 ## Env/config changes
 
 - No service env keys. `.env_example` is unchanged.
-- `AITOWN_BACKUP_MARKER` moves the file `pre_rebuild.sh` reads. Only the tests use it.
+- `AITOWN_TEST_BACKUP_MARKER` moves the file `pre_rebuild.sh` reads. Only the tests use it, and the script says so out loud when it is set.
 
 ## Tests run
 
 ```text
-tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 82 passed
+tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 87 passed
 services/orion-ai-town/tests/test_pre_rebuild.py: 12 passed (real pinned upstream)
 ```
 
@@ -119,6 +119,15 @@ UNVERIFIED until installed: the crontab line, the write of the time to circe, th
   - Fix: stored files are compared by name and content, and an unknown part is refused.
   - Evidence: `test_a_part_of_the_export_the_check_cannot_compare_is_refused`
 
+## Orion's review, round 1
+
+- A town that lost over half its history since the last copy is now refused. Any single table that lost over half its rows gives a warning.
+- An unmounted disk is now named as that, not blamed on the town job.
+- The quiet way around the deploy refusal is now a test-only setting that announces itself.
+- The README now says what an export leaves out, and what to do after a restore.
+
+These came after the two live trials. They are covered by tests, not by a live run.
+
 ## Restart required
 
 No restart required on athena. In this order, each with Juniper's yes:
@@ -136,6 +145,10 @@ No restart required on athena. In this order, each with Juniper's yes:
 - Severity: low
 - Concern: the refusal trusts the time written on circe. If athena's copy is deleted within 24 hours, the deploy still passes.
 - Mitigation: the job never deletes its newest copies.
+
+- Severity: medium
+- Concern: nobody has started a full town from a copy. An export leaves out the functions and any work the server had scheduled.
+- Mitigation: the README has the restore steps. A one-time rehearsal on a scratch town is proposed before Orion's first rule change; it needs Juniper's yes.
 
 ## PR link
 

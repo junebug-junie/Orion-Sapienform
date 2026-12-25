@@ -579,13 +579,17 @@ def _last_good_utc(snapshots_dir: Path) -> str | None:
 
 
 def check_town_copy_age(
-    *, disk: Path = TOWN_BACKUP_DISK, node_name: str | None = None, now: dt.datetime | None = None
+    *, disk: Path = TOWN_BACKUP_DISK, node_name: str | None = None, now: dt.datetime | None = None,
+    require_mount: bool = True,
 ) -> TargetOutcome:
     """Fail when the newest checked AI Town copy is missing or over 24 hours old."""
     snapshots = _target_root(disk, node_name or socket.gethostname(), "ai-town") / "snapshots"
     newest = error = None
     try:
-        newest = _last_good_utc(snapshots)
+        if require_mount and not disk.is_mount():
+            error = f"{disk} is not mounted, so the town copies cannot be read; this says nothing about the town job"
+        else:
+            newest = _last_good_utc(snapshots)
     except OSError as exc:  # a broken town disk must not lose the record of the databases just saved
         error = f"could not read {snapshots}: {exc}"
     if newest is None:

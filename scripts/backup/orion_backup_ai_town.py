@@ -50,6 +50,8 @@ COPIED_FILES = ("export.zip", "server-settings.env")
 # An emptied town exports cleanly (circe served an empty world for 33 h on 2026-08-31).
 # Same floor as resume_compact_convex_data.sh.
 MIN_DOCUMENTS = 1000
+# The town deletes old rows from these on purpose (vacuumOldEntries in upstream's crons.ts).
+TRIMMED_TABLES = ("inputs", "memories", "memoryEmbeddings")
 
 
 def _run(cmd: list[str], *, log: list[str], timeout: int, stdin: str | None = None,
@@ -164,6 +166,29 @@ def compare_exports(original: Path, restored: Path) -> dict[str, int]:
     return counts
 
 
+def check_against_last_copy(counts: dict[str, int], snapshots: Path, *, log: list[str]) -> None:
+    """The restore check compares an export with itself, so it cannot see rows the export
+    left out. The last kept copy is the outside reference: refuse a town that lost over half
+    its history since, and warn about any single table that did."""
+    kept = sorted(p for p in snapshots.glob("[0-9]*/checked.json"))
+    if not kept:
+        log.append("no earlier copy to compare the row counts with")
+        return
+    before = json.loads(kept[-1].read_text())["tables"]
+    for table, was in sorted(before.items()):
+        if counts.get(table, 0) * 2 < was:
+            log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
+
+    def history(tables: dict[str, int]) -> int:
+        return sum(n for t, n in tables.items() if t not in TRIMMED_TABLES)
+
+    if history(counts) * 2 < history(before):
+        raise RuntimeError(
+            f"the town's history fell from {history(before)} to {history(counts)} rows since {kept[-1].parent.name}; "
+            f"if that is intended, move the older copies out of {snapshots}"
+        )
+
+
 def ensure_server_image(images_dir: Path, image_id: str, *, log: list[str]) -> str:
     """The live server's exact version, kept as a file: the registry has dropped it.
     Returns a local tag. Image ids differ between the two hosts' Docker stores, so the
@@ -266,6 +291,7 @@ def capture_town(dest: Path, *, log: list[str]) -> None:
     tag = ensure_server_image(root / "server-images", facts["image"], log=log)
     counts = restore_check(dest / "export.zip", tag=tag, cli_version=facts["cli"],
                            cli_dir=root / "cli" / facts["cli"], scratch=dest / "restore-scratch", log=log)
+    check_against_last_copy(counts, dest.parent, log=log)
     (dest / "checked.json").write_text(json.dumps(
         {"sha256": {n: facts[n] for n in COPIED_FILES}, "server_image": facts["image"], "convex_cli": facts["cli"],
          "documents": sum(counts.values()), "tables": counts}, indent=2) + "\n")

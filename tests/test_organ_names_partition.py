@@ -55,6 +55,9 @@ DREAM_JUDGE_STORE = "services/orion-durable-runs/app/dream_day_store.py"
 # (services/orion-recall/app/worker.py) does not name a ledger file, so it is not a reader here.
 SELF_LEDGER_READER = "services/orion-recall/app/self_ledger.py"
 SELF_LEDGER_WORKER = "services/orion-recall/app/worker.py"
+# Schema-skew discovery names the organ-name and organ-id models so the live
+# skew check knows their writer. It does not open the ledger files.
+SKEW_WRITER_REGISTRY = "orion/schema_skew_discovery.py"
 # Ledgers the recall reader is allowed to open. A glob of the directory is not on this list.
 SELF_LEDGER_NAMES = (
     "organ_names.jsonl",
@@ -82,14 +85,16 @@ def test_only_the_atlas_and_dig_read_the_organ_names_ledger():
     hits = _readers("organ_names", "body_atlas.names", "body_atlas import names", "names_path")
     assert "orion/body_atlas/names.py" in hits or "orion/dig/__main__.py" in hits  # the grep really ran
     assert SELF_LEDGER_READER in hits
-    assert [h for h in hits if not h.startswith(ALLOWED) and h != SELF_LEDGER_READER] == []
+    assert SKEW_WRITER_REGISTRY in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_organ_id_ledger():
     hits = _readers("organ_ids.jsonl", "body_atlas.organ_ids", "body_atlas import organ_ids", "organ_ids_path")
     assert "orion/body_atlas/organ_ids.py" in hits and "orion/dig/__main__.py" in hits  # the grep really ran
     assert SELF_LEDGER_READER in hits
-    assert [h for h in hits if not h.startswith(ALLOWED) and h != SELF_LEDGER_READER] == []
+    assert SKEW_WRITER_REGISTRY in hits
+    assert [h for h in hits if not h.startswith(ALLOWED) and h not in (SELF_LEDGER_READER, SKEW_WRITER_REGISTRY)] == []
 
 
 def test_only_the_atlas_and_dig_read_the_capacity_ledgers():

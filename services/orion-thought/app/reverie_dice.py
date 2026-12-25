@@ -70,12 +70,15 @@ MOMENT_SQL: dict[str, str] = {
         "FROM retro_line WHERE text IS NOT NULL"
     ),
     "letter": (
-        "SELECT 'journal_entries:' || entry_id AS ref, left(body, 700) AS words, created_at AS at "
-        "FROM journal_entries WHERE mode = 'daily' AND source_kind = 'orion_day' AND length(body) > 80"
+        # One paragraph, not the letter's start: most open with a tally of the day.
+        "SELECT 'journal_entries:' || j.entry_id AS ref, left(p.words, 1500) AS words, j.created_at AS at "
+        "FROM journal_entries j CROSS JOIN LATERAL regexp_split_to_table(j.body, '\\n\\s*\\n') AS p(words) "
+        "WHERE j.mode = 'daily' AND j.source_kind = 'orion_day' AND length(p.words) > 120 AND p.words !~ '^\\s*[#|>-]' "
+        "AND p.words !~* 'gpu|prompt|PR #|#[0-9]|commit|deploy|token|database'"
     ),
 }
 
-_ACT_ID = re.compile(r"\[?\bact:act_\w+\]?")
+_CITATION = re.compile(r"\s*\[\w+:[^\]]*\]|\bact:act_\w+")  # [act:...], [experience:...], [arc:...], [day:...]
 _NUMBER = re.compile(r"\d+(?:[.,:]\d+)*")
 
 
@@ -114,7 +117,7 @@ def usable_moments(rows: Sequence[Mapping[str, Any]], *, used: Collection[str], 
     seen: set[str] = set()
     for r in rows:
         at, ref = _aware(r.get("at")), str(r.get("ref") or "")
-        words = " ".join(_ACT_ID.sub("", str(r.get("words") or "")).split())[:MOMENT_CHARS]
+        words = " ".join(_CITATION.sub("", str(r.get("words") or "")).split())[:MOMENT_CHARS]
         if at is None or at > now or not ref or ref in used or words in seen:
             continue
         if len(words) < MIN_MOMENT_CHARS or len(_NUMBER.findall(words)) > MAX_NUMBERS:

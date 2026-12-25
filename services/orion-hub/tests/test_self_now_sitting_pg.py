@@ -492,6 +492,23 @@ async def test_the_second_reading_is_sent_when_due_and_put_off_with_its_reason(m
         assert row["reread_last_reason"] == "run_failed: no seat" and row["draft_state"] == "waiting"
 
 
+async def test_a_failed_run_that_will_go_on_leaves_its_sitting_open() -> None:
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.core.bus.codec import OrionCodec
+
+    codec = OrionCodec()
+    async with _database() as db:
+        loop = _loop(db)
+        loop._bus = SimpleNamespace(codec=codec)
+        await _start(db, "run")
+        for next_node, outcome in (("harness_turn", None), (None, "refused")):
+            await loop._handle_run_state({"data": codec.encode(BaseEnvelope(
+                kind="durable.run.state.v1", source=ServiceRef(name="t", version="0", node="t"), payload={
+                    "run_id": "run", "workflow": "curiosity.investigate", "thread_id": "run", "node": "harness_turn",
+                    "next_node": next_node, "status": "failed", "correlation_id": str(uuid4()), "detail": {"error": "no seat"}}))})
+            assert (await _row(db, "run"))["outcome"] == outcome
+
+
 async def test_a_run_that_is_over_closes_its_sitting() -> None:
     async with _database() as db:
         loop = _loop(db)
@@ -522,7 +539,8 @@ async def test_the_story_sql_reads_real_rows(tmp_path) -> None:
             await _material_tables(conn)
             for ddl in (
                 "orion_project_idea (from_want_id text, started_project_id text)",
-                "orion_project (project_id text, title text, status text, close_note text, why text, opened_at timestamptz)",
+                "orion_project (project_id text, title text, status text, close_note text, why text, opened_at timestamptz, "
+                "closed_at timestamptz)",
                 "reverie_visual_chain (chain_id text, created_at timestamptz, chain_json jsonb)",
                 "temporal_self_event (event_id text, source_kind text, occurred_at timestamptz, payload_json jsonb)",
                 "personality_choice (lane text, occurred_at timestamptz, alternatives jsonb, chosen jsonb)",
@@ -542,6 +560,11 @@ async def test_the_story_sql_reads_real_rows(tmp_path) -> None:
             option = json.dumps({"key": "a1b2", "text": "Mend the fence", "detail": ""})
             await conn.execute("INSERT INTO personality_choice VALUES ('prime', $1, $2::jsonb, NULL)", hour, f"[{option}]")
             await conn.execute("INSERT INTO grammar_acts VALUES ('g1', 'prime', 'intention:a1b2', $1, NULL, NULL, NULL)", hour)
+            for act, ended in (("late", hour), ("told", since - timedelta(hours=1))):  # taken on before this story
+                await conn.execute("INSERT INTO grammar_acts VALUES ($1, 'prime', 'intention:a1b2', $2, $3, 1.0, 'done')", act,
+                                   since - timedelta(hours=2), ended)
+            await conn.execute("INSERT INTO orion_project VALUES ('p0', 'The shed', 'closed', 'It stands.', '', $1, $2)",
+                               since - timedelta(days=3), hour)
             await conn.execute("INSERT INTO grammar_acts VALUES ('g2', 'prime', 'prime_concern:a1b2', $1, $1, NULL, $2)", hour,
                                "dropped unresolved: the wind took it")
             for picture, dispatch in (("own", "painting_self_start:1"), ("asked", "chat:1")):
@@ -560,8 +583,11 @@ async def test_the_story_sql_reads_real_rows(tmp_path) -> None:
         assert not_held is None and story.unreadable == {"letter:2027-02-03": "no_letter"}, story.unreadable
         refs = {r.ref for r in story.records}
         assert {"grammar_acts:g1", "grammar_acts:g2", "reverie_visual_chain:own", "self_concept_history:l3"} <= refs
+        assert "grammar_acts:late" in refs and "grammar_acts:told" not in refs
         assert not refs & {"reverie_visual_chain:asked", "self_concept_history:l1"}  # asked for; the same words again
         for words in ('it became your project "The garden", now closed: It bloomed.', 'You took on "Mend the fence". It is still open.',
+                      'Earlier you had taken on "Mend the fence". It was done.',
+                      'Earlier you had opened a project, "The shed". It was closed, with the note: "It stands."',
                       "the wind took it", "Before: \"It was red.\" Now: \"It was blue.\"", "You recorded by yourself", 'your answer to "q2"'):
             assert words in story.text, words
         assert "Two." not in story.text

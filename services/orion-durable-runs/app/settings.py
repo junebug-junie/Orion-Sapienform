@@ -283,6 +283,18 @@ class Settings(BaseSettings):
     # How many of the 600 daily model calls explorers and investigations may use, 0 to 120. Juniper raises it.
     # orion/exploration/call_budget.py reads the same key from the environment; this field checks it at boot.
     exploration_call_share: int = Field(0, ge=0, le=120, alias="MODEL_CALL_EXPLORATION_SHARE")
+    # Work Prime asks for on a thread of its agenda (app/commissions.py, issue #5159 step 7b), one durable run each. orion-explorer needs
+    # EXPLORER_INVESTIGATIONS_ENABLED for either. An investigation opens up to 12 records to test one claim: one at a time, at most 4 a day.
+    # Its model calls come out of the share above, so none starts while that is 0. false: refused, and a run under way ends.
+    exploration_investigations_enabled: bool = Field(False, alias="EXPLORATION_INVESTIGATIONS_ENABLED")
+    # Curiosity's replica supports, challenges or refuses one finding. Off until a replicant is shown to disagree (issue #5099).
+    exploration_reviews_enabled: bool = Field(False, alias="EXPLORATION_REVIEWS_ENABLED")
+    exploration_explorer_url: str = Field("http://orion-athena-explorer:8133", alias="EXPLORATION_EXPLORER_URL")
+    # Hub, for curiosity's recent runs (/curiosity/api/runs): what a review reads.
+    exploration_hub_url: str = Field("http://100.92.216.81:8080", alias="EXPLORATION_HUB_URL")
+    # Rule R33 (orion/exploration/lane_rule.py) for an explorer's model pick: none while a lane it could use is full. Investigations and
+    # reviews always keep that rule.
+    exploration_pick_lane_rule_enabled: bool = Field(False, alias="EXPLORATION_PICK_LANE_RULE_ENABLED")
     # Prime's presence: store each change orion-mind saves in Redis, tell Prime when the chronicle stored a surprise, and store
     # how long each surprise waited (app/prime_presence.py, issue #5156). false: none of the three.
     prime_presence_enabled: bool = Field(True, alias="PRIME_PRESENCE_ENABLED")

@@ -50,7 +50,10 @@ UPDATE work_chain c SET state = 'closed', closed_at = %(at)s WHERE c.chain_id = 
   AND NOT EXISTS (SELECT 1 FROM exploration_work w WHERE w.chain_id = c.chain_id AND w.state = ANY(%(line)s))
 """
 # A process that stopped left its work half done. What it stored stays, and the work goes back in line.
-RECOVER = "UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' WHERE state = 'running' AND NOT (work_id = ANY(%(here)s))"
+# An investigation is run by orion-durable-runs, which goes on with it by itself: it never stands in this line.
+RECOVER = ("UPDATE exploration_work SET state = 'admitted', waiting_on = 'restarted' "
+           "WHERE state = 'running' AND kind = 'explorer' AND NOT (work_id = ANY(%(here)s))")
+REOPEN_CHAIN = "UPDATE work_chain SET state = 'open', closed_at = NULL WHERE chain_id = %(chain_id)s AND state = 'closed'"
 WAITED = """
 UPDATE exploration_work SET waited_seconds = waited_seconds + %(sec)s, waiting_on = %(on)s WHERE state = 'admitted'
 """
@@ -183,6 +186,10 @@ class Store:
     async def close_chain(self, chain_id: str, at: datetime) -> None:
         await self._do(CLOSE_CHAIN, {"chain_id": chain_id, "at": at, "line": list(IN_LINE)})
 
+    async def reopen_chain(self, chain_id: str) -> None:
+        """Another investigation goes on from one that had ended."""
+        await self._do(REOPEN_CHAIN, {"chain_id": chain_id})
+
     async def recover(self, here: Iterable[str] = ()) -> int:
         """Put back in line what is stored as running and is not (``here``: what is)."""
         return await self._do(RECOVER, {"here": list(here)})
@@ -208,7 +215,7 @@ class Store:
 
     async def next_in_line(self, *, started: bool = False, prime: bool = False) -> Optional[ExplorationWorkV1]:
         """The oldest admitted request; ``started``: only one that was already begun; ``prime``: only a look Prime asked for."""
-        got = await self.work("state = 'admitted' AND (started_at IS NOT NULL OR NOT %(s)s) AND (starts_with(asked_by, %(p)s) OR NOT %(o)s)",
+        got = await self.work("state = 'admitted' AND kind = 'explorer' AND (started_at IS NOT NULL OR NOT %(s)s) AND (starts_with(asked_by, %(p)s) OR NOT %(o)s)",
                               {"s": started, "p": REQUEST_REF, "o": prime}, limit=1)
         return got[0] if got else None
 
@@ -261,7 +268,7 @@ class Store:
 
     async def starts_in_line(self) -> set[str]:
         """Where the looks start that wait or run now, however long ago they were asked for."""
-        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND mode <> 'check'", {"line": list(IN_LINE)})
+        rows = await self._do("SELECT DISTINCT start_ref FROM exploration_work WHERE state = ANY(%(line)s) AND kind = 'explorer' AND mode <> 'check'", {"line": list(IN_LINE)})
         return {r["start_ref"] for r in rows}
 
     async def last_looks(self, since: datetime) -> dict[str, datetime]:
@@ -293,7 +300,7 @@ SELECT domain, count(*) AS looks, count(*) FILTER (WHERE state = 'stopped') AS s
        percentile_cont(0.5) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p50,
        percentile_cont(0.95) WITHIN GROUP (ORDER BY db_seconds + pick_seconds) AS total_p95,
        avg(db_seconds + pick_seconds) AS total_mean, avg(wall_seconds) AS wall_mean, min(finished_at) AS since
-FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND mode <> 'check' GROUP BY domain ORDER BY domain
+FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND state IN ('done', 'stopped', 'failed') AND kind = 'explorer' AND mode <> 'check' GROUP BY domain ORDER BY domain
 """, {"lo": since})
 
     async def changed_looks(self, since: datetime, *, recent: datetime, shadow: bool) -> list[dict]:
@@ -328,6 +335,11 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
         rows = await self._do(f"SELECT {', '.join(cols('exploration_finding'))} FROM exploration_finding WHERE found_at > %(lo)s "
                               f"AND (%(t)s::text[] IS NULL OR things && %(t)s::text[]) AND (%(w)s::text IS NULL OR work_id = %(w)s) ORDER BY found_at DESC {which}",
                               {"lo": since, "w": work_id, "t": None if things is None else list(things)})
+        return [ExplorationFindingV1.model_validate(r) for r in rows]
+
+    async def findings_by_id(self, finding_ids: Sequence[str]) -> list[ExplorationFindingV1]:
+        rows = await self._do(f"SELECT {', '.join(cols('exploration_finding'))} FROM exploration_finding WHERE finding_id = ANY(%(ids)s)",
+                              {"ids": list(finding_ids)})
         return [ExplorationFindingV1.model_validate(r) for r in rows]
 
     async def candidates(self, where: str, params: dict[str, Any], *, limit: int = 100) -> list[LinkCandidateV1]:

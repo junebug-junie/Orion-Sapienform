@@ -83,7 +83,7 @@ PROCESS_KINDS = {
 }
 # embodied_action / embodied_body_event: body car Phase 4 (spec 2026-12-08 section 4.3, parent section 15.1).
 CONTEXT_KINDS = {"metacog_observation", "memory_episode", "vision_percept", "attention_row",
-                 "embodied_action", "embodied_body_event"}
+                 "embodied_action", "embodied_body_event", "embodied_roam"}
 CONSTRAINT_KINDS = {"visual_deferral", "gpu_wait"}
 SELF_CHANGE_KINDS = {"action_outcome", "expectation_verdict"}
 
@@ -268,8 +268,8 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A told name is ordered by when its turn's own record was stored: only that shows a model read the brief. A name correction that was
 # taken back moves to that time.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
-                                "embodied_action", "embodied_body_event", "body_change_review",
-                                "exploration_finding", "integration_measure", "choice_sitting",
+                                "embodied_action", "embodied_body_event", "embodied_roam",
+                                "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
                                 "name_told", "name_correction",
                                 "understanding_version"})
 

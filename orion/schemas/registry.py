@@ -1030,6 +1030,14 @@ from orion.schemas.physical_body import (
     PhysicalBodyStateV1,
     PhysicalBodyStoredV1,
 )
+from orion.schemas.physical_body_roam import (
+    BodyRoamDecisionV1,
+    PhysicalBodyOperatorReplyV1,
+    PhysicalBodyOperatorRequestV1,
+    PhysicalBodyRoamRequestV1,
+    PhysicalBodyRoamSegmentV1,
+    PhysicalBodyRoamStatusV1,
+)
 
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
@@ -2025,6 +2033,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
     # Phase 6: nested in PhysicalBodyStateV1.orion_session. No bus channel of its own.
     "PhysicalBodyOrionSessionV1": PhysicalBodyOrionSessionV1,
+    # Free roam (spec 2026-12-25-body-car-free-roam-and-operator-panel-spec.md). Also in SCHEMA_REGISTRY.
+    "PhysicalBodyOperatorRequestV1": PhysicalBodyOperatorRequestV1,
+    "PhysicalBodyOperatorReplyV1": PhysicalBodyOperatorReplyV1,
+    "PhysicalBodyRoamRequestV1": PhysicalBodyRoamRequestV1,
+    "PhysicalBodyRoamStatusV1": PhysicalBodyRoamStatusV1,
+    "PhysicalBodyRoamSegmentV1": PhysicalBodyRoamSegmentV1,
+    "BodyRoamDecisionV1": BodyRoamDecisionV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2415,6 +2430,26 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # Phase 4: sql-writer's durable ack to the Hermes outbox (orion:physical_body:stored).
     "PhysicalBodyStoredV1": SchemaRegistration(
         model=PhysicalBodyStoredV1, kind="physical_body.stored.v1"
+    ),
+    # Free roam: each rides its own new channel (orion:physical_body:operator_request / operator_reply /
+    # roam:request / roam:status / roam:segment and orion:body_roam:decision).
+    "PhysicalBodyOperatorRequestV1": SchemaRegistration(
+        model=PhysicalBodyOperatorRequestV1, kind="physical_body.operator_request.v1"
+    ),
+    "PhysicalBodyOperatorReplyV1": SchemaRegistration(
+        model=PhysicalBodyOperatorReplyV1, kind="physical_body.operator_reply.v1"
+    ),
+    "PhysicalBodyRoamRequestV1": SchemaRegistration(
+        model=PhysicalBodyRoamRequestV1, kind="physical_body.roam_request.v1"
+    ),
+    "PhysicalBodyRoamStatusV1": SchemaRegistration(
+        model=PhysicalBodyRoamStatusV1, kind="physical_body.roam_status.v1"
+    ),
+    "PhysicalBodyRoamSegmentV1": SchemaRegistration(
+        model=PhysicalBodyRoamSegmentV1, kind="physical_body.roam_segment.v1"
+    ),
+    "BodyRoamDecisionV1": SchemaRegistration(
+        model=BodyRoamDecisionV1, kind="body_roam.decision.v1"
     ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,

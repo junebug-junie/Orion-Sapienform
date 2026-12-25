@@ -5984,3 +5984,55 @@ A run belongs to the project of the step row that names it. An open run has no s
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. The button asks cortex for `skills.mesh.rest.v1`; Hub does not write the record. Her page then tells Orion through unified chat, once when a rest starts and once when the machine is back (`POST /api/rest-mode/note` claims each message). While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Embodiment panel
+
+The **Embodiment** button sits next to **Rest mode** in Operator Tools. It opens one window to watch and steer Orion's car body. A small pill on the button says `window N min` while a roam window is open and `roaming` while a roam runs. Spec: `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. Page code: `static/js/embodiment-panel.js`. Routes: `scripts/embodiment_panel_routes.py`.
+
+What is in it:
+
+- **Top bar, always in view.** A red STOP (one tap, no confirm), the link to the car in words, who holds the motors, the window's time left, the roam phase and time, the age of the last camera frame and of the last move.
+- **Time strip.** The last 15 minutes as marks: single moves, roam stretches, Kev's choices, roam ends. Scroll left for the hour before.
+- **Kick-off row.** Open window, start roam, stop, close window, and "end the session at the car" when one is live.
+- **Camera.** The car's own view, about 3 frames a second while the window is open and the tab is in view. The nine free-floor bars and Kev's lean are drawn over it. A switch turns the view off. A picker shows the walkway, office, doorbell or laptop camera instead.
+- **Sensors.** Every car part with its state in words and its age; the cabinet, office and closet readings; a button to listen to the cabinet mic.
+- **Motors.** What each wheel is told now, the camera shift ("is it moving"), stuck and back-out counts.
+- **Roam.** Window minutes, a top-speed slider with the pace speeds marked, start with an intent in words, re-aim, stop.
+- **Move planner.** Build a list of jogs and run it one by one. After each, answer "did it move?"; the label is stored with the move. A ready-made list finds the first speed that moves the car (forward at 60, 90, 120, 150, 180, 210 for 0.7 s).
+- **Past moves.** Who chose, why, speeds, how long, whether the camera saw motion, her label. Filters: Orion, Juniper, remote, roam.
+- **Mind.** Kev's last choices with the options, and the remembered places. A line says when the planner runs on reflex only, and why.
+- **Talk.** The Hub chat mirrored (same thread, same socket), a text box, hold-to-talk, the speak-replies switch, and a button to talk through the car mic.
+
+Rules the panel keeps:
+
+- Every number shows its age or says it is missing. A part that is down is never drawn as zero.
+- No answer from the car within the wait reads "No answer from the car. It may or may not have done it." It is not shown as a failure.
+- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. A Hub restart brings an open STOP back from its stored row, if it is younger than the longest window (240 minutes). The line then says to press STOP again, because an answer that came while the Hub was down was missed. While the rows cannot be read, the panel says so.
+- Every press the Hub tried to send is one row in `body_operator_request` (`scripts/embodiment_request_log.py`): what was asked, from which address, how often it went out, what the car said, and for a STOP when the car took it and when it stood still. A press refused before sending has no row. Writing never delays a press; a failed write is logged and the press still goes out.
+- A roam stretch gets no "the camera saw motion" verdict. The shift is shown as a number, because it is not calibrated.
+- The start dialog says that no stop button is fitted on the car and that the stairs must be blocked.
+- A roam that Orion stopped is not started again silently. The panel says "Orion stopped the last roam" first, and the route refuses the start without `confirm_orion_stopped`.
+
+Routes, all under `/api/embodiment`:
+
+| Route | Does |
+|---|---|
+| `GET /overview` | car state, lease, roam status, newest decision, counts and room sensors in one call; each part has its own age and state |
+| `GET /camera.jpg` | the car's newest frame, proxied from the Pi (`X-Frame-Ts` passed through); 503 with `camera not reachable` when the Pi does not answer |
+| `GET /nav` | free floor and camera shift, proxied |
+| `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
+| `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
+| `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
+| `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
+
+The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. That is not a login: any other device that can open the Hub can press these buttons, and `who` is always stored as `juniper`. `caller_addr` in `body_operator_request` tells the devices apart. Reading stays open to Orion.
+
+The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
+
+`POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
+
+Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
+
+Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
+
+Tests: `tests/test_embodiment_panel_routes.py`, `static/js/embodiment-panel.test.js`.

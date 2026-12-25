@@ -338,6 +338,22 @@ FROM embodied_body_event
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND kind IN ('link_lost', 'link_restored', 'fault', 'control_changed', 'session_opened')
 """, optional_table="embodied_body_event"),
+    # One row per ended roam: its last segment, with every stored segment and planner decision of the roam beside
+    # it as JSON. Read once, in the window the last segment was stored in. A segment of the roam stored later than
+    # its last one is not in the event.
+    SourceQuery("embodied_roam", """
+SELECT e.roam_id, e.stored_at,
+       (SELECT COALESCE(jsonb_agg(to_jsonb(s)), '[]'::jsonb) FROM (
+            SELECT segment_id, roam_id, lease_id, seq_no, started_by, intent, why, correlation_id, started_at,
+                   ended_at, trace, events, driven_share, shift_px_total, stuck_count, escapes, roam_ended_reason
+            FROM embodied_roam_segment WHERE roam_id = e.roam_id) s) AS segments,
+       (SELECT COALESCE(jsonb_agg(to_jsonb(d)), '[]'::jsonb) FROM (
+            SELECT decision_id, decided_at, chosen_by, chosen, outcome, place_id, place_is_new, options,
+                   timings_ms
+            FROM body_roam_decision WHERE roam_id = e.roam_id) d) AS decisions
+FROM embodied_roam_segment e
+WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.roam_ended_reason IS NOT NULL
+""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",)),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'

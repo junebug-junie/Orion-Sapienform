@@ -2000,6 +2000,12 @@ class Settings(BaseSettings):
     HUB_EXPLORE_TALK_CAR_IPS: str = Field(
         default="", alias="HUB_EXPLORE_TALK_CAR_IPS"
     )
+    # Embodiment panel: where the car's own camera answers (the Pi's Tailscale
+    # address, orion-body-retina). Hub proxies /frame.jpg and /nav from here
+    # for GET /api/embodiment/camera.jpg and /nav.
+    HUB_BODY_RETINA_URL: str = Field(
+        default="http://100.124.50.72:8733", alias="HUB_BODY_RETINA_URL"
+    )
 
     @model_validator(mode="after")
     def _validate_explore_talk_quiet(self) -> "Settings":

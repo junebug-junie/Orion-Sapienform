@@ -192,6 +192,12 @@ TemporalSourceKind = Literal[
     # orion-prediction) before orion-durable-runs writes the first of these events (Phase 4 deploy step 1).
     "embodied_action",
     "embodied_body_event",
+    # Body car free roam (docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md), organ
+    # physical_body: one ended roam, built from its stored segments and the planner's decisions. Emitted when the
+    # roam's last segment is stored. Context kind, ordered by stored_at like the two above.
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first of these events.
+    "embodied_roam",
     # Code-review body-change awareness Patch 3 (docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md
     # section 3, issue #4463), organ memory: one written review brief, read from the SQL mirror body_change_review_event
     # (status written). Label is Orion's checked impact words, or "code record" when the brief kept none. Experience only

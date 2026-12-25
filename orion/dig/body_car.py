@@ -45,7 +45,7 @@ SELECT event_id, source_kind, ingested_at, label, verdict,
   jsonb_array_length(COALESCE(payload_json->'supersedes', '[]'::jsonb)) AS revisions,
   payload_json->'supersedes'->-1->>'label' AS replaced_label
 FROM temporal_self_event
-WHERE source_kind IN ('embodied_action', 'embodied_body_event')
+WHERE source_kind IN ('embodied_action', 'embodied_body_event', 'embodied_roam')
 ORDER BY ingested_at DESC, event_id
 LIMIT {n}
 """

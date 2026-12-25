@@ -158,6 +158,8 @@ services:
       # (asyncpg ignores it). Host networking makes the hub look like the Docker
       # gateway (172.18.0.1) by IP; the headroom alarm groups by this name.
       - PGAPPNAME=orion-hub
+      # Embodiment panel: the car camera on the Pi (scripts/embodiment_panel_routes.py).
+      - HUB_BODY_RETINA_URL=${HUB_BODY_RETINA_URL:-http://100.124.50.72:8733}
       # Swing B: same projects root the governor uses (orion/dig/project.py).
       - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Writable mount of /mnt/orion-fcc/attachments. Not the sandbox tree.

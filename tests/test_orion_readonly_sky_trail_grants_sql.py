@@ -18,7 +18,7 @@ def _view_columns() -> list[str]:
     m = re.search(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outcomes AS\s+SELECT (.+?)\s+FROM public\.substrate_action_outcomes;",
                   BODY, re.S)
     assert m, "view orion_scope.substrate_action_outcomes not found"
-    return [c.strip() for c in m.group(1).split(",")]
+    return [c.split()[-1] for c in m.group(1).split(",")]
 
 
 def test_view_hides_the_experiment_arm():
@@ -27,6 +27,13 @@ def test_view_hides_the_experiment_arm():
     assert "*" not in cols
     for needed in ("dispatch_kind", "claim_upheld", "observed_delta", "predicted_delta", "observed_at"):
         assert needed in cols
+
+
+def test_view_blanks_what_tells_the_arm_on_the_cooling_acts_rows_only():
+    from orion.blind_registry import row_rules
+    rule = row_rules()["substrate_action_outcomes"]
+    blanked = re.findall(rf"CASE WHEN {rule.where} = '{rule.value}' THEN NULL ELSE (\w+) END AS (\w+)", BODY)
+    assert {a for a, b in blanked if a == b} == set(rule.names) and BODY.count("CASE") == len(rule.names)
 
 
 def test_the_table_itself_is_never_granted():
@@ -60,11 +67,11 @@ def _migration_columns() -> set[str]:
     return cols - drops
 
 
-def test_view_lists_every_table_column_but_the_two_that_tell_the_arm():
+def test_view_lists_every_table_column_but_arm():
     """Drift gate: a migration that adds a column fails here until the view decides about it."""
     table = _migration_columns()
     assert len(table) >= 20, "parser found too few columns; the migration layout changed"
-    assert set(_view_columns()) == table - {"arm", "frame_dispatch_count"}  # the count gives the arm away (issue #4039)
+    assert set(_view_columns()) == table - {"arm"}
 
 
 def test_live_view_check_names_the_missing_column(capsys):
@@ -157,14 +164,6 @@ def test_deploy_step_never_applies_when_the_blind_arm_shows():
     mod = _check_module()
     live = _Live(set(_view_columns()) - {"surprise_kind"} | {"arm"})
     assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_blind_column arm")
-    assert live.applied == 0
-
-
-def test_the_deploy_step_leaves_the_old_view_to_a_human():
-    """Issue #4039: until 2026-12-24_hide_cooling_arm_markers.sql is applied, the live view still shows the count."""
-    mod = _check_module()
-    live = _Live(set(_view_columns()) | {"frame_dispatch_count"})
-    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_blind_column frame_dispatch_count")
     assert live.applied == 0
 
 

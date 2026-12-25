@@ -258,12 +258,14 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
           reading="ok", reading_values="ok", ungranted_scope=(), statement_timeout=("statement_timeout=5min",),
-          open_whole=()):
+          open_whole=(), row_marks=()):
     def read(q: str) -> list[str]:
         if "#statement_timeout" in q:
             return list(statement_timeout)
         if "#open_whole" in q:
             return list(open_whole)
+        if "#row_marks" in q:
+            return list(row_marks) if "orion_scope.attention_loop_outcome" in q else []
         if "#targetlist" in q:
             return []
         if "#uncovered" in q:
@@ -351,6 +353,7 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "reading_values": _fake([], readable=sorted(rel), reading_values="values: decision"),
         "no_statement_timeout": _fake([], readable=sorted(rel), statement_timeout=()),
         "new_column": _fake([], readable=sorted(rel), open_whole=["orion_metacog.id", "orion_metacog.which_group"]),
+        "row_mark": _fake([], readable=sorted(rel), row_marks=["features_at_close.terminal (8 rows)"]),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind

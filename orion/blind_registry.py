@@ -17,6 +17,14 @@ from __future__ import annotations
 from typing import NamedTuple
 
 
+class RowRule(NamedTuple):
+    """On rows where `where` holds `value`, a view shows `names` as NULL (a "column.key" name: the key is gone).
+    Every other row keeps them. The live check looks at the rows."""
+    where: str
+    value: str
+    names: tuple[str, ...]
+
+
 class Experiment(NamedTuple):
     name: str
     #: "path:function" of each random draw. Empty: nothing draws any more, the old rows still hold arms.
@@ -27,6 +35,8 @@ class Experiment(NamedTuple):
     #: table -> columns closed on the table. A view decides what to show, by row or once a window has closed.
     behind_view: dict[str, tuple[str, ...]]
     note: str
+    #: table -> names closed on the table, and hidden by its view on this experiment's own rows only.
+    by_row: dict[str, RowRule] = {}
 
 
 #: Blind in every table, whatever the table is called.
@@ -63,15 +73,22 @@ EXPERIMENTS: tuple[Experiment, ...] = (
     Experiment(
         "cooling_act",
         ("orion/autonomy/world_episodes.py:stable_draw",),
-        {"substrate_world_action_episodes": ("arm", "settlement_state"),
-         "substrate_action_outcomes": ("arm", "frame_dispatch_count"),
+        {"substrate_world_action_episodes": ("arm", "settlement_state", "settlement", "outcome", "loop_outcome_id"),
+         "substrate_action_outcomes": ("arm",),
          "attention_loop_outcome": ("features_at_close.arm", "features_at_close.episode_id",
-                                    "features_at_close.next_tick_salience", "features_at_close.observed_delta",
-                                    "features_at_close.overlap", "features_at_close.terminal"),
+                                    "features_at_close.excluded_reason", "features_at_close.next_tick_salience",
+                                    "features_at_close.observed_delta", "features_at_close.overlap",
+                                    "features_at_close.terminal"),
          "substrate_signal_control_cells": ("arm",)},
         {},
-        "Shed GPU load, or hold back. settlement_state is empty on every held-back row, frame_dispatch_count is 0 on every "
-        "one, and only acts that ran have the five extra keys (issue #4039). An act that never ran is still visible as that.",
+        "Shed GPU load, or hold back (issue #4039). A held-back act teaches nothing, so its surprise is 0 and its posterior is "
+        "the old one; the next act's forecast then tells what the act before it was. Only acts that ran leave a loop outcome "
+        "with extra keys. An act that never ran is still visible as that.",
+        {"substrate_action_outcomes": RowRule("dispatch_kind", "self_regulate", (
+            "frame_dispatch_count", "surprise_nats", "posterior_mean", "posterior_variance", "posterior_n",
+            "predicted_delta", "prediction_error")),
+         "temporal_self_event": RowRule("payload_json.dispatch_kind", "self_regulate", (
+             "surprise_nats", "payload_json.surprise_nats", "payload_json.prediction_error"))},
     ),
     Experiment(
         "attention_win_offer",
@@ -218,6 +235,11 @@ def hidden_names() -> dict[str, set[str]]:
     return out
 
 
+def row_rules() -> dict[str, RowRule]:
+    """Table -> what its view hides on one experiment's own rows. One rule per table is enough today; a test says so."""
+    return {table: rule for e in EXPERIMENTS for table, rule in e.by_row.items()}
+
+
 def closed_columns() -> dict[str, dict[str, bool]]:
     """Table -> column -> is it also blind on an orion_scope view with the table's name? A column that a view
     may show in part (a stripped JSON key, or a rule by row or by window) is not."""
@@ -231,4 +253,7 @@ def closed_columns() -> dict[str, dict[str, bool]]:
         for table, columns in e.behind_view.items():
             for column in columns:
                 out.setdefault(table, {}).setdefault(column, False)
+    for table, rule in row_rules().items():
+        for name in rule.names:
+            out.setdefault(table, {}).setdefault(name.partition(".")[0], False)
     return out

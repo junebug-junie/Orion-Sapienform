@@ -16,7 +16,7 @@ Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this
 What it runs is the text it checked. Not seen: a blind column that is not on that list, and a view that returns a
 whole row under another name.
 
-By table and not by column on purpose: columns that nobody listed have given the arm away before (frame_dispatch_count,
+By table and not by column on purpose: columns that nobody listed have given the arm away before (surprise_nats,
 settlement_state, offered_at). When an experiment ends, take its table off the list.
 
 A refused file needs Juniper's own yes to that file. --ask-juniper runs it as written, and in a Claude session it needs
@@ -278,8 +278,13 @@ def sealed_sql(whole_before: list[int]) -> str:
    WHERE w.oid <> ALL (ARRAY[{", ".join(map(str, whole_before))}]::oid[])) AS found(col)"""
 
 
-def _undo_when(problem_sql: str, text: str) -> str:
-    return ("RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\nDO $blind$ DECLARE problem text; BEGIN\n"
+_AS_OURSELVES = "RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\n"
+
+
+def _undo_when(problem_sql: str, text: str, record: str = "") -> str:
+    """The last check. Nothing may run after it but COMMIT, so the row for Orion goes in first (the file may have put a
+    trigger on that table), and what the file put off until COMMIT runs now."""
+    return (_AS_OURSELVES + record + "SET CONSTRAINTS ALL IMMEDIATE;\n" + _AS_OURSELVES + "DO $blind$ DECLARE problem text; BEGIN\n"
             f"problem := ({problem_sql});\n"
             f"IF problem IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: {text}', problem; END IF;\nEND $blind$;\n")
 
@@ -307,7 +312,7 @@ def as_written_sql(text: str, whole_before: list[int] | None = None, record: str
     bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
     if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
         return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
-    return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that") + record + "COMMIT;\n", ""
+    return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that", record) + "COMMIT;\n", ""
 
 
 def _was_put_to_her(rel: str, ask: str) -> bool:
@@ -432,7 +437,7 @@ SELECT string_agg(DISTINCT why, '; ') FROM (
 def guarded_sql(statements: list[str], relations: set[str], blind_sql: str, record: str = "") -> str:
     """The statements in one transaction that fails, and so grants nothing, when problems_sql finds one."""
     return ("BEGIN;\n" + "".join(f"{s};\n" for s in statements)
-            + _undo_when(problems_sql(relations, blind_sql), "%. Ask Juniper") + record + "COMMIT;\n")
+            + _undo_when(problems_sql(relations, blind_sql), "%. Ask Juniper", record) + "COMMIT;\n")
 
 
 def _log_applied(rel: str, blob: str, asked: str) -> None:

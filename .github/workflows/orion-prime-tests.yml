@@ -25,6 +25,7 @@ on:
       - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
       - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
       - "tests/test_prime_agenda_contract.py"
+      - "orion/blind_registry.py"        # the hidden names that test checks the agenda table against
       - "orion/exploration/findings.py"   # the agenda counts sources with it
       # A look Prime asks for, through cortex and back.
       - "orion/exploration/commission_look.py"
@@ -125,6 +126,7 @@ on:
       - "services/orion-sql-db/manual_migration_prime_agenda_v1.sql"
       - "scripts/sql/2026-12-16_grant_*_prime_agenda.sql"
       - "tests/test_prime_agenda_contract.py"
+      - "orion/blind_registry.py"        # the hidden names that test checks the agenda table against
       - "orion/exploration/findings.py"   # the agenda counts sources with it
       # A look Prime asks for, through cortex and back.
       - "orion/exploration/commission_look.py"

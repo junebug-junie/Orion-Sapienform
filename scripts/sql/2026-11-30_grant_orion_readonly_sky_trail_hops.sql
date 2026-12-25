@@ -16,11 +16,12 @@
 --                                  unqualified name. Views run with their owner's privileges.
 --   temporal_self_event        already readable through orion_scope.temporal_self_event (no change here).
 --
--- frame_dispatch_count IS LEFT OUT TOO (issue #4039). Within dispatch_kind = 'self_regulate' it is 0 on every
--- randomized_holdback row and never 0 on a dispatched one, so it alone gave the arm away. Juniper, 2026-12-02: "keep
--- orion segregated to not pollute the dream or control". CREATE OR REPLACE VIEW cannot drop a column, so a database
--- where the old view is live needs 2026-12-24_hide_cooling_arm_markers.sql first. A held-back cooling act is still
--- visible as an act that never ran; no view can hide that.
+-- ON THE COOLING ACT'S ROWS (dispatch_kind = 'self_regulate') SEVEN COLUMNS ARE NULL (issue #4039). A held-back act sends
+-- nothing and teaches nothing: frame_dispatch_count is 0, surprise_nats is 0, the posterior is the old one, and the next
+-- act's forecast (predicted_delta, so prediction_error too) then tells what the act before it was. Juniper, 2026-12-02:
+-- "keep orion segregated to not pollute the dream or control". Every other act keeps them. The list is by_row in
+-- orion/blind_registry.py. The view step below compares names, so it does not see an old view that still shows them; the
+-- live blind check does (row_mark). An act that never ran is still visible as that.
 --
 -- A column added to substrate_action_outcomes later is NOT in the view until it is added below and this is re-applied
 -- (safe default: new columns stay hidden). tests/test_orion_readonly_sky_trail_grants_sql.py pins the shape.
@@ -33,8 +34,7 @@
 -- Not a migration: GRANT / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 -- The post-pull rebuild re-applies it after every deploy run in which the live view lacks a column listed below
 -- (scripts/check_orion_readonly_view_live.py --deploy; log line READONLY_VIEW; kill switch
--- ORION_POST_PULL_READONLY_VIEW=0). It never applies while the live view shows "arm"
--- or "frame_dispatch_count".
+-- ORION_POST_PULL_READONLY_VIEW=0). It never applies while the live view shows "arm".
 --
 -- Apply (from the host):
 --   docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
@@ -50,7 +50,16 @@ GRANT SELECT ON public.temporal_self_arc TO orion_readonly;
 REVOKE ALL ON public.substrate_action_outcomes FROM orion_readonly;
 
 CREATE OR REPLACE VIEW orion_scope.substrate_action_outcomes AS
-SELECT id, dispatch_id, dispatch_frame_id, feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta, predicted_delta, prediction_error, surprise_nats, posterior_mean, posterior_variance, posterior_n, co_predictors, latency_ms, claim_upheld, baseline_bin, surprise_kind
+SELECT id, dispatch_id, dispatch_frame_id, feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE predicted_delta END AS predicted_delta,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE prediction_error END AS prediction_error,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE surprise_nats END AS surprise_nats,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_mean END AS posterior_mean,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_variance END AS posterior_variance,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE posterior_n END AS posterior_n,
+       co_predictors, latency_ms, claim_upheld, baseline_bin,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE frame_dispatch_count END AS frame_dispatch_count,
+       surprise_kind
 FROM public.substrate_action_outcomes;
 
 GRANT SELECT ON orion_scope.substrate_action_outcomes TO orion_readonly;

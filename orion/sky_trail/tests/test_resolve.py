@@ -109,8 +109,18 @@ def test_check4c_action_outcome_hides_arm_and_its_proxy_and_says_so():
     assert any("FROM orion_scope.substrate_action_outcomes" in s for s in db.sql)
 
 
+def test_only_the_cooling_acts_own_rows_lose_what_tells_their_arm():
+    marks = {"surprise_nats": 0.0, "posterior_n": 3, "predicted_delta": -0.1}
+    kept, hidden = blind.scrub("substrate_action_outcomes", {"dispatch_kind": "self_regulate", "observed_delta": 1, **marks})
+    assert kept == {"dispatch_kind": "self_regulate", "observed_delta": 1} and hidden == sorted(marks)
+    assert blind.scrub("substrate_action_outcomes", {"dispatch_kind": "act:make", **marks}) == ({"dispatch_kind": "act:make", **marks}, [])
+    event = {"surprise_nats": 0.0, "payload_json": {"dispatch_kind": "self_regulate", "surprise_nats": 0.0, "prediction_error": 1, "signal_id": "s"}}
+    assert blind.scrub("temporal_self_event", event)[0] == {"payload_json": {"dispatch_kind": "self_regulate", "signal_id": "s"}}
+
+
 def test_check4c_changing_blind_columns_changes_the_dossier(monkeypatch):
     monkeypatch.setitem(blind.BLIND_COLUMNS, "substrate_action_outcomes", frozenset({"dispatch_kind"}))
+    monkeypatch.delitem(blind.ROW_RULES, "substrate_action_outcomes")
     d = _go("experience:action_outcome:154475", _outcome_db())
     assert "dispatch_kind" not in d.row.fields and d.row.fields.get("frame_dispatch_count") == 0
 

@@ -5,10 +5,12 @@ They run as scripts/apply_orion_readonly_grant.py would run them, with its last 
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import re
 import subprocess
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,10 @@ import pytest
 pytest.importorskip("psycopg2")
 
 from orion import sql_migration_drift as drift  # noqa: E402
+from orion.autonomy.prediction import EffectPosterior  # noqa: E402
+from orion.autonomy.world_settlement import score_world_episode  # noqa: E402
+from orion.hardware_watch.rules import TempPoint  # noqa: E402
+from orion.temporal_self.sources import action_outcome  # noqa: E402
 from tests.test_blind_experiment_arms_sql import _exec, server  # noqa: E402,F401  (server is a fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +31,7 @@ FOUR = SQL / "2026-12-24_grant_orion_readonly_outages_closet_names_distill.sql"
 RECORD = SQL / "2026-12-24_grant_orion_readonly_read_grant_applied.sql"
 MIGRATION = ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql"
 SKY = (SQL / "2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql").read_text()
-TELLS = {"episode_id", "next_tick_salience", "observed_delta", "overlap", "terminal"}
+TELLS = {"episode_id", "excluded_reason", "next_tick_salience", "observed_delta", "overlap", "terminal"}
 
 
 def _apply():
@@ -59,52 +65,135 @@ def _columns(adm, rel, role="orion_readonly"):
         AND NOT attisdropped AND has_column_privilege(%s, attrelid, attnum, 'SELECT')""", (rel, role))}
 
 
+T0 = datetime(2026, 10, 1, 12, 0, tzinfo=timezone.utc)
+OUTCOMES = """id bigint, dispatch_id text, dispatch_frame_id text, feedback_frame_id text, dispatch_kind text, target_id text,
+  signal_id text, direction text, observed_at timestamptz, created_at timestamptz, baseline float8, observed_after float8,
+  observed_delta float8, predicted_delta float8, prediction_error float8, surprise_nats float8, posterior_mean float8,
+  posterior_variance float8, posterior_n int, co_predictors int, latency_ms float8, claim_upheld bool, baseline_bin smallint,
+  frame_dispatch_count int, surprise_kind text"""
+EVENTS = """event_id text, day_id date, occurred_at timestamptz, source_kind text, source_table text, source_ref text,
+  correlation_id text, subject_ref text, related_refs jsonb, label text, verdict text, payload_json jsonb, ingested_at timestamptz,
+  late_unfolded bool, salience float8, surprise_nats float8"""
+LOOPS = """outcome_id text, loop_id text, theme_key text, verdict text, actor text, note text, salience_at_close float8,
+  weights_version text, features_at_close jsonb, created_at timestamptz, enqueued_at timestamptz"""
+
+
+def _names(columns):
+    return [part.split()[0] for part in columns.split(",")]
+
+
 def _the_views_as_they_were(adm):
-    columns = re.search(r"AS\nSELECT ([^;]+?)\nFROM public\.substrate_action_outcomes;", HIDE.read_text())[1].split(", ")
-    strip = re.search(r"CREATE OR REPLACE FUNCTION orion_scope\.strip_arm_keys.*?\$fn\$;", SKY, re.S)[0]
-    _exec(adm, strip)
-    _exec(adm, f"CREATE TABLE substrate_action_outcomes ({', '.join(c + ' text' for c in [*columns, 'frame_dispatch_count', 'arm'])})")
-    _exec(adm, "CREATE VIEW orion_scope.substrate_action_outcomes AS SELECT "
-               f"{', '.join([*columns[:-1], 'frame_dispatch_count', columns[-1]])} FROM public.substrate_action_outcomes")
-    plain = "outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, weights_version"
-    _exec(adm, f"CREATE TABLE attention_loop_outcome ({plain.replace(',', ' text,')} text, features_at_close jsonb, created_at text, enqueued_at text)")
-    _exec(adm, f"CREATE VIEW orion_scope.attention_loop_outcome AS SELECT {plain}, orion_scope.strip_arm_keys(features_at_close) AS features_at_close, "
-               "created_at, enqueued_at FROM public.attention_loop_outcome")
-    _exec(adm, "GRANT SELECT ON orion_scope.substrate_action_outcomes, orion_scope.attention_loop_outcome TO orion_readonly, orion_hub")
-    _exec(adm, """INSERT INTO attention_loop_outcome (outcome_id, features_at_close) VALUES
-        ('cooling', '{"arm": "treated", "episode_id": "e", "next_tick_salience": 1, "observed_delta": 2, "overlap": 3, "terminal": true, "kept": 4}'),
-        ('other', '{"kept": 5}'), ('list', '["overlap"]'), ('scalar', '7'), ('empty', NULL)""")
-    return columns
+    _exec(adm, re.search(r"CREATE OR REPLACE FUNCTION orion_scope\.strip_arm_keys.*?\$fn\$;", SKY, re.S)[0])
+    for table, columns, swap in (("substrate_action_outcomes", OUTCOMES, {}),
+                                 ("temporal_self_event", EVENTS, {"payload_json": "payload_json - 'arm' AS payload_json"}),
+                                 ("attention_loop_outcome", LOOPS, {"features_at_close": "orion_scope.strip_arm_keys(features_at_close) AS features_at_close"})):
+        _exec(adm, f"CREATE TABLE {table} ({columns}, arm text)")
+        _exec(adm, f"CREATE VIEW orion_scope.{table} AS SELECT {', '.join(swap.get(c, c) for c in _names(columns))} FROM public.{table}")
+        _exec(adm, f"GRANT SELECT ON orion_scope.{table} TO orion_readonly, orion_hub")
 
 
-def test_the_cooling_arm_is_gone_from_both_views_and_both_logins_keep_their_read(db):
+def _insert(adm, table, row):
+    values = [json.dumps(v, default=str) if isinstance(v, (dict, list)) else v for v in row.values()]
+    _exec(adm, f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})", values)
+
+
+def _acts(adm, arms):
+    """The real scorer over one act after another, each forecast from what the acts before it taught. The weather is the
+    same whatever was drawn. Returns the keys of every loop outcome."""
+    prior, keys = EffectPosterior.cold(), set()
+    for i, arm in enumerate(arms):
+        at = T0 + timedelta(hours=i)
+        points = [TempPoint(at + timedelta(seconds=30 * k), 30.0 - (0.4 + 0.1 * i) * k / 40) for k in range(41)]
+        ep = {"episode_id": f"act:{i}", "arm": arm, "decided_at": at, "dispatch_kind": "self_regulate", "target_id": "pool:background_gpu",
+              "open_loop_id": f"loop:{i}", "expected_effect": {"direction": "decrease", "predicted_delta": prior.mean},
+              "settlement_state": "expired" if arm == "treated" else None,
+              "settlement": {"ttl_sec": 900, "manipulation_check": {"started_at": at.isoformat() if arm == "treated" else None}}}
+        score = score_world_episode(episode=ep, points=points, incidents=[], prior=prior, control_prior=None, now=at + timedelta(hours=1))
+        record = score.record.model_dump(mode="json")
+        row = {"id": i, "created_at": at, **{k: v for k, v in record.items() if k in (*_names(OUTCOMES), "arm")}}
+        _insert(adm, "substrate_action_outcomes", row)
+        event = action_outcome({**row, "observed_at": score.record.observed_at})
+        _insert(adm, "temporal_self_event", {"event_id": event.event_id, "occurred_at": event.occurred_at, "source_kind": event.source_kind,
+                                             "verdict": event.verdict, "payload_json": dict(event.payload), "surprise_nats": event.payload["surprise_nats"]})
+        if arm == "treated":
+            prior = EffectPosterior(mean=score.record.posterior_mean, variance=score.record.posterior_variance, n=score.record.posterior_n)
+        # A second look at the same act with no reading at the end: the scorer leaves it out, and says why in one more key.
+        for s in (score, score_world_episode(episode=ep, points=points[:5], incidents=[], prior=prior, control_prior=None, now=at + timedelta(hours=1))):
+            if s.loop_outcome:
+                keys |= set(s.loop_outcome["features_at_close"])
+                _insert(adm, "attention_loop_outcome", {"outcome_id": f"cooling:{i}", "features_at_close": {**s.loop_outcome["features_at_close"],
+                                                                                                             "next_tick_salience": 0.3, "kept": 4}})
+    return keys
+
+
+def _shown(adm, table):
+    return _exec(adm, f"SELECT to_jsonb(v) FROM orion_scope.{table} v ORDER BY to_jsonb(v)::text")
+
+
+def _row_marks(adm):
+    return {f"{view}.{r[0].split()[0]}" for view, sql in _live().row_mark_queries() for r in _exec(adm, sql)}
+
+
+def _live():
+    return _apply()._live_check()
+
+
+def test_nothing_the_views_show_depends_on_what_was_drawn(db):
+    """Two histories with the same weather and other draws. After the file, Orion's rows are the same in both."""
     mod = _apply()
-    columns = _the_views_as_they_were(db)
-    _exec(db, "CREATE TABLE harmless (id int)")
-    other, _ = mod.as_written_sql("GRANT SELECT (id) ON public.harmless TO orion_readonly;")
-    blocked = _run(db, other)       # until the view is replaced, no other file goes through
-    assert blocked.returncode != 0 and "substrate_action_outcomes.frame_dispatch_count" in blocked.stderr
+    _the_views_as_they_were(db)
+    _insert(db, "substrate_action_outcomes", {"id": 99, "dispatch_kind": "act:make", "surprise_nats": 0.5, "posterior_n": 7, "predicted_delta": 0.1})
+    _insert(db, "temporal_self_event", {"event_id": "other", "source_kind": "action_outcome", "surprise_nats": 0.5,
+                                        "payload_json": {"dispatch_kind": "act:make", "surprise_nats": 0.5}})
+    for name, features in (("other", {"kept": 5}), ("list", ["overlap"]), ("scalar", 7), ("empty", None)):
+        _exec(db, "INSERT INTO attention_loop_outcome (outcome_id, features_at_close) VALUES (%s, %s::jsonb)", (name, json.dumps(features) if features is not None else None))
+    others = {t: len(_shown(db, t)) for t in ("substrate_action_outcomes", "temporal_self_event")}
+
+    def histories():
+        seen = []
+        for arms in (("treated", "control", "treated", "control"), ("control", "control", "treated", "treated")):
+            _exec(db, "DELETE FROM substrate_action_outcomes WHERE dispatch_kind = 'self_regulate'; "
+                      "DELETE FROM temporal_self_event WHERE event_id <> 'other'; DELETE FROM attention_loop_outcome WHERE outcome_id LIKE 'cooling%%'")
+            keys = _acts(db, arms)
+            seen.append({t: _shown(db, t) for t in others})
+            assert keys | {"next_tick_salience"} == TELLS | {"arm"}         # a new key in the scorer needs a decision here
+        return seen
+
+    before = histories()
+    assert before[0]["substrate_action_outcomes"] != before[1]["substrate_action_outcomes"]      # the leak is there to see
+    assert before[0]["temporal_self_event"] != before[1]["temporal_self_event"]
+    rules = _live().REGISTRY.row_rules()
+    marks = {f"orion_scope.{t}.{n}" for t, rule in rules.items() for n in rule.names} | {f"orion_scope.attention_loop_outcome.features_at_close.{k}" for k in TELLS}
+    assert _row_marks(db) == marks
     for _ in range(2):
         sql, why = mod.as_written_sql(HIDE.read_text())
         assert why == ""
         done = _run(db, sql)
         assert done.returncode == 0, done.stderr
+    after = histories()
+    assert after[0] == after[1] and all(len(after[0][t]) == n + 4 for t, n in others.items())
+    assert _row_marks(db) == set()
     for role in ("orion_readonly", "orion_hub"):
-        assert _columns(db, "orion_scope.substrate_action_outcomes", role) == set(columns)
-        assert "features_at_close" in _columns(db, "orion_scope.attention_loop_outcome", role)
-    rows = dict(_exec(db, "SELECT outcome_id, features_at_close FROM orion_scope.attention_loop_outcome"))
-    assert rows == {"cooling": {"kept": 4}, "other": {"kept": 5}, "list": ["overlap"], "scalar": 7, "empty": None}
-    assert _run(db, other).returncode == 0
+        for table, columns in (("substrate_action_outcomes", OUTCOMES), ("temporal_self_event", EVENTS), ("attention_loop_outcome", LOOPS)):
+            assert _columns(db, f"orion_scope.{table}", role) == set(_names(columns))
+    assert _exec(db, "SELECT surprise_nats, posterior_n, predicted_delta FROM orion_scope.substrate_action_outcomes WHERE id = 99") == [(0.5, 7, 0.1)]
+    assert _exec(db, "SELECT surprise_nats, payload_json->>'surprise_nats' FROM orion_scope.temporal_self_event WHERE event_id = 'other'") == [(0.5, "0.5")]
+    rows = dict(_exec(db, "SELECT DISTINCT outcome_id, features_at_close FROM orion_scope.attention_loop_outcome"))
+    assert {k: v for k, v in rows.items() if not k.startswith("cooling")} == {"other": {"kept": 5}, "list": ["overlap"], "scalar": 7, "empty": None}
+    assert all(v == {"kept": 4} for k, v in rows.items() if k.startswith("cooling"))
 
 
-def test_the_older_files_make_the_same_two_views():
-    """A re-run of either older file must not bring the marks back."""
-    one = re.compile(r"VIEW (orion_scope\.(?:substrate_action_outcomes|attention_loop_outcome)) AS\s+(.+?;)", re.S)
-    new = {name: " ".join(body.split()) for name, body in one.findall(HIDE.read_text())}
-    old = {name: " ".join(body.split()) for name, body in
-           one.findall((SQL / "2026-11-30_grant_orion_readonly_sky_trail_hops.sql").read_text()) + one.findall(SKY)}
-    assert len(new) == 2 and new == old
-    assert all(f"'{key}'" in new["orion_scope.attention_loop_outcome"] for key in TELLS)
+def test_the_older_files_make_the_same_three_views():
+    """A re-run of an older file must not bring the marks back."""
+    one = re.compile(r"VIEW (orion_scope\.(?:substrate_action_outcomes|attention_loop_outcome|temporal_self_event)) AS\s+(.+?;)", re.S)
+
+    def views(*files):
+        body = "\n".join(line for f in files for line in (SQL / f).read_text().splitlines() if not line.startswith("--"))
+        return {name: " ".join(text.split()) for name, text in one.findall(body)}
+
+    new = views(HIDE.name)
+    assert len(new) == 3 and new == views("2026-11-30_grant_orion_readonly_sky_trail_hops.sql", "2026-11-18_blind_experiment_arms_orion_readonly.sql",
+                                          "2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql")
 
 
 def _plain(mod, path, record=""):

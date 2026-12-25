@@ -5,7 +5,8 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
 
 1. Arm columns: no relation orion_readonly can SELECT shows a column that holds an arm or gives one away. The list is
    orion/blind_registry.py (issue #5248). A column on a table that is open whole must also be in
-   config/orion_readonly_open_columns.txt, so a new one is looked at first (issue #5869).
+   config/orion_readonly_open_columns.txt, so a new one is looked at first (issue #5869). What a view hides inside a
+   column, or on one experiment's rows only, is looked for in the rows (row_mark, issue #4039).
 2. Arm keys in stored JSON (#4279): every json/jsonb column orion_readonly can read is swept for a key named
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
@@ -193,6 +194,34 @@ SELECT n.nspname || '.' || k.relname || '.' || a.attname
   JOIN pg_attribute a ON a.attrelid = k.oid AND a.attname = v.c AND a.attnum > 0 AND NOT a.attisdropped
  WHERE has_column_privilege('orion_readonly', k.oid, a.attnum, 'SELECT')
 """
+
+
+def _shape_arm(key: str) -> bool:
+    return re.fullmatch(r"(?:[A-Za-z0-9]+_)*arms?", key) is not None
+
+
+def row_mark_queries() -> list[tuple[str, str]]:
+    """(orion_scope view, its query). One line per registered name whose rows still show it, with how many: a key a view
+    has to strip from a JSON column, or a column it has to blank on one experiment's rows. No value is read out.
+    dossier_sql() cannot say this: the column is on the view on purpose. A key named like an arm is the sweep's."""
+    out: list[tuple[str, str]] = []
+
+    def add(table: str, where: str, shown: list[tuple[str, str]]) -> None:
+        values = ", ".join(f"('{name}', {test})" for name, test in shown)
+        out.append((f"orion_scope.{table}",
+                    f"SELECT x.name || ' (' || count(*) || ' rows)'  -- #row_marks\n  FROM orion_scope.{table} v "
+                    f"CROSS JOIN LATERAL (VALUES {values}) AS x(name, shown)\n WHERE {where} AND x.shown GROUP BY x.name ORDER BY 1"))
+
+    for table, names in sorted(REGISTRY.hidden_names().items()):
+        keys = [n.split(".", 1) for n in sorted(names) if "." in n and not _shape_arm(n.split(".", 1)[1])]
+        if keys:
+            add(table, "true", [(f"{c}.{k}", f"jsonb_typeof(v.{c}) = 'object' AND v.{c} ? '{k}'") for c, k in keys])
+    for table, rule in sorted(REGISTRY.row_rules().items()):
+        column, _, key = rule.where.partition(".")
+        where = f"v.{column}->>'{key}' = '{rule.value}'" if key else f"v.{column} = '{rule.value}'"
+        add(table, where, [(n, f"v.{n.split('.', 1)[0]} ? '{n.split('.', 1)[1]}'" if "." in n else f"v.{n} IS NOT NULL")
+                           for n in rule.names])
+    return out
 
 
 # The columns of each table orion_readonly can select whole (issue #5869). Such a grant also covers columns added later, so a
@@ -673,7 +702,7 @@ KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 # Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
 LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
-                         "blind_mark", "unswept", "new_column"})
+                         "blind_mark", "row_mark", "unswept", "new_column"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -979,9 +1008,15 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     out += [("new_column", f"orion_readonly can read public.{c} and nobody has said it is not blind. "
                            f"Add it to {OPEN_COLUMNS_FILE.relative_to(ROOT)}, or close the table")
             for c in read(OPEN_COLUMNS_SQL) if c.split(".", 1)[1] not in looked_at.get(c.split(".", 1)[0], ())]
+    readable = set(read(READABLE_SQL))
+    for view, sql in row_mark_queries():
+        if view in readable:
+            try:
+                out += [("row_mark", f"{view} shows {line}, which tells an experiment's arm") for line in read(sql)]
+            except (subprocess.SubprocessError, OSError) as exc:
+                out.append(("row_mark", f"{view} could not be checked for what tells an arm ({_failure_text(exc)})"))
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
-    readable = set(read(READABLE_SQL))
     out += [("table_reopened", f"orion_readonly can read {t}; the stripped view is the read")
             for t in CLOSED_TABLES if t in readable]
     # After arm_key on purpose. While the public tables still hold keys, that kind stays first.

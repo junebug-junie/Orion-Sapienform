@@ -30,6 +30,10 @@
 -- is hidden by default. Then the table grant goes away, so `public.temporal_self_event` is refused.
 -- Views run with their owner's privileges, so the view needs no grant on the table.
 --
+-- THE COOLING ACT (issue #4039, added 2026-12-24). Its outcome is copied here as an action_outcome event, and the copied
+-- surprise is 0 on every held-back act. So on payloads with dispatch_kind 'self_regulate' the view shows surprise_nats as
+-- NULL and drops the keys surprise_nats and prediction_error.
+--
 -- WHAT THIS DOES NOT COVER. It hides the STORED arm from orion_readonly. It does not make the arm unknowable:
 --   * #3685: the curiosity arm is a sha256 of the run id (orion/curiosity/value.py draw_offer_arm), and the run id,
 --     the formula and the propensities are all visible to Orion. Needs Juniper's decision.
@@ -62,9 +66,12 @@ CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS
          e.subject_ref, e.related_refs, e.label, e.verdict,
          CASE WHEN e.source_kind = 'curiosity_run' AND e.payload_json ->> 'arm' = 'self_inquiry'
               THEN e.payload_json
+              WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
+              THEN e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error']
               ELSE e.payload_json - 'arm'
          END AS payload_json,
-         e.ingested_at, e.late_unfolded, e.salience, e.surprise_nats
+         e.ingested_at, e.late_unfolded, e.salience,
+         CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate' THEN NULL ELSE e.surprise_nats END AS surprise_nats
   FROM public.temporal_self_event e;
 
 GRANT SELECT ON orion_scope.temporal_self_event TO orion_readonly;
@@ -104,12 +111,15 @@ COMMIT;
 --     CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS
 --       SELECT e.event_id, e.day_id, e.occurred_at, e.source_kind, e.source_table, e.source_ref, e.correlation_id,
 --              e.subject_ref, e.related_refs, e.label, e.verdict,
---              CASE WHEN e.source_kind = 'curiosity_run' THEN e.payload_json ELSE e.payload_json - 'arm' END
---                AS payload_json,
---              e.ingested_at, e.late_unfolded, e.salience, e.surprise_nats
+--              CASE WHEN e.source_kind = 'curiosity_run' THEN e.payload_json
+--                   WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
+--                   THEN e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error']
+--                   ELSE e.payload_json - 'arm' END AS payload_json,
+--              e.ingested_at, e.late_unfolded, e.salience,
+--              CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate' THEN NULL ELSE e.surprise_nats END AS surprise_nats
 --       FROM public.temporal_self_event e;
 --
---   Both stopped, full undo (the role reads the table again; the source-table REVOKEs stay, they were never granted):
+--   All three stopped, full undo (the role reads the table again; the source-table REVOKEs stay, they were never granted):
 --     BEGIN;
 --     GRANT SELECT ON public.temporal_self_event TO orion_readonly;
 --     DROP VIEW orion_scope.temporal_self_event;

@@ -4,8 +4,9 @@ The orion_scope views are one guard. This is the second, on the dossier itself, 
 pasted into chat. Applied to ``row`` and ``facts`` on every hop, the generic one included. A dossier that
 hid something lists it in ``gaps``, so the omission is visible.
 
-* substrate_action_outcomes: ``arm`` (a randomized holdback), and ``frame_dispatch_count``, which recovers the
-  arm (0 on every held-back row). Juniper, 2026-12-02: Orion stays blind to it (issue #4039).
+* substrate_action_outcomes: ``arm`` (a randomized holdback). On the cooling act's own rows also what recovers it:
+  ``frame_dispatch_count``, the surprise, the posterior and the forecast (``ROW_RULES``). The same surprise is copied
+  to temporal_self_event. Juniper, 2026-12-02: Orion stays blind to it (issue #4039).
 * dream_hypothesis / dream_cycle: the dream experiment's own columns, ``orion.blind_registry.DREAM_COLUMNS``
   (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet
   offered to Orion is hidden whole (``row_hidden``): curiosity shows each one once, arm hidden, and only then.
@@ -22,10 +23,12 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from orion.blind_registry import hidden_names
+from orion.blind_registry import RowRule, hidden_names, row_rules
 
 #: From the one list of experiments (issue #5248). Do not add a name here: add it there.
 BLIND_COLUMNS: dict[str, frozenset[str]] = {t: frozenset(names) for t, names in hidden_names().items()}
+#: Hidden on one experiment's own rows only.
+ROW_RULES: dict[str, RowRule] = row_rules()
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
 
 
@@ -34,11 +37,20 @@ def keeps_arm(kind: Any, payload: Any) -> bool:
     return kind == "curiosity_run" and isinstance(payload, Mapping) and payload.get("arm") == "self_inquiry"
 
 
+def _value_at(fields: Mapping[str, Any], name: str) -> Any:
+    top, dot, sub = name.partition(".")
+    value = fields.get(top)
+    return (value.get(sub) if isinstance(value, Mapping) else None) if dot else value
+
+
 def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = frozenset()) -> tuple[dict[str, Any], list[str]]:
     """(fields without the blind columns, the columns dropped). ``keep`` exempts named columns."""
     out = dict(fields)
     hidden: list[str] = []
-    for col in sorted(BLIND_COLUMNS.get(table, frozenset()) - keep):
+    names = BLIND_COLUMNS.get(table, frozenset()) - keep
+    if (rule := ROW_RULES.get(table)) is not None and _value_at(fields, rule.where) == rule.value:
+        names |= frozenset(rule.names)
+    for col in sorted(names):
         top, dot, sub = col.partition(".")
         if dot:
             inner = out.get(top)

@@ -112,6 +112,7 @@ MAY_NAME_IT = {
     "orion/temporal_self/sources.py", "orion/understanding/evidence.py", "services/orion-explorer/app/readers.py",  # the event, and who skips it
     "orion/substrate/integration_measure.py", "orion/substrate/integration_rung.py",                    # the sums; the rung lists it as left out
     "scripts/check_orion_readonly_blind_live.py",
+    "orion/blind_registry.py",                                                                           # says its random draws are no experiment
     *(f"services/orion-durable-runs/app/{n}.py" for n in (
         "admission_runtime", "integration_measure_child", "integration_measure_clock", "integration_measure_graph", "integration_measure_store",
         "main", "settings", "temporal_self_sources")),

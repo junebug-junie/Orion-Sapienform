@@ -104,7 +104,23 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
-After the fixes of 2026-12-25:
+After the fixes for Orion's first review, with main merged in (2026-12-25):
+
+```text
+orion/{attention,feeling,understanding,prime}, orion/substrate/tests and the removal check: 3275 passed, 57 skipped
+orion-mind, whole suite: 878 passed
+orion-substrate-runtime: 679 passed, 6 skipped, 14 failed, 9 errors. The same 14 and 9 fail on a copy of origin/main.
+  test_grammar_consumer_integration.py was left out, as before.
+orion-durable-runs, Understanding tests, throwaway Postgres: 100 passed
+orion-thought, agenda thread seeds: 4 passed
+Break the code: 9 deliberate breaks of the new lines, one at a time. Each failed a test.
+A trial merge with PR #5924 (both sides kept in the three conflicts): both sets of off-tests passed. One Prime test failed there,
+  test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back; it fails the same way in a plain copy of main.
+All 63 steps of orion-static-gates.yml on the merged tree: one failed, on a rule that came in with main (a workflow needs a
+  concurrency rule). The new workflow has it now, and that step passes.
+```
+
+After the fixes before that review, 2026-12-25:
 
 ```text
 orion-durable-runs, whole suite, throwaway Postgres: 2178 passed, 3 skipped (before the two-hour change, which it does not use)
@@ -129,7 +145,7 @@ orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14
 - **Off is today's output:** the broadcast frame is compared as text with one built without the new argument, and the store is not read. Understanding's prompt is compared byte for byte with a held-back run's. The reverie readers are the same object.
 - **On, end to end:** the real broadcast tick, and the real Understanding graph, store and grade reader. The attention SQL ran on Postgres 16.
 - **Break the code:** 10 deliberate breaks, one at a time. Each failed a test.
-- **Gates:** `check_attention_test_reads.py` passes under the same test id. The other static gates pass, except `check_sentience_instruments.py`: it wants `rpt_lamme_recurrence` reviewed, which this does not touch.
+- **Gates:** `check_attention_test_reads.py` passes under the same test id. The other static gates pass. `check_sentience_instruments.py` failed at first, because the review of `rpt_lamme_recurrence` was overdue; main has renewed it, and that is merged in.
 
 ## Evals run
 

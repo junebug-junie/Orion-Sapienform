@@ -56,6 +56,7 @@ The post-pull rebuild planner, one hand-run bus-mirror script, and one new check
 - `services/orion-bus-mirror/README.md`: both facts
 - `services/orion-mesh-guardian/app/stability.py`, `app/service.py`: the damaged-edge alert
 - the three test files
+- `orion/sentience_striving_program/instruments.yaml`: one review date. The note on `novelty_for_target` passed 90 days at midnight UTC and failed CI on every pull request. I re-read it against `scoring.py`, `builder.py` and the attention worker. It still holds.
 
 ## Schema / bus / API changes
 

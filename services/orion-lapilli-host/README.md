@@ -35,7 +35,9 @@ from a version that has `serves_role`.
 
 Every step is a live change: Juniper's yes first. Deep Thinker chat is down while the engines change.
 
-1. On athena, take the lane out of Orion's work, and wait until its running work has left (at most 10 minutes):
+1. On athena, take the lane out of Orion's work, and wait until its running work has left (at most 10 minutes). A run that
+   needs longer is cut, waits for another seat and goes on there. If its session does not fit the new seat it starts again
+   with a digest of at most 24,000 characters of what it had done, so pick a time without a long run on the lane:
    `.venv/bin/python scripts/gpu_debug_lane.py open agent-deep --minutes 120 --backend lapilli --purpose "swap to Tinfield"`
 2. On hecate: `services/orion-lapilli-host/scripts/hecate-lapilli.sh build` (the announcer must know the profile), then
    `services/orion-vllm-host/scripts/hecate-deep.sh stop`, then
@@ -67,8 +69,30 @@ it on both models and compare.
 5. The replay's rows for thinking: no thought where a request said off, some where it said on, and the time of the slowest
    thinking judge.
 
+Only `accept` after a debug lane asks for this. Nothing checks it when someone starts an approved profile on hecate
+without a debug lane: the pool gives that model Orion's work as soon as it is confirmed. So never swap without the lane.
+
 Whoever does the swap runs them in the debug lane and posts the results, failures included, on the pull request or in
 `docs/bench/`.
+
+### After a swap: which model answered?
+
+`llm_call_usage` does not name it, but the lease does. This names the model for each call of the last day. Calls without a
+turn id (tests on the route `operator_agent_deep`) stay empty. Compare the same routes before and after the swap.
+
+```sql
+with calls as (
+  select call_id, correlation_id::text as turn, route, outcome, recorded_at from llm_call_usage
+  where pool_role = 'agent-deep' and recorded_at > now() - interval '1 day'),
+grants as (
+  select turn_correlation_id::text as turn, created_at, detail->'grant'->>'profile_name' as model from gpu_pool_events
+  where event = 'granted' and role = 'agent-deep' and created_at > now() - interval '2 days'),
+named as (
+  select distinct on (c.call_id) c.call_id, c.route, c.outcome, g.model
+  from calls c left join grants g on g.turn = c.turn and g.created_at <= c.recorded_at
+  order by c.call_id, g.created_at desc)
+select model, route, outcome, count(*) from named group by 1, 2, 3 order by 4 desc;
+```
 
 ## Build it (hecate, no GPU needed, vLLM can stay up)
 

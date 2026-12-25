@@ -69,6 +69,7 @@ GPU pool, LLM gateway, route view, the final thinking judge, the shared context-
 - `services/orion-durable-runs/app/runner.py`: a cut memory answer keeps its reason.
 - `services/orion-lapilli-host/`: compose profile switch, swap steps, request builders, replay runner, tests.
 - `scripts/check_leased_lane_callers.py`: names the two offline evals.
+- `.github/workflows/orion-durable-runs-tests.yml`: a longer time limit for the main job.
 - `.github/workflows/orion-gpu-pool-tests.yml`: installs what the caller tests need, and runs when those callers change.
 
 ## Schema / bus / API changes
@@ -117,6 +118,17 @@ json_object on today's fast lane (llama.cpp, live, made-up requests, 4 calls eac
   journal.compose   4 of 4 usable with it, 4 of 4 without; only without it some came wrapped in other text
 ```
 
+## Live checks for Orion's third review
+
+```text
+fast lane (llama.cpp), the same made-up sum, one call each:
+  thinking not set   no thought, 11 tokens, wrong answer
+  thinking off       no thought, 11 tokens, wrong answer
+  thinking on        1,193 characters of thought, 475 tokens, right answer
+fast lane, a turn that opens a picture: "I could not see the image."
+Strata and the 27B: NOT MEASURED, no free seat
+```
+
 ## Docker/build/smoke checks
 
 ```text
@@ -139,6 +151,10 @@ No image was built and no container was started.
   - Fix: both are in the README.
   - Evidence: "Swap it in"
 
+- Finding: the durable-runs CI job was cut at its 15-minute limit with every test passing.
+  - Fix: the limit is 25 minutes.
+  - Evidence: the job of 2026-12-25 22:54Z; another branch was cut the same way at 22:58Z.
+
 ## Restart required
 
 Nothing yet. A pull on athena rebuilds the services that use the changed files, at least: gpu-pool, llm-gateway, cortex-exec, cortex-orch, harness-governor, thought, hub, durable-runs. The exact list and downtime will be stated when asking Juniper for that deploy. On hecate, the Lapilli image is built as the first part of a swap. The 27B keeps serving through the deploy.
@@ -153,7 +169,16 @@ Nothing yet. A pull on athena rebuilds the services that use the changed files, 
 - Mitigation: the README lists what must be seen live before anyone accepts it. That includes an answered Orion tool call and a resumed session (Orion's review). The runner for those two is not written yet.
 - Severity: low
 - Concern: `llm_call_usage` does not name the engine, and for Claude Code calls its model column is the name that was asked for.
-- Mitigation: `gpu_pool_events` has a `discovery_confirmed` row with the profile name at each engine change, so the time tells which engine answered. Debug-lane calls have the route `operator_agent_deep`. A column on the usage row is a separate change.
+- Mitigation: a join with the `granted` row in `gpu_pool_events` names the model (Orion's idea). It named all 682 calls on the route `agent` in the last day. The query is in the Lapilli README, "After a swap". Test calls have no turn id and stay unnamed.
+- Severity: medium
+- Concern: only the debug lane asks for an acceptance. An approved profile started on hecate without one gets Orion's work as soon as the pool confirms it, and no acceptance is recorded.
+- Mitigation: the README says never to swap without the lane. The `discovery_confirmed` row still names the model. Making the pool refuse is a separate choice for Juniper.
+- Severity: low
+- Concern: when the final judge can not run, its verdict is stored as `misaligned`, which reads as a judgment (Orion's third review). The new retry does not fix this: of 136 such rows in 14 days, 96 had no GPU seat and 1 was the cut answer the retry is for.
+- Mitigation: not changed here. Proposed: store `uncertain`, which still sends the draft to repair. It changes how Orion's turns are judged, so it needs Juniper's yes.
+- Severity: low
+- Concern: the thinking switch and a picture turn were measured live on the fast lane only. Strata and the 27B gave no free seat in three tries.
+- Mitigation: thinking off is new there only for the few fast and metacog calls that spill over. Measure both when the lanes are free.
 - Severity: low
 - Concern: that a request went out as JSON shows only in the gateway's log, which Orion can not query (issue #5589 is about storing it).
 - Mitigation: whoever deploys posts the counts from that log on this pull request.

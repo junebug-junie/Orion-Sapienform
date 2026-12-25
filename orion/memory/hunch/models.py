@@ -72,4 +72,3 @@ class Reranker:
         batch = self.tokenizer([query] * len(docs), docs, return_tensors="pt", padding=True, truncation=True,
                                max_length=512).to(self.model.device)
         return self.model(**batch).logits.view(-1).float().cpu().tolist()
-

@@ -22,8 +22,8 @@ from understanding_world import MINUTE, ROOT, Model, add_turn, brief, bus, claim
 from app.settings import Settings
 from app.understanding_replies import COLUMNS, USUAL_RULE, UnderstandingReplies, read_result, usual_rate
 from app.understanding_shadow import UnderstandingShadow, build_understanding_router
-from app.understanding_store import gather_run
-from orion.schemas.understanding import UnderstandingRunBriefV1
+from app.understanding_store import gather_run, record_skip
+from orion.schemas.understanding import UnderstandingDroppedClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1
 
 postgres = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 MIGRATION = ROOT / "services/orion-sql-db/manual_migration_understanding_reply_v1.sql"
@@ -174,7 +174,7 @@ def test_a_reply_is_read_against_her_usual_rate_and_the_next_picture_is_told():
         app.include_router(build_understanding_router(lambda: shadow(part)))
         report = await part.report(14)
         by = {r["result"]: r for r in report["by_result"]}
-        assert (by["wrote"]["n"], by["wrote"]["with_a_picture"], by["wrote"]["looked_after"], by["wrote"]["changed_after"]) == (2, 1, 2, 1)
+        assert (by["wrote"]["n"], by["wrote"]["with_a_picture"]) == (2, 1) and by["silent"]["gap"] == pytest.approx(-14.5 / 28)
         assert len(report["recent"]) == 4 and by["unknown"]["gap"] is None
         await rt.close()
     asyncio.run(with_database(scenario))
@@ -189,11 +189,37 @@ def test_a_missing_table_costs_the_line_and_not_the_picture():
         rt = boot(pool, saver, store, gpu, Model({"claims": [claim()]}), **ON)
         assert await run(rt, store, "mind-understanding-1", first, t) == "completed" and (await counts(pool))["understanding_version"] == 1
         part, stop = rt.understanding_replies, asyncio.Event()
-        assert "understanding_reply" in part.health()["last_error"]
+        assert "understanding_reply" in part.health()["last_line_error"]
         loop = asyncio.create_task(part.run_forever(stop))
         await asyncio.sleep(0.2)
         assert not loop.done() and "grammar_acts" in part.last_error
         stop.set()
         await asyncio.wait_for(loop, 5)
+        await new_tables(pool)
+        assert await part.tick() == 0
+        assert part.last_error is None and "understanding_reply" in part.last_line_error, "a good pass of the loop does not hide it"
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@postgres
+def test_a_reply_after_a_look_that_ended_every_claim_had_no_picture():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        await new_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t - 5 * HOUR)
+        rt = boot(pool, saver, store, gpu, Model({"claims": [claim()]}), **ON)
+        assert await run(rt, store, "mind-understanding-1", first, t) == "completed"
+        [version] = await rows(pool, "UPDATE understanding_version SET created_at = %s RETURNING version_id", (t - 4 * HOUR,))
+        [stored] = await rows(pool, "SELECT claim_id FROM understanding_claim")
+        await record_skip(pool, UnderstandingMissV1(
+            miss_id="um_1", created_at=t - 2 * HOUR, trigger_kind="chat_turn", trigger_ref=first, outcome="no_valid_claims", claims_before=1,
+            dropped_claims=[UnderstandingDroppedClaimV1(claim_id=stored["claim_id"], reason="resolved")]))
+        await add_reply(pool, "before", at=t - 3 * HOUR, value=1.0)
+        await add_reply(pool, "after", at=t - HOUR, value=1.0)
+        await rt.understanding_replies.tick()
+        got = {r["act_id"]: (r["version_id"], r["picture_age_sec"]) for r in await rows(pool, "SELECT * FROM understanding_reply")}
+        assert got["before"][0] == version["version_id"] and got["after"] == (None, None)
         await rt.close()
     asyncio.run(with_database(scenario))

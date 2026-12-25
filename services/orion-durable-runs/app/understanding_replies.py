@@ -38,9 +38,14 @@ FROM grammar_acts a WHERE a.actor = 'hub.chat_reply' AND a.signal_id = 'juniper_
   AND NOT EXISTS (SELECT 1 FROM understanding_reply r WHERE r.act_id = a.act_id)
 ORDER BY a.closed_at LIMIT %(n)s
 """
+# claims: how many still stood by then. A later look can end claims without a new version (understanding_store.read_picture).
 STOOD_SQL = """
-SELECT version_id, created_at FROM understanding_version
-WHERE created_at + elapsed_ms * interval '1 millisecond' <= %(at)s ORDER BY created_at DESC, version_id DESC LIMIT 1
+SELECT v.version_id, v.created_at, (
+  SELECT count(*) FROM understanding_claim c WHERE c.version_id = v.version_id AND NOT EXISTS (
+    SELECT 1 FROM understanding_miss m, jsonb_array_elements(m.dropped_claims) d
+    WHERE m.created_at >= v.created_at AND m.created_at <= %(at)s AND d->>'claim_id' = c.claim_id)) AS claims
+FROM understanding_version v
+WHERE v.created_at + v.elapsed_ms * interval '1 millisecond' <= %(at)s ORDER BY v.created_at DESC, v.version_id DESC LIMIT 1
 """
 _ZONE = "AT TIME ZONE current_setting('TimeZone')"  # chat_history_log.created_at is naive, on the server's clock
 TURNS_SQL = f"SELECT created_at {_ZONE} AS at FROM chat_history_log WHERE {JUNIPER_TURN_PREDICATE} AND created_at > %(since)s {_ZONE} ORDER BY 1"
@@ -56,14 +61,8 @@ SELECT count(*) AS n, count(*) FILTER (WHERE result = 'wrote') AS wrote, sum(usu
 WHERE recorded_at > %(since)s AND recorded_at <= %(until)s AND closed_at > %(since)s - interval '1 hour' AND result <> 'unknown' AND usual IS NOT NULL AND usual_rule = %(rule)s
 """
 REPORT_SQL = """
-SELECT r.usual_rule, r.result, count(*) AS n, count(r.version_id) AS with_a_picture, avg(r.usual) AS usual, avg(r.gap) AS gap,
-       count(l.outcome) AS looked_after, count(*) FILTER (WHERE l.outcome = 'version') AS changed_after
-FROM understanding_reply r LEFT JOIN LATERAL (
-  SELECT outcome FROM (SELECT created_at, 'version' AS outcome FROM understanding_version
-                       UNION ALL SELECT created_at, outcome FROM understanding_miss
-                       WHERE outcome NOT IN ('capped', 'skipped_presence_off', 'model_error')) looks
-  WHERE looks.created_at > r.closed_at ORDER BY looks.created_at LIMIT 1) l ON true
-WHERE r.closed_at > %(since)s GROUP BY r.usual_rule, r.result ORDER BY r.usual_rule, r.result
+SELECT usual_rule, result, count(*) AS n, count(version_id) AS with_a_picture, avg(usual) AS usual, avg(gap) AS gap
+FROM understanding_reply WHERE closed_at > %(since)s GROUP BY usual_rule, result ORDER BY usual_rule, result
 """
 RECENT_SQL = f"SELECT {', '.join(COLUMNS)} FROM understanding_reply WHERE closed_at > %(since)s ORDER BY closed_at DESC LIMIT 50"
 
@@ -99,6 +98,7 @@ class UnderstandingReplies:
         self.recorded = 0
         self.last_at: Optional[datetime] = None
         self.last_error: Optional[str] = None
+        self.last_line_error: Optional[str] = None  # its own: the loop's next good pass must not hide it
 
     async def tick(self) -> int:
         now = self.now()
@@ -109,7 +109,7 @@ class UnderstandingReplies:
                 [first] = await _all(conn, FIRST_TURN_SQL)
             for act in due:
                 result, why = read_result(act)
-                stood = await _all(conn, STOOD_SQL, {"at": act["opened_at"]})
+                stood = [s for s in await _all(conn, STOOD_SQL, {"at": act["opened_at"]}) if s["claims"]]  # none left: no picture stood
                 usual = usual_rate(turns, first["at"], act["opened_at"], float(act["horizon_sec"] or 0))
                 known = result != "unknown" and usual is not None
                 await conn.execute(INSERT_SQL, {
@@ -127,11 +127,13 @@ class UnderstandingReplies:
         """Read on a connection of its own: when it can not be read, the picture goes on without it."""
         try:
             async with self.pool.connection() as conn:
-                return await reply_lines(conn, since=since, until=until)
+                found = await reply_lines(conn, since=since, until=until)
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"[:300]
-            logger.warning("understanding_replies_unread err=%s", self.last_error)
+            self.last_line_error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("understanding_replies_unread err=%s", self.last_line_error)
             return []
+        self.last_line_error = None
+        return found
 
     async def report(self, days: int) -> dict[str, Any]:
         since = {"since": self.now() - timedelta(days=days)}
@@ -151,4 +153,5 @@ class UnderstandingReplies:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"last_at": self.last_at, "recorded_since_start": self.recorded, "last_error": self.last_error}
+        return {"last_at": self.last_at, "recorded_since_start": self.recorded, "last_error": self.last_error,
+                "last_line_error": self.last_line_error}

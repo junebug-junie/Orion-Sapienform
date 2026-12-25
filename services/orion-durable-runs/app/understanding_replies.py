@@ -84,7 +84,8 @@ async def reply_lines(conn: Any, *, since: datetime, until: datetime) -> list[st
     [row] = await _all(conn, BETWEEN_SQL, {"since": since, "until": until, "rule": USUAL_RULE})
     if row["n"] < LINE_MIN_REPLIES:
         return []
-    return [f"Since the last picture, Juniper wrote again within half an hour after {row['wrote']} of {row['n']} of Orion's chat replies. "
+    # "Recorded": a reply that closed up to an hour before the last picture can be in this count.
+    return [f"Recorded since the last picture: {row['n']} of Orion's chat replies. Juniper wrote again within half an hour after {row['wrote']} of them. "
             f"After Orion's earlier replies she did so about {row['expected']:.1f} times in {row['n']}."]
 
 

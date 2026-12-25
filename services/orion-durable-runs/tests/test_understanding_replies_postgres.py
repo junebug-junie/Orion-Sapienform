@@ -157,7 +157,7 @@ def test_a_reply_is_read_against_the_ledgers_own_chance_and_the_next_picture_is_
         assert await part.tick() == 1
         second = await add_turn(pool, "t2", at=now_utc())
         assert await run(rt, store, "mind-understanding-2", second, now_utc()) == "completed"
-        line = ("Since the last picture, Juniper wrote again within half an hour after 2 of 3 of Orion's chat replies. After Orion's earlier replies she "
+        line = ("Recorded since the last picture: 3 of Orion's chat replies. Juniper wrote again within half an hour after 2 of them. After Orion's earlier replies she "
                 "did so about 1.8 times in 3.")
         assert CONTEXT + line in model.calls[-1].prompt
         assert (await counts(pool))["temporal_self_event"] == 2, "only the two turns: no row of its own reaches the chronicle"
@@ -170,6 +170,24 @@ def test_a_reply_is_read_against_the_ledgers_own_chance_and_the_next_picture_is_
         assert len(report["recent"]) == 6 and by["unknown"]["gap"] is None
         assert report["closed_without_a_row"] == 1, "one closed before the loop looks back: a hole, not quiet"
         await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+@postgres
+def test_a_closed_reply_with_no_row_is_counted_until_it_leaves_the_reports_window():
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        await new_tables(pool)
+        t, part = now_utc(), UnderstandingReplies(pool)
+        await add_reply(pool, "backlog", at=t - 72 * HOUR, value=1.0)  # closed more than LOOK_BACK before the first pass
+        await add_reply(pool, "recent", at=t - 5 * HOUR, value=1.0)
+        await add_reply(pool, "open", at=t, value=None, closed=None)
+        assert (await part.report(14))["closed_without_a_row"] == 2, "both closed ones before the first pass"
+        assert await part.tick() == 1 and (await part.report(14))["closed_without_a_row"] == 1, "the backlog gets no row"
+        part.now = lambda: t + timedelta(days=10)
+        assert await part.tick() == 0 and (await part.report(14))["closed_without_a_row"] == 1, "still in the window"
+        part.now = lambda: t + timedelta(days=12)
+        assert (await part.report(14))["closed_without_a_row"] == 0, "it left the window"
     asyncio.run(with_database(scenario))
 
 

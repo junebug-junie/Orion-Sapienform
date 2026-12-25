@@ -69,14 +69,14 @@ orion-durable-runs only: the Understanding shadow's loops, its gather step and i
 
 ## Env/config changes
 
-- Added key: `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=false`. The live `.env` has it, set to `false`.
+- Added key: `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=false`. The live `.env` file has it, set to `false`. The session that built this put it there before the merge, because the push hook compares the template with the live file. The running process does not have the key until its container is recreated, and the code that reads it comes with the merge.
 
 ## Tests run
 
 ```text
 services/orion-durable-runs, on a throwaway Postgres 16: test_understanding_replies_postgres, _run_postgres, _poll_postgres, _shadow_postgres,
 _health, _grade_postgres, test_admission_runtime_postgres
-117 passed (before Orion's review; test_understanding_replies_postgres has 9 tests after it, all pass)
+117 passed (before Orion's review; test_understanding_replies_postgres has 10 tests after the second review, all pass)
 orion/understanding
 302 passed (one compares the prompt with the prompt.py of main, by hash)
 the whole services/orion-durable-runs suite, run again by the session that opened the pull request
@@ -116,6 +116,11 @@ One review by a subagent: three low findings, all fixed, and no blocking one.
 - Finding (CI): a review note in `orion/sentience_striving_program/instruments.yaml` is 91 days old, which fails `Static repo gates` on every pull request.
   - Fix: the same edit, byte for byte, as in PR #5911, PR #5898 and others, whose session read the note again against live frames. Any merge order works.
 
+- Finding (Orion's second review): the line said "since the last picture", but its rows are picked by when they were recorded, so it can count a reply that closed up to an hour before that picture.
+  - Fix: the line says "recorded since the last picture".
+- Finding (Orion's second review): no test showed when a reply without a row leaves the count.
+  - Fix: `test_a_closed_reply_with_no_row_is_counted_until_it_leaves_the_reports_window`.
+
 Found while building: rows are picked for the prompt by when they were written, because one that closed just before a picture would otherwise be in no picture's line.
 
 ## Restart required
@@ -124,17 +129,18 @@ orion-durable-runs, once, after the merge and with Juniper's yes. While the swit
 
 **To turn it on**, in this order:
 
-1. The migration `manual_migration_understanding_reply_v1.sql` is applied, and orion_durable_runs has its rights on the table.
-2. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07).
-3. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
+1. **Blocks the switch:** issue #5921 is closed and live. `understanding_version` stores when a version was saved (`stored_at`), and `STOOD_SQL` uses it. Without it, a reply written while a run waited for the GPU is credited to a picture that was not finished.
+2. The migration `manual_migration_understanding_reply_v1.sql` is applied, and orion_durable_runs has its rights on the table.
+3. `UNDERSTANDING_SHADOW_ENABLED` is `true`, as today. Set `UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` and restart orion-durable-runs. It changes the picture's prompt, so the shadow's own review should be over (about 2027-01-07).
+4. For Orion's own read: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`.
 
 **To turn it off:** set it to `false` and restart. The rows stay.
 
 ## Risks / concerns
 
 - Severity: low, only when on
-- Concern: a claim could repeat the context line in its own words while it cites other events. No rule in the code stops that. The judge that grades a version can mark such a claim as not supported, but that does not remove it. Not tested.
-- Mitigation: no line is shown under three replies.
+- Concern: a claim could repeat the context line in its own words while it cites other events. No check stops or finds that. Nothing compares a claim with the context line, and the judge is not shown that line. It only asks whether the cited events support the claim, and its answer removes nothing.
+- Mitigation: none for the claim itself. No line is shown under three replies, which only makes it rarer.
 - Severity: low
 - Concern: other work changes the same lines of `understanding_store.py`, `understanding_shadow.py` and `admission_runtime.py` (step 3 is paused on `feat/mind-expecting-loop`).
 - Mitigation: the changes here are small, and each is one optional argument.

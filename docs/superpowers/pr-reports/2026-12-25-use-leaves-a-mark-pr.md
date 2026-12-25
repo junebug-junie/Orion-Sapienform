@@ -78,7 +78,7 @@ Recall finds memories by words and meaning, keeps those that fit, and orders the
 
 - Added keys: `LIVING_MEMORY_READINGS_ENABLED=true`, `LIVING_MEMORY_LOOKBACK_DAYS=28`, `RECALL_LIVED_MEMORY_MARKS_STEER=false`; two entries in `SQL_WRITER_SUBSCRIBE_CHANNELS`.
 - `.env_example` updated: yes. Local `.env` synced: yes.
-- `sync_local_env_from_example.py --check` still fails for `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all 123 template entries plus three from other unmerged work (`orion:dig:want:touch` from PR #5908, `orion:physical_body:roam:segment` and `orion:body_roam:decision`), and the check compares lists word for word. `--force-keys` would drop those three, so it was not used. Juniper allowed the skip for pushing this branch and opening this PR on 2026-12-25.
+- `sync_local_env_from_example.py --check` still fails for `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds every template entry plus `orion:dig:want:touch` from PR #5908, and the check compares lists word for word. `--force-keys` would drop that entry, so it was not used. Juniper allowed the skip for pushing this branch and opening this PR on 2026-12-25.
 
 ## Tests run
 
@@ -178,6 +178,9 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: `test_introspect_spark_uses_quick_route` in `orion-cortex-exec` fails, on main as well. It is not in CI and not from this change.
+- Mitigation: left alone here.
 - Severity: medium
 - Concern: one false mark cannot be voided by itself. By hand, 10 of 102 marks in the trial were wrong.
 - Mitigation: marks steer nothing. The design now says steering may not be switched on before a single mark can be voided.

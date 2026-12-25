@@ -13,6 +13,11 @@ published port), never the bus and never an outbox row:
   keeps that action's before frame past the 3 s ring, so a long RC drive still
   gets a pair. Best effort: a failed pin only means the witness falls back to
   the ring.
+- GET /nav (free roam spec 2026-12-25), polled about ten times a second on its
+  own thread, only while a roam window is open. It is the camera reflex: how
+  much free floor each of nine sectors shows, and how far the view shifted
+  since the frame before. The roam driver reads the cached answer and judges
+  its age itself, so a hung Retina reads as "blind", never as a stale "clear".
 """
 
 from __future__ import annotations
@@ -28,6 +33,9 @@ HEALTH_POLL_S = 2.0
 HEALTH_TIMEOUT_S = 1.0
 WITNESS_TIMEOUT_S = 2.0
 PIN_TIMEOUT_S = 1.0
+NAV_POLL_S = 0.1
+NAV_TIMEOUT_S = 0.4
+NAV_SECTORS = 9
 
 # Reasons Retina may answer with; anything else reads as device_down.
 RETINA_WITNESS_REASONS = {"witnessed", "uncalibrated", "weak_pair", "late_pair", "device_down", "policy_off"}
@@ -71,6 +79,56 @@ class RetinaLink:
         self.witness_calls = 0
         self.pin_calls = 0
         self.last_pin_error: Optional[str] = None
+        # Free roam: the newest /nav answer. nav_wanted is set by the roam driver while a window is open.
+        self.nav_wanted = False
+        self.nav_polls = 0
+        self.last_nav_error: Optional[str] = None
+        self._nav: Optional[dict] = None
+        self._nav_frame_ts: Optional[float] = None
+        self._shift_peak: Optional[float] = None
+        self._shift_sum = 0.0
+
+    # ------------------------------------------------------------------- nav
+    def poll_nav_once(self) -> None:
+        """One GET /nav. Never raises. A failure keeps the last answer: its frame time keeps aging, and
+        the roam driver calls a frame older than 0.5 s blind. A malformed answer counts as a failure."""
+        if not self.camera_enabled:
+            return
+        self.nav_polls += 1
+        try:
+            n = self.http("GET", f"{self.base_url}/nav", None, NAV_TIMEOUT_S)
+            ts = float(n["ts"])
+            free = [float(x) for x in n["free"]]
+            if len(free) != NAV_SECTORS or any(not 0.0 <= x <= 1.0 for x in free):
+                raise ValueError("free is not nine numbers from 0 to 1")
+            shift = n.get("shift_px")
+            shift = None if shift is None else max(0.0, float(shift))
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                self.last_nav_error = f"{type(exc).__name__}: {exc}"[:200]
+            return
+        with self._lock:
+            self.last_nav_error = None
+            if ts != self._nav_frame_ts:
+                # A new frame. Its shift is counted once, however often it is polled.
+                self._nav_frame_ts = ts
+                if shift is not None:
+                    self._shift_peak = shift if self._shift_peak is None else max(self._shift_peak, shift)
+                    self._shift_sum += shift
+            self._nav = dict(n, ts=ts, free=free, shift_px=shift, floor_seen=n.get("floor_seen") is True)
+
+    def nav(self) -> Optional[dict]:
+        """The newest /nav answer, or None before the first good one. The caller checks ts for age."""
+        with self._lock:
+            return None if self._nav is None else dict(self._nav)
+
+    def take_shift(self) -> tuple[Optional[float], float]:
+        """(largest, sum) of the frame-to-frame shift over the frames seen since the last call, then reset.
+        The largest is None when no new frame carried a measured shift."""
+        with self._lock:
+            peak, total = self._shift_peak, self._shift_sum
+            self._shift_peak, self._shift_sum = None, 0.0
+        return peak, total
 
     # ---------------------------------------------------------------- health
     def poll_once(self) -> None:
@@ -101,8 +159,17 @@ class RetinaLink:
                 self.poll_once()
                 stop.wait(self.poll_s)
 
+        def nav_loop() -> None:
+            while not stop.is_set():
+                if self.nav_wanted:
+                    self.poll_nav_once()
+                    stop.wait(NAV_POLL_S)
+                else:
+                    stop.wait(0.5)
+
         th = threading.Thread(target=loop, name="retina-health", daemon=True)
         th.start()
+        threading.Thread(target=nav_loop, name="retina-nav", daemon=True).start()
         return th
 
     def health(self) -> Optional[dict]:

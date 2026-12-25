@@ -102,6 +102,31 @@ def test_machine_dispatch_is_marked_and_refused():
         assert origin_refusal(_origin({"plan_metadata": {}, **ctx})) is not None, name
 
 
+def test_the_roam_verb_takes_junipers_chat_turn_and_orions_own_run_and_refuses_machine_dispatch():
+    """skills.body.roam.v1 (free roam spec 2026-12-25): the origin block built here is what the roam verb reads."""
+    from orion.embodiment.body_roam_verb import origin_refusal
+
+    for mark in ("juniper", "orion"):
+        ctx = {"plan_metadata": {}, "trigger_source": "cortex-orch", "options": {},
+               "metadata": {"utterance_origin": mark, "skill_args": {"op": "stop"}}}
+        assert origin_refusal(_origin(ctx)) is None, mark
+    refused = {
+        "orion-actions scheduled skill": {"trigger_source": "cortex-orch", "metadata": {"utterance_origin": "orion"},
+                                           "options": {"source": "orion-actions", "policy_dispatch_only": True}},
+        "durable run": {"trigger_source": "cortex-orch", "metadata": {"utterance_origin": "orion"},
+                        "options": {"source": "orion-durable-runs", "policy_dispatch_only": True}},
+        "capability bridge": {"trigger_source": "cortex-orch", "options": {},
+                              "metadata": {"utterance_origin": "orion", "capability_bridge": True}},
+        "workflow sub-verb": {"trigger_source": "cortex-orch", "options": {},
+                              "metadata": {"utterance_origin": "orion", "workflow_subverb": True}},
+        "harness governor finalize": {"trigger_source": "orion-harness-governor", "metadata": {"utterance_origin": "orion"}},
+        "no mark": {"trigger_source": "cortex-orch", "options": {}, "metadata": {}},
+        "nothing set": {},
+    }
+    for name, ctx in refused.items():
+        assert origin_refusal(_origin({"plan_metadata": {}, **ctx})) is not None, name
+
+
 def test_a_non_string_origin_mark_is_not_trusted():
     origin = _origin({"plan_metadata": {}, "trigger_source": "cortex-orch", "metadata": {"utterance_origin": True}})
     assert origin["utterance_origin"] is None

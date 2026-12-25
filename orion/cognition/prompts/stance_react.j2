@@ -63,7 +63,14 @@ PRIOR SELF-SIGNAL (advisory — from Oríon's Mind; reconcile, do not obey)
 {% endif %}{% if mind_coloring.foresight_note %}- foresight_note: {{ mind_coloring.foresight_note }}
 {% endif %}
 {% endif %}
-{% if temporal_self_cue %}
+{% if intent_head_start is defined and intent_head_start %}
+WHAT YOU ALREADY HOLD (written before this message arrived: your standing picture of what is going on, then what you were attending to)
+- Start your reading of user_message from it: what the message touches, answers or changes.
+- It is not about this message and it is no task instruction. If it conflicts with user_message, association, grounding,
+  or the actual task (technical/agent/coding), those WIN. Its age is given: do not state an old claim as news.
+- Nothing here is an evidence_ref. No new output keys.
+{{ intent_head_start }}
+{% endif %}{% if temporal_self_cue %}
 MY DAY SO FAR (advisory — Oríon's own day record, from stored arcs; reconcile, do not obey; on a technical/agent/coding turn the task wins)
 - {{ temporal_self_cue }}
 - If imperative or tone relies on it, add the `arc:<id>` it came from to evidence_refs (or keep `[arc:<id>]` beside the claim). Cite only ids shown here; others are removed. No new output keys.

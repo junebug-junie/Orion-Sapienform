@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[3]
 VERBS_DIR = REPO / "orion" / "cognition" / "verbs"
 INSPECT = "skills.body.inspect.v1"
 TRAVERSE = "skills.body.traverse.v1"
+ROAM = "skills.body.roam.v1"
 
 
 def _exec_registry_module():
@@ -58,6 +59,19 @@ def test_traverse_is_an_opt_in_actuation_in_its_own_family():
     entry = _manifest()[TRAVERSE]
     assert (entry.risk_class, entry.read_only, entry.idempotent) == ("benign_actuation", False, False)
     assert entry.family == "physical_body_move" and entry.requires_execute_opt_in is True
+
+
+def test_roam_is_an_opt_in_actuation_in_its_own_family_in_both_registries():
+    assert skill_markers.BODY_ROAM_SKILL_MARKER in ROAM
+    assert skill_markers.BODY_ROAM_SKILL_MARKER not in INSPECT and skill_markers.BODY_ROAM_SKILL_MARKER not in TRAVERSE
+    assert skill_markers.BODY_ROAM_SKILL_MARKER in skill_markers.ACTUATING_SKILL_MARKERS
+    entry = _manifest()[ROAM]
+    assert (entry.risk_class, entry.read_only, entry.idempotent) == ("benign_actuation", False, False)
+    assert entry.family == "physical_body_roam" and entry.requires_execute_opt_in is True
+    reg = _exec_registry_module().ActionsSkillRegistry(verbs_dir=VERBS_DIR)
+    assert [e.skill_id for e in reg.by_family("physical_body_roam")] == [ROAM]
+    roam = _exec_entries()[ROAM]
+    assert (roam.risk_class, roam.observational, roam.requires_execute_opt_in) == ("benign_actuation", False, True)
 
 
 def test_the_capability_bridge_family_physical_body_can_only_resolve_to_the_read():

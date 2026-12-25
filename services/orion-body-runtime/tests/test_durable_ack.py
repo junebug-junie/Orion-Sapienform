@@ -271,7 +271,7 @@ def test_change_kinds_on_state_rows(rig):
     opened = next(s for s in states if s["change_kind"] == "session_opened")
     assert set(opened["change_detail"]) >= {"fw", "session_open_fault", "boot_reset", "fw_expected"}
     # The sim runs the real v2 proto, so the firmware matches the declared Atlas build: no drift named.
-    assert opened["change_detail"]["fw"] == opened["change_detail"]["fw_expected"] == "v2.0"
+    assert opened["change_detail"]["fw"] == opened["change_detail"]["fw_expected"] == "v2.1"
     assert "fw_drift" not in opened["change_detail"]
     # Change rows wait for an ack; heartbeats never carry change_kind and never wait.
     assert rt.store.is_acked(opened["event_id"]) is False
@@ -287,7 +287,7 @@ def test_firmware_drift_names_itself_on_the_uno_leaf_and_session_opened(rig, mon
     rt.pump_once()
     states = [json.loads(b)["payload"] for ch, b in pub.sent if ch == STATE_CHANNEL]
     opened = next(s for s in states if s["change_kind"] == "session_opened")
-    assert opened["change_detail"]["fw_drift"] == "firmware v2.0 differs from expected v9.9"
+    assert opened["change_detail"]["fw_drift"] == "firmware v2.1 differs from expected v9.9"
     assert "differs from expected v9.9" in (states[-1]["uno"]["reason"] or "")
 
 

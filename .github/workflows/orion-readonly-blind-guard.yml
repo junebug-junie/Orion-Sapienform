@@ -32,6 +32,15 @@ on:
       - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
       - 'services/orion-sql-writer/app/models/energy.py'
       - 'tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py'
+      - 'tests/test_orion_readonly_want_act_reach_sql.py'
+      # The code that writes the durable_run: and orion_ask: refs the want-to-act view joins on (PR #5936).
+      - 'services/orion-thought/app/painting_self_start.py'
+      - 'services/orion-thought/app/visual_steps.py'
+      - 'services/orion-durable-runs/app/run_bids.py'
+      - 'services/orion-durable-runs/app/run_acts.py'
+      - 'services/orion-sql-writer/app/ask_bind.py'
+      - 'services/orion-sql-writer/app/ask_event_wants.py'
+      - 'orion/grammar/camera_ask_acts.py'
       - 'services/orion-sql-writer/app/models/notify_models.py'
       - 'orion/self_monitor/collect.py'
       - 'scripts/check_orion_readonly_blind_live.py'
@@ -178,6 +187,13 @@ jobs:
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Which want reached which act (PR #5936): each key joins, a want no act names keeps its row, want_ledger.decision and
+      # the plan columns stay out, and the grant script refuses the file without Juniper's yes and runs it with one.
+      - name: Want-to-act reach view against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_want_act_reach_sql.py | tee want_act_reach.out
+          if grep -q "SKIPPED" want_act_reach.out; then exit 1; fi
       # What still gave the cooling arm away, four named-column grants, and the row each applied file leaves for Orion
       # (issues #4039, #5627, #5649, #5756, #5870), run as the grant script runs them.
       - name: Read-access files of 2026-12-24 against real Postgres

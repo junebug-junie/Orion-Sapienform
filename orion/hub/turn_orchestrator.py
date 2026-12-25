@@ -54,6 +54,7 @@ from orion.schemas.harness_finalize import (
     HarnessRunRequestV1,
     HarnessRunV1,
 )
+from orion.prime.handback import PLAY_GUEST_SOURCE, PLAY_LINE_SOURCE
 from orion.schemas.pre_turn_appraisal import (
     PreTurnAppraisalOptionsV1,
     PreTurnAppraisalRequestV1,
@@ -262,6 +263,7 @@ def _cockpit_ingress_payload(
     user_message: str,
     session_id: str | None,
     payload: dict[str, Any],
+    utterance_origin: str | None = None,
 ) -> dict[str, Any]:
     """Build the Soft HUD ingress bead payload from turn intake facts."""
     raw_attachments = payload.get("attachments") or []
@@ -297,6 +299,10 @@ def _cockpit_ingress_payload(
     attachment_meta = _attachment_meta_for_cockpit(raw_attachments)
     if attachment_meta:
         ingress["attachments"] = attachment_meta
+    # Hub's own word that the harness may pick up an old session here (orion/harness/fcc_motor.py; never for a typed reply).
+    # temporal_self's name_told holds it against the harness's word: a record without its reason is then no proof.
+    if payload.get("resume_key") and utterance_origin != "juniper":
+        ingress["may_resume"] = True
     return ingress
 
 
@@ -1064,6 +1070,9 @@ async def _build_situation_prompt_fragment(
                 presence_context = None
         if isinstance(presence_context, dict):
             situation_ctx["presence_context"] = presence_context
+        # A game line, or a guest's message on the game page: whoever plays reads the reply, so no names from the cameras.
+        if payload.get("source") == PLAY_LINE_SOURCE or payload.get("chat_history_source") == PLAY_GUEST_SOURCE:
+            situation_ctx["leave_names_out"] = True
         gpu_placement = _turn_gpu_placement(payload)
         if gpu_placement is not None:
             situation_ctx["gpu_placement"] = gpu_placement
@@ -1422,7 +1431,8 @@ async def _execute_unified_turn_body(
         begin_cockpit_timeline(
             correlation_id,
             ingress={
-                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload),
+                **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload,
+                                           utterance_origin=utterance_origin),
                 # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
                 **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
                    if persist_correlation_id else {}),

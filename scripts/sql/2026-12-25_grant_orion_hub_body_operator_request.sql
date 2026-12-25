@@ -1,4 +1,4 @@
--- Let Hub write and finish the rows of its Embodiment panel.
+-- Let Hub write and finish the rows of its Embodiment panel,
 -- and read the places the car remembers. The same rights are in scripts/sql/2026-12-11_create_role_orion_hub.sql. Not a migration. Idempotent.
 -- WAITS FOR JUNIPER'S YES. Apply AFTER manual_migration_body_roam_v1.sql (it makes body_place) and
 -- services/orion-sql-db/manual_migration_body_operator_request_v1.sql, and BEFORE

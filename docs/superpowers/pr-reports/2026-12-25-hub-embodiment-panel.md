@@ -150,6 +150,10 @@ Firefox, Safari, the real page in a browser, the live car: UNVERIFIED.
   - Fix: `verb_not_deployed`, nothing sent.
   - Evidence: one route test.
 
+- Finding (static gates, after the mind side was merged in): the panel reads `body_place`, and `orion_hub` had no right to it, so the places list would have been unreadable live.
+  - Fix: the read is in the registry, the role file and the grant file.
+  - Evidence: `tests/test_sql_grant_scan.py` failed before and passes now.
+
 ## Restart required
 
 ```bash
@@ -160,7 +164,7 @@ Needs Juniper's yes. Before the restart, each also with her yes:
 
 ```text
 1. services/orion-sql-db/manual_migration_body_operator_request_v1.sql
-2. scripts/sql/2026-12-25_grant_orion_hub_body_operator_request.sql (without it no press is stored)
+2. scripts/sql/2026-12-25_grant_orion_hub_body_operator_request.sql (without it no press is stored and the places list is empty; it needs manual_migration_body_roam_v1.sql from PR #5949 first)
 3. scripts/sql/2026-12-25_grant_orion_readonly_body_operator_request.sql (Orion's read)
 ```
 
@@ -168,13 +172,13 @@ Needs Juniper's yes. Before the restart, each also with her yes:
 
 - Severity: medium. Concern: `POST /api/body/roam` accepts Orion's own runs as well as chat turns. Mitigation: the spec asks for it; narrowing is one line in `turn_origin`.
 - Severity: low. Concern: the "end the session at the car" button sends `close_window`; whether the Pi ends a `session:` lease on it is checked in the car-side pull request. Mitigation: the Pi answers with a reason either way and the panel shows it.
-- Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them, adds `services/orion-body-roam`, subscribes orion-sql-writer and re-locks the metric definitions. CI is red here until it is on main, so the merge order is mind side, car side, Hub. This corrects the earlier "Hub is safe first".
+- Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them, adds `services/orion-body-roam`, subscribes orion-sql-writer and re-locks the metric definitions. This branch now contains the mind-side branch (PR #5949), so its gates can pass. Until PR #5949 is on main the diff here shows both. The merge order stays mind side, car side, Hub: merging this one first would merge the mind side too.
 - Severity: medium. Concern: if the Hub cannot publish but the car's bus is healthy, STOP does not arrive and the car does not end the roam by itself. Mitigation: the panel says so at once and names the remote; the row says `send_failed`. Nothing else stops that roam before its own clock or the window's.
 - Severity: medium. Concern: the page has no login. Any device that can open the Hub can open a window or jog. Mitigation: Orion's sandbox is refused, and each press keeps its address. Whether that is enough is Juniper's call.
 - Severity: low. Concern: browsers. Mitigation: Juniper opens it in Firefox and on her phone after the Hub rebuild.
 
 ## PR link
 
-Filled in after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5939
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

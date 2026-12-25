@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from orion.prime.intention import ADAPTERS, FALLBACK
+from orion.prime.look import MOVE_KIND as LOOK
 from orion.prime.state import MAX_CONCERNS, PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections, work_moves
 
@@ -135,6 +136,7 @@ def possible_inputs(settings: Any) -> FrameInputs:
         attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
         told_juniper=line if _on(settings, "PRIME_GATE_ENABLED") else None,
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
+        looked=line if _on(settings, "PRIME_LOOK_ENABLED") else None,
     )
 
 
@@ -146,6 +148,8 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
             names.update(headers)
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
     names.update(f"move: {kind}" for kind in (*MOVE_KINDS, *work_moves(settings)))
+    if _on(settings, "PRIME_LOOK_ENABLED"):  # orion/prime/look.py. Named only while it is on, so the switch itself is a change of the list
+        names.update((f"move: {LOOK}", f"PRIME_LOOK_DAILY_LIMIT={_amount(settings, 'PRIME_LOOK_DAILY_LIMIT')}"))
     if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
         names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
         names.add(f"take on: {FALLBACK.SOURCE}")  # every concern no prefix claims

@@ -413,6 +413,39 @@ for slack by design.
 | `PRIME_REGULATE_ENABLED` | `true` | offer the regulate move; off = not offered, answers using it refused (open signals still graded) |
 | `PRIME_FAMILIES_PATH` | `/repo/config/physiology/families.yaml` | where Prime reads the receptors (read-only repo mount) |
 
+### Prime asks a camera a question (2026-12-25, ships off)
+
+`PRIME_LOOK_ENABLED` (default `false`). One more kind of move, `look`: `{camera, question, why, expect, concern_id}`. Design:
+`docs/superpowers/specs/2026-12-25-prime-looks-design.md`. Rules: `orion/prime/look.py`. Loop side: `app/prime_look_side.py`.
+
+- **The way.** The look is saved in Redis (`orion:prime:looks`, kept 48 h), its act is opened, and one background task sends it through cortex
+  (`skills.perception.prime_look.v1`) to orion-vision-council, which shows the newest picture to the chat model. The thought does not wait.
+- **What comes back** calls the loop. The act is closed. A real answer, "can not tell" too, goes to orion-durable-runs
+  (`POST /prime/look-answer`) and becomes one experience of the camera organ (kind `camera_answer`). The next thought that reaches the model is
+  shown it first, under WHAT YOU ASKED A CAMERA, with the time of the picture and an id it can cite.
+- **Read once.** An answer counts as read when the thought that showed it came to its end. A thought cut short by Juniper's turn leaves it for the next.
+- **Kept once.** What was seen is in the experience, and for 48 h in the Redis record. The act's note names the experience, and the trace of the
+  cortex run leaves the words out. "Can not tell" closes its act without a grade (`void:`), so an honest answer never counts against the camera.
+- **What does not come back.** No answer in time is `unknown`. No fresh picture, an empty answer or a full GPU pool is a failure. Prime is told, no
+  experience is made, and nothing is asked again. After a restart an open look ends as `unknown`,
+  at the latest when its time ran out. An act the ledger closed by then is left alone.
+- **When the loop is called.** For an answer: when a thought can be shown it, so once it is stored, or once it failed to store twice. It is offered
+  to orion-durable-runs five times at most, over about two hours, with 4 s for each try.
+- **One story.** Nothing is said, stored or closed before the end of the look is saved in Redis.
+- **Names.** The model is told not to say who a person is. That is an instruction to the model and not a check: a name in its reply would be stored.
+- **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past
+  the daily limit, a GPU pool that sheds work like this or does not answer, and a record of looks that can not be read. Prime is told why.
+- **Off:** the prompt, the frame and the readings are the same to the byte, and nothing is sent, read or written (`orion/prime/tests/test_prime_look.py`).
+- **To turn it on:** it changes what Prime reads, so it needs Juniper's yes, and a new test id if a test in `config/attention_win_test.json` is open then. First deploy the
+  readers of the new kind (orion-thought, orion-hub, orion-prediction) and orion-cortex-exec. Then set `PRIME_LOOK_ENABLED=true` in orion-durable-runs,
+  then orion-vision-council, and orion-mind last. Turn it off in the other order.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PRIME_LOOK_ENABLED` | `false` | the move is offered and carried out. orion-vision-council and orion-durable-runs have the same key |
+| `PRIME_LOOK_DAILY_LIMIT` | `6` | looks in any 24 h |
+| `PRIME_LOOK_TIMEOUT_SEC` | `90` | how long an answer may take, 30 to 120 |
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

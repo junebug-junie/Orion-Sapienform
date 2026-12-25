@@ -650,9 +650,10 @@ class AdmissionRuntime:
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
                 self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
+                reads_self=bool(getattr(self.settings, "understanding_reads_self_enabled", False)),
                 feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False)), **extra),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
-            read_events=read_events,
+            read_events=read_events, read_self=lambda shown, **how: store.read_self_again(self.pool, shown, **how),
             persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
             lost_texts=lost_texts if on else None,
             expecting=ExpectingDeps(

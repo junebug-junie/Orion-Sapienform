@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from orion.core.bus.async_service import OrionBusAsync
@@ -2295,6 +2295,34 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
     except (UndefinedTable, InsufficientPrivilege) as exc:
         raise HTTPException(503, "apply services/orion-sql-db/manual_migration_prime_thought_attention_v1.sql, then "
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
+
+
+def _looks_are_on() -> None:
+    if not _settings.prime_look_enabled:
+        raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-durable-runs")
+
+
+@app.post("/prime/look-answer", dependencies=[Depends(_looks_are_on)])
+async def prime_look_answer(body: dict) -> dict:
+    """What a camera answered when Prime asked it a question (``CameraAnswerV1``), kept as one experience of the camera organ: one row of
+    ``temporal_self_event``, kind camera_answer. Idempotent: the first write wins. A look that failed is never sent here.
+    404 while PRIME_LOOK_ENABLED is false."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.camera_answers import store_answer
+    from orion.schemas.prime_look import CameraAnswerV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        answer = CameraAnswerV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    try:
+        return await store_answer(_checkpointer_cm, answer, _settings.orion_situation_timezone)
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "temporal_self_event could not be written") from exc
 
 
 @app.post("/temporal-self/now/use")

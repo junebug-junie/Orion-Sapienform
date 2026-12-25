@@ -70,9 +70,25 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
-                                       "understanding_version"}
+                                       "camera_answer", "understanding_version"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
+
+
+CAMERA_ANSWER = {"look_id": "look_" + "a" * 16, "camera": "office", "stream_id": "cam0", "question": "Is there a red box on the shelf?",
+                 "status": "answered", "answer": "A red box stands on the shelf.", "picture_at": "2026-12-25T12:00:01Z",
+                 "asked_at": "2026-12-25T12:00:00Z", "answered_at": "2026-12-25T12:00:20Z", "thought_id": "t1"}
+
+
+def test_a_camera_answer_is_read_back_whole_or_not_at_all():
+    row = {"event_id": "camera_answer:" + CAMERA_ANSWER["look_id"], "occurred_at": T, "payload_json": CAMERA_ANSWER}
+    ev = S.ADAPTERS["camera_answer"](row)
+    assert (ev.event_id, ev.source_table, ev.subject_ref, ev.verdict) == (row["event_id"], "prime_look", "camera:cam0", "answered")
+    shown = now_label("camera_answer", label=ev.label, verdict=ev.verdict, payload=ev.payload)
+    assert "A red box stands on the shelf." in shown and "12:00 UTC" in shown and "asked:" in shown
+    for bad in ({**row, "event_id": "camera_answer:look_" + "b" * 16}, {**row, "payload_json": {**CAMERA_ANSWER, "answer": " "}},
+                {**row, "payload_json": None}):
+        assert S.ADAPTERS["camera_answer"](bad) is None
 
 
 def test_experience_only_tables_are_exactly_the_new_kinds_tables():
@@ -133,6 +149,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
         if kind == "camera_switch":
             return {**base, "event_id": "camera_switch:carbon:off:20261223T210000",
                     "payload_json": {"stream_id": "carbon", "state": "off"}}
+        if kind == "camera_answer":     # what orion-durable-runs stored when a camera answered Prime
+            return {**base, "event_id": "camera_answer:look_" + "a" * 16, "payload_json": CAMERA_ANSWER}
         if kind == "understanding_version":
             return version_row
         if kind == "choice_sitting":

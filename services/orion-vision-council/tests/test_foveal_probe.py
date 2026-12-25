@@ -509,3 +509,29 @@ async def test_run_foveal_probe_names_a_typed_gateway_failure(tmp_path) -> None:
             await run_foveal_probe(bus, settings)
     assert excinfo.value.error_code == "gateway_error"
     assert excinfo.value.detail == "upstream_http_5xx: No user query found in messages."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", [None, "Who came in?"])
+async def test_the_room_arrival_look_asks_exactly_as_the_probe_does(tmp_path, question) -> None:
+    """The arrival look, the probe and Prime's look share one gateway call. This pins what an arrival sends, on any version of the code."""
+    from app.foveal_probe import run_foveal_probe_on_path
+
+    data = b"a real jpeg would go here"
+    sha = hashlib.sha256(data).hexdigest()
+    still = tmp_path / "still.jpg"
+    still.write_bytes(data)
+    settings, bus = _settings(FOVEAL_PERCEPT_STORE_TOKEN="t"), _FakeBus(reply_payload=_ok_reply("a person at a desk"))
+    with patch("urllib.request.urlopen", return_value=_FakeResponse(json.dumps({"sha256": sha}).encode())) as opened:
+        result = await run_foveal_probe_on_path(bus, settings, image_path=str(still), question=question)
+
+    assert result == {"frame_path": str(still), "sha256": sha, "caption": "a person at a desk", "reply": _ok_reply("a person at a desk")}
+    upload = opened.call_args
+    assert upload.args[0].data == data and upload.args[0].get_header("X-orion-percept-token") == "t" and upload.kwargs["timeout"] == 10.0
+    (channel, envelope, reply_channel, timeout_sec), = bus.published
+    assert (channel, timeout_sec) == ("orion:exec:request:LLMGatewayService", 45.0) and reply_channel == envelope.reply_to
+    expected = build_foveal_chat_envelope(
+        sha256=sha, percept_store_url=settings.FOVEAL_PERCEPT_STORE_URL, frame_bytes_len=len(data), question=question, reply_to=reply_channel,
+        llm_route="chat", service_name=settings.SERVICE_NAME, service_version=settings.SERVICE_VERSION, correlation_id=envelope.correlation_id)
+    assert envelope.payload == expected.payload and envelope.kind == expected.kind
+    assert not ChatRequestPayload.model_validate(envelope.payload).options

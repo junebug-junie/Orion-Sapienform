@@ -25,6 +25,10 @@ class RouterMetrics:
     # Face checks that got a full-resolution still, and ones that fell back to the stream frame.
     identity_still_total: int = 0
     identity_still_fallback_total: int = 0
+    # Times the camera went fast because somebody moved, and the looks it took while fast. Many
+    # looks from few bursts = a prop the still-place memory does not catch.
+    moving_person_bursts_total: int = 0
+    moving_person_looks_total: int = 0
     # Walkway-style captions from the VLM lane (caption_dispatch). Every
     # outcome is counted with its reason: skipped before asking, failed on
     # the lane, answered with no caption (null_answer / sanitizer reason), or
@@ -114,6 +118,8 @@ def make_health_details(
         "identity_dispatched_total": metrics.identity_dispatched_total,
         "identity_still_total": metrics.identity_still_total,
         "identity_still_fallback_total": metrics.identity_still_fallback_total,
+        "moving_person_bursts_total": metrics.moving_person_bursts_total,
+        "moving_person_looks_total": metrics.moving_person_looks_total,
         "frames_skipped_total": metrics.frames_skipped_total,
         "inflight_total": sum(1 for t in pending if t.lane == "host"),
         "pending_count": len(pending),

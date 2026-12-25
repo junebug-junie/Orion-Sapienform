@@ -31,6 +31,7 @@ from orion.exploration.direction import (AgendaRead, Direction, allowed_options,
 from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
 from orion.exploration.trail import HUB_OVER, Trail
+from orion.exploration.words import WORDS_MAX, clip
 from orion.refs import ref_kind
 from orion.schemas.agenda import REASON_CAP, REQUEST_REF, AgendaDirectionV1, PrimeAgendaV1
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
@@ -690,7 +691,8 @@ class Coordinator:
         # A read that failed is not a record without words: raised, it is an "unasked" refusal that rests, as a failed label read is.
         if lost := next((w for w in words.values() if (w.why or "").startswith("unread")), None):
             raise RuntimeError(f"{lost.kind} {lost.why}")
-        return ({r: PickThingV1(ref=r, kind=w.kind, label=w.text) for r, w in words.items() if w.text},
+        return ({r: PickThingV1(ref=r, kind=w.kind, label=clip(f'known only by its name: "{w.text}"', WORDS_MAX) if w.named else w.text)
+                 for r, w in words.items() if w.text},
                 {r: w.why for r, w in words.items() if w.why})
 
     async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
@@ -699,6 +701,7 @@ class Coordinator:
         try:
             things, silent = await self._things([start, *tied], eyes, words_sec)
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
+            asked.withheld = silent
             if start not in things:
                 asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")
             elif len(shown) > 1:
@@ -712,6 +715,8 @@ class Coordinator:
                 asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
+            # Not "no words": the read or the request failed. No text of a record is in it.
+            logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
         # on 7 days of looks).
         if asked.outcome == "refused":

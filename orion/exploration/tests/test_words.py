@@ -89,6 +89,14 @@ def test_a_name_leaves_its_hash_and_its_date_out():
     assert [got[r].text for r in sorted(got)] == ["compaction downstream of dream", "decade facade", "self my body map records writes"]
 
 
+def test_words_made_from_an_id_say_so():
+    ref = "prior:self:my-body-map-records-writes-20261224"
+    got = read({w.MEMORY_SQL: [memory("a", "The fan rattles")]}, ref, M + "a")
+    assert got[ref].named and not got[M + "a"].named and not read({}, "prior:9f3a2b7c")["prior:9f3a2b7c"].named
+    said = finding_words(finding("connection", ref, "m:b", "m:c"), ABC | {ref: got[ref]}).text
+    assert said.startswith('the belief named "self my body map records writes" and the memory "The house')
+
+
 def test_a_held_kind_is_held_by_any_name():
     got = read({w.ORGAN_SQL: [{"id": "choice_sitting", "n": 9, "at": AT}],
                 w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:choice_sitting", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
@@ -157,7 +165,8 @@ def test_each_kind_of_finding_is_one_sentence_without_ids():
         assert not any(r in got.text for r in words)
         return got.text
     assert text(finding("connection", "m:a", "m:b", "m:c")) == (
-        'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan"')
+        'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan", by 1 separate stored link')
+    assert text(finding("connection", "m:a", "m:b", "m:c", measure=2.0)).endswith(", by 2 separate stored links")
     assert text(finding("bridge", "m:a", "m:b", "m:c")).endswith("and no record joined them when this was found")
     # As stored: a revised memory keeps the time of the one it replaces, so the measure is 0 and says nothing.
     assert text(finding("contradiction", "m:a", "m:c", measure=0.0, stood_days=0.0)) == (
@@ -194,7 +203,7 @@ def test_a_correction_may_be_of_a_memory_that_was_replaced():
 def test_a_long_path_counts_what_it_does_not_say_and_stays_bounded():
     words = {f"m:{i}": Words(f"m:{i}", "memory", f"{i} " + "word " * 80) for i in range(5)} | {"m:5": Words("m:5", "memory", why="not_found")}
     got = finding_words(finding("connection", "m:0", "m:1", "m:5", "m:2", "m:3", "m:4"), words)
-    assert got.text.endswith("and 2 more") and len(got.text) <= FINDING_WORDS_MAX
+    assert "and 2 more, by " in got.text and len(got.text) <= FINDING_WORDS_MAX
 
 
 def test_findings_are_read_with_one_statement_for_each_kind_of_thing():

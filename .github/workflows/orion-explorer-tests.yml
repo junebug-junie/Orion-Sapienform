@@ -28,6 +28,7 @@ on:
       - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_energy_tables.sql"   # an energy hour as the live role (tests/test_pick_words.py)
       - "services/orion-sql-db/manual_migration_exploration_v1.sql"
       # The columns the words are read from (services/orion-explorer/tests/test_pick_words.py).
       - "services/orion-sql-db/manual_migration_episode_memory*_v1.sql"
@@ -67,6 +68,7 @@ on:
       - "scripts/sql/2026-12-16_create_role_orion_explorer.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
+      - "scripts/sql/2026-12-16_grant_orion_readonly_energy_tables.sql"   # an energy hour as the live role (tests/test_pick_words.py)
       - "services/orion-sql-db/manual_migration_exploration_v1.sql"
       # The columns the words are read from (services/orion-explorer/tests/test_pick_words.py).
       - "services/orion-sql-db/manual_migration_episode_memory*_v1.sql"

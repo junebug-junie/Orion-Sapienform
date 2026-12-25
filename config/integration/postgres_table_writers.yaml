@@ -775,14 +775,36 @@ services:
       - public.episode_memory
       - public.episode_memory_referent
       - public.temporal_self_event
-    - at: orion/exploration/words.py
+    - at: orion/exploration/words.py:ENERGY_SQL
+      tables:
+      - public.orion_energy_attribution_hourly
+    - at: orion/exploration/words.py:MEMORY_SQL
       tables:
       - public.episode_memory
-      - public.episode_memory_referent
-      - public.orion_energy_attribution_hourly
+    - at: orion/exploration/words.py:ORGAN_SQL
+      tables:
+      - public.temporal_self_event
+    - at: orion/exploration/words.py:PROJECT_SQL
+      tables:
       - public.orion_project
-      - public.orion_want_event
+    - at: orion/exploration/words.py:REFERENT_SQL
+      tables:
+      - public.episode_memory_referent
+    - at: orion/exploration/words.py:SCOUT_SQL
+      tables:
       - public.scout_look
+    - at: orion/exploration/words.py:WANT_SQL
+      tables:
+      - public.orion_want_event
+    - at: orion/understanding/sql.py:BODY_SQL
+      tables:
+      - public.chat_history_log
+      - public.curiosity_run_outcomes
+      - public.episode_memory
+      - public.journal_entries
+      - public.world_pulse_read_seed
+    - at: orion/understanding/sql.py:EVENTS_BY_ID_SQL
+      tables:
       - public.temporal_self_event
     tables:
     - name: public.exploration_finding

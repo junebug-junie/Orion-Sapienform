@@ -40,7 +40,7 @@ Nothing while both switches are off. That is how it ships.
 
 ## Measured on live rows, read only (2026-12-24)
 
-The numbers come from the new code over stored rows. No model was asked.
+The numbers come from the new code over stored rows. No model was asked. Every read ran as `orion_readonly`, the role the live explorer reads as. Chat words are counted as words, as in a real pick.
 
 | | before | with words |
 |---|---|---|
@@ -50,15 +50,19 @@ The numbers come from the new code over stored rows. No model was asked.
 
 Ties are rebuilt from the stored options, so the counts are approximate. The last line is the closest figure here to the swap rate of issue #5717.
 
+Run again on 2026-12-25 for Orion's review, as the same role: 57 to 187 of 342 ties, and no read failed. Without the energy hours it would be 156. With chat words withheld it would be 171. 16 of the 187 questions hold chat text.
+
 Findings of 7 days with a sentence: 120 of 310 connections, 14 of 14 gaps, 6 of 6 bridges, 4 of 4 contradictions. The main reasons for none: the end is an attention loop (66), what joins the two is one of them under another id (52), an act with no event (20), a GPU wait (18).
 
 ## Tests
 
 Run on a throwaway Postgres 16, importing this worktree:
 
-- orion-explorer service: 156 passed. The planted eval passes.
+- orion-explorer service: 159 passed. The planted eval passes.
 - The shared rules, the explorer role, Understanding and its benchmark: 522 passed, 1 skipped (needs its own database variable).
 - orion-durable-runs, the whole suite: 2,178 passed, 3 skipped.
+
+The table-writer gate failed on this branch until 2026-12-25: the new reads were registered by file and it wants each statement by name. Fixed in the registry; an earlier version of this report said it passed.
 
 Gates that passed: attention test reads (test 2026-12-h, still 60 named things), env template parity, env and compose parity for both services, table writers, cortex routing, integration seam, metric lineage, definition drift, leased lane callers, async routes, sentience instruments (static), `git diff --check`.
 
@@ -82,9 +86,21 @@ Found after the review, by running one test file alone: the switch was read from
 - Finding (CI): a review note in `orion/sentience_striving_program/instruments.yaml` is 91 days old, which fails `Static repo gates` on every pull request.
   - Fix: the same edit, byte for byte, as in PR #5911, PR #5898 and others, whose session read the note again against live frames. Any merge order works.
 
+## Orion's first review (2026-12-25)
+
+Six questions. Changed because of them:
+
+- A belief or a concept known only from its id is marked as a name: "the belief named …", and for the model "known only by its name". 11 of 128 worded findings hold one.
+- A connection says how many separate stored links make it, which is the stored measure. It is a count and no confidence.
+- Each pick stores the refs that had no words and why (`pick.withheld`), never text.
+- A read that failed or was too slow writes the log line `explorer_pick_unasked`. It never counted as "no words", and now a test shows it.
+- A test reads an energy hour as `orion_readonly` with only its column grant.
+
+Not changed, and for Juniper before `EXPLORER_WORDS_ENABLED` goes on: the pick prompt is kept for about 24 hours in the bus recording on athena (`orion-bus-mirror`), as every other model call's prompt is.
+
 ## Choices made
 
-- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and never logged or stored by this change. A memory's own statement is shown on that route.
+- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about 24 hours, see above. A memory's own statement is shown on that route.
 - A path must have words at both ends and for at least one thing between. The rest are counted.
 - A missing table or grant costs only the findings. A database that is away fails the run, as every other read there does, so the picture is not emptied by an outage.
 
@@ -106,7 +122,7 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 
 - A model picking better with these words than without.
 - A live claim that cites a finding, and the grader's view of it.
-- Whether the model gateway keeps prompts. The pick prompt can now hold chat words.
+- That no copy of a pick prompt outlives the 24 hours of the bus recording. The check: one live pick, then a search for its words in the bus recording, Postgres and the service logs, on that day and again two days later.
 
 ## Shared files touched
 

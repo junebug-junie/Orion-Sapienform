@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
@@ -71,6 +71,7 @@ class Words:
     text: str = ""
     why: Optional[str] = None   # a fixed word, then a detail: "bookkeeping", "unread: UndefinedTable"
     replaced: bool = False
+    named: bool = False         # ``text`` is only what its id is called. No row was read, so it says nothing about what the record holds
 
     def __post_init__(self) -> None:
         if bool(self.text) == bool(self.why):
@@ -168,7 +169,8 @@ def _named(ref: str, limit: int) -> Words:
     parts = [p for p in _SEPARATORS.split(ref.split(":", 1)[1]) if p and not _STAMP.fullmatch(p.lower())]
     if not any(len(p) > 3 and p.isalpha() for p in parts):
         return Words(ref, kind_words(ref), why="no_name")
-    return _made(ref, " ".join(parts), limit)
+    made = _made(ref, " ".join(parts), limit)
+    return replace(made, named=bool(made.text))
 
 
 _BY_ID: dict[str, tuple[str, Callable[[str, Mapping[str, Any], int], Words]]] = {
@@ -299,7 +301,7 @@ def finding_words(finding: Mapping[str, Any], words: Mapping[str, Words]) -> Fin
         return FindingWords(why=why, parts=parts)
 
     def said(w: Words, limit: int = THING_IN_FINDING_MAX) -> str:
-        return f'the {w.kind} "{clip(w.text, limit)}"'
+        return f'the {w.kind} {"named " if w.named else ""}"{clip(w.text, limit)}"'
     ends = (first, last) if kind in ("connection", "bridge", "contradiction") else (first,)
     for w in ends:
         if not w.text:
@@ -315,7 +317,9 @@ def finding_words(finding: Mapping[str, Any], words: Mapping[str, Words]) -> Fin
         if not shown:
             return no("no_words: nothing that joins them has words" if new else "same_record: what joins them is one of them")
         through = " and ".join([said(w, MIDDLE_MAX) for w in shown] + ([f"{left} more"] if (left := len(new) - len(shown)) else []))
-        text = (f"{said(first)} and {said(last)} are joined through {through}" if kind == "connection" else
+        # The join is the explorer's, made from stored links. The stored measure is how many separate links, and no confidence.
+        links = int(measure)
+        text = (f"{said(first)} and {said(last)} are joined through {through}, by {links} separate stored link{'' if links == 1 else 's'}" if kind == "connection" else
                 f"{said(first)} and {said(last)} are both joined to {through}, and no record joined them when this was found")
     elif kind == "contradiction":
         # A later memory that supersedes an earlier one. That may be an update, so it does not say the earlier one was wrong. The stored

@@ -21,7 +21,7 @@ from orion.schemas.understanding import UnderstandingRunBriefV1
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 A, B, C = (f"memory_episode:{i}1111111-1111-1111-1111-111111111111" for i in range(1, 4))
-SENTENCE = 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan"'
+SENTENCE = 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan", by 1 separate stored link'
 
 
 def switch(monkeypatch, on):

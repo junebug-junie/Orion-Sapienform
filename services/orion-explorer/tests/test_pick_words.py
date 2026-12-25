@@ -83,6 +83,7 @@ def test_on_the_model_reads_the_words_of_the_stored_rows_and_the_rest_say_why_no
         FAN: "The fan will fail this week", HOUR: "hecate in the hour from 2026-12-16 09:00 UTC: 80 Wh at rest and 12 Wh above it"}
     step = work.steps_json[0]
     assert step.pick.outcome == "picked" and step.pick.model_took == step.took and WAIT not in step.pick.options
+    assert step.pick.withheld == {WAIT: "bookkeeping"}      # why it was not shown, and no text
     # The words are for the model only. Nothing of them is stored.
     assert "fail this week" not in work.model_dump_json()
 
@@ -119,7 +120,7 @@ def test_on_a_start_or_a_tie_without_words_says_which_and_why(db):
     tables(db)
     event(db, WAIT)
     _, work = look(db, start=WAIT, to=(FAN, HOUR), EXPLORER_WORDS_ENABLED=True)
-    assert work.steps_json[0].pick.reason == START_WORDLESS + " (bookkeeping)"
+    assert work.steps_json[0].pick.reason == START_WORDLESS + " (bookkeeping)" and work.steps_json[0].pick.withheld == {WAIT: "bookkeeping", FAN: "not_found"}
     assert all(s.pick is None for s in work.steps_json[1:])         # and it is not asked again in that look
 
 
@@ -138,6 +139,51 @@ def test_on_a_read_that_fails_is_no_record_without_words_and_rests(db):
     sent, work = look(db, start=FAN, to=(M + "11111111-1111-1111-1111-111111111111", HOUR), EXPLORER_WORDS_ENABLED=True)
     asked = [s.pick for s in work.steps_json if s.pick]
     assert sent == [] and len(asked) == 1 and asked[0].reason.startswith("unasked: RuntimeError: ") and "unread: UndefinedTable" in asked[0].reason
+
+
+def test_on_a_read_that_is_too_slow_is_not_called_wordless_and_is_logged(db, monkeypatch, caplog):
+    async def slow(*_a, **_k):
+        await asyncio.sleep(5)
+    monkeypatch.setattr("app.readers.read_words", slow)
+    monkeypatch.setattr("app.coordinator.WORDS_SEC", 0.1)
+    tables(db)
+    event(db, FAN, "The fan will fail this week")
+    sent, work = look(db, start=FAN, to=(HOUR, WAIT), EXPLORER_WORDS_ENABLED=True)
+    asked = [s.pick for s in work.steps_json if s.pick]
+    assert sent == [] and len(asked) == 1 and asked[0].reason.startswith("unasked: TimeoutError")
+    assert f"explorer_pick_unasked pick_id={asked[0].pick_id} start={FAN} reason=unasked: TimeoutError" in caplog.text
+
+
+def test_on_a_name_made_from_an_id_is_shown_as_only_a_name(db):
+    tables(db)
+    event(db, FAN, "The fan will fail this week")
+    sent, _ = look(db, start=FAN, to=(HOUR, "prior:self:sleeps-badly"), EXPLORER_WORDS_ENABLED=True)
+    assert {o["ref"]: o["label"] for o in sent[0]["options"]}["prior:self:sleeps-badly"] == 'known only by its name: "self sleeps badly"'
+
+
+def test_an_energy_hour_is_read_as_the_live_role_with_its_column_grant(db):
+    """Orion's role holds columns of this table and not the table, so has_table_privilege says false and the read works."""
+    import re
+    from pathlib import Path
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+    from conftest import DSN, REPO
+
+    grants = (Path(REPO) / "scripts/sql/2026-12-16_grant_orion_readonly_energy_tables.sql").read_text()
+    grant = re.search(r"GRANT SELECT \(([^)]*)\)\s+ON public\.orion_energy_attribution_hourly TO orion_readonly;", grants)
+    tables(db)
+    for col in (c.strip() for c in grant[1].split(",")):
+        db.execute(f"ALTER TABLE orion_energy_attribution_hourly ADD COLUMN IF NOT EXISTS {col} text")
+    db.execute("DO $$ BEGIN CREATE ROLE orion_readonly NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+    db.execute("GRANT USAGE ON SCHEMA public TO orion_readonly")
+
+    async def read():
+        async with AsyncConnectionPool(conninfo=DSN, min_size=1, open=False, kwargs={"autocommit": True, "row_factory": dict_row}) as pool:
+            return (await Readers(pool).words([HOUR], limit_sec=5.0))[HOUR]
+    assert asyncio.run(read()).why == "unread: InsufficientPrivilege"
+    db.execute(grant[0])
+    assert db.execute("SELECT has_table_privilege('orion_readonly', 'orion_energy_attribution_hourly', 'SELECT')").fetchone()[0] is False
+    assert asyncio.run(read()).text.startswith("hecate in the hour from 2026-12-16 09:00 UTC")
 
 
 def test_the_reads_of_one_question_share_one_limit():
@@ -185,7 +231,7 @@ def test_the_chain_route_says_a_finding_in_words_only_when_on_and_never_what_a_c
         assert all(set(g) == {"chain", "work", "findings", "fields_hidden"} for g in got)
         return
     said = {g["findings"][0]["things"][0]: g["finding_words"][g["findings"][0]["finding_id"]] for g in got}
-    assert said[a]["text"] == 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan"'
+    assert said[a]["text"] == 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan", by 1 separate stored link'
     assert [p["ref"] for p in said[a]["parts"]] == [a, b, c]
     assert "car" not in str(got) and all(s["why"] == f"no_words: {talk}: private_chat" for r, s in said.items() if r == talk)
 

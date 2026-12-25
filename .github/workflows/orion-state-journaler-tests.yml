@@ -17,6 +17,12 @@ on:
       - "orion/schemas/telemetry/system_health.py"
       - ".github/workflows/orion-state-journaler-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   state-journaler-unit:
     name: State journaler — spark rollup stays retired

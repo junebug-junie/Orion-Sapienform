@@ -409,5 +409,5 @@ def test_understanding_verbs_reach_their_own_reader_whole() -> None:
     """orion/understanding reads a bare list and every fence itself. The structured path keeps only the first object, and would
     repair a cut-off reply into a picture with fewer claims."""
     reply = '[{"text": "a", "evidence": ["E1"]}, {"text": "b", "evidence": ["E2"]}]'
-    for verb in ("mind_understanding_v1", "understanding_grade_v1"):
+    for verb in ("mind_understanding_v1", "understanding_grade_v1", "mind_expecting_v1"):
         assert _extract_final_text([_step({"content": f"<think>hm</think>{reply}"})], verb_name=verb)[0] == reply

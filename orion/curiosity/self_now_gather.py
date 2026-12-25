@@ -24,6 +24,7 @@ from orion.curiosity.self_now import (
     NowChoice, NowCount, NowLivedAnswer, NowRecord, SelfNowMaterial,
 )
 from orion.curiosity.worldview import _clip
+from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 
 logger = logging.getLogger("orion.curiosity.self_now_gather")
@@ -37,7 +38,8 @@ COUNT_WINDOW = timedelta(days=7)
 EARLIER_WINDOWS = 4
 #: Prime's label for a promise whose words it keeps out of the shared market. The words are in ``detail``.
 HELD_BACK_SUFFIX = "the words stay in my own thinking"
-NO_NAME = "(what it was about is no longer on record)"
+#: The words are looked up on Prime's choices. Some concerns were never on one, so this must not say they were lost.
+NO_NAME = "(no name for it was found on your choices)"
 #: The name is cut first, so the ending or the reason after it is not the part that gets lost.
 NAME_CHARS = 100
 
@@ -324,12 +326,16 @@ def fold_choices(rows: Sequence[Mapping[str, Any]]) -> tuple[NowChoice, ...]:
 
 
 def _name(row: Mapping[str, Any]) -> str:
-    name = _clip(_option_text(row), NAME_CHARS) if _option_text(row) else NO_NAME
+    words = _option_text(dict(row))  # an asyncpg Record is not a Mapping: passed as it is, every name was lost
+    name = _clip(words, NAME_CHARS) if words else NO_NAME
     return name if name[-1] in ".!?…" else f"{name}."
 
 
+FOUND_SHOWN = 300
+
+
 def _took_on_record(row: Mapping[str, Any]) -> NowRecord:
-    note = str(row["outcome_note"] or "").strip()
+    note, found = split_found(str(row["outcome_note"] or "").strip())
     if row["closed_at"] is None:
         end = "still open"
     elif note.startswith("carried: the reply"):
@@ -340,6 +346,9 @@ def _took_on_record(row: Mapping[str, Any]) -> NowRecord:
         end = f'done, commit: "{words}"' if words else "done"
     else:
         end = f"not done: {note or 'no reason was recorded'}"
+    if found:
+        said = "Your reply began" if found.startswith(NO_LINE) else "You wrote what you found"
+        end += f'. {said}: "{_clip(found.removeprefix(NO_LINE), FOUND_SHOWN)}"'
     return NowRecord(f"grammar_acts:{row['act_id']}", _day(row["at"]), f"{_name(row)} Ended: {end}")
 
 

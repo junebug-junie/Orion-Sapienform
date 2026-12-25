@@ -378,6 +378,19 @@ def test_not_a_person_labels_do_not_widen_the_alpha_split() -> None:
     assert pm.people_count(album, CFG, frozenset({"SKELETON"})) == 12      # names arrive casefolded
 
 
+def test_a_sitting_answer_on_an_unnamed_group_does_not_raise_that_persons_own_bar() -> None:
+    """"Yes, that was A" (source visit_right) is about pictures in a group nobody has named: still street, and it looks like A."""
+    mine = [_crop(f"m{j}", "unnamed", "2026-10-13", _vec(1)) for j in range(3)]
+    album = {"A": {1: _person("a", 0, 4) + mine[:1]}, "B": {1: _person("b", 1, 2)}}
+    street = _street()
+    alone = pm.fit_bar("A", "body", album, CFG, street)
+    beside = pm.fit_bar("A", "body", album, CFG, {**street, "unnamed": mine})
+    assert alone.bar.accept_at is not None and beside.bar.accept_at == alone.bar.accept_at
+    # For B it is still somebody else.
+    assert len(pm.fit_bar("B", "body", album, CFG, {**street, "unnamed": mine}).impostor_clusters) > len(
+        pm.fit_bar("B", "body", album, CFG, street).impostor_clusters)
+
+
 def test_a_not_a_person_label_never_gets_an_accept_bar() -> None:
     """Review finding: "probably A and B" names known people. A label outside the
     split must not be able to accept, or the split no longer bounds false accepts."""

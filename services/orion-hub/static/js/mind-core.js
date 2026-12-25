@@ -6,14 +6,15 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   const STATUS = {
     running: { word: 'running', color: '#7fb8ff', says: 'Its newest row is as recent as usual.' },
-    quiet: { word: 'quiet', color: '#8790b8', says: 'No row for longer than usual. The service that stores it is up. Quiet does not mean calm.' },
+    quiet: { word: 'quiet', color: '#8790b8', says: 'No row for longer than usual. Quiet does not mean calm.' },
     writer_not_seen: { word: 'writer not seen', color: '#ff5d73', says: 'No row for longer than usual, and the service that stores it has not been seen on the bus for an hour.' },
     not_known: { word: 'not known', color: '#d0a6ff', says: 'No row for longer than usual, and the service that stores it could not be checked.' },
-    rare: { word: 'rare or late', color: '#c9b98a', says: 'Too few rows, or rows that arrive too late, to say what is usual.' },
+    rare: { word: 'rare or late', color: '#c9b98a', says: 'It comes too seldom, or its rows arrive too late, to say whether it runs now.' },
     never: { word: 'never', color: '#5b6488', says: 'No row was ever stored.' },
     retired: { word: 'retired', color: '#4a5170', says: 'Nothing makes this kind any more.' },
+    not_read: { word: 'not read', color: '#d0a6ff', says: 'What is usual for it is still being read. That takes a moment after Hub starts.' },
   };
-  const ORDER = ['running', 'quiet', 'writer_not_seen', 'not_known', 'rare', 'never', 'retired'];
+  const ORDER = ['running', 'quiet', 'writer_not_seen', 'not_known', 'not_read', 'rare', 'never', 'retired'];
 
   function ago(sec) {
     if (sec == null || !isFinite(sec)) return 'never';
@@ -42,6 +43,39 @@
   function boxTally(feeds) {
     const all = tally(feeds).filter(([s]) => s !== 'retired'), told = all.filter(([s]) => s !== 'rare' && s !== 'never');
     return told.length ? told : all;
+  }
+
+  // Why a feed has its status. `stores` counts the kinds of row its writer keeps: one service keeps every row of the now,
+  // so its sighting says nothing about the organ behind one kind.
+  function why(f, now, stores) {
+    if (f.not_read === 'failed') return 'Its rows could not be read. Hub\'s log has the reason.';
+    const says = STATUS[f.status].says, many = stores > 1 ? ' It stores ' + stores + ' kinds of row, so this says nothing about ' + (f.organ ? 'the organ itself.' : 'this one.') : '';
+    if (f.status === 'quiet' && f.writer) return says + ' ' + f.writer + ', which stores it, was on the bus ' + ago(now - f.writer_last) + ' ago.' + many;
+    if (f.status === 'writer_not_seen' && f.writer) return says + (stores > 1 ? ' That is ' + f.writer + ', and it stores ' + stores + ' kinds: one fault, not ' + stores + '.' : ' That is ' + f.writer + '.');
+    return says;
+  }
+  // One line for the top of the page when a service that stores many kinds is gone. Null: none is.
+  function storeFault(feeds) {
+    const n = {};
+    feeds.forEach((f) => { if (f.writer && f.status === 'writer_not_seen') n[f.writer] = (n[f.writer] || 0) + 1; });
+    const worst = Object.entries(n).filter(([, k]) => k > 1).sort((a, b) => b[1] - a[1])[0];
+    return worst ? worst[0] + ' has not been seen on the bus for an hour. It stores ' + worst[1] + ' of the silent kinds: one fault, not ' + worst[1] + '.' : null;
+  }
+  // The newest row of a box where nothing can be called running. Null: something is, or there is no row.
+  function lastRow(feeds, now) {
+    if (feeds.some((f) => f.status === 'running')) return null;
+    const t = Math.max(...feeds.map((f) => f.last_happened || 0));
+    return t > 0 ? 'last ' + ago(now - t) + ' ago' : null;
+  }
+
+  // How an arrow is drawn, and what is said about it. `seen` is {n, last} from the rows, null before it is read.
+  function joinState(j, seen, now) {
+    if (j.state === 'not_built') return { solid: false, says: 'not built' };
+    if (j.state === 'unproven') return { solid: false, says: 'no row shows it' };
+    if (!seen) return { solid: true, says: 'built, its rows are not read yet' };
+    if (seen.n == null) return { solid: false, says: 'built, its rows could not be read' };
+    if (!seen.n) return { solid: false, says: 'built, and no row showed it in 28 days' };
+    return { solid: true, says: seen.n.toLocaleString() + ' ' + j.proof + ' in 28 days, newest ' + ago(now - seen.last) + ' ago' };
   }
 
   function hash01(s, salt) {
@@ -113,6 +147,8 @@
     if (c.missing) s.push(c.missing + ' happened and were not stored');
     return s.join(', ') + '.';
   }
+  // Said beside every replay: most boxes stay dark in one, and that is not news about them.
+  const DARK = 'Most of a path is the turn itself and shared machinery. A dark box was not on this path. That does not make it quiet.';
 
   // What it cost, in one line when there is no table to draw. Null: draw the table.
   function costText(w) {
@@ -132,5 +168,5 @@
     const m = /^(replay|part)\/(.+)$/.exec(h);
     return m ? { view: m[1], id: m[2] } : null;
   }
-  return { STATUS, ORDER, ago, span, tally, boxTally, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, parseHash, hash01 };
+  return { STATUS, ORDER, DARK, ago, span, tally, boxTally, why, storeFault, lastRow, joinState, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, parseHash, hash01 };
 });

@@ -24,16 +24,69 @@ ORGANS = "config/integration/organs.yaml"
 WRITERS = "config/integration/postgres_table_writers.yaml"
 SKY_TABLE = "temporal_self_event"
 
-BUILT = ("built", "not_built")
+BUILT, JOIN_STATES = "built", ("built", "unproven", "not_built")
 SHARED, OUTSIDE, UNMAPPED = "shared", "outside", "unmapped"
 
 # A feed with fewer rows than this in 28 days, or one whose rows can land a day late, has no honest window.
 MIN_ROWS = 30
 LATE_SEC = 86400.0
+# A newest row older than this never reads "running", however long the feed's usual gap is.
+RUNNING_MAX_SEC = 86400.0
 # The writer was "seen" when it published anything on the bus inside this many seconds.
 WRITER_SEEN_SEC = 3600.0
-RUNNING, QUIET, WRITER_UNSEEN, NOT_KNOWN, RARE, NEVER, RETIRED = (
-    "running", "quiet", "writer_not_seen", "not_known", "rare", "never", "retired")
+RUNNING, QUIET, WRITER_UNSEEN, NOT_KNOWN, RARE, NEVER, RETIRED, NOT_READ = (
+    "running", "quiet", "writer_not_seen", "not_known", "rare", "never", "retired", "not_read")
+
+# What a stored row must show before a join may be called built: name -> (in words, a query that gives n and last over :days days).
+# :kinds are the "from" part's kinds and :organs the "to" part's organs. A row shows that it crossed, not that it always does.
+PROOFS: dict[str, tuple[str, str]] = {
+    "cabinet_heat_in_arousal": ("changes of arousal that carry the cabinet's temperature", """
+        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'arousal_transition'
+          AND occurred_at > now() - make_interval(days => :days) AND payload_json->'reading'->>'cabinet_temp_c' IS NOT NULL"""),
+    "body_state_in_feeling": ("changes of feeling that name a change of arousal as evidence", """
+        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'feeling_transition'
+          AND occurred_at > now() - make_interval(days => :days)
+          AND payload_json->>'evidence_refs' LIKE '%temporal_self_event:arousal_transition:%'"""),
+    "need_woke_prime": ("Prime thoughts with a need among the reasons that woke them", """
+        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'prime_thought'
+          AND occurred_at > now() - make_interval(days => :days) AND payload_json::text LIKE '%"need:%'"""),
+    "act_with_prime_parent": ("acts of other organs whose parent is an act of Prime", """
+        SELECT count(*) AS n, max(c.opened_at) AS last FROM grammar_acts c JOIN grammar_acts p ON p.act_id = c.parent_act_id
+        WHERE p.actor = 'prime' AND c.actor <> 'prime' AND c.opened_at > now() - make_interval(days => :days)"""),
+    "outcome_names_act": ("outcomes in the now that name a stored act", """
+        SELECT count(*) AS n, max(e.occurred_at) AS last FROM temporal_self_event e
+        JOIN grammar_acts a ON a.act_id = e.payload_json->>'act_id'
+        WHERE e.source_kind = 'action_outcome' AND e.occurred_at > now() - make_interval(days => :days)"""),
+    "reply_is_act": ("reply acts that share their id with a stored turn", """
+        SELECT count(*) AS n, max(a.opened_at) AS last FROM grammar_acts a
+        WHERE a.actor = 'hub.chat_reply' AND a.opened_at > now() - make_interval(days => :days)
+          AND EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = a.correlation_id)"""),
+    "winner_was_raised": ("raised thoughts whose id is on a winner's row", """
+        SELECT count(*) AS n, max(l.occurred_at) AS last FROM temporal_self_event l
+        WHERE l.source_kind = 'attention_loop_raised' AND l.occurred_at > now() - make_interval(days => :days)
+          AND EXISTS (SELECT 1 FROM temporal_self_event r WHERE r.source_kind = 'attention_row' AND r.correlation_id = l.correlation_id)"""),
+    "turn_row_has_path": ("chat turns in the now that have a stored path on the bus", """
+        SELECT count(*) AS n, max(e.occurred_at) AS last FROM temporal_self_event e
+        WHERE e.source_kind = 'chat_turn' AND e.occurred_at > now() - make_interval(days => :days)
+          AND EXISTS (SELECT 1 FROM bus_tract b WHERE b.correlation_id = e.correlation_id)"""),
+    "arc_names_now_row": ("stretches of the day that name a row of the now as evidence", """
+        SELECT count(DISTINCT x.arc_id) AS n, max(x.began_at) AS last FROM (
+          SELECT arc_id, began_at, jsonb_array_elements_text(arc_json->'evidence_refs') AS ref FROM temporal_self_arc
+          WHERE began_at > now() - make_interval(days => :days)) x
+        JOIN temporal_self_event e ON e.event_id = x.ref"""),
+    "guess_about_act": ("guesses about what an act will bring", """
+        SELECT count(*) AS n, max(placed_at) AS last FROM mind_expectation
+        WHERE act_id IS NOT NULL AND placed_at > now() - make_interval(days => :days)"""),
+    "claim_became_guess": ("guesses made from a claim of the picture", """
+        SELECT count(*) AS n, max(placed_at) AS last FROM mind_expectation
+        WHERE cardinality(claim_ids) > 0 AND placed_at > now() - make_interval(days => :days)"""),
+    "miss_was_answered": ("misses that the picture answered", """
+        SELECT count(*) AS n, max(answered_at) AS last FROM understanding_miss_answer
+        WHERE answer <> 'not_answered' AND answered_at > now() - make_interval(days => :days)"""),
+    "cited": ("cites of its rows", """
+        SELECT count(*) AS n, max(u.cited_at) AS last FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
+        WHERE u.cited_at > now() - make_interval(days => :days) AND e.source_kind = ANY(:kinds) AND u.citing_organ = ANY(:organs)"""),
+}
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
 
@@ -135,6 +188,25 @@ def build_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
                    readers=table_readers(writers))
 
 
+def readable_by(doc: Mapping[str, Any], service: str) -> set[str]:
+    """The tables ``service`` has SELECT on: its declared reads, the tables it owns, and those it shares the writing of."""
+    out: set[str] = set()
+    for name, spec in ((doc or {}).get("services") or {}).items():
+        mine = normalize_node(name) == service
+        out |= {_public(x) for x in (spec or {}).get("reads") or [] if mine and isinstance(x, str)}
+        for entry in (spec or {}).get("tables") or []:
+            if isinstance(entry, Mapping) and (mine or any(normalize_node(s.get("service")) == service and "SELECT" in (s.get("privileges") or [])
+                                                          for s in entry.get("shared_writers") or [])):
+                out.add(_public(entry.get("name")))
+    return out
+
+
+def tables_read(m: MindMap) -> set[str]:
+    """Every table the Mind view's queries name: the feeds, the proofs, and the replay's own."""
+    proofs = {t for _says, sql in PROOFS.values() for t in re.findall(r"(?:FROM|JOIN) ([a-z_]+)\b(?!\()", sql)}
+    return {f.table for f in m.feeds} | proofs | {"bus_tract", "experience_use", "grammar_acts", "chat_history_log"}
+
+
 @lru_cache(maxsize=4)
 def load_map(root: Path = REPO_ROOT) -> MindMap:
     import yaml
@@ -206,7 +278,10 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
 
     writer_of = table_writers(writers)
     errs += _twice("table", [(str(t), str(p)) for p, s in parts.items() for t in (s or {}).get("tables") or {}])
-    fed = Counter(f.part for f in build_map(raw, organs, writers).feeds)
+    built = build_map(raw, organs, writers)
+    errs += [f"the Mind view reads table {t!r}, and Hub's own login may not. Add public.{t} to orion-hub's reads in {WRITERS}; the "
+             f"grant is applied from there." for t in sorted(tables_read(built) - readable_by(writers, "hub")) if t in writer_of]
+    fed = Counter(f.part for f in built.feeds)
     steps: list[str] = []
     for part, spec in parts.items():
         spec = spec or {}
@@ -259,9 +334,15 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
 
     seen: set[tuple[str, str]] = set()
     for join in raw.get("joins") or []:
-        if not (isinstance(join, list) and len(join) == 4 and join[3] in BUILT and _said(join[2])):
-            errs.append(f"join {join!r} in {MAP} must be [from, to, what passes, built | not_built].")
+        if not (isinstance(join, list) and len(join) in (4, 5) and join[3] in JOIN_STATES and _said(join[2])):
+            errs.append(f"join {join!r} in {MAP} must be [from, to, what passes, {' | '.join(JOIN_STATES)}], and a proof when built.")
             continue
+        proof = join[4] if len(join) == 5 else None
+        if join[3] == BUILT and proof not in PROOFS:
+            errs.append(f"join {join[0]} -> {join[1]} in {MAP} says built and names no proof ({proof!r}). Name the query in PROOFS "
+                        f"({__name__}) that finds a stored row of it, or write unproven or not_built.")
+        elif join[3] != BUILT and proof is not None:
+            errs.append(f"join {join[0]} -> {join[1]} in {MAP} has a proof and does not say built. It is one or the other.")
         errs += [f"join {join[0]} -> {join[1]} in {MAP} names {end!r}, which is no part and no step."
                  for end in join[:2] if end not in parts and end not in steps]
         if (join[0], join[1]) in seen:
@@ -309,8 +390,8 @@ def feed_status(*, now: float, last: Optional[float], rows_28d: int, gap_p99: Op
     window = window_sec(gap_p99, delay_p99)
     if rows_28d < MIN_ROWS or window is None or float(delay_p99 or 0.0) > LATE_SEC:
         return RARE
-    if now - last <= window:
-        return RUNNING
+    if now - last <= window:  # a gap of days can be usual, and still says nothing about today
+        return RUNNING if now - last <= RUNNING_MAX_SEC else RARE
     if not writer_known:
         return NOT_KNOWN
     return QUIET if writer_last is not None and now - writer_last <= WRITER_SEEN_SEC else WRITER_UNSEEN
@@ -423,5 +504,6 @@ def page_map(m: MindMap) -> dict[str, Any]:
         parts.append({"id": ident, **{k: spec[k] for k in keep if spec.get(k) is not None}, "steps": steps,
                       "feeds": feeds.get(ident, [])})
     return {"parts": parts,
-            "joins": [{"from": a, "to": b, "what": w, "built": s == "built"} for a, b, w, s in m.raw.get("joins") or []],
+            "joins": [{"from": j[0], "to": j[1], "what": j[2], "state": j[3], "built": j[3] == BUILT,
+                       "proof": PROOFS[j[4]][0] if len(j) == 5 else None} for j in m.raw.get("joins") or []],
             "exempt_parts": m.raw.get("exempt_parts") or {}}

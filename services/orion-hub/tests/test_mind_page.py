@@ -37,7 +37,7 @@ def test_no_part_title_or_join_is_typed_into_the_page():
     for ident, part in doc["parts"].items():
         assert part["ask"] not in VIEW + PAGE, ident
         assert not re.search(rf"['\"]{re.escape(ident)}['\"]\s*:", VIEW), ident
-    for _, _, what, _ in doc["joins"]:
+    for _, _, what, *_ in doc["joins"]:
         assert f"'{what}'" not in VIEW, what
 
 

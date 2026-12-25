@@ -107,12 +107,18 @@ function build() {
     const a = boxes.get(j.from), b = boxes.get(j.to); if (!a || !b) continue;
     const [p, q] = anchor(a, b), mid = p.clone().add(q).multiplyScalar(0.5); mid.z += 0.5 + p.distanceTo(q) * 0.1;
     const geo = new THREE.BufferGeometry().setFromPoints(new THREE.QuadraticBezierCurve3(p, mid, q).getPoints(28));
-    const mat = j.built ? new THREE.LineBasicMaterial({ color: '#6f9ee8', transparent: true }) : new THREE.LineDashedMaterial({ color: CORAL, transparent: true, dashSize: 0.2, gapSize: 0.2 });
-    const line = new THREE.Line(geo, mat); if (!j.built) line.computeLineDistances();
+    const line = new THREE.Line(geo, new THREE.LineDashedMaterial({ transparent: true })); line.computeLineDistances();
     scene.add(line); joinLines.push({ ...j, line });
   }
+  drawJoins();
   for (const p of map.parts) $('fPart').append(new Option(p.title, p.id));
   for (const b of boxes.values()) relabel(b);
+}
+
+const seenOf = (j) => (state && state.joins ? state.joins[j.from + '>' + j.to] || { n: null } : null);
+const sayJoin = (j) => core.joinState(j, seenOf(j), state ? state.as_of : 0);
+function drawJoins() { // solid only while a stored row of the last 28 days shows it
+  for (const j of joinLines) { const m = j.line.material; j.solid = sayJoin(j).solid; m.color.set(j.solid ? '#6f9ee8' : j.built ? '#8790b8' : CORAL); m.dashSize = 0.2; m.gapSize = j.solid ? 0 : 0.2; }
 }
 
 // ---------------------------------------------------------------- rows as lights
@@ -148,6 +154,7 @@ function lightUp() {
     if (!p.proposal) { b.fill.material.color.set(shadow ? AMBER : BLUE); b.edge.material.color.set(shadow ? AMBER : BLUE); }
     relabel(b);
   }
+  drawJoins(); problem('store', core.storeFault(map.parts.flatMap(feedsOf)));
   const n = core.tally(Object.values(state.feeds));
   $('sum').replaceChildren(...n.filter(([s]) => s !== 'retired').flatMap(([s, k], i) => { const t = el('span', null, (i ? ' · ' : '') + k + ' ' + core.STATUS[s].word); if (s === 'writer_not_seen') t.style.color = core.STATUS[s].color; return [t]; }));
   $('sum').title = 'Feeds: kinds of row, counted by whether their newest row is as recent as usual.';
@@ -159,7 +166,8 @@ function relabel(b) {
   else if (!b.step && !replay) {
     if (b.part.proposal) kids.push(el('small', null, 'proposal'));
     else if (state) {
-      const s = el('small'); core.boxTally(feedsOf(b.part)).forEach(([k, n], i) => { const t = el('span', null, (i ? ', ' : '') + n + ' ' + core.STATUS[k].word); if (k === 'writer_not_seen') t.style.color = core.STATUS[k].color; s.append(t); }); kids.push(s);
+      const s = el('small'); core.boxTally(feedsOf(b.part)).forEach(([k, n], i) => { const t = el('span', null, (i ? ', ' : '') + n + ' ' + core.STATUS[k].word); if (k === 'writer_not_seen') t.style.color = core.STATUS[k].color; s.append(t); });
+      const last = core.lastRow(feedsOf(b.part), state.as_of); if (last) s.append(' · ' + last); kids.push(s);
     }
   }
   b.label.replaceChildren(...kids);
@@ -167,7 +175,7 @@ function relabel(b) {
 let stateBusy = false;
 async function pollState() {
   if (stateBusy || !shown || document.hidden) return; stateBusy = true;
-  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'A silent writer cannot be told from a quiet one now: ' + state.bus_error + '.' : null); lightUp(); if (open && open.kind === 'parts') openParts(); }
+  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'A silent writer cannot be told from a quiet one now: ' + state.bus_error + '.' : null); problem('usual', state.baselines_error ? 'What is usual could not be read (' + state.baselines_error + '). It is tried again each minute.' : null); lightUp(); if (open && open.kind === 'parts') openParts(); }
   catch (e) { problem('state', 'The lights could not be read: ' + e.message); }
   finally { stateBusy = false; }
 }
@@ -259,7 +267,7 @@ function replayPanel() {
   const d = replay.d, out = [];
   out.push(el('p', 'mono muted', replay.id), el('p', null, (replay.lane === 'chat' ? 'A chat turn' : 'Background work') + ' at ' + when(d.began) + ', over ' + core.span(d.ended - d.began) + '.'));
   if (d.counts.missing) out.push(el('div', 'flag red', d.counts.missing + ' steps of this path happened and were not stored. The red bands show where.'));
-  out.push(el('p', 'muted', core.countText(d.counts)));
+  out.push(el('p', 'muted', core.countText(d.counts) + ' ' + core.DARK));
   if (d.chat) { out.push(el('h3', null, 'The words')); if (d.chat.prompt) out.push(el('div', 'words', d.chat.prompt)); if (d.chat.response) out.push(el('div', 'words', d.chat.response)); }
   const w = d.work, free = core.costText(w);
   if (!free) {
@@ -312,7 +320,7 @@ function rowsList(rows) {
   }));
 }
 function joinsOf(ids) {
-  const out = [], line = (j, other, dir) => { const b = el('button', null, titleOf(other)); b.type = 'button'; b.addEventListener('click', () => openPart(other)); return el('span', 'join' + (j.built ? '' : ' nb'), dir + ' ', b, ' ' + j.what + (j.built ? '' : ' (not built)')); };
+  const out = [], line = (j, other, dir) => { const b = el('button', null, titleOf(other)); b.type = 'button'; b.addEventListener('click', () => openPart(other)); return el('span', 'join' + (sayJoin(j).solid ? '' : ' nb'), dir + ' ', b, ' ' + j.what, el('small', null, sayJoin(j).says)); };
   const ins = map.joins.filter((j) => ids.has(j.to)), outs = map.joins.filter((j) => ids.has(j.from));
   if (ins.length) out.push(el('h3', null, 'Receives'), ...ins.map((j) => line(j, j.from, 'from')));
   if (outs.length) out.push(el('h3', null, 'Sends'), ...outs.map((j) => line(j, j.to, 'to')));
@@ -338,16 +346,16 @@ async function openPart(id) {
     out.push(el('h3', null, 'What its lights are, last ' + state.hours + ' h'));
     for (const f of feedsOf(p)) out.push(feedLine(f, holdsAll(p) ? boxes.get(id).placed.length : f.lights.length));
     const writers = new Map(feedsOf(p).filter((f) => f.writer).map((f) => [f.writer, f.writer_last]));
-    out.push(el('p', 'muted', 'Stored by ' + [...writers].map(([w, t]) => w + (t ? ', on the bus ' + core.ago(state.as_of - t) + ' ago' : ', not seen on the bus')).join('; ') + '. That shows the service is up, not that each loop in it runs.'));
+    out.push(el('p', 'muted', 'Stored by ' + [...writers].map(([w, t]) => w + (t ? ', on the bus ' + core.ago(state.as_of - t) + ' ago' : ', not seen on the bus')).join('; ') + '. That shows the service is up, not that each loop in it runs, and nothing about the organ whose rows it stores.'));
     const cites = {}; for (const f of feedsOf(p)) for (const [o, n] of Object.entries(f.cites_28d)) cites[o] = (cites[o] || 0) + n;
     const used = Object.entries(cites).sort((a, c) => c[1] - a[1]), direct = [...new Set(p.feeds.flatMap((f) => f.readers.filter((r) => r !== f.writer)))];
-    const by = (how) => feedsOf(p).filter((f) => f.prime_catchup === how).map((f) => nice(f.key)), whole = by('each row'), some = by('some rows');
+    const shownRows = feedsOf(p).filter((f) => f.prime_shown_28d), listed = feedsOf(p).filter((f) => f.prime_lists && !f.prime_shown_28d && !f.retired);
     out.push(el('h3', null, 'Who uses it'));
     if (used.length) out.push(el('p', null, 'Cited in 28 days by ' + used.map(([o, n]) => nice(o) + ' ' + n).join(', ') + '.'));
-    if (whole.length) out.push(el('p', null, "Prime's catch-up reads each row of " + whole.join(', ') + '. That leaves no cite.'));
-    if (some.length) out.push(el('p', null, "Prime's catch-up reads some rows of " + some.join(', ') + ': the ones that moved or formed something.'));
+    if (shownRows.length) out.push(el('p', null, "Shown to Prime's catch-up in 28 days, by Prime's own act rows: " + shownRows.map((f) => nice(f.key) + ' at least ' + f.prime_shown_28d.n + ' times, last ' + core.ago(state.as_of - f.prime_shown_28d.last) + ' ago').join('; ') + '. Shown is not the same as used.'));
+    if (listed.length && state.baselines_as_of) out.push(el('p', 'muted', 'The code lists ' + listed.map((f) => (f.prime_lists === 'some rows' ? 'some rows of ' : '') + nice(f.key)).join(', ') + " for Prime's catch-up (orion/temporal_self/catchup.py, as built into this Hub). No act of Prime in 28 days says that one was shown."));
     if (direct.length) out.push(el('p', null, 'Declared to read its tables: ' + direct.join(', ') + '. Rows cannot confirm it.'));
-    if (!used.length && !whole.length && !some.length && !direct.length) out.push(el('p', 'muted', holdsAll(p) ? 'Every organ that reads the now. Their cites are counted at the part each row came from.' : 'No cite in 28 days and no declared reader. That cannot prove that nothing reads it.'));
+    if (!used.length && !shownRows.length && !direct.length) out.push(el('p', 'muted', holdsAll(p) ? 'Every organ that reads the now. Their cites are counted at the part each row came from.' : 'No cite in 28 days and no declared reader. That cannot prove that nothing reads it.'));
   }
   out.push(...joinsOf(new Set([id])));
   const spot = el('div'); if (p.feeds.length) out.push(el('h3', null, 'Newest rows'), spot);
@@ -362,15 +370,16 @@ function feedLine(f, n) {
   const word = el('span', null, ' ' + s.word); word.style.color = s.color;
   const bits = [...(f.organ ? ['from ' + nice(f.organ)] : []), n.toLocaleString() + (n === 1 ? ' light' : ' lights')];
   if (f.last_happened) bits.push('last happened ' + core.ago(now - f.last_happened) + ' ago'); if (f.last_arrived) bits.push('last arrived ' + core.ago(now - f.last_arrived) + ' ago');
-  if (f.window_sec && f.status !== 'rare') bits.push('usual: within ' + core.ago(f.window_sec));
+  if (f.status === 'rare') bits.push(f.rows_28d + ' rows in 28 days');
+  if (f.window_sec && f.rows_28d >= 30) bits.push('usual: within ' + core.ago(f.window_sec));
   const box = el('div', 'feed', dot, el('b', null, nice(f.key)), word, el('small', null, bits.join(' · ')));
-  if (f.status !== 'running') box.append(el('small', null, f.retired ? s.says + ' Since ' + f.retired + '.' : s.says));
+  if (f.status !== 'running') box.append(el('small', null, f.retired ? s.says + ' Since ' + f.retired + '.' : core.why(f, now, map.parts.flatMap((q) => q.feeds).filter((q) => q.writer === f.writer).length)));
   return box;
 }
 function openParts() {
   const key = (color, dash, text) => { const i = el('i'); i.style.borderColor = color; i.style.background = color + '22'; if (dash) i.style.borderStyle = 'dashed'; return el('p', null, i, text); };
-  const k = el('div', null, key(BLUE, 0, 'A part that has rows.'), key(AMBER, 0, 'In shadow: no declared reader, and none of its rows was cited in 28 days.'), key(CORAL, 1, 'A proposal, or a join that is not built.'), el('p', 'muted', 'Each light is one stored row. Left is ' + stateHours + ' h ago, right is now, and each kind of row keeps its own line. A box flashes when a row arrives. A label counts kinds of row, not rows. Rare kinds are named in the panel. Quiet does not mean calm.')); k.id = 'key';
-  const nb = el('button', null, 'Joins not built'); nb.type = 'button'; nb.setAttribute('aria-pressed', String(showUnbuilt)); nb.addEventListener('click', () => { showUnbuilt = !showUnbuilt; nb.setAttribute('aria-pressed', String(showUnbuilt)); refreshBoxes(); });
+  const k = el('div', null, key(BLUE, 0, 'A part that has rows.'), key(AMBER, 0, 'In shadow: no declared reader, and none of its rows was cited in 28 days.'), key(CORAL, 1, 'A proposal, or a join that is not built or that no stored row shows.'), key('#8790b8', 1, 'A join that is built, and no row of 28 days shows it.'), el('p', 'muted', 'Each light is one stored row. Left is ' + stateHours + ' h ago, right is now, and each kind of row keeps its own line. A box flashes when a row arrives. A label counts kinds of row, not rows. Rare kinds are named in the panel. Quiet does not mean calm.')); k.id = 'key';
+  const nb = el('button', null, 'Joins no row shows'); nb.type = 'button'; nb.setAttribute('aria-pressed', String(showUnbuilt)); nb.addEventListener('click', () => { showUnbuilt = !showUnbuilt; nb.setAttribute('aria-pressed', String(showUnbuilt)); refreshBoxes(); });
   const ex = Object.entries(map.exempt_parts), top = $('rBody').scrollTop, again = open && open.kind === 'parts';
   const list = el('ul', null, ...map.parts.map((p) => { const b = el('button', 'row', p.title, el('small', null, p.proposal ? 'proposal' : state ? core.tally(feedsOf(p)).map(([s, n]) => n + ' ' + core.STATUS[s].word).join(', ') : '')); b.type = 'button'; b.addEventListener('click', () => openPart(p.id)); return el('li', null, b); }));
   openRight('The parts', [k, nb, el('h3', null, 'Open one'), list, ...(ex.length ? [el('h3', null, 'Organs in no part'), ...ex.map(([o, why]) => el('p', null, nice(o) + ': ' + why))] : [])]);
@@ -400,7 +409,8 @@ async function loadCoverage() {
     const d = await get('coverage');
     if (!d.kinds) { box.replaceChildren(el('p', 'muted', d.error ? 'It could not be worked out: ' + d.error : 'Not worked out yet. It takes a few seconds the first time.')); if (!d.error && $('cov').open) setTimeout(loadCoverage, 5000); return; }
     const t = el('table'), tr = (c, ...x) => el('tr', null, ...x.map((v) => el(c, null, v))); t.append(tr('th', 'kind', 'rows', 'with id', 'with path'), ...d.kinds.map((k) => tr('td', nice(k.kind), k.rows, k.with_id, k.with_path)));
-    box.replaceChildren(el('p', 'muted', 'Last 24 h, worked out at ' + hhmm(d.as_of) + '. Only a row with a path can be followed.'), t);
+    const p = d.paths, map1 = p && p.since ? [el('p', 'muted', 'The newest ' + p.paths + ' stored stretches, since ' + when(p.since) + ': ' + core.countText(p.counts)), ...(p.unmapped.length ? [el('div', 'flag amber', 'Not on the map: ' + p.unmapped.map((u) => u.what + ' (' + u.n + ')').join('; '))] : [])] : [];
+    box.replaceChildren(...map1, el('p', 'muted', 'Last 24 h, worked out at ' + hhmm(d.as_of) + '. Only a row with a path can be followed.'), t);
   } catch (e) { box.replaceChildren(el('p', 'muted', 'It could not be read: ' + e.message)); }
 }
 
@@ -410,7 +420,7 @@ function refreshBoxes() {
   const all = replay && new Set(Object.keys(replay.d.lit)), sel = open && open.kind === 'part' ? open.id : null, near = new Set([sel]);
   if (sel) for (const j of map.joins) { if (j.from === sel) near.add(j.to); if (j.to === sel) near.add(j.from); }
   for (const b of boxes.values()) b.want = replay ? (replay.lit[b.id] ? 1 : all.has(b.id) ? 0.4 : 0.13) : sel ? (near.has(b.id) ? 1 : 0.4) : 1;
-  for (const j of joinLines) { const mine = sel && (j.from === sel || j.to === sel); j.line.visible = j.built || showUnbuilt || !!mine; j.line.material.opacity = replay ? 0.05 : sel ? (mine ? 0.95 : 0.1) : j.built ? 0.42 : 0.5; }
+  for (const j of joinLines) { const mine = sel && (j.from === sel || j.to === sel); j.line.visible = j.solid || showUnbuilt || !!mine; j.line.material.opacity = replay ? 0.05 : sel ? (mine ? 0.95 : 0.1) : j.solid ? 0.42 : 0.5; }
   wake(1.2);
 }
 

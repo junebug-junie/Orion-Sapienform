@@ -227,14 +227,16 @@ For Orion: this page draws their experience for someone else. It changes nothing
 
 ## As built, 2026-12-25
 
-Six things differ from the text above:
+Eight things differ from the text above. The last two come from Orion's first review of PR #5931:
 
 - The map is `config/mind_view/mind_map.yaml`, and it holds the retired kinds itself (`retired_kinds`). `config/integration/` is copied into the images of four services that carry Orion's work, so a changed box would have restarted them.
 - The routes are `/api/mind-view/*` in `mind_view_routes.py`. `mind_routes.py` and `/api/mind/runs` already belong to Hub's Mind runs pages.
-- There is no typed `read_by`. A table's readers come from `reads` in `postgres_table_writers.yaml`, and Prime's catch-up counts as a reader of each kind in its `EPISODE_KINDS`. Without that, Replicants would read "in shadow" while Prime reads every one of their rows.
+- There is no typed `read_by`. A table's readers come from `reads` in `postgres_table_writers.yaml`, and Prime's catch-up counts as a reader of a kind when Prime's own act rows say that one was shown in 28 days. What the code lists is printed apart, with its file.
 - The page is its own file, `static/mind.html`, laid over the sky in an iframe. `templates/index.html` did not change.
 - A pause does not say "nothing was lost". The recorder drops a stretch that stays inside one service, and it misses messages while it restarts. So a pause says "no stored step for 9 minutes", and names a restart when the stretch before it ended in one.
-- The cost filter and the gaps filter are not built. A replay prints its own tokens and GPU seconds, and joins that are not built can be shown or hidden.
+- The cost filter and the gaps filter are not built. A replay prints its own tokens and GPU seconds, and joins that no row shows can be shown or hidden.
+- A join is `built` only with a query that can find a stored row of the crossing. The page runs it and prints the count, so a built join with no row in 28 days says so. `unproven` means that no row shows it.
+- Expecting merged with PR #5885, so its box has its real tables. They read "not read" until its migration is live.
 
 ## Files likely to touch
 

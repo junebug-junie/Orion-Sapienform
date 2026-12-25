@@ -44,8 +44,9 @@ def test_the_page_gets_boxes_and_words_from_the_file(client):
     got = client.get("/api/mind-view/map").json()
     parts = {p["id"]: p for p in got["parts"]}
     assert len(parts) == 19 and [s["id"] for s in parts["turn"]["steps"]] == [f"t{i}" for i in range(1, 11)]
-    assert parts["expecting"]["feeds"] == [] and parts["expecting"]["proposal"].endswith(".md")
-    assert {"from": "prime", "to": "t3", "what": "a head start", "built": False} in got["joins"]
+    assert "proposal" not in parts["expecting"] and "expectation_result" in {f["key"] for f in parts["expecting"]["feeds"]}
+    assert {"from": "prime", "to": "t3", "what": "a head start", "state": "not_built", "built": False, "proof": None} in got["joins"]
+    assert all(bool(j["proof"]) is j["built"] for j in got["joins"])
 
 
 def test_one_silent_feed_shows_beside_a_busy_one():
@@ -63,8 +64,9 @@ def test_in_shadow_needs_no_declared_reader_and_no_cite():
     args = dict(now=NOW, lights={}, newest={}, seen={}, graph_error=None)
     assert "sleep" in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]
     assert "sleep" not in mr.shape_state(mm.load_map(), base=cited, **args)["in_shadow"]
-    assert "replicants" not in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]  # Prime's catch-up reads each row
-    assert "expecting" not in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]  # a proposal, not a shadow
+    assert "replicants" in mr.shape_state(mm.load_map(), base={}, **args)["in_shadow"]  # that the code lists it is not a row
+    shown = {"replica_thought": {"n": 12, "gap": 1.0, "delay": 0.0, "cites": {}, "shown": {"n": 2, "last": NOW}}}
+    assert "replicants" not in mr.shape_state(mm.load_map(), base=shown, **args)["in_shadow"]
 
 
 def test_an_exchange_is_chat_when_any_of_its_rows_is_a_turn_and_no_path_is_not_zero_steps():
@@ -123,12 +125,71 @@ def test_coverage_never_makes_the_page_wait_and_keeps_its_last_value_on_an_error
     def fails():
         raise RuntimeError("down")
     kept._work, kept._ttl = fails, 0
-    assert kept.get() == ["first"]  # the old value now, the new try on a thread
+    assert kept.peek() == ["first"]  # the old value now, the new try on a thread
     for _ in range(200):
-        if kept.error:
+        if kept.error and not kept._busy:
             break
         threading.Event().wait(0.01)
-    assert kept.get() == ["first"] and kept.error == "down"
+    assert kept.peek() == ["first"] and kept.error == "down"
+    assert kept._busy is False and kept._stale() is False  # not again before RETRY_SEC, whatever the page asks
+    kept._failed_at -= mr.RETRY_SEC + 1
+    assert kept._stale() is True
+
+
+def test_the_page_opens_before_the_slow_facts_are_read_and_one_bad_table_costs_one_feed(client, monkeypatch):
+    """After a restart nothing may wait for the 28-day reads, and a column that is missing live must not take the page down."""
+    def rows(sql, params, *_a):
+        if "FROM person_fact" in sql:
+            raise mr.HTTPException(503, "mind_atlas_read_failed")
+        if "max(" in sql and "GROUP BY source_kind" in sql:
+            return [{"key": "orion_want", "at": NOW - 5, "arrived": NOW}]
+        return [{"at": NOW - 5}] if "AS at" in sql else []
+    monkeypatch.setattr(mr, "_rows", rows)
+    monkeypatch.setattr(mr, "_writers_seen", lambda now: ({}, None))
+    monkeypatch.setattr(mr, "BASELINES", mr.Kept(lambda: threading.Event().wait(5), 3600))
+    monkeypatch.setattr(mr, "JOINS", mr.Kept(lambda: threading.Event().wait(5), 3600))
+    got = client.get("/api/mind-view/state")
+    assert got.status_code == 200
+    got = got.json()
+    assert (got["feeds"]["person_fact"]["status"], got["feeds"]["person_fact"]["not_read"]) == ("not_read", "failed")
+    assert (got["feeds"]["orion_want"]["status"], got["feeds"]["orion_want"]["not_read"]) == ("not_read", "waiting")
+    assert got["in_shadow"] == [] and got["joins"] is None
+
+
+def test_a_table_whose_usual_gap_cannot_be_read_is_not_read_and_not_rare(monkeypatch):
+    def rows(sql, _params, *_a):
+        if "FROM person_fact" in sql:
+            raise mr.HTTPException(503, "x")
+        return [{"n": 100, "gap": 40.0, "delay": 1.0}] if "FROM (SELECT extract" in sql else []
+    monkeypatch.setattr(mr, "_rows", rows)
+    base = mr._baselines()
+    assert base["person_fact"] == {"failed": True} and base["person_link"]["n"] == 100
+    out = mr.shape_state(mm.load_map(), now=NOW, lights={}, seen={}, newest={"person_fact": (NOW, None)}, base=base, graph_error=None)
+    assert out["feeds"]["person_fact"]["status"] == "not_read"
+
+
+def test_each_built_join_is_counted_from_rows_and_a_failed_read_is_not_zero(monkeypatch):
+    asked = {}
+
+    def rows(sql, params, *_a):
+        asked[sql] = params
+        if "parent_act_id" in sql:
+            raise mr.HTTPException(503, "x")
+        return [{"n": 3, "last": T}]
+    monkeypatch.setattr(mr, "_rows", rows)
+    got = mr._proofs()
+    built = {f"{j[0]}>{j[1]}" for j in mm.load_map().raw["joins"] if j[3] == "built"}
+    assert set(got) == built and got["prime>acting"] == {"n": None, "last": None} and got["t10>acting"] == {"n": 3, "last": NOW}
+    cited = asked[mm.PROOFS["cited"][1]]
+    assert "presence_transition" in cited["kinds"] and "curiosity" in cited["organs"]
+
+
+def test_steps_that_stop_landing_in_a_box_are_counted(monkeypatch):
+    step = {"offset_ms": 0, "channel": "orion:new:thing", "organ": "stranger"}
+    monkeypatch.setattr(mr, "_rows", lambda sql, params, *_a: [
+        {"start": 9.0, "end": 10.0, "steps": [step], "step_count": 1, "truncated": False, "closed_by": "idle"}])
+    got = mr._paths_on_map()
+    assert got["counts"]["unmapped"] == 1 and got["unmapped"] == [{"what": "stranger on orion:new:thing", "n": 1}]
 
 
 def test_the_now_allows_for_rows_that_arrive_late(monkeypatch):
@@ -160,8 +221,8 @@ def test_a_stopped_bus_graph_is_not_a_set_of_dead_writers(monkeypatch):
 
 def test_primes_catch_up_reads_only_some_curiosity_runs():
     out = mr.shape_state(mm.load_map(), now=NOW, lights={}, seen={}, newest={}, base={}, graph_error=None)
-    assert out["feeds"]["curiosity_run"]["prime_catchup"] == "some rows"
-    assert out["feeds"]["replica_thought"]["prime_catchup"] == "each row"
+    assert out["feeds"]["curiosity_run"]["prime_lists"] == "some rows" and out["feeds"]["curiosity_run"]["prime_shown_28d"] is None
+    assert out["feeds"]["replica_thought"]["prime_lists"] == "each row"
 
 
 def _exchange_db(n, with_path):
@@ -201,4 +262,4 @@ def test_every_read_has_a_time_limit(monkeypatch):
     monkeypatch.setattr(mr, "_atlas_rows", lambda sql, params, timeout_ms=None: asked.append(timeout_ms) or [])
     mr._rows("SELECT 1", {})
     mr._coverage()
-    assert asked == [mr.READ_MS, mr.COVERAGE_MS]
+    assert asked == [mr.READ_MS, mr.READ_MS, mr.COVERAGE_MS]

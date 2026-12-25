@@ -64,6 +64,7 @@ parts:
       understanding_version: {at: created_at}
       understanding_claim: {at: created_at}
       understanding_miss: {at: created_at}
+      understanding_miss_answer: {at: answered_at}
 
   expecting:
     title: Expecting
@@ -71,8 +72,10 @@ parts:
     holds: Guesses written down before anything happens, and what came of each. Being wrong corrects the picture.
     pos: [4.2, 4.2, -0.6]
     size: [3.2, 1.3, 1.6]
-    # Its own design merges with PR #5885. Point here at that file, and add its tables, when it lands.
-    proposal: docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md
+    kinds: [expectation_result]
+    tables:
+      mind_expectation: {at: placed_at}
+      mind_expectation_result: {at: settled_at}
 
   feeling:
     title: Feeling
@@ -223,35 +226,42 @@ parts:
       prediction_weather_hourly: {at: fetched_at}
     services: [biometrics, hardware-watch, office-env, energy, zwave, vision-retina, vision-edge, vision-frame-router]
 
-# from, to, what passes, and whether running code joins them today. "to" and "from" are parts or steps of the turn.
+# from, to, what passes, state, and for a built join the proof. "from" and "to" are parts or steps of the turn.
+#   built       a stored row can show the crossing. The fifth entry names the query (PROOFS in orion/integration/mind_map.py). The page
+#               runs it and prints the count, so a built join with no row in 28 days says so.
+#   unproven    code is said to carry it, and no stored row shows it.
+#   not_built   nothing carries it.
 joins:
-  - [sensors, feeling, "heat, power", built]
-  - [sensors, place, readings, built]
-  - [organs, feeling, body states, built]
-  - [feeling, prime, needs, built]
+  - [sensors, organs, cabinet heat, built, cabinet_heat_in_arousal]
+  - [sensors, place, readings, unproven]
+  - [organs, feeling, body states, built, body_state_in_feeling]
+  - [feeling, prime, a need wakes it, built, need_woke_prime]
   - [feeling, understanding, what it means to me, not_built]
   - [feeling, attention, what gets noticed, not_built]
   - [prime, understanding, what I care about, not_built]
   - [understanding, prime, what it means, not_built]
   - [prime, t3, a head start, not_built]
-  - [prime, acting, goals become acts, built]
-  - [acting, now, what came of it, built]
-  - [acting, expecting, outcomes to check, not_built]
-  - [expecting, understanding, being wrong corrects the picture, not_built]
-  - [t10, acting, a reply is an act, built]
-  - [attention, thought, picks one, built]
+  - [prime, acting, what it set out to do, built, act_with_prime_parent]
+  - [acting, now, what came of it, built, outcome_names_act]
+  - [acting, expecting, outcomes to check, built, guess_about_act]
+  - [understanding, expecting, claims to test, built, claim_became_guess]
+  - [expecting, understanding, being wrong corrects the picture, built, miss_was_answered]
+  - [t10, acting, a reply is an act, built, reply_is_act]
+  - [attention, thought, picks one, built, winner_was_raised]
   - [thought, understanding, shapes the picture, not_built]
-  - [thought, between, reaches everyone, built]
+  - [thought, between, reaches everyone, unproven]
   - [between, attention, reactions rise, not_built]
-  - [organs, between, thoughts, built]
+  - [organs, between, thoughts, unproven]
   - [replicants, between, one organ's view, not_built]
-  - [between, now, lands in the now, built]
-  - [now, temporal, what happened, built]
-  - [temporal, sleep, the day, built]
-  - [sleep, people, kept, built]
-  - [sleep, self, kept, built]
-  - [sleep, habits, kept, built]
-  - [place, organs, what is around, built]
+  - [between, now, lands in the now, built, turn_row_has_path]
+  - [now, temporal, what happened, built, arc_names_now_row]
+  - [temporal, sleep, the day, unproven]
+  # Sleep's own service writes no person, self or habit row: person_fact comes from Hub, person_link from sql-writer, and habits are
+  # folded from Prime's choices. The nightly self page cites episode_memory, and nothing ties that to a row of this box.
+  - [sleep, people, kept, not_built]
+  - [sleep, self, kept, unproven]
+  - [sleep, habits, kept, not_built]
+  - [place, organs, who is around, built, cited]
 
 # Machinery that serves many parts. A step on one of these lights no box, and the replay counts it.
 shared:
@@ -272,6 +282,8 @@ shared:
     bus: Carries every message.
     bus-mirror: Draws the bus graph.
     gpu-pool: Lends GPUs to every part.
+    gpu-lane-controller: Starts and stops the model servers for every part.
+    mesh-guardian: Watches the machines for every part.
     notify: Sends messages out for every part.
   channels:
     "orion:cockpit:hop": Progress notes for the Cockpit page.

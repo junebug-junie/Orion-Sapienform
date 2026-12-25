@@ -44,6 +44,27 @@ test('the counts never drop a step in silence', () => {
   assert.equal(core.countText({ stored: 9, placed: 4, shared: 3, outside: 1, unmapped: 1, missing: 2 }),
     '4 of 9 stored steps light a part, 3 on shared machinery, 1 outside the mind, 1 not on the map, 2 happened and were not stored.');
 });
+test('a quiet kind names the service that was checked, and one fault is not counted once per kind', () => {
+  const f = { status: 'quiet', writer: 'durable-runs', writer_last: 940, organ: 'dream' };
+  assert.match(core.why(f, 1000, 45), /durable-runs, which stores it, was on the bus 60 s ago\. It stores 45 kinds of row, so this says nothing about the organ itself/);
+  assert.match(core.why({ ...f, status: 'writer_not_seen' }, 1000, 45), /one fault, not 45/);
+  assert.match(core.why({ status: 'not_read', not_read: 'failed' }, 1000, 1), /could not be read/);
+  assert.equal(core.storeFault([{ writer: 'a', status: 'writer_not_seen' }, { writer: 'b', status: 'quiet' }]), null);
+  assert.match(core.storeFault([{ writer: 'a', status: 'writer_not_seen' }, { writer: 'a', status: 'writer_not_seen' }]), /^a has not been seen.*2 of the silent kinds: one fault/);
+});
+test('a box with nothing running says how old its newest row is', () => {
+  assert.equal(core.lastRow([{ status: 'rare', last_happened: 0 }, { status: 'rare', last_happened: 1000 }], 1000 + 86400 * 9), 'last 9 days ago');
+  assert.equal(core.lastRow([{ status: 'running', last_happened: 1 }], 10), null);
+  assert.equal(core.lastRow([{ status: 'never' }], 10), null);
+});
+test('an arrow is solid only while a row shows it', () => {
+  const j = { state: 'built', proof: 'acts' };
+  assert.deepEqual(core.joinState(j, { n: 23, last: 940 }, 1000), { solid: true, says: '23 acts in 28 days, newest 60 s ago' });
+  assert.equal(core.joinState(j, { n: 0, last: null }, 1000).solid, false);
+  assert.match(core.joinState(j, { n: null }, 1000).says, /could not be read/);
+  assert.equal(core.joinState({ state: 'unproven' }, null, 0).says, 'no row shows it');
+  assert.equal(core.joinState({ state: 'not_built' }, null, 0).solid, false);
+});
 test('links', () => {
   assert.deepEqual(core.parseHash('#replay/abc-1'), { view: 'replay', id: 'abc-1' });
   assert.deepEqual(core.parseHash('#replay/experience%3Agpu_wait%3A1'), { view: 'replay', id: 'experience:gpu_wait:1' });

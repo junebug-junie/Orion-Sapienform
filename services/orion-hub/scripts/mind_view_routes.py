@@ -8,7 +8,7 @@ belongs) are in ``orion/integration/mind_map.py``. This module only reads rows a
 * ``GET /api/mind-view/part/{part}`` -- the newest rows of one part.
 * ``GET /api/mind-view/exchanges`` -- recent exchanges (one correlation id each) that can be picked for a replay.
 * ``GET /api/mind-view/replay/{correlation_id}`` -- one exchange's stored steps, placed on the map, with its holes.
-* ``GET /api/mind-view/coverage`` -- per kind, how many rows have an id and a stored path.
+* ``GET /api/mind-view/coverage`` -- per kind, how many rows have an id and a stored path; and where the newest paths land.
 
 Nothing here writes, and nothing calls ``/temporal-self/now`` (that would register as Orion seeing something).
 Spec: docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md
@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Mapping, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -27,7 +27,7 @@ from orion.integration import mind_map as mm
 from orion.mind_atlas.normalize import normalize_node
 from orion.sky_trail.resolve import GRAPH_STALE_SEC
 from orion.sky_trail.verdicts import severity_of
-from orion.temporal_self.catchup import EPISODE_KINDS, SENSING_KINDS, SPLIT_KIND
+from orion.temporal_self.catchup import EPISODE_KINDS, SPLIT_KIND
 from orion.temporal_self.now import now_label
 from scripts import inner_sky_routes as sky
 from scripts.mind_atlas_routes import _json, shape_work_list
@@ -40,6 +40,8 @@ router = APIRouter(prefix="/api/mind-view", tags=["mind"])
 DAYS = 28
 BASELINE_TTL_SEC = 3600.0  # 28-day gaps, delays and cites move slowly
 COVERAGE_TTL_SEC = 3600.0  # 18.5 s in one cold run: never on a page load
+RETRY_SEC = 60.0  # a slow read that failed waits this long, so an open page cannot hammer a struggling database
+TRACTS = 500  # newest stored paths that are placed on the map each hour, to notice steps that stop landing in a box
 MAX_LIGHTS = 20000
 ORDER_NOTE = "order of arrival, not cause"
 READ_MS, COVERAGE_MS = 15_000, 60_000  # a hung read must not hold one of Hub's worker threads
@@ -56,37 +58,34 @@ def _rows(sql: str, params: Mapping[str, Any], timeout_ms: int = READ_MS) -> lis
 
 class Kept:
     """One value worked out at most once per ``ttl``. ``peek`` never makes a caller wait: it starts the work on a thread
-    and gives back what there is, which is None until the first result. ``get`` waits only for that first result."""
+    and gives back what there is, which is None until the first result. A failure is tried again after ``RETRY_SEC``."""
 
     def __init__(self, work, ttl: float) -> None:
         self._work, self._ttl = work, ttl
         self._lock = threading.Lock()
         self._busy = False
+        self._failed_at: Optional[float] = None
         self.value: Any = None
         self.as_of: Optional[float] = None
         self.error: Optional[str] = None
 
     def _run(self) -> None:
         try:
-            self.value, self.as_of, self.error = self._work(), time.time(), None
+            self.value, self.as_of, self.error, self._failed_at = self._work(), time.time(), None, None
         except Exception as exc:  # noqa: BLE001 - the page shows the error; the next call tries again
             logger.warning("mind %s failed: %s", self._work.__name__, exc)
-            self.error = str(getattr(exc, "detail", exc))[:200]
+            self.error, self._failed_at = str(getattr(exc, "detail", exc))[:200], time.time()
 
     def _stale(self) -> bool:
+        if self._failed_at is not None and time.time() - self._failed_at < RETRY_SEC:
+            return False
         return self.as_of is None or time.time() - self.as_of > self._ttl
 
-    def get(self) -> Any:
-        if self.value is None:
-            with self._lock:
-                if self.value is None:
-                    self._run()
-            return self.value
-        return self.peek()
-
     def peek(self) -> Any:
-        if self._stale() and not self._busy:
-            self._busy = True
+        with self._lock:
+            start = self._stale() and not self._busy
+            self._busy = self._busy or start
+        if start:
 
             def go() -> None:
                 try:
@@ -108,8 +107,17 @@ def _tables() -> list[mm.Feed]:
     return out
 
 
+def _safe(sql: str, params: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]:
+    """None when this one read failed. One bad column or table then costs its own feed, never the whole page."""
+    try:
+        return _rows(sql, params)
+    except HTTPException:  # _rows logged the reason
+        return None
+
+
 def _baselines() -> dict[str, dict[str, Any]]:
-    """feed key -> rows in 28 days, the 99th percentile gap and delay (seconds), and cites by organ."""
+    """feed key -> rows in 28 days, the 99th percentile gap and delay (seconds), cites by organ, and how often Prime's
+    catch-up showed the kind. A table that could not be read is ``{"failed": True}``."""
     out: dict[str, dict[str, Any]] = {}
     for r in _rows(
         """
@@ -126,13 +134,17 @@ def _baselines() -> dict[str, dict[str, Any]]:
     for f in _tables():
         # Sky rows arrive minutes after they happened. Without that delay the now would read quiet between two arrivals.
         delay = "extract(epoch FROM ingested_at - occurred_at)" if f.table == mm.SKY_TABLE else "NULL::float8"
-        r = _rows(
+        got = _safe(
             f"""
             SELECT count(*) AS n, percentile_cont(0.99) WITHIN GROUP (ORDER BY gap) AS gap,
                    percentile_cont(0.99) WITHIN GROUP (ORDER BY greatest(delay, 0)) AS delay
             FROM (SELECT extract(epoch FROM {f.at} - lag({f.at}) OVER (ORDER BY {f.at})) AS gap, {delay} AS delay FROM {f.table}
                   WHERE {f.at} > now() - make_interval(days => :days) AND {f.at} <= now()) x
-            """, {"days": DAYS})[0]
+            """, {"days": DAYS})
+        if not got:
+            out[f.key] = {"failed": True}
+            continue
+        r = got[0]
         out[f.key] = {"n": int(r["n"]), "gap": r["gap"], "delay": r["delay"] if f.table == mm.SKY_TABLE else None, "cites": {}}
     for r in _rows(
         """
@@ -143,10 +155,50 @@ def _baselines() -> dict[str, dict[str, Any]]:
         """, {"days": DAYS}):
         if str(r["key"]) in out:
             out[str(r["key"])]["cites"][str(r["organ"])] = int(r["n"])
+    # What the catch-up really showed, from the note on Prime's own act. A long note is cut, so these are "at least".
+    for r in _rows(
+        """
+        SELECT split_part(trim(ref), ':', 1) AS key, count(*) AS n, extract(epoch FROM max(opened_at)) AS last
+        FROM grammar_acts, regexp_split_to_table(substring(outcome_note FROM 'shown_episodes: ([^|]*)'), ',') AS ref
+        WHERE actor = 'prime' AND opened_at > now() - make_interval(days => :days) AND outcome_note LIKE '%shown_episodes:%'
+        GROUP BY 1
+        """, {"days": DAYS}):
+        if str(r["key"]) in out:
+            out[str(r["key"])]["shown"] = {"n": int(r["n"]), "last": float(r["last"])}
     return out
 
 
-def _coverage() -> list[dict[str, Any]]:
+def _proofs() -> dict[str, dict[str, Any]]:
+    """"from>to" -> rows that show a built join in 28 days, and the newest. n is None when the read failed."""
+    m = mm.load_map()
+    out: dict[str, dict[str, Any]] = {}
+    for a, b, _what, state, *proof in m.raw.get("joins") or []:
+        if state != mm.BUILT:
+            continue
+        sql = mm.PROOFS[proof[0]][1]
+        params = {"days": DAYS, "kinds": [f.key for f in m.feeds if f.part == a and f.kind],
+                  "organs": list((m.parts.get(b) or {}).get("organs") or [])}
+        got = _safe(sql, {k: v for k, v in params.items() if f":{k}" in sql})
+        out[f"{a}>{b}"] = {"n": int(got[0]["n"]), "last": sky._epoch(got[0]["last"])} if got else {"n": None, "last": None}
+    return out
+
+
+def _paths_on_map() -> dict[str, Any]:
+    """Where the steps of the newest stored paths land. A rising "not on the map" means that the map fell behind the bus."""
+    segments = _rows("""SELECT extract(epoch FROM segment_started_at) AS start, extract(epoch FROM ended_at) AS "end", steps, step_count,
+                        truncated, closed_by FROM bus_tract ORDER BY segment_started_at DESC LIMIT :n""", {"n": TRACTS})
+    for s in segments:
+        s["steps"] = _json(s.get("steps"), [])
+    got = mm.shape_replay(mm.load_map(), segments[::-1])
+    return {"paths": len(segments), "since": float(segments[-1]["start"]) if segments else None, "counts": got["counts"],
+            "unmapped": got["unmapped"]}
+
+
+def _coverage() -> dict[str, Any]:
+    return {"paths": _paths_on_map(), "kinds": _kinds_with_path()}
+
+
+def _kinds_with_path() -> list[dict[str, Any]]:
     return [{"kind": str(r["kind"]), "rows": int(r["n"]), "with_id": int(r["ids"]), "with_path": int(r["paths"])} for r in _rows(
         """
         WITH e AS (SELECT source_kind, correlation_id FROM temporal_self_event
@@ -160,12 +212,13 @@ def _coverage() -> list[dict[str, Any]]:
 
 BASELINES = Kept(_baselines, BASELINE_TTL_SEC)
 COVERAGE = Kept(_coverage, COVERAGE_TTL_SEC)
+JOINS = Kept(_proofs, BASELINE_TTL_SEC)
 
 
 # --------------------------------------------------------------------------- state
 
 
-def _lights(hours: int) -> dict[str, list[float]]:
+def _lights(hours: int, failed: set[str]) -> dict[str, list[float]]:
     out: dict[str, list[float]] = {}
     for r in _rows(
         """
@@ -177,13 +230,16 @@ def _lights(hours: int) -> dict[str, list[float]]:
     for f in _tables():
         if f.table == mm.SKY_TABLE:
             continue  # the same rows again: the page draws them from the kinds
-        out[f.key] = [round(float(r["t"]), 1) for r in _rows(
+        got = _safe(
             f"SELECT extract(epoch FROM {f.at}) AS t FROM {f.table} WHERE {f.at} > now() - make_interval(hours => :hours) "
-            f"AND {f.at} <= now() ORDER BY {f.at} LIMIT :cap", {"hours": hours, "cap": MAX_LIGHTS})]
+            f"AND {f.at} <= now() ORDER BY {f.at} LIMIT :cap", {"hours": hours, "cap": MAX_LIGHTS})
+        if got is None:
+            failed.add(f.key)
+        out[f.key] = [round(float(r["t"]), 1) for r in got or []]
     return out
 
 
-def _newest() -> dict[str, tuple[Optional[float], Optional[float]]]:
+def _newest(failed: set[str]) -> dict[str, tuple[Optional[float], Optional[float]]]:
     """feed key -> (newest row happened, newest row arrived). A row dated in the future has not happened."""
     out = {str(r["key"]): (float(r["at"]), float(r["arrived"]) if r["arrived"] is not None else None) for r in _rows(
         """
@@ -191,8 +247,11 @@ def _newest() -> dict[str, tuple[Optional[float], Optional[float]]]:
         FROM temporal_self_event WHERE occurred_at <= now() GROUP BY source_kind
         """, {})}
     for f in _tables():
-        r = _rows(f"SELECT extract(epoch FROM max({f.at})) AS at FROM {f.table} WHERE {f.at} <= now()", {})[0]
-        out[f.key] = (float(r["at"]) if r["at"] is not None else None, None)
+        got = None if f.key in failed else _safe(f"SELECT extract(epoch FROM max({f.at})) AS at FROM {f.table} WHERE {f.at} <= now()", {})
+        if not got:
+            failed.add(f.key)
+            continue
+        out[f.key] = (float(got[0]["at"]) if got[0]["at"] is not None else None, None)
     return out
 
 
@@ -216,29 +275,37 @@ def _writers_seen(now: float) -> tuple[dict[str, float], Optional[str]]:
 
 
 def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]], newest: Mapping[str, tuple],
-                base: Mapping[str, Mapping[str, Any]], seen: Mapping[str, float], graph_error: Optional[str]) -> dict[str, Any]:
+                base: Optional[Mapping[str, Mapping[str, Any]]], seen: Mapping[str, float], graph_error: Optional[str],
+                failed: Iterable[str] = (), joins: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """``base`` None: the slow facts are not worked out yet. ``failed``: tables that could not be read just now."""
+    failed = {*failed, *(k for k, b in (base or {}).items() if b.get("failed"))}
     feeds: dict[str, dict[str, Any]] = {}
     cited: dict[str, int] = {}
     for f in m.feeds:
-        b = base.get(f.key) or {"n": 0, "gap": None, "delay": None, "cites": {}}
+        b = {"n": 0, "gap": None, "delay": None, "cites": {}, "shown": None, **((base or {}).get(f.key) or {})}
         last, arrived = newest.get(f.key, (None, None))
         writer_last = seen.get(f.writer or "")
         status = mm.feed_status(now=now, last=last, rows_28d=b["n"], gap_p99=b["gap"], delay_p99=b["delay"],
                                 writer_last=writer_last, writer_known=graph_error is None and f.writer is not None,
                                 retired=f.retired is not None)
+        if f.key in failed or (base is None and status not in (mm.RETIRED, mm.NEVER)):
+            status = mm.NOT_READ
         sums = {o: int(n) for o, n in b["cites"].items()}
         cited[f.part] = cited.get(f.part, 0) + sum(sums.values())
         feeds[f.key] = {"part": f.part, "status": status, "last_happened": last, "last_arrived": arrived,
                         "window_sec": mm.window_sec(b["gap"], b["delay"]), "rows_28d": b["n"], "writer_last": writer_last,
                         "cites_28d": sums, "lights": list(lights.get(f.key, ())),
-                        # Prime's catch-up lists every row of some kinds, some rows of one, and only counts others. No cite is logged.
-                        "prime_catchup": "some rows" if f.kind == SPLIT_KIND else "each row" if f.kind in EPISODE_KINDS else "a count" if f.kind in SENSING_KINDS else None}
+                        # Why a feed was not read: "failed" (the read broke) or "waiting" (the slow facts come after a restart).
+                        "not_read": "failed" if f.key in failed else "waiting" if base is None else None,
+                        # Two different facts. What the code of this image lists, and what Prime's own acts say was shown.
+                        "prime_lists": "some rows" if f.kind == SPLIT_KIND else "each row" if f.kind in EPISODE_KINDS else None,
+                        "prime_shown_28d": b["shown"]}
     direct = {f.part for f in m.feeds if f.kind is None and any(s != f.writer for s in m.readers.get(f.table, ()))}
-    direct |= {f.part for f in m.feeds if f.kind in EPISODE_KINDS}
+    direct |= {f.part for f in m.feeds if feeds[f.key]["prime_shown_28d"]}
     has_feed = {f.part for f in m.feeds}
-    return {"as_of": now, "feeds": feeds, "bus_error": graph_error,
+    return {"as_of": now, "feeds": feeds, "bus_error": graph_error, "joins": joins,
             # No service is declared to read it, and nothing cited its rows. It cannot say "nobody reads this".
-            "in_shadow": sorted(p for p in has_feed if p not in direct and not cited.get(p))}
+            "in_shadow": [] if base is None else sorted(p for p in has_feed if p not in direct and not cited.get(p))}
 
 
 @router.get("/map")
@@ -250,18 +317,18 @@ def mind_map_route() -> dict[str, Any]:
 def state(hours: int = Query(default=12, ge=1, le=24)) -> dict[str, Any]:
     now = time.time()
     seen, graph_error = _writers_seen(now)
-    base = BASELINES.get()
-    if base is None:
-        raise HTTPException(503, BASELINES.error or "baselines_not_read")
-    out = shape_state(mm.load_map(), now=now, lights=_lights(hours), newest=_newest(), base=base, seen=seen,
-                      graph_error=graph_error)
-    return {**out, "hours": hours, "baselines_as_of": BASELINES.as_of}
+    failed: set[str] = set()
+    lights = _lights(hours, failed)
+    out = shape_state(mm.load_map(), now=now, lights=lights, newest=_newest(failed), base=BASELINES.peek(), seen=seen,
+                      graph_error=graph_error, failed=failed, joins=JOINS.peek())
+    return {**out, "hours": hours, "baselines_as_of": BASELINES.as_of, "baselines_error": BASELINES.error}
 
 
 @router.get("/coverage")
 def coverage() -> dict[str, Any]:
     """Never waits: null until the first result after a restart, and always with the time it was worked out."""
-    return {"kinds": COVERAGE.peek(), "as_of": COVERAGE.as_of, "error": COVERAGE.error}
+    got = COVERAGE.peek() or {}
+    return {"kinds": got.get("kinds"), "paths": got.get("paths"), "as_of": COVERAGE.as_of, "error": COVERAGE.error}
 
 
 # --------------------------------------------------------------------------- one part, and exchanges

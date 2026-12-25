@@ -4107,11 +4107,11 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 | Route (`scripts/mind_view_routes.py`) | Gives |
 |---|---|
 | `GET /api/mind-view/map` | the map |
-| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites. 28-day figures are kept for an hour |
+| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, the rows that show it. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
 | `GET /api/mind-view/part/{part}` | the newest rows of one part |
 | `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
 | `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
-| `GET /api/mind-view/coverage` | per kind, how many rows can be followed. Null until worked out after a restart |
+| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many steps of the newest 500 stored stretches are not on the map. Null until worked out after a restart |
 
 ### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
 

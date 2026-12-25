@@ -58,7 +58,7 @@ def test_a_new_organ_fails_until_it_is_placed_or_exempt_with_a_reason(repo):
     (lambda p: p["temporal"]["tables"]["temporal_self_arc"].update(label="subject_label"), "has no column 'subject_label'"),
     (lambda p: p["place"].pop("kinds"), "part 'place' has no feed"),
     (lambda p: p["expecting"].update(proposal="docs/nope.md"), "does not exist"),
-    (lambda p: p["place"].update(proposal=p["expecting"]["proposal"]), "is a proposal and has a feed"),
+    (lambda p: p["place"].update(proposal="README.md"), "is a proposal and has a feed"),
     (lambda p: p["sleep"]["channels"].append("orion:attention:schema"), "channel 'orion:attention:schema' is in 2 places"),
     (lambda p: p["sleep"]["channels"].append("orion:no:such"), "is not in orion/bus/channels.yaml"),
     (lambda p: p["sleep"]["services"].append("no-such"), "has no folder under services/"),
@@ -76,8 +76,37 @@ def test_a_retired_kind_must_be_real_and_dated(repo):
 
 def test_a_join_to_nowhere_fails_and_a_turn_step_is_a_place(repo):
     assert ["prime", "t3", "a head start", "not_built"] in repo["raw"]["joins"]
-    repo["raw"]["joins"].append(["prime", "t99", "x", "built"])
+    repo["raw"]["joins"].append(["prime", "t99", "x", "built", "cited"])
     assert errs(repo) == [f"join prime -> t99 in {mm.MAP} names 't99', which is no part and no step."]
+
+
+@pytest.mark.parametrize("join, says", [
+    (["replicants", "sleep", "x", "built"], "names no proof"),
+    (["replicants", "sleep", "x", "built", "no_such_query"], "names no proof"),
+    (["replicants", "sleep", "x", "not_built", "cited"], "does not say built"),
+    (["replicants", "sleep", "x", "maybe"], "must be [from, to"),
+])
+def test_a_join_is_built_only_with_a_query_that_can_find_its_row(repo, join, says):
+    repo["raw"]["joins"].append(join)
+    assert len(errs(repo)) == 1 and says in errs(repo)[0]
+
+
+def test_what_orion_disputed_is_not_drawn_as_built(repo):
+    """Review of PR #5931: sleep's service writes no person, self or habit row. The arrow to acting stays, on parent_act_id."""
+    state = {(j[0], j[1]): j[3:] for j in repo["raw"]["joins"]}
+    assert state[("sleep", "people")] == state[("sleep", "habits")] == ["not_built"] and state[("sleep", "self")] == ["unproven"]
+    assert state[("prime", "acting")] == ["built", "act_with_prime_parent"]
+    assert "parent_act_id" in mm.PROOFS["act_with_prime_parent"][1]
+
+
+def test_every_table_the_view_reads_is_one_hub_may_read(repo):
+    """Found live 2026-12-25: orion_hub had no SELECT on three understanding tables, so every page load would have failed. The dev
+    server hid it, because it logs in as the superuser."""
+    assert {"understanding_claim", "temporal_self_event", "chat_history_log", "temporal_self_arc"} <= mm.tables_read(mm.load_map(REPO))
+    writers = copy.deepcopy(repo["writers"])
+    writers["services"]["orion-hub"]["reads"].remove("public.understanding_claim")
+    repo["writers"] = writers
+    assert len(errs(repo)) == 1 and "public.understanding_claim to orion-hub's reads" in errs(repo)[0]
 
 
 def test_feeds_are_derived_and_a_taken_kind_leaves_its_organ():
@@ -107,6 +136,9 @@ def test_a_busy_feed_whose_rows_arrive_six_minutes_late_is_running():
     (dict(rows_28d=29), mm.RARE),
     (dict(delay_p99=90_000.0), mm.RARE),
     (dict(last=None), mm.NEVER),
+    (dict(now=100_000.0, last=10_000.0, gap_p99=600_000.0, writer_last=99_990.0), mm.RARE),  # 25 h old, usual within a week: not "running"
+    (dict(now=100_000.0, last=50_000.0, gap_p99=600_000.0), mm.RUNNING),
+    (dict(now=900_000.0, last=10_000.0, gap_p99=600_000.0, writer_last=899_990.0), mm.QUIET),
     (dict(last=None, retired=True), mm.RETIRED),
 ])
 def test_status(change, status):

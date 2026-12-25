@@ -894,6 +894,7 @@ def test_self_question_id_and_routed_words_for_patch2():
     from orion.schemas.reverie import REVERIE_SEED_KINDS
 
     assert "rehearse" in SEED_WORDS and "body_change" in SEED_WORDS and "contradiction" in SEED_WORDS
+    assert SEED_WORDS["rehearse"] == "Juniper's last turn"
     assert routed_words({"routed_to": "self_question:anatomy.reverie.body_change.x"}) == "sent to self-inquiry"
     assert "body_change" in SELF_QUESTION_SEED_KINDS and "rehearse" in FOCUS_SEED_KINDS
     # Partition: every seed kind is in exactly one of the two route sets (FOCUS_SEED_KINDS is live).

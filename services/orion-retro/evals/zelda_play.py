@@ -27,6 +27,7 @@ from app.zelda.atlas import load as load_atlas, neighbourhood  # noqa: E402
 
 B, SEL, START, UP, DOWN, LEFT, RIGHT, A = 1, 4, 8, 16, 32, 64, 128, 256
 FPS = 60.0988
+QUEST = 0x62D   # save slot 1's quest: 0 first, 1 second
 
 
 class Harness:
@@ -67,19 +68,33 @@ class Harness:
     def press(self, mask, wait=20, hold=2):
         self.step(mask, hold); self.step(0, wait)
 
-    def boot(self):
-        """Power-on -> register one name -> start slot 1. Reads the menu cursor ($16)."""
+    def write_name(self, name):
+        """Walk the register screen's letter grid and write ``name`` (A-Z only)."""
+        grid = ('ABCDEFGHIJK', 'LMNOPQRSTUV', 'WXYZ')
+        r = c = 0
+        for ch in name:
+            to_r = next(i for i, line in enumerate(grid) if ch in line)
+            to_c = grid[to_r].index(ch)
+            for now, to, back, on in ((r, to_r, UP, DOWN), (c, to_c, LEFT, RIGHT)):
+                for _ in range(abs(to - now)): self.press(on if to > now else back, 12)
+            r, c = to_r, to_c
+            self.press(A, 12)
+
+    def boot(self, name='A'):
+        """Power-on -> register one name -> start slot 1. Reads the menu cursor ($16).
+        The name ZELDA starts the second quest: same rules, different dungeons."""
         self.step(0, 120)
         self.press(START, 60)
         assert self.wait_mode(1, 300), 'file select'
         while self.ram(0x16) != 3 and self.frame < 1000: self.press(SEL, 10)
         self.press(START, 60)
         assert self.wait_mode(0x0E, 300), 'register'
-        self.press(A, 10)
+        self.write_name(name)
         while self.ram(0x16) != 3 and self.frame < 3000: self.press(SEL, 10)
         self.press(START, 60)
         assert self.wait_mode(1, 300), 'back to file select'
         while self.ram(0x16) != 0 and self.frame < 4000: self.press(SEL, 10)
+        assert self.ram(QUEST) == int(name == 'ZELDA'), 'quest'
         self.press(START, 10)
         assert self.wait_mode(5, 600), 'gameplay'
         self.step(0, 2)

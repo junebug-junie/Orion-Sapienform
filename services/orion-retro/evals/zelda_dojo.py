@@ -101,20 +101,45 @@ class Dojo(Harness):
         return row, offer, self.core.snapshot()
 
 
+LEVEL1_WALK = (('E', 0x78), ('N', 0x68), ('N', 0x58), ('N', 0x48), ('N', 0x38), ('W', 0x37))
+LEVEL1_DOOR = {'x': 14, 'y': 9}
+
+
+def walk_to_level1(h, rng, tries=400):
+    """From room $77 to the first room inside Level 1 (the same door in both quests), with real input.
+    A hit ends a goal early, so each try starts from one of the latest live states on this screen."""
+    state = h.core.snapshot()
+    for goal, there in [({'kind': 'exit', 'dir': d}, lambda o, r=room: o['level'] == 0 and o['room'] == r)
+                        for d, room in LEVEL1_WALK] + [({'kind': 'enter', 'tile': LEVEL1_DOOR},
+                                                        lambda o: o['level'] != 0)]:
+        pool = [state]
+        for _ in range(tries):
+            _, _, after = h.try_goal(rng.choice(pool[-6:] + pool[:1]),
+                                     goal if rng.random() < .8 else {'kind': 'fight', 'target': 'nearest'})
+            if after is None or h.obs.get('status') != 'observed' or h.obs['mode'] not in ('play', 'stairs'): continue
+            if there(h.obs): state = after; break
+            if h.obs['mode'] == 'play' and h.obs['level'] == 0 and h.obs['hearts']['current'] >= 1: pool.append(after)
+        else:
+            raise AssertionError(f'level 1 walk failed at {goal}')
+    h.rewind(state); h.fresh_motor(); h.step(0, 180)
+    assert h.obs['mode'] == 'play' and h.obs['level'] != 0, 'not inside level 1'
+
+
 def run(args):
     out = Path(args.out); out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(args.seed)
     Dojo.rng = random.Random(args.seed + 1)
     progress = (out / 'progress.log').open('a')
     h = Dojo(args.core, args.rom, Path(tempfile.mkdtemp(prefix='zelda-dojo-')), f'dojo-{args.seed}')
-    h.boot()
-    if args.opening == 'sword':
+    h.boot('ZELDA' if args.second_quest else 'A')
+    if args.opening in ('sword', 'level1'):
         # zelda_play's fixture opening: the start cave's sword, then back out to room $77.
         h.hand_off()
         for goal, budget in (({'kind': 'enter', 'tile': {'x': 8, 'y': 2}}, 20),
                              ({'kind': 'collect', 'tile': {'x': 15, 'y': 12}}, 20), ({'kind': 'exit', 'dir': 'S'}, 20)):
             h.goal(goal, {'kind': 'unknown'}, budget)
         assert h.obs['items']['sword'] == 1 and h.obs['room'] == 0x77, 'sword opening failed'
+    if args.opening == 'level1': walk_to_level1(h, rng)
     archive = {}   # cell -> dict(state, seen, chosen, facts)
     def add(obs, state):
         k = cell_key(obs)
@@ -151,7 +176,9 @@ def run(args):
                                            open_sides=(offer or decision).get('open_sides'), goal=goal,
                                            outcome=row.get('outcome'), verdict=row.get('verdict'),
                                            frames=used, after=after, died=died), default=str) + '\n')
-                if state is not None and after and not died and h.obs['mode'] in ('play', 'cave'):
+                # A Level 1 run stays inside: leaving is recorded, but not explored from.
+                inside = args.opening != 'level1' or bool(after and after['level'] != 0)
+                if state is not None and after and not died and inside and h.obs['mode'] in ('play', 'cave'):
                     add(h.obs, state)
                     rooms.add((str(after['level']), after['room']))
             sink.flush()
@@ -174,5 +201,6 @@ if __name__ == '__main__':
     p.add_argument('--core', required=True); p.add_argument('--rom', required=True)
     p.add_argument('--out', default='/tmp/zelda-dojo'); p.add_argument('--minutes', type=float, default=10)
     p.add_argument('--seed', type=int, default=0)
-    p.add_argument('--opening', choices=('none', 'sword'), default='sword')
+    p.add_argument('--opening', choices=('none', 'sword', 'level1'), default='sword')
+    p.add_argument('--second-quest', action='store_true', help='same rules, different dungeons')
     sys.exit(run(p.parse_args()))

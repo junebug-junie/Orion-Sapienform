@@ -135,7 +135,7 @@ def test_a_new_picture_makes_guesses_under_a_seat_of_their_own():
         assert [(p["with_picture"], p["word"], p["item_key"], p["root_claim_ids"]) for p in placed] == [
             (False, "as usual", "juniper_3h", []), (True, "more", "juniper_3h", [stored["claim_id"]])]
         detail = await ended(rt)
-        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "contradicted": 0, "contradicted_left": 0,
+        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "word_from_reason": 0, "contradicted": 0, "contradicted_left": 0,
                                        "chosen": 1, "placed": 1, "compared": 1}
         assert detail["wake_line"] == WAKE_LINE and TEXT not in json.dumps(detail) and "She said so" not in json.dumps(detail)
         got = await latest(pool, now_utc())
@@ -316,7 +316,11 @@ def test_a_miss_comes_back_with_its_record_and_the_new_claim_answers_it():
         assert answer["record_before"] == pytest.approx(-0.9) and answer["wake_line"] == WAKE_LINE
         detail = await ended(rt, "mind-understanding-2")
         assert detail["misses_shown"] == 1 and detail["miss_answers"] == {"changed": 1}
+        async with pool.connection() as conn:  # the first picture was made before claims were asked what they expect
+            await conn.execute("UPDATE understanding_claim SET expects = CASE WHEN claim_id = %s THEN NULL ELSE 'It stays up.' END", (old,))
+            await conn.execute("UPDATE understanding_version SET elapsed_ms = 900")  # the fake model can take 0 ms, which reads as no model call
         report = await expecting_report(pool, days=14, now=now_utc(), on=True)
+        assert report["claims_that_expect"] == {"with_expects": 1, "of": 1, "share": 1.0}, "older pictures are not blamed"
         assert report["misses"]["answers"]["changed"] == 1 and report["claims_ended"] == {"with_a_record": 1, "below_zero": 1, "record_lost": 0}
         await rt.close()
     go(scenario)

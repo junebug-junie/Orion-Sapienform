@@ -33,9 +33,11 @@ RECORDS_SQL = """
 SELECT e.expectation_id, e.root_claim_ids, e.family, e.usual_n, r.weight, r.settled_at FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
 WHERE e.with_picture AND cardinality(e.root_claim_ids) > 0
 """
+# Only pictures made since claims were first asked what they expect: older ones could not say it.
 CLAIMS_SQL = """
 SELECT count(*) AS claims, count(expects) AS with_expects FROM understanding_claim c
 JOIN understanding_version v USING (version_id) WHERE v.created_at > %(since)s AND v.elapsed_ms > 0
+AND v.created_at >= (SELECT min(f.created_at) FROM understanding_claim e JOIN understanding_version f USING (version_id) WHERE e.expects IS NOT NULL)
 """
 STANDING_SQL = """
 SELECT DISTINCT claim_text FROM understanding_claim
@@ -94,7 +96,7 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
     details = [d for r in runs if (d := (r["detail"] or {}).get("expecting"))]
     total = Counter()
     for d in details:
-        total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "contradicted", "contradicted_left", "placed", "compared")})
+        total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "word_from_reason", "contradicted", "contradicted_left", "placed", "compared")})
     answered = {str(a["answer"]): int(a["n"]) for a in answers}
     ended_totals = [totals[r] for r in ended if r in totals]
     lines = [float(w) for r in runs if (w := (r["detail"] or {}).get("wake_line")) is not None]

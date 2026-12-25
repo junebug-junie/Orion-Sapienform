@@ -68,7 +68,7 @@ def expecting_detail(state: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     return {k: v for k, v in got.items() if k in _COUNTS} if got else None
 
 
-_COUNTS = ("outcome", "why", "menu", "asked", "as_usual", "unread", "contradicted", "contradicted_left", "chosen", "placed", "compared")
+_COUNTS = ("outcome", "why", "menu", "asked", "as_usual", "unread", "word_from_reason", "contradicted", "contradicted_left", "chosen", "placed", "compared")
 
 
 def _said(exc: BaseException) -> str:
@@ -195,6 +195,7 @@ def expecting_nodes(deps: Optional[ExpectingDeps], admission: AdmissionDeps, *, 
         rows = rows_to_place(chosen, items, shown, plain, run_id=state["run_id"], version_id=state["result"]["version_id"],
                              roots=got["roots"], at=admission.now())
         counts = dict(asked=len(items), as_usual=sum(g.word == "as usual" for g in shown.by_key.values()), unread=sum(g.unread for g in sides),
+                      word_from_reason=sum(g.from_reason for g in sides),
                       contradicted=said["was"], contradicted_left=left, chosen=len(chosen))
         done = await no_seat(state, "nothing_to_say" if not rows else "chosen", said["why"])
         # Without its items the phase is over; the rows are in the checkpoint before the first of them is sent.

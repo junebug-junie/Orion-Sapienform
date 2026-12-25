@@ -71,6 +71,17 @@ def test_a_reply_is_read_for_every_thing_and_a_contradiction_is_marked():
     assert settled.word == "as usual" and settled.why and settled.contradicts
 
 
+def test_a_reply_that_left_every_word_out_is_read_from_its_reasons():
+    rows = [{"thing": "X1", "why": "She is here, so more likely", "claims": ["P1"]}, {"thing": "X2", "why": "It is late, so much less likely.", "word": ""},
+            {"thing": "X3", "why": "Nothing is different, so as likely as usual", "word": None}, {"thing": "X4", "why": "It is a kite."}]
+    got = read_guesses(json.dumps({"guesses": rows}), ITEMS, CLAIMS)
+    assert [g.word for g in got.by_key.values()] == ["more", "less", "as usual", "as usual"]
+    assert (got.from_reason, got.unread, got.contradicting) == (3, 1, 0), "a reason with no direction is still unread"
+    assert got.by_key["thing:1"].claim_ids == ("uc_1",)
+    wrong = read_guesses(reply(("X1", "so more likely", [], "maybe"), ("X2", "", [], "less")), ITEMS)
+    assert (wrong.by_key["thing:1"].word, wrong.from_reason, wrong.unread) == ("as usual", 0, 3), "a word nobody offered is not replaced"
+
+
 @pytest.mark.parametrize("text", ["", "no idea", "{}", '{"guesses": []}', '{"guesses": [{"thing": "X7", "word": "more"}]}', '{"guesses": "more"}'])
 def test_a_reply_nobody_can_read_is_never_as_usual(text):
     with pytest.raises(GuessReplyError):

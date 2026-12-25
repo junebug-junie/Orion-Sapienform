@@ -71,6 +71,7 @@ class Guess:
 class Guesses:
     by_key: Mapping[str, Guess] = field(default_factory=dict)  # item key -> guess, for every thing on the menu
     unread: int = 0  # answers that could not be read, or were left out
+    from_reason: int = 0  # answers without a word, read from the end of their reason
 
     @property
     def contradicting(self) -> int:
@@ -117,12 +118,23 @@ def direction_of(why: str) -> int:
     return 1 if found[-1]["way"].lower() == "more" else -1
 
 
+def _word_of(why: str) -> str:
+    """For an answer that left its word out: what its reason ends on. Never "much": nobody said so. Empty when it ends on nothing."""
+    way = direction_of(why)
+    if way:
+        return "more" if way > 0 else "less"
+    return AS_USUAL if re.search(r"\bas likely as usual\W*$", why, re.I) else ""
+
+
 def _side(word: str) -> int:
     return (WORD_ODDS[word] > 1) - (WORD_ODDS[word] < 1)
 
 
 def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequence[UnderstandingClaimV1] = ()) -> Guesses:
-    """One guess for each thing on the menu. A thing left out, or with a word nobody offered, is "as usual" and counted as unread."""
+    """One guess for each thing on the menu. A thing left out, or with a word nobody offered, is "as usual" and counted as unread.
+
+    An answer with no word at all is read from its reason, which has to end on its direction. The 9B left out all eight words in its
+    first live comparison (2026-12-25)."""
     raw = str(text or "")
     try:
         root: Any = json.loads(raw)
@@ -135,22 +147,27 @@ def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequ
     if not isinstance(rows, list):
         raise GuessReplyError("the reply has no guesses")
     out: dict[str, Guess] = {}
+    from_reason: set[str] = set()
     for row in rows:
         row = row if isinstance(row, Mapping) else {}
         handle = re.fullmatch(r"\W*X(\d+)\W*", str(row.get("thing") or ""), re.I)
         word = " ".join(re.sub(r"[_\W]+", " ", str(row.get("word") or "").lower()).split()).removesuffix(" likely")
         word = AS_USUAL if word in ("usual", "same as usual") else word
+        why = " ".join(str(row.get("why") or "").split())
+        missing = not word
+        word = word or _word_of(why)
         if handle is None or not 1 <= int(handle[1]) <= len(items) or word not in WORDS:
             continue
         key = items[int(handle[1]) - 1].key
-        why = " ".join(str(row.get("why") or "").split())
+        if missing and key not in out:
+            from_reason.add(key)
         named = re.findall(r"\bP(\d+)\b", json.dumps(row.get("claims") or []), re.I)
         ids = tuple(dict.fromkeys(claims[int(n) - 1].claim_id for n in named if 1 <= int(n) <= len(claims)))
         # The first answer about a thing counts. The end of a long reason is what the check reads, so it is read before the cut.
         out.setdefault(key, Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0))  # type: ignore[arg-type]
     if not out:
         raise GuessReplyError("no guess could be read")
-    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out))
+    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out), len(from_reason))
 
 
 def better(first: Guesses, second: Guesses) -> Guesses:

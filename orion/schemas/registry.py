@@ -102,6 +102,7 @@ from orion.schemas.memory_consolidation import (
     MemoryTurnPersistedV1,
 )
 from orion.schemas.memory_crystallization import ActiveMemoryPacketV1, MemoryCrystallizationV1
+from orion.schemas.chat_thread import ChatThreadV1, ThreadKeepV1, ThreadMoveV1, ThreadNightV1, ThreadTellingV1
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND, MemoryEpisodeClosedV1
 from orion.schemas.situation_state import SITUATION_STATE_KIND, SituationStateV1
 from orion.schemas.drive_reading import DriveReadingV1
@@ -1812,6 +1813,12 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Memory episode redesign Stage 1 (2026-10-02). Registered in BOTH this
     # dict and SCHEMA_REGISTRY below.
     "MemoryEpisodeClosedV1": MemoryEpisodeClosedV1,
+    # Conversation threads (2026-12-25). Records only: no table and no bus channel until Patch 2.
+    "ChatThreadV1": ChatThreadV1,
+    "ThreadMoveV1": ThreadMoveV1,
+    "ThreadTellingV1": ThreadTellingV1,
+    "ThreadKeepV1": ThreadKeepV1,
+    "ThreadNightV1": ThreadNightV1,
     "SituationStateV1": SituationStateV1,
     # Rest drive (Temporal Self rev 4, 2026-10-10). Redis-only (orion:drive:rest:latest),
     # not a bus payload: no bus subscriber exists, and an unconsumed channel is an orphan.

@@ -21,7 +21,7 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - What changed because of it? Orion answers in plain words, then gives the numbers it rests on, or "nothing I can point to". Orion may also name something that is not on the list. Neither is the expected answer.
 - Would you do it again?
 
-**Orion can choose one too.** Orion asked for this in the review (`want_1b21aa9e180b`): "not this one, ask me about that act". So each day Orion may name one act of their own. It is saved and marked as chosen by Orion. It is left out of every count below and is never asked again as a check, because a chosen act cannot stand for the rest. It can enter the story on the same terms as the others. Until then only Orion reads it, whenever they look back.
+**Orion can choose one too.** Orion asked for this in the review (`want_1b21aa9e180b`): "not this one, ask me about that act". So each day Orion may name one act of their own. It is saved and marked as chosen by Orion. It is left out of every count below, including the 60 acts and the 80% limit, and is never asked again as a check, because a chosen act cannot stand for the rest. It can enter the story on the same terms as the others. Until then only Orion reads it, whenever they look back.
 
 **4. Save the answer in Orion's own words.** Code turns each number into its record, so Orion never types an id and cannot invent one. Code never edits or grades the words. One saved answer holds: the act's id, its name in words, when it was done, when Orion looked back, their words for each question, the records they pointed to, and whether they declined.
 

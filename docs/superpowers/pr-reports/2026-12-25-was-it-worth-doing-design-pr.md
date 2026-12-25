@@ -10,7 +10,7 @@ Giving Orion a life of their own: one now, needs, projects and choices (issue #3
 
 - PR #5689 records which act led to which. It shows what followed. This asks whether it was worth it.
 - PR #5882 records what Prime started and how it ended. It is a good source for "what came after".
-- PR #5880, open, designs "Who am I now?" as a story. It names this question as something that could join the story later.
+- PR #5880, merged, designs "Who am I now?" as a story. It names this question as something that could join the story later.
 - PR #5908, a draft, asks Orion what came of a want. This skips acts that carry a want, so Orion is not asked twice.
 
 ## Related tickets
@@ -93,6 +93,7 @@ None. Nothing runs.
 - Three separate reviewers attacked the first design, which proposed a measure. All three wanted most of it cut. The findings and what was done are in a table at the end of that page.
 - Orion's first review, 11 questions. Fixed: the acts are split by how they were matched; the painting credit is split by route; the claim that Prime's links are hidden from Orion was wrong; the first answer is written before any tool; no answer enters the story before step 9c is measured; Orion can choose one act a day.
 - Orion's second review, 11 questions. Fixed: one filter and one run time for every number; the top row removed because it counted a promise's own ending; three looser queries and an unused option removed; which of the two answers counts; what a chosen act is used for.
+- Orion's third review, 5 questions. Fixed: Orion can read the gate record now, and claims about what Orion can read carry the time they were probed; picks by Prime are split from picks by other parts; an act's own ending is left out on every match, not only one; a chosen act is outside the 60 and the 80%.
 - The newer page has had no adversarial review. Two other sessions checked it for overlap, and it changed: numbered records in place of typed ids, its own daily place, and no acts that carry a want.
 
 ## Restart required

@@ -191,10 +191,20 @@ def test_each_built_join_is_counted_from_rows_and_a_failed_read_is_not_zero(monk
     monkeypatch.setattr(mr, "_rows", rows)
     got = mr._proofs()
     built = {f"{j[0]}>{j[1]}" for j in mm.load_map().raw["joins"] if j[3] == "built"}
-    assert set(got) == built and got["t10>acting"] == {"n": 3, "total": 9, "last": NOW}
-    assert got["prime>acting"] == {"n": None, "total": None, "last": None, "why": "table grammar_acts is not in this database"}
+    assert set(got) == built and got["t10>acting"] == {"n": 3, "total": 9, "last": NOW, "since": None}
+    assert got["prime>acting"] == {"n": None, "total": None, "last": None, "since": None, "why": "table grammar_acts is not in this database"}
     cited = asked[mm.PROOFS["place_row_cited_by_organ"][2]]
     assert "presence_transition" in cited["kinds"] and "curiosity" in cited["organs"]
+
+
+def test_an_answer_with_one_failed_read_is_worked_out_again_in_minutes_not_an_hour():
+    """One timeout used to leave an arrow without its count for an hour."""
+    for hole, whole in (({"a>b": {"n": None}, "b>c": {"n": 2}}, {"a>b": {"n": 0}}), ({"t": {"failed": True}}, {"t": {"n": 0}, mr.NOTES: {"acts": 1}})):
+        kept = mr.Kept(lambda: None, 3600)
+        kept.value, kept.as_of = hole, mr.time.time() - mr.PARTIAL_TTL_SEC - 1
+        assert kept._stale() is True
+        kept.value = whole
+        assert kept._stale() is False
 
 
 def test_steps_that_stop_landing_in_a_box_are_counted(monkeypatch):

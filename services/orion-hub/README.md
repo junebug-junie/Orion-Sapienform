@@ -4097,7 +4097,7 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
   row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
 - **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
-  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built or that no row shows. A join is built only when its query (`PROOFS` in `orion/integration/mind_map.py`) reads a stored row that shows it. One proof belongs to one join.
+  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built, that no stored row can show, or whose rows could not be read. A built join has a query (`PROOFS` in `orion/integration/mind_map.py`) that counts the rows that show it, from the day those rows began to carry it: solid when one or more do, dashed grey with "built, and 0 of n" when none does. One proof belongs to one join.
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.

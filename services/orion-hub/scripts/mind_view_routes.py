@@ -40,6 +40,7 @@ router = APIRouter(prefix="/api/mind-view", tags=["mind"])
 DAYS = 28
 BASELINE_TTL_SEC = 3600.0  # 28-day gaps, delays and cites move slowly
 COVERAGE_TTL_SEC = 3600.0  # 18.5 s in one cold run: never on a page load
+PARTIAL_TTL_SEC = 300.0  # an answer with a hole in it (one table's read failed) is worked out again this soon, not after an hour
 RETRY_SEC = 60.0  # a slow read that failed waits this long, so an open page cannot hammer a struggling database
 MAX_LIGHTS = 20000
 ORDER_NOTE = "order of arrival, not cause"
@@ -57,9 +58,15 @@ NOTES = "_prime_notes"  # beside the feeds in the baselines: a name no feed can 
 # --------------------------------------------------------------------------- slow facts, kept for an hour
 
 
+def _has_hole(value: Any) -> bool:
+    """True when one of the reads behind this answer failed, so part of it says "not known"."""
+    return isinstance(value, dict) and any(isinstance(v, dict) and (v.get("failed") or v.get("n", 0) is None) for v in value.values())
+
+
 class Kept:
     """One value worked out at most once per ``ttl``. ``peek`` never makes a caller wait: it starts the work on a thread
-    and gives back what there is, which is None until the first result. A failure is tried again after ``RETRY_SEC``."""
+    and gives back what there is, which is None until the first result. A failure is tried again after ``RETRY_SEC``, and
+    an answer with a hole in it after ``PARTIAL_TTL_SEC``."""
 
     def __init__(self, work, ttl: float) -> None:
         self._work, self._ttl = work, ttl
@@ -80,7 +87,7 @@ class Kept:
     def _stale(self) -> bool:
         if self._failed_at is not None and time.time() - self._failed_at < RETRY_SEC:
             return False
-        return self.as_of is None or time.time() - self.as_of > self._ttl
+        return self.as_of is None or time.time() - self.as_of > (min(self._ttl, PARTIAL_TTL_SEC) if _has_hole(self.value) else self._ttl)
 
     def peek(self) -> Any:
         with self._lock:
@@ -191,7 +198,8 @@ def _baselines() -> dict[str, dict[str, Any]]:
 
 
 def _proofs() -> dict[str, dict[str, Any]]:
-    """"from>to" -> of how many rows how many show a built join in 28 days, and the newest. n is None when the read failed, with why."""
+    """"from>to" -> of how many rows how many show a built join in 28 days, and the newest.
+    since: when the evidence began, if that was inside the 28 days. n is None when the read failed, with why."""
     m = mm.load_map()
     out: dict[str, dict[str, Any]] = {}
     for a, b, _what, state, *proof in m.raw.get("joins") or []:
@@ -201,8 +209,11 @@ def _proofs() -> dict[str, dict[str, Any]]:
         params = {"days": DAYS, "kinds": [f.key for f in m.feeds if f.part == a and f.kind],
                   "organs": list((m.parts.get(b) or {}).get("organs") or [])}
         got = _safe(sql, {k: v for k, v in params.items() if f":{k}" in sql})
-        out[f"{a}>{b}"] = ({"n": int(got[0]["n"]), "total": int(got[0]["total"]), "last": sky._epoch(got[0]["last"])} if got else
-                           {"n": None, "total": None, "last": None,
+        since = sky._epoch(got[0].get("since")) if got else None
+        if since is not None and since < time.time() - (DAYS - 1) * 86400:
+            since = None  # the evidence is as old as the window, so "in 28 days" is true
+        out[f"{a}>{b}"] = ({"n": int(got[0]["n"]), "total": int(got[0]["total"]), "last": sky._epoch(got[0]["last"]), "since": since} if got else
+                           {"n": None, "total": None, "last": None, "since": None,
                             "why": "; ".join(_unreadable(mm.proof_tables(proof[0])).values()) or "the read failed; Hub's log has the reason"})
     return out
 

@@ -216,6 +216,8 @@ def test_the_census_counts_a_service_that_speaks_once():
     got = mm.census(mm.load_map(), [{"organ": "orion-hub", "channel": "orion:chat:history", "n": 900, "first": 1.0},
                                     {"organ": "stranger", "channel": "orion:new:thing", "n": 1, "first": 5.0}])
     assert got["counts"]["stored"] == 901 and got["counts"]["placed"] == 900 and got["services"] == 2
+    said = [{"organ": o, "channel": "orion:x", "n": 1, "first": 1.0} for o in ("recall", "orion-recall", "orion-mesh-guardian:gpu-watch", "operator:claude", "http:anthropic")]
+    assert mm.census(mm.load_map(), said)["services"] == 2  # recall under two names, mesh-guardian; an operator and a model door are no services
     assert got["unmapped"] == [{"what": "stranger on orion:new:thing", "n": 1, "first": 5.0}]
 
 

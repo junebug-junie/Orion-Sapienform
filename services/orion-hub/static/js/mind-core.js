@@ -72,15 +72,18 @@
   }
 
   // How an arrow is drawn, and what is said about it. `seen` is {n, last} from the rows, null before it is read.
+  const MANY = 30; // below this, "every row does" says little: one row of one is also every row
   function joinState(j, seen, now) {
     // `built`: the code is there and the rows were read. An arrow whose rows could not be read has shown nothing, whatever the map says.
     if (j.state === 'not_built') return { solid: false, built: false, says: 'not built' };
     if (j.state === 'unproven') return { solid: false, built: false, says: 'no row shows it' };
     if (!seen) return { solid: false, built: false, says: 'its rows are not read yet' };
-    if (seen.n == null) return { solid: false, built: false, says: 'no row shows it: ' + (seen.why || 'its rows could not be read') };
-    const of = ' of ' + seen.total.toLocaleString() + ' ' + j.proof[0] + ' in 28 days ' + j.proof[1];
+    if (seen.n == null) return { solid: false, built: false, says: 'not known: ' + (seen.why || 'its rows could not be read') };
+    const span = seen.since ? 'since ' + new Date(seen.since * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) + ', when this began to be stored,' : 'in 28 days';
+    if (!seen.total) return { solid: false, built: true, says: 'built, and in 28 days there were no ' + j.proof[0] + ' that could show it' };
+    const of = ' of ' + seen.total.toLocaleString() + ' ' + j.proof[0] + ' ' + span + ' ' + j.proof[1];
     if (!seen.n) return { solid: false, built: true, says: 'built, and 0' + of };
-    const all = seen.n / seen.total >= 0.99 ? '. ' + (seen.n === seen.total ? 'Every' : 'Nearly every') + ' row does. That is how the row is written: it shows that this arrives, not that it changes anything' : '';
+    const all = seen.total >= MANY && seen.n / seen.total >= 0.99 ? '. ' + (seen.n === seen.total ? 'Every' : 'Nearly every') + ' row does. That is how the row is written: it shows that this arrives, not that it changes anything' : '';
     return { solid: true, built: true, says: seen.n.toLocaleString() + of + ', newest ' + ago(now - seen.last) + ' ago' + all };
   }
 

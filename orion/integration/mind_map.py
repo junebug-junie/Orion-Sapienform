@@ -40,7 +40,8 @@ RUNNING, QUIET, WRITER_UNSEEN, NOT_KNOWN, RARE, NEVER, RETIRED, NOT_READ = (
 # What a stored row must show before a join may be called built: name -> (the rows looked at, what the counted ones do, a query).
 # The query gives total (the rows looked at), n (those that show the crossing) and last, over :days days. Each asks a named column or
 # JSON field, never the text of a whole payload. One proof belongs to one join. n over total says how often the row shows it. When every
-# row does, that is how the row is written, and the page says so. :kinds are the "from" part's kinds, :organs the "to" part's organs.
+# row does, that is how the row is written, and the page says so. A proof whose evidence began inside the window also gives since, and
+# counts only rows from then on: an older row could not show it, and would hide an "every row does". :kinds are the "from" part's kinds, :organs the "to" part's organs.
 PROOFS: dict[str, tuple[str, str, str]] = {
     "cabinet_heat_in_arousal": ("changes of arousal", "carry the cabinet's temperature", """
         SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
@@ -52,23 +53,27 @@ PROOFS: dict[str, tuple[str, str, str]] = {
             SELECT 1 FROM jsonb_array_elements_text(e.payload_json->'evidence_refs') r WHERE starts_with(r, 'temporal_self_event:arousal_transition:')) AS hit
           FROM temporal_self_event e WHERE e.source_kind = 'feeling_transition' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
     "need_woke_prime": ("Prime thoughts", "have a need among the reasons that woke them", """
-        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last, min(since) AS since FROM (
           SELECT e.occurred_at, starts_with(coalesce(e.payload_json->>'wake_reason', ''), 'need:') OR (jsonb_typeof(e.payload_json->'wake_also') = 'array' AND EXISTS (
-            SELECT 1 FROM jsonb_array_elements(e.payload_json->'wake_also') a WHERE starts_with(a->>'reason', 'need:'))) AS hit
-          FROM temporal_self_event e WHERE e.source_kind = 'prime_thought' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+            SELECT 1 FROM jsonb_array_elements(e.payload_json->'wake_also') a WHERE starts_with(a->>'reason', 'need:'))) AS hit,
+            min(e.occurred_at) FILTER (WHERE coalesce(e.payload_json->>'wake_reason', e.payload_json->>'wake_also') IS NOT NULL) OVER () AS since
+          FROM temporal_self_event e WHERE e.source_kind = 'prime_thought' AND e.occurred_at > now() - make_interval(days => :days)) x
+        WHERE occurred_at >= since"""),
     "act_with_prime_parent": ("acts of other organs", "have an act of Prime as parent (Prime's act has no shared id, so no replay can show it)", """
         SELECT count(*) AS total, count(p.act_id) AS n, max(c.opened_at) FILTER (WHERE p.act_id IS NOT NULL) AS last
         FROM grammar_acts c LEFT JOIN grammar_acts p ON p.act_id = c.parent_act_id AND p.actor = 'prime'
         WHERE c.actor <> 'prime' AND c.opened_at > now() - make_interval(days => :days)"""),
     "outcome_names_act": ("outcomes in the now", "name a stored act", """
-        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
-          SELECT e.occurred_at, EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = e.payload_json->>'act_id') AS hit
-          FROM temporal_self_event e WHERE e.source_kind = 'action_outcome' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last, min(since) AS since FROM (
+          SELECT occurred_at, hit, min(occurred_at) FILTER (WHERE hit) OVER () AS since FROM (
+            SELECT e.occurred_at, EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = e.payload_json->>'act_id') AS hit
+            FROM temporal_self_event e WHERE e.source_kind = 'action_outcome' AND e.occurred_at > now() - make_interval(days => :days)) y) x
+        WHERE occurred_at >= since"""),
     "reply_is_act": ("reply acts", "share their id with a stored turn", """
         SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(opened_at) FILTER (WHERE hit) AS last FROM (
           SELECT a.opened_at, EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = a.correlation_id) AS hit
           FROM grammar_acts a WHERE a.actor = 'hub.chat_reply' AND a.opened_at > now() - make_interval(days => :days)) x"""),
-    "raised_thought_was_picked": ("raised thoughts", "are the very thought that attention then picked in that turn", """
+    "raised_thought_was_picked": ("picked thoughts", "are the one that attention chose in that turn (a thought that was not picked is not stored, so none is counted)", """
         SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
           SELECT e.occurred_at, e.source_ref IN (
             SELECT s.trace_id FROM attention_salience_trace s JOIN substrate_attention_schema w
@@ -76,9 +81,11 @@ PROOFS: dict[str, tuple[str, str, str]] = {
             WHERE s.created_at > now() - make_interval(days => :days + 1) AND w.created_at > now() - make_interval(days => :days + 1)) AS hit
           FROM temporal_self_event e WHERE e.source_kind = 'attention_loop_raised' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
     "turn_row_has_path": ("chat turns in the now", "have a stored path on the bus", """
-        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last,
+               (SELECT min(segment_started_at) FROM bus_tract) AS since FROM (
           SELECT e.occurred_at, EXISTS (SELECT 1 FROM bus_tract b WHERE b.correlation_id = e.correlation_id) AS hit
-          FROM temporal_self_event e WHERE e.source_kind = 'chat_turn' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+          FROM temporal_self_event e WHERE e.source_kind = 'chat_turn' AND e.occurred_at > now() - make_interval(days => :days)) x
+        WHERE occurred_at >= (SELECT min(segment_started_at) FROM bus_tract)"""),
     "arc_names_now_row": ("stretches of the day", "name a row of the now as evidence", """
         SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(began_at) FILTER (WHERE hit) AS last FROM (
           SELECT a.began_at, jsonb_typeof(a.arc_json->'evidence_refs') = 'array' AND EXISTS (
@@ -90,8 +97,8 @@ PROOFS: dict[str, tuple[str, str, str]] = {
     "claim_became_guess": ("guesses", "come from a claim of the picture", """
         SELECT count(*) AS total, count(*) FILTER (WHERE cardinality(claim_ids) > 0) AS n, max(placed_at) FILTER (WHERE cardinality(claim_ids) > 0) AS last FROM mind_expectation
         WHERE placed_at > now() - make_interval(days => :days)"""),
-    "miss_was_answered": ("answers to a miss", "say something about the picture", """
-        SELECT count(*) AS total, count(*) FILTER (WHERE answer <> 'not_answered') AS n, max(answered_at) FILTER (WHERE answer <> 'not_answered') AS last FROM understanding_miss_answer
+    "miss_was_answered": ("answers to a miss", "changed or dropped the claim", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE answer IN ('changed', 'dropped')) AS n, max(answered_at) FILTER (WHERE answer IN ('changed', 'dropped')) AS last FROM understanding_miss_answer
         WHERE answered_at > now() - make_interval(days => :days)"""),
     "place_row_cited_by_organ": ("cites of Place's rows", "were made by an organ of this part", """
         SELECT count(*) AS total, count(*) FILTER (WHERE u.citing_organ = ANY(:organs)) AS n,
@@ -417,6 +424,15 @@ def feed_status(*, now: float, last: Optional[float], rows_28d: int, gap_p99: Op
 # --------------------------------------------------------------------------- replay
 
 
+def _outside(service: Any) -> bool:
+    """An operator's run or a model door: it speaks on the bus and is no part of the mind."""
+    return str(service or "").strip().lower().startswith("operator:") or is_door(service)
+
+
+def _node(service: Any) -> str:
+    return normalize_node(service).partition(":")[0]  # mesh-guardian:gpu-watch is mesh-guardian
+
+
 def place(m: MindMap, channel: Any, service: Any) -> tuple[str, Optional[str]]:
     """Where one bus step belongs: (part, turn step), or (SHARED | OUTSIDE | UNMAPPED, None).
 
@@ -431,9 +447,9 @@ def place(m: MindMap, channel: Any, service: Any) -> tuple[str, Optional[str]]:
         name = name.rpartition(":")[0]
     if found and found[0] != SHARED:
         return found
-    if str(service or "").strip().lower().startswith("operator:") or is_door(service):
+    if _outside(service):
         return OUTSIDE, None
-    node = normalize_node(service).partition(":")[0]  # mesh-guardian:gpu-watch is mesh-guardian
+    node = _node(service)
     while node:
         if node in m.services:
             return m.services[node]
@@ -513,7 +529,8 @@ def census(m: MindMap, pairs: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     lost: list[dict[str, Any]] = []
     for p in pairs:
         n, part = int(p["n"]), place(m, p.get("channel"), p.get("organ"))[0]
-        services.add(str(p.get("organ") or ""))
+        if not _outside(p.get("organ")):
+            services.add(_node(p.get("organ")))
         where["stored"] += n
         where[part if part in (SHARED, OUTSIDE, UNMAPPED) else "placed"] += n
         if part == UNMAPPED:

@@ -63,8 +63,11 @@ test('an arrow is solid only while a row shows it', () => {
   assert.match(core.joinState(j, { n: 35, total: 35, last: 940 }, 1000).says, /Every row does. That is how the row is written/);
   assert.match(core.joinState(j, { n: 647, total: 649, last: 940 }, 1000).says, /Nearly every row does/);
   assert.equal(core.joinState(j, { n: 0, total: 5, last: null }, 1000).solid, false);
+  assert.doesNotMatch(core.joinState(j, { n: 1, total: 1, last: 940 }, 1000).says, /Every row/); // one row of one says nothing about every row
+  assert.match(core.joinState(j, { n: 257, total: 257, last: 940, since: Date.UTC(2026, 11, 11, 12) / 1000 }, 1000).says, /^257 of 257 acts since 11 December, when this began to be stored, name a turn/);
+  assert.match(core.joinState(j, { n: 0, total: 0, last: null }, 1000).says, /there were no acts that could show it/);
   const unread = core.joinState(j, { n: null, why: 'table x is not in this database' }, 1000);
-  assert.deepEqual(unread, { solid: false, built: false, says: 'no row shows it: table x is not in this database' });
+  assert.deepEqual(unread, { solid: false, built: false, says: 'not known: table x is not in this database' });
   assert.equal(core.joinState(j, null, 1000).solid, false); // nothing was read yet, so nothing was shown yet
   assert.equal(core.joinState({ state: 'unproven' }, null, 0).says, 'no row shows it');
   assert.equal(core.joinState({ state: 'not_built' }, null, 0).solid, false);

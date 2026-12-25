@@ -171,6 +171,18 @@ Review of the two new test files (code review skill, subagent), fixed in the sam
   - Fix: refuse that argv instead of inserting `-e` after `docker`.
   - Evidence: `test_psql_c_utf8_refuses_docker_argv_with_no_env_flag`
 
+## Orion review round 3 (2026-12-25)
+
+- Finding: physical-line stderr filter could slice a quoted field whose next line starts with `WARNING:`.
+  - Fix: parse CSV first; skip only a one-field notice record.
+  - Evidence: `test_psql_rows_keeps_a_multiline_quoted_field_whose_next_line_looks_like_a_warning`
+- Finding: a failed read kept the first 240 characters, so locale noise could hide the real error.
+  - Fix: keep the last 240 characters; GRANT detection still searches the full text.
+  - Evidence: `test_psql_rows_error_keeps_the_tail_when_locale_noise_comes_first`
+- Finding: one short row now marks the whole Postgres source unread.
+  - Fix: left as approved scope (raise, do not skip). `gather_body` records UNREAD. No live organ-id diff was run.
+  - Evidence: `test_gather_short_child_row_is_unread_and_build_does_not_see_none`
+
 ## Restart required
 
 ```text

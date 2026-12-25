@@ -557,22 +557,27 @@ def psql_rows(runner: SqlRunner, sql: str) -> list[dict[str, str]]:
     out, err, code = _psql_csv_text(runner, sql)
     blob = out if err is out else f"{out}\n{err}"
     if code != 0:
-        msg = " ".join(blob.split())[:240] or f"psql exit {code}"
+        collapsed = " ".join(blob.split())
+        # Keep the tail: locale noise can sit in front of the real psql error.
+        msg = (collapsed[-240:] if len(collapsed) > 240 else collapsed) or f"psql exit {code}"
         denied = re.search(r"permission denied for (?:table|relation) (\w+)", blob)
         if denied:  # say exactly what would fix it; never granted from here
             role = getattr(runner, "role", "orion_readonly")
             msg = f"needs GRANT SELECT ON {denied.group(1)} TO {role}; {msg}"
         raise RuntimeError(msg)
-    # Joined runners still mix NOTICE/WARNING into the text: those prefixes are not rows.
-    lines = [ln for ln in out.splitlines() if ln.strip() and not _PSQL_STDERR.match(ln)]
-    if not lines:
-        return []
-    parsed = list(csv.reader(io.StringIO("\n".join(lines))))
+    # Parse CSV first so a quoted field may contain a newline. A joined runner
+    # can still mix NOTICE/WARNING in as one-field records; those are not rows.
+    parsed = [raw for raw in csv.reader(io.StringIO(out)) if raw and any(cell.strip() for cell in raw)]
     if not parsed:
         return []
-    header = parsed[0]
+    header: list[str] | None = None
     rows: list[dict[str, str]] = []
-    for raw in parsed[1:]:
+    for raw in parsed:
+        if len(raw) == 1 and _PSQL_STDERR.match(raw[0]):
+            continue
+        if header is None:
+            header = raw
+            continue
         if len(raw) != len(header):
             clipped = ",".join(raw)[:160] or "(empty)"
             kind = "short" if len(raw) < len(header) else "wide"

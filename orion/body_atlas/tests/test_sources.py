@@ -299,6 +299,30 @@ def test_psql_notices_are_not_rows():
     assert S.psql_rows(Noisy(), "x") == [{"node": "athena", "last_seen": "2026-10-29 20:00:00+00"}]
 
 
+def test_psql_rows_keeps_a_multiline_quoted_field_whose_next_line_looks_like_a_warning():
+    class Quoted:
+        def run(self, sql, flags):
+            return 'note,n\n"hello\nWARNING: still the same field",1\n', 0
+
+    assert S.psql_rows(Quoted(), "x") == [{"note": "hello\nWARNING: still the same field", "n": "1"}]
+
+
+def test_psql_rows_error_keeps_the_tail_when_locale_noise_comes_first():
+    class NoisyFail:
+        def run(self, sql, flags):
+            noise = "perl: warning: Setting locale failed.\n" * 20
+            return noise + "ERROR:  permission denied for table vision_events\n", 3
+
+    try:
+        S.psql_rows(NoisyFail(), "x")
+    except RuntimeError as exc:
+        msg = str(exc)
+        assert "needs GRANT SELECT ON vision_events TO orion_readonly" in msg
+        assert "permission denied for table vision_events" in msg
+    else:
+        raise AssertionError("denied read must raise")
+
+
 def test_psql_rows_raises_on_a_short_row():
     class Short:
         def run(self, sql, flags):

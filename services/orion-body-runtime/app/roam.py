@@ -70,6 +70,7 @@ DEFAULT_ROAM_S = 600        # roam length when the request names none
 # --- what ends a roam -----------------------------------------------------
 FRAME_FRESH_S = 0.5         # a camera frame older than this is not used: the car holds
 BLIND_END_S = 5.0           # ... and after this long with no fresh frame the roam ends camera_blind
+STEER_MAX_AGE_S = 3.0       # a steer asked for longer ago than this is refused: its camera frame is older still
 BUS_LOST_S = 10.0           # the bus unreachable this long: STOP could not arrive, so the roam ends
 LINK_SILENT_S = 1.0         # no Uno telemetry this long: the roam ends link_lost
 ACK_LOST_S = 1.0            # a motor line with no ack this long: the roam ends fault
@@ -1266,8 +1267,8 @@ class RoamDriver:
         else:
             self.publish_status(correlation_id=corr, request_id=rid, accepted=False, refuse_reason=STOPPED_FIRST)
 
-    def _stale(self, requested_at) -> bool:
-        return abs(self.rt.wall() - _utc(requested_at).timestamp()) > REQUEST_MAX_AGE_S
+    def _stale(self, requested_at, limit_s: float = REQUEST_MAX_AGE_S) -> bool:
+        return abs(self.rt.wall() - _utc(requested_at).timestamp()) > limit_s
 
     def handle_operator(self, raw: object) -> Optional[PhysicalBodyOperatorReplyV1]:
         """One PhysicalBodyOperatorRequestV1, on the control loop. Returns the reply it published, or
@@ -1349,6 +1350,8 @@ class RoamDriver:
                 r.intent = (req.intent or "").strip()[:280]
                 r.seg.events.append([self._t_ms(r, now), "intent", r.intent])
                 log(f"roam intent set roam_id={r.roam_id} by={req.chooser} intent={r.intent!r}")
+            elif self._stale(req.requested_at, STEER_MAX_AGE_S):
+                ok, why = False, "request_stale"  # held up on the bus: the steer in force stays as it is
             else:  # steer: the newest replaces the one in force
                 wall = self.rt.wall()
                 r.steer = Steer(bias=float(req.bias), pace=str(req.pace), received_wall=wall,

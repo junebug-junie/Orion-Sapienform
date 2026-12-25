@@ -527,6 +527,18 @@ def test_a_steer_expires_and_the_car_goes_back_to_its_own_reflex(rig):
     assert "steer_expired" in [e[1] for e in rig.rt.roam.run.seg.events]
 
 
+def test_a_steer_held_up_on_the_bus_is_refused_and_the_one_in_force_stays(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.3)
+    base = dict(chooser="planner", roam_id=roam_id, steer_ttl_s=6.0)
+    assert rig.roam_req("steer", bias=-0.5, pace="slow", decision_id="d1", age_s=2.0, **base)["accepted"] is True
+    for age in (3.5, -3.5):
+        late = rig.roam_req("steer", bias=1.0, pace="fast", decision_id="d2", age_s=age, **base)
+        assert late["accepted"] is False and late["refuse_reason"] == "request_stale"
+        assert late["steer"]["decision_id"] == "d1"
+    assert rig.rt.roam.run.seg.decision_ids == ["d1"]
+
+
 def test_a_steer_for_another_roam_is_refused(rig):
     rig.start_roam()
     st = rig.roam_req("steer", chooser="planner", roam_id="roam-gone", bias=0.5, pace="cruise", steer_ttl_s=5)

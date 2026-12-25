@@ -102,7 +102,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 
 ```text
 cd services/orion-body-runtime && PYTHONPATH=<worktree> orion_dev/bin/python -m pytest -p no:cacheprovider tests -q
-  419 passed   (last run with .venv/bin/python)
+  420 passed   (last run with .venv/bin/python)
 cd services/orion-vision-retina && PYTHONPATH=<worktree> .venv/bin/python -m pytest -p no:cacheprovider \
     tests/test_floor_nav.py tests/test_body_ring.py tests/test_body_ring_pin.py tests/test_motion_witness.py \
     tests/test_body_frame_pointer_envelope.py -q
@@ -151,6 +151,9 @@ Added after Orion's round 1 on draft PR #5939 and a second look at this branch:
 - Finding: the waiver line said it takes effect when a pull request merges.
   - Fix: it takes effect only with Juniper's yes to the car-side deploy (same commit as on draft PR #5939).
   - Evidence: `test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge`.
+- Finding: a steer held up on the bus was obeyed for its full 6 s whenever it arrived, and replaced a newer one (found in the second review of the mind side).
+  - Fix: a steer asked for more than 3 s before it arrives is refused (`request_stale`), and the steer in force stays. The Pi and athena clocks must agree to within 3 s; if they do not, every steer is refused and the car roams by reflex.
+  - Evidence: `test_a_steer_held_up_on_the_bus_is_refused_and_the_one_in_force_stays`.
 - Checked: the panel now repeats STOP under one `request_id` until it is answered. Each copy adds one stop line and one reply and changes nothing else. A copy that arrives after Juniper started something new stops that too, which is the safe side.
   - Evidence: `test_a_stop_repeated_under_one_request_id_is_harmless`.
 

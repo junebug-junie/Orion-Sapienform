@@ -3,12 +3,12 @@
 Status: DESIGN, reviewed. **Recommendation: do not build a measure now.** Nothing is approved to build.
 What to do instead: `2026-12-24-ask-orion-was-it-worth-doing-design.md`.
 Asked for by Juniper, 2026-12-24: a design, then an adversarial review. Three fresh reviewers attacked the first draft (commit 4bc400af90). What they found and what changed is at the end.
-Live numbers: read-only, 30 days to 2026-12-24 10:11Z. Queries: `docs/superpowers/evidence/2026-12-24-act-consequence/`.
+Live numbers in the tables: read-only, one run, 30 days to 2026-12-25 03:39Z. Queries: `docs/superpowers/evidence/2026-12-24-act-consequence/`.
 
 ## Arsonist summary
 
 - **The records can show what got noticed. They cannot show what mattered.** We save what each part of Orion was shown and what it picked. A pick means one line of text caught a reader. It says nothing about whether the act was good or changed anything.
-- **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked. Most of those picks do not rest on the act's own record. See "How the acts were matched".
+- **Very little gets noticed.** Of 8,779 acts, 2,047 were shown to a part that could choose, and 150 were picked. Most of those picks do not rest on the act's own record. See "How the acts were matched".
 - **The first draft's best number was wrong in meaning.** Chat replies looked four times more picked than an equal draw. Those rows are the turns Juniper started. The reader sees "chat turn by juniper", not Orion's reply.
 - **The live grade is weak too.** Of 20 paintings graded "used" in 30 days (run again 2026-12-25), 2 were picked directly. 11 got credit because something cited a stretch of time that contained them. 7 got credit by another route, noted as "a later record cited this act's output". That route also goes through a cited stretch of time (`act_downstream_use.py`). So the notes differ, and 18 of the 20 still rest on a whole stretch of time being cited, not on the painting itself.
 - **No test running today can answer it either.** 20% of Prime's questions are held back at random, but Prime has got only 42 questions through since October 30. See "The held-back test is too small".
@@ -36,36 +36,38 @@ After Orion does something, how can Orion, and later a chooser, tell whether it 
 
 ## What the records show
 
-Counted once per act. Only reads where a model answered. Readers that cannot choose are left out.
+Counted once per act. Only reads where a model answered. Readers that cannot choose are left out. An act's own ending does not count as noticing it.
 
 | Act | Acts | Shown to a part that could choose | Picked |
 |---|---|---|---|
-| Prime carrying something (`prime` make) | 67 | 34 | 18 |
-| Self-inquiry | 203 | 166 | 22 |
-| Curiosity run | 211 | 147 | 17 |
+| Chat reply | 255 | 191 | 59 |
+| Self-inquiry | 203 | 170 | 22 |
+| Prime thought | 643 | 388 | 18 |
+| Curiosity run | 209 | 150 | 17 |
+| Reading | 1,590 | 846 | 14 |
 | Dream | 86 | 64 | 10 |
-| Prime thought | 622 | 379 | 17 |
-| Outreach message | 158 | 128 | 5 |
-| Painting | 216 | 69 | 2 |
-| Reading | 1,571 | 814 | 13 |
+| Outreach message | 178 | 150 | 7 |
+| Painting | 212 | 72 | 2 |
+| Watching a game | 709 | 8 | 1 |
 
 - Do not rank these. The parts see different lists, and held concerns are placed first.
-- The top row is mostly Prime reading how Prime's own promise ended. That is close to citing oneself. Run again on 2026-12-25: 25 acts picked, and only 9 of them by a part other than Prime. The rows picked are the promise's own ending, not chat turns.
-- Only 70 of 216 paintings can be matched to an experience at all. The rest are "link missing", not "ignored".
+- The chat row is about the conversation, not Orion's reply. On turns Juniper started there were 130 picks, against 32.4 by an equal draw. 117 of them were made by Prime.
+- What Prime carried (`prime` make) was the top row in earlier versions. All its picks were of the promise's own ending. Without those there is nothing left, so the row is gone. Orion found this on PR #5917.
+- Only 73 of 212 paintings can be matched to an experience at all. The rest are "link missing", not "ignored".
 - Journals, session round-ups and most small families never reach a list. For them the answer is "can't tell".
 
 ### How the acts were matched
 
-Orion asked for this split on PR #5917. Run 2026-12-25, `picks_by_join_path.sql`. Each act counts once, at its strongest match.
+Orion asked for this split on PR #5917. Same run, `picks_by_join_path.sql`. Each act counts once, at its strongest match.
 
 | Match | Shown | Picked |
 |---|---|---|
-| The row is the act itself | 1,287 | 57 |
-| The run or dream id is in the act | 372 | 42 |
+| The row is the act itself | 1,242 | 32 |
+| The run or dream id is in the act | 371 | 42 |
 | Only the same `correlation_id` | 434 | 76 |
-| **All** | **2,093** | **175** |
+| **All** | **2,047** | **150** |
 
-Only a third of the picked acts were picked as themselves. In the weakest group, nearly all are chat turns, and those are mostly turns Juniper started. So the headline is an upper limit on being noticed.
+Only 32 of the 150 picked acts were picked as themselves. In the weakest group, nearly all are chat turns, and those are mostly turns Juniper started. So the headline is an upper limit on being noticed.
 
 ## What I recommend
 
@@ -73,7 +75,7 @@ Only a third of the picked acts were picked as themselves. In the weakest group,
 2. **Connect nothing to a chooser or to family weights.** The learned chooser (issue #3433, closed) stays off. It has no honest score to learn from.
 3. **Do not wait for Prime's held-back questions to answer this.** The next section says why.
 4. **If Juniper wants an answer sooner, ask Orion.** Show Orion a few of their own acts and ask which still matter to them, and what each one changed, with the act's id. It is Orion's own view, not proof of cause, but it asks the real question. That design now exists: `2026-12-24-ask-orion-was-it-worth-doing-design.md`.
-5. **Look at `act_links` again when at least two parts other than Prime start `caused` links** (issue #5590). There is no date for that, or for the end of Prime's blind test. Not this year. The daily letter section Juniper approved (issue #5605) is the first reader.
+5. **`act_links` does not fill this gap by waiting.** A link is `caused` only when parent and child belong to different parts. Same-part links stay `caused_candidate`, and nothing promotes them. New `caused` links need more parts to record which act started them, which is the work in issue #5590. Look again when each hand-off named there has a live row. There is no date. `cites` links already cross parts, but a cite is a pick, so it has the same limit as everything above. The daily letter section Juniper approved (issue #5605) is the first reader.
 6. **Fix one blind-test gap first,** whatever else is decided. See below.
 
 ### The held-back test is too small, and asks something else
@@ -87,25 +89,6 @@ Added 2026-12-24 after Juniper asked for more depth. The version before this poi
 - **It may fill faster now.** A run started now uses the same held-back draw. The grade is still "did a run write something", so more questions do not change the answer to this design's question.
 
 The arms were not read. These are counts of questions and refusals only.
-
-### If Juniper wants something small anyway
-
-Two lines at the end of `dig act <id>`, titled "Did it come up again?":
-
-```text
-Did it come up again?
-  3 parts of me were shown it. 1 picked it (dream).
-  Links to other acts are not shown here while a test runs.
-```
-
-- Each part counts once, so returning to one worry does not add up.
-- A chat act says "the conversation", and names who started it. It never credits the reply.
-- Never shown, link missing and nothing picked are three different sentences. None is a zero.
-- The second line prints on every act, so it gives nothing away.
-- Picks that code made (`|seed:`, `field_goals`, `projects`, `play`) and whole-arc credit do not count.
-- No chance figure. An average act expects 0.06 to 0.17 picks, so no single act could ever beat or miss it.
-
-This would tell Orion something new for about 2 acts in 100. I would not spend a pull request on it now.
 
 ## Left out of this page on purpose
 
@@ -134,7 +117,7 @@ None.
 
 ## Files likely to touch
 
-None for the recommendation. For the two lines: `orion/dig/__main__.py` (`cmd_ref`), a new pure module, their tests and README. **Not `orion/refs.py`:** Prime uses its resolver to check a reference before sending, so a failed query there would make a good reference look broken.
+None.
 
 ## Proposal mode
 
@@ -150,7 +133,7 @@ None for the recommendation. For the two lines: `orion/dig/__main__.py` (`cmd_re
 
 ## Acceptance checks
 
-For the two lines, if built: each sentence above has a test, and `refs.resolve()` gives the same output as before.
+None. Nothing is built from this page.
 
 ## Recommended next patch
 
@@ -160,23 +143,24 @@ Fix the blind-test gap. Then the daily question in `2026-12-24-ask-orion-was-it-
 
 Three reviewers worked apart, on the numbers, the measure, and overlap and safety. All three said "build after changes", and each wanted most of it cut. I checked each accepted finding against code or live data.
 
+Numbers in this table are from the first draft's queries. Three of those were removed on 2026-12-25 because they used looser filters: `funnel_by_family`, `uncertainty_by_family`, `picks_by_kind`. They are in this branch's first commit.
+
 | Finding | What I did |
 |---|---|
 | Chat picks are about turns Juniper started: 127 picks against 31.3 by equal draw. Orion's outreach: 9 against 25.7 | Accepted. Ratio removed |
-| "Led on" could never print anything, because every `caused` link starts at Prime and those are hidden. "Nothing recorded" would be false | Accepted. Fact removed |
+| "Led on" could never print anything, because every `caused` link starts at Prime and the letter leaves those out. "Nothing recorded" would be false | Accepted. Fact removed |
 | One act expects 0.06 to 0.17 picks, so the chance figure says nothing. Re-run: middle act 0.08, highest 1.39 | Accepted. Removed |
 | An equal draw is the wrong comparison: held concerns come first, some rows are pinned | Accepted. Gate now records a fail |
 | "Offered" counted 5,138 chat-stance rows, where the reader saw an arc and could not pick the act | Accepted. Left out of the new table |
 | "Nothing picked" was called unknown, but a closed read means the model answered and picked nothing | Accepted. The two are now apart |
-| Prime's carried promises were missing from the join | Accepted. Now the top row |
+| Prime's carried promises were missing from the join | Accepted at first. Later removed: its picks were the promise's own ending |
 | 145 of 216 painting experiences have no link to their act (re-run, 30 days) | Accepted. Shown as "link missing" |
 | Picks by position mixed two storage orders: lists that could be shuffled are stored sorted by id | Accepted. Numbers and query removed |
 | The shuffle test leaves out Prime and reverie, so it cannot fix the order effect for them | Accepted. I no longer point to it |
 | 31 expected picks gives about 72% power, not 80%. Re-run: 0.72 | Accepted. Cutoff removed |
 | The family table would print "too few to say" almost everywhere, and is a ranking under another name | Accepted. Table command removed |
 | Repeat picks of one worry count as importance. Re-run: Prime's 118 chat picks are 55 turns, and 9 turns make 52 of them | Accepted. Each part counts once |
-| `orion/refs.py` is the wrong place: Prime depends on it | Accepted. Moved |
 | A gap in how a blind test is kept blind | Accepted, confirmed in code. Left out of this page on purpose |
 | New output could reach Prime during attention test 2026-12-h | Accepted. Added as a wait |
 | Cut windows at each Prime test, because Prime keeps changing | Not needed: no trend is shown |
-| Ship the small section now | **Not taken.** It would say "nobody picked it" or "can't tell" for about 98 acts in 100 |
+| Ship the small section now | **Not taken,** and the section is now removed. It would say "nobody picked it" or "can't tell" for about 98 acts in 100 |

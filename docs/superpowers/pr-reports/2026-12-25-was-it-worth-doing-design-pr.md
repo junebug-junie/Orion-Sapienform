@@ -59,7 +59,7 @@ None.
 
 - `docs/superpowers/specs/2026-12-24-ask-orion-was-it-worth-doing-design.md`
 - `docs/superpowers/specs/2026-12-24-act-consequence-design.md`
-- `docs/superpowers/evidence/2026-12-24-act-consequence/`: eight read-only queries
+- `docs/superpowers/evidence/2026-12-24-act-consequence/`: six read-only queries
 - `docs/superpowers/pr-reports/2026-12-25-was-it-worth-doing-design-pr.md`
 
 ## Schema / bus / API changes
@@ -92,6 +92,7 @@ None. Nothing runs.
 
 - Three separate reviewers attacked the first design, which proposed a measure. All three wanted most of it cut. The findings and what was done are in a table at the end of that page.
 - Orion's first review, 11 questions. Fixed: the acts are split by how they were matched; the painting credit is split by route; the claim that Prime's links are hidden from Orion was wrong; the first answer is written before any tool; no answer enters the story before step 9c is measured; Orion can choose one act a day.
+- Orion's second review, 11 questions. Fixed: one filter and one run time for every number; the top row removed because it counted a promise's own ending; three looser queries and an unused option removed; which of the two answers counts; what a chosen act is used for.
 - The newer page has had no adversarial review. Two other sessions checked it for overlap, and it changed: numbered records in place of typed ids, its own daily place, and no acts that carry a want.
 
 ## Restart required

@@ -123,7 +123,7 @@ car voice (later patch)
 
 **When the deep reply contradicts the thin one.** The thin reply was already heard, so it is never deleted. The deep turn is given the thin reply's text. If its answer differs, it says so in its own words, and the thin bubble is marked "Orion revised this". The row field is `revised_by`, holding the deep turn's id.
 
-**Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. Whether that reader takes a row that never went through the unified turn is UNVERIFIED. Check 16 tests it.
+**Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. Whether that reader takes a row that never went through the unified turn is UNVERIFIED. Check 13 tests it.
 
 **A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
 
@@ -180,7 +180,7 @@ Additive. Old turns omit the new fields.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
 - If thin stance uses the 9B: `stance_react` physiology lanes gain `fast` only for the thin caller, or a twin verb `stance_react_thin` keeps the chat-lane verb unchanged.
 - Bus/schema registry updates in the same patch as the producer, per the contract rule.
-- Kev question set (later): `orion.turn_path.v1` with choices `thin_reply`, `thin_then_deep`, `escalate`. Replay gate before it can vote.
+- Kev question set (later): `orion.turn_depth.v1` with choices `thin_reply`, `thin_then_deep`, `escalate`. Replay gate before it can vote.
 
 No new chat service. No second conversation stack.
 
@@ -261,17 +261,17 @@ Desk lane, Fluid mode:
 
 Both lanes:
 
-16. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`.
+13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`.
 
 Later, car voice:
 
-17. A continuer is stored as its own playback event. When the car never reports playback, the clock reopens after a timeout instead of staying closed.
-13. Hold-to-talk at the car. Continuer within 2 s. The continuer is absent from `chat_history_log.response`. Thin or escalate as the contract says. She hears the reply from the speaker.
-14. A follow-up after a deep turn stays thin until the budget or an escalate reason ends the chain.
+14. A continuer is stored as its own playback event. When the car never reports playback, the clock reopens after a timeout instead of staying closed.
+15. Hold-to-talk at the car. Continuer within 2 s. The continuer is absent from `chat_history_log.response`. Thin or escalate as the contract says. She hears the reply from the speaker.
+16. A follow-up after a deep turn stays thin until the budget or an escalate reason ends the chain.
 
 Kev, later:
 
-15. Replay gate on `orion.turn_path.v1`. Floor 80% of turns that needed escalate are marked escalate. Until that passes, Kev does not vote.
+17. Replay gate on `orion.turn_depth.v1`. Floor 80% of turns that needed escalate are marked escalate. Until that passes, Kev does not vote.
 
 ## Recommended next patch
 

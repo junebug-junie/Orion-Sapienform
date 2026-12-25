@@ -1,0 +1,94 @@
+"""experience.py: the one-roam summary. Every number is worked out by hand from the rows below."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+from orion.embodiment.roam.experience import roam_label, roam_summary
+
+T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+
+def seg(n, *, dur=20, share=1.0, shift=10.0, stuck=0, escapes=0, ended=None, **over):
+    row = dict(segment_id=f"seg-{n}", roam_id="roam-1", lease_id="window:juniper:1", seq_no=n, started_by="orion",
+               intent="find the door", why="I want to see the hall", correlation_id="c1",
+               started_at=T0 + timedelta(seconds=20 * n), ended_at=T0 + timedelta(seconds=20 * n + dur),
+               trace=[[0, 150, 150, 80, 10, 0], [250, 150, 150, 40, 10, 0], [500, 150, 150, 40, 10, 0]], events=[],
+               driven_share=share, shift_px_total=shift, stuck_count=stuck, escapes=escapes,
+               roam_ended_reason=ended)
+    row.update(over)
+    return row
+
+
+def dec(n, *, by="kev", chosen="left", outcome="chose", place="p1", new=False, things=("door",)):
+    return dict(decision_id=f"d{n}", roam_id="roam-1", decided_at=(T0 + timedelta(seconds=3 * n)).isoformat(),
+                chosen_by=by, chosen=chosen if by == "kev" else None, outcome=outcome, place_id=place,
+                place_is_new=new,
+                options=[{"option_id": "left", "summary": "x", "things": list(things)},
+                         {"option_id": "hold", "summary": "y", "things": []}])
+
+
+def test_summary_of_three_segments_and_four_decisions():
+    segments = [seg(1, share=0.5, shift=20.5, stuck=1, escapes=1), seg(0),
+                seg(2, dur=10, share=0.0, shift=0.0, ended="stuck", stuck=2, escapes=2)]
+    decisions = [dec(1, new=True), dec(2, chosen="ahead", things=("chair", "door")),
+                 dec(3, by="reflex_only", outcome="kev_down", place=None, things=()),
+                 dec(4, place="p2", new=True, things=("plant",))]
+    s = roam_summary(segments, decisions)
+    assert s["roam_id"] == "roam-1" and s["started_by"] == "orion" and s["intent"] == "find the door"
+    assert s["segment_ids"] == ["seg-0", "seg-1", "seg-2"] and s["segments_missing"] == 0
+    assert s["decision_ids"] == ["d1", "d2", "d3", "d4"]
+    # First start T0, last end T0 + 40 + 10.
+    assert s["duration_s"] == 50.0
+    # Driven: 20*1.0 + 20*0.5 + 10*0.0 = 30 s of 50 s.
+    assert s["driven_share"] == 0.6
+    assert s["shift_px_total"] == 30.5 and s["stuck_count"] == 3 and s["escapes"] == 3
+    # Each trace: 0.25 s at 0.8 then 0.25 s at 0.4 -> mean 0.6.
+    assert s["free_ahead_mean"] == 0.6
+    assert s["ended_reason"] == "stuck"
+    assert s["kev_choices"] == {"left": 2, "ahead": 1} and s["reflex_only"] == {"kev_down": 1}
+    assert s["places_new"] == ["p1", "p2"] and s["places_known"] == []
+    assert s["things_seen"] == ["door", "chair", "plant"]
+    label = roam_label(s)
+    assert label == ("I chose to roam for 50 s (find the door); motors on 60% of the time, camera shift 30.5 px; "
+                     "stuck 3 times, 3 escapes; 4 looks, 3 chosen by Kev; 2 new places, 0 known; "
+                     "saw door, chair, plant; ended: stuck")
+    assert "moved" not in label and "drove" not in label
+
+
+def test_a_place_seen_before_is_known_not_new():
+    s = roam_summary([seg(0, ended="time_up")], [dec(1, place="p9", new=False), dec(2, place="p9", new=False)])
+    assert s["places_new"] == [] and s["places_known"] == ["p9"]
+
+
+def test_a_roam_with_no_decisions_says_so_and_invents_nothing():
+    s = roam_summary([seg(0, ended="rc_takeover", started_by="juniper", why=None)], [])
+    assert s["decision_ids"] == [] and s["kev_choices"] == {} and s["things_seen"] == [] and s["places_new"] == []
+    label = roam_label(s)
+    assert label.startswith("Juniper started a roam of my car for 20 s (find the door)")
+    assert "the planner stored no looks" in label and label.endswith("ended: rc takeover")
+
+
+def test_a_missing_segment_is_counted_and_a_missing_end_is_said():
+    s = roam_summary([seg(0), seg(2)], [])
+    assert s["segments_missing"] == 1 and s["ended_reason"] is None
+    assert roam_label(s).endswith("no end recorded")
+
+
+def test_every_intent_wording_is_kept_in_order():
+    s = roam_summary([seg(0), seg(1, intent="go back to Juniper", ended="stopped_by_orion")], [])
+    assert s["intent"] == "find the door" and s["intents"] == ["find the door", "go back to Juniper"]
+
+
+def test_rows_from_the_database_as_json_text_work_too():
+    row = seg(0, ended="time_up")
+    row["trace"], row["events"] = json.dumps(row["trace"]), json.dumps(row["events"])
+    row["started_at"], row["ended_at"] = row["started_at"].isoformat(), row["ended_at"].isoformat()
+    d = dec(1)
+    d["options"] = json.dumps(d["options"])
+    s = roam_summary([row], [d])
+    assert s["duration_s"] == 20.0 and s["free_ahead_mean"] == 0.6 and s["things_seen"] == ["door"]
+
+
+def test_no_segments_is_no_summary():
+    assert roam_summary([], [dec(1)]) is None

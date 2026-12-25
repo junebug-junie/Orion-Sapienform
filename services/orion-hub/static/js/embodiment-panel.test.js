@@ -199,6 +199,10 @@ test("Kev's choice and a reflex-only step read differently", () => {
   assert.equal(P.decisionWords(kev, NOW).head, '5 s ago: Kev chose left (70% sure). Steer sent: a little left, pace cruise.');
   const reflex = {decided_at: iso(5), chosen_by: 'reflex_only', outcome: 'vision_down'};
   assert.deepEqual(P.decisionWords(reflex, NOW), {tone: 'warn', head: '5 s ago: reflex only, because the vision models did not answer. No steer was sent.'});
+  assert.match(P.decisionWords({...reflex, outcome: 'intent_changed'}, NOW).head, /because the intent changed while it was looking\. No steer/);
+  assert.match(P.decisionWords({...reflex, outcome: 'frame_too_old'}, NOW).head, /because the camera frame was too old to steer by\. No steer/);
+  assert.deepEqual(P.decisionWords({...kev, bias: null, pace: null, outcome: 'steer_unconfirmed'}, NOW),
+    {tone: 'warn', head: '5 s ago: Kev chose left (70% sure). The bus did not confirm the steer, so it may not have reached the car.'});
   assert.equal(P.optionWords({option_id: 'ahead', summary: 'the hall', free: 0.4, novelty: null, things: ['chair'], holds_target: true}, kev),
     'ahead: the hall · free floor 40% · new-ness not scored · sees chair · has the thing the roam is looking for · chance 30%');
 });

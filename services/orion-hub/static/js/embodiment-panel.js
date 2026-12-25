@@ -55,6 +55,7 @@
   const PLANNER_WORDS = {
     no_frame: 'it got no camera frame', vision_down: 'the vision models did not answer',
     kev_down: 'Kev did not answer', stale_roam: 'the roam had already changed', chose: 'Kev chose',
+    intent_changed: 'the intent changed while it was looking', frame_too_old: 'the camera frame was too old to steer by',
   };
   const OPTION_WORDS = {left: 'left', ahead: 'ahead', right: 'right', turn_around: 'turn around', hold: 'hold'};
   const JOG_KINDS = [
@@ -374,8 +375,9 @@
     const when = ageWords(ageOf(d.decided_at, nowMs));
     if (d.chosen_by !== 'kev') return {tone: 'warn', head: when + ': reflex only, because ' + (PLANNER_WORDS[d.outcome] || d.outcome) + '. No steer was sent.'};
     const odds = d.probabilities && num(d.probabilities[d.chosen]) ? ' (' + Math.round(d.probabilities[d.chosen] * 100) + '% sure)' : '';
-    const steer = num(d.bias) ? 'Steer sent: ' + leanWords(d.bias) + ', pace ' + (d.pace || 'not given') : 'No steer was sent';
-    return {tone: 'good', head: when + ': Kev chose ' + (OPTION_WORDS[d.chosen] || d.chosen) + odds + '. ' + steer + '.'};
+    const steer = num(d.bias) ? 'Steer sent: ' + leanWords(d.bias) + ', pace ' + (d.pace || 'not given')
+      : d.outcome === 'steer_unconfirmed' ? 'The bus did not confirm the steer, so it may not have reached the car' : 'No steer was sent';
+    return {tone: d.outcome === 'steer_unconfirmed' ? 'warn' : 'good', head: when + ': Kev chose ' + (OPTION_WORDS[d.chosen] || d.chosen) + odds + '. ' + steer + '.'};
   }
 
   function optionWords(o, d) {

@@ -2,9 +2,10 @@
 
 Spec: docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md
 
-Every model here rides a NEW channel. PhysicalBodyStateV1 and
-PhysicalBodyOutcomeV1 are not changed, because their readers use
-extra="forbid" and would drop every row until rebuilt.
+Every model here rides a NEW channel. PhysicalBodyStateV1 is not changed,
+because its readers use extra="forbid" and would drop every row until
+rebuilt. PhysicalBodyOutcomeV1 has one new optional field, labelled_at. The Pi
+sends it only on a label, so orion-sql-writer is rebuilt before the Pi.
 
 Three rules these shapes keep:
 

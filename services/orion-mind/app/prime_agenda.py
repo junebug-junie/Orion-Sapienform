@@ -26,6 +26,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.exploration import commission_work
 from orion.exploration.commission_look import LookAnswerV1, plan_request, result_of
@@ -145,6 +146,7 @@ class AgendaSide:
         self._thought_thread: Optional[str] = None                    # the thread that started the thought under way
         self._looks_waited: dict[str, CommissionedLookV1] = {}
         self._work_tried_at: Optional[datetime] = None
+        self._work_unconfirmed = False                                # the last work asked for was sent, and no answer said that it started
         self._agenda_acts_closed: set[str] = set()
         self._accepts_done: set[str] = set()
         self._accepts_tried_at: Optional[datetime] = None
@@ -538,16 +540,20 @@ class AgendaSide:
             request = CommissionRequestV1.model_validate(work.model_dump(include=set(CommissionRequestV1.model_fields)))
             try:
                 status, why = commission_work.result_of(await self._run_verb(commission_work.plan_request(request, act_id=act.act_id)))
+            except RpcPublishedToNobody:
+                status, why = "refused", "no cortex worker is listening, so nothing was sent"
             except Exception as exc:  # noqa: BLE001 -- no answer is not a no: the run may exist, and ``_hear_work`` asks for it
                 status, why = "outcome_unknown", f"{type(exc).__name__}: {' '.join(str(exc).split())[:160]}"
         else:
             status, why = "refused", "the agenda could not be saved, so nothing was sent"
         logger.info("prime_commission_work request=%s ask=%s thread=%s cortex=%s why=%s", rid, work.ask, work.thread_id, status, why or "-")
         self._work_tried_at = None      # the next tick asks how it stands
+        self._work_unconfirmed = status == "outcome_unknown"
         if status != "refused":
             return None
         why = why or "no reason was given"
-        self.agenda = end_work(self.agenda, rid, "refused", why, self.clock())
+        # The thought that asked is told right here ("my move was not sent"), so the next frame does not tell it a second time.
+        self.agenda = end_work(self.agenda, rid, "refused", why, self.clock(), seen=True)
         await self._save_agenda()
         return f"the {what} was refused: {why}"
 

@@ -60,6 +60,41 @@ def test_what_would_make_it_false_speaks_in_words_too():
         read_look(look(claim="O1 joins them"), page())
 
 
+def test_a_records_own_words_are_never_read_as_a_cite():
+    """"R33" in an option's words is the name of a rule, and "R1" in a record's words is the name of a model."""
+    p = page()
+    p.options[0].words, p.options[1].words, p.records[1].words = "Lane rule R33 refused it", "room O2 fell and DeepSeek R1 was slow", "DeepSeek R1 was slow"
+    claim, false_if, _ = read_look(look(claim="They share R2.", would_be_false_if="O1 or O2 or R2 says no"), p)
+    assert claim == "They share “DeepSeek R1 was slow”."
+    assert false_if == "“Lane rule R33 refused it” or “room O2 fell and DeepSeek R1 was slow” or “DeepSeek R1 was slow” says no"
+    # The model is shown that claim again and copies it. The quote stays, and a number beside it is still checked.
+    assert read_look(look(claim=claim, would_be_false_if=false_if), p)[:2] == (claim, false_if)
+    with pytest.raises(Unusable, match="cites R7"):
+        read_look(look(claim=claim + " As R7 shows."), p)
+    with pytest.raises(Unusable, match="cites R33"):
+        read_look(look(claim="They share “Lane rule R33”."), p)     # not a quote code made
+
+
+TEMPLATES = ["one sentence: what these findings would mean together, as you see it now", "One sentence: what these findings would mean...",
+             "at most 3 sentences: what the records show", "At most 3 sentences: what the records show. They show nothing."]
+
+
+@pytest.mark.parametrize("said", ["...", "N/A", "none", "-", "R1", *TEMPLATES])
+def test_a_placeholder_or_the_template_is_no_claim(said):
+    why = "repeats the template" if said in TEMPLATES else "has no sentence in it"
+    for call in (lambda: read_look(look(claim=said), page()), lambda: read_look(look(would_be_false_if=said), page()), lambda: answer(end(claim=said))):
+        with pytest.raises(Unusable, match=why):
+            call()
+
+
+def test_unclear_needs_something_open_in_words_and_an_honest_unclear_is_an_answer():
+    for open_ in (["..."], ["N/A", "what is still not known, one short sentence each, at most 4"]):
+        with pytest.raises(Unusable, match="unclear says what is still open"):
+            answer(end(verdict="unclear", still_open=open_))
+    got = answer(end(verdict="unclear", claim="It is unclear.", still_open=["...", "who wrote it"], question_for_curiosity="one question worth a longer look of its own, or null"))
+    assert (got.verdict, got.claim, got.still_open, got.curiosity_question) == ("unclear", "It is unclear.", ["who wrote it"], None)
+
+
 def test_an_answer_gives_refs_back_and_the_text_names_records_by_their_words():
     got = answer(end(against=["R2"], question_for_curiosity="null"))
     assert (got.refs_for, got.refs_against, got.opened, got.curiosity_question) == (["turn:1"], ["turn:2"], 2, None)

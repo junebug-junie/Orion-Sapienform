@@ -9,10 +9,12 @@ from datetime import timedelta
 
 import pytest
 
+from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.exploration import commission_work as cw
+from orion.orion_day.whole_self import build_prime_day
 from orion.schemas.agenda import PRIME_AGENDA_KEY
-from test_prime_agenda_loop import IDLE, T0, TWO, CortexBus, acts, made, notes, saved, shown_start, tick
+from test_prime_agenda_loop import IDLE, T0, TWO, CortexBus, acts, finding, made, notes, saved, shown_start, tick
 
 ON = {"PRIME_INVESTIGATIONS_ENABLED": True, "PRIME_REVIEW_REQUESTS_ENABLED": True}
 ANSWER = {"kind": "investigation", "verdict": "not_connected", "claim": "They only share a day.", "refs_for": [], "refs_against": ["rec:x"],
@@ -24,11 +26,14 @@ class WorkBus(CortexBus):
 
     def __init__(self):
         super().__init__()
-        self.runs, self.no, self.saved_first = {}, None, None
+        self.runs, self.no, self.saved_first, self.nobody = {}, None, None, False
 
     async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec, require_listener=False):
         if not channel.startswith("orion:cortex:"):
             return await super().rpc_request(channel, envelope, reply_channel=reply_channel, timeout_sec=timeout_sec)
+        if self.nobody:
+            assert require_listener
+            raise RpcPublishedToNobody("no listener on the channel: request published to nobody")
         self.verb_runs += 1
         self.sent.append(envelope)
 
@@ -75,6 +80,57 @@ def then_quiet(rt):
     rt.llm.on_call, rt.llm.answer = None, IDLE
 
 
+def day(rt):
+    """What the day record says Prime did in the first thought, from the acts as the ledger would keep them."""
+    rows = {}
+    for kind, a in rt.bus.acts():
+        row = rows.setdefault(a["act_id"], {**{k: a.get(k) for k in ("act_id", "verb", "object_ref", "parent_act_id")}, "outcome_note": None, "opened_at": T0, "closed_at": None})
+        if kind == "act_closed" and row["closed_at"] is None:
+            row |= {"outcome_note": a["outcome"]["note"], "closed_at": T0}
+    return build_prime_day(list(rows.values()), []).thoughts[0].did
+
+
+SAID = {"investigate": "I asked for one of my threads to be investigated.", "request_review": "I asked my replicant to review a finding."}
+
+
+@pytest.mark.parametrize("kind", SAID)
+def test_nobody_listening_is_a_plain_refusal(kind):
+    rt = world(kind)
+    rt.bus.nobody = True
+    tick(rt)
+    [w] = saved(rt).work
+    assert (w.state, w.reason) == ("refused", "no cortex worker is listening, so nothing was sent")
+    assert "move refused" in notes(rt)[0] and SAID[kind] not in (day(rt) or "")
+    then_quiet(rt)
+    rt.bus.nobody = False
+    tick(rt, 30)
+    assert rt.bus.verb_runs == 0 and rt.work_reads == [] and SAID[kind] not in (day(rt) or "")
+
+
+@pytest.mark.parametrize("kind", SAID)
+def test_the_day_record_says_it_was_asked_for_only_when_it_started(kind):
+    rt = world(kind)
+    tick(rt)
+    assert day(rt) == SAID[kind]        # orion-durable-runs took it
+
+    def lost(rt, **kw):
+        for k, v in kw.items():
+            setattr(rt.bus, k, v)
+        tick(rt)
+        assert "no answer that it started" in notes(rt)[0] and "move refused" not in notes(rt)[0] and day(rt) is None
+        then_quiet(rt)
+        return rt
+    for rt in (lost(world(kind), break_reply=True, no="investigations are switched off"),
+               lost(world(kind), post=lambda *a: (_ for _ in ()).throw(TimeoutError("slow")))):
+        tick(rt, 60)
+        assert saved(rt).work[0].reason == "it never started, and it is not tried again" and day(rt) is None
+    rt = lost(world(kind), break_reply=True)
+    [w] = saved(rt).work
+    rt.bus.runs[w.request_id] |= {"state": "failed", "reason": "2 tries at one step gave no usable answer"}
+    tick(rt, 2)
+    assert day(rt) == SAID[kind]        # it did start, and that was heard later
+
+
 def test_an_investigation_is_saved_sent_followed_and_its_end_starts_one_thought():
     rt = world()
     tick(rt)
@@ -117,6 +173,35 @@ def test_a_refusal_is_kept_with_its_reason_told_and_closes_the_act():
     then_quiet(rt)
     tick(rt, 2)
     assert [a["outcome"]["value"] for k, a in acts(rt) if k == "act_closed"] == [0.0] and rt.work_reads == []
+
+
+def test_a_refusal_is_told_once():
+    rt = world()
+    rt.bus.no = "4 investigations were started in the last 24 hours"
+    tick(rt)
+    assert saved(rt).work[0].seen_at == T0      # the thought that asked was told
+    then_quiet(rt)
+    rt.page["findings"] += [finding("c"), finding("d")]
+    tick(rt, 60)
+    assert len(rt.llm.calls) == 2
+    frame = rt.llm.calls[-1]["user_prompt"]
+    assert frame.count(rt.bus.no) == 1 and "WHAT YOU ASKED ABOUT A THREAD" not in frame
+
+
+def test_the_records_of_the_answer_that_started_the_thought_are_opened_for_its_words():
+    """Older ends wait too. The words of the refs are read before the frame is built, so that read must know which thread started the thought."""
+    rt = world()
+    tick(rt)
+    then_quiet(rt)
+    [w] = rt.agenda.work
+    old = [w.model_copy(update={"request_id": f"x{n}", "thread_id": "another", "state": "failed", "reason": "no answer", "ended_at": T0}) for n in range(4)]
+    rt.agenda = rt.agenda.model_copy(update={"work": [w, *old]})
+    asked = []
+    rt.query_processes = lambda dsn, sql, args: asked.extend(args.get("refs", [])) or []
+    rt.s.PRIME_ATTENTION_SCHEMA_PG_DSN = "postgresql://never-opened"
+    rt.bus.runs[w.request_id] |= {"state": "done", "answer": ANSWER}
+    tick(rt, 30)
+    assert len(notes(rt)) == 2 and "thread:investigation_closed" in notes(rt)[1] and "rec:x" in asked
 
 
 def test_a_lost_reply_and_a_restart_find_the_run_and_start_no_second_one():

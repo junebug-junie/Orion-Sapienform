@@ -31,6 +31,20 @@ def test_an_answer_needs_a_known_stance_and_a_reason():
         assert got is None and said in why
 
 
+@pytest.mark.parametrize("said, why", [("...", "no sentence"), ("N/A", "no sentence"), ("one or two sentences that name the run or the record they rest on", "repeats the template"),
+                                       ("One or two sentences that name the run…", "repeats the template")])
+def test_a_placeholder_or_the_template_is_no_reason(said, why):
+    got, problem = read_review(json.dumps({"stance": "support", "reason": said}))
+    assert got is None and problem.startswith("reason ") and why in problem
+    assert "Your last answer could not be used: reason" in build_prompt(ReviewInputs(now=NOW, question="q", finding="f", runs=[], outcomes={}), problem=problem)
+
+
+def test_an_honest_refusal_is_an_answer_also_in_the_words_of_the_rule():
+    for said in ("My runs say nothing about it.", "curiosity's runs and these records have nothing to say about it"):
+        got, why = read_review(json.dumps({"stance": "refuse", "reason": said}))
+        assert why is None and (got.stance, got.reason) == ("refuse", said)
+
+
 def test_the_fixed_cases_can_tell_agreement_from_judgment():
     assert run(offline("oracle"))["matched"] == 9
     yes = run(offline("always_support"))

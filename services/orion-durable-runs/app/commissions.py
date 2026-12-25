@@ -34,6 +34,7 @@ INVESTIGATIONS_A_DAY = 4
 ENDS_AFTER = timedelta(hours=24)
 DAY = timedelta(hours=24)
 HTTP_SEC = 40.0             # a step may use 10 s of database time, after waiting for another one
+CLOSE_WAIT_SEC = 1.0        # for one GET of reports, however many rows it closes. orion-mind gives the whole answer 4 s (app/prime_loop.py HTTP_TIMEOUT_SEC)
 HUB_SEC = 60.0              # Hub's runs page took up to 44 s live (services/orion-mind/app/prime_loop.py)
 RUNS_DAYS, RUNS_KEPT = 14, 6
 RUN_FIELDS = ("run_id", "started_at", "started_at_iso", "outcome_kind", "status", "focus", "finding_text")
@@ -145,6 +146,7 @@ class Commissions:
                  state_of: Callable[[str], Awaitable[Optional[dict[str, Any]]]], now: Callable[[], datetime]) -> None:
         self.is_on, self.share, self.reads, self._submit, self._state_of, self.now = is_on, share, reads, submit, state_of, now
         self._one = asyncio.Lock()
+        self._closing: dict[str, asyncio.Task[Optional[str]]] = {}      # by run_id: closing the explorer's row of a run that ended without doing it
         self.counts: dict[str, int] = {}
 
     async def ask(self, req: CommissionRequestV1) -> CommissionReceiptV1:
@@ -184,35 +186,51 @@ class Commissions:
         return None
 
     async def reports(self, request_ids: Sequence[str]) -> CommissionReportsV1:
-        found, unknown = [], []
+        found, unknown, close_by = [], [], asyncio.get_running_loop().time() + CLOSE_WAIT_SEC
         for rid in dict.fromkeys(request_ids):
             rows = await self.reads.rows("SELECT * FROM durable_admission_runs WHERE run_id = %(run_id)s", {"run_id": commission_run_id(rid)})
             if not rows:
                 unknown.append(rid)
                 continue
             state = await self._state_of(rows[0]["run_id"]) or {}
-            found.append(await self._report(rows[0], state))
+            found.append(await self._report(rows[0], state, close_by))
         return CommissionReportsV1(reports=found, unknown=unknown)
 
-    async def _report(self, row: dict[str, Any], state: dict[str, Any]) -> CommissionReportV1:
+    async def _report(self, row: dict[str, Any], state: dict[str, Any], close_by: float) -> CommissionReportV1:
         req = CommissionRequestV1.model_validate(row["request"]["brief"]["request"])
         about = {"request_id": req.request_id, "ask": req.ask, "at": row["updated_at"]}
         if not row["terminal"]:
-            return CommissionReportV1(state="running", waits_for=state.get("waits_for"), **about)
+            # A paused run is driven by nobody, so it does not end at its own time either (README, "A paused investigation").
+            return CommissionReportV1(state="running", waits_for="an operator paused it" if row.get("control") == "paused" else state.get("waits_for"), **about)
         if row["terminal"] == "completed" and state.get("answer"):
             return CommissionReportV1(state="done", answer=state["answer"], **about)
         reason = str((state.get("end") or {}).get("reason") or state.get("last_error") or f"the run ended as {row['terminal']}")[:300]
         if req.ask == "investigate" and not state.get("closed") and (state.get("planned") or not state):
             # The driver or an operator ended it, so the run never closed the explorer's row. Until that is done the end is not told: nobody asks again.
-            try:
-                await self.reads.end_work(investigation_work_id(req.request_id), InvestigationEndV1(state="failed", reason=reason))
-            except Final as exc:        # no such row, so nothing is open
-                logger.info("commission_row_not_there run=%s err=%s", row["run_id"], exc)
-            except Wait as exc:
-                logger.warning("commission_row_not_closed run=%s err=%s", row["run_id"], exc)
-                if self.now() < req.asked_at + ENDS_AFTER + CLOSE_GIVE_UP:
-                    return CommissionReportV1(state="running", waits_for=f"it ended, and its record is not closed yet: {exc}"[:300], **about)
+            closing = self._close_row(row["run_id"], req.request_id, reason)
+            if self.now() < req.asked_at + ENDS_AFTER + CLOSE_GIVE_UP:
+                await asyncio.wait({closing}, timeout=max(0.0, close_by - asyncio.get_running_loop().time()))
+                if why := closing.result() if closing.done() else "orion-explorer has not answered yet":
+                    return CommissionReportV1(state="running", waits_for=f"it ended, and its record is not closed yet: {why}"[:300], **about)
+            # Past that time the end is told at once. The last try to close the row goes on by itself.
+            closing.add_done_callback(lambda _: self._closing.pop(row["run_id"], None))
         return CommissionReportV1(state="failed", reason=reason, **about)
+
+    def _close_row(self, run_id: str, request_id: str, reason: str) -> asyncio.Task[Optional[str]]:
+        """The try under way, or a new one when the last one failed. It says why the row is not closed, or None. An explorer that hangs holds only this task."""
+        async def close() -> Optional[str]:
+            try:
+                await self.reads.end_work(investigation_work_id(request_id), InvestigationEndV1(state="failed", reason=reason))
+            except Final as exc:        # no such row, so nothing is open
+                logger.info("commission_row_not_there run=%s err=%s", run_id, exc)
+            except Exception as exc:  # noqa: BLE001 -- the next read of the reports tries again
+                logger.warning("commission_row_not_closed run=%s err=%s", run_id, exc)
+                return str(exc) or type(exc).__name__
+            return None
+        task = self._closing.get(run_id)
+        if task is None or (task.done() and (task.cancelled() or task.result() is not None)):
+            task = self._closing[run_id] = asyncio.create_task(close(), name=f"commission-close-{run_id}")
+        return task
 
     def health(self) -> dict[str, Any]:
         return {"investigate": self.is_on("investigate"), "review": self.is_on("review"), "counts": dict(self.counts)}

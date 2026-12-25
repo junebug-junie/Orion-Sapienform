@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -126,8 +127,9 @@ def test_a_bill_that_can_not_be_settled_does_not_lose_the_reply():
 
     def broken(*_, **__):
         raise ConnectionError("gone")
-    rig.budget.consume_call = rig.budget.refund_call = broken
+    rig.budget.mark_consumed = tried = Mock(side_effect=broken)
     assert rig.ask().text == '{"a": 1}' and len(rig.calls) == 1 and rig.used() == 4        # still counted
+    assert tried.called
 
 
 def test_a_full_hour_keeps_the_planned_call_and_waits():

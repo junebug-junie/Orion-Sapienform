@@ -146,6 +146,14 @@ def test_the_answer_that_started_the_thought_is_shown_before_older_ends():
     assert "w1" in process_lines(full(agenda=a), T0 + H)[1].work        # and before reviews when something else started it
 
 
+def test_the_answer_that_started_the_thought_is_shown_before_older_investigations_too():
+    a = asked(admit(finding("a"), finding("b", ["dock:1"], request_id="r")))
+    old = [work(a, f"i{n}", state="failed", reason="no", ended_at=T0, thread_id=thread(a, "b").thread_id) for n in range(4)]
+    a = ag.hear_work(a.model_copy(update={"work": [*a.work, *old]}), [report()], [], T0 + H)
+    assert "w1" in process_lines(full(agenda=a, woke_thread=thread(a, "a").thread_id), T0 + H)[1].work
+    assert "w1" not in process_lines(full(agenda=a), T0 + H)[1].work        # with another start, the longest wait goes first
+
+
 # --- the frame, the view, the act
 
 
@@ -192,6 +200,15 @@ def test_the_act_closes_on_whether_an_answer_came():
     assert (act.verb, act.object_ref) == ("look", "prime_request:w1") and aa.work_outcome(a.work[0]) is None
     assert aa.work_outcome(ag.hear_work(a, [report()], [], T0).work[0]) == (True, "the investigation says not connected: They only share a day.")
     assert aa.work_outcome(ag.end_work(a, "w1", "refused", "switched off", T0).work[0]) == (False, "the investigation was refused: switched off")
+
+
+def test_the_close_note_says_whether_it_ever_ran():
+    a = asked()
+    ends = {True: [ag.hear_work(a, [report()], [], T0), ag.end_work(a, "w1", "failed", "2 tries at one step gave no usable answer", T0)],
+            False: [ag.end_work(a, "w1", "refused", "switched off", T0), ag.hear_work(a, [], ["w1"], T0 + ag.WORK_STARTS_IN)]}
+    for ran, agendas in ends.items():
+        assert [aa.work_ran(aa.work_outcome(x.work[0])[1]) for x in agendas] == [ran, ran]
+    assert aa.work_ran("no producer close within horizon + 120s grace") is None and aa.work_ran("the look from want:x found nothing") is None
 
 
 # --- the moves

@@ -47,6 +47,7 @@ class World:
         self.answers, self.prompts, self.pages, self.steps, self.ends, self.down = list(answers), [], {}, [], [], None
         self.budget = InMemoryCallBudget(CallBudgetConfig(exploration_share=80))
         self.body, self.prime, self.lane, self.at_model = "funded", None, None, None
+        self.rests_on = ["dream:1", "chat:1"]
         self.runs = {"runs": [{"run_id": "c1", "started_at": 1, "outcome_kind": "completed", "finding_text": "the source is from March"}],
                      "outcomes": {}, "outcomes_error": None}
 
@@ -59,8 +60,8 @@ class World:
         self._need()
         return self.pages.setdefault(req.request_id, InvestigationPageV1.model_validate({
             "work_id": investigation_work_id(req.request_id), "state": "running", "records": [],
-            "findings": [{"finding_id": "f1", "label": "A dream and a chat share a source", "evidence_refs": ["dream:1", "chat:1"]}],
-            "options": [{"ref": r, "words": f"words of {r.replace(':', ' ')}"} for r in ("dream:1", "chat:1", "source:1", "note:1")]}))
+            "findings": [{"finding_id": "f1", "label": "A dream and a chat share a source", "evidence_refs": self.rests_on}],
+            "options": [{"ref": r, "words": f"words of {r.replace(':', ' ')}"} for r in (*self.rests_on, "source:1", "note:1")]}))
 
     def _page(self, work_id):
         for page in self.pages.values():
@@ -236,6 +237,45 @@ def test_an_answer_code_can_not_use_ends_it_with_the_reason(answers, why):
     scenario(go)
 
 
+@pytest.mark.parametrize("opens, verdict", [("O1", "failed"), ("O2", "completed")])
+def test_only_a_record_outside_the_findings_tests_the_claim(opens, verdict):
+    """O1 is a fifth record the finding itself rests on. The claim was made from the finding, so that record can not break it."""
+    async def go(pool, saver, store, gpu):
+        yes = {**END, "verdict": "connected", "claim": "They are one matter.", "for": ["R5"], "against": []}
+        world = World({**LOOK, "open": [opens]}, ENOUGH, yes, yes)
+        world.rests_on = [f"dream:{n}" for n in range(1, 6)]
+        rt = boot(pool, saver, store, gpu, world)
+        await rt.commissions().ask(ask())
+        assert (await drive_until_terminal(rt, store, commission_run_id("r1")))["terminal"] == verdict
+        assert world.steps == [*world.rests_on[:4], {"O1": "dream:5", "O2": "source:1"}[opens]]
+        [report] = (await rt.commissions().reports(["r1"])).reports
+        assert ("opened to break the claim" in (report.reason or "")) is (verdict == "failed")
+        assert ('"connected" can not be the answer' in world.prompts[2][1]) is (verdict == "failed")
+        await rt.close()
+    scenario(go)
+
+
+@pytest.mark.parametrize("kind, answers, asked_again, said", [
+    ("investigate", [{**LOOK, "claim": "...", "open": []}, ENOUGH, END | {"against": ["R1"], "claim": "They are apart."}], 1, "not_connected"),
+    ("investigate", [ENOUGH, END | {"verdict": "unclear", "against": [], "claim": "at most 3 sentences: what the records show"},
+                     END | {"verdict": "unclear", "against": [], "claim": "It is unclear."}], 2, "unclear"),
+    ("investigate", [ENOUGH, END | {"verdict": "unclear", "against": [], "claim": "It is unclear."}], None, "unclear"),
+    ("review", [{"stance": "support", "reason": "N/A"}, {"stance": "refuse", "reason": "My runs say nothing about it."}], 1, "refuse"),
+    ("review", [{"stance": "refuse", "reason": "My runs say nothing about it."}], None, "refuse")])
+def test_a_placeholder_is_asked_again_once_and_an_honest_unclear_or_refuse_is_not(kind, answers, asked_again, said):
+    async def go(pool, saver, store, gpu):
+        world = World(*answers)
+        rt = boot(pool, saver, store, gpu, world)
+        await rt.commissions().ask(ask(kind=kind))
+        assert (await drive_until_terminal(rt, store, commission_run_id("r1")))["terminal"] == "completed"
+        assert [n for n, (_, p) in enumerate(world.prompts) if "Your last answer could not be used" in p] == ([] if asked_again is None else [asked_again])
+        assert len(world.prompts) == len(answers)
+        [report] = (await rt.commissions().reports(["r1"])).reports
+        assert (report.answer.verdict if kind == "investigate" else report.answer.stance) == said
+        await rt.close()
+    scenario(go)
+
+
 def test_the_explorers_no_to_an_answer_wins():
     async def go(pool, saver, store, gpu):
         world = World(ENOUGH, END | {"against": ["R1"], "claim": "They are apart."})
@@ -329,6 +369,90 @@ def test_a_row_whose_reply_was_lost_is_closed_and_the_end_waits_for_it():
         world.down = None
         [report] = (await desk.reports(["r1"])).reports
         assert report.state == "failed" and [e.state for e in world.ends] == ["failed"]
+        await rt.close()
+    scenario(go)
+
+
+def test_a_run_that_never_heard_of_its_row_still_closes_it_itself():
+    async def go(pool, saver, store, gpu):
+        world = World(LOOK)
+        real = world.open_work
+
+        async def lost(req):
+            await real(req)
+            raise Wait("orion-athena-explorer: ReadTimeout")
+        world.open_work = lost
+        rt, rid = boot(pool, saver, store, gpu, world), commission_run_id("r1")
+        await rt.commissions().ask(ask())
+        for _ in range(3):
+            await rt._drive(await store.get_run(rid))
+        assert len(world.pages) == 1 and world.ends == [] and (await store.get_run(rid))["terminal"] is None
+        rt.settings.exploration_investigations_enabled = False
+        rt.now = lambda: datetime.now(timezone.utc) + timedelta(minutes=6)       # its wait of 5 minutes is over
+        assert (await drive_until_terminal(rt, store, rid))["terminal"] == "failed"
+        assert [e.state for e in world.ends] == ["expired"]     # by the run: nobody has asked for a report
+        await rt.close()
+    scenario(go)
+
+
+def test_an_explorer_that_hangs_holds_back_only_its_own_end():
+    """orion-mind gives the whole answer 4 s, and one GET names other work too."""
+    async def go(pool, saver, store, gpu):
+        world, tries, free = World({"stance": "support", "reason": "run c1 says the same"}), [], asyncio.Event()
+        real = world.end_work
+
+        async def hangs(work_id, end):
+            tries.append(work_id)
+            await free.wait()
+            return await real(work_id, end)
+        rt = boot(pool, saver, store, gpu, world)
+        desk = rt.commissions()
+        await desk.ask(ask("v1", "review"))
+        assert (await drive_until_terminal(rt, store, commission_run_id("v1")))["terminal"] == "completed"
+        world.lane = "lane_full: a chat request has waited 900 s"
+        await desk.ask(ask())
+        await rt._drive(await store.get_run(commission_run_id("r1")))
+        await store.set_control(commission_run_id("r1"), "cancelled")
+        assert (await drive_until_terminal(rt, store, commission_run_id("r1")))["terminal"] == "cancelled"
+        rt._commission_reads.end_work = hangs
+
+        async def heard():
+            begun = asyncio.get_running_loop().time()
+            got = {r.request_id: r for r in (await desk.reports(["r1", "v1"])).reports}
+            return got, asyncio.get_running_loop().time() - begun
+        for _ in range(2):
+            got, took = await heard()
+            assert took < 3 and got["v1"].state == "done"
+            assert got["r1"].state == "running" and "orion-explorer has not answered yet" in got["r1"].waits_for
+        assert len(tries) == 1                          # the second read waits for the try under way
+        desk.now = lambda: datetime.now(timezone.utc) + timedelta(hours=26)
+        got, took = await heard()
+        assert took < 0.9 and got["r1"].state == "failed" and got["v1"].state == "done"        # past its time the end is told at once
+        assert world.ends == []
+        free.set()
+        await asyncio.sleep(0.05)
+        assert [e.state for e in world.ends] == ["failed"] and desk._closing == {}      # and the row was closed all the same
+        await rt.close()
+    scenario(go)
+
+
+def test_a_paused_run_stays_open_and_says_so_and_ends_at_its_time_once_it_goes_on():
+    async def go(pool, saver, store, gpu):
+        world = World(LOOK)
+        world.lane = "lane_full: a chat request has waited 900 s"
+        rt, rid = boot(pool, saver, store, gpu, world), commission_run_id("r1")
+        desk = rt.commissions()
+        await desk.ask(ask())
+        await rt._drive(await store.get_run(rid))
+        await rt.control(rid, "pause")
+        rt.now = lambda: datetime.now(timezone.utc) + timedelta(hours=24, minutes=5)
+        await rt.reconcile()
+        [report] = (await desk.reports(["r1"])).reports
+        assert (report.state, report.waits_for) == ("running", "an operator paused it")     # a pause has no end of its own
+        await rt.control(rid, "resume")
+        assert (await drive_until_terminal(rt, store, rid))["terminal"] == "failed"
+        [report] = (await desk.reports(["r1"])).reports
+        assert report.reason.startswith("its time ran out") and [e.state for e in world.ends] == ["expired"]
         await rt.close()
     scenario(go)
 

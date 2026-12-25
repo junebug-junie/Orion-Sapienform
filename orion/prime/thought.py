@@ -69,6 +69,7 @@ from orion.prime.state import (
     MAX_CONCERNS,
     PrimeConcernV1,
     PrimeStateV1,
+    UNCONFIRMED,
     close_concern,
     new_id,
     track_record,
@@ -1174,6 +1175,8 @@ class Applied:
     move_refusal: Optional[str]
     # The refusal is about how the move was written (a bad id, an unreadable move), not about what it asks. Not a gate: no record.
     move_malformed: bool = field(default=False, kw_only=True)
+    # An investigation or a review that was sent, and no answer said that it started. The note says so, and the day record then waits for the act.
+    move_unconfirmed: bool = field(default=False, kw_only=True)
     # The move's references, checked for shape; the runtime still resolves each before sending.
     refs: list[RefV1] = field(default_factory=list)
     # Event ids of experiences this thought cited that the frame showed (at most NOW_MAX_CITES, in cite order).
@@ -1672,7 +1675,7 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
     elif isinstance(applied.move, (InvestigateMoveV1, RequestReviewMoveV1)):
         m = applied.move
         item = f" item {str(m.item_id)[:60]}" if isinstance(m, RequestReviewMoveV1) else ""
-        parts.append(f"move {m.kind} thread {str(m.thread_id)[:60]}{item}: {str(m.question or '')[:120]!r}")
+        parts.append(f"move {m.kind}{UNCONFIRMED if applied.move_unconfirmed else ''} thread {str(m.thread_id)[:60]}{item}: {str(m.question or '')[:120]!r}")
     elif applied.move is not None:
         cites = f" refs {', '.join(f'{r.kind}:{r.id}' for r in applied.refs)}" if applied.refs else ""
         parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}" + (", a run now" if applied.move.wants_now else ""))

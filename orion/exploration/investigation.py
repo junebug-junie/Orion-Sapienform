@@ -5,6 +5,7 @@ services/orion-durable-runs/app/commission_graph.py, the reads are services/orio
 O1, O2 .... It never sees a ref, so it can not copy one wrongly or make one up. Code maps the numbers back, and refuses:
 
 * text that cites a record this run did not open, in its lists or in its words;
+* text with no words in it, or with the words of the template in place of an answer;
 * "connected" when no record outside the findings' own evidence was opened after the claim was first made. The run then never looked for what would make the claim false.
 """
 
@@ -15,8 +16,9 @@ from typing import Any, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
-from orion.core.llm_json import parse_json_object
-from orion.schemas.exploration_commission import (CLAIM_CAP, QUESTION_CAP, RECORDS_MAX, InvestigationAnswerV1, InvestigationPageV1, Verdict)
+from orion.core.llm_json import not_said, parse_json_object
+from orion.schemas.exploration_commission import (CLAIM_CAP, QUESTION_CAP, RECORDS_MAX, InvestigationAnswerV1, InvestigationOptionV1, InvestigationPageV1,
+                                                  Verdict)
 
 VERB = "investigate_thread"
 EVIDENCE_FIRST = 4          # records of the findings themselves, opened before the model is asked anything
@@ -27,8 +29,7 @@ OPTIONS_SHOWN = 8
 WORDS_SHOWN = 280
 
 NUMBER = re.compile(r"^\s*\[?\s*([RO])?\s*(\d{1,2})\s*\]?\s*$", re.IGNORECASE)
-IN_TEXT = re.compile(r"\[?\bR(\d{1,2})\b\]?", re.IGNORECASE)
-OPTION_IN_TEXT = re.compile(r"\[?\bO(\d{1,2})\b\]?")
+IN_TEXT = r"\[?\b(?:[Rr](\d{1,2})|O(\d{1,2}))\b\]?"
 
 RULES = """You check whether some findings of Orion's belong together. You are a checker, not Orion: never write as Orion.
 
@@ -45,6 +46,8 @@ LOOK_SHAPE = """{"claim": "one sentence: what these findings would mean together
  "open": ["O1"]}
 "open": up to %d records to open next, the ones most likely to show the claim is wrong. [] when none of them could."""
 
+QUESTION_SHAPE = "one question worth a longer look of its own, or null"
+
 END_SHAPE = """{"verdict": "connected" | "not_connected" | "unclear",
  "claim": "at most 3 sentences: what the records show",
  "for": ["R1"], "against": ["R2"],
@@ -52,7 +55,9 @@ END_SHAPE = """{"verdict": "connected" | "not_connected" | "unclear",
  "question_for_curiosity": null}
 "for" and "against": opened records only, each in at most one of the two.
 "connected" needs a record in "for". "not_connected" needs the record it rests on, in either list. "unclear" needs something in "still_open".
-"question_for_curiosity": one question worth a longer look of its own, or null."""
+"question_for_curiosity": """ + QUESTION_SHAPE + "."
+
+ASKED = f'{LOOK_SHAPE}\n{END_SHAPE}\n"{QUESTION_SHAPE}"'      # every line a reply could copy in place of an answer
 
 
 class Unusable(ValueError):
@@ -119,6 +124,8 @@ def _said(got: Mapping[str, Any], key: str) -> str:
     text = got.get(key)
     if not isinstance(text, str) or not text.strip():
         raise Unusable(f"{key} is missing")
+    if why := not_said(text, ASKED):
+        raise Unusable(f"{key} {why}")
     return " ".join(text.split())
 
 
@@ -130,20 +137,32 @@ def read_look(text: str, page: InvestigationPageV1) -> tuple[str, str, list[str]
         raise Unusable(f"open names O{bad[0]}, which was not offered")
     room = RECORDS_MAX - len(page.records)
     # What would make it false may speak of a record that could be opened next. The numbers change with every page, so it gets its words too.
-    false_if = OPTION_IN_TEXT.sub(lambda m: f"“{_line(offered[int(m.group(1)) - 1].words, 60)}”" if 1 <= int(m.group(1)) <= len(offered) else m.group(0),
-                                  _said(got, "would_be_false_if"))
-    return _in_words(_said(got, "claim"), page)[:CLAIM_CAP], _in_words(false_if, page)[:QUESTION_CAP], [
+    return _in_words(_said(got, "claim"), page)[:CLAIM_CAP], _in_words(_said(got, "would_be_false_if"), page, offered)[:QUESTION_CAP], [
         offered[n - 1].ref for n in wanted][:min(OPEN_AT_ONCE, room)]
 
 
-def _in_words(text: str, page: InvestigationPageV1) -> str:
-    """Prime never sees the numbers, so a record named in the text gets its words. One that was not opened is refused."""
+def _quote(words: Optional[str]) -> str:
+    return f"“{_line(words, 60) or 'a record with no words'}”"
+
+
+def _in_words(text: str, page: InvestigationPageV1, offered: Sequence[InvestigationOptionV1] = ()) -> str:
+    """Prime never sees the numbers, so a record named in the text gets its words. One that was not opened is refused. ``offered``: options this text may
+    name too. One pass over what the model wrote: a record's own words can hold an "R33", and that is no cite. For the same reason a quote made here earlier,
+    which the model copied from the claim so far, stays as it is."""
     real = opened(page)
-    if bad := [n for n in map(int, IN_TEXT.findall(text)) if n not in real]:
-        raise Unusable(f"the text cites R{bad[0]}, which was not opened")
-    if m := OPTION_IN_TEXT.search(text):
-        raise Unusable(f"the text cites O{m.group(1)}, which was offered and not opened")
-    return IN_TEXT.sub(lambda m: f"“{_line(page.records[int(m.group(1)) - 1].words, 60) or 'a record with no words'}”", text)
+
+    def named(m: re.Match[str]) -> str:
+        if m.group(1):
+            return m.group(1)
+        if m.group(2):
+            if (n := int(m.group(2))) not in real:
+                raise Unusable(f"the text cites R{n}, which was not opened")
+            return _quote(page.records[n - 1].words)
+        if not 1 <= (n := int(m.group(3))) <= len(offered):
+            raise Unusable(f"the text cites O{n}, which was offered and not opened")
+        return _quote(offered[n - 1].words)
+    quotes = sorted({_quote(x.words) for x in (*page.records, *page.options)}, key=len, reverse=True)
+    return re.sub(f"({'|'.join(map(re.escape, quotes)) or '(?!)'})|{IN_TEXT}", named, text)
 
 
 def read_answer(text: str, page: InvestigationPageV1, *, false_if: str, looked_after_claim: int) -> InvestigationAnswerV1:
@@ -164,9 +183,10 @@ def read_answer(text: str, page: InvestigationPageV1, *, false_if: str, looked_a
         return InvestigationAnswerV1(
             verdict=got["verdict"], claim=_in_words(_said(got, "claim"), page)[:CLAIM_CAP], refs_for=[real[n] for n in lists["for"]],
             refs_against=[real[n] for n in lists["against"]],
-            still_open=[_in_words(_line(x, QUESTION_CAP), page)[:QUESTION_CAP] for x in still_open if isinstance(x, str) and x.strip()][:4],
+            # Only what is asked for as a must is refused without words. Here such a line is left out, and "unclear" with none left is refused below.
+            still_open=[_in_words(_line(x, QUESTION_CAP), page)[:QUESTION_CAP] for x in still_open if isinstance(x, str) and not not_said(x, ASKED)][:4],
             would_be_false_if=false_if[:QUESTION_CAP],
-            curiosity_question=_in_words(_line(ask, QUESTION_CAP), page)[:QUESTION_CAP] if isinstance(ask, str) and ask.strip().lower() not in ("", "null", "none") else None,
+            curiosity_question=_in_words(_line(ask, QUESTION_CAP), page)[:QUESTION_CAP] if isinstance(ask, str) and not not_said(ask, ASKED) else None,
             opened=len(real))
     except ValidationError as exc:
         raise Unusable(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc

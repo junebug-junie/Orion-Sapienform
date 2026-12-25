@@ -3107,6 +3107,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             why = await self._agenda_move(applied.move, processes_shown, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
+            applied.move_unconfirmed = self._work_unconfirmed       # the note reads it for an investigation or a review only
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
         took_on, not_sent = False, applied.move_refusal

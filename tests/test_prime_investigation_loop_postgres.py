@@ -139,6 +139,32 @@ async def _loop(sv, dbs, wires, monkeypatch) -> None:  # noqa: F811
         await bus.close()
 
 
+async def day_record(owner, acts):
+    from datetime import datetime, timedelta, timezone
+
+    from orion.orion_day.whole_self import PRIME_DAY_SQL, build_prime_day
+
+    kept = {}
+    for kind, a in acts:
+        row = kept.setdefault(a["act_id"], {**{k: a.get(k) for k in ("act_id", "actor", "verb", "object_ref", "goal_ref", "parent_act_id")},
+                                            "opened_at": a["heard_at"], "closed_at": None, "outcome_note": None})
+        if kind == "act_closed":
+            row |= {"closed_at": a["heard_at"], "outcome_note": a["outcome"]["note"]}
+    now = datetime.now(timezone.utc)
+    async with owner.connection() as conn:
+        await conn.execute("CREATE TEMP TABLE grammar_acts (act_id text, actor text, verb text, object_ref text, goal_ref text, parent_act_id text, "
+                           "opened_at timestamptz, closed_at timestamptz, outcome_note text)")
+        for row in kept.values():
+            await conn.execute("INSERT INTO grammar_acts VALUES (%(act_id)s, %(actor)s, %(verb)s, %(object_ref)s, %(goal_ref)s, %(parent_act_id)s, %(opened_at)s, "
+                               "%(closed_at)s, %(outcome_note)s)", row)
+        # asyncpg's $1 and $2, as psycopg writes them.
+        sql = PRIME_DAY_SQL.replace("%", "%%").replace("$1", "%(start)s").replace("$2", "%(end)s")
+        found = await (await conn.execute(sql, {"start": now - timedelta(hours=1), "end": now})).fetchall()
+        await conn.execute("DROP TABLE pg_temp.grammar_acts")
+    assert {r["verb"] for r in found} == {"infer", "look"}
+    return build_prime_day(found, [])
+
+
 async def _asked_done_and_seen(lp, prime, explorers, owner, durable, store) -> None:
     from orion.schemas.exploration_commission import commission_run_id
 
@@ -208,4 +234,8 @@ async def _asked_done_and_seen(lp, prime, explorers, owner, durable, store) -> N
     async def closed() -> bool:
         return sum(k == "act_closed" and a["verb"] == "look" and a["outcome"]["value"] == 1.0 for k, a in lp.acts) >= 2
     await until(closed, f"the acts did not close: {[(k, a['verb']) for k, a in lp.acts]}")
+
+    # 6. The day record says both were asked for: its own query over these acts, stored as orion-sql-writer keeps them.
+    day = await day_record(owner, lp.acts)
+    assert [t.did for t in day.thoughts] == ["I asked for one of my threads to be investigated.", "I asked my replicant to review a finding."] and day.events == []
     await rt.close()

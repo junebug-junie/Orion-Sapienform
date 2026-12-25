@@ -35,6 +35,7 @@ SUPPORTS_TO_RIPEN = 2
 AGENDA_DAILY_BUDGET = 8                     # thoughts the agenda may start in any 24 h, beside hunger's 24
 STEERS = frozenset({"narrow", "widen", "stop"})
 WORK_OPEN = ("asked", "running")            # an investigation or a review that has not ended
+NEVER_STARTED = "it never started, and it is not tried again"
 WORK_STARTS_IN = START_BY + timedelta(minutes=1)    # work nobody knows after this never started: a request that old is refused
 
 
@@ -507,9 +508,9 @@ def ask_work(agenda: PrimeAgendaV1, work: AgendaWorkV1, now: datetime) -> tuple[
     return _settle(agenda, agenda.model_copy(update={"work": [*agenda.work, work]}), now), None
 
 
-def end_work(agenda: PrimeAgendaV1, request_id: str, state: str, reason: str, now: datetime) -> PrimeAgendaV1:
-    """It was refused, or it failed. Work that has ended stays as it ended."""
-    work = [w.model_copy(update={"state": state, "reason": reason[:REASON_CAP], "waits_for": None, "ended_at": now})
+def end_work(agenda: PrimeAgendaV1, request_id: str, state: str, reason: str, now: datetime, *, seen: bool = False) -> PrimeAgendaV1:
+    """It was refused, or it failed. Work that has ended stays as it ended. ``seen``: the thought that asked is told now, so no frame tells it again."""
+    work = [w.model_copy(update={"state": state, "reason": reason[:REASON_CAP], "waits_for": None, "ended_at": now, "seen_at": now if seen else None})
             if w.request_id == request_id and w.state in WORK_OPEN else w for w in agenda.work]
     return _settle(agenda, agenda.model_copy(update={"work": work}), now)
 
@@ -538,7 +539,7 @@ def hear_work(agenda: PrimeAgendaV1, reports: Iterable[CommissionReportV1], unkn
             out = end_work(out, w.request_id, "refused" if r.state == "refused" else "failed", r.reason or "it was reported as other work", now)
             continue
         elif w.request_id in unknown and (w.state == "running" or now - w.asked_at >= WORK_STARTS_IN):
-            out = end_work(out, w.request_id, "failed", "its run is gone" if w.state == "running" else "it never started, and it is not tried again", now)
+            out = end_work(out, w.request_id, "failed", "its run is gone" if w.state == "running" else NEVER_STARTED, now)
             continue
         else:
             continue

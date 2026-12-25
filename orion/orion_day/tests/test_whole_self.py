@@ -171,6 +171,37 @@ def test_each_thing_one_thought_took_on_is_said_and_a_thing_left_undecided_is_no
     assert 'I decided about "why the garden sensor went quiet", and what I chose was refused' in text
 
 
+ASKED = {"investigate": "I asked for one of my threads to be investigated.", "request_review": "I asked my replicant to review a finding."}
+
+
+@pytest.mark.parametrize("kind", ASKED)
+@pytest.mark.parametrize("answered, end, told", [
+    (True, None, True),                                                     # accepted, and it is under way
+    (True, "no producer close within horizon + 120s grace", True),          # accepted, and the ledger closed the act
+    (True, ("failed", "it never started, and it is not tried again"), False),
+    (False, None, False),                                                   # sent, and nobody has said that it started
+    (False, ("failed", "it never started, and it is not tried again"), False),
+    (False, ("refused", "investigations are switched off"), False),
+    (False, ("failed", "2 tries at one step gave no usable answer"), True),     # it was reported later
+    (False, ("done", None), True)])
+def test_work_is_told_as_asked_for_only_when_a_stored_row_shows_that_it_started(kind, answered, end, told):
+    from orion.prime.agenda_acts import work_outcome
+    from orion.prime.state import UNCONFIRMED
+    from orion.schemas.agenda import AgendaWorkV1
+
+    note = end
+    if isinstance(end, tuple):
+        what = {"outcome": "unclear", "words": "nothing shows it"} if end[0] == "done" else {"reason": end[1]}
+        note = work_outcome(AgendaWorkV1(request_id="w1", ask="investigate" if kind == "investigate" else "review", thread_id="t", question="q", finding_ids=["f"],
+                                         thought_id="1", asked_at=AT, ended_at=AT, state=end[0], **what))[1]
+    thought = act(1, f"woke: x | concerns +0 -0 kept 1 | move {kind}{'' if answered else UNCONFIRMED} thread t: 'why?'")
+    asked = {**act(2, note, verb="look", ref="prime_request:w1", minutes=1), "parent_act_id": "act_1"}
+    text = prime_text([thought, asked, {**asked, "act_id": "act_3", "parent_act_id": "act_9", "outcome_note": None}])     # and another thought's
+    assert (ASKED[kind] in text) is told and "took on" not in text and "act:act_2" not in text
+    if not told:
+        assert "changed something this record cannot show" in text
+
+
 def test_a_held_back_thoughts_words_reach_no_other_line():
     """Orion's third review, 1: what a held-back thought took up was quoted by its own move and by a later closing."""
     cid = "cccccccccccc3333"

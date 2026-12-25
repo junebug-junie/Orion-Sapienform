@@ -17,7 +17,7 @@ from typing import Any, Mapping, Optional
 
 from pydantic import ValidationError
 
-from orion.core.llm_json import parse_json_object
+from orion.core.llm_json import not_said, parse_json_object
 from orion.curiosity.replica.frame import _one_line, _runs_lines
 from orion.schemas.exploration_commission import CLAIM_CAP, ReviewAnswerV1
 
@@ -68,7 +68,7 @@ def build_prompt(inp: ReviewInputs, *, problem: Optional[str] = None) -> str:
 
 
 def read_review(text: str) -> tuple[Optional[ReviewAnswerV1], Optional[str]]:
-    """(the answer, why there is none). A stance without a reason is no answer."""
+    """(the answer, why there is none). A stance without a reason in words of its own is no answer. "refuse" is one, like the other two."""
     try:
         got = parse_json_object(text)
     except Exception:  # noqa: BLE001 -- any shape of bad JSON
@@ -77,9 +77,11 @@ def read_review(text: str) -> tuple[Optional[ReviewAnswerV1], Optional[str]]:
         return None, "it was not one JSON object"
     reason = _one_line(got.get("reason"), CLAIM_CAP) if isinstance(got.get("reason"), str) else ""
     try:
-        return ReviewAnswerV1(stance=str(got.get("stance") or "").strip().lower(), reason=reason), None
+        answer = ReviewAnswerV1(stance=str(got.get("stance") or "").strip().lower(), reason=reason)
     except ValidationError as exc:
         return None, f"{exc.errors()[0]['loc'][-1]} could not be read"
+    why = not_said(answer.reason, SYSTEM_PROMPT)
+    return (None, f"reason {why}") if why else (answer, None)
 
 
 __all__ = ["ReviewInputs", "SYSTEM_PROMPT", "VERB", "build_prompt", "read_review"]

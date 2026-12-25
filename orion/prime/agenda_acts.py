@@ -16,7 +16,7 @@ from typing import Collection, Optional
 
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
-from orion.prime.agenda import ITEM_TTL, STEERS, WORK_OPEN
+from orion.prime.agenda import ITEM_TTL, NEVER_STARTED, STEERS, WORK_OPEN
 from orion.schemas.agenda import CHAIN_REF, REQUEST_REF, AgendaDirectionV1, AgendaWorkV1, CommissionedLookV1, PrimeAgendaV1
 from orion.schemas.grammar import ActV1
 
@@ -67,6 +67,14 @@ def work_outcome(work: AgendaWorkV1) -> Optional[tuple[bool, str]]:
     return False, f"{what} was refused: {work.reason}" if work.state == "refused" else f"{what} failed: {work.reason}"
 
 
+def work_ran(note: str) -> Optional[bool]:
+    """From the close note ``work_outcome`` wrote: whether orion-durable-runs ever had this work. None: the note does not say (the ledger closed the act)."""
+    end = next((note[len(what):] for what in ("the investigation ", "the review ") if note.startswith(what)), "")
+    if end.startswith("was refused:") or end == f"failed: {NEVER_STARTED}":
+        return False
+    return True if end.startswith(("says ", "failed: ")) else None
+
+
 def look_outcome(agenda: PrimeAgendaV1, look: CommissionedLookV1, now: datetime) -> Optional[tuple[bool, str]]:
     """(produced, note), or None while it can still change."""
     if look.state in ("asked", "admitted"):
@@ -99,4 +107,4 @@ def steer_outcome(agenda: PrimeAgendaV1, d: AgendaDirectionV1, closed_chains: Co
 
 
 __all__ = ["COMMISSION_COMPONENT", "SETTLE_AFTER", "STEER_COMPONENT", "WORK_COMPONENT", "commission_act", "look_outcome", "steer_act", "steer_outcome", "steers",
-           "work_act", "work_outcome"]
+           "work_act", "work_outcome", "work_ran"]

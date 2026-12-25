@@ -36,7 +36,7 @@ SELECT DISTINCT ON (claim_text) claim_text, claim_id FROM understanding_claim WH
 ORDER BY claim_text, created_at, claim_id
 """
 SETTLED_SQL = """
-SELECT e.expectation_id, e.item_text, e.usual, e.usual_n, e.stated, e.claims, r.result, r.weight, r.seen_ref, r.settled_at
+SELECT e.expectation_id, e.item_text, e.usual, e.usual_n, e.stated_p, e.claims, r.result, r.weight, r.seen_ref, r.settled_at
 FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
 WHERE e.picture_shown AND r.result <> 'unknown'
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(e.claims) c WHERE c->>'root_claim_id' = ANY(%(roots)s))

@@ -26,7 +26,7 @@ GRANT SELECT (
     usual,
     usual_n,
     word,
-    stated,
+    stated_p,
     reason,
     claims,
     model_id,

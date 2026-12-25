@@ -24,7 +24,7 @@ OLD = UnderstandingClaimV1(claim_id="uc_1", claim_text="The fan will keep Junipe
 
 
 def settled(i=0, weight=-0.45, result="did_not_happen", stated=0.67, usual_n=28, root="uc_1", at=NOW - H, seen=None):
-    return {"expectation_id": f"mx_{i}", "item_text": "Juniper writes to me within 3 hours", "usual": 0.5, "usual_n": usual_n, "stated": stated,
+    return {"expectation_id": f"mx_{i}", "item_text": "Juniper writes to me within 3 hours", "usual": 0.5, "usual_n": usual_n, "stated_p": stated,
             "claims": [{"claim_id": "uc_1", "root_claim_id": root}], "result": result, "weight": weight, "seen_ref": seen, "settled_at": at}
 
 

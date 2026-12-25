@@ -88,7 +88,7 @@ def ask(run, *pairs):
 
 
 def results(q):
-    return {r["item_key"]: r for r in q("SELECT e.item_key, e.stated, r.* FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id) "
+    return {r["item_key"]: r for r in q("SELECT e.item_key, e.stated_p, r.* FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id) "
                                         "WHERE e.picture_shown")}
 
 
@@ -138,8 +138,8 @@ def test_at_most_three_are_placed_each_with_its_comparison_and_never_twice():
         assert len(got.expectation_ids) == 3 and got.skipped == {"cap": 2, "as_usual": 1, "too_late": 1}
         assert q("SELECT count(*) AS n FROM mind_expectation")[0]["n"] == 6
         rows = q("SELECT * FROM mind_expectation ORDER BY picture_shown")
-        assert all(r["claims"] == [] and r["stated"] == pytest.approx(0.5) for r in rows[:3]), "the comparison names no claim"
-        assert all(r["claims"] and r["stated"] == pytest.approx(2 / 3) and r["reason"] == "because" for r in rows[3:])
+        assert all(r["claims"] == [] and r["stated_p"] == pytest.approx(0.5) for r in rows[:3]), "the comparison names no claim"
+        assert all(r["claims"] and r["stated_p"] == pytest.approx(2 / 3) and r["reason"] == "because" for r in rows[3:])
         again = m.place(ask("r1", *[pair(i, "less") for i in items]))
         assert sorted(again.expectation_ids) == sorted(got.expectation_ids) and q("SELECT count(*) AS n FROM mind_expectation")[0]["n"] == 6
         assert m.menu(ExpectationMenuRequestV1(run_id="r1")).already_placed == 3
@@ -227,7 +227,7 @@ def rows_of(n, word, other, happened, *, usual=0.5):
         at = NOW + (i // 4) * D + (i % 4) * 4 * H
         for shown, w in ((True, word), (False, other)):
             out.append({"pair_id": f"p{i}", "picture_shown": shown, "family": "juniper_message", "orion_can_cause": False, "usual": usual, "word": w,
-                        "stated": mx.stated_chance(usual, w), "claims": [], "placed_at": at, "deadline": at + 3 * H,
+                        "stated_p": mx.stated_chance(usual, w), "claims": [], "placed_at": at, "deadline": at + 3 * H,
                         "result": "happened" if happened(i) else "did_not_happen"})
     return out
 
@@ -246,7 +246,7 @@ def test_the_verdict_needs_a_gain_over_all_three_and_a_picture_that_only_says_mo
     for i, r in enumerate(rows_of(160, "none", "none", lambda i: i % 3 == 0)):
         if r["picture_shown"]:
             r = {**r, "word": "more" if r["result"] == "happened" else "less"}
-            r["stated"] = mx.stated_chance(0.5, r["word"])
+            r["stated_p"] = mx.stated_chance(0.5, r["word"])
         knows.append(r)
     assert mx.score(knows)["verdict"].startswith("yes")
     assert mx.score(rows_of(160, "more", "none", lambda i: i % 3 == 0))["verdict"].startswith("no")

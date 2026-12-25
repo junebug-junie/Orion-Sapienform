@@ -35,7 +35,7 @@ logger = logging.getLogger("orion-prediction.mind_expectations")
 
 TABLES = {
     "mind_expectation": ("expectation_id", "pair_id", "run_id", "version_id", "picture_shown", "item_key", "family", "item_text", "act_id",
-                         "orion_can_cause", "usual", "usual_n", "word", "stated", "reason", "claims", "model_id", "placed_at", "deadline"),
+                         "orion_can_cause", "usual", "usual_n", "word", "stated_p", "reason", "claims", "model_id", "placed_at", "deadline"),
     "mind_expectation_result": ("expectation_id", "result", "unknown_why", "seen_ref", "surprise", "weight", "settled_at"),
 }
 MAX_PER_RUN = 3  # guesses placed by one run; each has its comparison beside it
@@ -220,7 +220,7 @@ class MindExpectations:
             row = {"expectation_id": _id("mx_", pair_id, shown), "pair_id": pair_id, "run_id": request.run_id, "version_id": request.version_id,
                    "picture_shown": shown, "item_key": item.key, "family": item.family, "item_text": item.text, "act_id": item.act_id,
                    "orion_can_cause": item.orion_can_cause, "usual": item.usual, "usual_n": item.usual_n, "word": guess.word,
-                   "stated": stated_chance(item.usual, guess.word), "reason": guess.why or None,
+                   "stated_p": stated_chance(item.usual, guess.word), "reason": guess.why or None,
                    # The comparison saw no claim. A guess of "as usual" rests on none either.
                    "claims": json.dumps([c.model_dump() for c in guess.claims] if shown and guess.word != "none" else []),
                    "model_id": request.model_id, "placed_at": now, "deadline": item.deadline}
@@ -277,8 +277,8 @@ class MindExpectations:
             known = result != "unknown"
             happened = result == "happened"
             values = {"expectation_id": row["expectation_id"], "result": result, "unknown_why": why, "seen_ref": seen,
-                      "surprise": surprise(row["stated"], happened) if known else None,
-                      "weight": weight(row["usual"], row["stated"], happened) if known else None, "settled_at": now}
+                      "surprise": surprise(row["stated_p"], happened) if known else None,
+                      "weight": weight(row["usual"], row["stated_p"], happened) if known else None, "settled_at": now}
             with self.store.pool.connection() as conn:
                 conn.execute(_INSERT["mind_expectation_result"], [values[c] for c in TABLES["mind_expectation_result"]])
             counts[result] += 1
@@ -390,7 +390,7 @@ def score(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for word in WORDS:
         mine = [p for p in settled if p["word"] == word]
         if mine:
-            sizes[word] = {"n": len(mine), "stated": round(sum(p["stated"] for p in mine) / len(mine), 3),
+            sizes[word] = {"n": len(mine), "stated_p": round(sum(p["stated_p"] for p in mine) / len(mine), 3),
                            "happened": round(sum(p["happened"] for p in mine) / len(mine), 3)}
     families: dict[str, list] = defaultdict(list)
     for p in settled:

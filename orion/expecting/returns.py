@@ -40,7 +40,7 @@ def roots_of(row: Mapping[str, Any]) -> set[str]:
 def _line(row: Mapping[str, Any]) -> str:
     went = "it happened" if row["result"] == "happened" else "it did not happen"
     thin = "" if counts(row) else f". That usual rate rests on only {row['usual_n']} times, so this one does not count"
-    return (f"\"{row['item_text']}\": usual {round(100 * row['usual'])} in 100, I expected {round(100 * row['stated'])}, and {went}{thin}")
+    return (f"\"{row['item_text']}\": usual {round(100 * row['usual'])} in 100, I expected {round(100 * row["stated_p"])}, and {went}{thin}")
 
 
 def _is_miss(row: Mapping[str, Any]) -> bool:
@@ -76,7 +76,7 @@ def returned_claims(claims: Sequence[UnderstandingClaimV1], roots: Mapping[str, 
 
 
 def big_miss(row: Mapping[str, Any]) -> bool:
-    chance = chance_of_result(row["stated"], row["result"])
+    chance = chance_of_result(row["stated_p"], row["result"])
     return chance is not None and chance <= BIG_MISS_CHANCE and _is_miss(row) and counts(row)
 
 

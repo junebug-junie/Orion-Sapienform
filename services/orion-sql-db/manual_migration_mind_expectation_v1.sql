@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS mind_expectation (
     usual double precision NOT NULL,
     usual_n integer NOT NULL,
     word text NOT NULL,
-    stated double precision NOT NULL,
+    stated_p double precision NOT NULL,
     reason text,
     claims jsonb NOT NULL DEFAULT '[]'::jsonb,
     model_id text NOT NULL,

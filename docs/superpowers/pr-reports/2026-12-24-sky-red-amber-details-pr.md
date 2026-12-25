@@ -167,6 +167,10 @@ Firefox and Safari: not run.
   - Fix: it fails. A kind with no stored table may say that instead.
   - Evidence: `test_a_kind_with_no_table_may_say_so`
 
+- Finding (CI, 2026-12-25): `Static repo gates` failed because a review note in `orion/sentience_striving_program/instruments.yaml` turned 91 days old. It fails every pull request.
+  - Fix: the same edit as PR #5911, whose session re-read the note against live frames. Nothing in this change caused it.
+  - Evidence: `scripts/check_sentience_instruments.py --static` exits 0
+
 ## Restart required
 
 After the merge, and only with Juniper's yes to the deploy: the pull on athena applies the grants (`scripts/apply_service_grants.py`) and rebuilds `orion-hub`. If a grant is missing, `scripts/check_service_role_ready.py` refuses the rebuild and the old Hub keeps running. Then ask the running Hub itself:

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 import threading
+import time
 from typing import Callable, Optional
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -24,6 +25,10 @@ OUTBOX_TRACE_KEY = "outbox_event_id"
 # Phase 6: one bounded move Orion asks for (PhysicalBodyActionRequestV1). Producer orion-cortex-exec;
 # this runtime is the single consumer.
 ACTION_REQUEST_CHANNEL = "orion:physical_body:action_request"
+# A subscription can die without an error (the peer is gone, the socket still looks open). The listener asks
+# Redis for a sign of life and gives the connection up when none comes: STOP arrives on one of these.
+LISTEN_PING_EVERY_S = 2.0
+LISTEN_SILENT_MAX_S = 6.0
 _NS = uuid.UUID("6f1b8c1e-1d2a-4c8e-9a51-0b0d1e5a7c42")
 
 
@@ -171,8 +176,17 @@ class AckListener:
                 self.log(f"{self.name} subscribed {self.channel}")
                 self.connected = True
                 backoff = 1.0
+                heard = pinged = time.monotonic()
                 while not stop.is_set():
                     msg = ps.get_message(timeout=1.0)
+                    now = time.monotonic()
+                    if msg:
+                        heard = now
+                    elif now - heard > LISTEN_SILENT_MAX_S:
+                        raise ConnectionError(f"no answer from the bus for {now - heard:.0f} s")
+                    if now - pinged >= LISTEN_PING_EVERY_S:
+                        ps.ping()
+                        pinged = now
                     if not msg or msg.get("type") != "message":
                         continue
                     item = self.decode(msg.get("data"))

@@ -537,6 +537,21 @@ def test_a_steer_held_up_on_the_bus_is_refused_and_the_one_in_force_stays(rig):
         assert late["accepted"] is False and late["refuse_reason"] == "request_stale"
         assert late["steer"]["decision_id"] == "d1"
     assert rig.rt.roam.run.seg.decision_ids == ["d1"]
+    rig.operator("stop")
+    refused = [e[2] for seg in rig.segments() for e in seg["events"] if e[1] == "steer_refused"]
+    assert refused == [3.5, -3.5], "the stored roam says the car did not take them, and which clock was off"
+
+
+def test_the_first_stored_event_says_what_each_pace_meant_and_what_was_learned(rig):
+    rig.boot()
+    rig.rt.roam.floors["cruise"] = 180
+    rig.start_roam()
+    rig.run(0.3)
+    rig.operator("stop")
+    first = rig.segments()[0]["events"][0]
+    assert first[:2] == [0, "paces"]
+    assert (first[2]["slow"], first[2]["cruise"], first[2]["learned_floors"]) == (110, 180, {"cruise": 180})
+    assert first[2]["firmware"]
 
 
 def test_a_steer_for_another_roam_is_refused(rig):

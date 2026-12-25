@@ -102,7 +102,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 
 ```text
 cd services/orion-body-runtime && PYTHONPATH=<worktree> orion_dev/bin/python -m pytest -p no:cacheprovider tests -q
-  420 passed   (last run with .venv/bin/python)
+  422 passed   (last run with .venv/bin/python)
 cd services/orion-vision-retina && PYTHONPATH=<worktree> .venv/bin/python -m pytest -p no:cacheprovider \
     tests/test_floor_nav.py tests/test_body_ring.py tests/test_body_ring_pin.py tests/test_motion_witness.py \
     tests/test_body_frame_pointer_envelope.py -q
@@ -154,6 +154,15 @@ Added after Orion's round 1 on draft PR #5939 and a second look at this branch:
 - Finding: a steer held up on the bus was obeyed for its full 6 s whenever it arrived, and replaced a newer one (found in the second review of the mind side).
   - Fix: a steer asked for more than 3 s before it arrives is refused (`request_stale`), and the steer in force stays. The Pi and athena clocks must agree to within 3 s; if they do not, every steer is refused and the car roams by reflex.
   - Evidence: `test_a_steer_held_up_on_the_bus_is_refused_and_the_one_in_force_stays`.
+- Finding (Orion, round 1): a listener whose socket is dead but looks open was not noticed, so a STOP could be lost and only the window clock was left.
+  - Fix: each listener asks Redis for a sign of life every 2 s and gives the connection up after 6 s of silence. The roam then ends `bus_lost` 3 s later, about 10 s after the bus went silent.
+  - Evidence: `test_a_bus_that_goes_silent_on_an_open_socket_is_noticed_and_a_quiet_one_is_kept`, with the real redis client.
+- Finding (Orion, round 1): a refused steer left no stored trace.
+  - Fix: the segment gets an event `steer_refused` with the steer's age by the Pi's clock. Below 0 means the clocks disagree.
+  - Evidence: `test_a_steer_held_up_on_the_bus_is_refused_and_the_one_in_force_stays`.
+- Finding (Orion, round 1): what the car learned about its speeds could be read only on the Pi.
+  - Fix: the first event of every roam, `paces`, stores the speed of each pace word, the learned floors and the firmware.
+  - Evidence: `test_the_first_stored_event_says_what_each_pace_meant_and_what_was_learned`.
 - Checked: the panel now repeats STOP under one `request_id` until it is answered. Each copy adds one stop line and one reply and changes nothing else. A copy that arrives after Juniper started something new stops that too, which is the safe side.
   - Evidence: `test_a_stop_repeated_under_one_request_id_is_harmless`.
 
@@ -216,6 +225,7 @@ Nothing was deployed or restarted. Every step below needs Juniper's yes, one ste
 2. `orion-body-runtime` on Hermes. The daemon is down for the length of a rebuild, and an armed session ends `runtime_restart`. The exact rebuild line is not written in the service README; take it from `.agents/wiki/deployments.md`.
 3. `orion-body-retina` on Hermes. The car camera is closed while it rebuilds.
 4. The firmware flash, with the daemon stopped. Someone must be at the car.
+5. Before the first window opens, all of: `status` says firmware v2.1 (on v2.0 every speed is capped at 120, so "the car will not move" would prove nothing); `python3 scripts/check_single_consumer_channels.py --strict-zero` against the live bus; `tailscale ip -4` on Hermes equals `ORION_BODY_RETINA_BIND`; the Pi and athena clocks agree to well under 3 s; `SELECT count(*) FROM embodied_roam_segment` works, so the table is there.
 
 ```bash
 # step 3, on Hermes
@@ -233,10 +243,10 @@ Roll back: close the window (instant), or set `ORION_BODY_ROAM_ENABLED=0` and re
 
 - Severity: high. Concern: no emergency stop is fitted, and a dead transmitter reads as centred sticks (issue #4842). Mitigation: the 0.6 s motor line, STOP, the window clock, the holds above. Start the first roam with the wheels off the ground.
 - Severity: high. Concern: nothing ran on the car. The floor reading, the stall threshold, `UNIFORM_STD` and the 3 s unmeasured-shift rule are first guesses. A wrong guess most likely ends roams early (`camera_blind`, `stuck`), which shows in the status line. Mitigation: read the first segments next to their frames.
-- Severity: medium. Concern: a listener socket that is dead but still looks open is not detected; that needs a Redis health ping. Mitigation: the publish-side check and the window clock still apply.
+- Severity: medium. Concern: a learned pace speed only goes up. It rises only after the view stood still for 1 s with the motors on, at most 30 above the stored value in one roam and never above the window's ceiling, and it is kept only after 4 readings in a row of camera shift. That shift is not calibrated, so a person walking past can prove a raise that was not needed, and over many roams a pace could climb to the ceiling. Mitigation: the ceiling is Juniper's; every roam now stores its pace speeds; `python -m app.cli roam forget` clears what was learned. After the labeled run, set the line from her labels.
 - Severity: medium. Concern: the hold after STOP and the remote is a choice the spec did not make. Mitigation: the README names it as Juniper's to keep or remove.
 - Severity: medium. Concern: the car cannot see a drop, glass or a dark room. Mitigation: close the door or block the stairs.
-- Severity: medium. Concern: a power cut (not a process crash) can lose the Pi store's last writes, because the store does not force each one to the SD card. Then a cut roam can stay without an ending, or a roam that had just ended can be stored as `runtime_restart`. Mitigation: none yet. Forcing the write (`synchronous=FULL`) runs on the control loop, so its time on the Pi's SD card must be measured first.
+- Severity: medium. Concern: a power cut (not a process crash) can lose the Pi store's last writes, because the store does not force each one to the SD card. Then a cut roam can stay without an ending, or a roam that had just ended can be stored as `runtime_restart`. Mitigation: none before the first window. The loss is one roam's ending in the record; it does not change how the car stops. Forcing the write (`synchronous=FULL`) runs on the control loop, so its time on the Pi's SD card must be measured first.
 - Severity: low. Concern: RC at 180 and the smallest stick output of about 25 are untested by hand.
 - Severity: low. Concern: the sketch compile for the Uno was not run locally.
 

@@ -128,7 +128,7 @@ A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`
 | `time_up` | the roam's own `max_seconds` (default 600) |
 | `stuck` | three escapes inside 60 s. Turning in place for 4 s with no rise in the free floor ahead counts as one |
 | `camera_blind` | no usable frame for 5 s, or motors on with no measured view shift for 3 s (the stuck rule cannot see then) |
-| `bus_lost` | nothing reached the bus for 10 s, or a request listener was off the bus for 3 s (a STOP could not arrive) |
+| `bus_lost` | nothing reached the bus for 10 s, or a request listener was off the bus for 3 s (a STOP could not arrive). A listener that hears nothing from Redis for 6 s, not even an answer to its ping every 2 s, counts as off |
 | `link_lost` / `uno_session_changed` / `estop` | the serial link, a Uno reset, the e-stop |
 | `fault` | a Uno fault bit, a refused or unanswered motor line, a loop error |
 | `runtime_restart` | the daemon is stopping, or it died in the middle of the roam and the next start closed it (below) |

@@ -835,6 +835,10 @@ class RoamDriver:
                        uno_session=tr.hello.session,
                        seg=Segment(seq_no=0, start_wall=wall, start_mono=now, last_mono=now))
         self.ended = None
+        # The first stored event: what each pace word means in this roam, and which of them the car learned.
+        p = self.paces(int(ls.speed_ceiling or ROAM_DEFAULT_CEILING))
+        self.run.seg.events.append([0, "paces", {**{name: p.speed(name) for name in ROAM_PACE_ORDER},
+                                                 "learned_floors": dict(self.floors), "firmware": tr.hello.fw}])
         try:
             rt.store.save_open_roam(self._open_record(self.run, 0, wall))
         except Exception as exc:  # noqa: BLE001 - the roam runs; only a restart during it would go unrecorded
@@ -1352,6 +1356,10 @@ class RoamDriver:
                 log(f"roam intent set roam_id={r.roam_id} by={req.chooser} intent={r.intent!r}")
             elif self._stale(req.requested_at, STEER_MAX_AGE_S):
                 ok, why = False, "request_stale"  # held up on the bus: the steer in force stays as it is
+                # Stored, so "the planner steers and the car does not listen" (late, or the clocks disagree) can
+                # be read later. The number is how old the steer was by the Pi's clock; below 0: the clocks.
+                r.seg.events.append([self._t_ms(r, now), "steer_refused",
+                                     round(self.rt.wall() - _utc(req.requested_at).timestamp(), 1)])
             else:  # steer: the newest replaces the one in force
                 wall = self.rt.wall()
                 r.steer = Steer(bias=float(req.bias), pace=str(req.pace), received_wall=wall,

@@ -368,6 +368,9 @@ test('after STOP a line stays up until the car says its motors are off', {skip},
   await page.tick(); await page.tick();
   assert.match(hold.textContent, /has not answered STOP\. It may still be moving/);
   assert.match(P.stopHoldWords({state: 'taken', taken_age_s: 1, power_after: true}, null).text, /still reports motor power/);
+  assert.match(P.stopHoldWords({state: 'unanswered', restored: true}, null).text, /before the Hub restarted.*Press STOP again/);
+  assert.match(P.stopHoldWords({state: 'could_not_read'}, null).text, /cannot read whether an earlier STOP/);
+  assert.match(P.stopHoldWords({state: 'could_not_read'}, 'unanswered').text, /has not answered STOP/);
   assert.equal(P.stopHoldWords({state: 'taken', taken_age_s: 2}, null).tone, 'warn');
   assert.equal(P.stopHoldWords({state: 'stopped'}, null), null);
   assert.match(P.stopHoldWords({state: 'stopped'}, 'not_sent').text, /was not sent/);

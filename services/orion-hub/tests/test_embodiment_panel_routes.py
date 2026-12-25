@@ -929,3 +929,52 @@ def test_a_press_works_when_no_row_can_be_written(panel):
     assert press_stop(panel).json()["ok"] is True
     panel.log.drain()
     assert panel.log.failed_count >= 1
+
+
+def test_a_stop_goes_out_when_the_log_has_no_thread(panel, monkeypatch):
+    def no_thread(*_a, **_k):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(panel.log._pool, "submit", no_thread)
+    panel.bus.answer = reply_ok()
+    assert press_stop(panel).json()["ok"] is True
+    assert panel.log.failed_count >= 1 and panel.log._pending == 0
+
+
+def test_two_stops_at_once_each_keep_their_own_row(panel):
+    request_table(panel.engine)
+
+    async def both():
+        one = asyncio.create_task(mod.embodiment_operator(mod.OperatorBody(op="stop"), ask, "orion-hub"))
+        await asyncio.sleep(0.06)
+        two = asyncio.create_task(mod.embodiment_operator(mod.OperatorBody(op="stop"), ask, "orion-hub"))
+        await asyncio.sleep(0.06)
+        first = panel.bus.sent[0][1].payload["request_id"]
+        panel.cache.ingest_reply({"request_id": first, "op": "stop", "ok": True})
+        await asyncio.gather(one, two)
+
+    ask = SimpleNamespace(client=SimpleNamespace(host="192.168.1.20"), headers={"content-type": "application/json"})
+    asyncio.run(both())
+    first, second = rows(panel)
+    assert (first["state"], bool(first["ok"])) == ("answered", True) and first["sends"] >= 1 and first["taken_at"]
+    assert second["state"] == "no_answer" and second["sends"] >= 1 and second["taken_at"] is None
+
+
+def test_an_unreadable_table_is_said_and_read_again(panel, monkeypatch):
+    request_table(panel.engine)
+    press_stop(panel)
+    rows(panel)
+    fresh, real, seen = mod.RoamPanelCache(), panel.log.open_stop, []
+
+    def down_once(**kw):
+        seen.append(fresh.snapshot()["stop"]["state"])
+        if len(seen) == 1:
+            raise ConnectionError("database is starting")
+        return real(**kw)
+
+    monkeypatch.setattr(panel.log, "open_stop", down_once)
+    monkeypatch.setattr(mod, "RESTORE_RETRY_S", (0.01,))
+    asyncio.run(mod._restore_open_stop(fresh))
+    assert seen == ["none", "could_not_read"]
+    stop = fresh.snapshot()["stop"]
+    assert stop["state"] == "unanswered" and stop["restored"] is True

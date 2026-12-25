@@ -139,8 +139,11 @@ Firefox, Safari, the real page in a browser, the live car: UNVERIFIED.
   - Fix: it takes effect only on her yes to the car-side deploy on Hermes.
   - Evidence: `test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge`.
 - Finding (Orion, rounds 2 and 3): an unanswered or unsent STOP lived only in the Hub's memory, and no record said which device pressed.
-  - Fix: table `body_operator_request`, one row per press the Hub tried to send, with the caller's address. An open STOP is read back after a restart. What the car says later lands in the same row.
-  - Evidence: seven route tests, also run on a throwaway Postgres.
+  - Fix: table `body_operator_request`, one row per press the Hub tried to send, with the caller's address. An open STOP is read back after a restart. A late yes from the car to the newest STOP, and its standing still, land in the same row.
+  - Evidence: seven route tests, and the same writes on a throwaway Postgres as the role `orion_hub`.
+- Finding (review of that change): with no free thread the record could keep a STOP from going out. Two STOPs at once mixed up their rows. A database that was down at the start read as "no open STOP".
+  - Fix: the press is held before any logging and the log can not raise. Each row counts its own sends. The read is tried again, and the panel says when it does not know.
+  - Evidence: three new route tests and three page checks.
 - Finding (Orion, round 3): the spec's Trace line still offered camera shift as evidence of a roam, and the fourth table was not named.
   - Fix: both corrected in the spec.
 - Finding (Orion, round 1): with no roam verb in the build, Orion's ask came back as "outcome unknown".

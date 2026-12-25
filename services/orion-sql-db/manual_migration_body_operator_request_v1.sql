@@ -5,14 +5,15 @@
 --
 --   route        operator (window, STOP, jog, label, talk) or roam (start, stop, set_intent).
 --   who          who the panel acts as. It is not proof of who pressed: the page has no login.
---   caller_addr  the address of the connection. Behind a proxy on the host it is the proxy's address.
+--   caller_addr  the caller as uvicorn gives it. Through tailscale serve on this host that is the device's address.
 --   detail       the request as it was sent, without the fields that have their own column.
 --   state        sending: the Hub stopped before it knew the end. answered: the car replied. no_answer: nothing came
 --                back in time. send_failed: the Hub could not say that it left.
 --   sends        how many times it went out. A STOP is repeated until the car answers.
 --   ok, reason   the car's own answer.
 --   taken_at     STOP only: the car said yes. It can come after the wait, so it can be set beside no_answer.
---   stopped_at   STOP only: the car reported both motors at zero after it took the STOP. NULL: never heard.
+--   stopped_at   STOP only: the car reported both motors at zero after it took the STOP. NULL: never heard, or a newer
+--                STOP was pressed first.
 -- Read grant for Orion: scripts/sql/2026-12-25_grant_orion_readonly_body_operator_request.sql
 -- Additive and idempotent.
 CREATE TABLE IF NOT EXISTS body_operator_request (

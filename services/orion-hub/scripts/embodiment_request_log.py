@@ -5,8 +5,10 @@ Why: a STOP nobody answered, or one that never left the Hub, was only in this pr
 survives a Hub restart, and Orion can read it. The row also keeps the address the press came from.
 
 - Writing never delays a press. Rows go to one background thread, in order, and each write carries the whole row.
-- A write that fails is logged and counted. The car still gets the request.
-- caller_addr is the address of the connection. Behind a proxy on this host it is the proxy's address.
+- A write that fails, or can not even be queued, is logged and counted. The car still gets the request.
+- caller_addr is what uvicorn gives as the caller. Behind `tailscale serve` on this host uvicorn takes it from
+  X-Forwarded-For, so it is the device. UNVERIFIED live.
+- stopped_at is kept for the newest STOP only. An older one that was still open keeps NULL.
 """
 from __future__ import annotations
 
@@ -60,7 +62,13 @@ class RequestLog:
                 logger.warning("embodiment_request_log_full dropped request_id=%s state=%s", copy["request_id"], copy["state"])
                 return
             self._pending += 1
-        self._last = self._pool.submit(self._write, copy)
+        try:
+            self._last = self._pool.submit(self._write, copy)
+        except Exception as exc:  # noqa: BLE001 - no thread to be had: the press matters more than its record
+            with self._lock:
+                self._pending -= 1
+                self.failed_count += 1
+            logger.warning("embodiment_request_log_not_queued request_id=%s error=%s", copy["request_id"], type(exc).__name__)
 
     def drain(self, timeout: float = 5.0) -> None:
         """Wait for the rows sent so far. For tests."""
@@ -92,12 +100,14 @@ class RequestLog:
 
     def open_stop(self, *, now: datetime, max_age: timedelta) -> Optional[Dict[str, Any]]:
         """Her newest STOP, if the car never said its motors were at zero after it. None: nothing open, or the
-        STOP is older than the longest window. Raises when the table can not be read."""
-        from sqlalchemy import JSON, DateTime, bindparam, text
+        STOP is older than the longest window, or the table was never made. Raises when it can not be read."""
+        from sqlalchemy import JSON, DateTime, bindparam, inspect, text
 
         engine = self._engine()
         if engine is None:
             raise RuntimeError("no database")
+        if not inspect(engine).has_table(TABLE):
+            return None
         sql = text(f"SELECT {', '.join(COLUMNS)} FROM body_operator_request "
                    "WHERE op = 'stop' AND route = 'operator' AND asked_at >= :since ORDER BY asked_at DESC LIMIT 1"
                    ).bindparams(bindparam("since", type_=DateTime(timezone=True))

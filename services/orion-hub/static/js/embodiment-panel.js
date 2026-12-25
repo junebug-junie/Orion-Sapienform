@@ -262,6 +262,8 @@
     const s = stop || {state: 'none'};
     if (local === 'not_sent') return {tone: 'bad', text: 'STOP was not sent. The car may still be moving. Use the remote.'};
     if (local === 'sending') return {tone: 'bad', text: 'STOP is going out again and again until the car answers. The car may still be moving.'};
+    if (local !== 'unanswered' && s.state === 'could_not_read') return {tone: 'warn', text: 'The Hub restarted and cannot read whether an earlier STOP is still open. Press STOP to be sure.'};
+    if (local !== 'unanswered' && s.state === 'unanswered' && s.restored) return {tone: 'bad', text: 'A STOP from before the Hub restarted has no answer on record. The car may still be moving. Press STOP again.'};
     if (local === 'unanswered' || s.state === 'unanswered') return {tone: 'bad', text: 'The car has not answered STOP. It may still be moving. Use the remote.'};
     if (s.state !== 'taken') return null;
     if (s.power_after) return {tone: 'bad', text: 'The car took STOP but still reports motor power. Use the remote.'};

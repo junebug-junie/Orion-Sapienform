@@ -37,7 +37,8 @@ def _status(checks, cid):
 def _reader(**errors):
     """Every check answers like a healthy ledger, except the ones given an error."""
     good = {
-        "C1": [f"{table}.{col}" for table, cols in V.COLUMNS.items() for col in cols],
+        "C1": {"columns": [f"{table}.{col}" for table, cols in V.COLUMNS.items() for col in cols],
+               "found": [[table, "public", "r"] for table in V.COLUMNS]},
         "C2": {"n": 1, "misnamed": 0, "first_at": "b", "split_at": "a", "leaks": [], "misrouted": []},
         "C3": {"version": 149, "created_at": "a", "retest_outcome": "no_prior", "cites": 3, "registered": True,
                "change_note": "first answer to a new question; ...", "has_sitting": False},
@@ -70,6 +71,17 @@ def test_the_host_reader_accepts_every_query() -> None:
         door.check(sql)
 
 
+def test_c6_runs_the_query_chat_runs() -> None:
+    from orion.self_state.reader import SELF_DEFINITION_SQL
+
+    assert SELF_DEFINITION_SQL in V.C6_SQL
+
+
+def test_hub_still_refuses_an_ungrounded_answer_with_a_reason_c4_looks_for() -> None:
+    hub = "".join(p.read_text(encoding="utf-8") for p in (REPO / "services/orion-hub/scripts").glob("*.py"))
+    assert any(f'"{reason}"' in hub for reason in V.UNGROUNDED_REASONS), "Hub renamed it: add the new reason to the script"
+
+
 def test_a_failed_read_exits_2_not_1() -> None:
     checks = V.run_checks(_reader(C2="permission denied for table self_concept_history"))
     assert (_status(checks, "C2"), V.exit_code(checks)) == (["CANNOT"], 2)
@@ -91,13 +103,15 @@ def test_a_failure_is_not_hidden_by_an_unreadable_check() -> None:
 
 
 @pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
-def test_the_sql_against_real_postgres() -> None:
-    asyncio.run(_sql_round_trip())
+def test_the_sql_against_real_postgres(monkeypatch) -> None:
+    asyncio.run(_sql_round_trip(monkeypatch))
 
 
-async def _sql_round_trip() -> None:
+async def _sql_round_trip(monkeypatch) -> None:
     asyncpg = pytest.importorskip("asyncpg")
     schema = "verify_patch1_" + uuid4().hex[:10]
+    scope = schema + "_scope"
+    monkeypatch.setattr(V, "HOME_SCHEMA", schema)  # the throwaway schema stands in for public
     conn = await asyncpg.connect(DSN)
     await conn.execute(f'CREATE SCHEMA "{schema}"')
     try:
@@ -112,7 +126,8 @@ async def _sql_round_trip() -> None:
 
         await conn.execute("CREATE TABLE self_concept_history (entry_id text PRIMARY KEY, concept_id text, "
                            "created_at timestamptz, version int, content text, evidence_refs json, "
-                           "prior_entry_id text, retest_outcome text)")
+                           "prior_entry_id text, retest_outcome text, produced_by text DEFAULT "
+                           "'curiosity_self_inquiry', withdrawn_at timestamptz)")
         await conn.execute("CREATE TABLE curiosity_finding_register (run_id text, question_ref text)")
         for path in ("scripts/sql/2026-09-18_curiosity_self_questions.sql",
                      "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql",
@@ -125,6 +140,13 @@ async def _sql_round_trip() -> None:
                     "self_concept_history.change_note_by")
         await conn.execute((REPO / "services/orion-sql-db/manual_migration_evolving_self_patch1_v1.sql").read_text())
         assert await status("C1") == "PASS"
+        # A view found before the table, as orion_scope is for orion_readonly.
+        await conn.execute(f'CREATE SCHEMA "{scope}"')
+        await conn.execute(f'CREATE VIEW "{scope}".self_concept_history AS SELECT * FROM self_concept_history')
+        await conn.execute(f'SET search_path TO "{scope}", "{schema}"')
+        (state, detail), = await judged("C1")
+        assert state == "CANNOT" and f"{scope}.self_concept_history (relkind v)" in detail
+        await conn.execute(f'SET search_path TO "{schema}"')
 
         async def row(entry_id, concept, at, version=1, note=None, retest=None, prior=None):
             await conn.execute(
@@ -164,14 +186,13 @@ async def _sql_round_trip() -> None:
         await sitting("crash", "refused", "crashed: TypeError")
         (main, _), (kind, note) = await judged("C4")
         assert (main, kind) == ("PASS", "NOTE") and note.startswith("no answer has been refused")
-        await sitting("bare", "refused", "no_independent_cite")
-        assert "bare" in (await judged("C4"))[1][1]
+        for reason in V.UNGROUNDED_REASONS:
+            await sitting("bare-" + reason, "refused", reason)
+            assert f"bare-{reason} ({reason})" in (await judged("C4"))[1][1]
 
-        # An answer Orion took back (PR #5941) is not what readers show. Without the column, nothing is skipped.
         assert "v150" in (await judged("C6"))[0][1]
-        await conn.execute("ALTER TABLE self_concept_history ADD COLUMN withdrawn_at timestamptz")
+        # An answer Orion took back (PR #5941) was still written, so C2 to C4 keep counting it.
         await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = 'self-definition:second'")
-        assert "v149" in (await judged("C6"))[0][1]
         assert [await status(c) for c in ("C2", "C3", "C4")] == ["PASS"] * 3
 
         # A leak: an unmarked self:definition row at the first split instant, between it and the first body row, at
@@ -189,5 +210,6 @@ async def _sql_round_trip() -> None:
         await row("self-definition:wrong-name", "self:body", FIRST_BODY)
         assert await status("C2") == "FAIL"
     finally:
+        await conn.execute(f'DROP SCHEMA IF EXISTS "{scope}" CASCADE')
         await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await conn.close()

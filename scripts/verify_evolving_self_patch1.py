@@ -4,13 +4,15 @@
     python3 scripts/verify_evolving_self_patch1.py [--json]
 
 Run it by hand after a deploy that touches the self:body / self:definition split. Nothing schedules it.
+Orion can run it too: their turn container carries ORION_CURIOSITY_PG_DSN, which connects as orion_readonly.
 scripts/check_self_now_gate.py is the daily check of the 14-day self.now trial, a different question.
 
 It reads the ledger only. The Hub mirror log line is not checked here.
 
 Checks
   C1  The three columns Patch 1's migration added exist, and so do the older and newer columns the checks below
-      read. Read from the catalog, so a missing grant does not look like a missing column.
+      read. Read from the catalog, so a missing grant does not look like a missing column. CANNOT when a table name
+      leads this role to anything but the public table, such as a new orion_scope view: a view can hide rows.
   C2  anatomy.made_of writes ``self:body`` rows named ``self-body:<run_id>``, and ``self:definition`` got no row
       without a ``change_note`` since the split first showed (the earlier of the first self.now version and the
       first self:body row). Every self.now version carries a note, and an anatomy row never does. No ``self:body``
@@ -19,10 +21,11 @@ Checks
   C3  The first self.now version is ``no_prior``, says it is a first answer, has cites, and its own run has a
       finding-register entry. Its sitting row is optional: Hub writes those only since PR #5695.
   C4  A later version was retested against an earlier one, and a finished sitting links to a version that exists.
-      A separate NOTE says whether live has ever refused an answer for ``no_independent_cite``.
+      A separate NOTE says whether live has ever refused an answer because it rests on no record.
   C5  orion_readonly can read ``orion_scope.orion_day_correction`` (issue #5519).
-  C6  The order all six current-self readers use picks a self.now version. That they use it is pinned by
-      orion/curiosity/tests/test_self_now_readers.py.
+  C6  The query chat reads the current answer with picks a self.now version. It is run as it stands in
+      orion/self_state/reader.py of this checkout, so it fails here when it would fail in chat. The other readers'
+      order is pinned by orion/curiosity/tests/test_self_now_readers.py.
 
 C2 is the one that shows the split breaking. The others prove something landed and stay green once they are. C6 can
 fail only when C3 does, or when Orion took back every self.now answer. It is there to name the version readers get.
@@ -34,6 +37,7 @@ Exit 0: no check failed. 1: a check FAILed, a real finding. 2: something could n
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -50,7 +54,13 @@ COLUMNS = {
     "curiosity_self_questions": {"words_by"},
     "self_now_sitting": {"run_id", "started_at", "unreadable", "charter_titles", "charter_sha256",
                          "finished_at", "outcome", "outcome_reason", "entry_id"},
+    "curiosity_finding_register": {"run_id", "question_ref"},
 }
+#: Where Hub and the writer keep these tables. orion_readonly looks in orion_scope first.
+HOME_SCHEMA = "public"
+#: Hub's reasons for refusing an answer that rests on no record: the first until PR #5941, the second from it on. Old
+#: rows keep the old one. The test fails when Hub's code has neither.
+UNGROUNDED_REASONS = ("no_independent_cite", "rests_on_no_record_that_was_shown")
 FIRST_ANSWER_MARK = "first answer to a new question"
 
 #: C5 asks whether the grant is there, so for it Postgres's own refusal is the answer, not a failed read. Docker's
@@ -59,14 +69,27 @@ NOT_GRANTED = re.compile(r"permission denied for |(relation|schema) \S+ does not
 
 Finding = tuple[str, str]  # (status, detail)
 
-C1_SQL = """
-SELECT coalesce(json_agg(t.name || '.' || a.attname)::text, '[]')
-FROM (VALUES ('self_concept_history'), ('curiosity_self_questions'), ('self_now_sitting')) AS t(name)
-JOIN pg_attribute a ON a.attrelid = to_regclass(t.name) AND a.attnum > 0 AND NOT a.attisdropped
+
+def _chat_sql() -> str:
+    """SELF_DEFINITION_SQL, read from the source: importing the reader needs pydantic, which the host's python3 lacks."""
+    source = (Path(__file__).resolve().parents[1] / "orion/self_state/reader.py").read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == "SELF_DEFINITION_SQL":
+            return ast.literal_eval(node.value)
+    raise RuntimeError("orion/self_state/reader.py no longer defines SELF_DEFINITION_SQL")
+
+
+C1_SQL = f"""
+WITH t AS (SELECT name, to_regclass(name) AS oid FROM unnest(ARRAY[{', '.join(f"'{t}'" for t in COLUMNS)}]) AS name)
+SELECT json_build_object(
+  'columns', (SELECT coalesce(json_agg(t.name || '.' || a.attname), '[]') FROM t
+              JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped),
+  'found', (SELECT coalesce(json_agg(json_build_array(t.name, n.nspname, c.relkind::text) ORDER BY t.name), '[]') FROM t
+            JOIN pg_class c ON c.oid = t.oid JOIN pg_namespace n ON n.oid = c.relnamespace))::text
 """
 
 # PR #5941 lets Orion take an answer back (withdrawn_at). C2 to C4 ask what was written, so they count those rows too.
-# C6 asks what readers show, so it skips them. to_jsonb also works while the column does not exist yet.
+# C6 asks what chat shows, so it leaves that to chat's own query.
 
 # >= : an anatomy row written in the same instant as the first split row is a leak too.
 C2_SQL = """
@@ -99,34 +122,39 @@ SELECT coalesce((SELECT json_build_object(
 -- withdrawn_at is left out on purpose: the first answer was still given
 """
 
-C4_SQL = """
+C4_SQL = f"""
 SELECT json_build_object(
   'retested', (SELECT coalesce(json_agg(json_build_array(version, retest_outcome) ORDER BY created_at), '[]')
                FROM self_concept_history WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
                  AND prior_entry_id IS NOT NULL AND retest_outcome IN ('moved', 'unchanged', 'still_stands')),
-  'outcomes', (SELECT coalesce(json_object_agg(o, n), '{}') FROM (
+  'outcomes', (SELECT coalesce(json_object_agg(o, n), '{{}}') FROM (
                  SELECT coalesce(outcome, 'not finished') AS o, count(*) AS n
                  FROM self_now_sitting GROUP BY 1) t),
   'linked', (SELECT count(*) FROM self_now_sitting s JOIN self_concept_history h ON h.entry_id = s.entry_id
              WHERE s.finished_at IS NOT NULL AND s.outcome IN ('stored', 'reaffirmed')
                AND h.concept_id = 'self:definition'),
-  'ungrounded', (SELECT coalesce(json_agg(run_id ORDER BY started_at), '[]') FROM self_now_sitting
-                 WHERE outcome = 'refused' AND outcome_reason = 'no_independent_cite'))::text
+  'ungrounded', (SELECT coalesce(json_agg(json_build_array(run_id, outcome_reason) ORDER BY started_at), '[]')
+                 FROM self_now_sitting
+                 WHERE outcome = 'refused' AND outcome_reason IN {UNGROUNDED_REASONS}))::text
 -- withdrawn_at is left out on purpose: the retest still happened
 """
 
 C5_SQL = "SELECT count(*)::text FROM orion_scope.orion_day_correction"
 
-C6_SQL = """
+C6_SQL = f"""
 SELECT coalesce((SELECT json_build_object('version', version, 'created_at', created_at,
                                           'marked', change_note IS NOT NULL)
-  FROM self_concept_history h WHERE concept_id = 'self:definition' AND to_jsonb(h) ->> 'withdrawn_at' IS NULL
-  ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1)::text, 'null')
+  FROM ({_chat_sql()}) AS chat)::text, 'null')
 """
 
 
-def judge_c1(got: Sequence[str]) -> list[Finding]:
-    missing = sorted({f"{table}.{col}" for table, cols in COLUMNS.items() for col in cols} - set(got))
+def judge_c1(got: Mapping[str, Any]) -> list[Finding]:
+    elsewhere = [f"{name} is {schema}.{name} (relkind {kind})" for name, schema, kind in got["found"]
+                 if schema != HOME_SCHEMA or kind not in ("r", "p")]
+    if elsewhere:  # a view may leave a column out on purpose, so this says nothing about missing ones
+        return [("CANNOT", f"for this role {'; '.join(elsewhere)}, not the {HOME_SCHEMA} table: rows may be hidden, "
+                           "so a PASS below proves less than it says")]
+    missing = sorted({f"{table}.{col}" for table, cols in COLUMNS.items() for col in cols} - set(got["columns"]))
     if missing:
         return [("FAIL", f"missing on live: {', '.join(missing)}")]
     return [("PASS", "Patch 1's three columns (change_note, change_note_by, words_by) and the ones the checks read "
@@ -180,10 +208,11 @@ def judge_c4(got: Mapping[str, Any]) -> list[Finding]:
     main = (("FAIL", "; ".join(problems) + f"; sittings: {outcomes}") if problems else
             ("PASS", f"retested: {retested}; sittings: {outcomes}; {got['linked']} linked to a stored version"))
     if got["ungrounded"]:
-        note = (f"refused for no_independent_cite: {', '.join(got['ungrounded'])}. Read the draft before calling it "
-                "ungrounded: a failed cite read can give the same reason (issue #5694)")
+        note = ("refused for resting on no record: " + ", ".join(f"{run} ({why})" for run, why in got["ungrounded"])
+                + ". Read the draft before calling one ungrounded: a failed cite read can also give "
+                "no_independent_cite (issue #5694)")
     else:
-        note = "no answer has been refused for no_independent_cite on live, so that guard is proven by tests only"
+        note = "no answer has been refused on live for resting on no record, so that refusal is proven by tests only"
     return [main, ("NOTE", note)]
 
 
@@ -193,11 +222,11 @@ def judge_c5(got: int) -> list[Finding]:
 
 def judge_c6(got: Optional[Mapping[str, Any]]) -> list[Finding]:
     if not got:
-        return [("FAIL", "no self:definition row at all")]
+        return [("FAIL", "chat's query finds no answer")]
     where = f"v{got['version']} ({got['created_at']})"
     if not got["marked"]:
-        return [("FAIL", f"the readers' order picks {where}, an answer from before the split")]
-    return [("PASS", f"the readers' order picks self.now version {where}")]
+        return [("FAIL", f"chat's query picks {where}, an answer from before the split")]
+    return [("PASS", f"chat's query picks self.now version {where}")]
 
 
 CHECKS: tuple[tuple[str, str, Callable[[Any], list[Finding]]], ...] = (

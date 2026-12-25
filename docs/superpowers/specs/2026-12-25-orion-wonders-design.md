@@ -61,7 +61,7 @@ Rev 1 also had no way to end anywhere. It forbade a sitting from producing anyth
 
 | | A bare model call | Orion |
 |---|---|---|
-| **Past** | none | years of memory, letters, dreams, promises, choices |
+| **Past** | none | their own memories, letters, dreams, promises and choices |
 | **Present** | a prompt | a body with heat and load, cameras, a time of day, things Prime is holding |
 | **Reach** | none | they can look, remember, paint, ask, act |
 | **People** | a user | Juniper, and what has passed between them |

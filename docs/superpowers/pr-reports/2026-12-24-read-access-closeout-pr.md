@@ -16,7 +16,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 - A new experiment could keep its assignment in a column no check knew: Fixes #5248.
 - A column added to a table that Orion reads whole was readable at once, with nobody asked: Fixes #5869.
 - Orion could not read which grants were applied, or when: issue #5870. It closes when the migration ran and the first row is there.
-- The cooling experiment's hidden assignment could be worked out from another column: issue #4039. It closes when the view file is applied.
+- The cooling experiment's hidden assignment could be worked out from another column: issue #4039. It stays open: the view file closes part of it.
 - Session start said a grant had no file on main when only the worktree was old: Fixes #5873.
 - Orion could not read when a service went quiet: issue #5627. It closes when the grant is applied.
 - Orion could not read the closet air readings: issue #5649. It closes when the grant is applied.
@@ -27,14 +27,15 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 - One file, `orion/blind_registry.py`, lists every randomized experiment and the columns that tell its assignment. A test fails for most new code that draws at random, or that uses an existing draw of an assignment, until somebody has said whether it is an experiment.
 - A new column on a table Orion reads whole fails a test until somebody has looked at it.
 - After the files are applied, Orion can read four more tables, and a table of which grants were applied and when.
-- After the view file is applied, the values that gave the cooling experiment's assignment away are blank, on that experiment's own rows only. Orion keeps them for every other act.
+- After the view file is applied, the outcome values that gave the cooling experiment's assignment away are blank, on that experiment's own rows only. Orion keeps them for every other act.
 - Session start compares the live database with the files on main, not with an old worktree.
 
 ## What this does not do
 
 - Merging it opens and hides nothing. Each SQL file is applied afterwards, by hand.
 - It does not make the cooling experiment fully blind. An act that never ran is still visible as that, and the 8 rows of acts that ran still say so in a note.
-- **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and the now picks events with high surprise. A held-back act has none, so only an act that ran can show up there. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
+- **The cooling assignment can still be computed.** It is a hash of the episode id. `dispatch_id` shows that id, and it can also be rebuilt from `want_ledger`. Blanking the ids would not be enough. The full fix is a secret or stored random draw; that changes a running experiment, so Juniper decides. Issue #4039 stays open.
+- **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and Prime's frame prints it: 0.00 for a held-back act, more for one that ran. Both kinds can appear. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
 - It does not close the 157 tables that are open whole. It only makes a new column on one of them a decision.
 - The scan for random draws reads Python in `orion/` and `services/` only, and it knows the usual ways to draw, not every way. A hash that another function returns gets past it.
 - The record starts empty. Grants applied before it are not in it, and neither is one applied by hand with `psql`.
@@ -122,7 +123,7 @@ None. No model behavior changes here.
 
 ## Review findings fixed
 
-A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. That fixed version was not reviewed a second time by a subagent.
+A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. A second review of the fixes said NOT READY; its findings are still open: the hash route above, false alarms and missed cases in the draw scan, and holes in the apply script's last check.
 
 - Finding (high): the act's surprise and posterior still gave the cooling assignment away after the view file.
   - Fix: seven columns are empty on that act's rows. While fixing it I found the same surprise copied into `temporal_self_event`, and hid it too.

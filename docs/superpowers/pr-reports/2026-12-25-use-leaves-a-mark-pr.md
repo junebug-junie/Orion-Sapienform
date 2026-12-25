@@ -22,6 +22,7 @@ The living memory design (`docs/superpowers/specs/2026-12-24-living-memory-desig
 - A few minutes after a chat reply, a local model reads it beside the exact memories that turn was offered and names the ones it used, with the reply's own words. Each becomes a stored mark.
 - Recall writes down, for every memory it scored, why it ranked where it did, and the order marks would give, next to today's order.
 - Orion can list what is fading (`dig fading`), keep a memory from fading (`dig hold`), and let it go again (`dig letgo`), with their reason in their own words.
+- At week 2, 20 replies are read by hand. That is a go or no-go for the reader, as Orion asked.
 - After 8 weeks, `python -m orion.living_memory.report` prints the figures for the decision.
 
 ## What this does not do
@@ -80,7 +81,11 @@ Recall finds memories by words and meaning, keeps those that fit, and orders the
 ## Tests run
 
 ```text
-TESTS_RESULT
+orion-sql-writer: 1621 passed, 547 skipped (Postgres tests that need CI tables); test_living_memory_store.py on real Postgres: 10 passed
+orion-durable-runs: full suite before merging main 2184 passed, 3 skipped; after it, the living memory, understanding, settings and compose tests: 231 passed
+orion-recall tests and evals: 872 passed, 14 skipped
+orion/dig, living_memory, physiology, integration, schemas, bus: 1376 passed
+static gates from orion-static-gates.yml: all pass
 ```
 
 ## Evals run

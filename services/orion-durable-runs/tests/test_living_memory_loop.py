@@ -47,7 +47,7 @@ class Bench:
         self.reader._rows = self.rows
 
     async def rows(self, sql, args):
-        return {L.TODAY_SQL: [{"n": self.today}], L.READ_SQL: [{"output_ref": r} for r in self.stored], 
+        return {L.TODAY_SQL: [{"n": self.today}], L.READ_SQL: [{"output_ref": r} for r in self.stored],
                 L.TURNS_SQL: [t for t in self.turns if f"chat_history_log:{t['chat_id']}" not in args.get("skip", ())][:args.get("limit")],
                 L.TURN_ACTIVE_SQL: [{"yes": 1}] if self.busy else [],
                 L.TEXTS_SQL: [{"ref": r, "text": t} for r, t in self.texts.items()]}[sql]

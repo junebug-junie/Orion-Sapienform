@@ -22,6 +22,9 @@ The rules below were written before any result was opened. Change them only with
 * **A reason comes first**, in one sentence. Added 2026-12-25 after a trial of 4 choices that was not scored: asked for bare numbers, the
   small model often gave every answer the same. The same day, still unscored: it is told that it only guesses, because it sometimes
   refused to choose "as an AI", which would have made the rival without words too weak.
+* **Expecting's scorer, for more than two answers.** Expecting tilts the usual odds of one thing by a fixed step for a word like "more".
+  A choice has several answers that share one whole, so here the tilt is the model's own chances and its step is fitted. The test over
+  days and its limits are Expecting's own code (``replay_expecting._day_test``).
 * **The score** is the log loss in nats. Lower is better. The test is the prediction service's own paired test over days.
 * **Yes** needs the words to beat all three rivals (the usual rate, nothing, the record), each with p <= ALPHA. **No**: against one of
   them a gain of MIN_USEFUL_GAIN is ruled out. Else **unclear**. Under MIN_COUNTED choices it is always unclear.

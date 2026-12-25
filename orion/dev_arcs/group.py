@@ -1,0 +1,147 @@
+"""Group GitHub PRs and universe sessions under design specs."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from orion.session_threads.pr_message import SPEC_GLOB_RE
+
+WINDOW_DAYS = 7
+MAIN_ARCS_CAP = 12
+DENVER = ZoneInfo("America/Denver")
+
+
+def spec_paths_of(paths: list[str]) -> list[str]:
+    out: list[str] = []
+    for p in paths:
+        if SPEC_GLOB_RE.match(p) and p not in out:
+            out.append(p)
+    return out
+
+
+def arc_status(prs: list[dict[str, Any]]) -> str:
+    if not prs:
+        return "spec only"
+    states = {str(p.get("state") or "") for p in prs}
+    merged = "merged" in states
+    openish = bool(states & {"draft", "open"})
+    if merged and openish:
+        return "partly landed"
+    if merged:
+        return "landed"
+    if states == {"draft"}:
+        return "draft"
+    return "open"
+
+
+def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> list[str]:
+    left: list[str] = []
+    for p in prs:
+        if p.get("state") == "draft":
+            left.append(f"draft PR #{p['number']}")
+        elif p.get("state") == "open":
+            left.append(f"open PR #{p['number']}")
+    for s in sessions:
+        if s.get("running"):
+            left.append(f"session running: {s.get('title') or s.get('id')}")
+    if not prs:
+        left.append("no PR yet")
+    return left
+
+
+def _activity(arc: dict[str, Any]) -> str:
+    times = [p.get("updated_at") or p.get("merged_at") or "" for p in arc["prs"]]
+    times += [s.get("last_at") or "" for s in arc["sessions"]]
+    return max(times) if times else ""
+
+
+def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[str, Any]],
+                  sources: dict[str, Any]) -> dict[str, Any]:
+    arcs: dict[str, dict[str, Any]] = {}
+
+    def arc(spec: str) -> dict[str, Any]:
+        return arcs.setdefault(spec, {"spec": spec, "prs": [], "sessions": [], "shared_with": []})
+
+    no_spec_prs: list[dict[str, Any]] = []
+    pr_specs: dict[int, list[str]] = {}
+    for pr in prs:
+        specs = spec_paths_of(list(pr.get("files") or []))
+        pr_specs[int(pr["number"])] = specs
+        slim = {k: pr[k] for k in ("number", "title", "state", "merged_at", "updated_at") if k in pr}
+        if not specs:
+            no_spec_prs.append(slim)
+            continue
+        for spec in specs:
+            arc(spec)["prs"].append(slim)
+            others = [s for s in specs if s != spec]
+            for other in others:
+                if other not in arc(spec)["shared_with"]:
+                    arc(spec)["shared_with"].append(other)
+
+    unmatched: list[dict[str, Any]] = []
+    no_spec_sessions: list[dict[str, Any]] = []
+    for sess in sessions:
+        slim = {k: sess.get(k) for k in
+                ("id", "title", "source", "headless", "running", "worktree", "branch", "prs", "last_at")}
+        specs = spec_paths_of(list(sess.get("specs") or []))
+        linked = [n for n in (sess.get("prs") or []) if isinstance(n, int)]
+        joined: list[str] = []
+        for spec in specs:
+            joined.append(spec)
+        for n in linked:
+            for spec in pr_specs.get(n) or []:
+                if spec not in joined:
+                    joined.append(spec)
+        if joined:
+            for spec in joined:
+                arc(spec)["sessions"].append(slim)
+            continue
+        if any(n in {p["number"] for p in no_spec_prs} for n in linked):
+            no_spec_sessions.append(slim)
+            continue
+        unmatched.append(slim)
+
+    built = []
+    for spec, raw in arcs.items():
+        status = arc_status(raw["prs"])
+        running = any(s.get("running") for s in raw["sessions"])
+        built.append({
+            "spec": spec,
+            "status": status,
+            "session_running": running,
+            "prs": raw["prs"],
+            "sessions": raw["sessions"],
+            "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"],
+            "left": _left(raw["prs"], raw["sessions"]),
+            "shared_with": raw["shared_with"],
+        })
+    inflight = [a for a in built if a["status"] != "landed" or a["session_running"]]
+    inflight.sort(key=_activity, reverse=True)
+    main = [{"spec": a["spec"], "status": a["status"], "left": a["left"],
+             "session_running": a["session_running"]} for a in inflight[:MAIN_ARCS_CAP]]
+    cuts = []
+    if len(inflight) > MAIN_ARCS_CAP:
+        cuts.append({"list": "main_arcs", "left_out": len(inflight) - MAIN_ARCS_CAP})
+    built.sort(key=lambda a: a["spec"])
+    return {
+        "day": day,
+        "main_arcs": main,
+        "arcs": built,
+        "no_spec": {"prs": no_spec_prs, "sessions": no_spec_sessions},
+        "unmatched_sessions": unmatched,
+        "cuts": cuts,
+        "sources": sources,
+    }
+
+
+def denver_today(now: datetime | None = None) -> str:
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(DENVER).date().isoformat()
+
+
+def merged_cutoff(now: datetime | None = None) -> datetime:
+    now = now or datetime.now(timezone.utc)
+    start = datetime.combine(now.astimezone(DENVER).date() - timedelta(days=WINDOW_DAYS - 1),
+                             datetime.min.time(), tzinfo=DENVER)
+    return start.astimezone(timezone.utc)

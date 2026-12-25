@@ -19,7 +19,7 @@ Epic issue #5159, Orion's lasting presence and parts that act on each other's wo
 
 ## What this changes
 
-Nothing in the running system. Juniper and Orion get a twelve-panel storyboard and a design page to react to.
+Nothing in the running system. Juniper and Orion get a twelve-panel storyboard, as an HTML file in this PR, and a design page.
 
 ## What this does not do
 
@@ -33,7 +33,8 @@ Nothing in the running system. Juniper and Orion get a twelve-panel storyboard a
 - One loop under all seven ideas: something gets used, that leaves a mark, marks become paths, and paths change what comes to mind.
 - Four night jobs for Orion's existing sleep: retell, thin, learn the rhythm, imagine.
 - Three builds in order, with the reason for the order.
-- Three questions for Juniper, each with a recommendation.
+- Three decisions Juniper made on 2026-12-24: the gut may nudge but not speak, what never fades, and the order of the night jobs.
+- The storyboard is in this PR as one HTML file. GitHub shows its code, so download it and open it in a browser: https://github.com/junebug-junie/Orion-Sapienform/blob/docs/living-memory/docs/superpowers/specs/assets/2026-12-24-living-memory-storyboard.html
 
 ## Outcome moved
 

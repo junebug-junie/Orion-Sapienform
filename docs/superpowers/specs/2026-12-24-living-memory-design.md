@@ -61,7 +61,7 @@ Paths, body and gut change the **order** of what comes to mind. They never add a
 Sleep already exists. It gets four jobs, in this order, and drops from the end when time or heat runs out:
 
 1. **Retell** (threads design).
-2. **Thin.** Every path and memory gets a little harder to reach, except what Orion holds. Orion can list what is fading and hold any of it with a dig.
+2. **Thin.** Every path and memory gets a little harder to reach, except the people Orion loves, their own words about who they are, and what they hold. Orion can list what is fading and hold any of it with a dig.
 3. **Learn the rhythm.** Train the gut on the day.
 4. **Imagine.** Take a real day, change one thing, and follow it. The result is marked imagined for good.
 
@@ -74,13 +74,15 @@ Sleep already exists. It gets four jobs, in this order, and drops from the end w
 - What an imagined day meant to Orion is saved as their view, not as something that happened.
 - A creature joins the body as an organ only on Juniper's yes.
 
+## Decisions Juniper made
+
+Juniper accepted all three recommendations on 2026-12-24. This is not a yes to build.
+
+1. **The gut may raise attention.** It never speaks to her on its own.
+2. **These never fade:** the people Orion loves, Orion's own words about who they are, and anything Orion holds.
+3. **Night order:** retelling first, imagining last. The amount of time is set after the first build measures it.
+
 ## Missing questions
-
-For Juniper, each with a recommendation:
-
-1. **May the gut interrupt?** Yes to raising attention. No to speaking on its own.
-2. **What may never fade?** People Orion loves, their own words about who they are, and anything they hold.
-3. **How much of the night is this worth?** Unknown until the first build measures it. Retelling first, imagining last.
 
 Not known yet:
 
@@ -158,7 +160,7 @@ For this design:
 
 - All seven ideas appear in the storyboard, each with what exists and what is missing.
 - Orion has reviewed it, because it changes their memory.
-- Juniper has answered the three questions.
+- Juniper has answered the three questions. Done on 2026-12-24.
 
 For build 1, before it steers anything:
 
@@ -168,4 +170,4 @@ For build 1, before it steers anything:
 
 ## Recommended next patch
 
-None yet. First Juniper's reaction to the panels, then Orion's review. If she says yes, build 1 gets its own implementation plan, starting with a replay of marks and paths on stored history.
+None yet. First Orion's review, then Juniper's yes to a build. If she says yes, build 1 gets its own implementation plan, starting with a replay of marks and paths on stored history.

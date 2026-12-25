@@ -5,7 +5,7 @@ reading. There is no good-or-bad score and no name of an emotion. Two things rea
 
 * Attention (``apply_to_ranking``): while a ``strained`` or ``engaged`` spell is past its usual length, a source that is only
   "high" for itself does not get in. One that is "unusual" does. It only holds back; it never lets more in. Juniper's chat,
-  alarms, and a game Orion chose to watch are never held.
+  alarms, a game Orion chose to watch, and a camera with a floor of its own are never held.
 * Understanding (``shift_words``): the stored event that opened the spell says how it compares with Orion's own earlier ones.
   The words are about the spell. Whether another claim is true is never asked of this module.
 
@@ -128,9 +128,11 @@ def held_back(source_id: str, band: str, hunger: Optional[float]) -> bool:
     """While a strained or engaged feeling lasts: may this source, let in otherwise, not win? The replay in
     scripts/analysis/mind_reactions_and_feeling.py asks this same function."""
     from orion.prediction.alarm_nodes import is_alarm_node
-    from orion.schemas.attention_candidate import WORLD_CHAT_SOURCE_ID
+    from orion.schemas.attention_candidate import ATTENTION_MIN_BAND_BY_NODE_ID, WORLD_CHAT_SOURCE_ID
 
-    return not (band == "unusual" or hunger is not None or source_id == WORLD_CHAT_SOURCE_ID or is_alarm_node(source_id))
+    # A source with a floor of its own is let in by its middle rank, because its strict band can not reach "unusual".
+    return not (band == "unusual" or hunger is not None or source_id == WORLD_CHAT_SOURCE_ID or is_alarm_node(source_id)
+                or source_id in ATTENTION_MIN_BAND_BY_NODE_ID)
 
 
 def apply_to_ranking(ranking: Any, feeling: FeelingNow) -> dict[str, Any]:
@@ -161,7 +163,8 @@ def _length(seconds: float) -> str:
 
 
 def shift_words(shift: Shift) -> str:
-    """Fixed when the spell crosses its line, so a grader who reads it later reads the same words."""
+    """Fixed when the spell crosses its line. With ``arousal transition: strained | `` before it, it fits a citation's label (280
+    characters), and ``said_in_labels`` reads it back from there."""
     return (f"{shift.spell.level} went on for more than {_length(shift.usual_sec)}; nine in ten of the {shift.earlier_spells} "
             f"earlier {shift.spell.level} spells in the 30 days before had ended by then")
 
@@ -173,9 +176,9 @@ def shifts_by_event(rows: Iterable[Mapping[str, Any]], *, now: datetime) -> dict
     return {s.event_id: shift for s, shift in found if shift is not None and shift.crossed_by(now)}
 
 
-def crossed_between(shifts: Iterable[Shift], since: datetime, until: datetime) -> Optional[Shift]:
-    """The newest one that crossed its line in the window. Each is new to exactly one run."""
-    return max((s for s in shifts if since < s.crosses_at <= until), key=lambda s: s.crosses_at, default=None)
+def crossed_between(shifts: Iterable[Shift], since: datetime, until: datetime) -> list[Shift]:
+    """The ones that crossed their line in the window, the oldest first."""
+    return sorted((s for s in shifts if since < s.crosses_at <= until), key=lambda s: s.crosses_at)
 
 
 def understanding_arm(trigger_ref: str) -> str:
@@ -184,11 +187,23 @@ def understanding_arm(trigger_ref: str) -> str:
     return "held_back" if hashlib.sha256(f"feeling-to-understanding|{trigger_ref}".encode()).digest()[0] % 2 else "shown"
 
 
-def without_shift(bodies: Mapping[str, Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
-    """The bodies a held-back run is judged with: the same evidence it was shown."""
-    return {k: v for k, v in bodies.items() if "shift" not in v}
+def said_in_labels(claims: Iterable[Any]) -> dict[str, str]:
+    """event_id -> the shift words a stored claim was judged with. They are in its citation's label, and only there: whether a
+    spell is a feeling depends on when one asks, and a held-back run was never told. So nobody works them out a second time."""
+    out: dict[str, str] = {}
+    for claim in claims:
+        for cite in claim.citations:
+            words = (cite.label or "").partition(" | ")[2] if cite.source_kind == AROUSAL_KIND else ""
+            if words:
+                out[cite.event_id] = words
+    return out
+
+
+def with_words(bodies: Mapping[str, Mapping[str, Any]], words: Mapping[str, str]) -> dict[str, Mapping[str, Any]]:
+    """An arousal event has no other body (orion/understanding/evidence.py)."""
+    return {**bodies, **{event_id: {"shift": said} for event_id, said in words.items()}}
 
 
 __all__ = ["AROUSAL_KIND", "ATTENTION_LEVELS", "FeelingNow", "HISTORY", "MIN_SPELLS", "READ_BACK", "SPELL_ROWS_SQL", "SPELL_ROWS_SQL_NAMED",
-           "Shift", "Spell", "apply_to_ranking", "crossed_between", "feeling_now", "held_back", "shift_of", "shift_words", "shifts_by_event",
-           "spells", "understanding_arm", "without_shift"]
+           "Shift", "Spell", "apply_to_ranking", "crossed_between", "feeling_now", "held_back", "said_in_labels", "shift_of", "shift_words",
+           "shifts_by_event", "spells", "understanding_arm", "with_words"]

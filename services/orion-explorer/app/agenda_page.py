@@ -150,7 +150,10 @@ async def read_sources(eyes: Readers, evidence: Iterable[str], looks: Iterable[M
         seen |= set(refs)
         pairs = [(r["from_ref"], r["to_ref"]) for r in await eyes.rows(FED_BY_SQL, refs=refs, skip=eyes.skip)]
         ahead = {b for _, b in pairs}
-        pairs += [(r["ref"], f"correlation:{r['run']}") for r in await eyes.rows(OWN_REFS_SQL, refs=refs, acts=_acts(refs)) if r["run"]]
+        own = await eyes.rows(OWN_REFS_SQL, refs=refs, acts=_acts(refs))
+        pairs += [(r["ref"], f"correlation:{r['run']}") for r in own if r["run"]]
+        # The question a reverie took from an agenda thread, and so what a curiosity run made of that question.
+        pairs += [(r["ref"], ref) for r in own for raw in r["names"] or () if (ref := canonical_ref(raw)) and ref.startswith(THREAD_REF)]
         for a, b in pairs:
             fed[a].append(b)
     return fed
@@ -165,7 +168,9 @@ def keys_of(f: ExplorationFindingV1, fed: Mapping[str, Sequence[str]]) -> list[s
         for made in now:
             pairs += [(made, source) for source in fed.get(made, ())]
             ahead += fed.get(made, ())
-    return source_keys(f.evidence_refs, pairs, f.upstream, cap=SOURCE_KEYS_MAX)
+    keys = source_keys(f.evidence_refs, pairs, f.upstream, cap=SOURCE_KEYS_MAX)
+    threads = [source for _, source in pairs if source.startswith(THREAD_REF)]  # near the front, so the cap can not drop them
+    return list(dict.fromkeys([*keys[:1], *threads, *keys]))[:SOURCE_KEYS_MAX] if threads else keys
 
 
 def names_prime_act(grading: Optional[Mapping[str, Any]]) -> Optional[bool]:

@@ -12,7 +12,7 @@ Prime is not an organ here. What Prime makes of a winner is what Prime decides.
 
 Guards against an echo:
 
-* a chain ends at REACTION_MAX_DEPTH, and one organ speaks once in a chain;
+* a chain ends at REACTION_MAX_DEPTH, and an organ speaks once about the thought that began it;
 * the reaction competes under its own source id, and ``evidence_refs`` holds nothing of the thought it answers. So it adds
   nothing to that thought's score, its dwell or its coalition. The parent is named in ``evidence`` only;
 * it yields to Juniper: while her chat is eligible it does not win (``YIELDS_TO_CHAT``);
@@ -91,7 +91,6 @@ class Reaction:
     parent_ref: str
     root_ref: str
     depth: int
-    organs: tuple[str, ...]  # who spoke in the chain, the first one first
 
     @property
     def short(self) -> str:
@@ -133,11 +132,13 @@ def replica_objections(rows: Iterable[Mapping[str, Any]]) -> list[Cited]:
 
 
 def build_reactions(cited: Sequence[Cited]) -> Reactions:
-    """The chains. One output is one reaction, to the thought nearest a winner; what it is left out for is counted."""
+    """The chains. One output is one reaction, to the furthest along of the thoughts it cites, so that naming the first one as well
+    does not start the count again. What an output is left out for is counted."""
     left: Counter[str] = Counter()
     by_ref: dict[str, Reaction] = {}
     by_short: dict[str, Reaction] = {}
     outputs: dict[str, list[Cited]] = {}
+    heard: dict[str, set[str]] = {}  # the first thought of a chain -> who has spoken about it
     for c in sorted(cited, key=lambda c: (c.at, c.reaction_ref, c.parent_ref)):
         outputs.setdefault(c.reaction_ref, []).append(c)
     for ref, links in outputs.items():
@@ -145,27 +146,28 @@ def build_reactions(cited: Sequence[Cited]) -> Reactions:
         if first.organ in NOT_AN_ORGAN:
             left["prime"] += 1
             continue
-        options: list[tuple[int, str, str, tuple[str, ...]]] = []
+        options: list[tuple[int, str, str]] = []
         for c in links:
             named = _IN_LABEL.search(c.parent_label or "")
             parent = by_short.get(named.group(1)) if named else by_ref.get(c.parent_ref)
             if parent is not None:
-                options.append((parent.depth + 1, parent.reaction_ref, parent.root_ref, parent.organs))
+                options.append((parent.depth + 1, parent.reaction_ref, parent.root_ref))
             elif c.parent_label and not named:
-                options.append((1, c.parent_ref, c.parent_ref, ()))
+                options.append((1, c.parent_ref, c.parent_ref))
         if not options:
             left["cites_no_winner"] += 1
             continue
-        depth, parent_ref, root_ref, organs = min(options)
+        depth, parent_ref, root_ref = max(options)
         if depth > REACTION_MAX_DEPTH:
             left["too_deep"] += 1
-        elif first.organ in organs:
+        elif first.organ in heard.get(root_ref, ()):
             left["same_organ_again"] += 1
         elif not any(ch.isalpha() for ch in first.words):
             left["no_words"] += 1
         else:
             words, _ = chat_message_excerpt(first.words, WORDS_MAX)
-            reaction = Reaction(ref, first.organ, max(c.at for c in links), words, parent_ref, root_ref, depth, (*organs, first.organ))
+            reaction = Reaction(ref, first.organ, max(c.at for c in links), words, parent_ref, root_ref, depth)
+            heard.setdefault(root_ref, set()).add(first.organ)
             by_ref[ref] = by_short[reaction.short] = reaction
     return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left))
 

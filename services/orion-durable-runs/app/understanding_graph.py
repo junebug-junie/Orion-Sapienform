@@ -22,7 +22,7 @@ from app.admitted_graph import (
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
     resource_nodes, taken_back,
 )
-from orion.feeling.shift import without_shift
+from orion.feeling.shift import with_words
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
 from orion.understanding.prompt import PromptInputs
@@ -148,8 +148,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         else:
             unread = parsed.unread
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
-            if (got.get("feeling") or {}).get("arm") == "held_back":  # judged with what it was shown
-                bodies = without_shift(bodies)
+            if got.get("told"):  # judged with the words it was shown, whatever the switch says by now
+                bodies = with_words(bodies, got["told"])
             record = build_record(
                 state["run_id"], brief, parsed, asked=reply["asked"], as_of=as_of, previous=previous,
                 parent_version_id=got["parent_version_id"], prime_state_ref=got["prime_state_ref"],

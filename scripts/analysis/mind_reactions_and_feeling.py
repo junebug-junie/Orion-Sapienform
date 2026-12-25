@@ -6,8 +6,10 @@
             from the stored contests, with the same rule (orion.feeling.shift.held_back)
   understanding  how often a picture made in a run that was shown the feeling cites it, against the runs that were held back
 
-The removal rule: a feeling that is on for half of the time or more is no shift, and one that never changes the winner does
-nothing. Either way it goes. Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
+The removal rule: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
+the picture does not use, does nothing. Either way it goes. Each figure waits for enough separate spells or runs, because the
+ticks of one spell are one event seen many times. ``understanding`` reads the first RUNS_AN_ARM runs of each half and no more, so
+asking again never gives another answer. Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
 unblinded contest, so run ``attention`` for a decision only when the attention winner test has ended.
 """
 
@@ -30,7 +32,11 @@ from scripts import orion_sql_read  # noqa: E402
 
 ALWAYS_ON_SHARE = 0.5
 MIN_ON_TICKS = 100
-MIN_RUNS_AN_ARM = 20
+MIN_SPELLS_ON = 10
+# Fixed before the switch goes on. With 40 a half, a picture that cites it in 25 of 100 shown runs, and in none held back, is
+# found 98 times in 100; 20 of 100 is found 92 times in 100 (tests/test_mind_reactions_and_feeling_analysis.py works it out).
+RUNS_AN_ARM = 40
+NO_RUN = ("capped", "skipped_presence_off")  # misses of a trigger that got no run
 
 
 def query(sql: str) -> list[dict[str, Any]]:
@@ -51,59 +57,73 @@ def reaction_wins(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return list(out.values())
 
 
-def stored_ticks(rows: Iterable[Mapping[str, Any]]) -> list[tuple[bool, Optional[str], Optional[str]]]:
-    """(on, winner, winner without the feeling) for each tick that stored the comparison."""
-    return [(bool(r["contest"]["feeling"]["on"]), r["contest"]["winner"], r["contest"]["feeling"]["winner_without"])
+Tick = tuple[Optional[str], Optional[str], Optional[str]]  # the spell that was on, or None; the winner; the winner without it
+
+
+def stored_ticks(rows: Iterable[Mapping[str, Any]]) -> list[Tick]:
+    """Each tick that stored the comparison."""
+    return [(r["contest"]["feeling"].get("event_id"), r["contest"]["winner"], r["contest"]["feeling"]["winner_without"])
             for r in rows if (r["contest"] or {}).get("feeling")]
 
 
-def replayed_ticks(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift]) -> list[tuple[bool, Optional[str], Optional[str]]]:
-    """The same three for ticks from before the switch: the stored ranking, best first, with the held sources taken out."""
-    out = []
+def replayed_ticks(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift]) -> list[Tick]:
+    """The same for ticks from before the switch: the stored ranking, best first, with the held sources taken out."""
+    out: list[Tick] = []
     for r in rows:
         if not r["contest"] or r["contest"].get("feeling"):
             continue
         at = datetime.fromisoformat(r["at"])
-        on = any(s.spell.level in ATTENTION_LEVELS and s.crosses_at <= at and (s.spell.until is None or at < s.spell.until) for s in shifts)
+        on = next((s.spell.event_id for s in shifts if s.spell.level in ATTENTION_LEVELS and s.crosses_at <= at
+                   and (s.spell.until is None or at < s.spell.until)), None)
         ranked = [c for c in r["contest"]["candidates"] if c["eligible"]]
         left = [c for c in ranked if not held_back(c["source_id"], c["band"], c.get("hunger"))] if on else ranked
         out.append((on, left[0]["source_id"] if left else None, ranked[0]["source_id"] if ranked else None))
     return out
 
 
-def attention_verdict(ticks: Sequence[tuple[bool, Optional[str], Optional[str]]]) -> dict[str, Any]:
+def attention_verdict(ticks: Sequence[Tick]) -> dict[str, Any]:
     on = [t for t in ticks if t[0]]
     changed = [t for t in on if t[1] != t[2]]
+    spells_on, spells_changed = len({t[0] for t in on}), len({t[0] for t in changed})
     share = len(on) / len(ticks) if ticks else 0.0
-    if len(on) < MIN_ON_TICKS:
-        verdict = f"not enough: {len(on)} ticks with the feeling on, {MIN_ON_TICKS} needed"
+    if len(on) < MIN_ON_TICKS or spells_on < MIN_SPELLS_ON:
+        verdict = f"not enough: {len(on)} ticks in {spells_on} spells with the feeling on, {MIN_ON_TICKS} in {MIN_SPELLS_ON} needed"
     elif share >= ALWAYS_ON_SHARE:
         verdict = "remove it: it is on for half of the time or more, so it is no shift"
     elif not changed:
         verdict = "remove it: it never changed the winner"
     else:
         verdict = "it changes who wins"
-    return {"ticks": len(ticks), "on": len(on), "on_share": round(share, 4), "winner_changed": len(changed), "verdict": verdict}
+    return {"ticks": len(ticks), "on": len(on), "on_share": round(share, 4), "spells_on": spells_on, "winner_changed": len(changed),
+            "spells_changed": spells_changed, "verdict": verdict}
 
 
-def understanding_verdict(rows: Iterable[Mapping[str, Any]], shifts: Mapping[str, Shift], *, since: datetime) -> dict[str, Any]:
-    """``rows``: every version, with the event ids its claims cite and when the version before it was made. Only runs in whose
-    window a spell crossed its line count, in both arms: the others had nothing to be shown."""
+def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str, Shift], *, since: datetime) -> dict[str, Any]:
+    """``runs``: every run that read its window, oldest first, a miss too: whether a version forms at all can depend on what was
+    shown. A run counts when a spell crossed its line in its window and no earlier run had that one. After a miss the window stays
+    open, so without that rule one spell would count in both halves. A miss did not cite it."""
     from scipy.stats import fisher_exact
 
-    arms = {"shown": [0, 0], "held_back": [0, 0]}  # cited it, did not
-    for r in rows:
-        at, before = datetime.fromisoformat(r["at"]), datetime.fromisoformat(r["before"]) if r["before"] else None
-        if at < since or before is None:
-            continue
-        crossed = {i for i, s in shifts.items() if before < s.crosses_at <= at}
-        if crossed:
-            arms[understanding_arm(r["trigger_ref"])][0 if crossed & set(r["cited"] or ()) else 1] += 1
-    counts = {k: {"runs": sum(v), "cited_it": v[0]} for k, v in arms.items()}
-    if min(sum(v) for v in arms.values()) < MIN_RUNS_AN_ARM:
-        return {**counts, "verdict": f"not enough: {MIN_RUNS_AN_ARM} runs an arm needed"}
-    p = float(fisher_exact([arms["shown"], arms["held_back"]], alternative="greater")[1])
-    return {**counts, "p": round(p, 4), "verdict": "the picture uses it" if p < 0.05 else "remove it: the picture does not use it more"}
+    arms: dict[str, list[bool]] = {"shown": [], "held_back": []}
+    used: set[str] = set()
+    before: Optional[datetime] = None
+    for r in runs:
+        at = datetime.fromisoformat(r["at"])
+        if at >= since and before is not None:
+            crossed = {i for i, s in shifts.items() if max(before, since) < s.crosses_at <= at} - used
+            if crossed:
+                used |= crossed
+                arms[understanding_arm(r["trigger_ref"])].append(bool(crossed & set(r["cited"] or ())))
+        if r["version"]:
+            before = at
+    first = {k: v[:RUNS_AN_ARM] for k, v in arms.items()}
+    counts = {k: {"runs": len(v), "cited_it": sum(v)} for k, v in first.items()}
+    if min(map(len, first.values())) < RUNS_AN_ARM:
+        return {**counts, "verdict": f"not enough: the first {RUNS_AN_ARM} runs of each half are needed"}  # and no p before that
+    table = [[sum(first[k]), RUNS_AN_ARM - sum(first[k])] for k in ("shown", "held_back")]
+    p = float(fisher_exact(table, alternative="greater")[1])
+    return {**counts, "p": round(p, 4), "verdict": "the picture uses it" if p < 0.05 else (
+        "remove it: no use shown. A use in 20 of 100 runs would have been found 92 times in 100; a rarer one can be missed")}
 
 
 def _spell_rows() -> list[dict[str, Any]]:
@@ -131,10 +151,11 @@ def main() -> int:
     else:
         if args.since is None or args.since.tzinfo is None:
             parser.error("understanding needs --since, with a zone")
-        rows = query("SELECT json_build_object('at', v.created_at, 'before', lag(v.created_at) OVER (ORDER BY v.created_at), "
-                     "'trigger_ref', v.trigger_ref, 'cited', (SELECT json_agg(c->>'event_id') FROM understanding_claim k, "
-                     "jsonb_array_elements(k.citations_json) c WHERE k.version_id = v.version_id))::text "
-                     "FROM understanding_version v ORDER BY v.created_at")
+        rows = query("SELECT json_build_object('at', at, 'version', version, 'trigger_ref', trigger_ref, 'cited', cited)::text FROM ("
+                     "SELECT v.created_at AS at, true AS version, v.trigger_ref, (SELECT json_agg(c->>'event_id') FROM understanding_claim k, "
+                     "jsonb_array_elements(k.citations_json) c WHERE k.version_id = v.version_id) AS cited FROM understanding_version v "
+                     "UNION ALL SELECT m.created_at, false, m.trigger_ref, NULL FROM understanding_miss m "
+                     f"WHERE NOT (m.outcome = ANY(ARRAY[{', '.join(repr(o) for o in NO_RUN)}]))) r ORDER BY at")
         out = understanding_verdict(rows, shifts_by_event(_spell_rows(), now=datetime.now(timezone.utc)), since=args.since)
     print(json.dumps(out, indent=2, default=str))
     return 0

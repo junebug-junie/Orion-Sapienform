@@ -47,15 +47,15 @@ Live figures to 2026-12-24: 676 spells since 2026-11-15. The usual length is 5.3
 
 ## To Attention (`FEELING_ATTENTION_ENABLED`, orion-substrate-runtime)
 
-While a strained or engaged shift lasts, a source that is only "high" for itself does not get in. One that is "unusual" does. Arousal narrows a contest toward what already stands out (arousal-biased competition, Mather and Sutherland 2011). It only holds back; it never lets more in. Juniper's chat, alarms, and a game Orion chose to watch are never held. A long idle spell changes nothing here.
+While a strained or engaged shift lasts, a source that is only "high" for itself does not get in. One that is "unusual" does. Arousal narrows a contest toward what already stands out (arousal-biased competition, Mather and Sutherland 2011). It only holds back; it never lets more in. Juniper's chat, alarms, a game Orion chose to watch, and a camera with a floor of its own are never held. A long idle spell changes nothing here.
 
 Each tick stores the winner it would have had without the feeling.
 
 ## To Understanding (`FEELING_UNDERSTANDING_ENABLED`, orion-durable-runs)
 
-The stored event that opened the spell gains one line: "strained went on for more than 34 min; nine in ten of the 89 earlier strained spells in the 30 days before had ended by then". Understanding may cite it like any other event. The event is brought in for the run in whose window the line was crossed, because its opening is usually older than the window. The grader reads the same words. No other event's words change, and no check of a claim asks this module anything.
+The stored event that opened the spell gains one line: "strained went on for more than 34 min; nine in ten of the 89 earlier strained spells in the 30 days before had ended by then". Understanding may cite it like any other event. The event is brought in for the run in whose window the line was crossed, because its opening is usually older than the window. A claim that cites the event keeps those words in its citation's label, and every later reader, the grader too, takes them from there. Nobody works them out again, because the answer depends on when one asks. No other event's words change, and no check of a claim asks this module anything.
 
-Half of the runs are held back, by a hash of the trigger that every version already stores.
+Half of the runs are held back, by a hash of the trigger that every version already stores. A held-back run gets the prompt it gets today, apart from words that an earlier claim was already told.
 
 ## The metric gate
 
@@ -70,10 +70,12 @@ Half of the runs are held back, by a hash of the trigger that every version alre
 `scripts/analysis/mind_reactions_and_feeling.py attention` and `understanding --since <when it was turned on>`.
 
 - On for half of the contest's ticks or more: remove it.
-- Never another winner in at least 100 ticks with it on: remove it.
-- Cited no more by shown runs than by held-back ones (Fisher's exact test, 20 runs an arm, p < 0.05): remove it.
+- Never another winner in at least 100 ticks from at least 10 separate spells: remove it.
+- Not cited more by shown runs than by held-back ones: remove it. The sample is fixed at the first 40 runs of each half, a miss counts as a run that did not cite it, and one spell counts once. Fisher's exact test, p < 0.05. A use in 20 of 100 runs would be found 92 times in 100. A rarer use can be missed.
 
-A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 182 (4.7%), with another winner, or none, in 37 of those. So on past data it is neither always on nor idle. A replay cannot show what follows from a different winner.
+At about two crossings a day, 80 runs take about six weeks or longer.
+
+A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 182 (4.7%), from 9 spells. In 37 of those ticks, from 7 spells, someone else won, or nobody. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
 An honest limit: "another winner" shows that it does something, not that it helps.
 

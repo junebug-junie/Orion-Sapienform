@@ -576,15 +576,14 @@ class AdmissionRuntime:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
         from app import understanding_store as store
 
-        store.FEELING_ON = bool(getattr(self.settings, "feeling_understanding_enabled", False))
-
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(),
+                feeling=bool(getattr(self.settings, "feeling_understanding_enabled", False))),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events,
             persist=lambda run_id, record: store.persist(self.pool, run_id, record),

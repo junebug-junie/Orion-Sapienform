@@ -1,0 +1,173 @@
+## Why this exists
+
+Juniper asked on 2026-12-24 for everything unbuilt to be built, with the switches off. This is one part of that: the two steps of the mind design that let a thought come back, and let a lasting state change what Orion notices.
+
+## The broader arc
+
+The mind design: Orion's thoughts, attention, feeling and picture of the moment working as one mind.
+
+## What came before
+
+- Attention picks one winner at a time, and Prime may think about it. What other parts of Orion made of that winner went nowhere.
+- Arousal (idle, engaged, strained) is read by several parts of Orion, but only as the level at this moment.
+- A reverie starts from a missed routine, a lost bet or an old memory. It never starts from what Prime has left open.
+
+## Related tickets
+
+- issue #5159: the mind design this belongs to.
+- issue #5607: the curiosity replica has been silent. What I found is under Risks. This does not fix it.
+
+## What this changes
+
+Nothing, until a switch goes on. There are four, all off:
+
+- **Reactions rise.** What a reverie, a dream or a replicant made of a winning thought can compete for attention, and names the thought it answers.
+- **Reveries from open threads.** A quiet reverie can start from something on Prime's agenda that is not settled.
+- **Feeling changes what is noticed.** When Orion has been strained or engaged for longer than is usual for them, something only slightly unusual no longer wins attention.
+- **Feeling as evidence.** Orion's picture of the moment can be told that a state has lasted unusually long, and may cite it.
+
+It also adds a check that says when to remove Feeling again.
+
+## What this does not do
+
+- It turns nothing on. Neither attention switch may go on while the attention winner test runs, because both change who wins.
+- It gives no good-or-bad score, and no names of emotions.
+- It says nothing about what a feeling is like.
+- It does not show Prime a reaction that won. That needs one more piece, in a file another change is working in.
+- **UNVERIFIED live.** Every switch was tested on made-up data and a throwaway database.
+
+## Summary
+
+- `orion/attention/reactions.py`: finds reactions by stored citation, keeps the chain, and makes one candidate, `thought:reaction`.
+- `orion/feeling/shift.py`: a spell past the 90th percentile of Orion's own earlier spells at that level; the attention rule; the evidence words.
+- `agenda_thread`: a new kind of reverie seed, read from the agenda that exists.
+- `orion/prime/agenda.py` and `orion-explorer`: a finding that came from a thread's own reverie adds no support to that thread.
+- `scripts/analysis/mind_reactions_and_feeling.py`: traces a winner back, and gives the removal verdicts.
+- Design: `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`.
+
+## The switches
+
+| Switch | Service | On means |
+|---|---|---|
+| `ATTENTION_REACTIONS_ENABLED` | orion-substrate-runtime | `thought:reaction` competes |
+| `FEELING_ATTENTION_ENABLED` | orion-substrate-runtime | merely high sources are held back during a lasting strained or engaged spell |
+| `FEELING_UNDERSTANDING_ENABLED` | orion-durable-runs | the event that opened an unusually long spell says so, in half of the runs |
+| `ORION_REVERIE_AGENDA_THREADS_ENABLED` | orion-thought | a reverie may start from an open thread |
+
+**What has to be true first**
+
+1. The attention winner test (2026-12-h) has ended. This holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
+2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `FEELING_UNDERSTANDING_ENABLED`.
+3. Juniper has said yes, one switch at a time.
+4. For the two Feeling switches, Juniper has settled the clash under Risks.
+
+**On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
+
+**Off:** set it to `false` and restart. No table was added. Stored rows stay. A claim that cited a long spell keeps the words it was judged with.
+
+## Outcome moved
+
+A path from a winning thought to an organ's answer to a later winner exists in code, and can be read back. It is not live.
+
+## Current architecture
+
+`world_first_signals` judged the graph nodes and the world sources. Nothing in it came from what organs made of a winner. `feeling_transition` is a shadow that no reader acts on.
+
+## Architecture touched
+
+The substrate broadcast contest, Understanding's evidence, reverie seeds, and the support rule of Prime's agenda. No new service, table, channel or model call.
+
+## Files changed
+
+- `orion/attention/reactions.py`, `orion/feeling/shift.py`: new and pure, plus read-only SQL
+- `orion/substrate/attention_broadcast.py`, `orion/attention/world_first.py`: one optional argument; a reaction yields to Juniper's chat
+- `services/orion-substrate-runtime/app/{worker,store,settings}.py`: the two attention switches
+- `services/orion-durable-runs/app/understanding_{store,graph,grade,shadow}.py`, `admission_runtime.py`: the evidence switch
+- `services/orion-thought/app/{reverie,reverie_seeds,store,settings}.py`, `orion/schemas/reverie.py`: the new seed kind
+- `orion/prime/agenda.py`, `services/orion-explorer/app/agenda_page.py`: the echo rule
+
+## Schema / bus / API changes
+
+- Added: the seed kind `agenda_thread` in `ReverieSeedKind`; the source id `thought:reaction`
+- Removed: none
+- Renamed: none
+- Behavior changed: none with the switches off
+- Compatibility notes: a reader with the older schema refuses a reverie row of the new kind, so every service has to run this version before that switch goes on
+
+## Env/config changes
+
+- Added keys: the four above, all `false`
+- `.env_example` updated: yes
+- Local `.env` synced: yes, with `scripts/sync_local_env_from_example.py --all-keys`; it added only these four keys
+- Rights, waiting: `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` (SELECT only). The two role files match the registry. The new rights use the view that leaves out a blind experiment's arm.
+
+## Tests run
+
+@@TESTS@@
+
+## Evals run
+
+```text
+No model behavior changes, so no model was run.
+Replay of the feeling's attention rule on 3,846 stored contests (7 days, read-only):
+on in 182 (4.7%), from 9 spells; another winner, or none, in 37, from 7 spells.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built and no service was started. Not checked.
+```
+
+## Review findings fixed
+
+- Finding: a run that was not told of a long spell was graded as if it had been, and the words could change while a run waited.
+  - Fix: the words are kept in the run's checkpoint and in the citation's label, and read back from there.
+  - Evidence: `test_the_whole_run_and_its_grade_read_the_words_that_were_shown_and_no_others`
+- Finding: one organ could react to the same thought many times, or restart the count by also citing the first thought.
+  - Fix: an organ speaks once about the thought that began a chain, and depth counts from the furthest thought cited.
+  - Evidence: `test_an_organ_speaks_once_about_a_thought_and_naming_the_first_one_too_starts_no_new_chain`
+- Finding: the agenda's echo rule missed the path through a curiosity run.
+  - Fix: the thread is also a source of what that run made.
+  - Evidence: `test_the_thread_is_also_a_source_of_what_a_curiosity_run_made_of_that_question`
+- Finding: the removal check could say "remove it" on too small a sample, left out misses, and could be run until it agreed.
+  - Fix: a fixed sample of 40 runs a half, misses counted, each spell once, and at least 10 separate spells for attention.
+  - Evidence: `tests/test_mind_reactions_and_feeling_analysis.py`
+- Finding: a camera with its own floor could be held back when it was unusual.
+  - Fix: such a source is never held.
+- Found before the review: orion-thought would have read a table that holds a blind experiment's arm. It now reads the view without it.
+
+## Restart required
+
+```text
+None for the switches: they are off. Merging and pulling deploys the services that use the changed code, as with any merge.
+```
+
+## Risks / concerns
+
+- Severity: medium
+  - Concern: **a clash only Juniper can settle.** The live shadow of 2026-12-21 has a good-to-bad axis, and its design says she approved that. This build follows the older rule, no such score, and reads nothing from the shadow. The shadow's own design planned the names `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` for something else.
+  - Mitigation: both Feeling switches are off, and the shadow is unchanged.
+- Severity: medium
+  - Concern: reactions are rare. In 8 days of live rows, 4 would have counted. The check of Feeling as evidence needs about six weeks or longer.
+  - Mitigation: none. That is how much there is.
+- Severity: low
+  - Concern: the agenda's echo rule follows stored links. A finding that reaches the thread through more steps than the explorer reads back would still count.
+- Severity: low
+  - Concern: issue #5607, the silent replica. Its last act was on 2026-12-16 at 10:05Z, five minutes after Prime last asked curiosity to look at something. It answers only such an act, a signal, or a plan request. So it probably has had nothing to answer. I could not read the table of plan requests, so this is not proven.
+- Severity: medium, not from this change
+  - Concern: `substrate_attention_broadcast_log` had no row after 2026-12-24 18:20Z when checked at 00:17Z, while attention rows went on. The code skips that log when its graph copy is old (issue #5128). I did not confirm that this is the cause. The removal check and the trace read that log.
+
+## Choices made
+
+- One candidate for all reactions, the newest that has not won. Not one for each organ.
+- A replicant's "support" is no reaction, because it repeats the thought.
+- A long idle spell changes nothing in attention. It can still be cited as evidence.
+- Reactions join the contest that writes the broadcast, not the second one in orion-attention-runtime.
+- Prime is not an organ here: what Prime makes of a winner is a decision, not a reaction.
+
+## PR link
+
+None yet. Opening one needs Juniper's yes.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

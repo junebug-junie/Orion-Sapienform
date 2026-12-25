@@ -7,11 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
 from orion.feeling.shift import (
-    AROUSAL_KIND, READ_BACK, SPELL_ROWS_SQL, Shift, crossed_between, shift_words, shifts_by_event, understanding_arm, without_shift,
+    READ_BACK, SPELL_ROWS_SQL, crossed_between, said_in_labels, shift_words, shifts_by_event, understanding_arm, with_words,
 )
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
@@ -64,33 +64,7 @@ async def _all(conn: Any, sql: str, params: Optional[Mapping[str, Any]] = None) 
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
 
 
-# FEELING_UNDERSTANDING_ENABLED (mind design step 6). AdmissionRuntime sets it once, when it builds its graphs. It is kept here
-# because the run, the grader and the routes all read their evidence through ``read_bodies``, and must read the same words.
-FEELING_ON = False
-
-
-def feeling_on() -> bool:
-    return FEELING_ON
-
-
-async def read_shifts(conn: Any, *, since: datetime, until: datetime) -> dict[str, Shift]:
-    """The arousal spells that went on for longer than is usual for Orion, by the event that opened each. ``since``: the
-    oldest opening event that matters."""
-    rows = await _all(conn, SPELL_ROWS_SQL, {"since": since - READ_BACK, "until": until})
-    return shifts_by_event(rows, now=until)
-
-
 async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
-    bodies = await _stored_bodies(conn, events)
-    opened = [e for e in events if str(e["source_kind"]) == AROUSAL_KIND]
-    if opened and feeling_on():
-        shifts = await read_shifts(conn, since=min(e["occurred_at"] for e in opened), until=datetime.now(timezone.utc))
-        ids = {str(e["event_id"]) for e in opened}
-        bodies |= {i: {"shift": shift_words(s)} for i, s in shifts.items() if i in ids}
-    return bodies
-
-
-async def _stored_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found = {}
     for kind, (_, sql) in BODY_SQL.items():
         params = body_params(kind, events)
@@ -105,6 +79,13 @@ async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str
         return {}, {}
     rows = await _all(conn, EVENTS_BY_ID_SQL, {"ids": list(ids)})
     return {str(r["event_id"]): r for r in rows}, await read_bodies(conn, rows)
+
+
+async def read_cited(conn: Any, claims: Sequence[UnderstandingClaimV1], also: Iterable[str] = ()) -> tuple[
+        dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:
+    """``read_events`` for what stored claims cite, with the words each was told. For everyone who judges or shows them later."""
+    events, bodies = await read_events(conn, sorted({*also, *(x.event_id for c in claims for x in c.citations)}))
+    return events, with_words(bodies, said_in_labels(claims))
 
 
 def claim_from_row(row: Mapping[str, Any]) -> UnderstandingClaimV1:
@@ -147,26 +128,18 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
 
 
 async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: datetime) -> dict[str, Any]:
-    """The run's half of the comparison, and the spell that became a feeling since the last picture, if one did. Its opening
-    event is usually older than the window, so it is read by id."""
-    shift = crossed_between((await read_shifts(conn, since=since - READ_BACK, until=as_of)).values(), since, as_of)
-    rows = await _all(conn, EVENTS_BY_ID_SQL, {"ids": [shift.spell.event_id]}) if shift else []
-    return {"arm": understanding_arm(trigger_ref), "event_id": shift.spell.event_id if shift else None, "rows": rows,
-            "bodies": {shift.spell.event_id: {"shift": shift_words(shift)}} if shift else {}}
-
-
-def with_feeling(felt: Mapping[str, Any], rows: list[dict[str, Any]], bodies: Mapping[str, Mapping[str, Any]],
-                 cited_bodies: Mapping[str, Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    """(rows, bodies, cited bodies) for the run's arm. A held-back run gets what it would have had without this feeling."""
-    if felt["arm"] == "held_back":
-        return rows, without_shift(bodies), without_shift(cited_bodies)
-    here = {str(r["event_id"]) for r in rows}
-    return [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)], {**bodies, **felt["bodies"]}, dict(cited_bodies)
+    """The run's half of the comparison, and the spells that became a feeling since the last picture. The event that opened one
+    is usually older than the window, so it is read by id."""
+    spells = await _all(conn, SPELL_ROWS_SQL, {"since": since - 2 * READ_BACK, "until": as_of})
+    new = crossed_between(shifts_by_event(spells, now=as_of).values(), since, as_of)
+    words = {s.spell.event_id: shift_words(s) for s in new}
+    return {"arm": understanding_arm(trigger_ref), "words": words,
+            "rows": await _all(conn, EVENTS_BY_ID_SQL, {"ids": list(words)}) if words else []}
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint."""
+                     now: datetime, feeling: bool = False) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``feeling``: FEELING_UNDERSTANDING_ENABLED."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -180,11 +153,16 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
-        felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling_on() else None
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
-
-    if felt is not None:
-        rows, bodies, cited_bodies = with_feeling(felt, rows, bodies, cited_bodies)
+        felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
+    # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
+    told = said_in_labels(previous)
+    if felt is not None and felt["arm"] == "shown":
+        here = {str(r["event_id"]) for r in rows}
+        rows = [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)]
+        told = {**felt["words"], **told}
+    if told:
+        bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
@@ -204,8 +182,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},
-            **({} if felt is None else {"feeling": {"arm": felt["arm"], "event_id": felt["event_id"],
-                                                    "seated": felt["event_id"] in {e.event_id for e in got.events}}}),
+            # The words this run was shown, for its own check of the reply: a spell may cross its line while it waits.
+            **({"told": told} if told else {}),
+            **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"])}} if felt is not None else {}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

@@ -37,6 +37,18 @@ def test_a_later_winner_that_was_a_reaction_is_traced_through_its_label():
     assert got.left_out == {"same_organ_again": 1}
 
 
+def test_an_organ_speaks_once_about_a_thought_and_naming_the_first_one_too_starts_no_new_chain():
+    many = [cited("reverie", f"reverie_question:{i}", "attention_row:a", at=T0 + i * MIN) for i in range(3)]
+    got = rx.build_reactions(many)
+    assert [r.reaction_ref for r in got.found] == ["reverie_question:0"] and got.left_out == {"same_organ_again": 2}
+    dream = cited("dream", "dream_day:1", "reverie_question:0", None, at=T0 + 5 * MIN, kind="reverie_question")
+    both = [cited("reading", "reading_turn:1", parent, label, at=T0 + 6 * MIN) for parent, label in (("dream_day:1", None), ("attention_row:a", "fan"))]
+    got = rx.build_reactions([many[0], dream, *both])
+    assert [r.depth for r in got.found] == [1, 2] and got.left_out == {"too_deep": 1}
+    other = rx.build_reactions([many[0], cited("reverie", "reverie_question:7", "attention_row:b", at=T0 + MIN)])
+    assert len(other.found) == 2  # another thought is another chain
+
+
 @pytest.mark.parametrize("bad, why", [
     (cited("prime", "prime_thought:1", "attention_row:a"), "prime"),
     (cited("reverie", "r:1", "chat_turn:x", None), "cites_no_winner"),

@@ -69,7 +69,7 @@ def test_each_crossing_is_new_to_exactly_one_window():
     shift = sh.shifts_by_event([*rows, row("strained", start, "open")], now=start + timedelta(hours=9))["open"]
     edges = [start + i * 6 * MIN for i in range(8)]
     seen = [sh.crossed_between([shift], a, b) for a, b in zip(edges, edges[1:])]
-    assert [s is not None for s in seen] == [False, False, True, False, False, False, False]
+    assert [bool(s) for s in seen] == [False, False, True, False, False, False, False]
 
 
 def _verdict(source, band, hunger=None):
@@ -99,10 +99,30 @@ def test_it_only_holds_back_what_is_merely_high_and_names_the_winner_without_it(
         assert not out.eligible and out.reason == f"held back: {level} for longer than usual, and this is only high for itself"
 
 
-def test_the_arms_are_near_even_and_a_held_back_run_loses_only_the_shift():
+def test_a_camera_let_in_by_its_own_floor_is_not_held():
+    from orion.schemas.attention_candidate import ATTENTION_MIN_BAND_BY_NODE_ID
+
+    assert not any(sh.held_back(source, "high", None) for source in ATTENTION_MIN_BAND_BY_NODE_ID) and sh.held_back("node:body", "high", None)
+
+
+def test_the_arms_are_near_even():
     arms = [sh.understanding_arm(f"chat_turn:{i}") for i in range(2000)]
     assert 0.45 < arms.count("shown") / 2000 < 0.55 and arms[7] == sh.understanding_arm("chat_turn:7")
-    assert sh.without_shift({"a": {"shift": "x"}, "b": {"prompt": "y"}}) == {"b": {"prompt": "y"}}
+
+
+def test_what_a_claim_was_told_is_read_back_from_its_own_label():
+    """Through the real evidence text and the label's real limit, at the longest the words can be."""
+    from orion.schemas.understanding import CITATION_LABEL_MAX
+    from orion.understanding.evidence import evidence_text
+
+    event = {"event_id": "e", "source_kind": "arousal_transition", "label": "strained", "verdict": None, "payload_json": {"to": "strained"}}
+    words = sh.shift_words(sh.Shift(sh.Spell("strained", T0, None, "e"), 400 * 3600.0, 1234567))
+    text = evidence_text(event, {"shift": words}).text
+    assert len(text) <= CITATION_LABEL_MAX
+    claim = lambda label, kind="arousal_transition": SimpleNamespace(citations=[SimpleNamespace(event_id="e", source_kind=kind, label=label)])
+    assert sh.said_in_labels([claim(text)]) == {"e": words}
+    assert sh.said_in_labels([claim(evidence_text(event).text), claim("a | b", "chat_turn"), claim(None)]) == {}
+    assert sh.with_words({"b": {"prompt": "y"}}, {"e": words}) == {"b": {"prompt": "y"}, "e": {"shift": words}}
 
 
 def test_nothing_here_scores_a_feeling_as_good_or_bad():

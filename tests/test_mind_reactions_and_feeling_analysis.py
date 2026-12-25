@@ -8,7 +8,8 @@ from scripts.analysis import mind_reactions_and_feeling as mod
 
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 MIN = timedelta(minutes=1)
-SHIFT = Shift(Spell("strained", T0, T0 + 60 * MIN, "arousal_transition:open"), 600.0, 25)
+OPEN = "arousal_transition:open"
+SHIFT = Shift(Spell("strained", T0, T0 + 60 * MIN, OPEN), 600.0, 25)
 
 
 def cand(source, band, eligible=True, **more):
@@ -18,39 +19,69 @@ def cand(source, band, eligible=True, **more):
 def test_the_replay_uses_the_live_rule_and_only_while_the_feeling_lasts():
     contest = {"winner": "node:body", "candidates": [cand("node:body", "high"), cand("world:reading", "unusual"), cand("x", "quiet", False)]}
     rows = [{"at": (T0 + m * MIN).isoformat(), "contest": contest} for m in (5, 20, 70)]
-    assert mod.replayed_ticks(rows, [SHIFT]) == [(False, "node:body", "node:body"), (True, "world:reading", "node:body"),
-                                                 (False, "node:body", "node:body")]
+    assert mod.replayed_ticks(rows, [SHIFT]) == [(None, "node:body", "node:body"), (OPEN, "world:reading", "node:body"),
+                                                 (None, "node:body", "node:body")]
 
 
 def test_a_stored_tick_is_read_from_what_the_contest_wrote():
     from orion.attention.world_first import WorldFirstRanking
     from orion.feeling.shift import FeelingNow, apply_to_ranking
 
-    ranking = WorldFirstRanking()
-    felt = apply_to_ranking(ranking, FeelingNow(SHIFT, "strained for longer than usual"))
-    assert mod.stored_ticks([{"at": "x", "contest": {**ranking.trace(), "feeling": felt}}, {"at": "x", "contest": ranking.trace()}]) == [
-        (True, None, None)]
+    def contest(feeling):
+        ranking = WorldFirstRanking()
+        return {"at": "x", "contest": {**ranking.trace(), "feeling": apply_to_ranking(ranking, feeling)}}
+    rows = [contest(FeelingNow(SHIFT, "strained for longer than usual")), contest(FeelingNow(None, "why")), {"at": "x", "contest": {}}]
+    assert mod.stored_ticks(rows) == [(OPEN, None, None), (None, None, None)]
 
 
-def test_the_verdict_removes_what_is_always_on_and_what_changes_nothing():
-    on, moved, off = (True, "a", "a"), (True, "b", "a"), (False, "a", "a")
-    assert mod.attention_verdict([on] * 5)["verdict"].startswith("not enough")
-    assert mod.attention_verdict([moved] * 100 + [off] * 50)["verdict"].startswith("remove it: it is on for half")
-    assert mod.attention_verdict([on] * 100 + [off] * 900)["verdict"] == "remove it: it never changed the winner"
-    assert mod.attention_verdict([on] * 99 + [moved] + [off] * 900)["verdict"] == "it changes who wins"
+def test_the_attention_verdict_needs_separate_spells_and_removes_what_is_always_on_or_changes_nothing():
+    def ticks(n, *, moved=0, spells=10):
+        return [(f"s{i % spells}", "b" if i < moved else "a", "a") for i in range(n)]
+    off = (None, "a", "a")
+    say = lambda t: mod.attention_verdict(t)["verdict"]
+    assert say(ticks(50)).startswith("not enough") and say(ticks(500, spells=9)).startswith("not enough: 500 ticks in 9 spells")
+    assert say(ticks(100, moved=9) + [off] * 50).startswith("remove it: it is on for half")
+    assert say(ticks(100) + [off] * 900) == "remove it: it never changed the winner"
+    assert say(ticks(100, moved=1) + [off] * 900) == "it changes who wins"
 
 
-def test_the_picture_is_judged_by_arm_and_only_where_there_was_something_to_show():
-    def version(i, cites):
-        return {"at": (T0 + 12 * MIN).isoformat(), "before": (T0 + 5 * MIN).isoformat(), "trigger_ref": f"chat_turn:{i}",
-                "cited": ["arousal_transition:open"] if cites else None}
-    shifts = {"arousal_transition:open": SHIFT}
-    used = [version(i, understanding_arm(f"chat_turn:{i}") == "shown") for i in range(100)]
-    got = mod.understanding_verdict(used, shifts, since=T0)
-    assert got["held_back"]["cited_it"] == 0 and got["verdict"] == "the picture uses it"
-    assert mod.understanding_verdict([version(i, False) for i in range(100)], shifts, since=T0)["verdict"].startswith("remove it")
-    late = [{**v, "before": (T0 + 11 * MIN).isoformat()} for v in used]
-    assert mod.understanding_verdict(late, shifts, since=T0)["shown"]["runs"] == 0
+def runs_of(n, cites, *, version=lambda i: True):
+    """One spell and one run for each hour. ``cites(i, arm)``: whether run i cited it."""
+    shifts = {f"e{i}": Shift(Spell("strained", T0 + i * 60 * MIN, None, f"e{i}"), 600.0, 25) for i in range(n)}
+    runs = [{"at": (T0 - MIN).isoformat(), "version": True, "trigger_ref": "first", "cited": None}]
+    for i in range(n):
+        arm = understanding_arm(f"chat_turn:{i}")
+        runs.append({"at": (T0 + (i * 60 + 30) * MIN).isoformat(), "version": version(i), "trigger_ref": f"chat_turn:{i}",
+                     "cited": [f"e{i}"] if cites(i, arm) and version(i) else None})
+    return runs, shifts
+
+
+def test_the_picture_is_judged_once_on_the_first_runs_of_each_half():
+    runs, shifts = runs_of(140, lambda i, arm: arm == "shown")
+    got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
+    assert got["shown"] == {"runs": 40, "cited_it": 40} and got["held_back"]["cited_it"] == 0 and got["verdict"] == "the picture uses it"
+    more, all_shifts = runs_of(400, lambda i, arm: arm == "shown" and i < 140)  # later runs change nothing
+    assert mod.understanding_verdict(more, all_shifts, since=T0 - 2 * MIN) == got
+    runs, shifts = runs_of(140, lambda i, arm: False)
+    assert mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)["verdict"].startswith("remove it: no use shown")
+    few = mod.understanding_verdict(*runs_of(50, lambda i, arm: arm == "shown"), since=T0 - 2 * MIN)
+    assert few["verdict"].startswith("not enough") and "p" not in few
+
+
+def test_a_miss_counts_and_the_same_spell_never_counts_twice():
+    runs, shifts = runs_of(140, lambda i, arm: True, version=lambda i: i % 2 == 0)
+    got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
+    assert got["shown"]["runs"] == got["held_back"]["runs"] == 40
+    assert 0 < got["shown"]["cited_it"] < 40  # the misses are there, as runs that did not cite it
+
+
+def test_the_sample_finds_what_the_script_says_it_finds():
+    from scipy.stats import binom, fisher_exact
+
+    n = mod.RUNS_AN_ARM
+    found = lambda share: sum(binom.pmf(k, n, share) for k in range(n + 1)
+                              if fisher_exact([[k, n - k], [0, n]], alternative="greater")[1] < 0.05)
+    assert round(found(0.25), 2) == 0.98 and round(found(0.20), 2) == 0.92
 
 
 def test_a_reaction_that_won_for_many_ticks_is_one_line():

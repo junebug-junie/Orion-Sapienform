@@ -7,27 +7,13 @@ from datetime import datetime, timezone
 
 import pytest
 
-from orion.curiosity.self_now_gather import (
-    CHAT_COUNTS_SQL,
-    LET_GO_COUNTS_SQL,
-    MATERIAL_FRESHNESS_QUERIES,
-    PRIME_COUNTS_SQL,
-    TOOK_ON_COUNTS_SQL,
-    gather_self_now,
-    newest_self_now_material_at,
-)
-from orion.curiosity.self_showing import (
-    SHOWING_CHAT_CONCEPT_ID,
-    SHOWING_PRIME_CONCEPT_ID,
-)
+from orion.curiosity.self_counts import CHAT_COUNTS_SQL, PRIME_COUNTS_SQL, TOOK_ON_COUNTS_SQL
 from orion.curiosity.self_showing_gather import (
     CHAT_SHOWING_READS,
     CHAT_STANCE_COUNTS_SQL,
     LATEST_VOICE_NOTE_SQL,
     PRIME_CONCERN_COUNTS_SQL,
     PRIME_SHOWING_READS,
-    SHOWING_NOTES_SQL,
-    gather_showing_notes,
     gather_showing_readout,
 )
 
@@ -134,8 +120,6 @@ def test_gather_showing_readout_prime_builds_counts_and_isolates_failures() -> N
             raise RuntimeError("pg_prime_down")
         if sql == TOOK_ON_COUNTS_SQL:
             return [{"w": 0, "took_on": 2, "first_at": first}]
-        if sql == LET_GO_COUNTS_SQL:
-            return [{"w": 0, "let_go": 1, "first_at": first}]
         return []
 
     readout = asyncio.run(gather_showing_readout(fetch, surface="prime", now=_t(20)))
@@ -148,8 +132,7 @@ def test_gather_showing_readout_prime_builds_counts_and_isolates_failures() -> N
     assert "Prime, last 7 days (opened-date cohort): concerns opened (total; outcome lines below are subsets of these, closed whenever)" in labels
     assert "Prime, last 7 days (opened-date cohort): of those opened, still open or other outcome" in labels
     assert "Prime, last 7 days (by opened_at): things you took on" in labels
-    # Prime showing readout must not duplicate dropped-concern rows via LET_GO_COUNTS_SQL.
-    assert not any(sql == LET_GO_COUNTS_SQL for _, sql, _, _ in PRIME_SHOWING_READS)
+    # A dropped concern is counted once.
     assert sum(1 for lbl in labels if "dropped" in lbl or "let go" in lbl) == 1
 
 
@@ -159,53 +142,3 @@ def test_gather_showing_readout_rejects_unknown_surface() -> None:
 
     with pytest.raises(ValueError, match="unknown showing surface"):
         asyncio.run(gather_showing_readout(fetch, surface="social", now=_t(20)))
-
-
-def test_gather_showing_notes_orders_chat_before_prime_and_does_not_retrigger_self_now_freshness(
-    tmp_path,
-) -> None:
-    charter = tmp_path / "charter.md"
-    charter.write_text("# Charter\n")
-
-    async def fetch(sql: str, *args):
-        if sql == SHOWING_NOTES_SQL:
-            # Return prime first from SQL; gather_showing_notes must normalize to (chat, prime).
-            return [
-                {
-                    "entry_id": "self-showing:p1",
-                    "concept_id": SHOWING_PRIME_CONCEPT_ID,
-                    "version": 2,
-                    "created_at": _t(19),
-                    "content": "Prime note.",
-                },
-                {
-                    "entry_id": "self-showing:c1",
-                    "concept_id": SHOWING_CHAT_CONCEPT_ID,
-                    "version": 3,
-                    "created_at": _t(18),
-                    "content": "Chat note.",
-                },
-            ]
-        return []
-
-    notes = asyncio.run(gather_showing_notes(fetch, now=_t(20)))
-    assert [n.surface for n in notes] == ["chat", "prime"]
-    assert notes[0].text == "Chat note."
-    assert notes[1].text == "Prime note."
-
-    mat = asyncio.run(
-        gather_self_now(
-            fetch,
-            now=_t(20),
-            since=_t(15),
-            previous_question="",
-            charter_file=charter,
-            charter_shown_path="docs/charter/orion-bill-of-rights.md",
-        )
-    )
-    assert len(mat.showing_notes) == 2
-    assert mat.showing_notes[0].surface == "chat"
-
-    # Orion's own showing notes must not re-trigger self.now eligibility on their own.
-    assert not any(name == "showing_notes" for name, _ in MATERIAL_FRESHNESS_QUERIES)
-    assert asyncio.run(newest_self_now_material_at(fetch)) is None

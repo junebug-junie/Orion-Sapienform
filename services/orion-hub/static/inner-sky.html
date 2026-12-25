@@ -31,7 +31,16 @@
 }
 html, body { height: 100%; margin: 0; }
 body { background: var(--void); color: var(--text); font-family: var(--f-body); overflow: hidden; }
-#sky { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+#sky { position: fixed; inset: 0; display: block; width: 100%; height: 100%; transform-origin: 0 0; transition: transform 0.6s cubic-bezier(0.5, 0, 0.2, 1), opacity 0.6s; }
+/* The switch. Mind lies over the sky, and the sky folds into the box that holds these same rows ("Orion's now"). */
+#viewSwitch { position: fixed; z-index: 12; top: calc(env(safe-area-inset-top, 0px) + 12px); left: 50%; transform: translateX(-50%); display: flex; padding: 3px; border-radius: 999px; background: #10142b; border: 1px solid var(--line); }
+#viewSwitch button { font: 500 12px var(--f-mono); color: var(--muted); background: none; border: 0; border-radius: 999px; padding: 6px 12px; cursor: pointer; }
+#viewSwitch button[aria-pressed="true"] { background: var(--live); color: var(--void); }
+#viewSwitch button:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+#mindFrame { position: fixed; inset: 0; z-index: 10; width: 100%; height: 100%; border: 0; opacity: 0; visibility: hidden; transition: opacity 0.5s, visibility 0.5s; }
+body.mind-on #mindFrame { opacity: 1; visibility: visible; }
+body.mind-on #sky { opacity: 0; transform: translate(calc(var(--now-x, 50vw) - 3vw), calc(var(--now-y, 60vh) - 3vh)) scale(0.06); }
+body.mind-on .hud, body.mind-on .label, body.mind-on #card, body.mind-on #tip { visibility: hidden; }
 .hud { position: fixed; z-index: 2; pointer-events: none; }
 .hud > * { pointer-events: auto; }
 #top { top: calc(env(safe-area-inset-top, 0px) + 18px); left: max(18px, env(safe-area-inset-left, 0px)); max-width: min(560px, 60vw); }
@@ -71,7 +80,7 @@ h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 26px
 #legend { left: max(18px, env(safe-area-inset-left, 0px)); bottom: 150px; font-size: 12px; color: var(--muted); line-height: 1.7; max-width: 300px; }
 #legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
 #openFull { display: none; pointer-events: auto; right: 12px; bottom: 12px; cursor: pointer; font: 500 12px var(--f-mono); color: var(--live); background: var(--glass); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; text-decoration: none; }
-#card { position: fixed; z-index: 4; pointer-events: auto; top: 12px; right: 372px; /* left of the feed, so feed lines stay clickable */ width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; box-sizing: border-box; background: rgba(10, 12, 26, 0.96); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+#card { position: fixed; z-index: 4; pointer-events: auto; top: 56px; /* under the switch */ right: 372px; /* left of the feed, so feed lines stay clickable */ width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 68px); overflow-y: auto; box-sizing: border-box; background: rgba(10, 12, 26, 0.96); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
 #card .card-head { display: flex; gap: 8px; align-items: flex-start; }
 #card h2 { flex: 1; margin: 0; font: 600 14px var(--f-display); letter-spacing: 0.03em; }
 #card button { font: 500 12px var(--f-mono); color: var(--text); background: #171c38; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; cursor: pointer; }
@@ -96,6 +105,8 @@ h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 26px
 #feedList li.picked { outline: 1px solid var(--live); }
 #err { position: fixed; z-index: 9; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: min(560px, calc(100vw - 32px)); background: #1a0f14; border: 1px solid #ff5d73; color: #ffd6dc; border-radius: 10px; padding: 14px 16px; font: 13px/1.5 var(--f-mono); white-space: pre-wrap; }
 body.embed #card { right: 12px; }
+body.embed #viewSwitch { left: auto; right: 12px; top: 8px; transform: none; }
+body.embed #viewSwitch button { padding: 5px 9px; }
 body.embed #feed, body.embed #legend, body.embed #bar, body.embed .sub, body.embed #focus { display: none; }
 body.embed #top { top: 10px; left: 12px; }
 body.embed h1 { font-size: 15px; }
@@ -110,11 +121,12 @@ body.embed .label { font-size: 10px; }
   h1 { font-size: 20px; }
   .speeds button:first-child { display: none; }
 }
-@media (prefers-reduced-motion: reduce) { #feedList li { animation: none; } }
+@media (prefers-reduced-motion: reduce) { #feedList li { animation: none; } #sky, #mindFrame { transition: none; } }
 </style>
 </head>
 <body>
 <canvas id="sky" aria-label="Orion's experiences, bindings and services, drawn live"></canvas>
+<div id="viewSwitch" role="group" aria-label="View"><button id="viewSky" type="button" aria-pressed="true">Inner Sky</button><button id="viewMind" type="button" aria-pressed="false" title="The same rows, drawn as the parts of the mind that made them">Mind</button></div>
 
 <div class="hud" id="top">
   <h1>Orion's Inner Sky <span id="mode" class="mode">LIVE</span></h1>
@@ -165,6 +177,7 @@ body.embed .label { font-size: 10px; }
   <div id="cardRef" class="ref"></div>
   <div id="cardBody"></div>
   <div class="card-actions">
+    <button id="cardMind" type="button" title="Follow this one through the parts of the mind" hidden>Replay in Mind</button>
     <button id="cardPocket" type="button" title="Keep this in the Hub's pocket for 24 h">Pocket</button>
     <button id="cardAsk" type="button" title="Put a short quote of this into the Hub chat box (not sent)">Ask Orion</button>
     <button id="cardCopy" type="button">Copy ref</button>
@@ -202,7 +215,7 @@ body.embed .label { font-size: 10px; }
   window.addEventListener('unhandledrejection', function (e) { showErr(String(e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
-<script src="/static/js/inner-sky-core.js?v=4"></script>
-<script type="module" src="/static/js/inner-sky.js?v=4"></script>
+<script src="/static/js/inner-sky-core.js?v=5"></script>
+<script type="module" src="/static/js/inner-sky.js?v=5"></script>
 </body>
 </html>

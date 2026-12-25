@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.schemas.agenda import THREAD_REF, AgendaThreadV1, PrimeAgendaV1
 from orion.schemas.reverie import (
     MAX_REVERIE_SEED_MATERIAL_CHARS,
     MAX_REVERIE_SEED_REFS,
@@ -600,7 +601,7 @@ def body_change_seeds(commits: Iterable[BodyCommit], *, spent_refs: set[str]) ->
 CONTRADICTION_DEFINITION_SQL = """
 SELECT entry_id, version, content, created_at
 FROM self_concept_history
-WHERE concept_id = 'self:definition'
+WHERE concept_id = 'self:definition' AND withdrawn_at IS NULL
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC
 LIMIT 1
 """
@@ -637,6 +638,40 @@ def contradiction_seeds(
         f"Which is true?"
     )
     return [_seed("contradiction", material, [ref], f"contradiction:{entry_id}")]
+
+
+# --- agenda thread (mind design step 5) --------------------------------------------------------------
+# What is unresolved is already on Prime's agenda (Redis ``orion:prime:agenda``). This reads that list and keeps none of its
+# own. The words come from the stored events the thread is about: a finding's own label is mostly ids.
+
+THREAD_WORDS_SQL = "SELECT event_id, label FROM orion_scope.temporal_self_event WHERE event_id = ANY(:refs)"
+
+
+def open_agenda_threads(agenda: PrimeAgendaV1) -> list[tuple[AgendaThreadV1, list[str]]]:
+    """(thread, what it is about), the longest open first. Open: it is not closed, and a finding on it has no answer yet."""
+    waiting: dict[str, list[str]] = {}
+    for item in agenda.items:
+        if item.state == "open" and item.kind == "finding" and item.thread_id:
+            waiting.setdefault(item.thread_id, []).extend(item.refs)
+    threads = sorted((t for t in agenda.threads if t.state != "closed" and t.thread_id in waiting), key=lambda t: t.opened_at)
+    return [(t, list(dict.fromkeys([*t.core_refs, *waiting[t.thread_id]]))) for t in threads]
+
+
+def agenda_thread_seeds(
+    threads: Sequence[tuple[AgendaThreadV1, list[str]]], words: Mapping[str, str], *, spent_refs: set[str],
+) -> list[ReverieSeedV1]:
+    """One seed for each open thread that has words. The first ref is ``thread:<id>``: it makes the thread spent, and by it
+    orion/prime/agenda.py knows that what comes of this reverie is no new support for the thread."""
+    out: list[ReverieSeedV1] = []
+    for thread, about in threads:
+        ref = f"{THREAD_REF}{thread.thread_id}"
+        said = [r for r in about if any(ch.isalpha() for ch in words.get(r) or "")][: MAX_REVERIE_SEED_REFS - 1]
+        if ref in spent_refs or not said:
+            continue
+        lines = "\n".join(f"- {_clip(words[r], 400)} ({r})" for r in said)
+        material = f"An open thread on Prime's agenda since {thread.opened_at:%Y-%m-%d}, not settled yet. It is about:\n{lines}"
+        out.append(_seed("agenda_thread", material, [ref, *said], f"agenda_thread:{thread.thread_id}"))
+    return out
 
 
 # --- spent refs and threads ------------------------------------------------------------------------

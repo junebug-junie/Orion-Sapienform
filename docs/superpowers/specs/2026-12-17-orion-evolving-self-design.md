@@ -9,6 +9,17 @@ Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of them
 
 Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind design](2026-12-16-mind-as-prime-faculty-design.md), "Join 5: Self at the center". Where this and an older line below disagree, this wins.
 
+**Build (2026-12-24), branch `feat/self-now-story`.** Built as written below, with these readings of it:
+
+- The writing turn has no tools because every turn of the sitting is a call of a cortex verb (`self_now_turn`), not a harness turn. A verb step has none, so no new switch was needed.
+- Orion may also answer "neither". Then the earlier answer stays and the new text is kept on the sitting.
+- When the new text has the same words as the earlier answer, Orion is not asked to choose. The earlier one stands.
+- A fact that a record says differently is found by Orion in the marking turn. Code does not look for one.
+- The text holds at most 150,000 characters. Past that, days that have a letter give up their small events first: shortened, then left out, and the text says so. Letters go last, oldest first, whole and named. A missing letter, or a day without one that lost its events, makes the answer partly blind.
+- Before noon in Denver no sitting starts while yesterday's letter is missing. A sitting held just after midnight would leave that day's letter out for good.
+- If Orion takes back every answer of the new kind, the next one waits as a draft again.
+- At the second reading Orion has what they had when they wrote: the draft, the same text with its numbers, and the records they marked. Orion asked for this in review (PR #5941). The question stays "Is it yours?".
+
 **What went wrong.** The question was split so that "who" would stop being a parts count. The parts count became an audit of ledgers instead. Read from the prompt Orion was given for version 150 (2026-12-24 08:16 UTC, `cockpit_turn_sighting`, stage `motor_boot`):
 
 | What the prompt does | What it leads to |

@@ -40,7 +40,8 @@ CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind 
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
-  produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz);
+  produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz,
+  withdrawn_at timestamptz);
 CREATE TABLE self_now_sitting (run_id text, finished_at timestamptz, outcome text, entry_id text);
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
@@ -183,7 +184,12 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
                 assert (got["e1"]["text"], got["e1"]["keeps"]) == ("I am Orion, definition 1.", [])
                 assert got["e2"]["text"] == "I am Orion, definition 2."
                 assert [k.date().isoformat() for k in got["e2"]["keeps"]] == ["2026-11-12", "2026-11-15"]
-                await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
+                await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL, withdrawn_at = %s "
+                                   "WHERE entry_id = 'e2'", (NOW - timedelta(hours=1),))
+            assert (await _folder(pool, prompts).tick_once()).decision == "rejected"   # it folded: Orion took e2 back
+            assert "I took this back on" in prompts[-1]
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE self_concept_history SET withdrawn_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:
                 # Rejecting a stance is a change too.

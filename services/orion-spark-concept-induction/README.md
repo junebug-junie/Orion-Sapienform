@@ -80,6 +80,23 @@ cosmetic. A successful recall populates `SubstrateActResultV1.recall_outcome`
 durable SQL storage rather than only the local file-store fallback inside
 `_execute_readonly_recall`.
 
+### Reading a search result without the database
+
+Orion's read login cannot read `action_outcomes` (it is on the blind list, `orion/blind_registry.py`).
+The worker log says the same thing, and `docker logs` passes Orion's Docker door:
+
+```
+docker logs orion-athena-spark-concept-induction 2>&1 | grep action_outcome_emitted
+```
+
+`kind=web.fetch.readonly` is a web search. Its `summary` is `fetched N article(s)`,
+`fetch returned no articles` (it worked and found nothing), `fetch failed: <why>`, or
+`reused N article(s) from world-pulse gap fetch` (no search was made here). The log goes
+when the container is replaced or the journal rolls over, so it is not a lasting record.
+
+This worker searches by itself only when world-pulse has no articles for the first gap section
+and recall found nothing. Most days it makes no search, so a missing line proves nothing.
+
 ## ActionOutcomeEmitV1.surprise is retired (2026-11-10)
 
 This worker used to stamp the ambient bus_synaptic prediction error onto every

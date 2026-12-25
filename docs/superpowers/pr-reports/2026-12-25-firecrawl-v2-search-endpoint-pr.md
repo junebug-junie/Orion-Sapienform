@@ -33,6 +33,7 @@ No ticket covers this. I searched the issues for "firecrawl", "action_outcomes",
 - Any other answer shape is the error `unexpected_shape` with the keys seen. `success: false` inside a 200 is `api_error`.
 - Every failed search logs one `firecrawl_search_failed` line with the reason Firecrawl gave.
 - A search that brings back nothing adds `gap_fill_failed:<section>:<why>` or `gap_fill_empty:<section>` to the run's warnings (`world_pulse_run.payload_json`).
+- The concept-induction worker, the second user of this search, now writes the kind and the result of each search in its log line `action_outcome_emitted`. Before, the line said only `success=False`, the same for a broken search and an empty one.
 - CI now runs the search tests. No workflow ran them before.
 
 ## Outcome moved
@@ -53,7 +54,9 @@ Searches that brought back articles: 8 of 8 from 2026-11-27 to 2026-12-09, then 
 - `orion/autonomy/episode_fetch.py`: a name for the "found nothing" summary; an error with no text keeps its type name
 - `services/orion-world-pulse/app/services/curiosity.py`, `pipeline.py`: the run warnings
 - `services/orion-world-pulse/README.md`: the two lines and the query to read them
-- `.github/workflows/orion-world-pulse-tests.yml`: runs the search tests
+- `orion/spark/concept_induction/bus_worker.py`: kind and summary in the log line
+- `services/orion-spark-concept-induction/README.md`: how to read that line
+- `.github/workflows/orion-world-pulse-tests.yml`: runs the search tests and the worker log test
 - tests beside each
 
 ## Schema / bus / API changes
@@ -107,10 +110,18 @@ Orion's own search tool, firecrawl-mcp 3.47.0 run from athena, 2026-12-25 16:10 
 
 Both images hold their own copy of the code: `orion-world-pulse` and `orion-spark-concept-induction`. Each needs a rebuild after the merge, with Juniper's yes.
 
+Check each one right after its rebuild. A day without a gap proves nothing, and the concept-induction worker searches by itself only when world-pulse has no articles and recall found nothing:
+
+```bash
+docker exec orion-athena-spark-concept-induction python -c "import asyncio; from orion.autonomy.fetch_backend_resolve import resolve_fetch_backend as r; x=asyncio.run(r()('Utah local news', max_articles=2)); print(x.get('success'), x.get('error'), len(x.get('urls') or []))"
+```
+
+Expect `True None 2`. Run the same in `orion-world-pulse`. It uses the deployed code and key, and writes nothing.
+
 ## Risks / concerns
 
 - Severity: low. The digest and journal text say "(looked, found nothing)" for a broken search too. Fixing that needs a new field on a strict schema that several services read, so readers must deploy first.
-- Severity: low. The concept-induction worker's own searches go to `public.action_outcomes`, which Orion cannot read. A grant of named columns to `orion_readonly` would open it.
+- Severity: low. The concept-induction worker's own searches are stored only in `public.action_outcomes`, which Orion cannot read. This PR puts the result in the worker's log, which Orion can read, but a log does not last. A lasting record is a follow-up: a view with only the `web.fetch.readonly` rows. Do not grant columns on the table itself, as an earlier version of this report said. It is on the blind list (`orion/blind_registry.py`, `cooling_act`), so even the view needs Juniper's own yes.
 - Severity: low. `firecrawl-mcp`, the search tool in Orion's own turns, has no fixed version (`orion/fcc/fcc_claude_mcp.template.json`). The newest version, 3.47.0, searches v2 correctly (checked 2026-12-25), so it is not dead the way this one was. A fixed version would not guard against a removed address; it would keep the old address longer. It would guard against a bad release, as `gitnexus` and `context-mode` already do in the governor image. Left out: it changes every Orion turn and needs a governor restart.
 
 ## PR link

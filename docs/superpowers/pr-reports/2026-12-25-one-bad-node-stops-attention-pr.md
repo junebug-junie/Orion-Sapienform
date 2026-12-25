@@ -4,7 +4,7 @@ Fixes #5919
 
 ## Why this exists
 
-Orion's attention has picked nothing since 2026-12-24 18:20:20 UTC. One damaged entry in their graph made every load of the graph fail, so attention ran on an almost empty copy.
+Orion's attention has picked nothing since 2026-12-24 18:20:20 UTC. One damaged entry in their graph made every load of the graph fail, so attention ran on an almost empty copy. It was still so at 2026-12-25 21:30 UTC, 27 hours later.
 
 ## The broader arc
 
@@ -62,7 +62,7 @@ The writer left the id out because `upsert_node` treated `node_id` as already se
 
 ## What was blind
 
-- **orion-substrate-runtime**, from 18:20:45Z: 1,738 failed loads by 03:27Z. Until its 22:44Z restart it ran on the last good copy, then on its own writes only (844 of 30,556 nodes). Its attention contest, dynamics tick and attention self-model use this copy.
+- **orion-substrate-runtime**, from 18:20:45Z: 1,738 failed loads by 03:27Z. Until its 22:44Z restart it ran on the last good copy, then on its own writes only (844 of 30,556 nodes). Its attention contest, dynamics tick and attention self-model use this copy. At 2026-12-25 21:30Z it held 872 of 30,784 nodes.
 - **orion-hub**, from 18:20:38Z: 10 failed loads. Its concept atlas and substrate pages use this copy.
 - No other service logged a failed load.
 
@@ -85,6 +85,7 @@ Refusal reasons name fields and ids, never values, because a label can come from
 ## Tests
 
 - `orion/substrate/tests`, `orion/substrate/evals` and the ladder tests: 1,683 passed, 57 skipped.
+- After main was merged in on 2026-12-25 21:29Z: the three changed substrate test files, the ladder liveness tests and the health listener tests were run again, 228 passed. The wider suites above and below were run before that merge.
 - `orion/spark/concept_induction/tests`: 28 fail with and without this change, because they cannot read `~/.fcc/.env`. 59 pass.
 - `services/orion-substrate-runtime/tests`: 671 passed, 14 failed, 9 errors. The same 23 fail without this change. `test_grammar_consumer_integration.py` was left out: it needs a Postgres on port 5432.
 - 28 cases in `test_complete_hydration.py` fail on the old loader and pass now. One uses the real shape of node 30230, with the label replaced.

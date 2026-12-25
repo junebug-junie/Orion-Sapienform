@@ -791,7 +791,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
                       opens + "CREATE TRIGGER pp_t AFTER INSERT ON public.orion_read_grant_applied EXECUTE FUNCTION public.pp_open();",
                       opens + "CREATE CONSTRAINT TRIGGER pp_t AFTER INSERT ON public.pp_probe_keep DEFERRABLE INITIALLY DEFERRED "
                       "FOR EACH ROW EXECUTE FUNCTION public.pp_open(); INSERT INTO public.pp_probe_keep (id) VALUES (990099);",
-                      "CREATE ROLE pp_reader; GRANT SELECT ON public.pp_probe_a TO pp_reader; GRANT pp_reader TO orion_readonly WITH INHERIT FALSE;",
+                      "CREATE ROLE pp_reader; GRANT SELECT ON public.pp_probe_a TO pp_reader; ALTER ROLE orion_readonly NOINHERIT; GRANT pp_reader TO orion_readonly;",
                       r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
                       "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
             capfd.readouterr()

@@ -184,7 +184,7 @@ def self_now_eligible(
 
     At most once per `min_interval_sec` (default 24h) since `q.last_asked_at`, and
     once a first `self.now` version exists (`last_version_at` is not None), only when
-    at least one part-2 source has a record newer than `last_version_at`.
+    a letter, a want or a chat is newer than `last_version_at` (the last answer given).
     """
     anchor = now if now.tzinfo else now.replace(tzinfo=timezone.utc)
     if q.last_asked_at is not None:

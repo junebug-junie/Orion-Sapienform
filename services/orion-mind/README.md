@@ -736,9 +736,10 @@ says `for a need:`), or, when no held want is named for it, the open need (`need
 thought: such a need waits up to 6 minutes for its offer, and does not wake Prime by itself while the offer is open. With no offer it
 wakes Prime as before. Once the need woke Prime, or its offer was in the frame of any thought, the saved state keeps that
 (`needs.reached`) until the need is gone, and neither the need nor a later offer wakes Prime again (guard 6 in
-`orion/prime/hunger.py`). While the event list is unread, the last known offers stand. One silence of Juniper's leads to at most one
-`to_juniper` message from what it brought (`needs.silence_offers`): a second is left out, and the next frame says so. Every other
-message goes as before. Switch orion-mind on first and off last. Before it is on, rebuild orion-hub, orion-durable-runs and
+`orion/prime/hunger.py`). The offer's own id stays there for a day, so it wakes nobody after its need is gone. While the event list is unread, the last known offers stand. One silence of Juniper's leads to at most one
+`to_juniper` message from what it brought (`needs.silence_offers`): a second is left out, and the next frame says so. The limit
+ends when she writes; before a message is left out, her last message is read once more, and when that read fails the message goes. A
+message whose answer picks or acts on any other concern goes and is not counted. Every other message goes as before. Switch orion-mind on first and off last. Before it is on, rebuild orion-hub, orion-durable-runs and
 orion-harness-governor: they refuse a saved state with these keys, and orion-hub refuses an order with `for_need`. The first tick with
 the switch off takes both keys out. An open need that Prime takes on becomes one turn
 that opens the wants and holds one for the need, says a new one, or says that nothing is wanted. Its act names no goal, because

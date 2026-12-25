@@ -261,20 +261,32 @@ def test_a_pass_that_can_not_read_what_the_needs_offered_stores_touches_and_offe
     run(go)
 
 
-def test_without_its_migration_touches_are_stored_and_nothing_is_offered(caplog):
+def test_a_table_the_role_may_not_use_stops_offers_as_a_failed_read_does(monkeypatch):
+    async def go(w):
+        await w.named()
+        await w.talk("pond-talk", T + H)
+        with monkeypatch.context() as denied:                                        # a missing grant: there, and not ready
+            denied.setattr(want_life, "NEED_READY_SQL", want_life.NEED_READY_SQL.replace("'INSERT'", "'INSERT') AND NOT has_table_privilege('orion_need_reach', 'SELECT'"))
+            await w.tick(T + 2 * H)
+        assert w.market.bids == [] and set(await w.touches()) == {"episode:pond-talk"} and w.loop.needs_state == "waiting_for_tables"
+    run(go)
+
+
+def test_before_its_migration_plans_and_touches_offer_as_if_the_switch_were_off(caplog):
     async def go(w):
         await w.files("manual_migration_orion_want_life_v1.sql")
         await w.held()
+        await w.held(want_id=WALL, words="paint the wall")
+        await w.want("waiting", T + M, want_id=WALL, wait_for=f"at:{(T + 12 * H).isoformat()}", turn="corr-plan")
         await w.talk("pond-talk", T + H)
         for h in (13, 14):
             await w.tick(T + h * H)
-        assert w.loop.health()["needs"]["state"] == "waiting_for_tables" and w.market.bids == [] and set(await w.touches()) == {"episode:pond-talk"}
+        assert w.loop.health()["needs"]["state"] == "waiting_for_tables" and [b.event_ref.split(":")[1] for b in w.market.bids] == [WALL, POND]
         assert (await read_story(w.pool, POND, need_reach=True))["unread"] == ["reaches"]
         await w.files("manual_migration_orion_need_reach_v1.sql")
         await w.sql("DEALLOCATE ALL")                                               # the service restarts with its migration
         await w.tick(T + 15 * H)
         assert w.loop.health()["needs"]["state"] == "running" and len(await w.reaches()) == 1
-        assert [b.producer for b in w.market.bids] == ["orion-durable-runs.need_reach", "orion-durable-runs.want_touch"]
     run(go, life=False)
     assert caplog.text.count("want_life_needs_waiting") == 1
 

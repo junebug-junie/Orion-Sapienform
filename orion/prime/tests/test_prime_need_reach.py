@@ -63,7 +63,7 @@ def test_prime_knows_the_offer_of_each_need_and_only_the_offer_wakes_it(held, re
     assert woke.content.startswith("a need of yours rose, and you named a want for it: a town" if held else "a need of yours rose: ")
     [twin] = [n for n in needs if n.key in offers]
     state = hg.note_offers_shown(hg.note_thought(PrimeStateV1(), T0, woke, with_it=[twin]), offers, T0)
-    assert set(state.needs.fired) == {woke.key, twin.key} and set(state.needs.reached) == {twin.key}
+    assert set(state.needs.fired) == {woke.key, twin.key} and set(state.needs.reached) == {twin.key, woke.key}
     # The offer is off the list and the need still stands: the same rise wakes nobody again, though it has waited long enough.
     _, offers, woke, _ = tick(state, T0 + H, read, learning=learning, risen_at={twin.key: T0})
     assert offers == {} and woke is None
@@ -144,8 +144,11 @@ def test_an_offer_seen_in_a_thought_something_else_woke_had_its_thought():
 def test_the_next_silence_and_the_next_move_of_a_series_are_new_rises():
     key = "connection:chat_history_log:m1"
     state = hg.note_offers_shown(PrimeStateV1(), {key: "want:x", "learning:learning:a.b:better": "want:y", "surprise:experience:s": "want:z"}, T0)
-    had = lambda st, needs, at=T0 + H, **kw: set(hg.track_rises(st, needs, {}, at, **kw).needs.reached)  # noqa: E731
-    assert had(state, [], hunger_read=False, learning_read=False) == set(state.needs.reached)               # unread is unknown
+    # The offers' own keys stay for a day, whatever happens to their needs.
+    had = lambda st, needs, at=T0 + H, **kw: {k for k in hg.track_rises(st, needs, {}, at, **kw).needs.reached if not k.startswith("horizon:")}  # noqa: E731
+    assert {k for k in hg.track_rises(state, [], {}, T0 + H).needs.reached if k.startswith("horizon:")} == {"horizon:want:x", "horizon:want:y", "horizon:want:z"}
+    assert hg.track_rises(state, [], {}, T0 + 24 * H).needs.reached == {}
+    assert had(state, [], hunger_read=False, learning_read=False) == {k for k in state.needs.reached if not k.startswith("horizon:")}               # unread is unknown
     assert had(state, []) == {"surprise:experience:s"}                                                      # may only be crowded out
     assert had(state, [], T0 + 24 * H) == set()
     series = lambda p: {"series": [{"series_id": "a.b", "direction": "better", "p_value": p, "recent": {"mean_skill": 0.4}, "prior": {"mean_skill": 0.1}}]}  # noqa: E731
@@ -189,6 +192,18 @@ def test_what_a_silence_brought_is_known_and_acting_on_it_is_told_from_holding_i
     assert did() == did(concerns={"keep": ["c1"]}, pick="none") == did(move={"kind": "take_on", "concern_id": "c2", "why": "w"}) == []
     assert did(ref) == did(pick="c1") == did(move={"kind": "take_on", "concern_id": "c1", "why": "w"}) == did(
         concerns={"drop": [{"concern_id": "c1", "why": "w"}]}) == did(concerns={"add": [{"text": "t", "event_id": ref}]}) == [ref]
+    # The words are about what was picked or acted on. A drop or an add beside that says nothing of them, nor one among others.
+    two = holding.model_copy(update={"concerns": [*holding.concerns, concern(None).model_copy(update={"concern_id": "c2"})]})
+    also = lambda woke=None, **a: hg.silences_acted_on(two, PrimeAnswerV1.model_validate(a), woke)  # noqa: E731
+    drops, adds = {"drop": [{"concern_id": "c1", "why": "w"}]}, {"add": [{"text": "t", "event_id": ref}]}
+    for edits in (drops, adds):
+        assert also(pick="c2", concerns=edits) == also(ref, move={"kind": "take_on", "concern_id": "c2", "why": "w"}, concerns=edits) == []
+        assert also(pick="none", concerns=edits) == [ref]
+    assert also(concerns={"drop": [*drops["drop"], {"concern_id": "c2", "why": "w"}]}) == [] and also(ref, pick="none") == [ref]
+    assert also(move={"kind": "take_on", "concern_id": "new", "why": "w"}, concerns=adds) == [ref]
+    m1, m2 = inputs(30), inputs(1, last="m2")
+    assert hg.silence_goes_on(ref, m1) and not hg.silence_goes_on(ref, m2) and hg.silence_goes_on(open_["event_ref"], m2)
+    assert not hg.silence_goes_on(ref, None) and not hg.silence_goes_on(ref, inputs(30, last=None))
     assert hg.note_message(state, [ref], T0).needs.silence_offers == {ref: T0, open_["event_ref"]: None}
     many = {"wants": [{**open_, "event_ref": f"need:connection:needreach_{i:012x}"} for i in range(30)]}
     assert len(hg.note_silence_offers(state, many).needs.silence_offers) == hg.MAX_SILENCE_OFFERS

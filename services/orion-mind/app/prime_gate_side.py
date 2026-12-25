@@ -107,20 +107,24 @@ class GateSide:
             logger.error("prime_gate_words_mismatch gate=%s sent_chars=%d stored_chars=%d", gate_id, sent, stored)
 
     # --- one silence, one message -----------------------------------------------------------------
-    def _one_message_for_a_silence(self, answer: PrimeAnswerV1, now: datetime) -> tuple[PrimeAnswerV1, Optional[str]]:
+    async def _one_message_for_a_silence(self, answer: PrimeAnswerV1, now: datetime) -> tuple[PrimeAnswerV1, Optional[str]]:
         """(the answer, what Prime is told). A silence of Juniper's that brought Prime a want, or an open need, leads to one message to her
-        at most (ORION_NEED_REACH_ENABLED; orion/prime/hunger.py). The second is left out. Every other message goes as it always did."""
+        at most (ORION_NEED_REACH_ENABLED; orion/prime/hunger.py), until she writes again. The second is left out. Before that her last
+        message is read once more: she can have written since the last read, and an answer to her must go. In doubt the words go."""
         if answer.to_juniper is None or not self._gate_on():
             return answer, None
         woke = self._thought_need.ref if self._thought_need else None
         about = hg.silences_acted_on(self.state, answer, woke)
-        said = [at for ref in about if (at := self.state.needs.silence_offers[ref]) is not None]
+        said = {ref: at for ref in about if (at := self.state.needs.silence_offers[ref]) is not None}
+        if said:
+            await self._read_hunger_inputs()
+            said = {ref: at for ref, at in said.items() if self._hunger_error is None and hg.silence_goes_on(ref, self._hunger_inputs)}
         if not said:
             self.state = hg.note_message(self.state, about, now) if about else self.state
             return answer, None
         logger.info("prime_words_kept reason=one_message_for_a_silence offers=%s", ",".join(about))
         return (answer.model_copy(update={"to_juniper": None}),
-                f"my words to Juniper were not sent: one silence of hers gets one message from what it brought, and that went at {max(said):%Y-%m-%d %H:%M} UTC")
+                f"my words to Juniper were not sent: one silence of hers gets one message from what it brought, and that went at {max(said.values()):%Y-%m-%d %H:%M} UTC")
 
     # --- take-ons ---------------------------------------------------------------------------------
     def _concern_name(self, concern_id: Optional[str]) -> Optional[str]:

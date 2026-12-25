@@ -85,7 +85,7 @@ def test_switched_on_the_offer_wakes_prime_once_and_the_need_itself_does_not(ref
     [call] = rt.llm.calls
     assert closed_note(rt).startswith(f"woke: need:horizon {ref} |")
     assert NEED_REF in call["user_prompt"] and ref in call["user_prompt"]          # the need is shown beside what it brought
-    assert {f"horizon:{ref}", f"surprise:{NEED_REF}"} <= set(rt.state.needs.fired) and set(rt.state.needs.reached) == {f"surprise:{NEED_REF}"}
+    assert {f"horizon:{ref}", f"surprise:{NEED_REF}"} <= set(rt.state.needs.fired) and set(rt.state.needs.reached) == {f"horizon:{ref}", f"surprise:{NEED_REF}"}
     for minutes in (10, 60):
         tick(rt, minutes)
     rt.get_json = (lambda plain: lambda url: {**only, "wants": []} if url == EVENTS_URL else plain(url))(rt.get_json)
@@ -209,8 +209,13 @@ def speaking(*concerns, answer, reach=True):
     rt = world(*concerns, answer=answer)
     hungry(rt, ORION_NEED_REACH_ENABLED=reach, PRIME_CONCERNS_FROM_EVENT_WANTS=True, PRIME_EVENT_WANTS_HOURS=24.0, PRIME_EVENT_WANTS_LIMIT=8)
     rt.pages[EVENTS_URL] = {**menu(), "wants": [event(SILENCE, "want.touched", SILENCE_SAYS)]}
-    rt.pages[HUNGER_URL] = {**surprise_page(), "surprises": []}
+    writes(rt, "m1")
     return rt
+
+
+def writes(rt, chat_id):
+    """Her last message, as the next hunger read has it."""
+    rt.pages[HUNGER_URL] = {**surprise_page(), "surprises": [], "juniper": {"message_times": [rt.clock_box["now"].isoformat()], "last_chat_id": chat_id}}
 
 
 def sent(rt):
@@ -232,10 +237,72 @@ def test_one_silence_gets_one_message_and_prime_is_told_that_the_second_was_not_
     think(rt, T0 + timedelta(minutes=60), say("about a letter", pick=B, concerns={"keep": [A, B]}))      # every other word goes
     assert "my words to Juniper were not sent: one silence of hers" in rt.llm.calls[-1]["user_prompt"]
     assert "One silence of hers gets at most one" in rt.llm.calls[-1]["system_prompt"]
+    writes(rt, "m2")
     rt.pages[EVENTS_URL]["wants"].append(event(OPEN_SILENCE, "need.open", "As of now, quiet | no want you hold is for this"))
     think(rt, T0 + timedelta(minutes=90), say("the next silence", concerns={"keep": [B], "add": [{"text": "quiet", "event_id": OPEN_SILENCE}]}))
-    think(rt, T0 + timedelta(minutes=120), say("again", concerns={"drop": [{"concern_id": A, "why": "w"}]}))
+    [new] = [c.concern_id for c in rt.state.concerns if c.event_ref == OPEN_SILENCE]
+    think(rt, T0 + timedelta(minutes=120), say("again", concerns={"keep": [B], "drop": [{"concern_id": new, "why": "w"}]}))
     assert sent(rt) == ["first", "about a letter", "the next silence"]
+
+
+@pytest.mark.parametrize("read", ["m2", None])
+def test_once_she_has_written_an_answer_to_her_goes_also_before_the_next_read_and_when_that_read_fails(read):
+    rt = speaking(concern(A, SILENCE), answer=say("first", pick=A, concerns={"keep": [A]}))
+    tick(rt)
+    if read:
+        writes(rt, read)
+    else:
+        rt.pages.pop(HUNGER_URL)
+        plain = rt.get_json
+        rt.get_json = lambda url: (_ for _ in ()).throw(OSError("down")) if url == HUNGER_URL else plain(url)
+    think(rt, T0 + timedelta(minutes=2), say("an answer to her", pick=A, concerns={"keep": [A]}))      # the planned read is 3 minutes away
+    assert sent(rt) == ["first", "an answer to her"] and "not sent" not in " ".join(rt.state.recent_outcomes)
+
+
+def test_words_about_another_concern_go_and_leave_the_silence_its_message():
+    """The same answer only puts the silence down, or takes it up."""
+    drops = {"keep": [B], "drop": [{"concern_id": A, "why": "done"}]}
+    rt = speaking(concern(A, SILENCE), concern(B, LETTER), answer=say("about a letter", pick=B, concerns=drops))
+    tick(rt)
+    assert sent(rt) == ["about a letter"] and rt.state.needs.silence_offers == {SILENCE: None}                # not counted
+    rt = speaking(concern(A, SILENCE), concern(B, LETTER), answer=say("first", pick=A, concerns={"keep": [A, B]}))
+    tick(rt)
+    think(rt, T0 + timedelta(minutes=30), say("about a letter", pick=B, concerns=drops))
+    assert sent(rt) == ["first", "about a letter"]                                                           # nor left out
+
+
+@pytest.mark.parametrize("gone", ["she writes", "unread"])
+def test_a_late_offer_wakes_nobody_after_its_need_is_gone(gone):
+    """The need woke Prime by itself. Its offer came later, or while the need could not be read, and is still listed for a while."""
+    quiet = {**silent(), "as_of": T0.isoformat()}
+    now, page = T0 + timedelta(hours=26), {"hunger": quiet, "wants": []}
+    rt = thinking(True)
+    plain = rt.get_json
+
+    def get_json(url):
+        if url == HUNGER_URL:
+            if page["hunger"] is None:
+                raise OSError("down")
+            return page["hunger"]
+        return {**menu(), "wants": page["wants"]} if url == EVENTS_URL else plain(url)
+    rt.get_json = get_json
+    at = 26 * 60
+    tick(rt, at)
+    assert len(tick(rt, at + 7).llm.calls) == 1 and closed_note(rt).startswith("woke: need:connection")
+    if gone == "unread":
+        page["hunger"] = None
+        for m in (15, 21, 27):
+            tick(rt, at + m)
+        assert rt._hunger_inputs is None
+    r = due_reach(risen(quiet, None, now), held=[MINE], reaches=[], now=now)
+    page["wants"] = [event(r.event_ref, r.family, reach_label(r, MINE.words, now), expires_at=(now + timedelta(hours=24)).isoformat())]
+    tick(rt, at + 33)
+    if gone == "she writes":
+        page["hunger"] = {**quiet, "juniper": {**quiet["juniper"], "message_times": [(now + timedelta(minutes=34)).isoformat(), *quiet["juniper"]["message_times"]],
+                                               "last_chat_id": "m2"}}
+    for m in (45, 60, 90, 600):
+        tick(rt, at + m)
+    assert len(rt.llm.calls) == 1 and f"horizon:{r.event_ref}" in rt.state.needs.reached
 
 
 def test_the_thought_the_offer_woke_uses_up_the_one_message_and_with_the_switch_off_there_is_no_limit():

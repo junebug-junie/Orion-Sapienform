@@ -121,15 +121,16 @@ def offer_of(need: str, need_ref: str, events: Iterable[Mapping[str, Any]], now:
     """The event_ref of the open offer this rise of a need already has among ``events``, or None. The reach id is a hash of the need, its
     ref and the want, so an offer is recognised from what Prime itself reads. A forecast series can not have risen more often than needs
     may offer since the first day, so every rise it can have is tried."""
+    return next((str(e["event_ref"]) for e in events if need_brought(e) == need and is_offer_of(need, need_ref, str(e["event_ref"]), now)), None)
+
+
+def is_offer_of(need: str, need_ref: str, event_ref: str, now: datetime) -> bool:
+    """Whether a ref is an offer this need made, by the ref alone."""
+    want_id = want_id_of(event_ref)
+    if want_id is None and need_of(event_ref) is None:
+        return False
     rises = range(1, NEED_OFFERS_A_DAY * (max((now.date() - _FIRST_REACH).days, 0) + 2) + 1) if need == "learning" else (1,)
-    for e in events:
-        ref = str(e.get("event_ref") or "")
-        if need_brought(e) != need:
-            continue
-        want_id = want_id_of(ref)
-        if any(ref == need_offer_ref(need, need_reach_id(need, rise_ref(need_ref, n), want_id), want_id) for n in rises):
-            return ref
-    return None
+    return any(event_ref == need_offer_ref(need, need_reach_id(need, rise_ref(need_ref, n), want_id), want_id) for n in rises)
 
 
 NO_ORDER_TO_WRITE = "A need for connection is no order to write to Juniper."
@@ -156,7 +157,7 @@ concern first. Both answers are complete:
         out += f"\n{NO_ORDER_TO_WRITE}"
         if tells_juniper:
             out += (' One silence of hers gets at most one "to_juniper" message from what it brought. A second one is not sent, and you\n'
-                    "are told.")
+                    "are told. Once she has written again, your words to her go as always.")
     return out
 
 
@@ -234,5 +235,5 @@ def carry_words(want_id: str, *, for_need: Optional[str] = None) -> tuple[str, s
     return before, first, after
 
 
-__all__ = ["FOR_A_NEED", "NEED_FAMILY", "NEED_OFFERS_A_DAY", "NEED_REF", "WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "is_need_offer",
+__all__ = ["FOR_A_NEED", "NEED_FAMILY", "NEED_OFFERS_A_DAY", "NEED_REF", "WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "is_need_offer", "is_offer_of",
            "need_brought", "need_carry_words", "need_of", "need_offer_ref", "need_prompt", "offer_of", "plan_came_due", "reach_id_of_offer", "rise_ref", "want_id_of", "want_prompt", "without_need_offers"]

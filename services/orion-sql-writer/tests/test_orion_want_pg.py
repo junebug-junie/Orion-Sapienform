@@ -405,7 +405,7 @@ def test_a_need_that_reached_for_a_want_on_the_real_ddl():
         assert any('goal: the project "A letter"' in x for x in lines)
         lines, full = W.cmd_show(plain, Runner(), now=T + timedelta(hours=3))
         assert [r["reach_id"] for r in full["reaches"]] == [brought] and lines[0].startswith("It began as: a want said")
-        assert any("the need went quiet 2026-12-09 17:00Z" in x for x in lines)
+        assert any("the need was seen to be quiet 2026-12-09 17:00Z" in x for x in lines)
         got = W.cmd_list(["--for", "connection"], Runner(), now=T)[1]["wants"]
         assert [(w["want_id"], w["held"]) for w in got] == [(plain, True), (born, False)]
         assert [w["want_id"] for w in W.cmd_list(["--for", "learning"], Runner(), now=T)[1]["wants"]] == [born]

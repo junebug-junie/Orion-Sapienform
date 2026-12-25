@@ -166,7 +166,7 @@ WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at 
 """
 
 NEED_READY_SQL = """
-SELECT coalesce(has_table_privilege(to_regclass('orion_need_reach')::oid, 'SELECT')
+SELECT to_regclass('orion_need_reach') IS NOT NULL AS there, coalesce(has_table_privilege(to_regclass('orion_need_reach')::oid, 'SELECT')
     AND has_table_privilege(to_regclass('orion_need_reach')::oid, 'INSERT')
     AND has_column_privilege(to_regclass('orion_need_reach')::oid, 'quiet_at', 'UPDATE'), false)
   AND (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped AND attrelid = to_regclass('orion_want_event')
@@ -313,9 +313,9 @@ class WantLifeLoop:
                 held = held_wants(events)
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
-                reaches = await self._known_reaches(conn) if read is not None else None
+                reaches, known = await self._known_reaches(conn) if read is not None else (None, True)
                 # With what the needs offered unread, a want could be offered twice in a day or past the day's cap: nothing is offered.
-                may_offer = self.offers_enabled and (read is None or reaches is not None)
+                may_offer = self.offers_enabled and known
                 # Orion's own plans first, while the day has room; then the needs; then what touched a want.
                 for want in (w for w in held if w.wait_for):
                     await self._want_turn(conn, want, events, reaches, now, last, may_offer=may_offer)
@@ -349,18 +349,22 @@ class WantLifeLoop:
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self._error("offer", exc)
 
-    async def _known_reaches(self, conn: Any) -> Optional[list[dict]]:
-        """The rows of ``orion_need_reach``, or None when they can not be read: then this pass stores touches and offers nothing."""
+    async def _known_reaches(self, conn: Any) -> tuple[Optional[list[dict]], bool]:
+        """(the rows of ``orion_need_reach``, or None when no need can reach in this pass; whether it is known what the needs offered). With
+        no table no need ever offered anything, so the other offers go on. A table that is there and can not be read stops them."""
+        there = True
         try:
-            if (await _rows(conn, NEED_READY_SQL))[0]["y"]:
-                return await _rows(conn, REACHES_SQL)
+            ready = (await _rows(conn, NEED_READY_SQL))[0]
+            there = bool(ready["there"])
+            if ready["y"]:
+                return await _rows(conn, REACHES_SQL), True
             if self.needs_state != "waiting_for_tables":
                 logger.warning("want_life_needs_waiting reason=manual_migration_orion_need_reach_v1.sql or its grants are not in place")
             self.needs_state = "waiting_for_tables"
         except Exception as exc:  # noqa: BLE001
             self.needs_state = "failing"
             self._error("need", exc)
-        return None
+        return None, not there
 
     async def _needs_turn(self, conn: Any, inputs: Any, learning: Any, reaches: list[dict], events: list[dict], now: datetime,
                           last: dict[str, Any]) -> list[dict]:

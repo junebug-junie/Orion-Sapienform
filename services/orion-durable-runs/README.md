@@ -1973,8 +1973,9 @@ offer made before is on nobody's list.
    of family `want.touched`. A want that waits for a plan, or was offered in the last 24 hours, is not brought, and the need waits.
 3. **Or it is open:** no held want is named for it. An offer of family `need.open`, at most once a week for each need.
 4. **Room:** one offer for each rise, 2 a day over all needs, inside the 6 a day of all wants. Plans go first, then needs, then touches.
-   The need offered longest ago goes first. While `orion_need_reach` can not be read (its migration is missing, or a read failed), a
-   pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6.
+   The need offered longest ago goes first. While `orion_need_reach` is there and can not be read (a grant is missing, or a read
+   failed), a pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6. Before the
+   table is there, plans and touches offer as if this switch were off.
 5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first seen as no longer risen, which can be later than when it became so: Juniper wrote again,
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.

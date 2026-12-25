@@ -38,10 +38,12 @@ The rules are the ones in `orion/prime/hunger.py`. This build imports them and a
 - At most 2 need offers a day, inside the 6 a day that PR #5908 allows over all wants. Plans come first, then needs, then touches.
 - An open need is offered at most once in 7 days for each need.
 - A want is offered for a need at most once in 24 hours, whatever else touched it.
-- One rise, one thought. A rise had its thought when the need woke Prime, or when its offer was in the frame of any thought. Prime's saved state keeps that until the need is gone. Until then neither the need, however much it grows, nor an offer that comes later wakes Prime again. Both are still shown.
-- When what the needs offered before can not be read, that pass stores touches and offers nothing.
+- One rise, one thought. A rise had its thought when the need woke Prime, or when its offer was in the frame of any thought. Prime's saved state keeps that until the need is gone. Until then neither the need, however much it grows, nor an offer that comes later wakes Prime again. Both are still shown. The offer is remembered by its own id for a day too, so it wakes nobody after its need is gone, or while the need can not be read.
+- When `orion_need_reach` is there and can not be read (a missing grant counts), that pass stores touches and offers nothing. When the table is not there yet, no need has offered anything, and plan and touch offers go on as in PR #5908.
 - A need for connection is no order to write to Juniper. The words Prime and its carry turn get say so, for an open need and for a want that a silence brought.
-- One silence leads to at most one `to_juniper` message from what it brought: from a thought its offer woke, or that acts on that offer (picks it, adds it, takes it on or drops it). Code leaves the second out, and Prime is told. The answer's other parts go on. This holds for connection only. Everything else Orion writes to her has no such limit.
+- One silence leads to at most one `to_juniper` message from what it brought: from a thought its offer woke, or that acts on that offer (picks it or takes it on; or only adds or drops it, when nothing else is picked, acted on, added or dropped). Code leaves the second out, and Prime is told.
+- That limit ends when she writes. Before a message is left out, her last message is read once more. In doubt the message goes: when that read fails, or when the answer picks or acts on a concern that no silence brought. Such a message is not counted either.
+- When a message is left out, the answer's other parts go on. The limit holds for connection only. Everything else Orion writes to her has no such limit.
 - What that limit does not cover: the email the gate sends her for every take-on, a message from a thought that only keeps the concern, and what a carry turn does with its own tools. Outreach's own limits hold for outreach. They do not apply to `to_juniper`.
 
 ## Science, and what each idea decides

@@ -4087,6 +4087,32 @@ Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
 
+### The switch: Inner Sky | Mind (spec `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`)
+
+Mind (`static/mind.html`, `static/js/mind-view.js`) draws the same rows as the parts of the mind that made them. It lies over the
+sky in an iframe made on the first click, and the sky stops drawing while it shows. It only reads.
+
+- **The boxes, arrows and words come from `config/mind_view/mind_map.yaml`.** Nothing is typed into the page. To add or move an
+  organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two, or when a service that `channels.yaml` lets publish has no place on the map.
+- **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
+  row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
+- **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
+  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built, that no stored row can show, or whose rows could not be read. A built join has a query (`PROOFS` in `orion/integration/mind_map.py`) that counts the rows that show it, from the day those rows began to carry it: solid when one or more do, dashed grey with "built, and 0 of n" when none does. One proof belongs to one join.
+- **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
+  order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
+  Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+- **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
+- **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
+
+| Route (`scripts/mind_view_routes.py`) | Gives |
+|---|---|
+| `GET /api/mind-view/map` | the map |
+| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, how many rows of all show it, or why they could not be read. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
+| `GET /api/mind-view/part/{part}` | the newest rows of one part |
+| `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
+| `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
+| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many of all steps stored in 24 hours are not on the map, by service and channel, with when each was first seen. Null until worked out after a restart |
+
 ### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
 
 Click anything on the sky (a comet, a feed line, an organ, a service, a link) and a side card says what it

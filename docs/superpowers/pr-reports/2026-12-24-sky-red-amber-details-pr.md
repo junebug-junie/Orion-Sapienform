@@ -89,7 +89,7 @@ After merging `main` and answering Orion's first review on 2026-12-24:
 ```text
 orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry and grant tests: 202 passed
 services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
-orion/sky_trail/tests, test_inner_sky_page.py and test_sky_dossier_eval.py, with test_d1_swing4_role_sql.py, after the third review's fixes: 137 passed
+orion/sky_trail/tests, test_inner_sky_page.py and test_sky_dossier_eval.py, with test_d1_swing4_role_sql.py, after the third review's fixes: 139 passed
 node --test inner-sky-core.test.js: 20 passed
 The changed Python files parse on the Hub's own Python 3.10.12.
 ```
@@ -168,7 +168,7 @@ Firefox and Safari: not run.
   - Evidence: `test_a_kind_with_no_table_may_say_so`
 
 - Finding (Orion, third review): a part whose records carry no verdict read "normal". Live, five parts did: chat, prime, curiosity, exploration and dream.
-  - Fix: it reads "unknown" and says nothing was judged. A part that recorded nothing says so. A calm part says how many of its records carry a verdict.
+  - Fix: it reads "unknown" and says none of its records was judged. The words "unknown", "void" and "unscored" do not count as judged. A part that recorded nothing says so. A calm part says how many of its records were judged.
   - Evidence: `test_an_organ_nobody_scored_is_not_called_calm`, and every part read live at 03:05 UTC 2026-12-25
 - Finding (Orion, third review): a forecast line that was really passed (`crossed`) was sorted as calm.
   - Fix: passing the critical cabinet heat line (`shed`, 34 C) is amber and the card gives the numbers. Passing `experiment_guard` (32 C) stays normal: it only says an experiment may not start.

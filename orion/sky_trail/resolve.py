@@ -22,7 +22,7 @@ from orion.sky_trail.hops import (GENERIC_HOP, HOPS, HopResult, clip_value, corr
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
-from orion.sky_trail.verdicts import rule_of, severity_of, verdict_is_classified
+from orion.sky_trail.verdicts import VERDICT_NOT_JUDGED, rule_of, severity_of, verdict_is_classified
 
 ZONE = ZoneInfo("America/Denver")
 MAX_PAYLOAD_FACTS = 12
@@ -158,7 +158,7 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     label = now_label(kind, ev.get("label"), ev.get("verdict"), payload)
     severity, rule = rule_of(ev.get("verdict"), payload)
     detail = res.detail or detail_of({k: payload.get(k) for k in DETAIL_KEYS})
-    if not detail and severity == "amber" and ev.get("verdict") == "crossed":
+    if not detail and severity == "amber" and ev.get("verdict") == "crossed" and None not in (payload.get("max_raw"), payload.get("threshold")):
         p = payload.get("probability")
         detail = (f"{payload.get('series_id')} reached {payload.get('max_raw')}, at or over its {payload.get('name')} line "
                   f"of {payload.get('threshold')}." + (f" The forecast had given that {p:.0%}." if isinstance(p, (int, float)) else ""))
@@ -355,12 +355,13 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
             ctx.db, f"SELECT count(*) AS n FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) "
             f"AND occurred_at > now() - interval '{TROUBLE_HOURS} hours'", {"kinds": kinds}, gaps)
         n = int(count[0].get("n") or 0) if count else None
-        if not rows:
-            rule = (f"no verdict in the last {TROUBLE_HOURS} h, so nothing was judged" if n is None
+        judged = sum(1 for e in rows if str(e.get("verdict")).strip() not in VERDICT_NOT_JUDGED)
+        if not judged:
+            rule = (f"no usable verdict in the last {TROUBLE_HOURS} h, so nothing was judged" if n is None
                     else f"it recorded nothing in the last {TROUBLE_HOURS} h, so there is nothing to judge" if n == 0
-                    else f"none of its {n} records in the last {TROUBLE_HOURS} h carries a verdict, so nothing was judged")
+                    else f"none of its {n} records in the last {TROUBLE_HOURS} h was judged")
             return SkyStatusV1(severity="unknown", rule=rule), "", [], gaps
-        of = "" if n is None else f" ({len(rows)} of {n} records carry a verdict)"
+        of = "" if n is None else f" ({judged} of {n} records were judged)"
         return SkyStatusV1(severity="normal", rule=clean + of), "", [], gaps
     counts: dict[tuple[str, str], int] = {}
     for e, sev in found:

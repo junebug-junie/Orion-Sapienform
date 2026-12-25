@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import http.client
 import json
 import os
 import sys
@@ -80,7 +81,7 @@ def ask_hub(hub_url: str, trouble: list[str], calm: list[str]) -> tuple[str, lis
         try:
             with urllib.request.urlopen(url, timeout=30) as resp:
                 d = json.load(resp)
-        except (OSError, ValueError) as exc:  # refused, an HTTP error, or a page that is not JSON (a login wall)
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # refused, cut off, an HTTP error, or a page that is not JSON (a login wall)
             unasked += 1
             fails.append(f"running Hub could not be asked, {event_id}: {str(exc)[:120]}")
             continue

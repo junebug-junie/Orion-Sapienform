@@ -645,7 +645,7 @@ def test_an_organ_with_no_trouble_reads_normal():
     assert d.status.severity == "normal" and d.status.detail is None
 
 
-@pytest.mark.parametrize("n,words", [(20, "none of its 20 records in the last 12 h carries a verdict"), (0, "recorded nothing")])
+@pytest.mark.parametrize("n,words", [(20, "none of its 20 records in the last 12 h was judged"), (0, "recorded nothing")])
 def test_an_organ_nobody_scored_is_not_called_calm(n, words):
     db = FakeDb([("verdict IS NOT NULL", rows()), ("count(*) AS n", rows({"n": n}))])
     status = _go("organ:metacognition", db).status
@@ -653,7 +653,22 @@ def test_an_organ_nobody_scored_is_not_called_calm(n, words):
 
 
 def test_a_calm_organ_says_how_many_records_were_scored():
-    assert "(1 of 9 records carry a verdict)" in _go("organ:metacognition", _organ_db([_v(1, "resolved")])).status.rule
+    assert "(1 of 9 records were judged)" in _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "unknown")])).status.rule
+
+
+def test_an_organ_whose_only_verdict_is_unknown_is_not_called_calm():
+    status = _go("organ:metacognition", _organ_db([_v(1, "unknown")])).status
+    assert status.severity == "unknown" and "none of its 9 records" in status.rule
+
+
+def test_a_passed_line_with_odd_values_neither_crashes_nor_prints_none():
+    from orion.sky_trail.verdicts import severity_of
+    assert severity_of("crossed", {"name": ["shed"]}) is None
+    ev = {**GPU_EVENT, "event_id": "prediction_surprise:p1", "source_kind": "prediction_surprise", "source_ref": "p1",
+          "source_table": "prediction_exceedance", "verdict": "crossed", "correlation_id": None,
+          "payload_json": {"name": "shed", "threshold": 34.0, "max_raw": None}}
+    d = _go("experience:prediction_surprise:p1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert d.status.severity == "amber" and not d.status.detail and any("no reason text" in g for g in d.gaps)
 
 
 def test_a_capped_scan_that_found_nothing_is_not_called_calm(monkeypatch):

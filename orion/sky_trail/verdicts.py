@@ -65,7 +65,9 @@ VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
 
 # prediction_surprise "crossed": a forecast line was really passed. The "shed" line (the critical heat line, 34 C in the
 # cabinet) is trouble; "experiment_guard" (32 C) only says an experiment may not start now, so it stays neutral.
-TROUBLE_LINES = frozenset({"shed"})
+TROUBLE_LINES = ("shed",)  # a tuple: a payload value of any type can be compared, a set would need it hashable
+# Normal words that say nobody could tell. They colour nothing, and they are no proof that a part is well.
+VERDICT_NOT_JUDGED = frozenset({"unknown", "void", "unscored"})
 
 
 def _crossed_trouble(v: str, payload: Any) -> bool:

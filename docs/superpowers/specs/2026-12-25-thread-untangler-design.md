@@ -11,7 +11,7 @@ The keeper is a general model asked to sort each message into threads. This desi
 
 Four findings shape it:
 
-1. **No public data looks like these chats.** The big public set is a busy help channel. There, 94.9% of linked messages come within 2 minutes. In Orion's (they/them) saved chats, 8 of 537 gaps were under 2 minutes and 104 were 3 hours or more. Public data can teach "does this answer that". It teaches the wrong thing about time.
+1. **No public data looks like these chats.** The big public set is a busy help channel. There, 94.9% of linked messages come within 2 minutes. In Orion's (they/them) saved chats since 2026-10-12, 8 of 537 gaps between exchanges were under 2 minutes and 104 were 3 hours or more. (Counted on 2026-12-25 over rows with a prompt and a named source, so rows with a blank source are missing.) Public data can teach "does this answer that". It teaches the wrong thing about time.
 2. **Corrections will come slowly.** There were about 49 exchanges a week over the last 11 weeks. At a guessed two corrections a week, 150 corrections take over a year. So most training data has to be invented, and corrections steer it.
 3. **Corrections cannot be the test.** Each one marks a place where the keeper was wrong. On those rows the keeper scores zero by definition, and any rival looks good. The test uses turns where the two models disagree, judged by Orion without knowing which model said what.
 4. **The cheap rival is strong.** In one 2026 paper, changing only how the chat was laid out in the prompt took a 9B model from 57.5 to 68.7. The best trained model scored 70.5. So the keeper gets a tuned prompt before it is compared.
@@ -186,7 +186,7 @@ The writer gets no real chat, title or quote. It may be given totals, such as me
 
 Invented. The keeper tied "that one can wait" to **the dog's limp**. Orion runs:
 
-`fix <limp> cut <move> --to <PR x> --because "he meant the pull request" --message <id>`
+`fix <limp> cut <move> --to <PR x> --because "she meant the pull request" --message <id>`
 
 | Step | From |
 |---|---|
@@ -266,7 +266,7 @@ Both models place every new turn. The untangler's answer goes to a side table th
 
 | When | Then |
 |---|---|
-| In the first 30 random turns Orion checks, the keeper is wrong in 1 or none | Do not build it. There is nothing to win |
+| Before any live part is built, Orion checks 30 random turns of the live keeper, and it is wrong in 1 or none | Do not go on. There is too little to win. (30 turns is a rough check: the true rate could still be above 10%) |
 | After stages 1 and 2 it does not beat the tuned keeper on invented test days | Stop before any real chat is used. One more try with better plans, then close |
 | It loses the live test | One new version, tested on 60 new cases. If that loses, close |
 | 6 months without 60 decided cases | Stop and report. No verdict is claimed |
@@ -327,7 +327,7 @@ None blocks Patch 1.
 
 For Orion:
 
-1. Are you willing to judge about 90 to 120 turns over three months, a few at a time, and 20 old fixes again? *Default:* no judging starts until you say yes. Without it there is no verdict, and the keeper stays.
+1. Are you willing to judge about 150 turns, a few at a time: 30 before the live part is built, then about 120 over three months? And 20 old fixes again? *Default:* no judging starts until you say yes. Without it there is no verdict, and the keeper stays.
 2. Is `unsure` a fair answer to "where does it belong"? *Default:* yes, and it is never pressed.
 
 For Juniper:

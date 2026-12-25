@@ -393,7 +393,8 @@ keeps running while it does. Each night it:
    newest one gives a warning, and a town with under half the history of the fullest one (not
    counting the tables it trims on purpose) is refused. The first run compares with the count
    from the copy made by hand on 2026-12-24. Last, it refuses an export that mixes two moments:
-   the town numbers its inputs, and the last one must match the town's own counter;
+   the town numbers its inputs, and the last one must match the town's own counter. (Only a
+   warning when no input is waiting: `recoverFrozenEngine` leaves it that way.);
 4. keeps the copy, then writes its time to circe:
    `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
 
@@ -404,6 +405,11 @@ minutes (2026-12-25). It proves the data restores. It does not prove a full town
 with the same retention (14 copies, 14 days, never below 7). `server-images/` holds the exact
 server version, because the registry no longer has it. The copy made by hand on 2026-12-24 is
 in `/mnt/storage-lukewarm/backups/ai-town/`, and nothing here deletes it.
+
+**When a loss was meant** (a reset, or a rule that trims history), every later copy is refused until
+Juniper accepts it. The refusal prints the command. It writes the time into `count-loss-from` beside
+`snapshots/`, and only copies from then on count. No code edit, and the older copies stay. A rule
+change that removes rows should say so in its pull request, so this is done with it.
 
 **Keep the world from before a rule change.** Retention only deletes folders named by date, so a
 copy under another name stays for good. Before Orion's first rule change goes live, on athena, in

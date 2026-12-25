@@ -52,6 +52,7 @@ COPIED_FILES = ("export.zip", "server-settings.env")
 # Same floor as resume_compact_convex_data.sh.
 MIN_DOCUMENTS = 1000
 # The town deletes old rows from these on purpose (vacuumOldEntries in upstream's crons.ts).
+LOSS_BASELINE = "count-loss-from"
 TRIMMED_TABLES = ("inputs", "memories", "memoryEmbeddings")
 # Rows outside those tables in the copy made by hand on 2026-12-24 (221,776 documents in all):
 # the reference until a first copy is kept here.
@@ -170,30 +171,35 @@ def compare_exports(original: Path, restored: Path) -> dict[str, int]:
     return counts
 
 
-def check_same_moment(export: Path, *, log: list[str]) -> None:
-    """Rows the town writes in one step must all be in the export, or it mixes two moments.
+def check_same_moment(export: Path, *, log: list[str]) -> str:
+    """Returns the world's status in the export: running, or how it was paused. Rows the town writes in one step must all be in the export, or it mixes two moments.
     Each input takes the next number from a counter (nextInputNumber in the town's
     abstractGame.ts), and each memory is saved with its embedding. The restore check cannot
     see this: it compares the export with itself."""
     rows: dict[str, list[dict]] = {}
     with zipfile.ZipFile(export) as archive:
         names = set(archive.namelist())
-        for table in ("inputs", "inputCounters", "memories", "memoryEmbeddings"):
+        for table in ("inputs", "inputCounters", "engines", "memories", "memoryEmbeddings", "worldStatus"):
             name = f"{table}/documents.jsonl"
             rows[table] = [json.loads(line) for line in archive.open(name) if line.strip()] if name in names else []
     numbers: dict[str, set[float]] = {row["engineId"]: set() for row in rows["inputCounters"]}
     for row in rows["inputs"]:
         numbers.setdefault(row["engineId"], set()).add(row["number"])
     following = {row["engineId"]: row["nextNumber"] for row in rows["inputCounters"]}
+    done = {row["_id"]: row.get("processedInputNumber", -1) for row in rows["engines"]}
     for engine, used in numbers.items():
         if not used:  # a town idle for 14 days has trimmed them all
             log.append(f"WARNING: no inputs in the export, though the counter says {following[engine]:.0f} comes next")
             continue
-        if following.get(engine) != max(used) + 1:
+        upcoming = following.get(engine)
+        if upcoming is not None and upcoming > max(used) + 1 and max(used) <= done.get(engine, -1):
+            # recoverFrozenEngine deletes every waiting input and leaves the counter alone.
+            log.append(f"WARNING: the last {upcoming - max(used) - 1:.0f} input numbers are missing and none are waiting: "
+                       "normal after recoverFrozenEngine, otherwise the export may have missed new inputs")
+        elif upcoming != max(used) + 1:
             raise RuntimeError(
-                f"the export mixes two moments: its last input is number {max(used):.0f}, but the town's counter says "
-                f"{following.get(engine)} comes next. If someone just ran recoverFrozenEngine, which deletes waiting "
-                "inputs, this clears once the town takes a new input"
+                f"the export mixes two moments: its last input is number {max(used):.0f}, "
+                f"but the town's counter says {upcoming} comes next"
             )
         if len(used) != max(used) - min(used) + 1:  # new inputs go on the end, so a gap is a deletion, not a mix
             log.append(f"WARNING: {max(used) - min(used) + 1 - len(used):.0f} input numbers are missing in the middle")
@@ -201,14 +207,23 @@ def check_same_moment(export: Path, *, log: list[str]) -> None:
     lost = sum(row["embeddingId"] not in embeddings for row in rows["memories"])
     if lost:  # only a warning: the town trims the two tables in separate steps
         log.append(f"WARNING: {lost} memories have no embedding in the export")
+    return ", ".join(row["status"] for row in rows["worldStatus"])
 
 
 def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: list[str]) -> None:
     """The restore check compares an export with itself, so it cannot see rows the export
     left out. The kept copies are the outside reference. Refuse a town with under half the
     history of the fullest one (not the newest: a slow loss would drag that down with it),
-    and warn about any single table that halved since the newest."""
+    and warn about any single table that halved since the newest. After a loss Juniper meant,
+    the file LOSS_BASELINE beside the copies holds the time from which copies count."""
     kept = {p.parent.name: json.loads(p.read_text())["tables"] for p in sorted(snapshots.glob("[0-9]*/checked.json"))}
+    accept = snapshots.parent / LOSS_BASELINE
+    since = accept.read_text().strip() if accept.exists() else None
+    if since is not None:
+        if parse_snapshot_age_utc(since) is None:
+            raise RuntimeError(f"{accept} must hold a time like 2026-12-25T10-00-00Z, not {since!r}")
+        log.append(f"loss is measured only from copies taken since {since} ({accept})")
+        kept = {name: tables for name, tables in kept.items() if name >= since}
 
     def history(tables: dict[str, int]) -> int:
         return sum(n for t, n in tables.items() if t not in TRIMMED_TABLES)
@@ -218,12 +233,15 @@ def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: l
             if counts.get(table, 0) * 2 < was:
                 log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
         fullest = max(kept, key=lambda name: history(kept[name]))
-        most, remedy = history(kept[fullest]), f"move the older copies out of {snapshots} and lower FIRST_HISTORY in this job"
+        most = history(kept[fullest])
+    elif since is None:
+        fullest, most = "the hand-made copy of 2026-12-24", FIRST_HISTORY
     else:
-        fullest, most, remedy = "the hand-made copy of 2026-12-24", FIRST_HISTORY, "lower FIRST_HISTORY in this job"
+        return
     if history(counts) * 2 < most:
         raise RuntimeError(
-            f"the town's history fell from {most} rows in {fullest} to {history(counts)}; if that is intended, {remedy}"
+            f"the town's history fell from {most} rows in {fullest} to {history(counts)}; "
+            f"if Juniper meant that loss: date -u +%Y-%m-%dT%H-%M-%SZ > {accept}"
         )
 
 
@@ -326,14 +344,14 @@ def capture_town(dest: Path, *, log: list[str]) -> None:
     dest.mkdir(parents=True)
     facts = export_from_circe(dest, run_name=dest.name.removeprefix(".incomplete-"), log=log)
     check_checksums(dest, facts)
-    check_same_moment(dest / "export.zip", log=log)
+    world = check_same_moment(dest / "export.zip", log=log)
     tag = ensure_server_image(root / "server-images", facts["image"], log=log)
     counts = restore_check(dest / "export.zip", tag=tag, cli_version=facts["cli"],
                            cli_dir=root / "cli" / facts["cli"], scratch=dest / "restore-scratch", log=log)
     check_against_kept_copies(counts, dest.parent, log=log)
     (dest / "checked.json").write_text(json.dumps(
         {"sha256": {n: facts[n] for n in COPIED_FILES}, "server_image": facts["image"], "convex_cli": facts["cli"],
-         "documents": sum(counts.values()), "tables": counts}, indent=2) + "\n")
+         "world_status": world, "documents": sum(counts.values()), "tables": counts}, indent=2) + "\n")
 
 
 def write_marker(run_id: str, snapshot_path: str) -> None:

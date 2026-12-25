@@ -115,6 +115,39 @@ def test_a_copy_set_aside_by_name_is_never_pruned(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-12-20T10-00-00Z-1", "before-first-rule-change"]
 
 
+def test_a_loss_juniper_accepted_does_not_block_later_copies(tmp_path):
+    snapshots = tmp_path / "snapshots"
+    _kept(snapshots, "2026-12-25T10-00-00Z-1", messages=100_000)
+    small = {"messages": 2000}
+    accept = tmp_path / town.LOSS_BASELINE
+    with pytest.raises(RuntimeError, match=f"date -u .* > {accept}"):
+        town.check_against_kept_copies(small, snapshots, log=[])
+    accept.write_text("2026-12-26T09-00-00Z\n")
+    town.check_against_kept_copies(small, snapshots, log=[])
+    _kept(snapshots, "2026-12-26T10-00-00Z-1", **small)
+    with pytest.raises(RuntimeError, match="fell from 2000 rows in 2026-12-26"):
+        town.check_against_kept_copies({"messages": 900}, snapshots, log=[])
+    accept.write_text("yesterday")
+    with pytest.raises(RuntimeError, match="must hold a time"):
+        town.check_against_kept_copies(small, snapshots, log=[])
+
+
+@pytest.mark.parametrize("processed, warned", [(8, True), (7, False)])
+def test_waiting_inputs_deleted_by_the_engine_recovery_only_warn(tmp_path, processed, warned):
+    """The recovery leaves nothing waiting. With input 8 still waiting, 9 was missed: refuse."""
+    with zipfile.ZipFile(tmp_path / "a.zip", "w") as z:
+        z.writestr("inputs/documents.jsonl", '{"engineId": "g", "number": 7.0}\n{"engineId": "g", "number": 8.0}\n')
+        z.writestr("inputCounters/documents.jsonl", '{"engineId": "g", "nextNumber": 10.0}\n')
+        z.writestr("engines/documents.jsonl", json.dumps({"_id": "g", "processedInputNumber": processed}) + "\n")
+        z.writestr("worldStatus/documents.jsonl", '{"status": "running"}\n')
+    log: list[str] = []
+    if warned:
+        assert town.check_same_moment(tmp_path / "a.zip", log=log) == "running" and len(log) == 1
+    else:
+        with pytest.raises(RuntimeError, match="mixes two moments"):
+            town.check_same_moment(tmp_path / "a.zip", log=log)
+
+
 @pytest.mark.parametrize("numbers, following, embedding, refused, warned", [
     ([7, 8, 9], 10, "e1", False, 0),
     ([7, 8], 10, "e1", True, 0),        # counter read after an input the export missed

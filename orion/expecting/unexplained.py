@@ -36,7 +36,7 @@ SAME_THING: dict[str, frozenset[str]] = {
 FAMILY_WORDS = {
     "juniper_message": "when Juniper writes", "juniper_answered": "whether Juniper answers", "promise": "keeping a promise",
     "concern": "what comes of a concern", "office_session": "someone in the office", "street_event": "the street camera",
-    "project_step": "project steps", "forecast:finding": "bets on findings", "forecast:street": "forecasts about the street",
+    "project_step": "project steps", "forecast:finding": "bets on findings",
 }
 _COPIES = re.compile(r"\(\+\d+ copies\)$")
 

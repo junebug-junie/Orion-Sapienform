@@ -41,8 +41,6 @@ CREATE TABLE harness_turn_trace (correlation_id text, run_artifact jsonb);
 CREATE TABLE orion_ask (ask_id text, question text);
 CREATE TABLE curiosity_finding_bet (run_id text, why text, stated_p double precision, placed_at timestamptz, deadline timestamptz, status text);
 CREATE TABLE prediction_turn_self_bet (bet_id text, faculty text, status text, void_reason text);
-CREATE TABLE vision_percept_expectation (expectation_id text, stream_id text, subject_label text, window_start timestamptz,
-  window_end timestamptz, confidence real, support_days int, status text, outcome_event_id text);
 CREATE TABLE prediction_reachable_forecast (origin timestamptz, p real);
 CREATE TABLE vision_scene_inventory (stream_id text, observed_at timestamptz);
 CREATE TABLE equilibrium_service_transitions (service text, transitioned_at timestamptz, to_status text, down_since_ts timestamptz);
@@ -270,12 +268,15 @@ def test_the_menu_is_read_from_what_was_stored_before_now():
         q("INSERT INTO grammar_acts VALUES ('open', 'artifact_produced', 'prime', 'predict', 'prime_concern:k1', NULL, %s, %s, NULL, NULL, NULL, NULL)",
           NOW - H, NOW + 5 * H)
         q("INSERT INTO curiosity_finding_bet VALUES ('run9', 'the pump slows at night', 0.6, %s, %s, 'placed')", NOW - H, NOW + 9 * H)
-        q("INSERT INTO vision_percept_expectation VALUES ('e1', 'walkway', 'milk float', %s, %s, 0.2, 21, 'open', NULL)", NOW + H, NOW + 2 * H)
+        for k in range(2, 28, 5):
+            q("WITH e AS (INSERT INTO episode_memory VALUES (gen_random_uuid(), %s, %s) RETURNING memory_id) INSERT INTO episode_memory_referent "
+              "SELECT memory_id, n FROM e, unnest(ARRAY['person:zebulon', 'place:garden']) n", NOW - k * D, NOW - k * D)
         state = {"concerns": [{"concern_id": "k1", "text": "is the fan loud?"}]}
         menu = {i.key: i for i in m.menu(NOW, prime_state=state)}
         assert menu["juniper_3h"].usual_kind == "quiet", "a session of Orion's own is not Juniper writing"
         assert "is the fan loud?" in menu["act:artifact_produced"].text and menu["act:artifact_produced"].act_id == "open"
         assert menu["forecast:finding:run9"].usual == 0.6 and "the pump slows" in menu["forecast:finding:run9"].text
+        assert {k for k in menu if k.startswith("topic:")} == {"topic:place:garden"}, "Orion does not guess about a named someone"
         assert "act:artifact_produced" not in {i.key for i in m.menu(NOW)}, "no words, no guess about it"
         m.place(pair(menu["juniper_3h"]))
         assert "juniper_3h" not in {i.key for i in m.menu(NOW)}
@@ -443,10 +444,30 @@ def test_a_down_that_nobody_closed_does_not_make_every_later_quiet_window_unknow
     """Equilibrium restarted while Hub was down, so it never wrote that Hub came back."""
     with world() as (m, clock, q):
         q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down', NULL)", NOW - 9 * D)
+        q("INSERT INTO chat_message VALUES ('m0', 's', NULL, 'user', %s)", NOW - 8 * D)  # she wrote since, so it came back
         m.place(pair(item()))
         clock.at = NOW + 8 * H
         m.settle_due()
         assert results(q)["juniper_3h"]["result"] == "did_not_happen"
+
+
+@postgres
+def test_silence_while_hub_is_still_down_waits_and_is_never_a_no():
+    with world() as (m, clock, q):
+        q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down', NULL)", NOW - H)
+        m.place(pair(item()))
+        clock.at = NOW + 9 * H
+        assert m.settle_due()["counts"] == {"waiting": 2} and results(q) == {}
+        q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'ok', %s)", NOW + 10 * H, NOW - H)
+        clock.at = NOW + 11 * H
+        m.settle_due()
+        assert results(q)["juniper_3h"]["result"] == "unknown"
+    with world() as (m, clock, q):
+        q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down', NULL)", NOW - H)
+        m.place(pair(item()))
+        clock.at = NOW + 8 * D
+        m.settle_due()
+        assert "nothing since shows that it came back" in results(q)["juniper_3h"]["unknown_reason"]
 
 
 @postgres
@@ -472,12 +493,12 @@ def test_an_act_is_settled_by_the_ledger_and_a_void_close_is_unknown_not_a_miss(
 def test_a_forecast_is_settled_by_its_own_grader():
     with world() as (m, clock, q):
         q("INSERT INTO prediction_turn_self_bet VALUES ('curiosity.finding:run9', 'curiosity.finding', 'happened', NULL)")
-        q("INSERT INTO vision_percept_expectation VALUES ('e1', 'walkway', 'milk float', %s, %s, 0.2, 21, 'missed', NULL)", NOW, NOW + H)
-        m.place(pair(item("forecast:finding:run9", kind="forecast")) + pair(item("forecast:street:e1", kind="forecast"), claim="c2")
-                + pair(item("forecast:street:gone", kind="forecast"), claim="c3"))
+        q("INSERT INTO prediction_turn_self_bet VALUES ('curiosity.finding:run8', 'curiosity.finding', 'not_happened', NULL)")
+        m.place(pair(item("forecast:finding:run9", kind="forecast")) + pair(item("forecast:finding:run8", kind="forecast"), claim="c2")
+                + pair(item("forecast:finding:gone", kind="forecast"), claim="c3"))
         clock.at = NOW + 6 * H
         m.settle_due()
-        assert {k: r["result"] for k, r in results(q).items()} == {"forecast:finding:run9": "happened", "forecast:street:e1": "did_not_happen"}
+        assert {k: r["result"] for k, r in results(q).items()} == {"forecast:finding:run9": "happened", "forecast:finding:run8": "did_not_happen"}
 
 
 @postgres

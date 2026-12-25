@@ -6,7 +6,7 @@
 -- understanding_claim gets what a claim expects, by when, and what would end it. Empty on every claim stored before this.
 -- understanding_miss_answer: what Orion said about one guess that did worse than the usual rate. Insert-only; this service writes it.
 --   shown_count      1 or 2: a miss is shown at most twice
---   answer           changed, dropped, wrong_link, bad_luck or not_answered. What was stored decides, not what the model said
+--   answer           changed, dropped, wrong_link, disputed, bad_luck or not_answered. What was stored decides, not what the model said
 --   record_before    the claim's record as it was shown: ln(stated / usual) of what happened, summed over its guesses
 --   wake_line        the chance at or under which a miss started a run then. Feeling sets it
 --
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS understanding_miss_answer (
     root_claim_id  text NOT NULL,
     run_id         text NOT NULL,
     shown_count    integer NOT NULL CHECK (shown_count BETWEEN 1 AND 2),
-    answer         text NOT NULL CHECK (answer IN ('changed', 'dropped', 'wrong_link', 'bad_luck', 'not_answered')),
+    answer         text NOT NULL CHECK (answer IN ('changed', 'dropped', 'wrong_link', 'disputed', 'bad_luck', 'not_answered')),
     reason         text NOT NULL DEFAULT '',
     new_claim_id   text,
     record_before  double precision NOT NULL,

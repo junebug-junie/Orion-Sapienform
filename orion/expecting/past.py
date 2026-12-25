@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any, Callable, Mapping, Sequence
 
-from orion.expecting.menu import FINDING, MAX_WINDOW, STREAMS, STREET, Forecast, Past, street_words
+from orion.expecting.menu import FINDING, MAX_WINDOW, STREAMS, Forecast, Past
 
 Query = Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]]
 
@@ -24,7 +24,7 @@ STREAMS_BEGAN_SQL = "SELECT min(occurred_at) AS at FROM temporal_self_event WHER
 TOPICS_SQL = """
 SELECT r.referent_key AS key, m.occurred_at AS at, m.created_at AS stored_at
 FROM episode_memory_referent r JOIN episode_memory m USING (memory_id)
-WHERE r.referent_key NOT LIKE 'pr:%%' AND m.occurred_at >= %(since)s ORDER BY m.occurred_at
+WHERE r.referent_key NOT LIKE 'pr:%%' AND r.referent_key NOT LIKE 'person:%%' AND m.occurred_at >= %(since)s ORDER BY m.occurred_at
 """
 ACTS_SQL = """
 SELECT act_id, signal_id, actor, object_ref, test_before, opened_at, horizon_at, closed_at, outcome_value,
@@ -44,10 +44,6 @@ SELECT b.run_id, b.why, b.stated_p, b.deadline,
      AND g.status IN ('happened', 'not_happened')) AS graded
 FROM curiosity_finding_bet b
 WHERE b.status = 'placed' AND b.placed_at <= %(at)s AND b.deadline > %(at)s AND b.deadline <= %(until)s
-"""
-STREET_FORECASTS_SQL = """
-SELECT expectation_id, subject_label, window_start, window_end, confidence, support_days FROM vision_percept_expectation
-WHERE stream_id = 'walkway' AND status = 'open' AND window_start >= %(at)s AND window_end <= %(until)s
 """
 
 _PROMISE_REF = re.compile(r"harness_turn_trace:([^#]+)#promises_made\[(\d+)\]")
@@ -94,8 +90,4 @@ def read_forecasts(query: Query, at: datetime) -> list[Forecast]:
         if why:
             out.append(Forecast(f"{FINDING}{r['run_id']}", f"a bet I made in a curiosity run comes true: {why[:300]}",
                                 round(float(r["stated_p"]), 6), int(r["graded"]), r["deadline"]))
-    for r in query(STREET_FORECASTS_SQL, span):
-        if words := street_words(r["subject_label"], r["window_start"], r["window_end"]):
-            out.append(Forecast(f"{STREET}{r['expectation_id']}", words, round(float(r["confidence"]), 6),
-                                int(r["support_days"] or 0), r["window_end"]))
     return out

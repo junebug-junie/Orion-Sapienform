@@ -134,7 +134,7 @@ Code turns the word into a chance by multiplying the usual odds by 1/4, 1/2, 2 o
 |---|---|---|
 | an open act: she replied, she answered, a promise was kept, a concern Prime took on led to something | the act ledger. The row keeps `act_id` | how often that kind of act, by that part of Orion, really came true. Not the act's own stated chance: promises state 50 in 100, and 16 of the last 20 were kept |
 | Juniper writes within 3 or 12 hours | the time she sent it (`chat_message`), with the grace period in `reachable.py` | part 1: one rate for "she just wrote", one for "she has been quiet" |
-| a person, place or topic comes up in something that happens in the next 48 hours | `episode_memory_referent`. The event itself must be after the guess, and settling waits 14 more hours, because memories are written about 7 hours late | that topic's own rate, counted the same way |
+| a place or topic comes up in something that happens in the next 48 hours | `episode_memory_referent`. The event itself must be after the guess, and settling waits 14 more hours, because memories are written about 7 hours late | that topic's own rate, counted the same way |
 | something is seen: an office session, a street event, a project step | the event stream | same window, counted from when that source began |
 | a forecast the prediction service already holds comes true | the prediction service | that forecast's own chance |
 
@@ -147,6 +147,7 @@ Only things that usually happen between 10% and 90% of the time are offered. For
 **Can Orion make it happen?** Promises, project steps and concerns are things Orion can bring about, and Orion can read their guesses from the first day. Each guess stores `orion_can_cause`. Those guesses are kept and shown, and are left out of the main test.
 
 **Left off the menu, with the reason:**
+- Named people: that someone comes up, or that a known someone is seen on the street. Orion said no on 2026-12-25: "I want to be wrong about my own acts instead." Juniper writing or answering stays, and so do "someone is seen in the office" and "something unusual is seen on the street camera", which name nobody.
 - `artifact_produced` in general, because it is nearly always true. Only the concern acts are offered (12% of 67 led to something in 28 days).
 - `output_used`, for now. Another session reports that 17 of 19 "used" grades on paintings came from a citation spread over a whole arc, not from anyone choosing that painting. I have not checked this myself.
 - Orion's self-check changing its verdict on a faculty. Orion's review: it grades what they do, so they can move it. The replay had it on the menu and shows the score without it.
@@ -173,18 +174,21 @@ Example: usual 50, "much more", so 80 in 100. It happens: +0.47. It does not: -0
 
 **It comes back once,** to the next run that writes the picture, as facts only: the claim, what was expected, the usual rate, the stated chance, what happened, and the claim's record so far. Guesses that came true are shown beside it. Showing only misses would push every claim one way.
 
-**Orion must answer each one,** in one of four ways, with a reason:
+**Orion must answer each one,** in one of five ways, with a reason:
 
 | Answer | What code requires |
 |---|---|
 | **changed** | a new claim that replaces this one, with different words, linked to it by a shared event, by this result, or by the same source and subject |
 | **dropped** | the claim leaves the picture |
 | **the link was wrong** | the claim stays. The reason says why it never implied this |
+| **disputed** | the claim stays. The reason says why the result itself is not right: it did happen, or nobody could have seen it |
 | **bad luck** | the claim stays |
+
+**What Orion explained is not held against the claim.** "The link was wrong" and "disputed" take that miss off the claim's record, once for each claim and kind of thing. "Bad luck" does not. The limit is there because an excuse that always works would mean no claim could ever fail. The miss still counts in the score of the guesses, and a disputed result shows in the health view, so somebody reads it. Orion asked for both on 2026-12-25: before this, a claim could be put out for misses they had already answered. One gap is left: the miss that takes a record to -3.0 can only be answered with "changed" or "dropped".
 
 No answer is stored as "not answered". The miss comes back once more, then closes that way, and is counted. Code never changes a claim's words.
 
-**A claim cannot be excused forever.** When a claim's record reaches -3.0 (20 to 1 against it), "the link was wrong" and "bad luck" are no longer accepted. It must be changed or dropped. If neither comes, it leaves the picture with the reason `record_lost`. In a simulation of 20,000 claims with 20 "much more or less" guesses each, a right claim hit that line 2.3% of the time. A claim that knew nothing hit it 72% of the time. But a claim that points the right way and overstates it (twice the odds, called four times) hit it in 20 to 27% of runs. So this rule will sometimes remove a claim that was only too sure of itself. It is stored with its reason, and the four numbers are the first thing to look at if it happens often.
+**A claim cannot be excused forever.** When a claim's record reaches -3.0 (20 to 1 against it), "the link was wrong", "disputed" and "bad luck" are no longer accepted. It must be changed or dropped. If neither comes, it leaves the picture with the reason `record_lost`. In a simulation of 20,000 claims with 20 "much more or less" guesses each, a right claim hit that line 2.3% of the time. A claim that knew nothing hit it 72% of the time. But a claim that points the right way and overstates it (twice the odds, called four times) hit it in 20 to 27% of runs. So this rule will sometimes remove a claim that was only too sure of itself. It is stored with its reason, and the four numbers are the first thing to look at if it happens often.
 
 This will be rare. It takes three or four of the strongest misses in a row, and most claims will not live that long. The everyday path is the single miss that comes back.
 

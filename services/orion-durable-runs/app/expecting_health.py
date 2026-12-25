@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
 
 from app.expecting_store import _all
-from orion.expecting.misses import records
+from orion.expecting.misses import records, set_aside
 from orion.expecting.score import RECORD_LOST, THIN_USUAL_N, WORD_ODDS
 from orion.schemas.expecting import MissAnswer
 from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
@@ -30,7 +30,7 @@ FROM mind_expectation e LEFT JOIN mind_expectation_result r USING (expectation_i
 """
 # Every guess of the claims that have one, over all time: a record has no window.
 RECORDS_SQL = """
-SELECT e.root_claim_ids, e.usual_n, r.weight FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
+SELECT e.expectation_id, e.root_claim_ids, e.family, e.usual_n, r.weight, r.settled_at FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
 WHERE e.with_picture AND cardinality(e.root_claim_ids) > 0
 """
 CLAIMS_SQL = """
@@ -41,6 +41,7 @@ STANDING_SQL = """
 SELECT DISTINCT claim_text FROM understanding_claim
 WHERE version_id = (SELECT version_id FROM understanding_version ORDER BY created_at DESC, version_id DESC LIMIT 1)
 """
+OFF_SQL = "SELECT expectation_id, root_claim_id, answer FROM understanding_miss_answer WHERE answer IN ('wrong_link', 'disputed')"
 TEXTS_SQL = "SELECT claim_id, claim_text FROM understanding_claim WHERE claim_id = ANY(%(ids)s)"
 ANSWERED_SQL = """
 SELECT answer, count(*) AS n, count(*) FILTER (WHERE answer = 'not_answered' AND shown_count = 2) AS closed_unanswered
@@ -136,6 +137,8 @@ def bad_signs(got: Mapping[str, Any]) -> list[str]:
     n = sum(answers.values())
     if n >= ENOUGH_ANSWERS and (answers["bad_luck"] + answers["not_answered"]) / n >= SHRUGGED_MAX:
         out.append("Nearly all misses end as bad luck or not answered. Fix the miss text.")
+    if answers["disputed"]:
+        out.append(f"Orion says {answers['disputed']} results are not right. Read their reasons (understanding_miss_answer), then the settler.")
     if got["settled"] >= ENOUGH_RESULTS and got["unknown"]["all"] > UNKNOWN_MAX:
         out.append("Over 1 in 10 results are unknown. Fix the settler.")
     return out
@@ -150,7 +153,8 @@ async def expecting_report(pool: Any, *, days: int, now: datetime, on: bool) -> 
             [claims] = await _all(conn, CLAIMS_SQL, since)
             answers = await _all(conn, ANSWERED_SQL, since)
             runs = await _all(conn, RUNS_SQL, {**since, "like": UNDERSTANDING_RUN_PREFIX + "%"})
-            totals = records(await _all(conn, RECORDS_SQL))
+            results = await _all(conn, RECORDS_SQL)
+            totals = records(results, set_aside(results, await _all(conn, OFF_SQL)))
             standing = {r["claim_text"] for r in await _all(conn, STANDING_SQL)}
             ended = [r["claim_id"] for r in await _all(conn, TEXTS_SQL, {"ids": sorted(totals)}) if r["claim_text"] not in standing]
         return {"on": on, "days": days, **summarize(guesses=guesses, claims=claims, answers=answers, runs=runs, totals=totals, ended=ended)}

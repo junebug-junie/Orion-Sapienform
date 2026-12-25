@@ -22,7 +22,7 @@ from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, 
 
 from app import expecting_step
 from app.expecting_health import expecting_report
-from app.expecting_store import RESULTS_SQL, _all, feeling_line, read_waiting
+from app.expecting_store import read_lost_texts, RESULTS_SQL, _all, feeling_line, read_waiting
 from app.understanding_shadow import UnderstandingShadow, latest
 from app.understanding_store import read_picture
 from orion.expecting.score import WAKE_LINE
@@ -357,6 +357,22 @@ def test_the_same_words_again_are_the_same_record():
             [seen, _] = await _all(conn, RESULTS_SQL, {"roots": [old]})
             assert {"family", "orion_can_cause", "event_id"} <= set(seen), "orion/expecting/view.py reads them"
         assert (back.expectation_id, back.claim_id, back.root_claim_id, back.record) == ("exp_b", again.claim_id, old, pytest.approx(-1.4))
+        await rt.close()
+    go(scenario)
+
+
+def test_a_miss_orion_explained_does_not_help_to_put_the_claim_out():
+    async def scenario(pool, saver, store, gpu, first, t):
+        rt, model, old = await first_picture(pool, saver, store, gpu, first, t)
+        await went_wrong(pool, "exp_a", old, weight=-1.6)
+        model.answers = [{"answers": [{"miss": "M1", "why": "It never said when she would ask.", "answer": "wrong_link"}]}]
+        assert await run(rt, store, "mind-understanding-2", "expectation:exp_a", now_utc()) == "completed"
+        await went_wrong(pool, "exp_b", old, weight=-1.6)
+        async with pool.connection() as conn:
+            _, [held] = await read_picture(conn)
+            [back], lost = await read_waiting(conn, [held], line=WAKE_LINE, now=now_utc())
+            assert (back.expectation_id, back.record, back.aside, lost) == ("exp_b", pytest.approx(-1.6), 1, [])
+            assert await read_lost_texts(conn, [held.claim_text]) == set()
         await rt.close()
     go(scenario)
 

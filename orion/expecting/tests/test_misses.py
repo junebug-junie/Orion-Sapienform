@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.expecting.misses import Miss, answer_rows, big, miss_lines, records, waiting
+from orion.expecting.misses import Miss, answer_rows, big, miss_lines, records, set_aside, waiting
 from orion.expecting.score import WAKE_LINE, wake_line
 from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingClaimV1
 from orion.understanding.gather import GatheredEvent
@@ -16,8 +16,8 @@ HOUR = timedelta(hours=1)
 TEXT = "The kite is still on the roof and nobody has asked for it."
 
 
-def result(name, weight, *, root="uc_1", stated=0.8, usual=0.5, n=28, happened=False, hours=1, word="much more"):
-    return dict(expectation_id=name, root_claim_ids=[root], item_text="Juniper asks about the kite within 3 hours", word=word, usual=usual, usual_n=n,
+def result(name, weight, *, root="uc_1", family="juniper_message", stated=0.8, usual=0.5, n=28, happened=False, hours=1, word="much more"):
+    return dict(expectation_id=name, family=family, root_claim_ids=[root], item_text="Juniper asks about the kite within 3 hours", word=word, usual=usual, usual_n=n,
                 stated=stated, why="She said so. More likely.", result="happened" if happened else "did_not_happen", weight=weight,
                 settled_at=NOW - hours * HOUR, event_id=None)
 
@@ -45,6 +45,20 @@ def test_a_thin_rate_an_unknown_and_another_claims_miss_bring_nothing_back():
     assert waiting({"uc_1": "uc_1"}, rows, [], line=WAKE_LINE, now=NOW) == [] and records(rows) == {"uc_2": -0.9}
 
 
+def test_a_miss_orion_explained_leaves_the_record_once_for_each_kind_of_thing():
+    """Orion, 2026-12-25: a claim could be put out for misses they had already answered."""
+    rows = [result("exp_a", -1.2, hours=9), result("exp_b", -1.2, hours=6), result("exp_c", -1.2, hours=3, family="promise"), result("exp_d", -0.9)]
+    said = lambda **by: [dict(expectation_id=f"exp_{k}", root_claim_id="uc_1", answer=v, shown_count=1) for k, v in by.items()]  # noqa: E731
+    left = lambda answers: records(rows, set_aside(rows, answers))["uc_1"]  # noqa: E731
+    assert left([]) == pytest.approx(-4.5)
+    assert left(said(a="bad_luck", b="bad_luck")) == pytest.approx(-4.5), "bad luck stays on the record"
+    assert left(said(a="wrong_link", c="disputed")) == pytest.approx(-2.1), "two kinds of thing"
+    assert left(said(a="wrong_link", b="disputed")) == pytest.approx(-3.3), "the same excuse for the same kind of thing counts once"
+    miss, = waiting({"uc_1": "uc_1"}, rows, said(a="wrong_link", b="bad_luck", c="disputed"), line=WAKE_LINE, now=NOW)
+    assert (miss.expectation_id, miss.aside, miss.counted, miss.record, miss.lost) == ("exp_d", 2, 2, -2.1, False)
+    assert "Taken off the record, because of my answer: 2." in miss_lines("M1", "P1", miss, None)
+
+
 def test_the_more_activated_orion_is_the_more_the_surprise_counts_against_the_waiting():
     odd, old = result("exp_odd", -1.5, stated=0.95, hours=1), result("exp_old", -0.9, stated=0.8, hours=30)
     order = {a: [m.expectation_id for m in waiting({"uc_1": "uc_1"}, [odd, old], [], line=wake_line(a), now=NOW)] for a in (0.0, 1.0)}
@@ -63,6 +77,7 @@ def test_only_a_big_miss_may_start_a_run_and_the_line_moves_with_activation():
     (("dropped", "Gone."), -0.9, False, True, "dropped"),
     (("dropped", "Gone."), -0.9, False, False, "not_answered"),
     (("wrong_link", "It never said when."), -0.9, False, False, "wrong_link"),
+    (("disputed", "Hub was still down."), -0.9, False, False, "disputed"),
     (("wrong_link", ""), -0.9, False, False, "not_answered"),
     (("bad_luck", "She was out."), -2.99, False, False, "bad_luck"),
     (("bad_luck", "She was out."), -3.0, False, False, "not_answered"),

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from orion.expecting.misses import expected
+from orion.expecting.misses import expected, set_aside
 from orion.expecting.score import RECORD_LOST, counts_for_record, record
 
 # How a record reads in words. Set by hand, for words only: nothing is decided by them.
@@ -46,14 +46,17 @@ def _when(value: Any) -> Optional[datetime]:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
 
 
-def tally(root_claim_id: str, guesses: Iterable[Mapping[str, Any]]) -> Tally:
+def tally(root_claim_id: str, guesses: Iterable[Mapping[str, Any]], answers: Iterable[Mapping[str, Any]] = ()) -> Tally:
+    """``answers``: rows of understanding_miss_answer. A miss they take off the record is not counted here either."""
     mine = [g for g in guesses if root_claim_id in (g.get("root_claim_ids") or ())]
     settled = [g for g in mine if g.get("weight") is not None and g["weight"] != 0]
-    counted = [g for g in settled if counts_for_record(int(g["usual_n"]), g["weight"])]
+    fair = [g for g in settled if counts_for_record(int(g["usual_n"]), g["weight"])]
+    aside = set_aside(fair, answers) if answers else set()
+    counted = [g for g in fair if (g["expectation_id"], root_claim_id) not in aside] if aside else fair
     misses = [g for g in counted if g["weight"] < 0]
     return Tally(
         counted=len(counted), better=len(counted) - len(misses), record=record(float(g["weight"]) for g in counted),
-        thin=len(settled) - len(counted), unknown=sum(g.get("result") == "unknown" for g in mine),
+        thin=len(settled) - len(fair), unknown=sum(g.get("result") == "unknown" for g in mine),
         waiting=sum(g.get("result") is None for g in mine), can_cause=sum(bool(g.get("orion_can_cause")) for g in counted),
         last_miss=max(misses, key=lambda g: _when(g["settled_at"]), default=None))
 
@@ -124,12 +127,13 @@ def soonest(claims: Iterable[Mapping[str, Any]], now: datetime, limit: int) -> l
 
 
 def picture_lines(claims: Sequence[Mapping[str, Any]], guesses: Sequence[Mapping[str, Any]], *, now: datetime,
-                  roots: Optional[Mapping[str, str]] = None, causes: Optional[Mapping[str, str]] = None) -> list[ViewLine]:
+                  roots: Optional[Mapping[str, str]] = None, causes: Optional[Mapping[str, str]] = None,
+                  answers: Sequence[Mapping[str, Any]] = ()) -> list[ViewLine]:
     """One line for each claim, in the order given. ``roots``: claim id -> the first claim with those exact words, whose record it has
     (none given: itself). ``causes``: a guess's family -> what is known of why (orion/expecting/unexplained.py why_words)."""
     out = []
     for claim in claims:
-        t = tally((roots or {}).get(claim["claim_id"], claim["claim_id"]), guesses)
+        t = tally((roots or {}).get(claim["claim_id"], claim["claim_id"]), guesses, answers)
         cause = (causes or {}).get(str(t.last_miss.get("family") or ""), "") if t.last_miss is not None else ""
         out.append(claim_line(claim, t, now=now, cause=cause))
     return out

@@ -91,11 +91,13 @@ _WITH_A_PICTURE = f"""- Keep a claim of the current picture that still holds: pu
 """
 _DUE_RULE = """- Under "Time is up" are claims whose time has passed. Look at what happened and settle each one: write it anew and put the old handle in "replaces", or drop it, or, when it is still open, give it a new time in "new_times". One that is left as it is twice is taken out.
 """
-_MISS_RULE = """- Under "Guesses that went wrong" is what you expected because of a claim, and what came of it. Answer every one in "answers", by its handle, with one of four words and with "why" in one sentence:
+_MISS_RULE = """- Under "Guesses that went wrong" is what you expected because of a claim, and what came of it. Answer every one in "answers", by its handle, with one of five words and with "why" in one sentence:
   "changed": the claim was wrong. Write the new claim in other words in "claims", with the old handle in "replaces".
   "dropped": the claim does not hold. It leaves the picture.
   "wrong_link": the claim holds, but this never followed from it. Say why not.
+  "disputed": the result is not right: it did happen, or nobody could have seen it. Say how you know.
   "bad_luck": the claim holds and the guess was fair. Say why you still think so. The record beside it shows how often that has been so.
+  "wrong_link" and "disputed" take the miss off the claim's record, once for each kind of thing. "bad_luck" does not.
 """
 _ASKED = """
 Answer with one JSON object and nothing else:

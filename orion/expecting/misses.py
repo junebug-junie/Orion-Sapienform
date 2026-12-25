@@ -9,7 +9,7 @@ import math
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import datetime
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 from orion.expecting.score import RECORD_LOST, chance_of_result, comes_back, counts_for_record, record, starts_a_run
 from orion.schemas.expecting import MissAnswer, UnderstandingMissAnswerV1
@@ -17,7 +17,8 @@ from orion.schemas.expecting import MissAnswer, UnderstandingMissAnswerV1
 MISSES_SHOWN_MAX = 6  # in one prompt; the others wait for the next run
 CAME_TRUE_SHOWN = 3
 MISS_REASON_MAX = 400
-STAYS: tuple[MissAnswer, ...] = ("wrong_link", "bad_luck")  # the claim stays as it is
+STAYS: tuple[MissAnswer, ...] = ("wrong_link", "disputed", "bad_luck")  # the claim stays as it is
+OFF_THE_RECORD: tuple[MissAnswer, ...] = ("wrong_link", "disputed")  # and the miss is not the claim's: see set_aside
 ANSWERS: tuple[MissAnswer, ...] = ("changed", "dropped", *STAYS)
 
 
@@ -44,6 +45,7 @@ class Miss:
     event_id: Optional[str]  # the timeline's event of this result, once it is stored: a new claim may cite it
     settled_at: str
     size: float  # what the waiting misses are ordered by
+    aside: int = 0  # misses that were taken off the record, because Orion said why they are not the claim's
 
     @property
     def chance(self) -> float:
@@ -67,13 +69,28 @@ def size(chance: float, line: float, waited_hours: float) -> float:
     return math.log(chance) / math.log(line) + max(0.0, waited_hours) / 24
 
 
-def records(results: Iterable[Mapping[str, Any]]) -> dict[str, float]:
-    """root claim id -> its record. ``results``: settled guesses with the picture (mind_expectation joined with its result)."""
+def set_aside(results: Iterable[Mapping[str, Any]], answers: Iterable[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    """The (expectation id, root claim id) pairs that say nothing about the claim: Orion answered that it never implied this, or that the
+    result itself is not right. Once for each claim and family: the same excuse for the same kind of thing does not work twice, or a
+    claim could never lose. The first one, by when it was settled."""
+    said = {(a["expectation_id"], a["root_claim_id"]) for a in answers if a["answer"] in OFF_THE_RECORD}
+    out: dict[tuple[str, str], tuple[str, str]] = {}
+    for r in sorted(results, key=lambda r: (r["settled_at"], r["expectation_id"])):
+        for root in r["root_claim_ids"]:
+            if (r["expectation_id"], root) in said and counts_for_record(int(r["usual_n"]), r["weight"]) and r["weight"] < 0:
+                out.setdefault((root, r["family"]), (r["expectation_id"], root))
+    return set(out.values())
+
+
+def records(results: Iterable[Mapping[str, Any]], aside: Collection[tuple[str, str]] = ()) -> dict[str, float]:
+    """root claim id -> its record. ``results``: settled guesses with the picture (mind_expectation joined with its result).
+    ``aside``: what set_aside() gave."""
     weights: dict[str, list[float]] = defaultdict(list)
     for r in results:
         if counts_for_record(int(r["usual_n"]), r["weight"]):
             for root in set(r["root_claim_ids"]):
-                weights[root].append(float(r["weight"]))
+                if (r["expectation_id"], root) not in aside:
+                    weights[root].append(float(r["weight"]))
     return {root: record(w) for root, w in weights.items()}
 
 
@@ -81,6 +98,7 @@ def waiting(roots: Mapping[str, str], results: Sequence[Mapping[str, Any]], answ
             line: float, now: datetime) -> list[Miss]:
     """The misses that wait for an answer, the ones to look at first in front. ``roots``: claim id -> root claim id, for the claims
     of the picture. ``answers``: {expectation_id, root_claim_id, answer, shown_count}."""
+    answers = list(answers)
     shown: dict[tuple[str, str], int] = {}
     closed: set[tuple[str, str]] = set()
     for a in answers:
@@ -88,12 +106,14 @@ def waiting(roots: Mapping[str, str], results: Sequence[Mapping[str, Any]], answ
         shown[pair] = max(shown.get(pair, 0), int(a["shown_count"]))
         if a["answer"] != "not_answered" or int(a["shown_count"]) >= 2:
             closed.add(pair)
-    totals = records(results)
+    aside = set_aside(results, answers)
+    totals = records(results, aside)
     out: list[Miss] = []
     for claim_id, root in roots.items():
         mine = sorted((r for r in results if root in r["root_claim_ids"] and r["weight"] is not None),
                       key=lambda r: r["settled_at"], reverse=True)
-        counted = [r for r in mine if counts_for_record(int(r["usual_n"]), r["weight"])]
+        fair = [r for r in mine if counts_for_record(int(r["usual_n"]), r["weight"])]
+        counted = [r for r in fair if (r["expectation_id"], root) not in aside]
         open_losses = [r for r in counted if r["weight"] < 0 and (r["expectation_id"], root) not in closed]
         total = totals.get(root, 0.0)
         # A record that is lost by a small miss still has to be asked about before the claim may leave.
@@ -106,7 +126,7 @@ def waiting(roots: Mapping[str, str], results: Sequence[Mapping[str, Any]], answ
                 claim_id=claim_id, root_claim_id=root, expectation_id=r["expectation_id"],
                 shown_count=shown.get((r["expectation_id"], root), 0) + 1, item_text=r["item_text"], word=r["word"],
                 usual=float(r["usual"]), usual_n=int(r["usual_n"]), stated=float(r["stated"]), happened=happened, why=r["why"] or "",
-                record=round(total, 6), counted=len(counted), better=sum(x["weight"] > 0 for x in counted), thin=len(mine) - len(counted),
+                record=round(total, 6), counted=len(counted), better=sum(x["weight"] > 0 for x in counted), thin=len(mine) - len(fair), aside=len(fair) - len(counted),
                 came_true=tuple(expected(x["item_text"], x["word"]) for x in mine if x["weight"] > 0)[:CAME_TRUE_SHOWN],
                 event_id=r.get("event_id"), settled_at=r["settled_at"].isoformat(),
                 size=round(size(chance, line, (now - r["settled_at"]).total_seconds() / 3600), 6)))
@@ -140,7 +160,8 @@ def miss_lines(handle: str, claim_handle: str, miss: Miss, event_handle: Optiona
              f"in 100, counted on {miss.usual_n} cases, and I made it {in_100(miss.stated)}. {result}{seen}{why}",
              f"   {claim_handle} so far: {miss.counted} guesses counted, {miss.better} did better than the usual rate, record {miss.record:+.2f} "
              "(below 0 is worse than knowing nothing)."
-             + (f" Not counted, because their usual rate rests on too few cases: {miss.thin}." if miss.thin else "")]
+             + (f" Not counted, because their usual rate rests on too few cases: {miss.thin}." if miss.thin else "")
+             + (f" Taken off the record, because of my answer: {miss.aside}." if miss.aside else "")]
     if miss.came_true:
         lines.append(f"   Came true from {claim_handle}: " + "; ".join(miss.came_true) + ".")
     if miss.lost:

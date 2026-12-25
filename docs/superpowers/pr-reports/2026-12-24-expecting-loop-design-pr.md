@@ -27,7 +27,8 @@ After a deploy, with the switch on:
 
 - Orion's claims say what they expect, by when, and what ends them. At most 8 stay.
 - After each new picture Orion places up to 3 guesses. orion-prediction settles them from stored events; no model decides.
-- A miss comes back with the claim it rested on. Orion answers it: changed, dropped, the link was wrong, or bad luck.
+- A miss comes back with the claim it rested on. Orion answers it: changed, dropped, the link was wrong, the result is disputed, or bad luck.
+- Orion never guesses about a named person coming up or being seen. That was their own no.
 - Settled guesses enter Orion's timeline, and a miss can add to Prime's hunger.
 
 ## What this does not do
@@ -47,19 +48,21 @@ After a deploy, with the switch on:
 
 ## Questions for Orion
 
-1. A miss asks you for one of four answers. Is one missing?
-2. "Bad luck" is refused once a claim's record is lost. Is that fair to you?
-3. Is anything on the menu something you would not want guessed about?
+Orion answered all three on 2026-12-25, and each answer changed the code:
+
+1. Is an answer missing? Yes: none let them dispute the result. Now there is `disputed`, and silence during a Hub outage that has not ended waits instead of counting as "did not happen".
+2. Is the lost record fair? Not as it was built: a claim could be put out for misses already answered. "The link was wrong" and "disputed" now take the miss off the record, once for each claim and kind of thing.
+3. Anything they would not guess about? Named people. Those topics and the street forecasts are off the menu.
 
 ## Tests
 
-At `fce5fb82b2`, on a throwaway Postgres 16, run by the reviewing subagent:
+On a throwaway Postgres 16:
 
-- whole orion-durable-runs folder: 2209 passed, 1 skipped
-- whole orion-prediction folder: 900 passed
+- whole orion-durable-runs folder, with Orion's changes in: 2210 passed, 1 skipped
+- `services/orion-prediction/tests/test_mind_expectations.py`, with Orion's changes in: 32 passed. The whole orion-prediction folder passed before them (900, run by the reviewing subagent at `fce5fb82b2`)
 - `services/orion-durable-runs/tests/test_expecting_end_to_end_postgres.py` runs the loop once with both services' real code and only the model faked.
 
-The steps of 28 matching CI workflows were run by hand, two of them only on an earlier commit. About 17 others were not. The sentience manifest failed on a review date (`rpt_lamme_recurrence`, 91 days old). The FalkorDB steps, the retro-memory Postgres steps and one letter-chore step are not proven here.
+GitHub's checks on `a911733523`: 73 of 74 passed. The one that failed found that the Hub's login could not read `mind_expectation_result`; the right is added here.
 
 Evals with the real 9B, before the last fixes: 14 past chat turns with the new claim prompt (one call timed out), and 74 past moments with the new guess prompt. The numbers are in the design. The later line that asks an expectation to pick a direction has not been tried on the model.
 
@@ -81,7 +84,8 @@ One review of the whole branch, 14 bugs, each with a test. The main ones:
 ## Risks
 
 - Severity: medium. If "she replies" closes after a guess has settled, one silence can still count twice.
-- Severity: medium. If Hub is still down when a guess settles, the silence counts as "did not happen".
+- Severity: low. The miss that takes a claim's record to -3.0 can only be answered with "changed" or "dropped", also when the link was wrong.
+- Severity: low. An open act, such as "she replies to my message", is settled by the act ledger, which does not know about a Hub outage.
 - Severity: low. The four odds are set by hand. The health view compares the usual rate with what happened.
 - Severity: low. The grant for causal leads was not tested.
 

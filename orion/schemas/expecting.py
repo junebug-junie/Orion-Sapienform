@@ -11,7 +11,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 ExpectationWord = Literal["much less", "less", "as usual", "more", "much more"]
 ExpectationResult = Literal["happened", "did_not_happen", "unknown"]
-MissAnswer = Literal["changed", "dropped", "wrong_link", "bad_luck", "not_answered"]
+MissAnswer = Literal["changed", "dropped", "wrong_link", "disputed", "bad_luck", "not_answered"]
 # clock: the same clock window on earlier days. just_wrote / quiet: the same, given whether Juniper wrote in the last 30
 # minutes. act_kind: how often that kind of act came true. forecast: a chance the prediction service already states.
 UsualRateKind = Literal["clock", "just_wrote", "quiet", "act_kind", "forecast"]

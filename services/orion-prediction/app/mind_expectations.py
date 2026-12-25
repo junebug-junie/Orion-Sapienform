@@ -77,13 +77,15 @@ _TOPIC = """SELECT m.occurred_at AS at, m.created_at AS stored, 'memory_episode:
 FROM episode_memory_referent r JOIN episode_memory m USING (memory_id)
 WHERE r.referent_key = %s AND m.occurred_at > %s AND m.occurred_at <= %s AND m.created_at <= %s ORDER BY m.occurred_at LIMIT 1"""
 _FINDING = "SELECT status, void_reason, bet_id AS ref FROM prediction_turn_self_bet WHERE faculty = %s AND bet_id = %s"
-_STREET = "SELECT status, NULL AS void_reason, outcome_event_id AS ref FROM vision_percept_expectation WHERE expectation_id = %s"
 _CAMERA_MINUTES = """SELECT count(DISTINCT date_trunc('minute', observed_at)) AS n FROM vision_scene_inventory
 WHERE stream_id = %s AND observed_at > %s AND observed_at <= %s"""
-# Only an outage that is known to have ended. A lone "down" proves nothing: when equilibrium restarts during it, "up again" is never written,
-# and every quiet window after it would be unknown while the others still count.
+# An outage that is known to have ended. A "down" with nothing after it is Hub being down still, or equilibrium restarting during the outage,
+# so that "up again" was never written. A message from her after it proves that it ended. Until then the window waits (_hub_still_down).
 _HUB = """SELECT down_since_ts AS down, transitioned_at AS up FROM equilibrium_service_transitions
 WHERE service = 'hub' AND to_status <> 'down' AND down_since_ts < %s AND transitioned_at > %s"""
+_HUB_LAST = """SELECT to_status, transitioned_at AS at FROM equilibrium_service_transitions
+WHERE service = 'hub' ORDER BY transitioned_at DESC LIMIT 1"""
+_WROTE_SINCE = f"SELECT 1 FROM chat_message WHERE {JUNIPER_MESSAGE_SQL} AND timestamp > %s LIMIT 1"
 _CHRONICLE_WROTE = "SELECT 1 FROM temporal_self_event WHERE ingested_at > %s AND ingested_at <= %s LIMIT 1"
 _MEMORY_WROTE = "SELECT 1 FROM episode_memory WHERE created_at > %s AND created_at <= %s LIMIT 1"
 _ROWS = """SELECT e.run_id, e.item_key, e.family, e.with_picture, e.word, e.usual, e.usual_kind, e.stated, e.orion_can_cause, e.opened_at,
@@ -246,18 +248,27 @@ class MindExpectations:
             acts = self._all(conn, _ACT, row["act_id"])
             return menus.settle_act(acts[0] if acts else None, deadline=hi, now=now)
         if key.startswith("forecast:"):
-            found = (self._all(conn, _FINDING, FINDING_FACULTY, f"{FINDING_FACULTY}:{key.removeprefix(menus.FINDING)}")
-                     if key.startswith(menus.FINDING) else self._all(conn, _STREET, key.removeprefix(menus.STREET)))
+            found = self._all(conn, _FINDING, FINDING_FACULTY, f"{FINDING_FACULTY}:{key.removeprefix(menus.FINDING)}")
             f = found[0] if found else {"status": None, "void_reason": None, "ref": None}
             return menus.settle_forecast(f["status"], deadline=hi, now=now, ref=f["ref"], void_reason=f["void_reason"])
         if key in menus.JUNIPER_HOURS:
             rows = self._all(conn, _MESSAGES, lo, hi)
+            if not rows and self._hub_still_down(conn, lo, hi):
+                return (menus.Seen(None, hi, why="Hub went down, and nothing since shows that it came back")
+                        if now > hi + menus.GIVE_UP else None)
         elif key.startswith("topic:"):
             rows = self._all(conn, _TOPIC, key.removeprefix("topic:"), lo, hi, hi + wait)
         else:
             rows = self._all(conn, _EVENTS, menus.STREAM_KINDS[key], lo, hi, hi + wait)
         return menus.settle_window([(r["at"], r["stored"], r["ref"]) for r in rows], opened=lo, deadline=hi, wait=wait,
                                    not_seen_because=None if rows else self._not_seen_because(conn, key, lo, hi, hi + wait))
+
+    def _hub_still_down(self, conn: Any, lo: datetime, hi: datetime) -> bool:
+        """An outage that has not ended took most of the window. Silence is no answer yet."""
+        last = self._all(conn, _HUB_LAST)
+        if not last or last[0]["to_status"] != "down" or last[0]["at"] >= hi:
+            return False
+        return menus.share_up([(last[0]["at"], False)], lo, hi) < menus.COULD_NOT_SEE and not self._all(conn, _WROTE_SINCE, last[0]["at"])
 
     def _not_seen_because(self, conn: Any, key: str, lo: datetime, hi: datetime, stored_by: datetime) -> Optional[str]:
         """The proof that a quiet window says nothing, or None. It never looks at the quiet stream itself."""

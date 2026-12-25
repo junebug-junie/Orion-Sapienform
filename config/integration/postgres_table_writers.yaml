@@ -1035,6 +1035,7 @@ services:
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
     - public.office_env_sample

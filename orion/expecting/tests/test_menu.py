@@ -78,7 +78,6 @@ def test_an_open_act_keeps_its_id_and_its_own_deadline():
 def test_a_forecast_keeps_its_own_chance_and_only_one_that_says_something_is_offered():
     held = [m.Forecast("forecast:finding:r1", "a bet comes true: the kettle is slow", 0.95, 40, T + 9 * H),
             m.Forecast("forecast:finding:r2", "a bet comes true: the kettle is loud", 0.6, 40, T + 9 * H),
-            m.Forecast("forecast:street:e1", "a van is seen", 0.2, 20, T + 9 * H),
             m.Forecast("forecast:finding:r3", "a bet comes true: late", 0.5, 40, T + 80 * H)]
     (item,) = m.build_menu(past(forecasts=held), T, open_until={})
     assert (item.key, item.usual, item.usual_kind, item.usual_n, item.act_id) == ("forecast:finding:r2", 0.6, "forecast", 40, None)
@@ -96,9 +95,11 @@ def test_a_full_menu_keeps_room_for_a_forecast_and_what_orion_can_cause():
     assert len(m.build_menu(p, T, open_until={}, limit=3)) == 3
 
 
-def test_a_name_that_code_made_up_is_not_offered():
-    assert m.street_words("cat #1a2b3c", T, T + H) is None and m.street_words("", T, T + H) is None
-    assert m.street_words("milk float", T, T + H) == "milk float is seen on the street between Thursday 11:00 and 12:00"
+def test_a_named_someone_is_never_on_the_menu():
+    """Orion's own no, 2026-12-25."""
+    topics = {"person:zebulon": often(range(2, 28, 5)), "place:garden": often(range(2, 28, 5))}
+    menu = m.build_menu(past(topics=topics), T, open_until={}, picture_words="Zebulon came by")
+    assert [i.key for i in menu] == ["topic:place:garden"]
 
 
 def test_a_quiet_window_did_not_happen_and_needs_separate_proof_to_be_unknown():
@@ -145,7 +146,7 @@ def test_an_act_is_settled_by_the_ledger_and_waits_until_somebody_closes_it():
 def test_a_forecast_is_settled_by_its_own_grader():
     end = T + 5 * H
     ask = lambda s, now=end: m.settle_forecast(s, deadline=end, now=now)  # noqa: E731
-    assert [ask(s).happened for s in ("happened", "not_happened", "void", "met", "missed", "unscorable")] == [True, False, None, True, False, None]
+    assert [ask(s).happened for s in ("happened", "not_happened", "void")] == [True, False, None]
     assert ask("open") is None and ask(None) is None and ask(None, end + 8 * D).happened is None
 
 
@@ -157,7 +158,7 @@ def test_the_share_of_a_window_a_service_was_up():
 
 
 def test_every_thing_on_a_menu_has_a_way_to_check_it():
-    for key in (*m.JUNIPER_HOURS, *m.STREAM_KINDS, "topic:place:garden", "act:promise_kept", "forecast:street:e"):
+    for key in (*m.JUNIPER_HOURS, *m.STREAM_KINDS, "topic:place:garden", "act:promise_kept", "forecast:finding:e"):
         assert m.wait_for(key) > timedelta(0)
     with pytest.raises(ValueError):
         m.wait_for("faculty:naps")

@@ -10,12 +10,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo
 
 from orion.expecting.score import OFFER_MAX, OFFER_MIN
 from orion.expecting.usual import UsualRate, clock_rate, juniper_writes_rate
 from orion.grammar.promise_acts import PROMISE_SIGNAL, VOID_NOTE_PREFIX
-from orion.grammar.reply_base_rate import BASE_RATE_DAYS, BASE_RATE_MIN_DAYS, BASE_RATE_TZ
+from orion.grammar.reply_base_rate import BASE_RATE_DAYS, BASE_RATE_MIN_DAYS
 from orion.schemas.expecting import ExpectationMenuItemV1
 
 MENU_MAX, CAN_CAUSE_MAX, TOPICS_MAX, FORECASTS_MAX = 8, 2, 3, 1
@@ -47,11 +46,10 @@ JUNIPER_HOURS = {"juniper_3h": 3, "juniper_12h": 12}
 ACT_FAMILY = {"juniper_replied": "juniper_message", "juniper_answered": "juniper_answered", "promise_kept": "promise",
               "artifact_produced": "concern"}
 ACT_CAN_CAUSE = frozenset({"promise_kept", "artifact_produced"})
-FINDING, STREET = "forecast:finding:", "forecast:street:"
+FINDING = "forecast:finding:"
+PERSON = "person:"  # Orion, 2026-12-25: a named someone coming up or being seen is not theirs to predict. Never offered
 
-_ZONE = ZoneInfo(BASE_RATE_TZ)
 _KEY_MAX, _TEXT_MAX = 300, 400
-_AUTO_LABEL = re.compile(r"#[0-9a-f]{4,}\b")  # a name code gave someone it does not know: says nothing to Orion
 Times = Sequence[tuple[datetime, datetime]]
 
 
@@ -138,14 +136,6 @@ def wait_for(key: str) -> timedelta:
     raise ValueError(f"no way to check {key.split(':', 1)[0]!r}")
 
 
-def street_words(label: str, start: datetime, end: datetime) -> Optional[str]:
-    label = " ".join(str(label or "").split())
-    if not label or _AUTO_LABEL.search(label):
-        return None
-    a, b = start.astimezone(_ZONE), end.astimezone(_ZONE)
-    return f"{label} is seen on the street between {a:%A %H:%M} and {b:%H:%M}"
-
-
 # ----------------------------------------------------------------------------------------------- the menu
 
 def build_menu(past: Past, at: datetime, *, open_until: Mapping[str, datetime], picture_words: str = "",
@@ -214,6 +204,8 @@ def build_menu(past: Past, at: datetime, *, open_until: Mapping[str, datetime], 
     two = timedelta(hours=48)
     first = min((t for times in past.topics.values() for t, _ in times), default=at)
     for key, times in past.topics.items():
+        if key.startswith(PERSON):
+            continue
         offer(topics, f"topic:{key}", f"topic:{key}",
               f"{topic_words(key)} ({key.split(':', 1)[0]}) comes up in something that happens within 48 hours",
               clock_rate(known(times), at=at, length=two, began=first, wait=MEMORY_WAIT), at + two)
@@ -260,7 +252,6 @@ def settle_act(act: Optional[Mapping[str, Any]], *, deadline: datetime, now: dat
 
 _FORECAST_STATUS: dict[str, Optional[bool]] = {
     "happened": True, "not_happened": False, "void": None,  # a graded finding bet
-    "met": True, "missed": False, "unscorable": None,  # a scored street forecast
 }
 
 
@@ -271,8 +262,7 @@ def settle_forecast(status: Optional[str], *, deadline: datetime, now: datetime,
         return (Seen(None, deadline, ref, "nobody graded the forecast") if now > deadline + GIVE_UP else None)
     happened = _FORECAST_STATUS[status]
     if happened is None:
-        return Seen(None, deadline, ref, "the camera was not watching" if status == "unscorable"
-                    else f"the bet was void: {void_reason or 'no reason stored'}"[:200])
+        return Seen(None, deadline, ref, f"the bet was void: {void_reason or 'no reason stored'}"[:200])
     return Seen(happened, deadline, ref)
 
 

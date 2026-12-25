@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
-from orion.expecting.misses import Miss, records, waiting
+from orion.expecting.misses import Miss, records, set_aside, waiting
 from orion.expecting.score import RECORD_LOST, wake_line
 from orion.schemas.expecting import ExpectationMenuItemV1, MindExpectationV1, UnderstandingMissAnswerV1
 from orion.schemas.feeling import FEELING_STATE_REDIS_KEY, parse_feeling_frame
@@ -66,8 +66,9 @@ async def read_waiting(conn: Any, claims: Sequence[UnderstandingClaimV1], *, lin
     results = await _all(conn, RESULTS_SQL, params)
     if not results:
         return [], []
-    totals = records(results)
-    return (waiting(roots, results, await _all(conn, ANSWERS_SQL, params), line=line, now=now),
+    answers = await _all(conn, ANSWERS_SQL, params)
+    totals = records(results, set_aside(results, answers))
+    return (waiting(roots, results, answers, line=line, now=now),
             sorted({c.claim_text for c in claims if totals.get(roots[c.claim_id], 0.0) <= RECORD_LOST}))
 
 
@@ -76,7 +77,8 @@ async def read_lost_texts(conn: Any, texts: Iterable[str]) -> set[str]:
     first = {r["claim_id"]: r["claim_text"] for r in await _all(conn, ROOTS_SQL, {"texts": sorted(set(texts))})}
     if not first:
         return set()
-    totals = records(await _all(conn, RESULTS_SQL, {"roots": sorted(first)}))
+    results = await _all(conn, RESULTS_SQL, {"roots": sorted(first)})
+    totals = records(results, set_aside(results, await _all(conn, ANSWERS_SQL, {"roots": sorted(first)})))
     return {text for root, text in first.items() if totals.get(root, 0.0) <= RECORD_LOST}
 
 

@@ -84,7 +84,6 @@ class Belief:
     answer: str
     person: Optional[str] = None
     clue: Optional[str] = None
-    probability: Optional[float] = None
     scores: Mapping[str, Any] = field(default_factory=dict)
 
 
@@ -309,12 +308,12 @@ def unnamed_faces(conn, now: datetime, tz) -> List[Tuple[str, Any, np.ndarray]]:
 
 
 _UPSERT = """
-INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, crop_ids, faces, answer_kind, person_label, probability,
+INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, crop_ids, faces, answer_kind, person_label,
     top_clue, clues, model_version, shadow, started_at, ended_at, decided_at)
-VALUES (:id, :visit, :kind, :stream, :crops, :faces, :answer, :person, :probability, :clue, CAST(:clues AS jsonb), :model, :shadow,
+VALUES (:id, :visit, :kind, :stream, :crops, :faces, :answer, :person, :clue, CAST(:clues AS jsonb), :model, :shadow,
     :start, :end, :now)
 ON CONFLICT (belief_id) DO UPDATE SET crop_ids = EXCLUDED.crop_ids, faces = EXCLUDED.faces, answer_kind = EXCLUDED.answer_kind,
-    person_label = EXCLUDED.person_label, probability = EXCLUDED.probability, top_clue = EXCLUDED.top_clue, clues = EXCLUDED.clues,
+    person_label = EXCLUDED.person_label, top_clue = EXCLUDED.top_clue, clues = EXCLUDED.clues,
     model_version = EXCLUDED.model_version,
     -- a name that was told stays told, however late the visit is decided again
     shadow = EXCLUDED.shadow AND (vision_visit_belief.shadow OR vision_visit_belief.person_label IS DISTINCT FROM EXCLUDED.person_label),
@@ -333,7 +332,7 @@ def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]]
         ids.append(f"{v.visit_id}#{n}")
         conn.execute(text(_UPSERT), {
             "id": ids[-1], "visit": v.visit_id, "kind": v.kind, "stream": v.stream, "crops": [f.crop_id for f in faces], "faces": len(faces),
-            "answer": b.answer, "person": b.person, "probability": b.probability, "clue": b.clue, "clues": json.dumps({**b.scores, "album": album}),
+            "answer": b.answer, "person": b.person, "clue": b.clue, "clues": json.dumps({**b.scores, "album": album}),
             "model": MODEL_VERSION, "shadow": (b.clue, v.stream) not in may_speak or v.end < now - TOLD_WITHIN,
             "start": faces[0].at if faces else v.start, "end": faces[-1].at if faces else v.end, "now": now})
     conn.execute(text("UPDATE vision_visit_belief SET revoked_at = :now WHERE visit_id = :v AND NOT (belief_id = ANY(:ids)) "

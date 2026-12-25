@@ -16,18 +16,15 @@ CREATE TABLE IF NOT EXISTS vision_visit_belief (
     faces         INTEGER NOT NULL DEFAULT 0,
     answer_kind   TEXT NOT NULL CHECK (answer_kind IN ('known', 'familiar', 'new', 'unclear')),
     person_label  TEXT,
-    probability   REAL,
     top_clue      TEXT,
     clues         JSONB NOT NULL DEFAULT '{}',
-    camera_share  REAL,
     model_version TEXT NOT NULL,
     shadow        BOOLEAN NOT NULL DEFAULT TRUE,
     started_at    TIMESTAMPTZ NOT NULL,
     ended_at      TIMESTAMPTZ NOT NULL,
     decided_at    TIMESTAMPTZ NOT NULL,
     revoked_at    TIMESTAMPTZ,
-    CONSTRAINT vision_visit_belief_known_has_clue CHECK (answer_kind <> 'known' OR (top_clue IS NOT NULL AND person_label IS NOT NULL)),
-    CONSTRAINT vision_visit_belief_unclear_has_no_number CHECK (answer_kind <> 'unclear' OR probability IS NULL)
+    CONSTRAINT vision_visit_belief_known_has_clue CHECK (answer_kind <> 'known' OR (top_clue IS NOT NULL AND person_label IS NOT NULL))
 );
 CREATE INDEX IF NOT EXISTS vision_visit_belief_visit_idx ON vision_visit_belief (visit_id);
 CREATE INDEX IF NOT EXISTS vision_visit_belief_stream_ended_idx ON vision_visit_belief (stream_id, ended_at DESC);

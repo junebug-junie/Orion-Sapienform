@@ -33,8 +33,8 @@ CREATE VIEW orion_scope.vision_visit_belief AS
   SELECT b.belief_id, b.visit_id, b.visit_kind, b.stream_id, b.faces, b.answer_kind,
          CASE WHEN NOT b.shadow AND NOT w.called_wrong THEN b.person_label END AS person_label,
          NOT b.shadow AS was_told, w.called_wrong,
-         b.probability, b.top_clue, (b.clues->>'best')::real AS best, (b.clues->>'lead')::real AS lead,
-         (b.clues->>'face_px')::real AS face_px, b.camera_share, b.model_version, b.started_at, b.ended_at, b.decided_at, b.revoked_at
+         b.top_clue, (b.clues->>'best')::real AS best, (b.clues->>'lead')::real AS lead,
+         (b.clues->>'face_px')::real AS face_px, b.model_version, b.started_at, b.ended_at, b.decided_at, b.revoked_at
     FROM public.vision_visit_belief b
     -- the same match as orion/situational/face_names.py NAMES_SQL
     CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.vision_name_correction n WHERE n.withdrawn_at IS NULL

@@ -54,8 +54,10 @@ def _ensure_torch_load_compat() -> None:
 def _import_coqui() -> Any:
     """Import Coqui without losing this service's own log.
 
-    The import sets the root logger to WARNING. From then on no INFO line showed:
-    not tts_warm_done, not one "Sent TTS reply" (seen live 2026-12-24).
+    The import sets the root logger to WARNING (numpy.distutils does it, pulled in
+    through scipy). From then on no INFO line showed: not tts_warm_done, not one
+    "Sent TTS reply" (seen live 2026-12-24). Anything that imports numpy.distutils
+    before this runs would bring that back.
     """
     root = logging.getLogger()
     level = root.level

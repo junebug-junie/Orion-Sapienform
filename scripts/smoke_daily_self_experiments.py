@@ -56,20 +56,16 @@ def poll_experiments(*, base_url: str, correlation_id: str, timeout_s: int) -> d
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Smoke daily pulse/metacog to self-experiments")
-    parser.add_argument("--action", choices=["pulse", "metacog"], required=True)
+    parser = argparse.ArgumentParser(description="Smoke daily pulse to self-experiments")
+    parser.add_argument("--action", choices=["pulse"], default="pulse")
     parser.add_argument("--bus-url", default=os.getenv("ORION_BUS_URL", "redis://localhost:6379/0"))
     parser.add_argument("--self-experiments-url", default=os.getenv("ACTIONS_SELF_EXPERIMENTS_URL", "http://localhost:7172"))
     parser.add_argument("--date", default=os.getenv("ACTIONS_DAILY_RUN_ONCE_DATE"))
     parser.add_argument("--timeout", type=int, default=90)
     args = parser.parse_args()
 
-    if args.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
 
     corr = publish_trigger(bus_url=args.bus_url, channel=channel, kind=kind, date=args.date)
     print(json.dumps({"published": True, "action": args.action, "correlation_id": corr, "channel": channel}))

@@ -32,7 +32,7 @@ Nothing changes on the car until this is merged, deployed and flashed. None of i
 - Speeds are real: 110, 150 and 200 of 255, where the old moves used 40. The firmware allows 255 (was 120). Full remote stick gives 180 (was 120).
 - She can stop it with the remote, with STOP, or by closing the window. After the remote or STOP, Orion cannot drive again until she starts a roam, jogs the car, or opens a new window.
 - She can jog the car by hand from the panel and label any move afterwards.
-- Every stretch of roaming of at most 30 s is stored with what the motors were told and what the camera saw. If the runtime crashes in the middle of a roam, the stretch it was in (up to 30 s) is lost, and the next start stores an ending that says it was not seen.
+- Every stretch of roaming of at most 30 s is stored with what the motors were told and what the camera saw. If the runtime process dies in the middle of a roam, the stretch it was in (up to 30 s) is lost, and the next start stores an ending that says it was not seen.
 
 ## What this does not do
 
@@ -109,7 +109,7 @@ cd services/orion-vision-retina && PYTHONPATH=<worktree> .venv/bin/python -m pyt
   88 passed   (.venv, because orion_dev has no cv2)
 PYTHONPATH=<worktree> orion_dev/bin/python -m pytest -p no:cacheprovider tests/test_body_roam_contract.py \
     orion/embodiment/tests/test_body_motion_table.py -q
-  22 passed
+  23 passed
 git diff --check
   clean
 ```
@@ -233,6 +233,7 @@ Roll back: close the window (instant), or set `ORION_BODY_ROAM_ENABLED=0` and re
 - Severity: medium. Concern: a listener socket that is dead but still looks open is not detected; that needs a Redis health ping. Mitigation: the publish-side check and the window clock still apply.
 - Severity: medium. Concern: the hold after STOP and the remote is a choice the spec did not make. Mitigation: the README names it as Juniper's to keep or remove.
 - Severity: medium. Concern: the car cannot see a drop, glass or a dark room. Mitigation: close the door or block the stairs.
+- Severity: medium. Concern: a power cut (not a process crash) can lose the Pi store's last writes, because the store does not force each one to the SD card. Then a cut roam can stay without an ending, or a roam that had just ended can be stored as `runtime_restart`. Mitigation: none yet. Forcing the write (`synchronous=FULL`) runs on the control loop, so its time on the Pi's SD card must be measured first.
 - Severity: low. Concern: RC at 180 and the smallest stick output of about 25 are untested by hand.
 - Severity: low. Concern: the sketch compile for the Uno was not run locally.
 

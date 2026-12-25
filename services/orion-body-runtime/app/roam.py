@@ -1167,7 +1167,8 @@ class RoamDriver:
         """Called once at start. The process before this one died in the middle of a roam (a clean stop
         ends the roam itself), so its last segment was never written. Queue one that says so: nothing in it
         is claimed about what the car did after the last stored moment. Queued and cleared in one
-        transaction, and its id is the id the lost segment would have had, so it can go out only once."""
+        transaction, and its id is the id the lost segment would have had, so it can go out only once. A power cut can
+        lose the store's last writes (synchronous=NORMAL); this covers a process that died, not that."""
         rt = self.rt
         try:
             raw = rt.store.open_roam()

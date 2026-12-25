@@ -687,6 +687,12 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.prime_picture_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
+    - name: public.intent_head_start
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
     - name: public.understanding_claim
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
@@ -1018,6 +1024,7 @@ services:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
+    - orion_scope.curiosity_question_ask
     - orion_scope.dream_day
     - orion_scope.experience_shown_shuffle
     - orion_scope.exploration_work
@@ -2666,13 +2673,16 @@ services:
     - public.episode_memory
     - public.episode_memory_event
     - public.episode_memory_evidence
+    - public.episode_memory_referent
     - public.grammar_acts
     - public.harness_turn_trace
+    - public.journal_entries
     - public.memory_crystallization_history
     - public.memory_crystallizations
     - public.person
     - public.person_fact
     - public.prediction_turn_self_bet
+    - public.retro_line
     - public.self_concept_history
     - public.self_signal_outcome_association
     - public.substrate_attention_broadcast_log

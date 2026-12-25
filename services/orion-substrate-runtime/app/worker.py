@@ -33,7 +33,7 @@ from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
-from orion.vision.stream_ids import BODY_CAR_STREAM_ID, safe_camera_name
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID, CAR_VIEW_STREAM_IDS, safe_camera_name
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
 from orion.substrate.biometrics_loop.constants import (
@@ -2705,8 +2705,9 @@ class BiometricsSubstrateWorker:
             retention_days=self._settings.perception_baseline_retention_days,
         )
         now = datetime.now(timezone.utc)
-        # The car's view is left out even when a live .env still holds the older list.
-        if stream_id == BODY_CAR_STREAM_ID or stream_id in _parse_stream_ids(
+        # The car's view is left out even when a live .env still holds the older list. Its retina sends a plain
+        # camera_id (hermes-c920), so the stream name is read beside the name picked above.
+        if inputs.get("stream_id") in CAR_VIEW_STREAM_IDS or stream_id in CAR_VIEW_STREAM_IDS or stream_id in _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
         ):

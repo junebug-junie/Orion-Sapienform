@@ -19,9 +19,10 @@ from orion.prime.presence import BODY_HOLDS_DOWN
 from orion.prime.state import PrimeStateV1, new_id
 from orion.schemas.agenda import (APPLIES_MAX, CHAIN_REF, CLOSED_ITEMS_MAX, CORE_MAX, DIRECTIONS_MAX, LOOKED_AT_MAX, LOOKS_MAX,
                                   LOOKS_OPEN_MAX, OPEN_ITEMS_MAX, REASON_CAP, REFUSALS_MAX, REQUEST_REF, SPLITS_MAX, SUPPORT_KEYS_MAX, SUPPORTS_MAX,
-                                  THREAD_REF, THREADS_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1, AgendaRefusalV1,
-                                  AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, CommissionedLookReportV1, CommissionedLookV1,
-                                  NoSupport, PrimeAgendaV1)
+                                  THREAD_REF, THREADS_MAX, WORK_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1,
+                                  AgendaRefusalV1, AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, AgendaWorkV1, CommissionedLookReportV1,
+                                  CommissionedLookV1, NoSupport, PrimeAgendaV1)
+from orion.schemas.exploration_commission import START_BY, CommissionReportV1
 
 # Juniper's question on issue #5158: may a sentinel's change wake Prime when there was no act to check it against? Until she answers,
 # no. This one line decides it, for the threads here and for hunger (``hunger_grading``).
@@ -33,6 +34,9 @@ LOOK_BACK = CONVERGE_WINDOW                 # how far back a finding left off th
 SUPPORTS_TO_RIPEN = 2
 AGENDA_DAILY_BUDGET = 8                     # thoughts the agenda may start in any 24 h, beside hunger's 24
 STEERS = frozenset({"narrow", "widen", "stop"})
+WORK_OPEN = ("asked", "running")            # an investigation or a review that has not ended
+NEVER_STARTED = "it never started, and it is not tried again"
+WORK_STARTS_IN = START_BY + timedelta(minutes=1)    # work nobody knows after this never started: a request that old is refused
 
 
 def new_agenda(now: datetime) -> PrimeAgendaV1:
@@ -180,8 +184,10 @@ def _bump(i: AgendaItemV1, **update: Any) -> AgendaItemV1:
     return i.model_copy(update={**update, "rev": i.rev + 1})
 
 
-def _judge(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], held: Collection[str], now: datetime) -> AgendaThreadV1:
-    """Is it ripe? What a thought has been shown ripens nothing again: only support it has not seen, or a contradiction it has not."""
+def _judge(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], held: Collection[str], now: datetime,
+           work: Sequence[AgendaWorkV1] = ()) -> AgendaThreadV1:
+    """Is it ripe? What a thought has been shown ripens nothing again: only support it has not seen, a contradiction it has not, or the end of an
+    investigation it has not. A replicant's review ripens nothing: it is shown to the next thought."""
     if t.state == "closed":
         return t
     mine, supports = {items[x].finding_id: items[x] for x in t.item_ids if x in items}, []
@@ -197,6 +203,8 @@ def _judge(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], held: Collectio
         ready.append("thread:support")
     if any(not s.seen for s in against):
         ready.append("thread:contradiction")
+    if any(w.ask == "investigate" and w.state == "done" and w.seen_at is None and w.thread_id == t.thread_id for w in work):
+        ready.append("thread:investigation_closed")
     reason = t.ripe_reason if t.ripe_reason in ready else (ready[0] if ready else None)
     out = t.model_copy(update={
         "supports": supports, "support_count": len(groups), "contradiction": against[-1].finding_id if against else None,
@@ -233,14 +241,17 @@ def wake_held_by(state: PrimeStateV1, agenda: PrimeAgendaV1, now: datetime, *, w
     return "budget" if sum(now - t < BUDGET_WINDOW for t in state.agenda_thoughts_at) >= budget else None
 
 
-def take_up(agenda: PrimeAgendaV1, thread_ids: Collection[str], *, shown_at: datetime, now: datetime) -> PrimeAgendaV1:
-    """A thought was shown these threads and answered. What joined one after ``shown_at`` it did not see, so that can still ripen it."""
+def take_up(agenda: PrimeAgendaV1, thread_ids: Collection[str], *, shown_at: datetime, now: datetime, work_ids: Collection[str] = ()) -> PrimeAgendaV1:
+    """A thought was shown these threads and answered. What joined one after ``shown_at`` it did not see, so that can still ripen it. ``work_ids``:
+    the investigations and reviews whose end it was shown."""
     def taken(t: AgendaThreadV1) -> AgendaThreadV1:
         if t.thread_id not in thread_ids or t.state == "closed":
             return t
         seen = [s.model_copy(update={"seen": s.seen or s.added_at <= shown_at}) for s in t.supports]
         return t.model_copy(update={"supports": seen, "taken_up_at": now})
-    return _settle(agenda, agenda.model_copy(update={"threads": [taken(t) for t in agenda.threads]}), now)
+    work = [w.model_copy(update={"seen_at": now}) if w.request_id in work_ids and w.seen_at is None and w.ended_at and w.ended_at <= shown_at else w
+            for w in agenda.work]
+    return _settle(agenda, agenda.model_copy(update={"threads": [taken(t) for t in agenda.threads], "work": work}), now)
 
 
 def refresh(agenda: PrimeAgendaV1, *, regions: Optional[Mapping[str, str]], held: Collection[str], now: datetime,
@@ -401,7 +412,9 @@ def answer(agenda: PrimeAgendaV1, answers: Iterable[AgendaAnswerV1], *, shown_th
         elif a.action == "join":
             items = {x: _bump(i, thread_id=t.thread_id) if i.thread_id == other.thread_id else i for x, i in items.items()}
             agenda = agenda.model_copy(update={"looks": [k.model_copy(update={"thread_id": t.thread_id}) if k.thread_id == other.thread_id else k
-                                                         for k in agenda.looks]})
+                                                         for k in agenda.looks],
+                                               "work": [w.model_copy(update={"thread_id": t.thread_id}) if w.thread_id == other.thread_id else w
+                                                        for w in agenda.work]})
             threads[t.thread_id] = t.model_copy(update={
                 "core_refs": list(dict.fromkeys([*t.core_refs, *other.core_refs])), "item_ids": [*t.item_ids, *other.item_ids],
                 "supports": sorted([*t.supports, *other.supports], key=lambda s: s.added_at), "opened_at": min(t.opened_at, other.opened_at),
@@ -485,6 +498,66 @@ def hear_looks(agenda: PrimeAgendaV1, reports: Iterable[CommissionedLookReportV1
     return _settle(old, agenda.model_copy(update={"looks": list(looks.values()), "items": items}), now)
 
 
+# --- investigations and reviews Prime asks for (issue #5159, step 7b) --------------------------------------------------------------
+
+
+def ask_work(agenda: PrimeAgendaV1, work: AgendaWorkV1, now: datetime) -> tuple[PrimeAgendaV1, Optional[str]]:
+    """Put work Prime asked for on the agenda, before anything is sent. Returns why not, when it is refused. orion-durable-runs also refuses, for what only it
+    knows (four investigations a day, switched off); ``end_work`` keeps that."""
+    if any(w.request_id == work.request_id for w in agenda.work):
+        return agenda, "that request is on the agenda already"
+    if not any(t.thread_id == work.thread_id and t.state != "closed" for t in agenda.threads):
+        return agenda, "that thread is not open any more"
+    under_way = [w for w in agenda.work if w.ask == work.ask and w.state in WORK_OPEN]
+    if work.ask == "investigate" and under_way:
+        return agenda, "another investigation is under way"
+    if any(w.thread_id == work.thread_id for w in under_way):
+        return agenda, "a review of that thread is under way"
+    if work.ask == "investigate":   # the next one of the same thread goes on from the last one that gave an answer
+        before = [w for w in agenda.work if w.ask == "investigate" and w.thread_id == work.thread_id and w.state == "done"]
+        work = work.model_copy(update={"parent_request_id": max(before, key=lambda w: w.asked_at).request_id if before else None})
+    return _settle(agenda, agenda.model_copy(update={"work": [*agenda.work, work]}), now), None
+
+
+def end_work(agenda: PrimeAgendaV1, request_id: str, state: str, reason: str, now: datetime, *, seen: bool = False) -> PrimeAgendaV1:
+    """It was refused, or it failed. Work that has ended stays as it ended. ``seen``: the thought that asked is told now, so no frame tells it again."""
+    work = [w.model_copy(update={"state": state, "reason": reason[:REASON_CAP], "waits_for": None, "ended_at": now, "seen_at": now if seen else None})
+            if w.request_id == request_id and w.state in WORK_OPEN else w for w in agenda.work]
+    return _settle(agenda, agenda.model_copy(update={"work": work}), now)
+
+
+def _with_answer(w: AgendaWorkV1, r: CommissionReportV1, now: datetime) -> AgendaWorkV1:
+    a, end = r.answer, {"state": "done", "waits_for": None, "ended_at": now}
+    if a.kind == "review":
+        return w.model_copy(update={**end, "outcome": a.stance, "words": a.reason})
+    return w.model_copy(update={**end, "outcome": a.verdict, "words": a.claim, **{k: getattr(a, k) for k in (
+        "refs_for", "refs_against", "still_open", "would_be_false_if", "curiosity_question")}})
+
+
+def hear_work(agenda: PrimeAgendaV1, reports: Iterable[CommissionReportV1], unknown: Collection[str], now: datetime) -> PrimeAgendaV1:
+    """What orion-durable-runs said about open work. ``unknown``: ids it has no run for. Only its answer ends work, never time alone: a run ends itself
+    after a day, and one nobody could ask about is still under way."""
+    said, out = {r.request_id: r for r in reports}, agenda
+    for w in agenda.work:
+        r = said.get(w.request_id)
+        if w.state not in WORK_OPEN:
+            continue
+        if r is not None and r.ask == w.ask and r.state == "done":
+            new = _with_answer(w, r, now)
+        elif r is not None and r.ask == w.ask and r.state == "running":
+            new = w.model_copy(update={"state": "running", "waits_for": r.waits_for})
+        elif r is not None:
+            out = end_work(out, w.request_id, "refused" if r.state == "refused" else "failed", r.reason or "it was reported as other work", now)
+            continue
+        elif w.request_id in unknown and (w.state == "running" or now - w.asked_at >= WORK_STARTS_IN):
+            out = end_work(out, w.request_id, "failed", "its run is gone" if w.state == "running" else NEVER_STARTED, now)
+            continue
+        else:
+            continue
+        out = out.model_copy(update={"work": [new if x.request_id == w.request_id else x for x in out.work]})
+    return _settle(agenda, out, now)
+
+
 # --- caps ------------------------------------------------------------------------------------------------------------------------
 
 
@@ -506,7 +579,7 @@ def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str], expire: b
             items[i.item_id] = _bump(i, state="closed", outcome="no_room", closed_at=now, reason=why)
         threads = [_out(t, {i.finding_id for i in gone}, "expired") for t in threads]
 
-    threads = [_judge(t, items, held, now) for t in threads]
+    threads = [_judge(t, items, held, now, agenda.work) for t in threads]
     over = len(threads) - THREADS_MAX
     if over > 0:  # closed ones go first, then the oldest that is not ripe
         first = sorted(threads, key=lambda t: (t.state != "closed", t.state == "ripe", t.opened_at))[:over]
@@ -522,12 +595,14 @@ def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str], expire: b
         dropped["open_items"] = dropped.get("open_items", 0) + over
         no_room(gone, f"the agenda holds {OPEN_ITEMS_MAX} open items")
 
+    # Work under way, and an answer no thought has been shown, keep their thread open.
+    busy = {w.thread_id for w in agenda.work if w.state in WORK_OPEN or (w.state == "done" and w.seen_at is None)}
     kept = []
     for t in threads:
         mine = [items[x] for x in t.item_ids if x in items]
-        alive = any(i.state == "open" for i in mine) or (
+        alive = t.thread_id in busy or any(i.state == "open" for i in mine) or (
             any(i.outcome == "kept" for i in mine) and not (expire and t.due_at is not None and t.due_at <= now))
-        t = _judge(t, items, held, now)
+        t = _judge(t, items, held, now, agenda.work)
         if t.state != "closed" and not alive:
             t = t.model_copy(update={"state": "closed", "closed_at": now, "ripe_reason": None, "ripe_at": None, "as_of": now})
         if t.state != "closed" or now - t.closed_at < CLOSED_KEPT:
@@ -546,8 +621,10 @@ def _tidy(agenda: PrimeAgendaV1, now: datetime, held: Collection[str], expire: b
             forgot = max(x for x in (forgot, ids[-LOOKED_AT_MAX - 1][0]) if x)
         looked[name] = {f: at for at, f in cut("looked_at", ids, LOOKED_AT_MAX)}
     looks = sorted(agenda.looks, key=lambda k: (k.state in ("asked", "admitted"), k.asked_at))
+    work = sorted(agenda.work, key=lambda w: (w.state in WORK_OPEN, w.asked_at))
     return agenda.model_copy(update={
         "threads": kept, "items": [i for i in rows if i.item_id not in lost], "looks": cut("looks", looks, LOOKS_MAX),
+        "work": cut("work", work, WORK_MAX),
         "directions": cut("directions", list(agenda.directions), DIRECTIONS_MAX), "refused": cut("refused", list(agenda.refused), REFUSALS_MAX),
         **looked, "forgot_up_to": forgot, "dropped": dropped})
 
@@ -560,7 +637,7 @@ def _settle(old: PrimeAgendaV1, new: PrimeAgendaV1, now: datetime, held: Collect
 
 
 __all__ = [
-    "AGENDA_DAILY_BUDGET", "CLOSED_KEPT", "ITEM_TTL", "LOOK_BACK", "STEERS", "SUPPORTS_TO_RIPEN", "UNCHECKED_MAY_WAKE_PRIME", "admit",
-    "answer", "commission", "hear_looks", "hunger_grading", "may_join", "new_agenda", "no_support", "pick_agenda_wake", "refresh",
+    "AGENDA_DAILY_BUDGET", "CLOSED_KEPT", "ITEM_TTL", "LOOK_BACK", "STEERS", "SUPPORTS_TO_RIPEN", "UNCHECKED_MAY_WAKE_PRIME", "WORK_OPEN", "WORK_STARTS_IN", "admit",
+    "answer", "ask_work", "commission", "end_work", "hear_looks", "hear_work", "hunger_grading", "may_join", "new_agenda", "no_support", "pick_agenda_wake", "refresh",
     "ripe_threads", "stop_agenda_clocks", "support_count", "support_groups", "take_up", "wake_held_by",
 ]

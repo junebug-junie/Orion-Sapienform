@@ -17,8 +17,8 @@ The body car arc: give Orion a real body they can move and learn from. The desig
 
 - The car has no physical emergency stop latch; stop today is centered sticks or lost RC signal, and Juniper has to decide on hardware. Free roam at speed makes this matter more. Not fixed here: issue #4449.
 - Juniper's label could only land on an RC drive, so a move Orion made could never be marked moved or not moved. This change makes the storage side accept a corrected label; the car side decides which moves a label attaches to: issue #4963.
-- The same gap seen from the witness side: with no labels on Orion's own moves, nothing says whether one of them physically happened. Roam acts here are graded from camera shift, which is still unlabelled: issue #4970.
-- The camera motion witness has no labelled baseline of real frame pairs. The roam grade (camera shift per driven second) has the same weakness until labelled pairs exist: issue #4744.
+- The same gap seen from the witness side: with no labels on Orion's own moves, nothing says whether one of them physically happened. Roam acts here read camera shift, which is still unlabelled, so they close void and are not graded: issue #4970.
+- The camera motion witness has no labelled baseline of real frame pairs. The roam grade (camera shift per driven second) has the same weakness, so no roam is graded until a labelled run sets its number: issue #4744.
 
 ## What this changes
 
@@ -48,7 +48,7 @@ The body car arc: give Orion a real body they can move and learn from. The desig
 
 ## Outcome moved
 
-A roam leaves rows: segments, decisions, places, one experience, and for Orion's own roams a graded act. Before, a roam left nothing.
+A roam leaves rows: segments, decisions, places, one experience, and for Orion's own roams an act. That act closes void, with the measured shift in its note, until a labelled run says how much shift means moved. Before, a roam left nothing.
 
 ## Current architecture
 
@@ -86,6 +86,7 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 - Added field: `labelled_at` on `PhysicalBodyOutcomeV1` (when a label was given), the same text as on the car side (PR #5943).
 - Behavior changed: the `human_label` given last replaces an earlier one, with its `label_by`. Each label has its own timeline entry on the move. A label with no `labelled_at` (an older Pi) counts from the move's own time.
 - Behavior changed: the substrate runtime, the vision council and the causal geometry reader leave out the car's own view (stream `body_car`). The definition of `body_mind_coupling` says so and is re-locked.
+- Behavior changed: causal geometry, the signal adapter and the substrate runtime also leave out stream `orion-body`, the car's retina (19 stored `vision_events` rows, live 2026-12-25). orion-vision-window and the council keep it on purpose, so Orion can look through the car.
 - Behavior changed: `skills.body.roam.v1` op stop no longer reads the Hub first. New `why_code`: `roam_not_heard`.
 - Compatibility notes: `embodied_roam` is additive on a forbid model. The now's readers must run the new code before orion-durable-runs emits the first event. Hub route contract for the verb, for PR #5939: `POST /api/body/roam` in `services/orion-hub/scripts/body_roam_routes.py`, body `{turn_id, op: start|stop|set_intent, intent?, why?, max_seconds?}`, extra keys refused; it finds the live turn, allows only Juniper's turn or a turn with origin `orion`, sends the verb with `metadata.utterance_origin` set to `juniper` or `orion`, and returns the verb's `skill_result`.
 - Compatibility of `labelled_at`: the outcome readers forbid unknown fields, so orion-sql-writer and orion-hub must run this build before the Pi sends its first timed label. The car side leaves the field out of every message that has no label time, so unlabelled moves are not affected. The note at the top of `orion/schemas/physical_body_roam.py` that `PhysicalBodyOutcomeV1` is not changed is now out of date; that shared file was not edited here.
@@ -110,12 +111,23 @@ Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry
 
 **Merge note:** the branch `feat/use-leaves-a-mark` conflicts with this one in `services/orion-sql-writer/app/worker.py` and in `SQL_WRITER_SUBSCRIBE_CHANNELS`. Keep both sides. This branch's worker change is one dispatch branch, two imports and two map lines, and its two channels are appended at the end of the list.
 
-- Added keys: all of `services/orion-body-roam/.env_example` (`BODY_ROAM_PG_DSN`, `BODY_ROAM_PLANNER_ENABLED=true`, `BODY_ROAM_LEARN_ON_ROAM_END=true`, `BODY_ROAM_PLAN_PERIOD_S`, `BODY_ROAM_STEER_TTL_S`, `BODY_ROAM_STATUS_MAX_AGE_S`, `BODY_ROAM_LEARN_DELAY_S`, `BODY_ROAM_PI_URL`, `BODY_ROAM_PI_TIMEOUT_S`, `BODY_ROAM_FRAME_MAX_AGE_MS`, `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, `BODY_ROAM_PERCEPT_STORE_URL`, `BODY_ROAM_PERCEPT_STORE_TOKEN`, `BODY_ROAM_VISION_HOST_URL`, `BODY_ROAM_CAPTION_HOST_URL`, `BODY_ROAM_VISION_TIMEOUT_S`, `BODY_ROAM_CAPTION_TIMEOUT_S`, `BODY_ROAM_CAPTION_PROMPT`, `BODY_ROAM_DETECT_PROMPTS`, `BODY_ROAM_VISION_STREAM_ID`, `BODY_ROAM_KEV_URL`, `BODY_ROAM_KEV_MODEL`, `BODY_ROAM_KEV_TIMEOUT_S`, `BODY_ROAM_PLACE_DISTANCE_THRESHOLD`, `BODY_ROAM_BLOCKED_FREE`, `BODY_ROAM_SLOW_FREE`, `BODY_ROAM_FAST_FREE`, `BODY_ROAM_PORT`).
+- Added keys: all of `services/orion-body-roam/.env_example` (`BODY_ROAM_PG_DSN`, `BODY_ROAM_PLANNER_ENABLED=true`, `BODY_ROAM_LEARN_ON_ROAM_END=true`, `BODY_ROAM_PLAN_PERIOD_S`, `BODY_ROAM_STEER_TTL_S`, `BODY_ROAM_STATUS_MAX_AGE_S`, `BODY_ROAM_LEARN_DELAY_S`, `BODY_ROAM_PI_URL`, `BODY_ROAM_PI_TIMEOUT_S`, `BODY_ROAM_FRAME_MAX_AGE_MS`, `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, `BODY_ROAM_PERCEPT_STORE_URL`, `BODY_ROAM_PERCEPT_STORE_TOKEN`, `BODY_ROAM_VISION_HOST_URL`, `BODY_ROAM_CAPTION_HOST_URL`, `BODY_ROAM_VISION_TIMEOUT_S`, `BODY_ROAM_CAPTION_TIMEOUT_S`, `BODY_ROAM_CAPTION_PROMPT`, `BODY_ROAM_DETECT_PROMPTS`, `BODY_ROAM_KEV_URL`, `BODY_ROAM_KEV_MODEL`, `BODY_ROAM_KEV_TIMEOUT_S`, `BODY_ROAM_PLACE_DISTANCE_THRESHOLD`, `BODY_ROAM_BLOCKED_FREE`, `BODY_ROAM_SLOW_FREE`, `BODY_ROAM_FAST_FREE`, `BODY_ROAM_PORT`).
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: orion-body-roam (new), orion-sql-writer (two list values), orion-substrate-runtime (one list value).
 - local `.env` synced: yes for orion-sql-writer and orion-substrate-runtime. `--check` exits 0: no, for the two reasons above.
 - skipped keys requiring operator action: the password inside `BODY_ROAM_PG_DSN`.
+
+## Orion's first review (2026-12-25), what changed
+
+- No roam is graded until a labelled run sets the shift number (`void:shift_uncalibrated`). Test: `test_no_roam_is_graded_while_the_shift_is_not_calibrated`.
+- A roam cut by a dead car program was already void (`runtime_restart`). Now pinned: `test_a_roam_cut_by_a_dead_program_is_void_also_once_calibrated`.
+- The memory line says early how the roam ended, which stretches were missing, that the car steered itself and how often Kev picked the way, and when place memory was not confirmed saved.
+- One list names the car's view (`CAR_VIEW_STREAM_IDS`), and the planner's stream name is a constant, no longer an env key.
+- `scripts/check_body_roam_ready.py`: one command that says what a half-done deploy lacks. Run live 2026-12-25: `NOT READY`, exit 1.
+- The one-caller test lets the Hub files be absent only while the route file is absent.
+- A subagent reviewed the commit and found three defects: the readiness list lacked orion-cortex-orch and orion-body-roam, a long line lost its ending, and a slow save was called not saved. All three are fixed.
+- Tests after the fixes: orion/embodiment and the roam source 348 passed; orion-body-roam 59 passed, 2 skipped; sql-writer roam files 54 passed, 11 skipped; substrate-runtime perception and street 22 passed; registry tests 484 passed, 36 skipped. Of the skipped ones, the 13 roam tests need a test Postgres, which this run could not start: CI runs them.
 
 ## Tests run
 
@@ -257,10 +269,11 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
 4. The orion-sql-writer and orion-substrate-runtime .env entries are already in. Make services/orion-body-roam/.env from .env_example
    and put the role password in BODY_ROAM_PG_DSN.
 5. Rebuild the now's readers first: orion-thought, orion-hub, orion-mind, orion-prediction.
-6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
+6. Rebuild orion-sql-writer, then orion-cortex-orch and orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
    orion-vision-window, orion-vision-council, orion-signal-gateway and orion-field-digester, so the car's view is left out before the first roam.
    orion-sql-writer and orion-hub must be on this build before the Pi sends a timed label.
 7. Start orion-body-roam on athena.
+   Then: ORION_BUS_URL=<bus> python3 scripts/check_body_roam_ready.py. Exit 0 is ready, anything else is not.
 8. The car side (PR #5943) and the Hub route (PR #5939) deploy on their own.
 ```
 
@@ -271,8 +284,11 @@ UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` sh
 - Severity: high. Concern: Orion cannot reach the verb, because no code sets origin `orion` on a Cortex request and the Hub route is not here. Mitigation: build the route in PR #5939 to the contract above.
 - Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. orion-vision-window, the council, the substrate runtime, the signal gateway and causal geometry leave the car's view out, each by its stream name. A new reader of that channel would have to do the same. Mitigation: a no-broadcast flag on the vision host if another reader appears.
 - Severity: medium. Concern: the bus does not keep order between segments. A segment that is stored after the roam's last one is kept as a row, but it is missing from Orion's memory of the roam and from the act's grade, which are both made once, when the last segment lands. Not fixed. Mitigation: `segments_missing` in the memory says how many were absent at that moment; the stored rows are whole.
+- Severity: medium. Concern: nothing keeps a roam off the house cameras' vision hosts. Every 3 s it sends one detect and one embed to the shared host (first come, first served, one job at a time per GPU) and one caption to the walkway's caption host, whose queue holds 2. The planner has at most one of each waiting, but a job it gave up on still runs. The slowdown is unmeasured. Mitigation: read both hosts' waits in the first roam; `BODY_ROAM_PLANNER_ENABLED=false` takes the load away.
+- Severity: low. Concern: no row says Orion knew a window was open. `body_operator_request` (PR #5939) proves the window; an ask the verb refuses leaves no row in these tables. Mitigation: the `unproven_acts` entry says to ask Orion before reading silence as a choice.
+- Severity: low. Concern: a car that shakes against a wall shifts the picture, so the Pi may not see it as stuck and the fitted table counts the shift. Mitigation: the act is void, the table steers nothing, and the labelled run must hold such drives.
 - Severity: low. Concern: a new vision or planner limit is a guess. If a normal step takes longer than 5 s, the planner looks but never steers, and every row says `frame_too_old`. Mitigation: read `timings_ms` after the first roam and set `BODY_ROAM_STEER_FRAME_MAX_AGE_S` from it.
-- Severity: medium. Concern: every threshold is hand-set (place distance 0.25, blocked 0.15, slow 0.35, fast 0.8, moved at 2 px of shift per driven second), and camera shift is unlabelled (issue #4744, issue #4970). Mitigation: after the first ten roams, read the fitted table and the decision rows and set them from data.
+- Severity: medium. Concern: every threshold is hand-set (place distance 0.25, blocked 0.15, slow 0.35, fast 0.8, and no "moved" number at all yet), and camera shift is unlabelled (issue #4744, issue #4970). Mitigation: after the first ten roams, read the fitted table and the decision rows and set them from data.
 - Severity: medium. Concern: a roam whose last segment never arrives leaves no experience, and its act closes as "no row" only at the horizon. Mitigation: the car side (PR #5943) now stores an ending at its next start after a crash. Still open: a power cut can lose it. Later: a reader pass for roams with no end after an hour.
 - Severity: low. Concern: labels from an older Pi carry no time. Between two of those on one move, going back to the earlier word looks like a replay and is ignored. Mitigation: the car side in PR #5943 stamps each label.
 - Severity: low. Concern: `psycopg2` is not in the world-model image, and the trained car weights are served by nothing. Mitigation: run the trainer with `--segments-json`, and wire the weights only after the gate has passed on real roams.

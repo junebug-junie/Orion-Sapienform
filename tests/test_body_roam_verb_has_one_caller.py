@@ -46,7 +46,8 @@ VERB_FILES = {
     "config/integration/organs.yaml":                   "the unproven_acts reason for actor body.roam names the verb",
     "services/orion-body-roam/README.md":               "doc: the planner never starts a roam, the verb does",
 }
-# Pinned ahead of time: these belong to the Hub change and need not exist or name the verb yet.
+# Pinned ahead of time: these belong to the Hub change (PR #5939). They may be absent only while the route file is:
+# once it exists, both must name the verb.
 MAY_BE_ABSENT = {HUB_ROUTE, "services/orion-hub/README.md"}
 
 
@@ -87,5 +88,6 @@ def test_the_verb_itself_names_its_one_caller():
 
 
 def test_the_pins_name_only_files_that_exist_and_still_match():
-    gone = set(VERB_FILES) - _files_naming(VERB) - MAY_BE_ABSENT
+    allowed = set() if (ROOT / HUB_ROUTE).is_file() else MAY_BE_ABSENT
+    gone = set(VERB_FILES) - _files_naming(VERB) - allowed
     assert not gone, f"{sorted(gone)} no longer name {VERB}: drop them from the pin so it stays exact"

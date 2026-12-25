@@ -33,6 +33,7 @@ def _seg(seq, *, last=None, stuck=0, share=0.8, **over):
 def _dec(n, *, by="kev", chosen="left", outcome="chose", place="p1", new=False, things=("door",)):
     return {"decision_id": f"brd-{n}", "decided_at": (T + timedelta(seconds=3 * n)).isoformat(), "chosen_by": by,
             "chosen": chosen if by == "kev" else None, "outcome": outcome, "place_id": place, "place_is_new": new,
+            "timings_ms": {"save_place": 4.0} if place else {},
             "options": [{"option_id": "left", "things": list(things)}, {"option_id": "hold", "things": []}]}
 
 
@@ -53,11 +54,18 @@ def test_one_event_carries_the_roams_numbers_and_ids():
     assert p["places_new"] == ["p1"] and p["things_seen"] == ["door"] and p["segments_missing"] == 0
     assert p["available_at"] == (T + timedelta(seconds=45)).isoformat()
     # Every clause of the label is one of those numbers or words.
-    assert ev.label == ("I chose to roam for 40 s (find the door); motors on 80% of the time, camera shift 80 px; "
-                        "stuck 1 time, 1 escape; 3 looks, 2 chosen by Kev; 1 new place, 0 known; saw door; ended: time up")
+    assert ev.label == ("I chose to roam for 40 s (find the door); ended: time up; motors on 80% of the time, camera shift 80 px; "
+                        "stuck 1 time, 1 escape; the car steered itself: 3 looks, Kev picked the way 2 times; 1 new place, 0 known; saw door")
     assert len(ev.label) <= LABEL_MAX
     TemporalNowItemV1.model_fields  # the kind is a legal now item kind
     assert "embodied_roam" in get_args(TemporalSourceKind)
+
+
+def test_steers_the_car_refused_are_told_beside_the_choices():
+    refused = [[500, "steer_refused", -4.2], [900, "steer_applied", [0.3, "slow"]], [1500, "steer_refused", 3.4]]
+    ev = S.embodied_roam(_row([_seg(0), _seg(1, last="time_up", events=refused)], [_dec(1), _dec(2), _dec(3)]))
+    assert ev.payload["steers_refused"] == 2
+    assert "3 looks, Kev picked the way 3 times; the car refused 2 steers;" in ev.label
 
 
 def test_the_database_hands_json_text_or_lists_alike():

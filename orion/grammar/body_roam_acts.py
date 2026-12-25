@@ -18,8 +18,12 @@ act and opens nothing here.
 
 Grade of the roam act, from the stored segments only:
 
-* 1 when the camera shift per driven second, over the whole roam, is at least
-  ROAM_MOVED_SHIFT_PER_S. 0 when it is below.
+* censored (``void:shift_uncalibrated``, with the measured rate in the note) while
+  ROAM_MOVED_SHIFT_PER_S is None. No labeled run has said which shift means "moved"
+  (issue #4744), and a car that shakes in place shifts the picture too. The
+  single-move traverse acts are void for the same reason.
+* once it is set: 1 when the camera shift per driven second, over the whole roam,
+  is at least that number, 0 when it is below.
 * censored (a ``void:`` note, not graded) when the roam was cut from outside
   (the remote, a closed window, a lost link, a fault, a blind camera), or the
   motors were on for less than ROAM_MIN_DRIVEN_S.
@@ -54,13 +58,14 @@ STOPPED_BY_ORION = "stopped_by_orion"
 # The longest roam the Pi allows, plus the outbox's slack for the last segment.
 ROAM_HORIZON_SEC = float(ROAM_MAX_SECONDS + 300)
 ROAM_BASIS = ("provisional: the camera shift per driven second over the roam's stored segments is at least "
-              "ROAM_MOVED_SHIFT_PER_S; the horizon is the longest roam (3600 s) plus 300 s for the Pi outbox. "
+              "ROAM_MOVED_SHIFT_PER_S (not set yet: every roam closes void until a labeled run sets it); the horizon is the longest roam (3600 s) plus 300 s for the Pi outbox. "
               "No measured basis yet: no roam had run when this was written (2026-12-25)")
 STOP_HORIZON_SEC = 120.0
 STOP_BASIS = "provisional: the Pi ends the roam on Orion's stop and its last segment says stopped_by_orion"
-# UNVERIFIED until real segments exist. Pixels of camera shift per second of motors on, in the units of
-# orion/embodiment/roam/trace.py. Below this the camera did not see the car move.
-ROAM_MOVED_SHIFT_PER_S = 2.0
+# Pixels of camera shift per second of motors on, in the units of orion/embodiment/roam/trace.py. Below this the
+# camera did not see the car move. None: not calibrated, so no roam is graded. Set it only from a labeled run that
+# also holds wheels-up and held-against-a-wall drives, where the car shakes and does not move (issue #4744).
+ROAM_MOVED_SHIFT_PER_S: Optional[float] = None
 # Less motor time than this is too little to judge.
 ROAM_MIN_DRIVEN_S = 3.0
 # How a roam ends when something outside Orion's choice cut it. Censored, never a 0.
@@ -112,6 +117,9 @@ def roam_act_outcome(segments: Iterable[Mapping[str, Any]], *, ended_reason: Opt
     if measured < ROAM_MIN_DRIVEN_S:
         return _void("shift_not_measured", f"camera shift measured for {measured:.1f} s of {secs:.1f} s driven", at)
     rate = shift / measured
+    if ROAM_MOVED_SHIFT_PER_S is None:
+        return _void("shift_uncalibrated", f"camera shift {rate:.2f} px per driven second over {measured:.1f} s; "
+                     f"no labeled run says yet how much means moved; ended {reason or 'with no reason'}", at)
     moved = rate >= ROAM_MOVED_SHIFT_PER_S
     return ActOutcomeV1(
         value=1.0 if moved else 0.0, observed_at=at, source="resolver",

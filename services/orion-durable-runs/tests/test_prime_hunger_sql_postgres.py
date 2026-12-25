@@ -116,6 +116,48 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
     with_db(run)
 
 
+def test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_the_same_use():
+    """Orion's second review of PR #5924, question 1: one rule for all three (orion/prime/hunger.py), on rows of every sort. A cite that code
+    expanded ends nothing; a cite by any organ does, Understanding's too."""
+    import importlib.util
+
+    from app.relief_store import SURPRISE_SQL
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS
+
+    spec = importlib.util.spec_from_file_location("holdback", REPO_ROOT / "scripts/analysis/prime_picture_holdback.py")
+    report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(report)
+    act = {"dispatch_kind": "act:make", "target_id": "x", "signal_id": "artifact_produced", "surprise_kind": "surprisal"}
+
+    async def run(pool):
+        async with pool.connection() as conn:
+            for name, kind, s, payload in [
+                    ("nobody", "action_outcome", 4.0, act), ("understanding", "action_outcome", 4.1, act), ("prime", "prediction_surprise", 4.2, {}),
+                    ("both", "prediction_surprise", 4.3, {}), ("then_dream", "prediction_surprise", 4.5, {}), ("arc", "prediction_surprise", 4.4, {}), ("dream", "prediction_surprise", BAR, {}),
+                    ("no_kl", "action_outcome", 5.0, {**act, "surprise_kind": "kl"}), ("no_own", "action_outcome", 5.1, {**act, "dispatch_kind": "act:infer", "target_id": "prime"}),
+                    ("no_used", "action_outcome", 5.2, {**act, "signal_id": "output_used"}), ("no_low", "prediction_surprise", 2.0, {}),
+                    ("no_thought", "prime_thought", 5.3, {"surprise_kind": "surprisal"})]:
+                await add_event(conn, name, kind, s, payload)
+            for i, (event_id, organ, ref) in enumerate([
+                    ("understanding", "understanding", "uv_1"), ("prime", "prime", "prime_thought:1"), ("both", "understanding", "uv_1"),
+                    ("both", "prime", "prime_thought:2"), ("arc", "chat", "thought_decision:1|arc:a"), ("dream", "dream", "dream:1"),
+                    ("then_dream", "understanding", "uv_1"), ("then_dream", "dream", "dream:2")]):
+                await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) VALUES (%s, %s, %s, %s, 's', %s)",
+                                   (f"u{i}", event_id, organ, ref, AS_OF + timedelta(minutes=i)))
+            relief = await (await conn.execute(SURPRISE_SQL, {
+                "lo": AS_OF - timedelta(hours=24), "hi": AS_OF, "bar": BAR, "own": ["prime_thought"], "sentinel_road": False,
+                "registered": ["prediction_surprise", "action_outcome"], "outcome_kinds": sorted(OUTCOME_SURPRISAL_KINDS)})).fetchall()
+            [said] = await (await conn.execute(report.hunger_sql(36500))).fetchall()
+        rows, *_ = await hunger(pool)
+        assert sorted(r["surprise_nats"] for r in rows) == sorted(r["surprise_nats"] for r in relief if r["first_used_at"] is None) == [4.0, 4.4]
+        [day] = said["coalesce"]
+        assert len(relief) == day["surprises"] == 7
+        assert {k: day[k] for k in ("prime", "understanding", "only_understanding", "prime_never", "others", "unused")} == {
+            "prime": 1, "understanding": 3, "only_understanding": 1, "prime_never": 2, "others": 1, "unused": 2}
+
+    with_db(run)
+
+
 def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
     """A database without manual_migration_act_surprise_kind_v1.sql: the act reads go on (surprise_kind read as
     NULL), so one missing column never stops the whole chronicle window."""

@@ -8,6 +8,7 @@ from orion.signals.adapters.vision import VisionAdapter
 
 @pytest.mark.parametrize("payload,makes_one", [
     ({"correlation_id": "c1", "inputs": {"stream_id": "body_car"}}, False),
+    ({"correlation_id": "c1", "inputs": {"stream_id": "orion-body", "camera_id": "hermes-c920"}}, False),
     ({"correlation_id": "c1", "inputs": {"stream_id": "cam0"}}, True),
     ({"correlation_id": "c1"}, True),
 ])

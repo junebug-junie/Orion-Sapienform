@@ -59,8 +59,9 @@ async def lifespan(app: FastAPI):
     await bus.connect()
 
     async def save_place(place) -> None:
-        if _store is not None and _store.available:
-            await asyncio.to_thread(_store.save_place, place)
+        if _store is None or not _store.available:
+            raise RuntimeError(f"place store down: {_store.why_down if _store else 'not started'}")  # said in the row
+        await asyncio.to_thread(_store.save_place, place)
 
     async def learn() -> str:
         if _store is None or not _store.available:

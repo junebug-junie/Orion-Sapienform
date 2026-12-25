@@ -111,7 +111,7 @@ def test_one_event_per_ended_roam_with_every_segment_and_decision():
         assert done.payload["free_ahead_mean"] == 0.8  # the trace came back as a list, not as text
         assert done.correlation_id == "corr-r-done" and done.source_table == "embodied_roam_segment"
         assert done.label.startswith("I chose to roam for 40 s (find the door); motors on 75% of the time")
-        assert "3 looks, 2 chosen by Kev" in done.label and done.label.endswith("ended: time up")
+        assert "the car steered itself: 3 looks, Kev picked the way 2 times" in done.label and "ended: time up" in done.label
         hers = by_id["embodied_roam:r-juniper"]
         assert hers.label.startswith("Juniper started a roam of my car") and "the planner stored no looks" in hers.label
         # The same window read again gives the same ids: the store's upsert makes it one row.

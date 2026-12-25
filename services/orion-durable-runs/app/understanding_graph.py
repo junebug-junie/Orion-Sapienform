@@ -1,4 +1,4 @@
-"""``mind.understanding``: one run of Orion's standing picture, and what they expect because of it.
+"""``mind.understanding``: one run of Orion's standing picture, and what they expect because of it. Who reads it: app/understanding_picture.py.
 
 gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> schedule_grade -> expect_menu
        -> resource_request -> resource_wait -> expect -> place_guesses -> finish
@@ -50,6 +50,8 @@ class UnderstandingDeps:
     wake_grader: Callable[[], None] = lambda: None
     lost_texts: Callable[[list[str]], Awaitable[set[str]]] | None = None  # which of these words already lost their record
     expecting: ExpectingDeps | None = None  # None: switched off
+    # (run id, the ids of the events it was shown, what it built). None: Step 1b is off, and nothing is counted as used.
+    note_use: Callable[[str, list[str], UnderstandingRecord], Awaitable[Any]] | None = None
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -182,6 +184,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"], time_up=got.get("time_up") or (), lost_texts=lost,
                 misses=list(shown.misses.values()), wake_line=got.get("wake_line"))
         stored = await deps.persist(state["run_id"], record, answers)
+        if deps.note_use is not None and stored.get("version_id"):
+            await deps.note_use(state["run_id"], [str(e) for e in shown.events.values()], record)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
         felt = got.get("feeling")  # only with AROUSAL_SPELL_UNDERSTANDING_ENABLED

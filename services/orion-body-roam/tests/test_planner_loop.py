@@ -187,7 +187,7 @@ def test_a_step_looks_asks_kev_steers_and_stores_the_decision():
     assert list(opts) == ["left", "ahead", "right", "hold"]
     assert opts["left"].holds_target and opts["left"].things == ["door"] and opts["ahead"].things == ["chair"]
     assert opts["ahead"].novelty == 1.0  # the first view ever
-    assert set(d.timings_ms) == {"fetch", "store", "detect", "caption", "embed", "kev"}
+    assert set(d.timings_ms) == {"fetch", "store", "detect", "caption", "embed", "save_place", "kev"}
     # The detector got its word list plus the intent. Kev got the real state.
     assert rig.world.detect_prompts == [VOCAB + ["find the door"]]
     choice_body = [b for b in rig.world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]][0]
@@ -612,3 +612,19 @@ def test_a_bus_stuck_longer_than_the_steer_limit_still_gets_the_row():
     assert d.outcome == "steer_unconfirmed"
     lost = run(go(0.05))
     assert lost.decisions() == [] and lost.svc.counts == {"decision_not_sent": 1}
+
+
+def test_a_place_that_was_not_stored_leaves_no_save_time_in_the_row():
+    async def down(_place):
+        raise RuntimeError("place store down: no database URL")
+
+    async def go():
+        rig = await started(Rig())
+        rig.svc.planner.deps.save_place = down
+        await rig.svc.tick()
+        return rig
+
+    rig = run(go())
+    (d,) = rig.decisions()
+    assert "save_place" not in d.timings_ms and d.place_is_new is True
+    assert len(rig.steers()) == 1  # it still steers

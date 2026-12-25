@@ -17,6 +17,7 @@ import httpx
 
 from orion.embodiment.roam.options import Detection
 from orion.schemas.physical_body_roam import ROAM_FREE_SECTORS
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 
 
 class StageError(Exception):
@@ -216,7 +217,7 @@ class Clients:
     # ---- the vision hosts
     async def _vision_task(self, base: str, task_type: str, request: dict, timeout: float, what: str) -> dict:
         body = {"task_type": task_type, "request": request,
-                "meta": {"stream_id": self.s.vision_stream_id, "source": self.s.service_name}}
+                "meta": {"stream_id": BODY_CAR_STREAM_ID, "source": self.s.service_name}}
         res = await self._post_json(f"{base.rstrip('/')}/v1/vision/task", body, timeout, what)
         if not isinstance(res, dict) or res.get("ok") is not True:
             err = res.get("error") if isinstance(res, dict) else None

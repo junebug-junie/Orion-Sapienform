@@ -14,9 +14,12 @@ from __future__ import annotations
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
-# What orion-body-roam puts on every vision task (its BODY_ROAM_VISION_STREAM_ID default). The body car is not a
-# fixed camera: its view changes because Orion drove, so readers of the house cameras leave it out.
+# What orion-body-roam puts on every vision task. The body car is not a fixed camera: its view changes because Orion
+# drove, so readers of the house cameras leave it out. A constant and not a setting: each reader compares with it.
 BODY_CAR_STREAM_ID = "body_car"
+# Every name the car's own view travels under. orion-body is the car's retina (frames of a single move, and looks).
+# orion-vision-window and the council keep orion-body on purpose, so Orion can look through the car.
+CAR_VIEW_STREAM_IDS = (BODY_CAR_STREAM_ID, "orion-body")
 
 
 def is_url_like(value: Any) -> bool:

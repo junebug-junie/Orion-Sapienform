@@ -100,7 +100,15 @@ def n_acts(sess) -> int:
     return sess.execute(text("SELECT count(*) FROM grammar_acts")).scalar()
 
 
-def test_an_orion_roam_opens_one_act_and_closes_it_from_every_stored_segment(session):
+def test_an_uncalibrated_roam_closes_void_and_keeps_the_measured_shift(session):
+    store(session, seg("r0", 0, last="time_up"))
+    row = act_row(session, body_roam_acts.build_roam_act("r0").act_id)
+    assert row["closed_at"] is not None
+    assert row["outcome_note"].startswith(body_roam_acts.VOID_NOTE_PREFIX + "shift_uncalibrated camera shift 3.00 px")
+
+
+def test_an_orion_roam_opens_one_act_and_closes_it_from_every_stored_segment(session, monkeypatch):
+    monkeypatch.setattr(body_roam_acts, "ROAM_MOVED_SHIFT_PER_S", 2.0)
     act = body_roam_acts.build_roam_act("r1")
     inserted, done = store(session, seg("r1", 0))
     assert inserted and done == {"opened": [act.act_id], "closed": []}
@@ -127,7 +135,8 @@ def test_a_replay_stores_and_opens_nothing_twice(session):
     assert (n_acts(session), act_row(session, body_roam_acts.build_roam_act("r2").act_id)["closed_at"]) == before
 
 
-def test_wheels_that_spun_with_a_still_picture_grade_zero(session):
+def test_wheels_that_spun_with_a_still_picture_grade_zero(session, monkeypatch):
+    monkeypatch.setattr(body_roam_acts, "ROAM_MOVED_SHIFT_PER_S", 2.0)
     store(session, seg("r3", 0, last="stuck", trace=STILL))
     row = act_row(session, body_roam_acts.build_roam_act("r3").act_id)
     assert row["outcome_value"] == 0.0 and "below 2" in row["outcome_note"]

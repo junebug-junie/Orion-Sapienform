@@ -746,10 +746,7 @@ def test_settings_ship_on_with_the_spec_defaults(monkeypatch):
 
 def test_rehearse_seed_from_last_turn_only():
     """Issue #4598: rehearse keeps Juniper's last turn and does not take the open-promise list."""
-    import inspect
-
     s = seeds()
-    assert "promises" not in inspect.signature(s.rehearse_seeds).parameters
     out = s.rehearse_seeds(
         {"correlation_id": "c9", "created_at": NOW, "prompt": "did the mail come?"},
         spent_refs=set(),
@@ -769,41 +766,66 @@ def test_rehearse_seed_from_last_turn_only():
     assert s.rehearse_seeds({"correlation_id": "", "prompt": "hi"}, spent_refs=set()) == []
 
 
-def test_rehearse_reader_does_not_load_open_promises(monkeypatch):
-    """The quiet-stretch reader must not call fetch_promise_view (issue #4598)."""
-    r = rev()
+def _rehearse_with_open_promise(monkeypatch, last_turn_rows):
+    """Run the live reader with a database where a promise is open. Returns (seeds, every SQL it ran).
+
+    Faked at the engines, below every loader: a promise read fails these tests whichever function makes it."""
+    from contextlib import nullcontext
+
+    from app import store
+    from orion.grammar import promise_view
+
+    r, s = rev(), seeds()
     monkeypatch.setattr(r.settings, "reverie_rehearse_enabled", True)
+    ran: list[str] = []
 
-    def boom(*_a, **_k):
-        raise AssertionError("rehearse must not load open promises")
+    class Result(list):
+        def mappings(self):
+            return self
 
-    monkeypatch.setattr("orion.grammar.promise_view.fetch_promise_view", boom)
-    monkeypatch.setattr(
-        "app.store.load_rehearse_last_turn",
-        lambda: {"correlation_id": "c1", "prompt": "hi", "created_at": NOW},
-    )
-    out = asyncio.run(r.rehearse_reader(set()))
-    assert len(out) == 1 and out[0].refs == ["chat_turn:c1"]
-    assert "Open promise" not in out[0].material
-    import inspect
+        def all(self):
+            return list(self)
 
-    assert "fetch_promise_view" not in inspect.getsource(r.rehearse_reader)
+        def first(self):
+            return self[0] if self else None
+
+    class Conn:
+        def execute(self, sql, params=None):
+            q = str(sql)
+            ran.append(q)
+            if "harness_turn_trace" in q and "promises_made" in q:
+                return Result([{"correlation_id": "t1", "made": [{"quote": "I'll dig the walkway miss", "offer": False}]}])
+            if "grammar_acts" in q:
+                return Result([{"act_id": "act_1", "test_before": "harness_turn_trace:t1#promises_made[0]",
+                                "opened_at": NOW}])
+            return Result(last_turn_rows if q == s.REHEARSE_LAST_TURN_SQL else [])
+
+    class Engine:
+        def connect(self):
+            return nullcontext(Conn())
+
+        begin = connect
+
+    monkeypatch.setattr(store, "_get_engine", lambda: Engine())
+    monkeypatch.setattr(promise_view, "_engine", lambda: Engine())
+    return asyncio.run(r.rehearse_reader(set())), ran
+
+
+def test_rehearse_reader_reads_only_her_last_turn(monkeypatch):
+    """Issue #4598: with a promise open, the reader runs one query (her last turn) and shows nothing else."""
+    s = seeds()
+    out, ran = _rehearse_with_open_promise(
+        monkeypatch, [{"correlation_id": "c1", "prompt": "hi", "created_at": NOW}])
+    assert ran == [s.REHEARSE_LAST_TURN_SQL]
+    assert [x.refs for x in out] == [["chat_turn:c1"]] and out[0].thread_key == "rehearse:chat_turn:c1"
+    assert "walkway" not in out[0].material
 
 
 def test_rehearse_reader_empty_without_last_turn_even_if_promises_exist(monkeypatch):
-    """Promises alone used to mint a rehearse seed. After the narrow they must not."""
-    from types import SimpleNamespace
-
-    r = rev()
-    monkeypatch.setattr(r.settings, "reverie_rehearse_enabled", True)
-    monkeypatch.setattr("app.store.load_rehearse_last_turn", lambda: None)
-    monkeypatch.setattr(
-        "orion.grammar.promise_view.fetch_promise_view",
-        lambda *_a, **_k: SimpleNamespace(
-            open_promises=[SimpleNamespace(id="act_1", quote="I'll dig the walkway miss")]
-        ),
-    )
-    assert asyncio.run(r.rehearse_reader(set())) == []
+    """A promise alone used to mint a rehearse seed. After the narrow it must not."""
+    s = seeds()
+    out, ran = _rehearse_with_open_promise(monkeypatch, [])
+    assert out == [] and ran == [s.REHEARSE_LAST_TURN_SQL]
 
 
 def test_body_change_seed_uses_sha_and_paths_only():

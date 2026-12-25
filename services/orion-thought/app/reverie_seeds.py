@@ -431,8 +431,8 @@ def far_memory_seed(
 
 # --- rehearse (Patch 2) ----------------------------------------------------------------------------
 # Juniper's last turn, in a quiet stretch (she has already been away for the idle gate). NOT arrival
-# timing: Patch 0 found hour-of-week prediction is chance. Open promises stay on the owed-intent lane
-# (issue #4598, Juniper 2026-12-25): rehearse does not load them.
+# timing: Patch 0 found hour-of-week prediction is chance. Open promises are not loaded (issue #4598,
+# Juniper 2026-12-25). Prime may take one on (orion/prime/handback.py); not every promise gets that.
 
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE  # noqa: E402 -- after stdlib imports above
 

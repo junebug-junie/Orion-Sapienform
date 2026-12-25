@@ -1,6 +1,6 @@
 ## Why this exists
 
-In a quiet stretch, a rehearse daydream used to mix two things: Juniper's last chat turn, and the list of promises Orion still owes. Those promises already have their own check-in path, so the same owed item could be asked again from a second direction. Juniper chose to keep the last turn and drop the promise list.
+In a quiet stretch, a rehearse daydream used to mix two things: Juniper's last chat turn, and the list of promises Orion still owes. Prime also opens a concern for the promises a turn makes and can carry them out, so the same promise was worked on from two directions. All 8 live rehearse questions that named a promise were about one Prime also took on: 7 after Prime's try had closed, 1 before it began. What is lost is a second look at whether a promise was really kept. Juniper chose to keep the last turn and drop the promise list.
 
 ## The broader arc
 
@@ -30,21 +30,22 @@ When a quiet-stretch rehearse runs, Orion is shown Juniper's last turn only. Ope
 - It does not invent a new self-question family, and it does not recode body-change.
 - It does not add a disagreement detector for contradiction.
 - It is not verified on the running thought service. That needs a merge and a deploy Juniper has not been asked for.
+- It does not stop a promise thread that is already open. If its dig says continue, the next question still uses the stored promise text.
 
 ## Summary
 
 - `rehearse_seeds` takes Juniper's last turn only. The promises argument is gone.
-- `rehearse_reader` loads the last turn and does not call `fetch_promise_view`.
-- Tests fail if the old mix returns: leftover promises argument, a promise load, or a promises-only seed.
+- `rehearse_reader` runs one query, her last turn.
+- Tests run the reader against a fake database with a promise open. They fail if a promise read comes back through either database engine, whichever function makes it.
 - Design spec, thought README, `.env_example` comment, and `SEED_WORDS` now say last turn only.
 
 ## Outcome moved
 
-Rehearse no longer doubles the owed-intent / open-promises lane. The quiet-stretch seed is Juniper's last turn.
+Rehearse no longer asks about promises Prime may already be carrying out. The quiet-stretch seed is Juniper's last turn.
 
 ## Current architecture
 
-`rehearse_reader` loaded Juniper's last turn and `fetch_promise_view`. `rehearse_seeds` built one seed from either or both. Motor turns already get an open-promises cue from the same promise view.
+`rehearse_reader` loaded Juniper's last turn and `fetch_promise_view`. `rehearse_seeds` built one seed from either or both. Prime opens a concern for the promises a turn made (`orion/prime/handback.py`) and can take it on (`orion/prime/intention_sources/turn_promise.py`), which writes a `prime` / `make` act and a reply. The stance cue (`THOUGHT_OPEN_PROMISES_CUE_ENABLED`) is off, and motor turns are never shown the open-promise list. An earlier version of this report said they were.
 
 ## Architecture touched
 
@@ -83,12 +84,10 @@ orion-thought reverie seeds and reader. No bus, schema, or env key change.
 cd services/orion-thought && PYTHONPATH=<worktree> DATABASE_URL= pytest tests evals -q
 777 passed, 36 skipped
 
-Before the code change, the three new tests failed on the old mix:
-- leftover promises argument
-- fetch_promise_view raised in the reader
-- promises alone minted a seed
-
-A temporary restore of the promise load made test_rehearse_reader_does_not_load_open_promises fail again.
+On 2026-12-25 the two reader tests were rewritten to run against a fake database with a promise open.
+With the promise load put back by hand, both failed:
+- test_rehearse_reader_reads_only_her_last_turn (extra SQL ran)
+- test_rehearse_reader_empty_without_last_turn_even_if_promises_exist (a seed came from the promise)
 ```
 
 ## Evals run
@@ -112,6 +111,13 @@ Not run. No deploy. Live path UNVERIFIED.
   - Fix: tests now assert `SEED_WORDS["rehearse"] == "Juniper's last turn"` and `"Juniper's last turn is below"` in the material.
   - Evidence: `test_reverie_questions.py` 68 passed after the pin.
 
+- Finding (Orion's first review): the report named an owed-promise path that is off, and the reader test checked source text.
+  - Fix: the path is now named (Prime's concerns), and the tests check the SQL the reader runs.
+  - Evidence: both tests fail when the promise load is put back.
+- Finding (code review subagent, by hand because the skill was not available to it): the new words said Prime covers every promise, and hid that most overlaps came after Prime's try had closed.
+  - Fix: both are now stated here, in the spec and in the code comment.
+  - Evidence: `grammar_acts`, `prime` / `make` rows matched by `turn_concern_id`.
+
 ## Restart required
 
 ```text
@@ -123,6 +129,9 @@ No restart in this pull request. After merge, thought needs the normal rebuild f
 - Severity: low
 - Concern: live rehearse still uses the old mix until thought is rebuilt.
 - Mitigation: UNVERIFIED until deploy. Flag `ORION_REVERIE_REHEARSE_ENABLED` is unchanged.
+- Concern: some promises lose their only later look. Of 61 promise acts, 28 have no Prime take-on on their turn's concern, and 4 of those 28 ended not kept. Rehearse no longer shows them. Juniper chose this narrow; the count is here so she can see its price.
+- Concern: a very short last turn is thin material ("wassup" gave a weak question on 2026-12-22). There is no length floor.
+- Concern: up to 3 promise threads are still open from before. One that is dug and says continue can ask again from its stored promise text.
 - Issues opened: none
 - Issues closed: none until merge. This PR body says Fixes #4598.
 

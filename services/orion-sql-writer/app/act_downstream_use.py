@@ -90,6 +90,8 @@ ARC_SOURCE_TABLES = (
     "retro_watch_look",
     # Body car Phase 4: consequential drives and now-worthy body events bind to arcs as context.
     "embodied_action", "embodied_body_event",
+    # Free roam (spec 2026-12-25): one ended roam binds to arcs as context. Its ref is the roam id.
+    "embodied_roam_segment",
 )
 
 # Families with an explicit (non-direct) join path. Any other actor links only through a

@@ -29,6 +29,7 @@ from typing import Any, Callable, Iterable, Mapping
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
+from orion.embodiment.roam.experience import roam_label, roam_summary
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
@@ -2526,6 +2527,26 @@ def embodied_action(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     )
 
 
+def embodied_roam(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One ended free roam of the car (spec 2026-12-25). The row is the roam's last segment with every stored
+    segment and planner decision of that roam beside it. Ordered by stored_at (AVAILABLE_AT_KINDS).
+    The label and payload are counts and words from those rows. A roam with no stored decision says so."""
+    segments, decisions = _json(row.get("segments")), _json(row.get("decisions"))
+    summary = roam_summary(segments if isinstance(segments, list) else [],
+                           decisions if isinstance(decisions, list) else [])
+    if summary is None or not summary.get("roam_id"):
+        return None
+    body = "orion-body"  # the one car; embodied_roam_segment has no body column
+    return _event(
+        kind="embodied_roam", table="embodied_roam_segment", ref=summary["roam_id"],
+        at=_not_after_stored(summary.get("started_at") or summary.get("ended_at"), row.get("stored_at")),
+        ended=_not_after_stored(summary.get("ended_at"), row.get("stored_at")), tz_name=tz_name,
+        related_refs=[f"body:{body}"], correlation_id=summary.get("correlation_id") or None,
+        label=clip(roam_label(summary)), verdict=str(summary.get("ended_reason") or "no_end_recorded"),
+        payload={**summary, "body_id": body, **_available_payload(row.get("stored_at"))},
+    )
+
+
 def _fault_code(v: Any) -> int | None:
     """session_open_fault as an int (int, '3' or '0x03'); None when absent or unreadable."""
     if v is None or isinstance(v, bool):
@@ -2683,6 +2704,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "replica_thought": replica_thought,
     "embodied_action": embodied_action,
     "embodied_body_event": embodied_body_event,
+    "embodied_roam": embodied_roam,
     "body_change_review": body_change_review,
     "orion_want": orion_want,
     "rest_transition": rest_transition,

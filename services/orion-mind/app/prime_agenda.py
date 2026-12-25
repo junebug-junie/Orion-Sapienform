@@ -325,7 +325,6 @@ class AgendaSide:
             back = now - LOOK_BACK
             (found, regions, reports, err), held, misses = await asyncio.gather(
                 self._read_findings(min(self.agenda.read_up_to or back, back)), self._read_held(), self._read_misses(back))
-            found += misses
             if err:
                 logger.warning("prime_findings_unread err=%s read=%d", err, len(found))
             else:
@@ -334,9 +333,12 @@ class AgendaSide:
             before = self.agenda
             # A kept thread outlives the 72 h that are read, so what is known about a chain on the agenda is kept.
             self._closed_chains &= {i.chain_id for i in before.items}
-            self._closed_chains |= {f.chain_id for f in found if f.chain_closed and f.chain_id}
+            self._closed_chains |= {f.chain_id for f in (*found, *misses) if f.chain_closed and f.chain_id}
             # A page that came is used, also when a later one did not: the next read starts 72 h back again.
-            self.agenda = hear_looks(admit(before, found, held=held, now=at, ttl=self._agenda_ttl()), reports, at)
+            self.agenda = hear_looks(admit(before, [*found, *misses], held=held, now=at, ttl=self._agenda_ttl()), reports, at)
+            # Up to where the explorers were read. A miss is newer than what they could not be asked about, and must not hide it.
+            read = max((x for x in (before.read_up_to, *(f.found_at for f in found)) if x), default=None)
+            self.agenda = self.agenda.model_copy(update={"read_up_to": read})
             if self.agenda.items_opened != before.items_opened:
                 logger.info("prime_agenda_admitted new=%d read=%d threads=%d ripe=%d", self.agenda.items_opened - before.items_opened, len(found),
                             len(self.agenda.threads), len(ripe_threads(self.agenda)))

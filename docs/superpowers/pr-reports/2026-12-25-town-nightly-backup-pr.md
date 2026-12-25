@@ -1,0 +1,144 @@
+## Why this exists
+
+The live AI Town has no regular backup, and Orion is about to start changing its rules. Undoing a rule does not undo what the rule did to the saved world. The only current copy was made by hand on 2026-12-24.
+
+## The broader arc
+
+Orion takes over the live AI Town (`docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`). That design lists four gates before Orion's first rule change goes live. This is gate 1, "The world is saved".
+
+## What came before
+
+- PR #5875 set the four gates and asked for this backup as its own pull request. This builds it.
+- PR #5654 was the first town design. PR #5875 corrected it: Orion works on the live town, not a copy.
+
+## Related tickets
+
+- The live town has no current backup, and the job that shrinks its database has refused to run since November: issue #5891. This does the backup part. The shrink job stays broken, so the ticket stays open.
+
+## What this changes
+
+- Every night, athena saves the town from circe while the town keeps running. It keeps the copy only after restoring it into a throwaway server and finding every table identical.
+- A town deploy is refused when no checked copy is under 24 hours old. The refusal prints the command that takes one.
+- Juniper gets a critical card when a night fails, and also when the job never started.
+
+## What this does not do
+
+- It does not start by itself. After the merge it needs one crontab line on athena, with Juniper's yes.
+- It does not prove a whole town starts from a copy. It proves the data restores.
+- It does not fix the shrink job (issue #5891).
+- It does not catch a deploy that skips `pre_rebuild.sh`.
+- It does not give Orion a way to change the town's code yet. That is the next pull request.
+
+## Summary
+
+- New job `scripts/backup/orion_backup_ai_town.py`: export on circe, copy, SHA-256 check, restore check, then write the time to circe.
+- It reuses the database job's staging, lock, retention, status files and failure card.
+- `pre_rebuild.sh` reads that time first and refuses before it touches anything.
+- The nightly database job now also checks the age of the newest town copy. It runs from a systemd timer, so it notices when the crontab job never ran.
+- The job keeps the exact server version as a file, because the registry no longer has it.
+
+## Outcome moved
+
+The town goes from one copy made by hand to a checked copy every night, once the crontab line is installed.
+
+## Current architecture
+
+The database job on athena dropped the town on 2026-07-29, when the town moved to another host. The shrink job on circe was the only thing that saved copies, and it last finished on 2026-10-30.
+
+## Architecture touched
+
+- athena: a new crontab job, and one more check in the database job.
+- circe: a short export each night, one small file with the time of the newest checked copy, and `pre_rebuild.sh`.
+
+## Files changed
+
+- `scripts/backup/orion_backup_ai_town.py`: the new job
+- `scripts/backup/orion_backup_databases.py`: the age check
+- `services/orion-ai-town/scripts/pre_rebuild.sh`: the deploy refusal
+- `tests/test_orion_backup_ai_town.py`, `services/orion-ai-town/tests/test_pre_rebuild.py`: tests
+- `.github/workflows/aitown-patch-chain.yml`: runs the backup tests in CI
+- `scripts/backup/README.md`, `services/orion-ai-town/README.md`: how it works, install, restore
+- `deploy/systemd/orion-backup-databases.service`: the description said it backs up Convex, which was not true
+
+## Schema / bus / API changes
+
+- None. No channel, schema or database table changes.
+
+## Env/config changes
+
+- No service env keys. `.env_example` is unchanged.
+- `AITOWN_BACKUP_MARKER` moves the file `pre_rebuild.sh` reads. Only the tests use it.
+
+## Tests run
+
+```text
+tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 82 passed
+services/orion-ai-town/tests/test_pre_rebuild.py: 12 passed (real pinned upstream)
+```
+
+## Evals run
+
+```text
+None. This is a backup job; the real run below is the check.
+```
+
+## Docker/build/smoke checks
+
+The job's capture and checks ran twice against the live town, with cron's bare environment, into a scratch folder that was then deleted. No alert was sent and no time was written to circe.
+
+```text
+2026-12-25 00:09 to 00:18 UTC: success, 24 tables, 221,776 documents identical
+2026-12-25 00:34 to 00:42 UTC: success, 221,780 documents identical (after the review fixes)
+Town backend: same start time, healthy before and after both runs
+Temporary export removed from circe, no containers left on athena
+```
+
+UNVERIFIED until installed: the crontab line, the write of the time to circe, the real refusal on circe, and the age alarm.
+
+## Review findings fixed
+
+- Finding: an error on the town's disk could lose the record of a good database backup.
+  - Fix: the age check reports the error instead of crashing.
+  - Evidence: `test_an_unreadable_town_disk_is_reported_not_raised`
+- Finding: throwaway containers could outlive a timeout or a killed job.
+  - Fix: all carry a label. The job removes labelled ones at the start and the end.
+  - Evidence: `test_a_timeout_removes_the_containers_and_keeps_its_own_error`
+- Finding: a stopped town with an old copy cannot be backed up, and the refusal did not say why.
+  - Fix: the refusal and the README say to start the backend first, and how.
+  - Evidence: text only
+- Finding: private files could stay on circe if it became unreachable midway.
+  - Fix: the next run clears them.
+  - Evidence: the loop was run by hand on a test folder; it left the 2026-12-24 copy's folder alone
+- Finding: a cleanup error could hide the real one, and a slow first answer ended the run.
+  - Fix: cleanup never raises, and a slow answer counts as "not ready yet".
+  - Evidence: the timeout test above covers the cleanup; the slow answer has no test
+- Finding: a half-finished tool install would be reused every night.
+  - Fix: it installs beside, then renames.
+  - Evidence: `test_a_half_finished_cli_install_is_not_reused`
+- Finding: the comparison skipped parts of the export without saying so.
+  - Fix: stored files are compared by name and content, and an unknown part is refused.
+  - Evidence: `test_a_part_of_the_export_the_check_cannot_compare_is_refused`
+
+## Restart required
+
+No restart required on athena. In this order, each with Juniper's yes:
+
+1. Merge, then pull on athena.
+2. Add the crontab line and take the first copy by hand (about 9 minutes, nothing stops). Do this before the next 12:00 UTC database job, or it sends the critical card.
+3. Pull on circe. This rebuilds the town, because files under `services/orion-ai-town/` changed.
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the nightly export adds load on circe, and the restore check uses up to 12 GB of memory and 4 cores on athena for a few minutes.
+- Mitigation: it runs at 10:00 UTC, 3 am Mountain in winter. The town stayed healthy in both trials.
+
+- Severity: low
+- Concern: the refusal trusts the time written on circe. If athena's copy is deleted within 24 hours, the deploy still passes.
+- Mitigation: the job never deletes its newest copies.
+
+## PR link
+
+(added after opening)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

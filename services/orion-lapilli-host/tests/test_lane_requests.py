@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import functools
 import importlib.util
+import os
 import json
 import sys
 from pathlib import Path
@@ -69,7 +70,8 @@ def case(name: str):
     cases, skipped = _built()
     if name not in cases:
         if skipped:
-            pytest.skip(f"a caller's service needs a package this Python lacks: {'; '.join(skipped)}")
+            # In CI a caller that cannot be imported is a failure, not a skip.
+            (pytest.fail if os.environ.get("CI") else pytest.skip)(f"a caller's service needs a package this Python lacks: {'; '.join(skipped)}")
         pytest.fail(f"{name} was not built")
     return cases[name]
 
@@ -77,7 +79,7 @@ def case(name: str):
 def test_the_name_list_is_the_built_list():
     cases, skipped = _built()
     assert set(cases) <= set(NAMES)
-    if not skipped:
+    if not skipped or os.environ.get("CI"):
         assert set(cases) == set(NAMES)
 
 

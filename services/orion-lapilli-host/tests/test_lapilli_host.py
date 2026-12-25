@@ -137,6 +137,19 @@ def test_up_refuses_a_config_that_does_not_exist(run_wrapper):
     assert done.returncode == 1 and "No such config" in done.stderr and calls == []
 
 
+@pytest.mark.parametrize("where", [".env", "services/orion-lapilli-host/.env"])
+@pytest.mark.parametrize("key", ["LAPILLI_PROFILE", "LAPILLI_CONFIG"])
+def test_up_refuses_a_leftover_switch_in_an_env_file(run_wrapper, tmp_path, where, key):
+    (tmp_path / where).write_text(f"PROJECT=orion\n{key}=old\n")
+    done, calls = run_wrapper(LAPILLI, "up", "-d", LAPILLI_PROFILE="tinfield-1-q4kxl-lapilli-2xv100-hecate")
+    assert done.returncode == 1 and key in done.stderr and calls == []
+
+
+def test_up_says_which_profile_it_announces(run_wrapper):
+    assert "the test profile, which gets none of the work" in run_wrapper(LAPILLI, "up", "-d")[0].stdout
+    assert "Announcing: some-profile" in run_wrapper(LAPILLI, "up", "-d", LAPILLI_PROFILE="some-profile")[0].stdout
+
+
 def test_env_file_never_names_the_config_switch():
     # safe_docker_build.sh drops a shell variable that .env also names, so run A would silently become run B.
     lines = (SERVICE / ".env_example").read_text().splitlines()

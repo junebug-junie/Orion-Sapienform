@@ -22,7 +22,7 @@ def replay():
 
 def run(replay, tmp_path, monkeypatch, answer):
     case = replay.lane_requests.LaneCase(
-        name="one", route="agent", payload={"messages": []}, good="{}",
+        name="one", route="agent", payload={"messages": [], "chat_template_kwargs": {"enable_thinking": False}}, good="{}",
         check=lambda text, raw=None: [] if text.startswith("{") else ["not JSON"])
     monkeypatch.setattr(replay.lane_requests, "build_cases", lambda skipped=None: [case])
 
@@ -50,3 +50,10 @@ def test_unusable_cut_and_refused_answers_fail(replay, tmp_path, monkeypatch):
     for answer, words in ((lambda: reply("hello"), "not JSON"), (lambda: reply("{}", "length"), "cut off"), (refused, "http 400")):
         code, rows = run(replay, tmp_path, monkeypatch, answer)
         assert code == 1 and all(words in " ".join(r["problems"]) for r in rows)
+
+
+def test_a_thought_where_thinking_was_off_is_a_problem(replay, tmp_path, monkeypatch):
+    thinking = reply("{}")
+    thinking["choices"][0]["message"]["reasoning_content"] = "hmm"
+    code, rows = run(replay, tmp_path, monkeypatch, lambda: thinking)
+    assert code == 1 and "thinking was off" in rows[0]["problems"][0]

@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
-pytest.importorskip("fastapi")
+if not os.environ.get("CI"):   # in CI a missing package is a failure, not a skip
+    pytest.importorskip("fastapi")
 SERVICE = Path(__file__).resolve().parents[1]
 # serve/prompt.py of engine commit 255981e, the 400 for a request that does not fit
 TOO_LONG = ("request exceeds the context window: prompt (185901 tokens) + max tokens (16384) exceeds the context (200000); requests are "

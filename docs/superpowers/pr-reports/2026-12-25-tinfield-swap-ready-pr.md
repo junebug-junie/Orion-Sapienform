@@ -91,7 +91,7 @@ GPU pool, LLM gateway, route view, the final thinking judge, the shared context-
 ## Tests run
 
 ```text
-orion/gpu_pool + orion-lapilli-host     1270 passed, 8 skipped (Lapilli alone after the review fixes: 236 passed, 8 skipped)
+orion/gpu_pool + orion-lapilli-host     1270 passed, 8 skipped (Lapilli alone after Orion's second review: 242 passed, 8 skipped; the 8 are prose answers in the cut-JSON test)
 orion-gpu-pool                          291 passed, 17 skipped
 orion-llm-gateway                       791 passed
 orion-thought                           743 passed, 36 skipped
@@ -112,6 +112,9 @@ Undoing the "running work keeps its model" fix makes its new test fail.
 services/orion-lapilli-host/evals/lane_requests.py     37 of 37 request kinds accepted (offline)
 services/orion-lapilli-host/evals/claude_requests.py   12 of 12 run kinds finished (offline, scripted model)
 services/orion-lapilli-host/evals/run_lane_replay.py   NOT RUN: needs both models live
+json_object on today's fast lane (llama.cpp, live, made-up requests, 4 calls each way):
+  town_forecast     4 of 4 usable with it, 4 of 4 without
+  journal.compose   4 of 4 usable with it, 4 of 4 without; only without it some came wrapped in other text
 ```
 
 ## Docker/build/smoke checks
@@ -148,6 +151,9 @@ Nothing yet. A pull on athena rebuilds the services that use the changed files, 
 - Severity: medium
 - Concern: Tinfield's real answers on Orion's steps are untested.
 - Mitigation: the README lists what must be seen live before anyone accepts it. That includes an answered Orion tool call and a resumed session (Orion's review). The runner for those two is not written yet.
+- Severity: low
+- Concern: `llm_call_usage` does not name the engine, and for Claude Code calls its model column is the name that was asked for.
+- Mitigation: `gpu_pool_events` has a `discovery_confirmed` row with the profile name at each engine change, so the time tells which engine answered. Debug-lane calls have the route `operator_agent_deep`. A column on the usage row is a separate change.
 - Severity: low
 - Concern: that a request went out as JSON shows only in the gateway's log, which Orion can not query (issue #5589 is about storing it).
 - Mitigation: whoever deploys posts the counts from that log on this pull request.

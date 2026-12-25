@@ -42,9 +42,12 @@ def ask(lane: Any, case: lane_requests.LaneCase) -> dict[str, Any]:
     problems = case.check(text, reply)
     if choice.get("finish_reason") == "length":
         problems = [*problems, "cut off at max_tokens"]
+    thought = len(message.get("reasoning_content") or message.get("reasoning") or "")
+    if thought and (case.payload.get("chat_template_kwargs") or {}).get("enable_thinking") is False:
+        problems = [*problems, "thought although thinking was off"]
     return {**row, "sec": round(time.monotonic() - started, 1), "finish": choice.get("finish_reason"),
             "tokens": (reply.get("usage") or {}).get("completion_tokens"),
-            "thought_chars": len(message.get("reasoning_content") or message.get("reasoning") or ""),
+            "thought_chars": thought,
             "problems": problems, "text": text}
 
 

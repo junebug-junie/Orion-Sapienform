@@ -62,6 +62,10 @@ it on both models and compare.
 2. One real curiosity run, one reading, one letter and one Deep Thinker chat, each finished and read by a person.
 3. One turn shaped like Orion's own: it calls one of Orion's MCP tools, gets the answer and uses it. Then that session is
    stopped and picked up again with `--resume`, and still knows what the tool said. No runner does this yet.
+4. One turn that opens a picture. Neither this pack nor the 27B can see, so Orion must say they could not see it and
+   must not describe it.
+5. The replay's rows for thinking: no thought where a request said off, some where it said on, and the time of the slowest
+   thinking judge.
 
 Whoever does the swap runs them in the debug lane and posts the results, failures included, on the pull request or in
 `docs/bench/`.

@@ -5,8 +5,9 @@ A thought that asks does not wait. The order of the steps is what keeps a look f
 
 1. The look is saved in Redis (``orion:prime:looks``) before anything is sent. If it can not be saved, it is not asked.
 2. Its act is opened, and one background task sends it through cortex (orion/prime/look_verb.py) and waits.
-3. The tick takes in what came back: it saves the end, closes the act, and gives a real answer to orion-durable-runs, which keeps it as an
-   experience of the camera organ. The next thought is shown it first.
+3. The tick takes in what came back: it saves the end, gives a real answer to orion-durable-runs, which keeps it as an experience of the camera
+   organ, and closes the act. The act stays open until the answer is stored or its last try failed (about two hours), so it can never say "failed"
+   beside an experience that exists. The next thought is shown the answer first.
 
 Nothing of step 3 happens before the end is saved. A save that fails is tried again next tick, so what is stored, what the act says and what
 Prime is told can not differ after a restart. The loop is called for an answer when a thought can be shown it: once it is stored, or once it
@@ -60,6 +61,9 @@ class LookSide:
 
     def _look_timeout(self) -> float:
         return float(getattr(self.s, "PRIME_LOOK_TIMEOUT_SEC", 90.0))
+
+    def _look_horizon(self) -> float:
+        return lk.horizon_sec(self._look_timeout(), HORIZON_EXTRA_SEC)
 
     # --- saved ------------------------------------------------------------------------------------------------------------------
     async def _load_looks(self) -> bool:
@@ -144,7 +148,7 @@ class LookSide:
         return lk.pool_refusal(await fetch_pool_state(self.bus, source=str(self.s.SERVICE_NAME)))
 
     def _look_act(self, look: lk.PrimeLookV1) -> Any:
-        return lk.look_act(look, horizon_sec=self._look_timeout() + HORIZON_EXTRA_SEC)
+        return lk.look_act(look, horizon_sec=self._look_horizon())
 
     async def _look_send(self, move: lk.LookMoveV1, *, thought_id: str, thought_act_id: str, added: Sequence[str]) -> Optional[str]:
         """Save it, open its act, send it. Returns at once: why it was not sent, or None."""
@@ -217,7 +221,7 @@ class LookSide:
         due = next((k for k in self.looks.looks if lk.store_due(k, now)), None)     # one a tick: each may wait LOOK_STORE_TIMEOUT_SEC
         if due is not None:
             await self._look_store(due)
-        for look in [k for k in self.looks.looks if not k.open and not k.act_closed and not lk.settling(k)]:    # after the store: the act says if it failed
+        for look in [k for k in self.looks.looks if not k.open and not k.act_closed and not lk.still_storing(k)]:    # after the store: the act says if the last try failed
             await self._look_close(look, now)
         for look in [k for k in lk.unread(self.looks, now) if k.status in lk.REAL_ANSWERS and not k.told]:
             # Something to think about: it may start the next thought, like an answered question to curiosity. Not before a thought can see it.
@@ -234,7 +238,7 @@ class LookSide:
         return True
 
     async def _look_close(self, look: lk.PrimeLookV1, now: datetime) -> None:
-        if (now - look.asked_at).total_seconds() >= self._look_timeout() + HORIZON_EXTRA_SEC:
+        if (now - look.asked_at).total_seconds() >= self._look_horizon():
             await self._put_look(look.model_copy(update={"act_closed": True}))      # the ledger closed it at its horizon
             return
         act = self._look_act(look)

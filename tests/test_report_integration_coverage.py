@@ -192,6 +192,14 @@ def test_what_prime_asked_a_camera_for_never_moves_the_old_number():
     assert "  camera_answer         150 of 300 (50.0%)" in text and "vision_percept" not in rep_mod.render(_who(rows + asked))
 
 
+def test_an_answer_prime_asked_for_and_was_never_shown_is_said():
+    def text(asked):
+        return rep_mod.render(rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI, registry=load_organs(),
+                                                   missing_tables=[], who_uses=[], asked_for=asked))
+    assert "camera_answer, asked for by prime: 12 stored, 3 of them not offered to prime so far" in text({"camera_answer": (12, 3)})
+    assert "camera_answer, asked for by prime: 0 stored, 0 of them" in text({}) and "asked for by" not in text(None)
+
+
 def test_who_uses_table_is_left_out_when_the_tables_are_missing():
     rep = _who(None)
     assert rep["who_uses"] is None and "who uses whose work" not in rep_mod.render(rep)

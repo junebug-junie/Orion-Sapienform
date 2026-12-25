@@ -205,6 +205,16 @@ def test_the_line_any_reader_gets_holds_the_answer_the_time_and_the_camera_and_f
     assert len(line) + len("walkway") - len("office") <= NOW_LABEL_MAX and line.startswith("office camera, one still picture at 12:00 UTC:") and "(asked: Is there a red box" in line
 
 
+def test_nothing_takes_a_name_out_of_an_answer_so_a_leak_can_be_found_in_both_places():
+    """Only the model is told not to name anyone (model_prompt). This shows what happens when it does: a check that is added later changes it."""
+    k = answered(look(question="Is Alex at the desk?"), "Alex sits at the desk.")
+    kept = lk.experience_of(k)
+    assert "Alex sits" in lk.label(kept) and "Is Alex at" in lk.label(kept)                 # temporal_self_event.label
+    assert "Alex" in kept.model_dump(mode="json")["answer"] and "Alex" in kept.question     # payload_json
+    assert "Alex sits" in lk.frame_lines(state(k.model_copy(update={"stored": True})), T0, citable=())[0]
+    assert "Alex" not in lk.close_note(k.model_copy(update={"stored": True}))               # the ledger keeps no words of the answer
+
+
 def test_the_act_is_primes_and_names_the_camera():
     act = lk.look_act(look(), horizon_sec=100)
     assert (act.actor, act.verb, act.object_ref, act.parent_act_id) == ("prime", "look", "camera:office", "act1")

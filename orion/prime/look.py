@@ -225,7 +225,7 @@ def close_note(look: PrimeLookV1) -> str:
     """``failed:`` first when it was not a picture's fault, so the self-monitor counts it as broken and not as a wrong guess. What was seen is not
     in it: that is kept once, as the experience the note names. An answer that could not be stored says so: the ledger is where a lost one shows."""
     if look.status in REAL_ANSWERS and not look.stored:
-        return f"failed: the camera answered ({look.status}) but the answer was not stored after {look.store_tries} tries (it is {look.event_id} if a later try did)"
+        return f"failed: the camera answered ({look.status}) but the answer was not stored after {look.store_tries} tries (it would be {look.event_id})"
     if look.status == "answered":
         return f"answered: see {look.event_id}" + (f" (expected: {look.expect})" if look.expect else "")
     if look.status == "cannot_tell":
@@ -233,6 +233,17 @@ def close_note(look: PrimeLookV1) -> str:
     head = {"no_picture": "failed: no fresh picture", "refused": "failed: refused", "unknown": "failed: unknown, no answer in time"}.get(
         look.status or "unknown", "failed")
     return f"{head}: {look.reason or 'no reason was given'}"[:500]
+
+
+def horizon_sec(timeout_sec: float, extra_sec: float) -> float:
+    """How long the ledger leaves a look's act open. The act waits for its answer to be stored, so this must outlast the last try: an act the
+    ledger closes itself counts as a wrong guess."""
+    return timeout_sec + STORE_AFTER_SEC[-1] + extra_sec
+
+
+def still_storing(look: PrimeLookV1) -> bool:
+    """A real answer that is not stored yet and has tries left: too early to say what came of the look."""
+    return look.status in REAL_ANSWERS and not look.stored and look.store_tries < len(STORE_AFTER_SEC)
 
 
 def ended(look: PrimeLookV1, result: PrimeLookResultV1, now: datetime) -> PrimeLookV1:
@@ -363,7 +374,7 @@ def _ago(then: datetime, now: datetime) -> str:
 
 
 def settling(look: PrimeLookV1) -> bool:
-    """A real answer that is not stored and has not failed to store twice: too early to show it, or to say what came of the look."""
+    """A real answer that is not stored and has not failed to store twice: too early to show it. Its act waits longer (``still_storing``)."""
     return look.status in REAL_ANSWERS and not look.stored and look.store_tries < 2
 
 
@@ -412,4 +423,4 @@ def came_back(look: PrimeLookV1) -> str:
 __all__ = ["ACTOR", "CAMERAS", "COMPONENT", "EVENT_PREFIX", "HEADER", "KIND", "LookMoveV1", "MAX_PICTURE_AGE_SEC", "MAX_PICTURE_AHEAD_SEC", "MOVE_KIND", "OBJECT_PREFIX",
            "PrimeLookV1", "PrimeLooksStateV1", "SOURCE_TABLE", "STATE_KEY", "STORE_AFTER_SEC", "Said", "ask_of", "came_back", "clip", "close_note",
            "concern_of", "ended", "experience_of", "frame_lines", "label", "lift", "look_act", "look_id_of", "model_prompt", "move_problem",
-           "move_prompt", "new_look", "pins", "pool_refusal", "read_reply", "refusal", "settling", "store_due", "summary", "unknown", "unread", "with_look_move"]
+           "horizon_sec", "move_prompt", "new_look", "pins", "pool_refusal", "read_reply", "refusal", "settling", "still_storing", "store_due", "summary", "unknown", "unread", "with_look_move"]

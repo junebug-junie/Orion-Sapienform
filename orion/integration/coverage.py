@@ -270,7 +270,8 @@ PARTS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 # Made because another part asked for it. The table always shows these apart from the rest of their part: ``seeing`` without them is the number
 # PR #5902 published (2 of 788 for prime), and it must stay comparable once Prime can look.
-ASKED_FOR_KINDS = frozenset({"camera_answer"})
+# kind -> the part that asked.
+ASKED_FOR_KINDS = {"camera_answer": "prime"}
 # Under this many offers no rate is given: a handful of uses either way would swing it.
 WHO_USES_MIN_OFFERS = 200
 
@@ -301,6 +302,27 @@ SELECT p.made_by, p.offered_to, p.source_kind, count(*) AS offered,
 FROM placed p WHERE p.made_by IS NOT NULL AND p.made_by <> p.offered_to
 GROUP BY 1, 2, 3
 """
+
+
+# What a part asked for, and whether it was ever offered to that part. An answer nobody was shown can not be used, and "0 used" would hide it.
+# Counted when it was stored, and shown at any time since: one stored at the very end of the window can still be waiting.
+ASKED_FOR_SQL = f"""
+SELECT e.source_kind, count(*) AS stored,
+  count(*) FILTER (WHERE NOT EXISTS (
+    SELECT 1 FROM experience_shown s WHERE s.shown_at >= e.ingested_at AND e.event_id = ANY(s.event_ids)
+      AND COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'
+      AND {_part_case('s.reader_organ', 'readers')} = CASE {' '.join(f"WHEN e.source_kind = '{k}' THEN '{p}'" for k, p in ASKED_FOR_KINDS.items())} END
+  )) AS never_offered
+FROM temporal_self_event e
+WHERE e.source_kind IN ({', '.join(repr(k) for k in ASKED_FOR_KINDS)}) AND e.ingested_at >= %(lo)s AND e.ingested_at < %(hi)s
+GROUP BY 1
+"""
+
+
+def asked_for_lines(asked_for: Mapping[str, tuple[int, int]]) -> list[str]:
+    """One line per kind a part asks for. ``asked_for``: kind -> (stored, never offered to the part that asked)."""
+    return [f"{kind}, asked for by {part}: {(got := asked_for.get(kind, (0, 0)))[0]} stored, {got[1]} of them not offered to {part} so far"
+            for kind, part in ASKED_FOR_KINDS.items()]
 
 
 def _who_uses_cell(offered: int, used: int) -> dict[str, Any]:

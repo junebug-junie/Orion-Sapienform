@@ -5,12 +5,17 @@ The real cortex verb runs, in a thread. Only orion-vision-council's answer is ma
 from __future__ import annotations
 
 import asyncio
+import importlib
+import importlib.util
 import json
+import sys
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from app import prime_look_side as side
 from app.prime_loop import PrimeRuntime
@@ -19,7 +24,7 @@ from orion.prime import look as lk
 from orion.prime import look_verb as lv
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.prime.thought import apply_answer, build_frame, parse_answer
-from orion.schemas.prime_look import ANSWER_PATH, CameraAnswerV1
+from orion.schemas.prime_look import ANSWER_PATH, CameraAnswerV1, PrimeLookAskV1
 from test_prime_loop import SETTINGS, T0, Bus, runtime
 
 LOOK = {"kind": "look", "camera": "office", "question": "Is there a red box on the shelf?", "why": "to know if it was moved", "expect": "yes"}
@@ -461,15 +466,82 @@ def test_an_answer_the_other_side_does_not_take_is_offered_five_times_and_no_mor
 def test_the_ledger_says_when_an_answer_was_lost_and_waits_until_it_is_known(mind):
     m = mind(stores=False)
     m.tick()
+    m.rt.llm.answer = IDLE
     m.settle()
     m.tick(20)
     first = m.looks[0]
     assert first.store_tries == 1 and not first.act_closed and "act_closed" not in [x for x, _ in m.acts]     # one more try is due
-    m.tick(70)
+    for after in (70, 300, 1800):
+        m.tick(after)
+    assert m.looks[0].store_tries == 4 and not m.looks[0].act_closed
+    m.tick(5100)        # the last try, still before the ledger's own close
     closed = next(a for x, a in m.acts if x == "act_closed")
     note = closed["outcome"]["note"]
-    assert m.looks[0].store_tries == 2 and m.looks[0].act_closed and closed["outcome"]["value"] != 1
+    assert m.looks[0].store_tries == 5 and m.looks[0].act_closed and closed["outcome"]["value"] != 1
     assert note.startswith("failed: the camera answered") and first.event_id in note and "red box" not in note
+
+
+def test_each_service_stops_waiting_before_the_one_that_waits_for_it(mind, tmp_path, monkeypatch):
+    """The chain of time limits, with the code of all three services: orion-mind's order, the cortex verb, and orion-vision-council's look up to
+    the model gateway. If one holder waited as long as the one before it, a real answer would come back to nobody."""
+    root = Path(__file__).resolve().parents[3]
+    app = root / "services/orion-vision-council/app"
+    spec = importlib.util.spec_from_file_location("council_app", app / "__init__.py", submodule_search_locations=[str(app)])
+    package = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "council_app", package)
+    spec.loader.exec_module(package)
+    council = importlib.import_module("council_app.prime_look")
+    ms = int(T0.timestamp() * 1000)
+    (tmp_path / f"cam0_cam0_{ms}_aaaaaaaa.jpg").write_bytes(b"\xff\xd8red box\xff\xd9")
+    monkeypatch.setattr(council.fp, "upload_frame_bytes", lambda data, **kw: "a" * 64)
+    asked, http, whole = [], [], []
+
+    async def gateway(bus, settings, *, timeout_sec, options, **kw):
+        asked.append((timeout_sec, options["gateway_pool_wait_sec"]))
+        return "ANSWER: A red box.", {"raw": {"choices": [{"finish_reason": "stop"}]}}
+    monkeypatch.setattr(council.fp, "ask_gateway", gateway)
+    s = SimpleNamespace(FOVEAL_FRAMES_DIR=str(tmp_path), FOVEAL_PERCEPT_STORE_URL="http://p", FOVEAL_PERCEPT_STORE_TOKEN="",
+                        FOVEAL_PERCEPT_UPLOAD_TIMEOUT_SEC=5.0, PRIME_LOOK_LLM_ROUTE="prime")
+
+    def says(body):
+        ask = PrimeLookAskV1.model_validate(body)
+        whole.append(ask.answer_within_sec)
+        return asyncio.run(council.PrimeLooker(s, clock=lambda: T0).answer(object(), ask)).model_dump(mode="json")
+    forward = lv.forward
+    monkeypatch.setattr(lv, "forward", lambda *, post, **kw: forward(post=lambda url, body, t: http.append(t) or post(url, body, t), **kw))
+    waits, wait_for = [], asyncio.wait_for
+
+    async def noted(what, timeout):
+        waits.append(timeout)
+        return await wait_for(what, timeout)
+    monkeypatch.setattr(asyncio, "wait_for", noted)
+    m = mind(bus=CameraBus(says))
+    m.tick()
+    m.settle()
+    m.tick(20)
+    assert m.looks[0].status == "answered" and m.looks[0].stored
+    [cortex], [post], [told], [(model, seat)] = m.bus.timeouts, http, whole, asked
+    task, look = max(waits), told - council.HOP_SEC
+    assert (task, cortex, post, told, look) == (95, 90, 85, 80, 75) and look in waits
+    assert 74 < model <= look and seat == 20 < model
+    verb = yaml.safe_load((root / "orion/cognition/verbs/skills.perception.prime_look.v1.yaml").read_text())
+    assert verb["timeout_ms"] / 1000 > cortex       # not a limit of its own: it must never cut a look short
+    assert m.rt._look_horizon() > task + side.GRACE_SEC + lk.STORE_AFTER_SEC[-1]
+
+
+def test_an_act_waits_for_the_last_try_so_it_never_says_failed_beside_an_answer_that_exists(mind):
+    m = mind(stores=False)
+    m.tick()
+    m.rt.llm.answer = IDLE
+    m.settle()
+    m.tick(20)
+    for after in (60, 300, 1800):
+        m.tick(after)
+    assert m.looks[0].store_tries == 4 and not m.looks[0].act_closed and m.looks[0].told      # Prime was told long ago
+    m.stores = True
+    m.tick(5100)
+    [closed] = [a for x, a in m.acts if x == "act_closed"]
+    assert m.looks[0].stored and closed["outcome"]["value"] == 1 and closed["outcome"]["note"].startswith("answered: see")
 
 
 def test_storing_waits_seconds_and_not_the_time_an_order_may_take(mind):

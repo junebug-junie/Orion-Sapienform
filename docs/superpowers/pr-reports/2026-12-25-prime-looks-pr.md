@@ -108,6 +108,9 @@ After Orion's second review, with origin/main (97bd4f7d32) merged (no conflict, 
 Later on 2026-12-25 origin/main was merged again. It brought two new Prime moves (investigate, request_review) and a new kind (understanding_version) into the same
   lists: 20 files in conflict, both sides kept in each. After it: 2714 passed and 1 count to correct (then 470 passed with it), orion-mind 959, orion-vision-council 186,
   the cortex-exec look and commission tests passed. tests/test_blind_registry.py, red on main before, passes again.
+Then origin/main (90b51e0693) was merged, and the four fixes planned after Orion's second and third review were built: orion/prime, integration, temporal_self, self_monitor and
+  the table test 2057 passed; orion-mind 961; orion-vision-council 188. Three breaks on purpose (old wait, old horizon, no margin in the council) each fail a new test.
+  The new count ran read-only on the live database: 0 camera answers, and 33 stored with 3 not offered when pointed at `office_session` to see that it counts.
 
 An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
 test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
@@ -263,7 +266,7 @@ Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is st
 
 - Severity: medium
 - Concern: a name can be stored. Only the prompt forbids it. This would also happen when a question already holds a name.
-- Mitigation: none in code. The prompt tells the model to say "a person", and the office is no longer described by who works there.
+- Mitigation: none in code. A test shows where a name would land: in the row's label, in its payload and in what Prime reads, and not in the act ledger. The prompt tells the model to say "a person", and the office is no longer described by who works there.
 
 - Severity: low
 - Concern: "ANSWER: it is not clear from this picture" counts as an answer. Only the marker's own words after `ANSWER:` count as "can not tell".
@@ -283,11 +286,11 @@ Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is st
 
 - Severity: medium
 - Concern (Orion's second review): an answer stored on a late try (5, 30 or 120 minutes) leaves an act that says `failed:` beside an experience that exists. The first close wins, so nothing corrects it.
-- Mitigation: the self-monitor reads `failed:` as "did not run", not as a wrong guess, and the note names the row. Planned before the switch, and only together: the act stays open until the answer is stored or the last try failed, and its horizon grows from 690 to 7890 seconds (timeout 90, last try 7200, 600 to spare). With the old horizon the ledger would close it first, as a wrong guess.
+- Mitigation: fixed. The act stays open until the answer is stored or the last try failed, and its horizon is 7890 seconds (timeout 90, last try 7200, 600 to spare). With the old 690 the ledger would close it first, as a wrong guess. Prime is still told the answer after two tries. What it costs: the grade of a look whose answer is hard to store comes up to about two hours later.
 
 - Severity: medium
 - Concern (Orion's second review): when orion-mind is down, or looks are off, until a look's act is past its horizon, the ledger closes it as `expired` and the self-monitor counts that as a wrong guess (`refuted`). It was only a look nobody waited for.
-- Mitigation: none yet. The longer horizon above leaves it only when orion-mind is down, or looks are off, for more than about two hours. A late close from orion-mind can not help then: the ledger closes at the horizon plus 120 seconds, and the first close wins. What is left is accepted and named here. Changing how `expired` is graded would change the self-monitor, and is not part of this.
+- Mitigation: mostly fixed. The longer horizon above leaves it only when orion-mind is down, or looks are off, for more than about two hours. A late close from orion-mind can not help then: the ledger closes at the horizon plus 120 seconds, and the first close wins. What is left is accepted and named here. Changing how `expired` is graded would change the self-monitor, and is not part of this.
 
 - Severity: low
 - Concern (Orion's second review): nothing checks that `PRIME_LOOK_ENABLED` is the same in the three services. orion-mind on with one of the others off gives failed looks that use up the day's six.
@@ -295,11 +298,11 @@ Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is st
 
 - Severity: low
 - Concern (Orion's second review): no single test holds the chain of time limits (95, 90, 85, 80, 75 and 20 seconds, from orion-mind to the wait for a seat).
-- Mitigation: each part has its own test. Planned before the switch: one test for the chain.
+- Mitigation: fixed. One test runs the code of all three services in a row and pins 95, 90, 85, 80, 75 and 20 (`test_each_service_stops_waiting_before_the_one_that_waits_for_it`). It uses the defaults; other values in a live `.env` are not checked.
 
 - Severity: low
 - Concern (Orion's second review): the who-uses-whose table gives no rate under 200 offers, and the spec judges at 30 answered looks. It does not say how many answers were never offered.
-- Mitigation: the counts are printed even without a rate, and the spec now says to judge by the counts. Planned before the switch: a count of answers that were never offered to Prime.
+- Mitigation: the counts are printed even without a rate, and the spec now says to judge by the counts. The report also prints how many stored answers were not offered to Prime so far.
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

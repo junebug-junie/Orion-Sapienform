@@ -47,6 +47,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.integration.coverage import (  # noqa: E402
     ARC_READS_SQL,
+    ASKED_FOR_SQL,
     NOW_READS_SQL,
     RATE_CITES_MADE_SQL,
     RATE_KINDS_SQL,
@@ -55,6 +56,7 @@ from orion.integration.coverage import (  # noqa: E402
     VIA_ARC_SQL,
     VIA_SEED_SQL,
     WHO_USES_SQL,
+    asked_for_lines,
     integration_rate_footnote,
     use_rate_summary,
     who_uses_lines,
@@ -71,7 +73,8 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]] = None,
                  stance: Optional[list[tuple[Optional[str], bool, bool, int]]] = None,
                  via_seed: Optional[Mapping[str, tuple[int, ...]]] = None,
-                 who_uses: Optional[list[tuple[str, str, str, int, int]]] = None) -> dict[str, Any]:
+                 who_uses: Optional[list[tuple[str, str, str, int, int]]] = None,
+                 asked_for: Optional[Mapping[str, tuple[int, int]]] = None) -> dict[str, Any]:
     """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
     closed, reads that showed nothing (#4191)); a missing count reads as 0. ``via_arc``: citing organ ->
     (uses, decisions, arcs, experiences) through arc cites. ``arc_reads``: organ -> (arc reads, arc reads with no
@@ -79,7 +82,7 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
     organ -> (uses, runs, experiences) code wrote via a seed ref (#4090), never in the rate or the cites column.
     ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for stance decisions whose
     day cue showed arcs, or None when thought_decision could not be read. ``who_uses``: the rows of WHO_USES_SQL, or
-    None when the experience tables are missing."""
+    None when the experience tables are missing. ``asked_for``: kind -> (stored, never offered to the part that asked), from ASKED_FOR_SQL."""
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
     for o in rate.organs:
@@ -97,7 +100,8 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
             "stance_cue": None if stance is None else _stance_cue(stance, registry),
             # organ -> (uses, runs) code wrote via a seed ref (#4090); never in the rate or the cites column.
             "via_seed": {k: list(v) for k, v in (via_seed or {}).items()},
-            "who_uses": None if who_uses is None else who_uses_table(who_uses)}
+            "who_uses": None if who_uses is None else who_uses_table(who_uses),
+            "asked_for": None if asked_for is None else {k: list(v) for k, v in asked_for.items()}}
 
 
 def _stance_cue(rows: list[tuple[Optional[str], bool, bool, int]], registry: OrganRegistry) -> dict[str, Any]:
@@ -186,6 +190,8 @@ def render(rep: Mapping[str, Any], *, by_kind: bool = False) -> str:
                          f"{um or 'none'}")
     if rep.get("who_uses") is not None:
         lines.extend(who_uses_lines(rep["who_uses"], by_kind=by_kind))
+    if rep.get("asked_for") is not None:
+        lines.extend(asked_for_lines(rep["asked_for"]))
     if rep["unregistered_kinds"]:
         lines.append(f"unregistered kinds (no organ claims them): {rep['unregistered_kinds']}")
     if rep["missing_tables"]:
@@ -209,7 +215,7 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
             missing = [t for t in ("experience_shown", "experience_use")
                        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS p", (t,)).fetchone()["p"]]
             kinds = {r["source_kind"]: int(r["n"]) for r in conn.execute(RATE_KINDS_SQL, params).fetchall()}
-            uses, made, reads, via, arc_reads, stance, seeded, who = [], {}, {}, {}, {}, None, {}, None
+            uses, made, reads, via, arc_reads, stance, seeded, who, asked = [], {}, {}, {}, {}, None, {}, None, None
             if "experience_use" not in missing:
                 uses = [(r["event_id"], r["source_kind"], r["citing_organ"])
                         for r in conn.execute(RATE_USES_SQL, params).fetchall()]
@@ -227,6 +233,8 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                          for r in conn.execute(NOW_READS_SQL, params).fetchall()}
                 who = [(r["made_by"], r["offered_to"], r["source_kind"], int(r["offered"]), int(r["used"]))
                        for r in conn.execute(WHO_USES_SQL, params).fetchall()]
+                asked = {r["source_kind"]: (int(r["stored"]), int(r["never_offered"]))
+                         for r in conn.execute(ASKED_FOR_SQL, params).fetchall()}
             try:  # a savepoint: a role without thought_decision access still gets the rest of the report
                 with conn.transaction():
                     stance = [(r["workflow"], bool(r["citing"]), bool(r["stored"]), int(r["n"]))
@@ -235,7 +243,7 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                 stance = None
     return build_report(kind_counts=kinds, uses=uses, cites_made=made, reads=reads, lo=lo, hi=hi,
                         registry=load_organs(), missing_tables=missing, via_arc=via,
-                        arc_reads=arc_reads, stance=stance, via_seed=seeded, who_uses=who)
+                        arc_reads=arc_reads, stance=stance, via_seed=seeded, who_uses=who, asked_for=asked)
 
 
 def _aware(text: str) -> datetime:

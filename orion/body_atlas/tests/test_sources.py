@@ -314,6 +314,21 @@ def test_psql_rows_raises_on_a_short_row():
         raise AssertionError("short psql row must raise, not yield None fields")
 
 
+def test_psql_rows_raises_on_a_wide_row():
+    class Wide:
+        def run(self, sql, flags):
+            return "parent,child,runs\ndream.carry,reverie.visual,3,extra\n", 0
+
+    try:
+        S.psql_rows(Wide(), "x")
+    except RuntimeError as exc:
+        msg = str(exc)
+        assert "wide" in msg.lower()
+        assert "dream.carry,reverie.visual,3,extra" in msg
+    else:
+        raise AssertionError("wide psql row must raise, not drop the extra field")
+
+
 def test_psql_rows_keeps_stderr_error_lines_out_of_csv():
     class Split:
         def run(self, sql, flags):
@@ -444,6 +459,17 @@ def test_body_map_psql_tcp_sets_lc_all_c_utf8_when_lang_is_en_us_utf8(monkeypatc
     assert argv[0] == "psql" and "docker" not in argv
     assert env["LC_ALL"] == "C.utf8"
     assert env["LANG"] == "en_US.UTF-8"
+
+
+def test_psql_c_utf8_refuses_docker_argv_with_no_env_flag():
+    from orion.evals.model_replay.sandbox import _psql_c_utf8
+
+    try:
+        _psql_c_utf8(["docker", "exec", "-i", "orion-athena-sql-db", "psql"], None)
+    except RuntimeError as exc:
+        assert "no -e" in str(exc)
+    else:
+        raise AssertionError("missing -e must refuse, not rewrite docker argv")
 
 
 def test_scratch_rule_keeps_real_words():

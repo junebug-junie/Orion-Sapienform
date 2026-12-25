@@ -217,8 +217,9 @@ not calling it. The host is matched to a part like any container name (`orion-at
 `notify` are orion-notify). A host that matches no part (`127.0.0.1`, a tailscale address, an
 outside site, an RDF namespace) is listed under `unmatched["declared_url"]`, never guessed.
 A `None` unmatched name or evidence label is shown as `"(none)"` so the sort cannot crash
-(issue #4596). Postgres CSV for the body map is read from stdout only; a short row raises
-with the raw line clipped, and the psql process runs with `LC_ALL=C.utf8`. Each
+(issue #4596). Postgres CSV for the body map is read from stdout only; a row whose field
+count does not match the header raises with the parsed fields clipped, and the psql process
+runs with `LC_ALL=C.utf8`. Each
 callee adds one unit, split over its callers by `log(1 + N / df)` (df = callees the same module
 names), so a service a dozen call (orion-notify) cannot glue them into one organ.
 *Redis:* a call `<handle>.<verb>(KEY, ...)`. A handle is bound from a Redis constructor

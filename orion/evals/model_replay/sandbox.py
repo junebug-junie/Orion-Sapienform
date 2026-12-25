@@ -154,13 +154,14 @@ def _psql_c_utf8(argv: list[str], env: Optional[dict[str, str]]) -> tuple[list[s
     """Force a locale the machine has, without changing ``ReadOnlyPsql.run``."""
     if env is not None:
         return argv, {**env, "LC_ALL": "C.utf8"}
-    # docker exec: insert -e LC_ALL=C.utf8 next to the existing -e PGOPTIONS
+    # docker exec: insert -e LC_ALL=C.utf8 next to the existing -e PGOPTIONS.
+    # A missing -e means argv_env changed shape; refuse rather than rewrite a bad command.
     out = list(argv)
     try:
         i = out.index("-e")
-        out[i + 2:i + 2] = ["-e", "LC_ALL=C.utf8"]
-    except ValueError:
-        out[1:1] = ["-e", "LC_ALL=C.utf8"]
+    except ValueError as exc:
+        raise RuntimeError("docker psql argv has no -e; cannot set LC_ALL") from exc
+    out[i + 2:i + 2] = ["-e", "LC_ALL=C.utf8"]
     return out, env
 
 
@@ -221,7 +222,10 @@ class ReadOnlyPsql:
             argv, env = self.argv_env(allowed)
         except ValueError as exc:
             return "", f"psql: {exc}\n", 2
-        argv, env = _psql_c_utf8(argv, env)
+        try:
+            argv, env = _psql_c_utf8(argv, env)
+        except RuntimeError as exc:
+            return "", f"psql: {exc}\n", 2
         try:
             p = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=self.timeout_sec,
                                env=env)

@@ -36,7 +36,7 @@ Fixes #4596
 ## Summary
 
 - Added `ReadOnlyPsql.run_csv`: stdout and stderr stay apart; `LC_ALL=C.utf8` on docker-exec and TCP.
-- `psql_rows` uses `run_csv` when the runner has it, raises on a short row with the raw line clipped, and still builds GRANT messages from stderr.
+- `psql_rows` uses `run_csv` when the runner has it, raises on a short or wide row with the parsed fields clipped, and still builds GRANT messages from stderr.
 - Unmatched sort labels `None` as `"(none)"` so a leftover None cannot raise TypeError.
 - Joined `run()` is unchanged.
 
@@ -159,6 +159,15 @@ Review of the two new test files (code review skill, subagent), fixed in the sam
   - Fix: it now asserts `--csv -q -At -x -H --html` are in both argvs.
 - Finding: docstrings overstated the caller guard and cited the wrong PR and issue.
   - Fix: reworded to what the tests show.
+
+## Orion review round 2 (2026-12-25)
+
+- Finding: a wide CSV row was silently truncated to the header.
+  - Fix: raise on any field-count mismatch. Clip the parsed fields, not `lines[i]`, so a quoted newline cannot name the wrong physical line.
+  - Evidence: `test_psql_rows_raises_on_a_wide_row`
+- Finding: `_psql_c_utf8` rewrote docker argv if `-e` was missing.
+  - Fix: refuse that argv instead of inserting `-e` after `docker`.
+  - Evidence: `test_psql_c_utf8_refuses_docker_argv_with_no_env_flag`
 
 ## Restart required
 

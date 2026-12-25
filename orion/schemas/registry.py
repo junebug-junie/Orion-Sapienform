@@ -137,6 +137,13 @@ from orion.schemas.feeling import (
     FeelingFrameV1,
     FeelingTransitionV1,
 )
+from orion.schemas.expecting import (
+    ExpectationMenuRequestV1,
+    ExpectationMenuV1,
+    ExpectationPlaceRequestV1,
+    ExpectationPlacedV1,
+    UnderstandingMissAnswerV1,
+)
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
@@ -2698,6 +2705,12 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
+    # Expecting (2026-12-25, off by default): HTTP between orion-durable-runs and orion-prediction, and one Postgres row. No bus channel.
+    "ExpectationMenuRequestV1": SchemaRegistration(model=ExpectationMenuRequestV1, kind="mind.expectation.menu_request.v1"),
+    "ExpectationMenuV1": SchemaRegistration(model=ExpectationMenuV1, kind="mind.expectation.menu.v1"),
+    "ExpectationPlaceRequestV1": SchemaRegistration(model=ExpectationPlaceRequestV1, kind="mind.expectation.place_request.v1"),
+    "ExpectationPlacedV1": SchemaRegistration(model=ExpectationPlacedV1, kind="mind.expectation.placed.v1"),
+    "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
 }
 
 

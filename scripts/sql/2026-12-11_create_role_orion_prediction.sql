@@ -84,6 +84,8 @@ GRANT SELECT ON public.curiosity_focus_request TO orion_prediction;
 GRANT SELECT ON public.curiosity_run_outcomes TO orion_prediction;
 GRANT SELECT ON public.energy_bill_actual TO orion_prediction;
 GRANT SELECT ON public.energy_usage_interval TO orion_prediction;
+GRANT SELECT ON public.episode_memory TO orion_prediction;
+GRANT SELECT ON public.episode_memory_referent TO orion_prediction;
 GRANT SELECT ON public.gpu_pool_leases TO orion_prediction;
 GRANT SELECT ON public.grammar_acts TO orion_prediction;
 GRANT SELECT ON public.harness_turn_trace TO orion_prediction;
@@ -91,8 +93,11 @@ GRANT SELECT ON public.home_cooling_sample TO orion_prediction;
 GRANT SELECT ON public.hub_attention_minute TO orion_prediction;
 GRANT SELECT ON public.juniper_affective_state_log TO orion_prediction;
 GRANT SELECT ON public.office_env_sample TO orion_prediction;
+GRANT SELECT ON public.orion_ask TO orion_prediction;
 GRANT SELECT ON public.orion_biometrics_cluster TO orion_prediction;
 GRANT SELECT ON public.orion_biometrics_summary TO orion_prediction;
+GRANT SELECT, INSERT ON public.mind_expectation TO orion_prediction;
+GRANT SELECT, INSERT ON public.mind_expectation_result TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_act_chain_forecast TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_action_bet TO orion_prediction;
 GRANT SELECT, INSERT, UPDATE ON public.prediction_bill_forecast TO orion_prediction;
@@ -113,6 +118,7 @@ GRANT SELECT, INSERT ON public.scout_region_baseline TO orion_prediction;
 GRANT SELECT ON public.self_answer_check TO orion_prediction;
 GRANT SELECT, INSERT ON public.self_answer_check_reading TO orion_prediction;
 GRANT SELECT ON public.substrate_system_one_appraisal TO orion_prediction;
+GRANT SELECT ON public.temporal_self_event TO orion_prediction;
 GRANT SELECT ON public.thought_decision TO orion_prediction;
 GRANT SELECT ON public.vision_individual_sighting TO orion_prediction;
 GRANT SELECT ON public.vision_percept_expectation TO orion_prediction;
@@ -123,7 +129,7 @@ GRANT USAGE, SELECT ON SEQUENCE public.prediction_shadow_forecast_shadow_id_seq 
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_message, public.closet_env_sample, public.curiosity_finding_bet, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_run_outcomes, public.energy_bill_actual, public.energy_usage_interval, public.gpu_pool_leases, public.grammar_acts, public.harness_turn_trace, public.home_cooling_sample, public.hub_attention_minute, public.juniper_affective_state_log, public.office_env_sample, public.orion_biometrics_cluster, public.orion_biometrics_summary, public.prediction_act_chain_forecast, public.prediction_action_bet, public.prediction_bill_forecast, public.prediction_change_event, public.prediction_effect_estimate, public.prediction_exceedance, public.prediction_experiment, public.prediction_forecast, public.prediction_intervention, public.prediction_joint_surprise, public.prediction_model_run, public.prediction_reachable_forecast, public.prediction_shadow_forecast, public.prediction_turn_self_bet, public.prediction_weather_hourly, public.scout_look, public.scout_region_baseline, public.self_answer_check, public.self_answer_check_reading, public.substrate_system_one_appraisal, public.thought_decision, public.vision_individual_sighting, public.vision_percept_expectation FROM orion_prediction;
+--   REVOKE ALL ON public.chat_message, public.closet_env_sample, public.curiosity_finding_bet, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_run_outcomes, public.energy_bill_actual, public.energy_usage_interval, public.episode_memory, public.episode_memory_referent, public.gpu_pool_leases, public.grammar_acts, public.harness_turn_trace, public.home_cooling_sample, public.hub_attention_minute, public.juniper_affective_state_log, public.mind_expectation, public.mind_expectation_result, public.office_env_sample, public.orion_ask, public.orion_biometrics_cluster, public.orion_biometrics_summary, public.prediction_act_chain_forecast, public.prediction_action_bet, public.prediction_bill_forecast, public.prediction_change_event, public.prediction_effect_estimate, public.prediction_exceedance, public.prediction_experiment, public.prediction_forecast, public.prediction_intervention, public.prediction_joint_surprise, public.prediction_model_run, public.prediction_reachable_forecast, public.prediction_shadow_forecast, public.prediction_turn_self_bet, public.prediction_weather_hourly, public.scout_look, public.scout_region_baseline, public.self_answer_check, public.self_answer_check_reading, public.substrate_system_one_appraisal, public.temporal_self_event, public.thought_decision, public.vision_individual_sighting, public.vision_percept_expectation FROM orion_prediction;
 --   REVOKE ALL ON SEQUENCE public.prediction_exceedance_exceedance_id_seq, public.prediction_forecast_forecast_id_seq, public.prediction_joint_surprise_joint_id_seq, public.prediction_shadow_forecast_shadow_id_seq FROM orion_prediction;
 --   REVOKE USAGE ON SCHEMA public FROM orion_prediction;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_prediction;

@@ -431,6 +431,8 @@ organs:
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
     # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
     # Shadow: nothing of Orion's reads it yet.
+    # Steps 3 and 4 (Expecting, and what came of a reply) are built switched off and write their own tables too: mind_expectation and
+    # mind_expectation_result (orion-prediction), understanding_miss_answer and understanding_reply (orion-durable-runs).
     temporal_sources: []
     exempt_emit: "Step 1a shadow: versions, claims and misses go to their own tables (understanding_version, understanding_claim, understanding_miss). A temporal_self_event row would reach Prime's hunger and the now while the attention winner test runs, so it waits for Step 1b (issue #5159)"
     families: [durable.understanding]

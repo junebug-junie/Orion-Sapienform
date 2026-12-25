@@ -139,6 +139,6 @@ No restart required on athena. In this order, each with Juniper's yes:
 
 ## PR link
 
-(added after opening)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5918
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

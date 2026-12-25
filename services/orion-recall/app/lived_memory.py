@@ -82,6 +82,7 @@ from orion.introspect.semantic_index import (
     indexed_ids,
     nearest,
 )
+from orion.living_memory.fold import Touched
 from orion.memory.lived_memory import (
     KINDS,
     KIND_PERSON_FACT,
@@ -93,6 +94,7 @@ from orion.memory.lived_memory import (
 )
 
 from .lived_entities import EntityIndex, load_entities
+from .lived_marks import load_touched, near_with, why_ranked
 from .lived_links import SEED_DOCS, ReferentGraph, load_graph
 from .lived_rewrite import _QUESTION, PAST_SELF, RECALL_VERB, SPEAKER, Rewriter, asks_about_past, fetch_context
 from .lived_rewrite import QUERY_MAX_CHARS as REWRITE_QUERY_MAX_CHARS
@@ -442,7 +444,7 @@ def ended_yield(kept: Sequence[Scored], *, now: datetime,
 def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max_lines: int,
          now: datetime, in_window: Callable[[LivedRecord], bool] | None = None,
          present: bool = False, refs_of: Callable[[str], Iterable[str]] | None = None,
-         moved: List[str] | None = None) -> List[Scored]:
+         moved: List[str] | None = None, near: Callable[[LivedRecord], float] | None = None) -> List[Scored]:
     """(record, rerank logit) -> the records that clear the bar, best first, at most max_lines.
 
     ``in_window`` (issue #3674): records from the time the message names get ``W_WINDOW``, and when
@@ -450,7 +452,10 @@ def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max
 
     ``present`` (issue #3968): the message names no time and does not ask about the past; with
     ``refs_of`` (doc id -> referent keys), ended rows yield to current rows on the same referent
-    (``ended_yield``) before the cut to ``max_lines``."""
+    (``ended_yield``) before the cut to ``max_lines``.
+
+    ``near`` (living memory): takes the place of ``recency``. The clock then starts at the last use, not at the day
+    it happened (app/lived_marks.py)."""
     kept: List[Scored] = []
     for rec, logit in candidates:
         if not math.isfinite(float(logit)):
@@ -458,7 +463,8 @@ def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max
         fit = sigmoid(float(logit))
         if fit < min_fit:
             continue
-        score = (float(logit) + W_RECENCY * recency(rec.occurred_at, now) + W_IMPORTANCE * rec.importance
+        score = (float(logit) + W_RECENCY * (near(rec) if near is not None else recency(rec.occurred_at, now))
+                 + W_IMPORTANCE * rec.importance
                  + (W_CORRECTION if rec.is_correction else 0.0)
                  + (W_WINDOW if in_window is not None and in_window(rec) else 0.0))
         kept.append(Scored(rec=rec, fit=fit, score=score))
@@ -724,6 +730,8 @@ class LivedMemoryConfig:
     # memories from it. False = recall ignores time words, as before.
     time_window: bool = True
     timezone: str = DEFAULT_TZ
+    # Living memory: False = marks and holds are written into the trace and change no order.
+    marks_steer: bool = False
 
 
 class LivedMemoryRecall:
@@ -742,6 +750,7 @@ class LivedMemoryRecall:
         self._bm25: BM25 | None = None
         self._names: List[str] = []
         self._entities: EntityIndex | None = None
+        self._touched: Dict[str, Touched] | None = None  # None: the marks could not be read
         self._graph: ReferentGraph | None = None
         self._graph_loaded_at = 0.0
         self._graph_task: asyncio.Future | None = None
@@ -761,6 +770,11 @@ class LivedMemoryRecall:
                 except Exception as exc:  # noqa: BLE001 -- keep the last good index; none means the rewrite decides
                     logger.warning("lived_memory_entities_unavailable error=%s kept_previous=%s",
                                    type(exc).__name__, self._entities is not None)
+                try:
+                    self._touched = await load_touched(self.pool)
+                except Exception as exc:  # noqa: BLE001 -- recall works as before without them
+                    logger.warning("lived_memory_marks_unavailable error=%s", type(exc).__name__)
+                    self._touched = None
                 self._loaded_at = time.monotonic()
         if self.cfg.link_top_k > 0:
             if force or self._graph_loaded_at == 0.0:
@@ -787,6 +801,29 @@ class LivedMemoryRecall:
         if graph is None:
             return None, moved
         return (lambda d: graph.refs_of.get(d, ())), moved
+
+    def _rank_both(self, out: LivedRecall, *, now: datetime, in_window: Callable[[LivedRecord], bool] | None,
+                   refs_of: Callable[[str], Iterable[str]] | None, moved: List[str]) -> List[Scored]:
+        """Today's order and the order with marks (living memory). The trace keeps both and why; the prompt gets
+        today's unless ``marks_steer`` is on. Without readable marks there is no second order."""
+        def order(near: Callable[[LivedRecord], float] | None, moves: List[str]) -> List[Scored]:
+            return rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=self.cfg.max_lines, now=now,
+                        in_window=in_window, present=refs_of is not None, refs_of=refs_of, moved=moves, near=near)
+
+        touched = self._touched
+        steer = self.cfg.marks_steer and touched is not None
+        moves: Dict[bool, List[str]] = {False: [], True: []}
+        today = order(None, moves[False])
+        marked = order(near_with(touched, now), moves[True]) if touched is not None else None
+        moved.extend(moves[steer])
+        out.debug["why"] = why_ranked(
+            [(r, l) for r, l in out.reranked if math.isfinite(float(l))], min_fit=self.cfg.min_fit, now=now,
+            touched=touched, fit_of=sigmoid, recency_of=recency, in_window=in_window,
+            weights={"recency": W_RECENCY, "importance": W_IMPORTANCE, "correction": W_CORRECTION, "window": W_WINDOW},
+            today=[s.rec.doc_id for s in today],
+            with_marks=None if marked is None else [s.rec.doc_id for s in marked])
+        out.debug["why"]["steered"] = steer
+        return marked if steer and marked is not None else today
 
     async def _load_graph(self) -> None:
         try:
@@ -1334,9 +1371,7 @@ class LivedMemoryRecall:
                 # Unscored candidates (a partial rerank) are left out, like link neighbours below:
                 # nothing reaches the prompt without a fit score unless the whole rerank failed.
                 out.reranked = [(recs[i], float(logits[i])) for i in scored_idx]
-                chosen = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=self.cfg.max_lines,
-                              now=ref_now, in_window=in_window, present=refs_of is not None, refs_of=refs_of,
-                              moved=moved)
+                chosen = self._rank_both(out, now=ref_now, in_window=in_window, refs_of=refs_of, moved=moved)
                 out.debug["reranked"] = [
                     {"id": r.doc_id, "fit": round(sigmoid(l), 4), "dense": round(dense_best.get(r.doc_id, 0.0), 4),
                      "lexical": round(lexical_best.get(r.doc_id, 0.0), 3), "link": r.doc_id in link_ids}
@@ -1666,6 +1701,8 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["rewrite_model"] = str(rewrite["model"])[:40]
     if d.get("rewrite_entities") is not None:  # known entities the short-message searches named
         out["rewrite_entities"] = int(d["rewrite_entities"])
+    if d.get("why"):  # living memory: why each scored memory ranked where it did, and the order with marks
+        out["why"] = {**dict(d["why"]), "rows": list(d["why"].get("rows") or [])[:TRACE_MAX_IDS]}
     if d.get("weak_ids"):
         out["weak_ids"] = [str(x) for x in d["weak_ids"]][:TRACE_MAX_IDS]
     if d.get("recheck_dropped"):  # the serving gate removed these after the snapshot

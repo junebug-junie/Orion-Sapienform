@@ -1612,6 +1612,7 @@ def build_kickoff_prompt(
     focus=None,
     consult_outcomes: Sequence = (),
     juniper_answers: Sequence = (),
+    juniper_cards: Sequence = (),
     ask_juniper_enabled: bool = False,
     now=None,
     prior_finding_bets: Sequence = (),
@@ -1629,7 +1630,7 @@ def build_kickoff_prompt(
     personality block: it is a candidate source, not a graph write.
 
     ``juniper_answers``: rows from ``orion_ask`` (Hub claims them for this run): what came of earlier questions for
-    her. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
+    her. ``juniper_cards``: ids and statuses of the cards of the last 30 days. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
 
     ``consult_outcomes``: rows from ``orion_consult`` (Hub claims them for this run): consults with
     Claude that ended since the last run, and Juniper's answers to their briefs. Writable graph only.
@@ -1674,12 +1675,13 @@ def build_kickoff_prompt(
     view = view or WorldviewSnapshot()
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
-    from orion.curiosity.ask_juniper import answers_section
+    from orion.curiosity.ask_juniper import answers_section, cards_section
     from orion.curiosity.focus import is_reverie_focus
 
     can_ask_juniper = bool(ask_juniper_enabled and writable and focus is not None and is_reverie_focus(focus))
 
     lines += answers_section(juniper_answers)
+    lines += cards_section(juniper_cards)
     if graph_enabled:
         if writable:
             lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)

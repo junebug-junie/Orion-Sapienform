@@ -200,3 +200,20 @@ def test_orion_can_read_back_their_own_questions_and_nothing_else_there(monkeypa
             finally:
                 await conn.execute("RESET ROLE")
     _run(body, monkeypatch)
+
+
+def test_an_answer_shown_once_can_still_be_found_by_its_id(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await pool.execute(
+            "INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref, created_at, expires_at, applied_at, answer) VALUES "
+            "('told', 'Q1', 'answered', 'curiosity_question', 'x', now() - interval '20 days', now(), now(), 'Wet soil.'), "
+            "('late', 'Q2', 'open', 'curiosity_question', 'x', now() - interval '8 days', now() - interval '1 day', NULL, NULL), "
+            "('now', 'Q3', 'answered', 'curiosity_question', 'x', now(), now(), NULL, 'Mint.'), "
+            "('old', 'Q4', 'answered', 'curiosity_question', 'x', now() - interval '31 days', now(), now(), 'No.'), "
+            "('p1', 'Who is Sam to you?', 'answered', 'person_fact', 'x', now(), now(), now(), 'A friend.')")
+        await caj.note_missing_outcome(pool, run_id="aa11")  # no question there: not a card
+        cards = await caj.recent_cards(pool, but=["now"])
+        assert [(c["ask_id"], c["status"]) for c in cards] == [("late", "expired"), ("told", "answered")]
+        assert all(set(c) == {"ask_id", "created_at", "status"} for c in cards)
+    _run(body, monkeypatch)

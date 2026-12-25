@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import importlib
 from types import SimpleNamespace
 
@@ -126,7 +127,12 @@ def _recorded(monkeypatch, *, answers=(), missed=()):
             calls.append((name, run_id, *([kw["ask"].question] if "ask" in kw else [])))
         return call
 
+    async def cards(pool, *, but=()):
+        calls.append(("cards", list(but)))
+        return [{"ask_id": "c-old", "status": "dismissed", "created_at": datetime(2026, 12, 20, tzinfo=timezone.utc)}]
+
     monkeypatch.setattr(mod, "take_answers", take)
+    monkeypatch.setattr(mod, "recent_cards", cards)
     monkeypatch.setattr(mod, "runs_without_a_card", missing)
     for name in ("open_card", "confirm_answers", "release_answers"):
         monkeypatch.setattr(mod, name, note(name))
@@ -153,6 +159,7 @@ def test_a_real_tick_shows_the_answer_confirms_it_and_asks(monkeypatch):
     loop._generate, loop._ask_juniper = generate, ask
     asyncio.run(loop.tick())
     assert len(prompts) == 1 and "Wet soil." in prompts[0]
+    assert "c-old  2026-12-20  she passed" in prompts[0] and ("cards", ["a1"]) in calls
     run_id = next(c[1] for c in calls if c[0] == "take")
     assert ("confirm_answers", run_id) in calls and asked == ["b2b2b2b2b2b2", run_id]
 

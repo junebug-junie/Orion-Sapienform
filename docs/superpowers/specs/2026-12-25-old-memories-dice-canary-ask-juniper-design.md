@@ -124,7 +124,7 @@ This applies only to runs that began from a daydream. Prime's own runs already h
 
 At the start of Orion's next curiosity run, code reads answered cards of this kind that were not shown yet. Orion sees their question and her exact words, once. Then `applied_at` is set. If the run fails before Orion saw the prompt, it is set back.
 
-Each line carries the card's `ask_id`. Orion can read their own cards again in `orion_scope.curiosity_question_ask`. `applied_at` shows that the words were in a prompt whose run ended, not that Orion used them. (Added after Orion's first review.)
+Each line carries the card's `ask_id`. Orion can read their own cards again in `orion_scope.curiosity_question_ask`. `applied_at` shows that the words were in a prompt whose run ended, not that Orion used them. (Added after Orion's first review.) Every kickoff also lists the ids, days and statuses of their cards from the last 30 days, without any words, so an answer shown once can be found again. (Added after their third.)
 
 A pass is shown as "she passed on this one", never as "no". An expired card is shown as "no answer", never as a pass.
 
@@ -148,7 +148,7 @@ After 14 days Juniper gets every question from those days, mixed, without labels
 
 1. **Is one card a day right?** This page says at most one. Juniper can change it.
 2. **Orion:** do you want to be able to ask her this way? In the pull request.
-3. **Attention test 2026-12-h.** Prime reads about curiosity, so what it sees will change. The test's owner must agree to record this in `config/attention_win_test.json` under `known_changes`. If it would mean a restart of the test, Juniper decides first.
+3. **Attention test 2026-12-h.** Settled 2026-12-25: nothing to record. The test was closed by hand with PR #5885 (`"open": false`), so no win is judged and no coin is flipped. This change also adds nothing to the list of what Prime reads (`scripts/check_attention_test_reads.py`: ok, 60 things).
 
 ## Proposed schema / API changes
 

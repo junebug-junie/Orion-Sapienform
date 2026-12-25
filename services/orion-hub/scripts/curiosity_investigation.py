@@ -2293,6 +2293,19 @@ class CuriosityInvestigation:
             logger.warning("curiosity_juniper_answers_failed run=%s err=%s", run_id, type(exc).__name__)
             return ()
 
+    async def _juniper_cards(self, shown: Sequence[Any]) -> tuple:
+        """Ids and statuses of Orion's own recent cards, so an answer shown once can be looked up later. Never raises."""
+        pool = self._pool_provider()
+        if pool is None:
+            return ()
+        try:
+            from scripts.curiosity_ask_juniper import recent_cards
+
+            return tuple(await recent_cards(pool, but=[a["ask_id"] for a in shown]))
+        except Exception as exc:  # noqa: BLE001 -- the run goes on without the list
+            logger.warning("curiosity_juniper_cards_failed err=%s", type(exc).__name__)
+            return ()
+
     async def _confirm_juniper_answers(self, run_id: str) -> None:
         """This run's turn ended with text, so Orion saw what its prompt held. Never raises."""
         pool = self._pool_provider()
@@ -3530,6 +3543,7 @@ class CuriosityInvestigation:
             focus=focus,
             consult_outcomes=consult_outcomes,
             juniper_answers=juniper_answers,
+            juniper_cards=await self._juniper_cards(juniper_answers),
             ask_juniper_enabled=self.ask_juniper_enabled,
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),

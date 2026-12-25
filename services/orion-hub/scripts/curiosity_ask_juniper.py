@@ -78,6 +78,12 @@ RELEASE_SQL = (
     "UPDATE orion_ask SET answer_detail = answer_detail - 'shown_to_run' - 'claimed_at' "
     "WHERE source_kind = $1 AND applied_at IS NULL AND answer_detail ->> 'shown_to_run' = $2"
 )
+# Ids, days and statuses only. An open card past its week has expired, whether or not a run has marked it yet.
+RECENT_CARDS_SQL = (
+    "SELECT ask_id, created_at, CASE WHEN status = 'open' AND expires_at <= now() THEN 'expired' ELSE status END AS status "
+    "FROM orion_ask WHERE source_kind = $1 AND question <> $2 AND created_at > now() - make_interval(days => $3) "
+    "AND ask_id <> ALL($4::text[]) ORDER BY created_at DESC LIMIT 30"
+)
 # The 10 minutes leave room for the run's own completed event, which normally opens the card.
 UNASKED_SQL = (
     "SELECT f.offered_run_id FROM curiosity_focus_request f WHERE f.chat_correlation_id LIKE 'reverie:%' "
@@ -167,6 +173,11 @@ async def take_answers(pool: Any, *, run_id: str) -> List[Dict[str, Any]]:
     for row in rows:
         row["not_asked"] = _detail(row.pop("answer_detail", None)).get("not_asked")
     return sorted(rows, key=lambda r: r["created_at"])
+
+
+async def recent_cards(pool: Any, *, but: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """Orion's own cards of the last EARLIER_DAYS, newest first, without any words. ``but``: shown in full just above."""
+    return [dict(r) for r in await pool.fetch(RECENT_CARDS_SQL, ASK_KIND, NO_QUESTION, EARLIER_DAYS, list(but))]
 
 
 async def runs_without_a_card(pool: Any) -> List[str]:

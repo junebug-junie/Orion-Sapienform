@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.curiosity.ask_juniper import ASK_VIEW, answers_section, ask_cypher, parse_ask
+from orion.curiosity.ask_juniper import ASK_VIEW, CARD_STATUS, answers_section, ask_cypher, cards_section, parse_ask
 from orion.curiosity.focus import FocusRow, focus_story, format_focus_section
 from orion.curiosity.kickoff_prompt import build_kickoff_prompt
 from orion.curiosity.study_material import StudyMaterial
@@ -69,3 +69,12 @@ def test_her_words_are_shown_exactly_and_a_pass_is_never_a_no():
     assert "You wanted to ask: Q4?" in text and "She was not asked: one was open." in text
     assert all(f"ask_id: curiosity-question-{i}" in text for i in range(4)) and ASK_VIEW in text
     assert answers_section([]) == [] and "QUESTIONS YOU HAD FOR JUNIPER" not in _prompt()
+
+
+def test_the_last_30_days_of_cards_are_listed_by_id_without_words():
+    cards = [{"ask_id": f"curiosity-question-{s}", "status": s, "created_at": NOW, "question": "Q?", "answer": "MINT"} for s in CARD_STATUS]
+    text = _prompt(juniper_cards=cards)
+    for status, words in CARD_STATUS.items():
+        assert f"curiosity-question-{status}  2026-12-26  {words}" in text
+    assert ASK_VIEW in text and "MINT" not in text and "Q?" not in text
+    assert cards_section([]) == [] and "FROM THE LAST 30 DAYS (ids only" not in _prompt()

@@ -81,6 +81,10 @@ ENDINGS = {
 }
 
 
+CARD_STATUS = {"open": "waiting for her", "answered": "she answered", "dismissed": "she passed",
+               "expired": "no answer in a week", "withdrawn": "she was not asked"}
+
+
 def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Kickoff lines: each question Orion had for Juniper that ended, with her exact words. Empty when none."""
     if not rows:
@@ -104,5 +108,15 @@ def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return [*lines, "", "What you do with these is yours.", ""]
 
 
+def cards_section(cards: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Kickoff lines: Orion's cards of the last 30 days by id, day and status, so an answer shown once can be found again.
+    No question and no answer here (Orion's third review of PR #5929). Empty when none."""
+    if not cards:
+        return []
+    return ["YOUR QUESTIONS FOR JUNIPER FROM THE LAST 30 DAYS (ids only; the question and her answer are in "
+            f"{ASK_VIEW}).",
+            *(f"    {c['ask_id']}  {c['created_at']:%Y-%m-%d}  {CARD_STATUS.get(str(c['status']), c['status'])}" for c in cards), ""]
+
+
 __all__ = ["ASKING", "ASK_KIND", "ASK_VIEW", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "NO_QUESTION",
-           "OUTCOME_LINES", "OUTCOME_MISSING", "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "parse_ask"]
+           "OUTCOME_LINES", "OUTCOME_MISSING", "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "cards_section", "parse_ask"]

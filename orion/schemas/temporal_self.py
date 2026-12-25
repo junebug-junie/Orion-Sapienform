@@ -116,6 +116,12 @@ TemporalSourceKind = Literal[
     "hub_browse",
     # the physiology node's binding-constraint rows (felt state: onset, change, keepalive, release)
     "body_binding",
+    # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md): one settled guess of Orion's, made with the
+    # understanding picture (orion-prediction mind_expectation_result). Label: what I expected, and what came of it. A guess with an
+    # act_id, and a forecast, carry no surprise here: the act or the forecast's own row has it. Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind) before
+    # orion-prediction writes the first one.
+    "expectation_result",
     # the self-monitor's held faculty status changes and keepalives (self-monitor organ patch 2)
     "faculty_status_changed",
     # one final office visit (sql-writer vision_office_session): labels the office company arc

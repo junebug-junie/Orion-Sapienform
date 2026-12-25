@@ -30,6 +30,7 @@ import os
 import sys
 import uuid
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from orion.embodiment.roam.trace import TraceSample, segment_samples
@@ -142,6 +143,13 @@ def learn_once(conn: Any, *, store: bool = True, fitted_by: str = FITTED_BY_CLI,
     return model, model_id, format_table(model) + tail
 
 
+@lru_cache(maxsize=1)
+def _engine(dsn: str):
+    from sqlalchemy import create_engine
+
+    return create_engine(dsn)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m orion.embodiment.roam.learn", description=__doc__.split("\n")[0])
     parser.add_argument("--dsn", default=None, help=f"Postgres URL. Default: the env {' or '.join(DSN_ENVS)}.")
@@ -151,9 +159,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not dsn:
         print(f"no database URL: give --dsn or set {' or '.join(DSN_ENVS)}", file=sys.stderr)
         return 2
-    from sqlalchemy import create_engine
-
-    engine = create_engine(dsn)
+    engine = _engine(dsn)
     try:
         with engine.begin() as conn:
             _, _, text_out = learn_once(conn, store=not args.no_store)

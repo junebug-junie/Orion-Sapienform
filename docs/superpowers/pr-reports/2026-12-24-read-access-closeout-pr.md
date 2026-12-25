@@ -197,6 +197,7 @@ No restart for the grants. After the merge, in this order:
 - Severity: low. Concern: `origin/main` in a worktree is as fresh as the last fetch. Mitigation: all worktrees share it, and every pull updates it.
 
 - Severity: medium. Concern: Orion worked out the cooling assignment of all 36 past acts while reviewing this. Those rows are no longer blind for them, and hiding the columns does not undo it. Mitigation: the registry says so. Only a stored random draw makes future acts blind, and Juniper decides that.
+- Severity: low. Concern: when a read grant is lost, a coding session is told and Orion is not. Mitigation: none yet.
 - Severity: low. Concern: a column that gives an assignment away under a new name inside a view is caught only if its name or key looks like an assignment. Mitigation: views change only through a file that is reviewed.
 
 ## PR link

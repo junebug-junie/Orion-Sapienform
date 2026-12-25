@@ -1,11 +1,7 @@
 """orion-actions producers for the act ledger (body economy Patch A5).
 
-Two acts, one per attempt that starts real work (after the dedupe gate and the semaphore wait):
+One act, opened per attempt that starts real work (after the dedupe gate and the semaphore wait):
 
-* ``actions.daily_metacog`` / ``infer``: one scheduled or manual daily_metacog_v1 attempt
-  (``_execute_daily``). Produced = the report was built and delivered (notify accepted).
-  daily_metacog_v1 is OFF live on purpose (ACTIONS_DAILY_METACOG_ENABLED=false, Juniper 10-11):
-  this emits nothing until the job runs.
 * ``actions.journal`` / ``make``: one in-process journal compose (``_dispatch_journal`` ->
   ``_run_journal`` -> cortex-orch ``journal.compose``). Produced = a draft came back and its
   ``journal.entry.write.v1`` was published.
@@ -25,9 +21,7 @@ own GPU time. A restart mid-attempt leaves the act open; orion-sql-writer expire
 horizon.
 
 correlation_id = the id the attempt's GPU leases carry, so the ledger's close-time cost fill joins:
-* daily metacog: the attempt envelope's id (the scheduler mints one per attempt); _run_plan sends
-  the cortex-exec request under it and the gateway leases under the request's id.
-* journal: a per-compose id (``compose_correlation_id``), sent as the cortex-orch compose request's
+a per-compose id (``compose_correlation_id``), sent as the cortex-orch compose request's
   correlation id. Not the trigger's id: several composes share one (every walkway job in a scheduler
   tick; a collapse's chat reply), and the ledger charges an act every lease under its id.
   Verified live 10-23 that orch/exec compose leases carry the compose request's correlation id.
@@ -51,10 +45,9 @@ logger = logging.getLogger("orion-actions.act_emit")
 
 SOURCE_SERVICE = "orion-actions"
 PUBLISH_TIMEOUT_SEC = 5.0
-# Slack on top of the RPC budget for the notify / journal-write publish after the reply.
+# Slack on top of the RPC budget for the journal-write publish after the reply.
 _PUBLISH_SLACK_SEC = 60.0
 
-DAILY_METACOG_ACTOR = "actions.daily_metacog"
 JOURNAL_ACTOR = "actions.journal"
 
 
@@ -64,23 +57,9 @@ def compose_correlation_id(dedupe_key: str, parent_correlation_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"orion:actions.journal:{dedupe_key}|{parent_correlation_id}"))
 
 
-def daily_metacog_horizon_sec(exec_timeout_sec: float) -> float:
-    # _execute_daily: up to 2 generation attempts (truncation / skill-validation retry), each a
-    # _rpc_request_with_retry with max_attempts=2, each bounded by ACTIONS_EXEC_TIMEOUT_SECONDS.
-    return 4.0 * float(exec_timeout_sec) + _PUBLISH_SLACK_SEC
-
-
 def journal_horizon_sec(exec_timeout_sec: float) -> float:
     # _run_journal: one cortex-orch RPC bounded by ACTIONS_EXEC_TIMEOUT_SECONDS.
     return float(exec_timeout_sec) + _PUBLISH_SLACK_SEC
-
-
-def _daily_basis(h: float) -> str:
-    return (
-        f"artifact_produced (the daily metacog report built and delivered) by {h:.0f}s: the job's own "
-        "deadline, 2 generation attempts x 2 RPC attempts x ACTIONS_EXEC_TIMEOUT_SECONDS + "
-        f"{_PUBLISH_SLACK_SEC:.0f}s for notify; not measured (job off since 2026-09-18)"
-    )
 
 
 def _journal_basis(h: float) -> str:
@@ -88,17 +67,6 @@ def _journal_basis(h: float) -> str:
         f"artifact_produced (a composed journal draft whose journal.entry.write.v1 was published) by "
         f"{h:.0f}s: the compose RPC's own deadline, ACTIONS_EXEC_TIMEOUT_SECONDS + "
         f"{_PUBLISH_SLACK_SEC:.0f}s for the write publish"
-    )
-
-
-def daily_metacog_act(dedupe_key: str, correlation_id: str, *, horizon: float) -> ActV1:
-    from orion.grammar.acts import build_act
-    from orion.grammar.output_used_families import act_signal_for
-
-    return build_act(
-        actor=DAILY_METACOG_ACTOR, verb="infer", key=f"{dedupe_key}|{correlation_id}",
-        **act_signal_for("infer", DAILY_METACOG_ACTOR, horizon_sec=horizon, basis=_daily_basis(horizon)),
-        object_ref=dedupe_key, test_before=f"daily_metacog:{dedupe_key}",
     )
 
 

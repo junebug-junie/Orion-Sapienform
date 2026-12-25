@@ -7,4 +7,3 @@ export NOTIFY_API_TOKEN="${NOTIFY_API_TOKEN:-}"
 export ACTIONS_DAILY_RUN_ONCE_DATE="${ACTIONS_DAILY_RUN_ONCE_DATE:-}"
 
 python scripts/smoke_daily_actions.py --action pulse --timeout "${SMOKE_TIMEOUT:-90}"
-python scripts/smoke_daily_actions.py --action metacog --timeout "${SMOKE_TIMEOUT:-90}"

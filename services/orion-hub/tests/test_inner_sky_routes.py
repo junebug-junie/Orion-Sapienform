@@ -129,10 +129,10 @@ def test_body_keeps_never_published_services_and_drops_self_links():
     out = isr.read_body(g, now=600.0)
     assert out["services"] == [{"id": "cortex-exec", "n": 10, "last": 100.0}, {"id": "lonely", "n": 0, "last": None}]
     assert out["links"] == [
-        {"a": "cortex-exec", "b": "hub", "n": 5, "last": 99.0, "slow": False, "z": 9.0},
-        {"a": "bus", "b": "hub", "n": 50, "last": 99.0, "slow": True, "z": 3.5},
-        {"a": "bus", "b": "exec", "n": 50, "last": 99.0, "slow": False, "z": -8.0},
-        {"a": "old", "b": "hub", "n": 50, "last": -500.0, "slow": False, "z": 7.0},
+        {"a": "cortex-exec", "b": "hub", "n": 5, "last": 99.0, "slow": False, "z": 9.0, "usual_sec": None},
+        {"a": "bus", "b": "hub", "n": 50, "last": 99.0, "slow": True, "z": 3.5, "usual_sec": None},
+        {"a": "bus", "b": "exec", "n": 50, "last": 99.0, "slow": False, "z": -8.0, "usual_sec": None},
+        {"a": "old", "b": "hub", "n": 50, "last": -500.0, "slow": False, "z": 7.0, "usual_sec": None},
     ]
     assert g.params == {"cut": 600.0 - isr.LINK_WINDOW_SEC}
 

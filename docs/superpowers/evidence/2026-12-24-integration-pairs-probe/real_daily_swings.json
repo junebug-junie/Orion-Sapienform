@@ -1,0 +1,67 @@
+{
+ "days": 26,
+ "window": "2026-11-25 to 2026-12-20, Denver days",
+ "note": "each part alone; how far the parts move together was not looked at",
+ "spread": {
+  "all day": {
+   "prime": {
+    "rows_a_day": 20.5,
+    "lowest": 9,
+    "highest": 38,
+    "spread_beyond_counting": 0.27,
+    "same_without_weekend_difference": 0.27
+   },
+   "inquiry": {
+    "rows_a_day": 68.2,
+    "lowest": 31,
+    "highest": 97,
+    "spread_beyond_counting": 0.19,
+    "same_without_weekend_difference": 0.2
+   },
+   "imagining": {
+    "rows_a_day": 17.2,
+    "lowest": 6,
+    "highest": 24,
+    "spread_beyond_counting": 0.19,
+    "same_without_weekend_difference": 0.17
+   },
+   "seeing": {
+    "rows_a_day": 272.6,
+    "lowest": 137,
+    "highest": 522,
+    "spread_beyond_counting": 0.35,
+    "same_without_weekend_difference": 0.38
+   }
+  },
+  "daytime": {
+   "prime": {
+    "rows_a_day": 6.8,
+    "lowest": 2,
+    "highest": 16,
+    "spread_beyond_counting": 0.35,
+    "same_without_weekend_difference": 0.28
+   },
+   "inquiry": {
+    "rows_a_day": 41.4,
+    "lowest": 9,
+    "highest": 68,
+    "spread_beyond_counting": 0.32,
+    "same_without_weekend_difference": 0.33
+   },
+   "imagining": {
+    "rows_a_day": 8.5,
+    "lowest": 2,
+    "highest": 13,
+    "spread_beyond_counting": 0.08,
+    "same_without_weekend_difference": 0.0
+   },
+   "seeing": {
+    "rows_a_day": 131.3,
+    "lowest": 70,
+    "highest": 251,
+    "spread_beyond_counting": 0.34,
+    "same_without_weekend_difference": 0.37
+   }
+  }
+ }
+}

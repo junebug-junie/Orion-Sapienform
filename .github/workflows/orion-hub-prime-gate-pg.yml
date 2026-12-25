@@ -21,11 +21,10 @@ on:
       - "orion/schemas/intention.py"
       - "orion/schemas/notify.py"
       - "orion/notify/**"
-      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
-      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
-      - "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql"
+      - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
       - ".github/workflows/orion-hub-prime-gate-pg.yml"
   push:
     branches: [main]
@@ -45,15 +44,14 @@ on:
       - "orion/schemas/intention.py"
       - "orion/schemas/notify.py"
       - "orion/notify/**"
-      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
-      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
-      - "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql"
+      - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
       - ".github/workflows/orion-hub-prime-gate-pg.yml"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

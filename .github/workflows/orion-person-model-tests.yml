@@ -44,6 +44,12 @@ on:
       - "tests/test_interlocutor_pronouns_in_prompts.py"
       - "tests/test_person_model_schemas_registered.py"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   person-model:
     runs-on: ubuntu-latest

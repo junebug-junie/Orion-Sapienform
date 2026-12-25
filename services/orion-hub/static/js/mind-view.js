@@ -172,10 +172,11 @@ function relabel(b) {
   }
   b.label.replaceChildren(...kids);
 }
-let stateBusy = false;
+let stateBusy = false, factsShown = ''; // which slow facts the open panel was drawn with
 async function pollState() {
   if (stateBusy || !shown || document.hidden) return; stateBusy = true;
-  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'A silent writer cannot be told from a quiet one now: ' + state.bus_error + '.' : null); problem('usual', state.baselines_error ? 'What is usual could not be read (' + state.baselines_error + '). It is tried again each minute.' : null); lightUp(); if (open && open.kind === 'parts') openParts(); }
+  try { state = await get('state?hours=' + stateHours); problem('state', state.bus_error ? 'A silent writer cannot be told from a quiet one now: ' + state.bus_error + '.' : null); problem('usual', state.baselines_error ? 'What is usual could not be read (' + state.baselines_error + '). It is tried again each minute.' : null); lightUp(); if (open && open.kind === 'parts') openParts();
+    const facts = [state.baselines_as_of, !!state.joins].join(); if (facts !== factsShown && open && open.kind === 'part') openPart(open.id); factsShown = facts; }
   catch (e) { problem('state', 'The lights could not be read: ' + e.message); }
   finally { stateBusy = false; }
 }
@@ -362,7 +363,7 @@ async function openPart(id) {
   openRight(p.title, out); open = { kind: 'part', id }; refreshBoxes();
   if (!p.feeds.length) return;
   spot.append(el('p', 'muted', 'Reading…'));
-  try { const d = await get('part/' + encodeURIComponent(id)); if (seq === partSeq) spot.replaceChildren(d.rows.length ? rowsList(d.rows) : el('p', 'muted', 'No row was ever stored.')); }
+  try { const d = await get('part/' + encodeURIComponent(id)); if (seq === partSeq) spot.replaceChildren(...(d.failed.length ? [el('p', 'muted', 'Could not be read: ' + d.failed.map(nice).join(', ') + ".")] : []), ...(d.rows.length ? [rowsList(d.rows)] : d.failed.length ? [] : [el('p', 'muted', 'No row was ever stored.')])); }
   catch (e) { if (seq === partSeq) spot.replaceChildren(el('p', 'muted', 'The rows could not be read: ' + e.message)); }
 }
 function feedLine(f, n) {

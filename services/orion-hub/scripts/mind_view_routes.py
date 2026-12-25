@@ -345,6 +345,7 @@ def part(part: str, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, A
         raise HTTPException(404, "no such part")
     kinds = [f.key for f in m.feeds if f.part == part and f.kind]
     rows: list[dict[str, Any]] = []
+    failed: list[str] = []
     everything = any(f.table == mm.SKY_TABLE for f in m.feeds if f.part == part and f.kind is None)
     if kinds or everything:
         for r in _rows(
@@ -359,11 +360,14 @@ def part(part: str, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, A
         if f.part != part or f.table == mm.SKY_TABLE:
             continue
         col = f"left({f.label}::text, 200)" if f.label else "NULL"
+        got = _safe(f"SELECT {f.at} AS t, {col} AS label FROM {f.table} WHERE {f.at} <= now() "
+                    f"ORDER BY {f.at} DESC LIMIT :n", {"n": limit})
+        if got is None:
+            failed.append(f.key)
         rows += [{"t": sky._epoch(r["t"]), "feed": f.key, "label": r["label"] or "", "ref": None, "corr": None, "severity": None}
-                 for r in _rows(f"SELECT {f.at} AS t, {col} AS label FROM {f.table} WHERE {f.at} <= now() "
-                                f"ORDER BY {f.at} DESC LIMIT :n", {"n": limit})]
+                 for r in got or []]
     rows.sort(key=lambda r: -(r["t"] or 0))
-    return {"part": part, "rows": rows[:limit]}
+    return {"part": part, "rows": rows[:limit], "failed": failed}
 
 
 def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping[str, Any]], part_of: Mapping[str, str]) -> list[dict[str, Any]]:

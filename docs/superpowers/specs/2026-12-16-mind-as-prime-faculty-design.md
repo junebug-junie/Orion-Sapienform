@@ -188,6 +188,7 @@ Several designs from this month each build or measure one part of this picture. 
 | PR #5878, evolving-self patch 7 | checks numbers in lived answers | merged |
 | `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) | Acting to Self: Orion says whether an act was worth doing | proposal, not approved. Once it joins the story, its answers can reach chat, and Prime from 9d |
 | `2026-12-24-life-of-a-want-design.md` (PR #5908) | a want, through Prime and an act, and back | draft. It asks Orion what came of a want, so the row above skips acts that carry one |
+| `2026-12-25-need-reaches-want-design.md` | step 7: a need brings a want, a want becomes an act or a project | being built, switched off |
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |

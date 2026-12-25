@@ -44,7 +44,7 @@ Inner Sky card with five tabs (Inner Sky, Clouds, Mesh, Block, Cites). The organ
 
 ## Architecture touched
 
-None. Docs, and one review date in a file CI reads.
+None. Docs, and one review date in a file that CI and Hub's sentience program board read.
 
 ## Files changed
 
@@ -99,7 +99,7 @@ None.
 
 ## Deploy
 
-Nothing to deploy. The one non-doc change is a review date that only the CI gate checks.
+Pulling this rebuilds one service, `orion-hub` (dry run on 2026-12-25). Hub was rebuilt in 28 s in the last deploy, and a chat reply in flight is cut off. The only cause is the review date in `orion/sentience_striving_program/instruments.yaml`, which Hub also shows on its sentience program board. The design files deploy nothing.
 
 ## Status
 

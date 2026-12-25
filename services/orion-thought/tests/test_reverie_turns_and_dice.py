@@ -121,14 +121,18 @@ def _seed(kind):
     return ReverieSeedV1(kind=kind, material="m", refs=[f"{kind}:1"], thread_key=f"{kind}:1")
 
 
-def _poll(monkeypatch, *, no_hand=None, sent=0, state=None, book=None, kinds=("absence", "far_memory", "dice"), enabled=True):
+def _poll(monkeypatch, *, no_hand=None, sent=0, state=None, book=None, kinds=("absence", "far_memory", "dice"), enabled=True,
+          polls=1, deals=None):
     rev._STRETCH_REFUSALS.clear()
     rev._STRETCH_NO_MATERIAL.clear()
+    rev._STRETCH_NO_HAND.clear()
     monkeypatch.setattr(rev.settings, "reverie_dice_enabled", enabled)
     asked = []
 
     def reader(kind):
         async def read(spent):
+            if kind == "dice" and deals is not None:
+                deals.append(1)
             if kind == "dice" and no_hand:
                 if no_hand == "raises":
                     raise RuntimeError("permission denied")
@@ -158,7 +162,8 @@ def _poll(monkeypatch, *, no_hand=None, sent=0, state=None, book=None, kinds=("a
         async def threads(_deps):
             return book
         monkeypatch.setattr(rev, "read_threads", threads)
-    asyncio.run(rev.run_reverie_once(deps))
+    for _ in range(polls):
+        asyncio.run(rev.run_reverie_once(deps))
     return asked
 
 
@@ -192,6 +197,23 @@ def test_dice_that_are_due_but_have_no_hand_change_nothing(monkeypatch, no_hand)
     assert _poll(monkeypatch, book=book, no_hand=no_hand) == [("far_memory", True)]
     assert _poll(monkeypatch, no_hand=no_hand) == [("absence", False)]
     assert _poll(monkeypatch, book=book, no_hand=no_hand, kinds=("dice",)) == [("far_memory", True)]
+
+
+def test_a_missing_hand_is_looked_for_once_a_stretch(monkeypatch):
+    deals = []
+    _poll(monkeypatch, no_hand="empty", polls=5, deals=deals)
+    assert len(deals) == 1
+
+
+def test_a_missing_hand_says_which_kinds_were_short(monkeypatch, caplog):
+    from app import store
+
+    moments = {"chat": _rows("chat"), "picture": _rows("picture"), "game": []}
+    monkeypatch.setattr(store, "load_dice_moments", lambda: (moments, set()))
+    monkeypatch.setattr(rev, "load_nudges", lambda: list(NUDGES))
+    assert asyncio.run(rev.dice_reader(set())) == []
+    (line,) = [r.getMessage() for r in caplog.records if "reverie_dice_no_hand" in r.getMessage()]
+    assert "person=unread" in line and "game=0" in line and "chat=5" in line and "drive home" not in line
 
 
 def test_only_a_dice_hand_thinks_before_it_asks():

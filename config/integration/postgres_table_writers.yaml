@@ -963,6 +963,7 @@ services:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
+    - orion_scope.curiosity_question_ask
     - orion_scope.dream_day
     - orion_scope.experience_shown_shuffle
     - orion_scope.exploration_work

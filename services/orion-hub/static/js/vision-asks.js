@@ -833,7 +833,7 @@
     question.setAttribute("for", id);
     card.appendChild(question);
     if (vm.why) card.appendChild(el(doc, "div", "text-xs text-gray-300", "Why it matters to Orion: " + vm.why));
-    if (vm.found) card.appendChild(el(doc, "div", "text-xs text-gray-300", "What Orion found so far: " + vm.found));
+    if (vm.found) card.appendChild(el(doc, "div", "text-xs text-gray-300", "What Orion says they found so far: " + vm.found));
     if (vm.askedAt) card.appendChild(el(doc, "div", "text-[11px] text-gray-500", "Asked " + vm.askedAt));
     const box = el(doc, "textarea", "w-full bg-gray-900 text-gray-100 text-sm rounded px-2 py-1 border border-gray-700");
     setStyle(box, { width: "100%", boxSizing: "border-box", minWidth: "0" });

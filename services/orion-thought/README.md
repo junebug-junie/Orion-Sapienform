@@ -140,7 +140,8 @@ after 3 refusals in one stretch it is given up. Every poll that writes nothing l
 **The dice canary** (2026-12-25, `docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md`).
 One hand in any 24 hours. No hand is dealt from 14 days after the first one, with nobody touching a setting;
 `ORION_REVERIE_DICE_ENABLED=false` stops it sooner. A moment is not dealt again for 30 days. A thread that began
-from dice does not start the next reverie by itself, so each day has a new hand. Rules replayed over past days:
+from dice does not start the next reverie by itself, so each day has a new hand. Dice that are due but cannot deal
+three kinds try once per quiet stretch and log `reverie_dice_no_hand person=... chat=...` (moments left, or `unread`). Rules replayed over past days:
 `evals/reverie_turns_replay.py`.
 
 The chronicle reads `reverie_question` as the `reverie_question` experience (orion-durable-runs

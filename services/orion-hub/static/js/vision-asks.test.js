@@ -43,7 +43,7 @@ test('an "Orion wants to know" card shows why and what was found, takes a long a
   const texts = nodes.map((n) => n.textContent);
   assert.ok(texts.includes('Orion wants to know'));
   assert.ok(texts.includes('Why it matters to Orion: I only have the picture.'));
-  assert.ok(texts.includes('What Orion found so far: Two old memories, neither says.'));
+  assert.ok(texts.includes('What Orion says they found so far: Two old memories, neither says.'));
   const by = (k, v) => nodes.find((n) => n.getAttribute && n.getAttribute(k) === v);
   const box = by('data-ask-input', 'curiosity-question-r1');
   assert.equal(box.getAttribute('maxlength'), '2000');

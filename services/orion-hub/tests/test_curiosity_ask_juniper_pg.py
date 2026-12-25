@@ -6,10 +6,11 @@ Set ORION_MEMORY_EPISODE_TEST_DATABASE_URL (admin DSN of a throwaway server). Sy
 
 from __future__ import annotations
 
+import asyncpg
 import pytest
 from test_ask_names_pg import ADMIN_DSN, SQL_DIR, _run  # noqa: F401 -- same throwaway database
 
-from orion.curiosity.ask_juniper import AskForJuniper, answers_section
+from orion.curiosity.ask_juniper import ASK_VIEW, AskForJuniper, answers_section
 from scripts import curiosity_ask_juniper as caj
 
 pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
@@ -22,7 +23,8 @@ def _ask(question="What did the garden smell like that morning?"):
 
 
 async def _open(pool, run_id, question="What did the garden smell like that morning?"):
-    return await caj.open_card(pool, run_id=run_id, ask=_ask(question), focus_ref=f"reverie_question:{run_id}")
+    return await caj.open_card(pool, run_id=run_id, ask=_ask(question),
+                               refs=[f"reverie_question:{run_id}", f"curiosity_focus:f-{run_id}"])
 
 
 async def _wants(pool):
@@ -121,13 +123,46 @@ def test_an_expired_card_is_no_answer_and_not_a_pass(monkeypatch):
 def test_a_question_that_belongs_to_a_want_or_a_person_card_is_left_to_it(monkeypatch):
     async def body(pool, client, published):
         await _wants(pool)
-        await pool.execute("INSERT INTO orion_want_event VALUES ('e1', 'w1', ARRAY['curiosity_run:a1'])")
+        # The key a want can really carry (PR #5908): the diary's subject_ref of this run's focus.
+        await pool.execute("INSERT INTO orion_want_event VALUES ('e1', 'w1', ARRAY['curiosity_focus:f-a1'])")
         assert await _open(pool, "a1") == "not_asked"
         await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref) VALUES "
                            "('p1', 'Who is Sam to you?', 'dismissed', 'person_fact', 'sam|relation')")
         assert await _open(pool, "a2", "Who is Sam to you?") == "not_asked"
         assert [r["not_asked"] for r in await caj.take_answers(pool, run_id="b1")] == [caj.HAS_A_WANT, caj.ASKED_BEFORE]
+        # An old "who is X" card no longer counts; Orion's own old question always does.
+        await pool.execute("UPDATE orion_ask SET created_at = now() - interval '31 days'")
+        assert await _open(pool, "a5", "Who is Sam to you?") == "asked"
+        await pool.execute("UPDATE orion_ask SET created_at = now() - interval '400 days', status = 'dismissed' WHERE status = 'open'")
+        assert await _open(pool, "a6", "Who is Sam to you?") == "not_asked"
+        await pool.execute("DELETE FROM orion_ask")
         # Before PR #5908 the table has no ``about`` column: the question is simply asked.
         await pool.execute("ALTER TABLE orion_want_event DROP COLUMN about")
         assert await _open(pool, "a3") == "asked"
+    _run(body, monkeypatch)
+
+
+def test_orion_can_read_back_their_own_questions_and_nothing_else_there(monkeypatch):
+    grant = (SQL_DIR.parents[1] / "scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql").read_text()
+
+    async def body(pool, client, published):
+        await _wants(pool)
+        await _open(pool, "aa11")
+        await client.post(f"/api/asks/{caj.ask_id_for('aa11')}/answer", json={"answer": "Wet soil."})
+        await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref) VALUES "
+                           "('p1', 'Who is Sam to you?', 'open', 'person_fact', 'sam|relation')")
+        for role in ("orion_readonly", "orion_hub"):
+            await pool.execute(f"DO $$ BEGIN CREATE ROLE {role}; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        await pool.execute(grant)
+        await pool.execute(grant)  # idempotent
+        async with pool.acquire() as conn:
+            await conn.execute("SET ROLE orion_readonly")
+            try:
+                (row,) = await conn.fetch(f"SELECT * FROM {ASK_VIEW}")
+                assert (row["ask_id"], row["answer"], row["why"]) == (
+                    "curiosity-question-aa11", "Wet soil.", "I only have the picture.")
+                with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                    await conn.fetch("SELECT question FROM orion_ask")
+            finally:
+                await conn.execute("RESET ROLE")
     _run(body, monkeypatch)

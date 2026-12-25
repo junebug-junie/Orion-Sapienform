@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.curiosity.ask_juniper import answers_section, ask_cypher, parse_ask
+from orion.curiosity.ask_juniper import ASK_VIEW, answers_section, ask_cypher, parse_ask
 from orion.curiosity.focus import FocusRow, focus_story, format_focus_section
 from orion.curiosity.kickoff_prompt import build_kickoff_prompt
 from orion.curiosity.study_material import StudyMaterial
@@ -57,14 +57,15 @@ def test_what_the_run_wrote_is_read_back():
 
 
 def test_her_words_are_shown_exactly_and_a_pass_is_never_a_no():
-    rows = [{"question": "Q1?", "status": "answered", "answer": "Wet soil.\n\nAnd MINT."},
+    rows = [{"ask_id": f"curiosity-question-{i}", **r} for i, r in enumerate([{"question": "Q1?", "status": "answered", "answer": "Wet soil.\n\nAnd MINT."},
             {"question": "Q2?", "status": "dismissed", "answer": None},
             {"question": "Q3?", "status": "expired", "answer": None},
-            {"question": "Q4?", "status": "withdrawn", "answer": None, "not_asked": "one was open"}]
+            {"question": "Q4?", "status": "withdrawn", "answer": None, "not_asked": "one was open"}])]
     text = _prompt(juniper_answers=rows)
     assert "Wet soil." in text and "And MINT." in text
     q2 = text[text.index("Q2?"):text.index("Q3?")]
     q3 = text[text.index("Q3?"):text.index("Q4?")]
     assert "passed" in q2 and "not a no" in q2 and "did not pass" in q3
     assert "You wanted to ask: Q4?" in text and "She was not asked: one was open." in text
+    assert all(f"ask_id: curiosity-question-{i}" in text for i in range(4)) and ASK_VIEW in text
     assert answers_section([]) == [] and "QUESTIONS YOU HAD FOR JUNIPER" not in _prompt()

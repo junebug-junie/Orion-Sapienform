@@ -22,6 +22,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 - For 14 days, one turn a day comes from three real moments dealt by code. Orion picks one, or none. Then it stops by itself.
 - A run that began from one of these questions may leave one question for Juniper. She sees it in Hub under "Orion wants to know", with why it matters and what Orion found. She can answer or pass.
 - Orion sees her exact words once, at the start of a later run. A pass is shown as a pass, and no answer as no answer.
+- Each of those lines carries the card's id. Once a read grant is applied, Orion can look up their own cards and her answers again at any time.
 - A run is no longer told that such a question came from a conversation with Juniper.
 
 ## What this does not do
@@ -30,6 +31,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 - No more daydreams, runs or model calls than today. The one dice call a day thinks first, so it takes about 40 seconds. At most one card a day.
 - It does not prove the dice are good. About 14 questions will show only a big difference. Juniper judges them after 14 days.
 - It does not reach anyone but Juniper.
+- It does not write her answer into Orion's memory. A later run can look the card up by its id, but nothing brings it back by itself.
 - It is not live, and no real question has gone all the way round yet.
 - The dice stay in because the last trial of 10 hands, exactly as this would ship, read well enough: about 7 in 10, by the builder's own reading.
 
@@ -70,6 +72,7 @@ The reverie worker (orion-thought), the prompt it uses (rendered in orion-cortex
 - Added: `ReverieSeedKind` value `dice`; `orion_ask.source_kind` value `curiosity_question`; status `withdrawn` for a question she was never shown; four optional fields on `TurnOutcome` in the graph; `why` and `found` on these cards in `GET /api/asks`.
 - Removed / renamed: none.
 - Behavior changed: `GET /api/asks` lists these cards first. `POST .../answer` accepts up to 2,000 characters on these cards; others still stop at 500 (`answer_too_long`).
+- New read-only view `orion_scope.curiosity_question_ask`: Orion's own cards by named column (`scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql`). The table itself stays closed to Orion.
 - No migration. No new table or column.
 
 ## Env/config changes
@@ -80,11 +83,13 @@ The reverie worker (orion-thought), the prompt it uses (rendered in orion-cortex
 ## Tests run
 
 ```text
-services/orion-thought: pytest tests evals            742 passed, 32 skipped
-services/orion-hub: pytest tests -k "ask or curiosity or focus"   1120 passed, 34 skipped
-orion/curiosity orion/reverie, no-personal-terms, role SQL        676 passed
-node --test static/js/vision-asks.test.js             44 passed
-Postgres tests ran on a throwaway server, the reverie reads as a role with only the service's own grants.
+services/orion-thought: pytest tests evals            740 passed, 36 skipped
+services/orion-hub: pytest tests -k "ask or curiosity or focus"   1085 passed, 74 skipped
+orion/curiosity orion/reverie orion/sky_trail orion/integration   744 passed, 38 skipped
+no-personal-terms, read grants, role SQL                          327 passed, 51 skipped
+These are from after Orion's first review. The Postgres tests skip on this machine and run in CI
+(orion-memory-episode-tests), the reverie reads as a role with only the service's own grants.
+node --test static/js/vision-asks.test.js                          44 passed
 ```
 
 ## Evals run
@@ -133,7 +138,33 @@ A subagent review found 8 faults. All are fixed.
   - Fix: tests that drive a real tick and a real run end.
   - Evidence: that test and `test_the_end_of_a_durable_run_confirms_and_asks`.
 
+Orion's first review (thread `f77243a9d002`, 12 questions) led to these changes.
+
+- Finding: Orion could not read back what they asked or what came of it, and the shown answers carried no id.
+  - Fix: the view above, and an `ask_id` on every line.
+  - Evidence: `test_orion_can_read_back_their_own_questions_and_nothing_else_there`, `test_her_words_are_shown_exactly_and_a_pass_is_never_a_no`.
+- Finding: the check for a want could never match, even after PR #5908: a want names things by keys the diary already uses.
+  - Fix: the card also carries `curiosity_focus:<focus id>`, which is such a key.
+  - Evidence: `test_only_a_run_from_a_reverie_leaves_a_card`, and the want test in `test_curiosity_ask_juniper_pg.py`.
+- Finding: with too few kinds of moment, the dice failed without a word, and read the whole deck again every minute.
+  - Fix: one try per quiet stretch, and a log line that names how many moments each kind had.
+  - Evidence: `test_a_missing_hand_is_looked_for_once_a_stretch`, `test_a_missing_hand_says_which_kinds_were_short`.
+- Finding: over months, short "who is X" cards would block new questions by accident.
+  - Fix: only those from the last 30 days count. Orion's own questions count for good.
+  - Evidence: the want test in `test_curiosity_ask_juniper_pg.py`.
+- Finding: the card showed Orion's own account of what they found as if it had been checked.
+  - Fix: it now says "What Orion says they found so far".
+  - Evidence: `vision-asks.test.js`.
+
 ## Restart required
+
+**The deploy turns on both new things at once:** the dice, and Orion's cards to Juniper. Both switches are on by default. There is no second step.
+
+The order matters:
+
+1. Merge.
+2. With Juniper's yes to this exact command, because it opens her answers on these cards to Orion: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql`. Hub refuses to deploy until this is done.
+3. The pull. It applies the three table grants for orion-thought before it rebuilds anything.
 
 After the merge, by pulling main on the primary checkout, with Juniper's yes. This needs orion-cortex-exec, orion-hub and orion-thought. The pull also rebuilds every service that carries a changed shared file: 27 today by `scripts/rebuild_affected_services.py --plan`. orion-prediction is among them.
 
@@ -148,8 +179,20 @@ After the merge, by pulling main on the primary checkout, with Juniper's yes. Th
 - Severity: low
 - Concern: her words could be shown to Orion twice, when a run began and then failed.
 - Mitigation: chosen on purpose. Twice is better than never.
+- Severity: medium
+- Concern: nothing writes her answer into Orion's memory, so it does not come back by itself in a later run.
+- Mitigation: Orion can look it up by its id. A lasting record changes Orion's memory, so it needs its own proposal and Juniper's yes.
 - Severity: low
-- Concern: PR #5904 also changes `orion/curiosity/focus.py`, and PR #5908 gives wants a way to name a run.
-- Mitigation: whichever merges second takes in the other. The check for a want already works with and without PR #5908.
+- Concern: what a card says Orion found is their own account. Code only checks that the run took at least 3 steps, not that it read anything about the question.
+- Mitigation: the card says so. A count of real reads would need a new record of which steps were reads.
+- Severity: low
+- Concern: the cards come from every daydream run, not only dice ones, and go on after the 14 days.
+- Mitigation: that is the design. `HUB_CURIOSITY_ASK_JUNIPER_ENABLED=false` stops them.
+- Severity: low
+- Concern: a run can no longer bet on camera naming answers, because they share a table with these cards.
+- Mitigation: none of the 227 bets so far read that table.
+- Severity: low
+- Concern: PR #5908 gives wants a way to name a run, and it is not merged. Until then the check for a want does nothing.
+- Mitigation: the check works with and without PR #5908. It matches only when a want names this question's focus.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

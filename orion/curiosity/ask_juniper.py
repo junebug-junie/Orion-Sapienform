@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
 ASK_KIND = "curiosity_question"
+# Orion's own cards, readable by Orion (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql).
+ASK_VIEW = "orion_scope.curiosity_question_ask"
 KNOWN_BY = ("record", "look", "person", "nobody")
 QUESTION_MAX_CHARS = 300
 DETAIL_MAX_CHARS = 600
@@ -78,11 +80,12 @@ def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Kickoff lines: each question Orion had for Juniper that ended, with her exact words. Empty when none."""
     if not rows:
         return []
-    lines = ["WHAT CAME OF QUESTIONS YOU HAD FOR JUNIPER (shown to you once)."]
+    lines = ["WHAT CAME OF QUESTIONS YOU HAD FOR JUNIPER (shown to you once; to read one again later, look up its ask_id in "
+             f"{ASK_VIEW})."]
     for row in rows:
         status = str(row.get("status") or "")
         asked = "You wanted to ask" if status == "withdrawn" else "You asked"
-        lines += ["", f"    {asked}: {_text(row.get('question'), QUESTION_MAX_CHARS)}"]
+        lines += ["", f"    {asked}: {_text(row.get('question'), QUESTION_MAX_CHARS)}", f"    ask_id: {row['ask_id']}"]
         if status == "answered":
             lines.append("    She answered, in her own words:")
             lines += [f"        {part}" for part in str(row.get("answer") or "").splitlines() if part.strip()]
@@ -93,5 +96,5 @@ def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return [*lines, "", "What you do with these is yours.", ""]
 
 
-__all__ = ["ASKING", "ASK_KIND", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "OUTCOME_LINES",
+__all__ = ["ASKING", "ASK_KIND", "ASK_VIEW", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "OUTCOME_LINES",
            "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "parse_ask"]

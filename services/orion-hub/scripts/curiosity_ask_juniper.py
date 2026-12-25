@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from orion.curiosity.ask_juniper import ASK_KIND, AskForJuniper
 from orion.reverie.questions import is_near_duplicate
@@ -28,6 +28,9 @@ logger = logging.getLogger("orion-hub.curiosity-ask-juniper")
 EXPIRES_AFTER_DAYS = 7
 ONE_A_DAY_HOURS = 24
 CLAIM_STALE_HOURS = 24
+# Orion's own questions are compared for good (never repeat one she passed on). "Who is X" cards are many and short,
+# so only recent ones count: over months they would refuse new questions by accident.
+PERSON_CARD_DAYS = 30
 # Two runs ending together must not both see "none open".
 LOCK_KEY = 0x0C0F0C0A
 
@@ -40,9 +43,12 @@ EARLIER_SQL = (
     "SELECT question, source_kind, status, "
     "status = 'open' AND (expires_at IS NULL OR expires_at > now()) AS is_open, "
     "created_at > now() - make_interval(hours => $2) AS is_recent "
-    "FROM orion_ask WHERE source_kind = ANY($1::text[]) AND status <> 'withdrawn'"
+    "FROM orion_ask WHERE status <> 'withdrawn' AND (source_kind = $1 "
+    "OR (source_kind = 'person_fact' AND created_at > now() - make_interval(days => $3)))"
 )
 # Read through to_jsonb: ``about`` arrives with PR #5908, and its absence means no want can name a run yet.
+# A want's ``about`` holds keys that already exist as a diary event's subject_ref or a memory referent. Of the refs passed
+# here only ``curiosity_focus:<focus id>`` is one today; a want about this question names that.
 WANT_SQL = "SELECT EXISTS (SELECT 1 FROM orion_want_event e WHERE to_jsonb(e) -> 'about' ?| $1::text[])"
 INSERT_SQL = (
     "INSERT INTO orion_ask (ask_id, asked_of, question, evidence_refs, image_refs, status, created_at, expires_at, "
@@ -95,15 +101,15 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
     return None
 
 
-async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, focus_ref: str) -> Optional[str]:
+async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequence[str] = ()) -> Optional[str]:
     """"asked", "not_asked", or None when there is no question or this run already has its row."""
     if not ask.question:
         return None
-    refs = [f"curiosity_run:{run_id}", *([focus_ref] if focus_ref else [])]
+    refs = [f"curiosity_run:{run_id}", *refs]
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK_KEY)
-            earlier = await conn.fetch(EARLIER_SQL, [ASK_KIND, "person_fact"], ONE_A_DAY_HOURS)
+            earlier = await conn.fetch(EARLIER_SQL, ASK_KIND, ONE_A_DAY_HOURS, PERSON_CARD_DAYS)
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
             detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,

@@ -112,10 +112,10 @@ This order came from the session that owns the "Who am I now?" work. It is untes
 Hub turns `ask_juniper` into one `orion_ask` row: `source_kind="curiosity_question"`, `source_ref="curiosity_run:<run id>"`.
 
 - **At most one a day,** whatever kind it began from, and only one open at a time. A second one is kept on the run and shown as "not asked: one is already open".
-- **It stands out.** It sits above the camera cards, with its own heading, "Orion wants to know". It shows the question, why it matters to Orion, and what they already found. Juniper gets about 14 to 20 other cards on most days, so this would be lost among them.
+- **It stands out.** It sits above the camera cards, with its own heading, "Orion wants to know". It shows the question, why it matters to Orion, and what Orion says they already found. Juniper gets about 14 to 20 other cards on most days, so this would be lost among them.
 - **She can type an answer, or pass.** Answers can be up to 2,000 characters here. Other cards stay at 500.
 - **It goes away after 7 days** with no nagging.
-- **It never repeats a question she passed on,** and never asks "who is X to you?". The `person_fact` cards already do.
+- **It never repeats a question she passed on,** and never asks "who is X to you?". The `person_fact` cards already do. Only those from the last 30 days are compared, or they would block new questions by accident.
 - **It skips** any question whose act carries a want. PR #5908 may bring those to her by another road.
 
 This applies only to runs that began from a daydream. Prime's own runs already have `NEEDS_JUNIPER` and, with PR #5904, `FOUND:`. Those stay as they are, so no run gets two sets of endings.
@@ -123,6 +123,8 @@ This applies only to runs that began from a daydream. Prime's own runs already h
 ### 5. The answer comes back
 
 At the start of Orion's next curiosity run, code reads answered cards of this kind that were not shown yet. Orion sees their question and her exact words, once. Then `applied_at` is set. If the run fails before Orion saw the prompt, it is set back.
+
+Each line carries the card's `ask_id`. Orion can read their own cards again in `orion_scope.curiosity_question_ask`. `applied_at` shows that the words were in a prompt whose run ended, not that Orion used them. (Added after Orion's first review.)
 
 A pass is shown as "she passed on this one", never as "no". An expired card is shown as "no answer", never as a pass.
 

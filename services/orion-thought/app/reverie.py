@@ -104,7 +104,7 @@ from .reverie_threads import (
     thread_book,
     waiting_note,
 )
-from .reverie_dice import deal_hand, dice_due, load_nudges
+from .reverie_dice import KIND_WORDS, deal_hand, dice_due, load_nudges, usable_moments
 from .rpc_health import fold_bus
 from .settings import settings
 
@@ -162,6 +162,7 @@ def _count_skip(reason: str, **fields: Any) -> None:
 # material read). That is acceptable: restarts are rare and a stretch still writes at most one row.
 _STRETCH_REFUSALS: dict[str, int] = {}
 _STRETCH_NO_MATERIAL: dict[str, bool] = {}
+_STRETCH_NO_HAND: dict[str, bool] = {}  # the dice were due and no hand could be dealt: do not read the deck again
 _STRETCH_MEMORY = 8
 
 
@@ -872,13 +873,15 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
 
     # The dice have one turn a day while a question can still be sent. Everything else takes turns. A dice thread
     # never goes on by itself, because the canary needs new hands (each run may still continue its own line).
-    dice = not focus_paused and await _dice_turn(deps, gate_now)
+    dice = not focus_paused and not _STRETCH_NO_HAND.get(key) and await _dice_turn(deps, gate_now)
     may_continue = set(REVERIE_SEED_KINDS) - {"dice"}
     if focus_paused:  # only focus-kind threads yield to the backlog pause
         may_continue = set(SELF_QUESTION_SEED_KINDS)
     # The hand is dealt before a thread is set aside: with no hand (too few moments, a failed read) this poll goes
     # on as if there were no dice.
     seed: ReverieSeedV1 | None = await pick_seed_lazily(["dice"], pick_deps.seed_readers, set()) if dice else None
+    if dice and seed is None:
+        _remember(_STRETCH_NO_HAND, key, True)
     if seed is not None:
         thread_id = str(uuid4())
         seed = seed.model_copy(update={"thread_id": thread_id})
@@ -1017,7 +1020,11 @@ async def dice_reader(spent: set[str]) -> list[ReverieSeedV1]:
     from .store import load_dice_moments
 
     moments, used = await asyncio.to_thread(load_dice_moments)
-    hand = deal_hand(moments, used=used, nudges=load_nudges(), now=datetime.now(timezone.utc))
+    nudges, now = load_nudges(), datetime.now(timezone.utc)
+    hand = deal_hand(moments, used=used, nudges=nudges, now=now)
+    if hand is None:  # counts only, never the words; "unread" = the table could not be read
+        fit = {k: len(usable_moments(moments[k], used=used, now=now)) if k in moments else "unread" for k in KIND_WORDS}
+        logger.warning("reverie_dice_no_hand nudges=%d %s", len(nudges), " ".join(f"{k}={n}" for k, n in fit.items()))
     return [hand] if hand is not None else []
 
 

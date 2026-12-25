@@ -2328,7 +2328,7 @@ class CuriosityInvestigation:
             rows = await asyncio.to_thread(self._reader.query, ask_cypher(run_id))
             question_id = str(focus.chat_correlation_id or "")[len(REVERIE_CORRELATION_PREFIX):]
             await open_card(pool, run_id=run_id, ask=parse_ask(rows[0] if rows else None),
-                            focus_ref=f"reverie_question:{question_id}")
+                            refs=[f"reverie_question:{question_id}", f"curiosity_focus:{focus.focus_id}"])
         except Exception as exc:  # noqa: BLE001 -- the run's own result stands
             logger.warning("curiosity_ask_juniper_failed run=%s err=%s", run_id, type(exc).__name__)
 
@@ -8937,7 +8937,8 @@ class CuriosityInvestigation:
             return
         # Normally the turn end already stamped it; this only catches a stamp that failed.
         await self._settle_focus_after_run_end(state.run_id, completed=True)
-        # A durable run asks once, here: an attempt that is retried may still change its question.
+        # A durable run's card is opened only here, after its last attempt: an earlier attempt opens none, and
+        # ask_cypher reads the newest TurnOutcome. (The other call, at an in-process turn's end, is never a durable run.)
         await self._confirm_juniper_answers(state.run_id)
         await self._ask_juniper(state.run_id)
         # The durable turn end stamps without giving anything back (a retry may still write it);

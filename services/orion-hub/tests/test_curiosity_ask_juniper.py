@@ -24,12 +24,12 @@ def _loop(monkeypatch, *, enabled=True, chat="reverie:q9", rows=None, boom=False
     opened = []
 
     async def focuses(pool, run_ids):
-        return {RUN: SimpleNamespace(chat_correlation_id=chat)} if chat else {}
+        return {RUN: SimpleNamespace(chat_correlation_id=chat, focus_id="f7")} if chat else {}
 
-    async def open_card(pool, *, run_id, ask, focus_ref):
+    async def open_card(pool, *, run_id, ask, refs):
         if boom:
             raise RuntimeError("db down")
-        opened.append((run_id, ask.question, focus_ref))
+        opened.append((run_id, ask.question, refs))
 
     monkeypatch.setattr(ci, "read_focus_for_runs", focuses)
     monkeypatch.setattr(_live_module(), "open_card", open_card)
@@ -41,7 +41,7 @@ def _loop(monkeypatch, *, enabled=True, chat="reverie:q9", rows=None, boom=False
 
 
 @pytest.mark.parametrize("kw, want", [
-    ({}, [(RUN, "What was it like?", "reverie_question:q9")]),
+    ({}, [(RUN, "What was it like?", ["reverie_question:q9", "curiosity_focus:f7"])]),
     ({"enabled": False}, []),
     ({"chat": "prime:t1"}, []),   # Prime's own runs have NEEDS_JUNIPER
     ({"chat": "chat-1"}, []),

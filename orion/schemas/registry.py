@@ -969,7 +969,7 @@ from orion.schemas.reading import (
 from orion.schemas.introspect import (
     CuriosityArguments, DaydreamPicturesArguments, DreamsArguments, IntrospectItemV1, OrionDayArguments, IntrospectRequestV1, IntrospectResultV1, IntrospectToolBindingV1,
     NodeHistoryArguments, PowerAttributionArguments, QueueCuriosityFocusArguments, ReadingResultArguments,
-    RecordCorrectionArguments,
+    RecordCorrectionArguments, WithdrawSelfAnswerArguments,
 )
 from orion.schemas.reading_resonance import (
     ReadingResonanceRunBriefV1, ReadingResonanceResultV1,
@@ -1786,6 +1786,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CuriosityArguments": CuriosityArguments,
     "OrionDayArguments": OrionDayArguments,
     "RecordCorrectionArguments": RecordCorrectionArguments,
+    "WithdrawSelfAnswerArguments": WithdrawSelfAnswerArguments,
     "NodeHistoryArguments": NodeHistoryArguments,
     "PowerAttributionArguments": PowerAttributionArguments,
     "DaydreamPicturesArguments": DaydreamPicturesArguments,

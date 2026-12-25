@@ -30,6 +30,9 @@ What it detects (the spec's list, nothing more):
    cannot start to. ``unproven_acts`` (an actor with no live row yet) names a claimed actor, a date and a why;
    ``retired_acts`` (an organ's old actor: rows, but no code) names a date and a why. The live half in
    ``scripts/check_substrate_ladder_liveness.py`` reads both.
+8. every organ is in exactly one part of the mind in ``config/mind_view/mind_map.yaml``, or in its ``exempt_parts`` with a
+   reason, every service that channels.yaml lets publish has a place on that map, and everything that map names exists (``orion/integration/mind_map.py`` ``check_map``). The Mind view in Hub is
+   drawn from that file, so an organ that is not placed would be missing from the picture.
 
 Also: a registry entry naming a producer (family, workflow, adapter, kind, channel) that does not exist fails.
 
@@ -63,6 +66,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from orion.integration import mind_map  # noqa: E402
 from orion.integration.act_actors import PASS_THROUGH, ActScan, scan  # noqa: E402
 
 REGISTRY = "config/integration/organs.yaml"
@@ -92,6 +96,11 @@ class Inputs:
     base_ref: str = "origin/main"
     base_registry: Optional[Mapping[str, Any]] = None  # for listing NEW exemptions (reviewer read)
     notes: list[str] = field(default_factory=list)
+    producers: Mapping[str, Any] = field(default_factory=dict)  # service -> channels it publishes on, from channels.yaml
+    mind: Optional[Mapping[str, Any]] = None  # config/mind_view/mind_map.yaml; gather() always reads it, None skips rule 8
+    base_mind: Optional[Mapping[str, Any]] = None  # {} when the merge base has no map: then every exemption is new
+    writers: Mapping[str, Any] = field(default_factory=dict)
+    services: list[str] = field(default_factory=list)  # folders under services/
 
 
 # --------------------------------------------------------------------------- gather (I/O)
@@ -110,6 +119,15 @@ def _channel_names(doc: Any) -> list[str]:
     return [str(c["name"]) for c in chans if isinstance(c, dict) and c.get("name")]
 
 
+def _producers(doc: Any) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for ch in (doc or {}).get("channels") or []:
+        for service in ch.get("producer_services") or []:
+            if service != "*":
+                out.setdefault(str(service), []).append(str(ch["name"]))
+    return out
+
+
 def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
     from typing import get_args
 
@@ -119,22 +137,29 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
     registry = yaml.safe_load((root / REGISTRY).read_text(encoding="utf-8")) or {}
     families = sorted(((yaml.safe_load((root / FAMILIES).read_text(encoding="utf-8")) or {}).get("families") or {}))
     sources = sorted(p.stem for p in (root / INTENTION_SOURCES).glob("*.py") if p.stem != "__init__")
-    channels_now = _channel_names(yaml.safe_load((root / CHANNELS).read_text(encoding="utf-8")))
+    channel_doc = yaml.safe_load((root / CHANNELS).read_text(encoding="utf-8"))
+    channels_now = _channel_names(channel_doc)
     notes: list[str] = []
     channels_base: Optional[list[str]] = None
     base_registry: Optional[Mapping[str, Any]] = None
+    base_mind: Optional[Mapping[str, Any]] = None
     merge_base = (_git(root, "merge-base", "HEAD", base_ref) or "").strip()
     if merge_base:
         old = _git(root, "show", f"{merge_base}:{CHANNELS}")
         channels_base = _channel_names(yaml.safe_load(old)) if old is not None else []
         old_reg = _git(root, "show", f"{merge_base}:{REGISTRY}")
         base_registry = yaml.safe_load(old_reg) if old_reg else {}
+        old_mind = _git(root, "show", f"{merge_base}:{mind_map.MAP}")
+        base_mind = yaml.safe_load(old_mind) if old_mind else {}
     else:
         notes.append(f"no merge base with {base_ref}: the new-channel rule (6) and the owed_acts limit (7) did not run")
     return Inputs(registry=registry, families=families, workflows=sorted(get_args(DurableWorkflowV1)),
                   intention_sources=sources, temporal_kinds=sorted(get_args(TemporalSourceKind)),
                   channels_now=channels_now, channels_base=channels_base, act_scan=scan(root), repo_root=root, base_ref=base_ref,
-                  base_registry=base_registry, notes=notes)
+                  base_registry=base_registry, notes=notes, base_mind=base_mind, producers=_producers(channel_doc),
+                  mind=yaml.safe_load((root / mind_map.MAP).read_text(encoding="utf-8")) or {},
+                  writers=yaml.safe_load((root / mind_map.WRITERS).read_text(encoding="utf-8")) or {},
+                  services=sorted(p.name for p in (root / "services").iterdir() if p.is_dir()))
 
 
 # --------------------------------------------------------------------------- check (pure but for rule 5's file reads)
@@ -336,6 +361,10 @@ def check(inp: Inputs) -> list[str]:
     errors += _unknown("channel", _owners(organs, "channels"), reg.get("exempt_channels") or {}, inp.channels_now)
     # 7. acts
     errors += _check_acts(inp, organs)
+    # 8. the mind map
+    if inp.mind is not None:
+        errors += mind_map.check_map(inp.mind, reg, inp.writers, channels=inp.channels_now, services=inp.services,
+                                     root=inp.repo_root, producers=inp.producers)
     return errors
 
 
@@ -359,6 +388,8 @@ def new_exemptions(inp: Inputs) -> list[str]:
     if inp.base_registry is None:
         return []
     old, now = flat(inp.base_registry), flat(inp.registry)
+    old.update(mind_map.exemptions(inp.base_mind or {}))
+    now.update(mind_map.exemptions(inp.mind or {}))
     return [f"{k}: {v}" for k, v in sorted(now.items()) if old.get(k) != v]
 
 
@@ -407,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
           f"workflows, {len(inp.intention_sources)} intention adapters, {len(inp.temporal_kinds)} source kinds covered; "
           f"{sum('acts' in (s or {}) for s in organs.values())} organs act under {len(inp.act_scan.actors)} actors, "
           f"{sum('owed_acts' in (s or {}) for s in organs.values())} owe acts, "
-          f"{sum('exempt_acts' in (s or {}) for s in organs.values())} never act)")
+          f"{sum('exempt_acts' in (s or {}) for s in organs.values())} never act; "
+          f"{len((inp.mind or {}).get('parts') or {})} parts of the mind, {len((inp.mind or {}).get('exempt_parts') or {})} organs in none)")
     return 0
 
 

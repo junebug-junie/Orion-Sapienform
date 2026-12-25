@@ -639,7 +639,7 @@ def load_latest_self_study_reflection(
         from orion.cognition.compactor.truncate import truncate_at_word_boundary
 
         params: dict[str, Any] = {"produced_by": SELF_STUDY_PRODUCED_BY}
-        where_sql = "produced_by = :produced_by AND content <> ''"
+        where_sql = "produced_by = :produced_by AND content <> '' AND withdrawn_at IS NULL"
         if max_age_sec is not None:
             # Same now() - make_interval() freshness idiom load_latest_
             # reverie_interpretation already uses.

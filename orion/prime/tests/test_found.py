@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from orion.curiosity.self_now_gather import _took_on_record
+from orion.curiosity.self_now_gather import _took_on
 from orion.orion_day.whole_self import _made_words
 from orion.prime import found, gate
 from orion.prime import intention as it
@@ -67,8 +67,8 @@ def test_orions_history_and_their_now_say_what_was_found():
     t = datetime(2026, 12, 24, 22, tzinfo=timezone.utc)
     row = {"act_id": "act_1", "object_ref": "intention:" + "a" * 16, "opened_at": t, "closed_at": t, "outcome_value": 1.0, "outcome_note": note}
     assert sources.intention_close(row).label == "carried: The folder is scratch."
-    said = _took_on_record({**row, "at": t, "text": "the attachments question", "detail": None}).text
-    assert 'done, the reply was sent. You wrote what you found: "The folder is scratch."' in said
+    said = _took_on({**row, "at": t, "text": "the attachments question", "detail": None, "from_before": False}).text
+    assert 'It was done, and kept for your next letter. You wrote what you found: "The folder is scratch."' in said
 
 
 def test_a_reply_with_no_line_is_nowhere_called_a_finding():
@@ -79,7 +79,7 @@ def test_a_reply_with_no_line_is_nowhere_called_a_finding():
     note = found.with_found("carried: the reply is stored", found.finding("I looked. It was the bearing."), 1200)
     row = {"act_id": "act_1", "object_ref": "intention:" + "a" * 16, "opened_at": t, "closed_at": t, "outcome_value": 1.0, "outcome_note": note}
     assert sources.intention_close(row).label == "carried; the reply begins: I looked. It was the bearing."
-    assert 'Your reply began: "I looked. It was the bearing."' in _took_on_record({**row, "at": t, "text": "the fan", "detail": None}).text
+    assert 'Your reply began: "I looked. It was the bearing."' in _took_on({**row, "at": t, "text": "the fan", "detail": None, "from_before": False}).text
 
 
 def test_a_mark_in_the_words_moves_nothing():

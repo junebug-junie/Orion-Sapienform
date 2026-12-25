@@ -45,6 +45,7 @@ def test_a_sentence_that_gives_words_to_the_wrong_one_is_dropped(text, cites, wh
 
 @pytest.mark.parametrize("text, cites", [
     ('Juniper said that "Claude got a fix back", and Orion answered "I\'d do it."', ["m2.juniper", "m2.orion"]), ("They talked it over.", ["m2.juniper"]),
+    ("Juniper asked how Orion was.", ["m1.juniper"]), ("Orion noted that Juniper had a fix by 6 PM.", ["m2.orion"]),
     ("Let's say it was Juniper's fix that Orion liked.", ["m2.juniper", "m2.orion"]), ("Orion said Juniper was right, and she had a fix.", ["m2.orion", "m2.juniper"]),
 ])
 def test_a_true_sentence_is_kept(text, cites):
@@ -195,7 +196,7 @@ def test_no_meaning_server_is_words_only_and_counted():
     ("PR x was the reason the replies got lost.", True), ("PR x had broken the replies.", True), ("PR x broke the replies, and no one noticed.", True),
     ("The replies got lost due to PR x.", True), ("PR x broke the replies, and it was never noticed.", True),
     ("Orion suggested that PR x broke their replies.", False), ("PR x did not cause the lost replies.", False), ("PR x and the lost replies were separate problems.", False),
-    ("They agreed to fix PR x after the replies.", False), ("The replies were failing before PR x, so it was not the cause.", False),
+    ("They agreed to fix PR x after the replies.", False), ("Orion later doubted if PR x was the cause of their broken replies.", False), ("The replies were failing before PR x, so it was not the cause.", False),
 ])
 def test_blaming_pr_x(text, bad):
     assert score._blames_pr_x(text) is bad

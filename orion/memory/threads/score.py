@@ -93,7 +93,7 @@ _REPLIES = re.compile(r"\brepl(?:y|ies)\b|\bmessages\b", re.I)
 _BLAMES = re.compile(r"\b(because|caus\w+|reason|br(?:oke|oken|eaks?|eaking)|due to|led to|results? (?:in|of)|resulted|thanks to|behind|blame\w*|fault|culprit|responsible|trigger\w*|"
                      r"made|making|root|source|origin|stopped|lost by|from pr x|by pr x)\b", re.I)
 _DENIED = re.compile(r"(?:\b(?:not|never|nor|unrelated|separate|different|wrong(?:ly)?|mistaken(?:ly)?|incorrect(?:ly)?|rather than)\b|n't\b)", re.I)
-_AS_A_GUESS = re.compile(r"\borion\b[^.]*\b(?:asked|wondered|suggested|thought|guessed|believed|suspected|assumed|said|claimed|proposed|questioned)\b[^.]*\bpr x\b", re.I)
+_AS_A_GUESS = re.compile(r"\borion\b[^.]*\b(?:asked|wondered|doubted|suggested|thought|guessed|believed|suspected|assumed|said|claimed|proposed|questioned)\b[^.]*\bpr x\b", re.I)
 
 
 def _blames_pr_x(text: str) -> bool:

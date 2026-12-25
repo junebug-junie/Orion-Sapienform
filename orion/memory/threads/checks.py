@@ -198,7 +198,7 @@ _CAUSE_WORDS = re.compile(r"\b(because|caus(?:e|es|ed|ing)|reasons? (?:for|why|t
                           r"br(?:oke|oken|eaks|eaking)|trigger(?:s|ed)|made (?:it|them|him|her|the)|after which it)\b", re.I)
 # Any verb in the past, so that no list has to grow: "promised", "clarified", and the ones that do not end in -ed.
 _DID = (r"(?:(?:also|then|later|first|again|\w+ly)\s+)*(?:\w+ed|says?|said|asks|tells|told|wants|thinks|thought|felt|feels|knew|knows|gave|made|wrote|chose|spoke|meant|"
-        r"went|brought|found|saw|heard|took|kept|got|had|has|was|is|did|came|began|put|let)")
+        r"brought|found|saw|heard|took)")      # not "was" or "had": "Juniper asked how Orion was" says nothing of what Orion said
 _SPEAKS = {side: re.compile(rf"\b{side}(?:\s+and\s+(?:juniper|orion))?\s+{_DID}\b", re.I) for side in ("juniper", "orion")}
 _BOTH = re.compile(rf"\b(?:juniper\s+and\s+orion|orion\s+and\s+juniper)\s+(?:both\s+)?{_DID}\b", re.I)
 _SAYS = re.compile(rf"\b(juniper|orion)\b\s+{_DID}\b", re.I)
@@ -208,7 +208,7 @@ _NOT_NAMES = frozenset("he she they it we you i both this that these those every
                        "later then finally eventually and but so".split())
 _QUOTED = re.compile(r'"([^"]+)"' + r"|(?<!\w)'(\S.*?)'(?!\w)")
 _WORD = re.compile(r"[^\W\d_][\w'-]*")
-_KNOWN_CAPITALS = {"i", "i'd", "i'm", "i'll", "i've", "pr", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
+_KNOWN_CAPITALS = {"i", "am", "pm", "i'd", "i'm", "i'll", "i've", "pr", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february",
                    "march", "april", "may", "june", "july", "august", "september", "october", "november", "december", "juniper", "orion"}
 _STRAIGHT = {0x2018: "'", 0x2019: "'", 0x201C: '"', 0x201D: '"', 0x2028: " ", 0x2029: " "}
 

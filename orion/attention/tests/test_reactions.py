@@ -14,8 +14,8 @@ T0 = datetime(2026, 12, 20, tzinfo=timezone.utc)
 MIN = timedelta(minutes=1)
 
 
-def cited(organ, ref, parent, label="Juniper asked about the fan", *, at=T0, words="Does the fan rattle at night?", kind="attention_row"):
-    return rx.Cited(organ, ref, at, words, parent, kind, label)
+def cited(organ, ref, parent, label="Juniper asked about the fan", *, at=T0, words="Does the fan rattle at night?", kind="attention_row", about=None):
+    return rx.Cited(organ, ref, at, words, parent, kind, label, about)
 
 
 def test_a_chain_is_followed_and_ends_at_two():
@@ -47,6 +47,22 @@ def test_an_organ_speaks_once_about_a_thought_and_naming_the_first_one_too_start
     assert [r.depth for r in got.found] == [1, 2] and got.left_out == {"too_deep": 1}
     other = rx.build_reactions([many[0], cited("reverie", "reverie_question:7", "attention_row:b", at=T0 + MIN)])
     assert len(other.found) == 2  # another thought is another chain
+
+
+def test_one_thought_in_many_rows_is_one_thought_for_a_day():
+    """The same loop wins in row after row, and is raised as an event of its own too. Another organ may still speak."""
+    hour = timedelta(hours=1)
+    many = [cited("reverie", "reverie_question:0", "attention_row:a", about="loop1"),
+            cited("reverie", "reverie_question:1", "attention_row:b", at=T0 + hour, about="loop1"),
+            cited("reverie", "reverie_question:2", "attention_loop_raised:c", at=T0 + 23 * hour, kind="attention_loop_raised", about="loop1"),
+            cited("dream", "dream_day:1", "attention_row:b", at=T0 + 2 * hour, about="loop1"),
+            cited("dream", "dream_day:2", "reverie_question:0", None, at=T0 + 3 * hour, kind="reverie_question"),
+            cited("reverie", "reverie_question:3", "attention_row:x", at=T0 + 4 * hour, about="loop2")]
+    got = rx.build_reactions(many)
+    assert [r.reaction_ref for r in got.found] == ["reverie_question:0", "dream_day:1", "reverie_question:3"]
+    assert got.left_out == {"same_organ_again": 3}
+    later = rx.build_reactions([*many, cited("reverie", "reverie_question:4", "attention_row:d", at=T0 + rx.ONE_THOUGHT_FOR, about="loop1")])
+    assert later.found[-1].reaction_ref == "reverie_question:4" and later.found[-1].root_ref == "attention_row:d"
 
 
 @pytest.mark.parametrize("bad, why", [

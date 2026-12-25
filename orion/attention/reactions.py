@@ -12,7 +12,8 @@ Prime is not an organ here. What Prime makes of a winner is what Prime decides.
 
 Guards against an echo:
 
-* a chain ends at REACTION_MAX_DEPTH, and an organ speaks once about the thought that began it;
+* a chain ends at REACTION_MAX_DEPTH, and an organ speaks once in ONE_THOUGHT_FOR about the thought that began it. The same thought
+  can hold attention in many rows, so it is told by what was attended to, not by the row;
 * the reaction competes under its own source id, and ``evidence_refs`` holds nothing of the thought it answers. So it adds
   nothing to that thought's score, its dwell or its coalition. The parent is named in ``evidence`` only;
 * it yields to Juniper: while her chat is eligible it does not win (``YIELDS_TO_CHAT``);
@@ -38,6 +39,7 @@ REACTION_EVIDENCE_KIND = "reaction"
 REACTION_MAX_DEPTH = 2
 READ_BACK = timedelta(days=8)  # the contest judges a source against its own 7 days
 REACTION_RATE_WINDOW = timedelta(seconds=EVENT_ORIENTING_WINDOW_SEC)
+ONE_THOUGHT_FOR = timedelta(hours=24)  # after this the same subject winning again is a new thought
 WORDS_MAX = 200
 THOUGHT_KINDS = frozenset({"attention_row", "attention_loop_raised"})
 NOT_AN_ORGAN = frozenset({"prime"})
@@ -47,14 +49,15 @@ _IN_LABEL = re.compile(r"\[reaction ([0-9a-f]{8})\]")
 # ``parent_label`` is null when the cited row is no thought that won: such a row is a reaction only through the chain.
 CITED_SQL = """
 SELECT u.citing_organ AS organ, r.event_id AS reaction_ref, greatest(u.cited_at, r.ingested_at) AS at, r.label AS words,
-       p.event_id AS parent_ref, p.source_kind AS parent_kind, coalesce(a.attended_label, w.attended_label) AS parent_label
+       p.event_id AS parent_ref, p.source_kind AS parent_kind, coalesce(a.attended_label, w.attended_label) AS parent_label,
+       coalesce(a.attended_id, w.attended_id) AS attended_id
 FROM experience_use u
 JOIN orion_scope.temporal_self_event r ON r.event_id = split_part(u.citing_ref, '|', 1)
 JOIN orion_scope.temporal_self_event p ON p.event_id = u.event_id
 LEFT JOIN substrate_attention_schema a
   ON p.source_kind = 'attention_row' AND a.entry_id = p.source_ref AND a.attended_id IS NOT NULL
 LEFT JOIN LATERAL (
-  SELECT s.attended_label FROM substrate_attention_schema s
+  SELECT s.attended_label, s.attended_id FROM substrate_attention_schema s
   WHERE p.source_kind = 'attention_loop_raised' AND s.attended_id = p.subject_ref
     AND s.created_at <= u.cited_at AND s.created_at > u.cited_at - interval '24 hours'
   ORDER BY s.created_at DESC LIMIT 1) w ON true
@@ -80,6 +83,7 @@ class Cited:
     parent_ref: str
     parent_kind: str
     parent_label: Optional[str] = None
+    attended_id: Optional[str] = None  # the same in every row of one thought
 
 
 @dataclass(frozen=True)
@@ -91,6 +95,7 @@ class Reaction:
     parent_ref: str
     root_ref: str
     depth: int
+    thought: str  # what the chain is about: the attended_id, or root_ref when it has none
 
     @property
     def short(self) -> str:
@@ -111,7 +116,7 @@ class Reactions:
 
 def cited_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Cited]:
     return [Cited(str(r["organ"]), str(r["reaction_ref"]), r["at"], str(r["words"] or ""), str(r["parent_ref"]),
-                  str(r["parent_kind"]), r["parent_label"]) for r in rows]
+                  str(r["parent_kind"]), r["parent_label"], r["attended_id"]) for r in rows]
 
 
 _REPLIED = re.compile(r"\(act (act_\w+)\).*answered Prime's \w+ (\S+): (challenge|refuse), delivered")
@@ -138,7 +143,7 @@ def build_reactions(cited: Sequence[Cited]) -> Reactions:
     by_ref: dict[str, Reaction] = {}
     by_short: dict[str, Reaction] = {}
     outputs: dict[str, list[Cited]] = {}
-    heard: dict[str, set[str]] = {}  # the first thought of a chain -> who has spoken about it
+    heard: dict[tuple[str, str], datetime] = {}  # (the thought a chain is about, an organ) -> when it last spoke about it
     for c in sorted(cited, key=lambda c: (c.at, c.reaction_ref, c.parent_ref)):
         outputs.setdefault(c.reaction_ref, []).append(c)
     for ref, links in outputs.items():
@@ -146,28 +151,29 @@ def build_reactions(cited: Sequence[Cited]) -> Reactions:
         if first.organ in NOT_AN_ORGAN:
             left["prime"] += 1
             continue
-        options: list[tuple[int, str, str]] = []
+        options: list[tuple[int, str, str, str]] = []
         for c in links:
             named = _IN_LABEL.search(c.parent_label or "")
             parent = by_short.get(named.group(1)) if named else by_ref.get(c.parent_ref)
             if parent is not None:
-                options.append((parent.depth + 1, parent.reaction_ref, parent.root_ref))
+                options.append((parent.depth + 1, parent.reaction_ref, parent.root_ref, parent.thought))
             elif c.parent_label and not named:
-                options.append((1, c.parent_ref, c.parent_ref))
+                options.append((1, c.parent_ref, c.parent_ref, c.attended_id or c.parent_ref))
         if not options:
             left["cites_no_winner"] += 1
             continue
-        depth, parent_ref, root_ref = max(options)
+        depth, parent_ref, root_ref, thought = max(options)
+        at, last = max(c.at for c in links), heard.get((thought, first.organ))
         if depth > REACTION_MAX_DEPTH:
             left["too_deep"] += 1
-        elif first.organ in heard.get(root_ref, ()):
+        elif last is not None and at - last < ONE_THOUGHT_FOR:
             left["same_organ_again"] += 1
         elif not any(ch.isalpha() for ch in first.words):
             left["no_words"] += 1
         else:
             words, _ = chat_message_excerpt(first.words, WORDS_MAX)
-            reaction = Reaction(ref, first.organ, max(c.at for c in links), words, parent_ref, root_ref, depth)
-            heard.setdefault(root_ref, set()).add(first.organ)
+            reaction = Reaction(ref, first.organ, at, words, parent_ref, root_ref, depth, thought)
+            heard[(thought, first.organ)] = at
             by_ref[ref] = by_short[reaction.short] = reaction
     return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left))
 
@@ -196,5 +202,5 @@ def reaction_candidate(
                   "depth": r.depth, "organ": r.organ, "words": r.words})
 
 
-__all__ = ["CITED_SQL", "Cited", "READ_BACK", "REACTION_EVIDENCE_KIND", "REACTION_MAX_DEPTH", "REACTION_SOURCE_ID", "REPLICA_SQL",
+__all__ = ["CITED_SQL", "Cited", "ONE_THOUGHT_FOR", "READ_BACK", "REACTION_EVIDENCE_KIND", "REACTION_MAX_DEPTH", "REACTION_SOURCE_ID", "REPLICA_SQL",
            "Reaction", "Reactions", "build_reactions", "cited_from_rows", "reaction_candidate", "replica_objections"]

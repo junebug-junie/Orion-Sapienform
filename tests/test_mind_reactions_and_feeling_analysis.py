@@ -48,11 +48,11 @@ def test_the_attention_verdict_needs_separate_spells_and_removes_what_is_always_
 def runs_of(n, cites, *, version=lambda i: True):
     """One spell and one run for each hour. ``cites(i, arm)``: whether run i cited it."""
     shifts = {f"e{i}": Shift(Spell("strained", T0 + i * 60 * MIN, None, f"e{i}"), 600.0, 25) for i in range(n)}
-    runs = [{"at": (T0 - MIN).isoformat(), "version": True, "trigger_ref": "first", "cited": None}]
+    runs = [{"at": (T0 - MIN).isoformat(), "version": True, "trigger_ref": "first", "cited": None, "seats": 0}]
     for i in range(n):
         arm = understanding_arm(f"chat_turn:{i}")
         runs.append({"at": (T0 + (i * 60 + 30) * MIN).isoformat(), "version": version(i), "trigger_ref": f"chat_turn:{i}",
-                     "cited": [f"e{i}"] if cites(i, arm) and version(i) else None})
+                     "cited": [f"e{i}"] if cites(i, arm) and version(i) else None, "seats": 1})
     return runs, shifts
 
 
@@ -73,6 +73,17 @@ def test_a_miss_counts_and_the_same_spell_never_counts_twice():
     got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
     assert got["shown"]["runs"] == got["held_back"]["runs"] == 40
     assert 0 < got["shown"]["cited_it"] < 40  # the misses are there, as runs that did not cite it
+
+
+def test_a_shown_run_without_the_seat_was_not_shown_it_and_does_not_count():
+    runs, shifts = runs_of(200, lambda i, arm: False)
+    shown = [r for r in runs[1:] if understanding_arm(r["trigger_ref"]) == "shown"]
+    held = [r for r in runs[1:] if understanding_arm(r["trigger_ref"]) == "held_back"]
+    shown[0]["seats"] = shown[1]["seats"] = held[0]["seats"] = 0  # a held-back run never had one to lose
+    got = mod.understanding_verdict(runs, shifts, since=T0 - 2 * MIN)
+    assert got["not_seated"] == 2 and got["shown"]["runs"] == got["held_back"]["runs"] == 40
+    few = mod.understanding_verdict([runs[0], *shown[:3]], shifts, since=T0 - 2 * MIN)
+    assert few["shown"]["runs"] == 1
 
 
 def test_the_sample_finds_what_the_script_says_it_finds():

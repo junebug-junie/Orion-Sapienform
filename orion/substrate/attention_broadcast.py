@@ -242,7 +242,7 @@ def build_substrate_attention_frame(
     (``selected_action`` is the "none" action, ``attended_node_ids`` empty).
     Every candidate's verdict is traced in ``frame.debug["world_first"]``.
 
-    ``feeling`` (``FEELING_ATTENTION_ENABLED``, world-first only; an
+    ``feeling`` (``AROUSAL_SPELL_ATTENTION_ENABLED``, world-first only; an
     ``orion.feeling.shift.FeelingNow``): what it holds back, and who would have
     won without it, is traced in ``frame.debug["world_first"]["feeling"]``.
     None = no feeling is read and nothing is traced.

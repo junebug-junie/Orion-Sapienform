@@ -139,7 +139,7 @@ async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: d
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
                      now: datetime, feeling: bool = False) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint. ``feeling``: FEELING_UNDERSTANDING_ENABLED."""
+    """Everything the run needs, as plain data for its checkpoint. ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -157,16 +157,18 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
     # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
     told = said_in_labels(previous)
+    pinned: list[str] = []
     if felt is not None and felt["arm"] == "shown":
         here = {str(r["event_id"]) for r in rows}
         rows = [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)]
         told = {**felt["words"], **told}
+        pinned = list(felt["words"])  # newer arousal rows would take the two seats of their organ, and the spell would not be shown
     if told:
         bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
-                     arc_subjects=subjects)
+                     arc_subjects=subjects, pinned=pinned)
         shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         return {
@@ -184,7 +186,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                        "gathered_by_kind": got.gathered_by_kind},
             # The words this run was shown, for its own check of the reply: a spell may cross its line while it waits.
             **({"told": told} if told else {}),
-            **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"])}} if felt is not None else {}),
+            **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"]),
+                            "seated": [e.event_id for e in got.events if e.event_id in pinned]}} if felt is not None else {}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

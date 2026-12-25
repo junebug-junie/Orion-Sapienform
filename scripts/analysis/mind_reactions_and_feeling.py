@@ -11,6 +11,9 @@ the picture does not use, does nothing. Either way it goes. Each figure waits fo
 ticks of one spell are one event seen many times. ``understanding`` reads the first RUNS_AN_ARM runs of each half and no more, so
 asking again never gives another answer. Runs through scripts.orion_sql_read (orion_readonly, BEGIN READ ONLY). Attention needs an
 unblinded contest, so run ``attention`` for a decision only when the attention winner test has ended.
+
+``attention`` reads a log that is kept for ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS, 168 by default. A week held 9 spells, and a
+decision needs MIN_SPELLS_ON. So set that key to 1080 (45 days) in the same step as the switch; ``oldest`` says how far back it reads.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ MIN_SPELLS_ON = 10
 # Fixed before the switch goes on. With 40 a half, a picture that cites it in 25 of 100 shown runs, and in none held back, is
 # found 98 times in 100; 20 of 100 is found 92 times in 100 (tests/test_mind_reactions_and_feeling_analysis.py works it out).
 RUNS_AN_ARM = 40
+SEATS = "coalesce((gathered_by_kind->>'arousal_transition')::int, 0)"  # on a version and on a miss
 NO_RUN = ("capped", "skipped_presence_off")  # misses of a trigger that got no run
 
 
@@ -101,23 +105,30 @@ def attention_verdict(ticks: Sequence[Tick]) -> dict[str, Any]:
 def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str, Shift], *, since: datetime) -> dict[str, Any]:
     """``runs``: every run that read its window, oldest first, a miss too: whether a version forms at all can depend on what was
     shown. A run counts when a spell crossed its line in its window and no earlier run had that one. After a miss the window stays
-    open, so without that rule one spell would count in both halves. A miss did not cite it."""
+    open, so without that rule one spell would count in both halves. A miss did not cite it. A shown run in which no arousal event
+    had a seat was not shown it after all: it is left out and counted as ``not_seated``."""
     from scipy.stats import fisher_exact
 
     arms: dict[str, list[bool]] = {"shown": [], "held_back": []}
     used: set[str] = set()
     before: Optional[datetime] = None
+    not_seated = 0
     for r in runs:
         at = datetime.fromisoformat(r["at"])
         if at >= since and before is not None:
             crossed = {i for i, s in shifts.items() if max(before, since) < s.crosses_at <= at} - used
             if crossed:
                 used |= crossed
-                arms[understanding_arm(r["trigger_ref"])].append(bool(crossed & set(r["cited"] or ())))
+                arm = understanding_arm(r["trigger_ref"])
+                if arm == "shown" and not r["seats"]:
+                    not_seated += 1
+                else:
+                    arms[arm].append(bool(crossed & set(r["cited"] or ())))
         if r["version"]:
             before = at
     first = {k: v[:RUNS_AN_ARM] for k, v in arms.items()}
-    counts = {k: {"runs": len(v), "cited_it": sum(v)} for k, v in first.items()}
+    counts: dict[str, Any] = {k: {"runs": len(v), "cited_it": sum(v)} for k, v in first.items()}
+    counts["not_seated"] = not_seated
     if min(map(len, first.values())) < RUNS_AN_ARM:
         return {**counts, "verdict": f"not enough: the first {RUNS_AN_ARM} runs of each half are needed"}  # and no p before that
     table = [[sum(first[k]), RUNS_AN_ARM - sum(first[k])] for k in ("shown", "held_back")]
@@ -127,7 +138,8 @@ def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str
 
 
 def _spell_rows() -> list[dict[str, Any]]:
-    rows = query("SELECT json_build_object('event_id', event_id, 'occurred_at', occurred_at, 'level', payload_json->>'to')::text "
+    rows = query("SELECT json_build_object('event_id', event_id, 'occurred_at', occurred_at, 'level', payload_json->>'to', "
+                 "'after_gap', coalesce(payload_json->'reading'->'reasons' @> '[\"prev_dropped:gap\"]', false))::text "
                  "FROM temporal_self_event WHERE source_kind = 'arousal_transition' ORDER BY occurred_at, event_id")
     return [{**r, "occurred_at": datetime.fromisoformat(r["occurred_at"])} for r in rows]
 
@@ -147,14 +159,14 @@ def main() -> int:
         rows = query("SELECT json_build_object('at', generated_at, 'contest', projection_json->'frame'->'debug'->'world_first')::text "
                      "FROM substrate_attention_broadcast_log ORDER BY generated_at")
         shifts = list(shifts_by_event(_spell_rows(), now=datetime.now(timezone.utc)).values())
-        out = {"stored": attention_verdict(stored_ticks(rows)), "replayed": attention_verdict(replayed_ticks(rows, shifts))}
+        out = {"oldest": rows[0]["at"] if rows else None, "stored": attention_verdict(stored_ticks(rows)), "replayed": attention_verdict(replayed_ticks(rows, shifts))}
     else:
         if args.since is None or args.since.tzinfo is None:
             parser.error("understanding needs --since, with a zone")
-        rows = query("SELECT json_build_object('at', at, 'version', version, 'trigger_ref', trigger_ref, 'cited', cited)::text FROM ("
-                     "SELECT v.created_at AS at, true AS version, v.trigger_ref, (SELECT json_agg(c->>'event_id') FROM understanding_claim k, "
+        rows = query("SELECT json_build_object('at', at, 'version', version, 'trigger_ref', trigger_ref, 'cited', cited, 'seats', seats)::text FROM ("
+                     f"SELECT v.created_at AS at, true AS version, v.trigger_ref, {SEATS} AS seats, (SELECT json_agg(c->>'event_id') FROM understanding_claim k, "
                      "jsonb_array_elements(k.citations_json) c WHERE k.version_id = v.version_id) AS cited FROM understanding_version v "
-                     "UNION ALL SELECT m.created_at, false, m.trigger_ref, NULL FROM understanding_miss m "
+                     f"UNION ALL SELECT m.created_at, false, m.trigger_ref, {SEATS}, NULL FROM understanding_miss m "
                      f"WHERE NOT (m.outcome = ANY(ARRAY[{', '.join(repr(o) for o in NO_RUN)}]))) r ORDER BY at")
         out = understanding_verdict(rows, shifts_by_event(_spell_rows(), now=datetime.now(timezone.utc)), since=args.since)
     print(json.dumps(out, indent=2, default=str))

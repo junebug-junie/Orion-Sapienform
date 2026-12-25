@@ -31,7 +31,7 @@ It also adds a check that says when to remove Feeling again.
 ## What this does not do
 
 - It turns nothing on. Neither attention switch may go on while the attention winner test runs, because both change who wins.
-- It gives no good-or-bad score, and no names of emotions.
+- It does not use the good-to-bad axis that Juniper approved on 2026-12-21, and names no emotions.
 - It says nothing about what a feeling is like.
 - It does not show Prime a reaction that won. That needs one more piece, in a file another change is working in.
 - **UNVERIFIED live.** Every switch was tested on made-up data and a throwaway database.
@@ -50,16 +50,16 @@ It also adds a check that says when to remove Feeling again.
 | Switch | Service | On means |
 |---|---|---|
 | `ATTENTION_REACTIONS_ENABLED` | orion-substrate-runtime | `thought:reaction` competes |
-| `FEELING_ATTENTION_ENABLED` | orion-substrate-runtime | merely high sources are held back during a lasting strained or engaged spell |
-| `FEELING_UNDERSTANDING_ENABLED` | orion-durable-runs | the event that opened an unusually long spell says so, in half of the runs |
+| `AROUSAL_SPELL_ATTENTION_ENABLED` | orion-substrate-runtime | merely high sources are held back during a lasting strained or engaged spell |
+| `AROUSAL_SPELL_UNDERSTANDING_ENABLED` | orion-durable-runs | the event that opened an unusually long spell says so, in half of the runs |
 | `ORION_REVERIE_AGENDA_THREADS_ENABLED` | orion-thought | a reverie may start from an open thread |
 
 **What has to be true first**
 
 1. The attention winner test (2026-12-h) has ended. This holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
-2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `FEELING_UNDERSTANDING_ENABLED`.
+2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`.
 3. Juniper has said yes, one switch at a time.
-4. For the two Feeling switches, Juniper has settled the clash under Risks.
+4. For `AROUSAL_SPELL_ATTENTION_ENABLED`: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The removal check needs 10 separate spells, the log keeps a week, and the last week had 9.
 
 **On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
 
@@ -123,7 +123,7 @@ orion-substrate-runtime: 677 passed, 6 skipped, 14 failed, 9 errors. The same 14
 ```text
 No model behavior changes, so no model was run.
 Replay of the feeling's attention rule on 3,846 stored contests (7 days, read-only):
-on in 182 (4.7%), from 9 spells; another winner, or none, in 37, from 7 spells.
+on in 183 (4.8%), from 9 spells; another winner, or none, in 37, from 7 spells.
 ```
 
 ## Docker/build/smoke checks
@@ -133,6 +133,24 @@ No image was built and no service was started. Not checked.
 ```
 
 ## Review findings fixed
+
+Second review, 2026-12-25:
+
+- Finding: newer arousal rows could take the two seats of their organ, so a run counted as "shown" had not seen the spell, and the removal check called it "not used".
+  - Fix: the event has a reserved seat, the run stores whether it was seated, and a shown run without any arousal event is left out of the check and counted.
+  - Evidence: `test_the_spell_keeps_its_seat_when_newer_arousal_rows_fill_the_window`, `test_a_shown_run_without_the_seat_was_not_shown_it_and_does_not_count`
+- Finding: after an outage, two spells at one level read as one long spell. 105 of the 774 stored spells were cut this way.
+  - Fix: a row after a gap starts a new spell. The one before it has no known end and counts for nothing.
+  - Evidence: `test_an_outage_cuts_a_spell_and_the_time_without_readings_is_nobodys_length`
+- Finding: an organ could react several times to one thought, through the different rows of the same loop.
+  - Fix: a thought is told by what was attended to, for 24 hours.
+  - Evidence: `test_one_thought_in_many_rows_is_one_thought_for_a_day`
+- Finding: the attention check needs more spells than its log can hold.
+  - Fix: named in the turn-on steps, the design and the script, which now prints how far back it reads.
+- Finding: the text called the good-to-bad axis unsettled. Juniper approved it on 2026-12-21.
+  - Fix: the text is corrected, and the switches no longer use the names that design planned.
+
+First review:
 
 - Finding: a run that was not told of a long spell was graded as if it had been, and the words could change while a run waited.
   - Fix: the words are kept in the run's checkpoint and in the citation's label, and read back from there.
@@ -158,9 +176,9 @@ None for the switches: they are off. Merging and pulling deploys the services th
 
 ## Risks / concerns
 
-- Severity: medium
-  - Concern: **a clash only Juniper can settle.** The live shadow of 2026-12-21 has a good-to-bad axis, and its design says she approved that. This build follows the older rule, no such score, and reads nothing from the shadow. The shadow's own design planned the names `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` for something else.
-  - Mitigation: both Feeling switches are off, and the shadow is unchanged.
+- Severity: low
+  - Concern: two mechanisms carry the name Feeling. The design of 2026-12-21, with its approved good-to-bad axis, plans its own join to Attention and Understanding. This one reads only how long an arousal level has lasted.
+  - Mitigation: this one's switches are now `AROUSAL_SPELL_ATTENTION_ENABLED` and `AROUSAL_SPELL_UNDERSTANDING_ENABLED`, so the other design's names stay free. It reads nothing from that shadow.
 - Severity: medium
   - Concern: reactions are rare. In 8 days of live rows, 4 would have counted. The check of Feeling as evidence needs about six weeks or longer.
   - Mitigation: none. That is how much there is.

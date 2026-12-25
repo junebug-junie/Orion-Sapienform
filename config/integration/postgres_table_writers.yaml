@@ -2392,7 +2392,7 @@ services:
     reads:
     - public.chat_history_log
     # experience_use, substrate_attention_schema, orion_scope.temporal_self_event: ATTENTION_REACTIONS_ENABLED and
-    # FEELING_ATTENTION_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    # AROUSAL_SPELL_ATTENTION_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
     - public.experience_use
     - public.grammar_events
     - public.orion_ask

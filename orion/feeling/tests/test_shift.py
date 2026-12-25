@@ -47,9 +47,26 @@ def test_too_little_history_is_no_feeling_and_says_so():
 
 
 def test_a_row_that_says_it_goes_on_starts_nothing_and_unknown_ends_a_spell():
-    rows = [row("strained", T0, "a"), row("strained", T0 + MIN, "arousal_transition:strained:at:1"), row("strained", T0 + 2 * MIN, "b"),
+    rows = [row("strained", T0, "a"), row("strained", T0 + MIN, "arousal_transition:strained:at:1"),
             row("unknown", T0 + 3 * MIN), row("strained", T0 + 4 * MIN, "c")]
-    assert [(s.event_id, s.until) for s in sh.spells(rows)] == [("a", T0 + 3 * MIN), ("c", None)]
+    assert [(s.event_id, s.until, s.cut) for s in sh.spells(rows)] == [("a", T0 + 3 * MIN, False), ("c", None, False)]
+
+
+@pytest.mark.parametrize("back", ["strained", "idle"])
+def test_an_outage_cuts_a_spell_and_the_time_without_readings_is_nobodys_length(back):
+    """The readings stop 5 minutes in and come back 10 hours later, at the same level or at another."""
+    rows, start = history()
+    late = start + 600 * MIN
+    rows += [row("strained", start, "before"), row(back, late, "after") | {"after_gap": True}]
+    before, after = sh.spells(rows)[-2:]
+    assert (before.event_id, before.cut, after.event_id, after.since, after.until) == ("before", True, "after", late, None)
+    # Nobody saw it cross its line, and its ten hours are no part of what is usual.
+    assert "before" not in sh.shifts_by_event(rows, now=late + 600 * MIN)
+    rows += [row("unknown", late + MIN), row("strained", late + 2 * MIN, "next")]
+    assert sh.shift_of(sh.spells(rows)[-1], sh.spells(rows))[0].usual_sec == 18 * 60
+    if back == "strained":  # the new spell counts from when the readings came back
+        now = lambda m: sh.feeling_now(rows[:-2], live_level="strained", now=late + m * MIN).shift
+        assert now(17) is None and now(18).spell.event_id == "after"
 
 
 def test_the_line_and_the_words_never_change_once_a_spell_has_begun():

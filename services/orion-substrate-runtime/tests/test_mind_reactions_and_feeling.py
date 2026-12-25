@@ -20,7 +20,7 @@ def _busy_chat(now):
 
 
 def _frame_of(monkeypatch, **env):
-    for key in ("ATTENTION_REACTIONS_ENABLED", "FEELING_ATTENTION_ENABLED"):
+    for key in ("ATTENTION_REACTIONS_ENABLED", "AROUSAL_SPELL_ATTENTION_ENABLED"):
         monkeypatch.delenv(key, raising=False)
     for key, value in env.items():
         monkeypatch.setenv(key, value)
@@ -31,7 +31,7 @@ def _frame_of(monkeypatch, **env):
 
 def test_both_ship_off_and_off_reads_nothing_and_traces_nothing(monkeypatch):
     w, proj = _frame_of(monkeypatch)
-    assert not w._settings.attention_reactions_enabled and not w._settings.feeling_attention_enabled
+    assert not w._settings.attention_reactions_enabled and not w._settings.arousal_spell_attention_enabled
     assert not any(getattr(w._store, name).called for name in NOW_ROWS)
     trace = proj.frame.debug["world_first"]
     assert "feeling" not in trace and "thought:reaction" not in json.dumps(proj.model_dump(mode="json"))
@@ -64,7 +64,7 @@ def test_off_is_the_same_frame_byte_for_byte_as_a_worker_without_these_switches(
 
 def test_a_failed_read_is_an_absent_source_and_no_feeling(monkeypatch):
     w = _worker(monkeypatch, world_first=True)
-    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True, "feeling_attention_enabled": True})
+    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True, "arousal_spell_attention_enabled": True})
     for name in NOW_ROWS:
         getattr(w._store, name).side_effect = PermissionError("permission denied")
     now = datetime.now(timezone.utc)
@@ -111,7 +111,7 @@ def test_the_feeling_holds_back_and_stores_who_would_have_won(monkeypatch):
         at += 60 * MIN
     rows.append({"event_id": "open", "occurred_at": now - 60 * MIN, "level": "strained"})
     w = _worker(monkeypatch, world_first=True)
-    w._settings = w._settings.model_copy(update={"feeling_attention_enabled": True})
+    w._settings = w._settings.model_copy(update={"arousal_spell_attention_enabled": True})
     w._store.fetch_chat_turn_times.return_value = _busy_chat(now)
     w._store.fetch_arousal_spell_rows.side_effect = lambda now: rows
     w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
@@ -150,7 +150,9 @@ INSERT INTO temporal_self_event (event_id, source_kind, source_ref, subject_ref,
   ('reverie_question:2', 'reverie_question', '2', NULL, 'Calm?', NULL, '{}', '{}', now(), now() - interval '20 minutes'),
   ('dream_day:3', 'dream_day', '3', NULL, 'The fan again', NULL, '{}', '{}', now(), now() - interval '10 minutes'),
   ('dream_day:4', 'dream_day', '4', NULL, 'Too long after', NULL, '{}', '{}', now(), now() - interval '9 minutes'),
-  ('t1', 'arousal_transition', NULL, NULL, 'strained', NULL, '{}', '{"to": "strained"}', now() - interval '1 hour', now());
+  ('t1', 'arousal_transition', NULL, NULL, 'strained', NULL, '{}', '{"to": "strained"}', now() - interval '1 hour', now()),
+  ('t2', 'arousal_transition', NULL, NULL, 'strained', NULL, '{}', '{"to": "strained", "reading": {"reasons": ["prev_dropped:gap", "x"]}}',
+   now() - interval '50 minutes', now());
 INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_question:1|seed:x', now() - interval '29 minutes'),
   ('u2', 'attention_row:calm', 'reverie', 'reverie_question:2', now() - interval '19 minutes'),
   ('u3', 'attention_loop_raised:1', 'dream', 'dream_day:3', now() - interval '10 minutes'),
@@ -161,4 +163,6 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
     assert [(r.organ, r.reaction_ref, r.parent_ref) for r in got.found] == [
         ("reverie", "reverie_question:1", "attention_row:a"), ("dream", "dream_day:3", "attention_loop_raised:1")]
     assert got.left_out == {"cites_no_winner": 2}
-    assert [r["level"] for r in BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)] == ["strained"]
+    assert [r.thought for r in got.found] == ["loop1", "loop1"]  # the row and the raised loop are one thought
+    rows = BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)
+    assert [(r["level"], r["after_gap"]) for r in rows] == [("strained", False), ("strained", True)]

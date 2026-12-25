@@ -1490,7 +1490,7 @@ the top-tenth rule.
 **Reactions and Feeling, both off (2026-12-24, mind design steps 5 and 6).** `ATTENTION_REACTIONS_ENABLED=true` adds
 one candidate, `thought:reaction`: the newest thing an organ or a replicant made of a thought that won attention, by its
 stored citation (`orion/attention/reactions.py`). It names the thought it answers in `world_evidence`, wins once, and a chain
-ends at two. `FEELING_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
+ends at two. `AROUSAL_SPELL_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
 source that is only "high" for itself does not win (`orion/feeling/shift.py`, spec
 `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
 `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first, and both change who wins, so neither goes on while the

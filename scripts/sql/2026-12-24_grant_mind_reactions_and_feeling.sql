@@ -1,5 +1,5 @@
 -- Read rights for three switches that ship off (mind design steps 5 and 6, issue #5159):
---   orion_substrate_runtime: ATTENTION_REACTIONS_ENABLED, FEELING_ATTENTION_ENABLED
+--   orion_substrate_runtime: ATTENTION_REACTIONS_ENABLED, AROUSAL_SPELL_ATTENTION_ENABLED
 --   orion_thought:           ORION_REVERIE_AGENDA_THREADS_ENABLED
 -- The same lines are in the two role files of 2026-12-11, which also reset the passwords; this is the small one to apply to
 -- roles that already exist. Not a migration. SELECT only. Idempotent. Waits for Juniper's yes.

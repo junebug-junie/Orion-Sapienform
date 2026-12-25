@@ -4207,7 +4207,7 @@ class BiometricsSubstrateWorker:
 
     def _feeling_for_attention(self, now: datetime) -> Any:
         """None: the switch is off, and the contest never hears of it."""
-        if not bool(getattr(self._settings, "feeling_attention_enabled", False)):
+        if not bool(getattr(self._settings, "arousal_spell_attention_enabled", False)):
             return None
         from orion.feeling.shift import FeelingNow, feeling_now
 

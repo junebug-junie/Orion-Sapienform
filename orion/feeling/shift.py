@@ -1,7 +1,9 @@
 """One feeling: Orion's arousal has stayed at a level for longer than is usual for them. Pure, plus one read-only statement.
 
 Design: docs/superpowers/specs/2026-12-24-feeling-joined-design.md (mind design step 6). It uses one sensor, the arousal
-reading. There is no good-or-bad score and no name of an emotion. Two things read it, each behind its own switch, both off:
+reading, and says how long a level has lasted. The good-to-bad axis Juniper approved on 2026-12-21 is another mechanism
+(docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md); nothing here reads or writes it, and no emotion is named.
+Two things read this one, each behind its own switch, both off:
 
 * Attention (``apply_to_ranking``): while a ``strained`` or ``engaged`` spell is past its usual length, a source that is only
   "high" for itself does not get in. One that is "unusual" does. It only holds back; it never lets more in. Juniper's chat,
@@ -9,8 +11,8 @@ reading. There is no good-or-bad score and no name of an emotion. Two things rea
 * Understanding (``shift_words``): the stored event that opened the spell says how it compares with Orion's own earlier ones.
   The words are about the spell. Whether another claim is true is never asked of this module.
 
-"Usual" is the 90th percentile of the closed spells at the same level that started in the 30 days before this one. Fewer than
-20 of them: no feeling, and the reason says so. The line does not move while a spell lasts, so what was said of it stays true.
+"Usual" is the 90th percentile of the closed spells at the same level that started in the 30 days before this one. A spell cut by
+an outage is not one of them, because its end was not seen. Fewer than 20: no feeling, and the reason says so. The line does not move while a spell lasts, so what was said of it stays true.
 """
 
 from __future__ import annotations
@@ -33,13 +35,15 @@ AROUSAL_KIND = "arousal_transition"
 # For orion-durable-runs, which owns the table (psycopg style). SPELL_ROWS_SQL_NAMED is the same statement for SQLAlchemy's
 # text(), through the view that every other service reads.
 SPELL_ROWS_SQL = """
-SELECT event_id, occurred_at, payload_json->>'to' AS level
+SELECT event_id, occurred_at, payload_json->>'to' AS level,
+  coalesce(payload_json->'reading'->'reasons' @> '["prev_dropped:gap"]', false) AS after_gap
 FROM temporal_self_event
 WHERE source_kind = 'arousal_transition' AND occurred_at > %(since)s AND occurred_at <= %(until)s
 ORDER BY occurred_at, event_id
 """
 SPELL_ROWS_SQL_NAMED = """
-SELECT event_id, occurred_at, payload_json->>'to' AS level
+SELECT event_id, occurred_at, payload_json->>'to' AS level,
+  coalesce(payload_json->'reading'->'reasons' @> '["prev_dropped:gap"]', false) AS after_gap
 FROM orion_scope.temporal_self_event
 WHERE source_kind = 'arousal_transition' AND occurred_at > :since AND occurred_at <= :until
 ORDER BY occurred_at, event_id
@@ -52,6 +56,7 @@ class Spell:
     since: datetime
     until: Optional[datetime]  # None: it had not ended in the rows
     event_id: str  # the stored event that opened it
+    cut: bool = False  # the readings stopped while it lasted, so ``until`` is when they came back and not its end
 
 
 @dataclass(frozen=True)
@@ -67,7 +72,8 @@ class Shift:
         return self.spell.since + timedelta(seconds=self.usual_sec)
 
     def crossed_by(self, at: datetime) -> bool:
-        return self.crosses_at <= at and (self.spell.until is None or self.spell.until > self.crosses_at)
+        """A spell that was cut never counts: nobody saw whether it was still going at its line."""
+        return self.crosses_at <= at and not self.spell.cut and (self.spell.until is None or self.spell.until > self.crosses_at)
 
 
 @dataclass(frozen=True)
@@ -79,17 +85,15 @@ class FeelingNow:
 
 
 def spells(rows: Iterable[Mapping[str, Any]]) -> list[Spell]:
-    """Rows oldest first. An ``:at:`` row says a spell goes on, so it starts nothing. Two rows of one level in a row are one
-    spell. ``unknown`` ends a spell and is none itself."""
+    """Rows oldest first. An ``:at:`` row says a spell goes on, so it starts nothing. Every other row starts a new one, also at the
+    level of the last: that is written when the readings come back after an outage. ``unknown`` ends a spell and is none itself."""
     out: list[Spell] = []
-    current: Optional[str] = None
     for row in rows:
         event_id, level, at = str(row["event_id"]), str(row["level"] or ""), row["occurred_at"]
-        if ":at:" in event_id or level == current:
+        if ":at:" in event_id:
             continue
         if out and out[-1].until is None:
-            out[-1] = replace(out[-1], until=at)
-        current = level
+            out[-1] = replace(out[-1], until=at, cut=bool(row.get("after_gap")) or level == out[-1].level)
         if level in LEVELS:
             out.append(Spell(level, at, None, event_id))
     return out
@@ -98,7 +102,7 @@ def spells(rows: Iterable[Mapping[str, Any]]) -> list[Spell]:
 def shift_of(spell: Spell, known: Sequence[Spell]) -> tuple[Optional[Shift], str]:
     """(the spell with its usual length, "") or (None, why there is none)."""
     earlier = sorted((s.until - s.since).total_seconds() for s in known
-                     if s.level == spell.level and s.until is not None and s.until <= spell.since
+                     if s.level == spell.level and s.until is not None and not s.cut and s.until <= spell.since
                      and s.since >= spell.since - HISTORY)
     if len(earlier) < MIN_SPELLS:
         return None, f"{len(earlier)} earlier {spell.level} spells in 30 days, {MIN_SPELLS} needed"

@@ -1,4 +1,4 @@
-"""FEELING_UNDERSTANDING_ENABLED through the real store on a throwaway Postgres (ORION_ADMISSION_TEST_DSN)."""
+"""AROUSAL_SPELL_UNDERSTANDING_ENABLED through the real store on a throwaway Postgres (ORION_ADMISSION_TEST_DSN)."""
 from __future__ import annotations
 
 import asyncio
@@ -59,8 +59,8 @@ async def gathered(pool, trigger, now, feeling=True):
 def test_the_switch_ships_off(monkeypatch):
     from app.settings import Settings
 
-    monkeypatch.delenv("FEELING_UNDERSTANDING_ENABLED", raising=False)
-    assert Settings(_env_file=None, POSTGRES_URI="x").feeling_understanding_enabled is False
+    monkeypatch.delenv("AROUSAL_SPELL_UNDERSTANDING_ENABLED", raising=False)
+    assert Settings(_env_file=None, POSTGRES_URI="x").arousal_spell_understanding_enabled is False
 
 
 def test_off_reads_no_spell_and_a_held_back_run_gets_the_same_prompt_byte_for_byte(monkeypatch):
@@ -77,7 +77,21 @@ def test_off_reads_no_spell_and_a_held_back_run_gets_the_same_prompt_byte_for_by
         assert "feeling" not in off and "told" not in off and "went on for more than" not in off["shown"]["prompt"]
         held = await gathered(pool, HELD, now)
         assert held["shown"]["prompt"].encode() == off["shown"]["prompt"].encode() and "told" not in held
-        assert held["feeling"] == {"arm": "held_back", "event_ids": [OPEN]}
+        assert held["feeling"] == {"arm": "held_back", "event_ids": [OPEN], "seated": []}
+    asyncio.run(with_database(scenario))
+
+
+def test_the_spell_keeps_its_seat_when_newer_arousal_rows_fill_the_window():
+    async def scenario(pool, saver, store):
+        now = now_utc()
+        await world(pool, now)
+        # Newer rows of the same organ. ":at:" rows, so the spell goes on.
+        for i in range(6):
+            at = now - (15 - i) * MINUTE
+            await add_event(pool, f"{OPEN}:at:{i}", "arousal_transition", "strained", at=at, payload_json={"to": "strained"})
+        shown, held = await gathered(pool, SHOWN, now), await gathered(pool, HELD, now)
+        assert shown["feeling"] == {"arm": "shown", "event_ids": [OPEN], "seated": [OPEN]} and WORDS in shown["shown"]["prompt"]
+        assert held["feeling"]["seated"] == [] and WORDS not in held["shown"]["prompt"]
     asyncio.run(with_database(scenario))
 
 
@@ -103,10 +117,10 @@ def test_the_whole_run_and_its_grade_read_the_words_that_were_shown_and_no_other
         await add_event(pool, trigger, "chat_turn", at=now - 4 * MINUTE)
         model = Citing()
         rt = boot(pool, saver, store, await InProcessPool().boot(), model)
-        rt.settings.feeling_understanding_enabled = True
+        rt.settings.arousal_spell_understanding_enabled = True
         assert await run(rt, store, "mind-understanding-f", trigger, now - 4 * MINUTE) == "completed"
         assert (WORDS in model.calls[0].prompt) is told
-        rt.settings.feeling_understanding_enabled = False
+        rt.settings.arousal_spell_understanding_enabled = False
         [version] = await rows(pool, "SELECT * FROM understanding_version")
         async with pool.connection() as conn:
             [stored] = await store_mod.read_claims(conn, version["version_id"])

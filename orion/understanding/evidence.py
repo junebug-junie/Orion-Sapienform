@@ -214,7 +214,7 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     if rule.source == "label" and rule.fields:
         text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
     if kind == "arousal_transition" and (shift := _clean((body or {}).get("shift"))):
-        text = f"{text} | {shift}"  # only when FEELING_UNDERSTANDING_ENABLED: orion/feeling/shift.py
+        text = f"{text} | {shift}"  # only when AROUSAL_SPELL_UNDERSTANDING_ENABLED: orion/feeling/shift.py
     if rule.source == "body":
         words = _BODY_WORDS[kind](body or {})
         if not any(ch.isalpha() for ch in words):

@@ -346,7 +346,7 @@ class Settings(BaseSettings):
     attention_reactions_enabled: bool = Field(False, alias="ATTENTION_REACTIONS_ENABLED")
     # Mind design step 6 (orion/feeling/shift.py): while Orion has been strained or engaged for longer than is usual for
     # them, a source that is only "high" for itself does not get in. OFF for the same reason. false = not read.
-    feeling_attention_enabled: bool = Field(False, alias="FEELING_ATTENTION_ENABLED")
+    arousal_spell_attention_enabled: bool = Field(False, alias="AROUSAL_SPELL_ATTENTION_ENABLED")
     # Event-written body nodes (glossary semantics: one reading per event,
     # carried forward) compete only for 300 s after the event that wrote
     # them, fading in rank (orion.attention.world_first.

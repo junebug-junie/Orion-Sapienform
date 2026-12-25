@@ -4,7 +4,9 @@
 Patch 0 of docs/superpowers/specs/2026-12-24-expecting-loop-design.md. For past moments, oldest first:
 
 1. **Picture.** The live prompt writes the picture as it would have stood then (benchmark_understanding_prompt.replay, one chain).
-2. **Menu.** Code lists up to 8 things that may happen next, each with its usual rate from data stored BEFORE the moment.
+2. **Menu.** Code lists up to 8 things that may happen next, each with its usual rate from data stored BEFORE the moment. This is the
+   live menu (orion/expecting/menu.py). Its usual rates changed on 2026-12-24, after both runs below: "Juniper writes" now knows whether
+   she had just written, and Orion's self-check is off the menu. So a new run asks other questions than those two did.
 3. **Guesses.** The model is asked twice about the same menu: with the picture, and without it. It answers with a word, never a
    number. Both times it is told the time and how long ago Juniper wrote, so the picture gets no credit for a clock.
 4. **Check.** Code looks up what happened. A quiet stream means it did not happen.
@@ -64,7 +66,10 @@ for _path in (REPO, REPO / "scripts", REPO / "scripts" / "analysis"):
 
 import benchmark_understanding_prompt as bench  # noqa: E402
 from orion.core.llm_json import parse_json_object  # noqa: E402
-from orion.grammar.reply_base_rate import BASE_RATE_DAYS, BASE_RATE_MIN_DAYS, base_rate_from_turns  # noqa: E402
+from orion.expecting import menu as live_menu  # noqa: E402
+from orion.expecting.menu import MESSAGE_WAIT, Past, span as _span  # noqa: E402
+from orion.expecting.past import read_past  # noqa: E402
+from orion.expecting.usual import clock_rate, juniper_writes_rate  # noqa: E402
 from orion.understanding.sql import JUNIPER_TURNS_SQL  # noqa: E402
 
 CALLER = "expecting-replay"
@@ -72,8 +77,6 @@ DENVER = ZoneInfo("America/Denver")
 
 # ---- the rules
 WORDS = {"much less": 0.25, "less": 0.5, "none": 1.0, "more": 2.0, "much more": 4.0}  # multiplies the usual odds
-USUAL_MIN, USUAL_MAX = 0.10, 0.90
-MENU_MAX, CAN_CAUSE_MAX, TOPICS_MAX = 8, 2, 3
 MIN_COUNTED = 100
 ALPHA = 0.05
 # In nats per counted result. A right "more" on an even chance is worth 0.06; this is that, on one thing in three. A smaller gain would
@@ -93,44 +96,7 @@ LIMITS = (
 
 MOMENT_GAP = timedelta(hours=3)  # two moments are at least this far apart
 AWAY_AFTER = timedelta(hours=6)  # the live rule: the world is read again after 6 quiet hours
-MEMORY_WAIT = timedelta(hours=14)  # 95% of memories are stored within this of the event
-STREAM_WAIT = timedelta(hours=2)
-MESSAGE_WAIT = timedelta(minutes=300)  # reachable.SETTLE_GRACE
-
-MESSAGES_SQL = """
-SELECT timestamp AS at FROM chat_message WHERE role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%' ORDER BY 1
-"""
-# (key, family, source kind, words, Orion can cause it)
-STREAMS = (
-    ("office_24h", "office_session", "Juniper is seen at the office laptop"),
-    ("street_24h", "street_event", "something unusual is seen on the street camera"),
-    ("step_24h", "project_step", "a step of one of my own projects lands"),
-)
-STREAM_CAN_CAUSE = {"project_step"}
-STREAM_SQL = """
-SELECT source_kind, subject_ref, occurred_at AS at, ingested_at AS stored_at FROM temporal_self_event
-WHERE source_kind = ANY(%(kinds)s) ORDER BY occurred_at
-"""
-STREAMS_BEGAN_SQL = "SELECT min(occurred_at) AS at FROM temporal_self_event"
-TOPICS_SQL = """
-SELECT r.referent_key AS key, m.occurred_at AS at, m.created_at AS stored_at
-FROM episode_memory_referent r JOIN episode_memory m USING (memory_id)
-WHERE r.referent_key NOT LIKE 'pr:%%' AND m.occurred_at IS NOT NULL ORDER BY m.occurred_at
-"""
-ACTS_SQL = """
-SELECT act_id, signal_id, actor, object_ref, test_before, opened_at, horizon_at, closed_at, outcome_value FROM grammar_acts
-WHERE (signal_id, actor) IN (('juniper_replied', 'hub.outreach'), ('juniper_answered', 'vision.ask'), ('promise_kept', 'hub.promise'))
-   OR (signal_id = 'artifact_produced' AND actor = 'prime' AND verb = 'predict')
-ORDER BY opened_at
-"""
-PROMISES_SQL = """
-SELECT correlation_id AS corr, run_artifact->'reflection'->'promises_made' AS made FROM harness_turn_trace
-WHERE correlation_id = ANY(%(corrs)s)
-"""
-ASKS_SQL = "SELECT 'orion_ask:' || ask_id AS ref, question FROM orion_ask"
-ACT_FAMILY = {"juniper_replied": "juniper_message", "juniper_answered": "juniper_answered", "promise_kept": "promise",
-              "artifact_produced": "concern"}
-ACT_CAN_CAUSE = {"promise_kept", "artifact_produced"}
+EVERYTHING = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 # ----------------------------------------------------------------------------------------------- pure
@@ -147,6 +113,7 @@ class Item:
     can_cause: bool
     happened: Optional[bool]  # None: unknown
     settled_at: datetime
+    usual_kind: str = "clock"
 
 
 @dataclass
@@ -187,148 +154,14 @@ def pick_moments(turns: Sequence[datetime], start: datetime, end: datetime) -> l
         last = at
 
 
-def daily_rate(times: Sequence[tuple[datetime, datetime]], *, at: datetime, length: timedelta, began: datetime,
-               wait: timedelta = timedelta(0)) -> Optional[tuple[float, int]]:
-    """(usual rate, windows it rests on): in how many of the last 28 same-clock windows did it happen? None under 7.
-
-    "times": (when it happened, when it was stored). A window counts only when it and the wait for late rows ended before
-    "at", and only rows stored by then count, as the outcome will be counted."""
-    n = hits = 0
-    local = at.astimezone(DENVER)
-    for k in range(1, BASE_RATE_DAYS + 1):
-        lo = (local - timedelta(days=k)).astimezone(timezone.utc)
-        hi = lo + length
-        if lo < began or hi + wait > at:
-            continue
-        n += 1
-        hits += any(lo < t <= hi and stored <= hi + wait for t, stored in times)
-    return ((hits + 0.5) / (n + 1), n) if n >= BASE_RATE_MIN_DAYS else None
-
-
-def happened_in(times: Iterable[tuple[datetime, datetime]], lo: datetime, hi: datetime, wait: timedelta) -> Optional[datetime]:
-    return next((t for t, stored in times if lo < t <= hi and stored <= hi + wait), None)
-
-
-def act_rate(acts: Sequence[Mapping[str, Any]], act: Mapping[str, Any], at: datetime) -> Optional[tuple[float, int]]:
-    """How often acts of this kind, by this part of Orion, came true, among those that were still open at the same age.
-
-    Only acts whose whole horizon had passed by "at": counting the ones that closed early would count mostly successes."""
-    age = at - act["opened_at"]
-    like = [a for a in acts if (a["signal_id"], a["actor"]) == (act["signal_id"], act["actor"])
-            and at - timedelta(days=BASE_RATE_DAYS) <= a["opened_at"] and a["horizon_at"] <= at
-            and a["outcome_value"] is not None and a["closed_at"] is not None and a["closed_at"] - a["opened_at"] > age]
-    if len(like) < BASE_RATE_MIN_DAYS:
-        return None
-    return (sum(a["outcome_value"] >= 0.5 for a in like) + 0.5) / (len(like) + 1), len(like)
-
-
-def topic_words(key: str) -> str:
-    return re.sub(r"[-_]+", " ", key.split(":", 1)[-1]).strip()
-
-
-def _span(delta: timedelta) -> str:
-    hours = delta.total_seconds() / 3600
-    return f"{max(1, round(hours * 60))} minutes" if hours < 1.5 else f"{round(hours)} hours" if hours < 48 else f"{round(hours / 24)} days"
-
-
-@dataclass
-class Past:
-    messages: list[datetime]
-    streams: dict[str, list[tuple[datetime, datetime]]]
-    streams_began: datetime
-    faculties: dict[str, list[tuple[datetime, datetime]]]
-    topics: dict[str, list[tuple[datetime, datetime]]]
-    acts: list[Mapping[str, Any]]
-    act_words: Mapping[str, str]  # act_id -> what it was about
-
-
 def build_menu(past: Past, at: datetime, now: datetime, open_until: dict[str, datetime], picture_words: str = "") -> list[Item]:
-    """At most MENU_MAX things, chosen by code. "open_until" remembers what is still running, and is updated."""
-    main: list[Item] = []
-    own: list[Item] = []
-
-    def offer(to: list[Item], key: str, family: str, text: str, rate: Optional[tuple[float, int]], deadline: datetime,
-              wait: timedelta, can_cause: bool, seen: Callable[[], tuple[Optional[bool], datetime]]) -> bool:
-        if rate is None or not USUAL_MIN <= rate[0] <= USUAL_MAX or deadline + wait > now or open_until.get(key, at) > at:
-            return False
-        happened, settled = seen()
-        to.append(Item(key, family, text, rate[0], rate[1], at, deadline, can_cause, happened, settled))
-        return True
-
-    def stream_seen(times: Sequence[tuple[datetime, datetime]], hi: datetime, wait: timedelta):
-        def seen() -> tuple[Optional[bool], datetime]:
-            when = happened_in(times, at, hi, wait)
-            return when is not None, when or hi
-        return seen
-
-    said = [(t, t) for t in past.messages]
-    for hours in (3, 12):
-        length = timedelta(hours=hours)
-        base = base_rate_from_turns([t for t in past.messages if t <= at], opened_at=at, horizon_sec=length.total_seconds(),
-                                    first_turn_at=past.messages[0] if past.messages else None)
-        offer(main, f"juniper_{hours}h", "juniper_message", f"Juniper writes to me within {hours} hours",
-              (base.rate, base.days) if base else None, at + length, MESSAGE_WAIT, False, stream_seen(said, at + length, MESSAGE_WAIT))
-
-    def known(times: Sequence[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
-        return [t for t in times if t[1] <= at]
-
-    day = timedelta(hours=24)
-    for key, kind, words in STREAMS:
-        times = past.streams.get(kind, [])
-        began = max(past.streams_began, times[0][0]) if times and kind in STREAM_CAN_CAUSE else past.streams_began
-        can = kind in STREAM_CAN_CAUSE
-        offer(own if can else main, key, kind, f"{words} within 24 hours", daily_rate(known(times), at=at, length=day, began=began),
-              at + day, STREAM_WAIT, can, stream_seen(times, at + day, STREAM_WAIT))
-
-    offered: Counter[str] = Counter()
-    for act in reversed(past.acts):  # newest first, one per kind
-        signal = act["signal_id"]
-        closed = act["closed_at"]
-        if act["opened_at"] > at or act["horizon_at"] <= at or (closed is not None and closed <= at) or offered[signal]:
-            continue
-        about = past.act_words.get(act["act_id"], "")
-        ago, left = _span(at - act["opened_at"]), _span(act["horizon_at"] - at)
-        words = {
-            "juniper_replied": f"Juniper writes to me within {left}, after the message I sent her {ago} ago",
-            "juniper_answered": f"Juniper answers, within {left}, the question I asked her {ago} ago: {about}",
-            "promise_kept": f"I keep, within {left}, the promise I made {ago} ago: {about}",
-            "artifact_produced": f"the concern I took on {ago} ago is answered, not let go, within {left}: {about}",
-        }[signal]
-        if not about and signal != "juniper_replied":
-            continue
-
-        def act_seen(a: Mapping[str, Any] = act) -> tuple[Optional[bool], datetime]:
-            value = a["outcome_value"]
-            return (None if value is None else value >= 0.5), min(a["closed_at"] or a["horizon_at"], a["horizon_at"])
-        can = signal in ACT_CAN_CAUSE
-        offered[signal] += offer(own if can else main, f"act:{signal}", ACT_FAMILY[signal], words, act_rate(past.acts, act, at),
-                                 act["horizon_at"], STREAM_WAIT, can, act_seen)
-
-    faculties: list[Item] = []
-    for faculty, times in past.faculties.items():
-        offer(faculties, f"faculty:{faculty}", f"faculty:{faculty}",
-              f"my self-check changes its verdict on how well I predict {topic_words(faculty.replace('.', ' '))} within 24 hours",
-              daily_rate(known(times), at=at, length=day, began=past.streams_began), at + day, STREAM_WAIT, False,
-              stream_seen(times, at + day, STREAM_WAIT))
-    main += sorted(faculties, key=lambda i: (abs(i.usual - 0.5), i.key))[:1]
-
-    topics: list[Item] = []
-    two = timedelta(hours=48)
-    first = min((t for times in past.topics.values() for t, _ in times), default=at)
-    for key, times in past.topics.items():
-        kind = key.split(":", 1)[0]
-        offer(topics, f"topic:{key}", f"topic:{key}",
-              f"{topic_words(key)} ({kind}) comes up in something that happens within 48 hours",
-              daily_rate(known(times), at=at, length=two, began=first, wait=MEMORY_WAIT), at + two, MEMORY_WAIT, False,
-              stream_seen(times, at + two, MEMORY_WAIT))
-    said_now = picture_words.casefold()
-    topics.sort(key=lambda i: (topic_words(i.key.split(":", 1)[1]).casefold() not in said_now, abs(i.usual - 0.5), i.key))
-
-    own = own[:CAN_CAUSE_MAX]
-    room = MENU_MAX - len(own)
-    menu = [*main[:max(0, room - min(TOPICS_MAX, len(topics)))], *topics[:TOPICS_MAX]][:room] + own
-    for item in menu:
-        open_until[item.key] = item.settled_at
+    """The live menu (orion/expecting/menu.py) as it would have been at a past moment, with what became of each thing.
+    "open_until" remembers what is still running, and is updated."""
+    menu: list[Item] = []
+    for i in live_menu.build_menu(past, at, open_until=open_until, picture_words=picture_words, checked_by=now):
+        seen = live_menu.seen_in_past(past, i)
+        menu.append(Item(i.key, i.family, i.text, i.usual, i.usual_n, i.opened_at, i.deadline, i.orion_can_cause, seen.happened, seen.at, i.usual_kind))
+        open_until[i.key] = seen.at
     return menu
 
 
@@ -539,33 +372,29 @@ def shown_concerns(conn: Any) -> Callable[[Mapping[str, Any], datetime], tuple[l
                 list(dict.fromkeys(ref for c, _t, arcs in newest for ref in (*arcs, f"prime_concern:{c}"))), bool(blocks))
     return at_moment
 
-def read_past(conn: Any, state: Mapping[str, Any]) -> Past:
-    rows = conn.execute(STREAM_SQL, {"kinds": [*(s[1] for s in STREAMS), "faculty_status_changed"]}).fetchall()
-    streams: dict[str, list] = defaultdict(list)
-    faculties: dict[str, list] = defaultdict(list)
-    for r in rows:
-        if r["source_kind"] != "faculty_status_changed":
-            streams[r["source_kind"]].append((r["at"], r["stored_at"]))
-        elif (name := str(r["subject_ref"]).removeprefix("faculty:")).startswith(("forecast.", "vision.")):
-            faculties[name].append((r["at"], r["stored_at"]))  # not turn.* (its own bets) and not act.* (Orion can cause it)
-    topics: dict[str, list] = defaultdict(list)
-    for r in conn.execute(TOPICS_SQL).fetchall():
-        topics[r["key"]].append((r["at"], r["stored_at"]))
-    acts = conn.execute(ACTS_SQL).fetchall()
-    words = {r["ref"]: str(r["question"] or "") for r in conn.execute(ASKS_SQL).fetchall()}
-    concerns = {f"prime_concern:{c['concern_id']}": str(c["text"]) for c in (*state.get("concerns", ()), *state.get("concern_record", ()))}
-    at_promise = {a["act_id"]: re.fullmatch(r"harness_turn_trace:([^#]+)#promises_made\[(\d+)\]", str(a["test_before"] or "")) for a in acts}
-    made = {r["corr"]: r["made"] for r in conn.execute(PROMISES_SQL, {"corrs": sorted({m[1] for m in at_promise.values() if m})}).fetchall()}
-    about: dict[str, str] = {}
-    for a in acts:
-        text = words.get(a["object_ref"], "") or concerns.get(a["object_ref"], "")
-        if (m := at_promise[a["act_id"]]) and isinstance(made.get(m[1]), list) and int(m[2]) < len(made[m[1]]):
-            item = made[m[1]][int(m[2])]
-            text = str(item if isinstance(item, str) else next((item[k] for k in ("quote", "text", "promise") if item.get(k)), ""))
-        about[a["act_id"]] = " ".join(text.split())[:240]
-    return Past(messages=[r["at"] for r in conn.execute(MESSAGES_SQL).fetchall()], streams=dict(streams),
-                streams_began=conn.execute(STREAMS_BEGAN_SQL).fetchone()["at"], faculties=dict(faculties), topics=dict(topics),
-                acts=acts, act_words=about)
+
+def usual_against_happened(moments: Sequence[datetime], past: Past, now: datetime) -> dict[str, Any]:
+    """How often Juniper wrote, against what each usual rate said, at every moment. Offered or not: this checks the rate, not a guess.
+
+    "clock" is what the first two runs used: the same clock window on earlier days, whatever she was doing."""
+    rows: dict[str, list[tuple[float, float, bool]]] = defaultdict(list)
+    messages = [(t, t) for t in past.messages]
+    for at in moments:
+        for key, hours in live_menu.JUNIPER_HOURS.items():
+            length = timedelta(hours=hours)
+            known = [t for t in past.messages if t <= at]
+            rate = juniper_writes_rate(past.messages, at=at, length=length)
+            clock = clock_rate(messages, at=at, length=length, began=known[0]) if known else None
+            if rate is None or clock is None or at + length + live_menu.MESSAGE_WAIT > now:
+                continue
+            happened = live_menu.first_in(messages, at, at + length, live_menu.MESSAGE_WAIT) is not None
+            for name in (rate.kind, f"{rate.kind}, {hours} h", "all"):
+                rows[name].append((rate.rate, clock.rate, happened))
+    mean = lambda xs: round(sum(xs) / len(xs), 3)  # noqa: E731
+    loss = lambda p, y: -math.log(p if y else 1 - p)  # noqa: E731
+    return {k: {"asked": len(v), "happened": mean([y for _, _, y in v]), "rate_said": mean([p for p, _, _ in v]),
+                "clock_alone_said": mean([c for _, c, _ in v]), "loss": mean([loss(p, y) for p, _, y in v]),
+                "loss_of_clock_alone": mean([loss(c, y) for _, c, y in v])} for k, v in sorted(rows.items())}
 
 
 def rescore(path: str, min_windows: int = 0, max_claims: int = 0) -> dict[str, Any]:
@@ -701,6 +530,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--word-first", action="store_true", help="the side check: the word before its reason")
     ap.add_argument("--shown-concerns", action="store_true", help="Prime's concerns as Orion's turns were shown them then")
     ap.add_argument("--rescore", help="score this earlier --out file with today's rules, and stop")
+    ap.add_argument("--check-usual", help="at the moments of this earlier --out file: did Juniper write as often as the usual rates say? Calls no model, and stops")
     ap.add_argument("--redact", help="print the rows of this earlier --out file that the score needs, without private text or times, and stop")
     ap.add_argument("--min-windows", type=int, default=0, help="with --rescore: only things whose usual rate rests on this many windows")
     ap.add_argument("--max-claims", type=int, default=0, help="with --rescore: only moments whose picture had at most this many claims")
@@ -720,6 +550,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(rescore(args.rescore, args.min_windows, args.max_claims), indent=2))
         print("Limits:\n- " + "\n- ".join(LIMITS))
         return 0
+    if args.check_usual:
+        at = [datetime.fromisoformat(m["at"]) for m in json.loads(Path(args.check_usual).expanduser().read_text())["moments"]]
+        with bench.connect(bench._live_tools()[1]()) as conn:
+            past = read_past(lambda sql, params: conn.execute(sql, params).fetchall(), {}, since=EVERYTHING)
+        print(json.dumps({"moments": len(at), **usual_against_happened(at, past, datetime.now(timezone.utc))}, indent=2))
+        return 0
     if not args.bus_url:
         raise SystemExit("Prime's concerns are needed: set ORION_BUS_URL or --bus-url")
     call_gateway, default_dsn = bench._live_tools()
@@ -737,7 +573,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     with bench.connect(default_dsn()) as conn:
         state = bench.load_prime_state(args.bus_url)
-        past = read_past(conn, state)
+        past = read_past(lambda sql, params: conn.execute(sql, params).fetchall(), state, since=EVERYTHING)
         since = datetime.fromisoformat(args.since)
         turns = [r["ingested_at"] for r in conn.execute(JUNIPER_TURNS_SQL, {"since": since, "until": now, "n": 100000}).fetchall()]
         moments = pick_moments(turns, since, now - MESSAGE_WAIT - timedelta(hours=3))

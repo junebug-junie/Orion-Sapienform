@@ -22,7 +22,7 @@ def item(key="k", family=None, usual=0.5, happened=True, opened=T, hours=3.0, ca
 
 
 def past(**kw) -> rx.Past:
-    base = dict(messages=[], streams={}, streams_began=T - 40 * D, faculties={}, topics={}, acts=[], act_words={})
+    base = dict(messages=[], streams={}, streams_began=T - 40 * D, topics={}, acts=[], act_words={})
     return rx.Past(**{**base, **kw})
 
 
@@ -46,25 +46,6 @@ def test_moments_are_spread_and_quiet_hours_make_one():
     assert ("away", T + 9.5 * H) in got
     assert all(b - a >= rx.MOMENT_GAP for (_, a), (_, b) in zip(got, got[1:]))
     assert all(b - a <= rx.AWAY_AFTER for (_, a), (_, b) in zip(got, got[1:]))
-
-
-def test_a_usual_rate_uses_nothing_from_after_the_moment():
-    future = [(T + 2 * H, T + 2 * H)]
-    assert rx.daily_rate(future, at=T, length=24 * H, began=T - 40 * D)[0] == pytest.approx(0.5 / 29)
-    # Happened before, stored after the wait: the outcome would not count it either.
-    late = [(T - 3 * D + H, T - H)]
-    assert rx.daily_rate(late, at=T, length=24 * H, began=T - 40 * D)[0] == pytest.approx(0.5 / 29)
-    assert rx.daily_rate([], at=T, length=24 * H, began=T - 5 * D) is None
-
-
-def test_an_act_rate_counts_only_acts_as_old_as_this_one_with_their_horizon_over():
-    old = [act(opened=T - k * D, closed=T - k * D + 30 * H, value=1.0) for k in range(5, 13)]
-    quick = [act(opened=T - k * D, closed=T - k * D + H, value=1.0) for k in range(5, 13)]
-    lost = [act(opened=T - k * D, closed=T - k * D + 72 * H, value=0.0) for k in range(5, 13)]
-    running = [act(opened=T - 2 * D, closed=T - D, value=1.0)]
-    now = act(opened=T - 10 * H)
-    rate, n = rx.act_rate([*old, *quick, *lost, *running], now, T)
-    assert (n, round(rate, 2)) == (16, 0.5)
 
 
 def test_an_act_is_not_offered_before_its_horizon_is_over_even_when_it_already_closed():
@@ -98,6 +79,15 @@ def test_a_memory_about_something_older_does_not_settle_a_topic():
 def test_only_things_that_are_neither_rare_nor_sure_are_offered():
     always = [(T - k * D + H, T - k * D + H) for k in range(1, 30)]
     assert rx.build_menu(past(streams={"street_event": always}), T, T + 9 * D, {}) == []
+
+
+def test_the_check_of_the_usual_rate_counts_every_moment_whose_answer_is_in():
+    talks = [T - k * D for k in range(1, 30)]
+    again = [t + H for t in talks]  # an hour after she starts, she always writes again
+    p = past(messages=sorted([*talks, *again, T]))
+    got = rx.usual_against_happened([T, T + 6 * H], p, T + 12 * H)  # the 12 h answers, and the second moment's, are not in yet
+    assert got["just_wrote, 3 h"]["asked"] == 1 and got["just_wrote, 3 h"]["happened"] == 0 and got["just_wrote, 3 h"]["rate_said"] > 0.9
+    assert got["all"]["asked"] == 1
 
 
 def test_the_two_prompts_differ_only_by_the_picture():

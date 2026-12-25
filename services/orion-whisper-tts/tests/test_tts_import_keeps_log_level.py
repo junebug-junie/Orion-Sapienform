@@ -12,10 +12,14 @@ for p in (str(REPO_ROOT), str(SERVICE_ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import pytest  # noqa: E402
+
 from app.tts import _import_coqui  # noqa: E402
 
 
-def test_importing_coqui_keeps_the_log_level(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("level_before", [logging.INFO, logging.WARNING])
+def test_importing_coqui_leaves_the_log_at_info(tmp_path, monkeypatch, level_before) -> None:
+    # WARNING before: something else silenced the root first (Orion, PR #5912).
     # A stand-in that does what the real package does on import.
     package = tmp_path / "TTS"
     package.mkdir()
@@ -26,7 +30,7 @@ def test_importing_coqui_keeps_the_log_level(tmp_path, monkeypatch) -> None:
         monkeypatch.delitem(sys.modules, name, raising=False)
     root = logging.getLogger()
     before = root.level
-    root.setLevel(logging.INFO)
+    root.setLevel(level_before)
     try:
         assert _import_coqui().__name__ == "TTS"
         assert root.level == logging.INFO

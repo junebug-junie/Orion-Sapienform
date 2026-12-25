@@ -648,6 +648,9 @@ class Settings(BaseSettings):
     # Stroller / dog next to the person drops a guess its album says is unlikely
     # (docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md, patch 3).
     vision_person_clue_veto_enabled: bool = Field(True, alias="VISION_PERSON_CLUE_VETO_ENABLED")
+    # Somebody in street clothes is not asked about as a person who wears a work uniform in their album, and
+    # the other way round (orion/vision/uniform_read.py). Drops or weakens a guess only; never names anyone.
+    vision_person_uniform_veto_enabled: bool = Field(True, alias="VISION_PERSON_UNIFORM_VETO_ENABLED")
     # Each picture Juniper confirmed is the named person (a "same" picture verdict,
     # e.g. "Yes, that's X" on a walkway story card) teaches the person model as a
     # positive example, even when its group looks like two people. False = only

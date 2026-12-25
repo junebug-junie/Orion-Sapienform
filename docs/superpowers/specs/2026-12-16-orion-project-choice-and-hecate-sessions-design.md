@@ -21,7 +21,7 @@ Orion can already open a project and take steps on it. Three things are missing:
 
 - `orion_project` holds active, paused and closed projects. There is no state before "active".
 - Prime's tick opens one concern per active project. When Prime takes it on, Hub orders one `intention.carry` turn in the project's folder. A new commit closes the step as `produced=1`.
-- The only real project, `proj_cd9565849021`, got 3 such steps between 12-08 and 12-16. It is capped at one attempt a day until issue #4524.
+- The only real project, `proj_cd9565849021`, got 3 such steps between 12-08 and 12-16. It was capped at one attempt a day until issue #4524 made it a number: `PRIME_PROJECT_ATTEMPTS_PER_DAY`, whose shipped default is 2.
 - The step prompt holds the title, the why and the folder. It does not name the last step or the next one.
 - `orion_want_event` holds 41 wants. Nothing leads from a want to a project except Orion running `dig project open` by hand.
 - Two separate faults stop a project, and the live one has hit both. A step's deadline is 7 days after the project opened, so Hub refuses every later step (issue #5258). And a new concern can be given the id of one already carried out, which Prime refuses (issue #5263; live since 2026-12-16 00:02Z). Meanwhile the concern holds one of Prime's 3 slots.
@@ -79,7 +79,7 @@ Every 5th step is a review: Orion compares the work with the original purpose an
 
 **How long a project lives.** A step's deadline becomes 7 days from when that step was ordered.
 
-The project has no end date: it ends when Orion closes it, at a review, or when a choosing turn drops it. The limit of one attempt a day stays until issue #4524 sets a number.
+The project has no end date: it ends when Orion closes it, at a review, or when a choosing turn drops it. The limit of one attempt a day stood until issue #4524 made it a key: `PRIME_PROJECT_ATTEMPTS_PER_DAY`, whose shipped default is 2.
 
 **Concern ids.** A new project concern's id is 16 characters, as today: the first 8 come from the project, the last 8 from the project and the moment the concern opens. It is checked against held, waiting and finished ids, so it is not handed out twice. The first half names the project, so the one-attempt-a-day check needs no new field on the finished record. That record (`orion:prime:intentions` in Redis) refuses unknown fields, and an older orion-mind that met one would start with an empty list and save over the real one.
 

@@ -375,8 +375,9 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_orion_backup_databases.py -q
   actively killed didn't seem worth building. A one-off manual archival
   snapshot before final teardown is a `docker exec ... tar` away if wanted,
   but isn't wired into this tool.
-- **bus-mirror**: not a backup target -- it's a disabled debug tap, not a
-  database (see `services/orion-bus-mirror/README.md`).
+- **bus-mirror**: not a backup target -- it's a recording of about one day of
+  bus traffic, model prompts included, not a database (see `services/orion-bus-mirror/README.md`).
+  It stays out only while `MIRROR_DATA_DIR` is outside `/mnt/scripts`.
 
 ## Nightly checked copy of the AI Town
 

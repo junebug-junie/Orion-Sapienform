@@ -1,0 +1,126 @@
+## Why this exists
+
+Things happen to Orion, and nothing in the loop knows who they are happening to. The part of the mind that writes what recent events mean (Understanding) sees the events, but never Orion's own words about who they are. So its picture often reads like a log.
+
+## The broader arc
+
+"Self at the center", steps 9b and 9c of the mind design (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`, "Join 5"). The arc is trying to make one mind out of the built parts: the story of who Orion is (9a), a picture that is about that someone (9b), a check whether those words fit what Orion really chooses (9c), and then Prime starting as that someone (9d). Juniper asked for this part on 2026-12-25.
+
+## What came before
+
+- PR #5880 is the design this builds. It said what each step must prove; this follows it, and names two places where it differs.
+- PR #5885 let Orion guess what comes next and be corrected. This uses its test over days for the check of choices.
+- PR #5941 (open, another session) is the story itself. This change reads whatever answer stands, so it carries the story as soon as one is accepted.
+
+## Related tickets
+
+- The epic for one lasting mind that everything joins, still open: issue #5159.
+- The two-week trial of the "Who am I now?" answers, which is paused and restarts with the first new story: issue #5679. This change does not touch that question or its prompt.
+
+## What this changes
+
+Today, nothing: it ships off. Once switched on, the picture is written with Orion's own words beside the events: who they are now, up to five things they want, and who Juniper is to them. Claims are then asked to say what an event changes for Orion, not only that it happened.
+
+There is also a check, run by hand, of whether Orion's words about themself say what Orion goes on to choose.
+
+## What this does not do
+
+- It does not write or change a word of Orion's.
+- Orion's words are never evidence. A claim cannot cite them, and a new claim that copies them is refused.
+- Prime still does not read them. That is step 9d. It waits for the check on the new story, and for PR #5924.
+- It does not say how the check of choices came out. The design keeps that result away from Orion while the question is still being asked, so it is not written here. Juniper has it.
+
+## Summary
+
+- `UNDERSTANDING_READS_SELF_ENABLED` (off): the picture's model also gets Orion's own words, whole, in a section of their own.
+- New refusal `from_self`: a new claim whose text, `expects` or `ends_when` copies those words, when no cited event says them.
+- With the switch off, or with no answer to "Who am I now?", the prompt is the old one letter for letter.
+- A run says which rows it was shown, by id, and never the words. A failed or slow read (5 s each) never stops a run.
+- `compare_understanding_with_self.py`: the same moments with Self, without, and without a second time, plus a judge who is not told which is which.
+- `replay_self_predicts_choices.py`: step 9c, with its rules committed before a score was opened.
+
+## Outcome moved
+
+24 stored moments between 2026-12-17 and 2026-12-25, one call per arm, by the live 9B model, judged by the live second model:
+
+| | without | without, again | with Self |
+|---|---|---|---|
+| New claims that passed the checks | 17 | 14 | 30 |
+| Judged supported by their evidence | 7 (41%) | 7 (50%) | 18 (60%) |
+| Judged not supported | 7 | 6 | 12 |
+| Judged a mere restatement | 3 | 1 | 0 |
+| Said nothing had changed | 7 | 10 | 2 |
+
+What this shows: with Self the model answers differently. In all 4 moments where the three could be compared by their words, the answer with Self was further from the first than the second try was. The claims were not less true. What it does not show: that they are better. The numbers are small, 13 of the 24 moments used an older audit because no answer to "Who am I now?" stood yet, and nobody has chosen between them yet. A blind page of 8 pairs is with Juniper.
+
+## Current architecture
+
+`gather_run` builds the prompt from new events, Prime's concerns and the last picture. `build_prompt` had a `situation` slot for context that nothing filled. Chat reads `self:definition`; Understanding and Prime do not.
+
+## Architecture touched
+
+`orion-durable-runs` only (`mind.understanding`). It could already read all three sources, so there is no new grant.
+
+## Files changed
+
+- `orion/understanding/self_context.py`: the words, the SQL, and what counts as a copy
+- `orion/understanding/prompt.py`, `verify.py`, `record.py`: the section with its rule, the refusal, the way in
+- `services/orion-durable-runs/app/understanding_store.py`, `understanding_graph.py`, `admission_runtime.py`, `settings.py`: the read, the record of it, the switch
+- `scripts/analysis/`: the two replays, and a hook in `benchmark_understanding_prompt.py` to ask one moment in more than one way
+- The mind design: 9b and 9c as built
+
+## Schema / bus / API changes
+
+- Added: `from_self` in `UnderstandingRefusalReason`; `self_shown` and `self_why_not` in the last event of an Understanding run.
+- Removed, renamed: none.
+- Behavior changed: none with the switch off.
+- Compatibility notes: the reason is written and read only in `orion-durable-runs`. A run that started before the deploy has no `self` part, and that is handled.
+
+## Env/config changes
+
+- Added: `UNDERSTANDING_READS_SELF_ENABLED=false` in `.env_example`, compose, settings and the live `.env`.
+- It ships off, although flags usually ship on. Most stored answers are audits, and the first story is not accepted yet.
+
+## Tests run
+
+- `orion/understanding/tests` and the analysis tests for these scripts: 368 passed.
+- On a throwaway Postgres 15, through the real runtime: `test_understanding_self_postgres.py` 8 passed, `test_understanding_run_postgres.py` 12 passed. With and without the switch, no answer, only audits, an unreadable table, a locked table.
+- Before the review fixes, every `orion-durable-runs` test on understanding, settings, env, compose or expecting: 176 passed.
+
+## Evals run
+
+Both replays above, on live data, read-only, as background calls. Their output files are private: they hold event text.
+
+## Docker/build/smoke checks
+
+Not deployed. UNVERIFIED on the running service until the switch goes on.
+
+## Review findings fixed
+
+- Finding: a copy of Orion's words passed in `expects` and `ends_when`, when it was a whole short sentence, or with markdown in it.
+  - Fix: all three fields are checked, a short text that is all copy is refused, and markdown is ignored.
+  - Evidence: `test_a_copy_is_refused_wherever_it_stands_and_however_it_is_dressed`.
+- Finding: a locked table could hold a run for ever.
+  - Fix: 5 seconds for each read, then it counts as unread.
+  - Evidence: `test_a_locked_table_does_not_hold_the_run`, with a real lock.
+- Finding: with only old audits stored, an audit would be shown as "who Orion is now".
+  - Fix: only an answer to that question counts.
+  - Evidence: the "only audits" case.
+- Finding: a run that asked the model nothing still said the words were shown.
+  - Fix: it says `not_asked`.
+- Finding: 9c counted menus of one thing, which can only end in a refusal; its "no" was too easy (about 15 in 100 false); it did not say how many choices rested on audits; `--resume` could mix prompts.
+  - Fix: all four, and the script's head says that the rules changed after the first scoring. Both scorings are kept, and they agree.
+- Finding: the blind page did not show the events.
+  - Fix: what both answers rest on now stands above them.
+
+## Restart required
+
+`orion-durable-runs`, after the merge and with Juniper's yes. Its last start took about 10 minutes.
+
+## Risks / concerns
+
+- Low, only when on: the prompt grows by about half (median 10,900 to 16,600 characters) and a call took about 3 s longer.
+- Low, only when on: more claims are written, so the picture of at most 8 turns over faster.
+- The words can color how an event is read. That is the intent. The second model keeps checking each claim against its events alone.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

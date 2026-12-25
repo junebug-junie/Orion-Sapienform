@@ -5,7 +5,7 @@ import json
 import urllib.error
 import urllib.request
 
-_FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v1/search"
+_FIRECRAWL_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
 
 
 async def firecrawl_search_backend(query: str, *, max_articles: int, api_key: str) -> dict:
@@ -36,6 +36,13 @@ async def firecrawl_search_backend(query: str, *, max_articles: int, api_key: st
             return {"success": False, "error": "invalid_response"}
 
         data = parsed.get("data") or []
+        # Firecrawl v2 nests search hits under data["web"]; v1 returned the list
+        # directly. Accept both so a response-shape change cannot silently yield
+        # zero articles (live 2026-12-25: /v1/search returns http_410
+        # ENDPOINT_REMOVED and every gap-fill fetch had been yielding nothing
+        # since 2026-12-13 with no readable trace).
+        if isinstance(data, dict):
+            data = data.get("web") or []
         urls: list[str] = []
         articles: list[dict] = []
         if isinstance(data, list):

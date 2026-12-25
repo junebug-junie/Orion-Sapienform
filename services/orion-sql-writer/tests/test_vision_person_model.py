@@ -1428,26 +1428,63 @@ def test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped(monkeypatch)
 def test_eval_uniform_arm_is_silent_on_a_camera_with_a_prior(monkeypatch) -> None:
     ev, album, street = _eval_with_reads(monkeypatch, 0.03)
     u = ev.evaluate(album, CFG, street, veto_exempt_streams=frozenset({"walkway"}))["uniform_veto"]
-    assert u["street"] == [] and u["own_days_since"]["days"] == 0
+    assert u["street"] == [] and u["own_days_since"]["group_days"] == 0
     assert u["held_against_right_guess"] == u["held_against_wrong_guess"] == 0
+
+
+def test_eval_leaves_out_a_name_juniper_already_ruled_out(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    listed = {s["individual_id"]: s["name"] for s in ev.evaluate(album, CFG, street)["uniform_veto"]["street"]}
+    ruled = {cid: {"a", "b", "c", "d"} for cid in listed}
+    assert listed and ev.evaluate(album, CFG, street, blocked=ruled)["uniform_veto"]["street"] == []
+
+
+def test_eval_keeps_its_row_when_the_uniform_read_fails(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    whole = ev.evaluate(album, CFG, street)
+
+    def broken(_crops):
+        raise ValueError("text vectors are stale")
+
+    monkeypatch.setattr(pm, "uniform_mean", broken)
+    m = ev.evaluate(album, CFG, street)
+    assert m["uniform_veto"] == {"error": "text vectors are stale"}
+    assert all(m[k] == whole[k] for k in ("correct_accept", "wrong_accept", "unsure", "gate_passed", "age_veto"))
+
+
+def _group_days(name: str, month: str, reads) -> list:
+    return [(name, "walkway", f"{month}-{i // 3 + 1:02d}", v) for i, v in enumerate(reads)]
 
 
 def test_the_rule_is_judged_on_album_days_after_it_was_tuned() -> None:
     sys.path.insert(0, str(SERVICE / "evals"))
     from run_person_recognition_eval import uniform_own_days
 
-    old = [(n, "walkway", f"2026-11-{d:02d}", -0.05) for n in ("a", "b", "c") for d in range(1, 31)]
-    def new(k, v):
-        return [("a", "walkway", f"2027-01-{d % 28 + 1:02d}", v if d < k else -0.05) for d in range(50)]
+    old = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 60)]
     assert uniform_own_days(old)["verdict"] == "too few days"          # nothing after the tuning
-    ok = uniform_own_days(old + new(0, 0.0))
-    assert (ok["days"], ok["held_against_right_person"], ok["verdict"]) == (50, 0, "ok")
-    # e has too few days for a bar of their own, and reads like a uniform on 4 of them: 4 of 69 is over 5%.
-    odd = [("e", "walkway", f"2027-01-{d + 1:02d}", 0.05 if d < 4 else -0.05) for d in range(19)]
-    bad = uniform_own_days(old + new(0, 0.0) + odd)
-    assert (bad["days"], bad["by_person"], bad["verdict"]) == (69, {"e": 4}, "costs too much")
-    # The same days on a camera with a prior are not judged: the rule never speaks there.
-    assert uniform_own_days(old + new(0, 0.0) + odd, exempt_streams=frozenset({"walkway"}))["days"] == 0
+    calm = uniform_own_days(old + _group_days("a", "2027-01", [-0.05] * 50))
+    assert (calm["group_days"], calm["held_against_right_person"], calm["verdict"]) == (50, 0, "ok")
+    # A slow drift: every day reads a little more like a uniform. Judged with later days in the bar, a would
+    # lift their own bar and this would read as nearly free.
+    drift = uniform_own_days(old + _group_days("a", "2027-01", [-0.04 + i * 0.001 for i in range(50)]))
+    assert drift["verdict"] == "costs too much" and drift["by_person"]["a"]["held_against"] > 25
+    # Not judged on a camera with a prior: the rule never speaks there.
+    assert uniform_own_days(old + _group_days("a", "2027-01", [0.0] * 50),
+                            exempt_streams=frozenset({"walkway"}))["group_days"] == 0
+
+
+def test_one_badly_hurt_person_is_not_hidden_by_the_others() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [d for n in ("a", "b", "c") for d in _group_days(n, "2026-11", [-0.05] * 60)]
+    old += [d for n in ("u", "v", "w") for d in _group_days(n, "2026-11", [0.01] * 15)]
+    many = [d for n in ("a", "b") for d in _group_days(n, "2027-01", [-0.05] * 80)]
+    out = uniform_own_days(old + many + _group_days("u", "2027-01", [-0.05] * 6 + [0.01] * 14))
+    assert out["by_person"]["u"]["why"] == "no_uniform" and out["by_person"]["u"]["held_against"] == 6
+    assert out["held_against_right_person"] / out["group_days"] < 0.05 and out["verdict"] == "costs too much"
+    # Somebody the rule cannot speak about is not counted.
+    assert "x" not in uniform_own_days(old + _group_days("x", "2027-01", [-0.025] * 30))["by_person"]
 
 
 def test_uniform_kinds_claims_nothing_between_the_lines() -> None:

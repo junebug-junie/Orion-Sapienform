@@ -910,19 +910,12 @@ def uniform_kinds(days: Sequence[UniformDay]) -> Dict[str, dict]:
     return out
 
 
-def uniform_against(person: str, stream: str, read: Optional[float], days: Sequence[UniformDay]) -> Optional[str]:
-    """Why this cluster's clothes speak against this person, or None.
-
-    ``no_uniform``: they wear one in their album, and the cluster reads less like a uniform than 95% of
-    the days of OTHER uniform wearers on this camera. ``in_uniform``: they do not, and the cluster reads
-    more like a uniform than 99% of the days of the other people who do not. The person's own days can
-    only loosen the bar, never tighten it, and only when there are enough of them: what is normal for them
-    is never held against them. None whenever there is too little to compare."""
-    if read is None or not stream:
-        return None
+def uniform_bar(person: str, stream: str, days: Sequence[UniformDay]) -> Optional[Tuple[str, float]]:
+    """(why, bar) for this person on this camera, or None when there is too little to compare: the rule cannot
+    speak about them there. ``no_uniform``: a read below the bar is evidence against; ``in_uniform``: above it."""
     wears = {n: k["wears"] for n, k in uniform_kinds(days).items() if k["wears"] is not None}
     me = person.strip().casefold()
-    if me not in wears:
+    if not stream or me not in wears:
         return None
     ref = [(n, v) for n, s, _day, v in days if s == stream and n != me and wears.get(n) == wears[me]]
     if len(ref) < UNIFORM_MIN_REFERENCE or len({n for n, _ in ref}) < UNIFORM_MIN_PEOPLE:
@@ -932,8 +925,23 @@ def uniform_against(person: str, stream: str, read: Optional[float], days: Seque
     if len(own) >= UNIFORM_MIN_REFERENCE:
         pools.append(own)
     if wears[me]:
-        return "no_uniform" if read < min(float(np.quantile(p, UNIFORM_WEARER_Q)) for p in pools) else None
-    return "in_uniform" if read > max(float(np.quantile(p, UNIFORM_STREET_Q)) for p in pools) else None
+        return "no_uniform", min(float(np.quantile(p, UNIFORM_WEARER_Q)) for p in pools)
+    return "in_uniform", max(float(np.quantile(p, UNIFORM_STREET_Q)) for p in pools)
+
+
+def uniform_against(person: str, stream: str, read: Optional[float], days: Sequence[UniformDay]) -> Optional[str]:
+    """Why this cluster's clothes speak against this person, or None.
+
+    ``no_uniform``: they wear one in their album, and the cluster reads less like a uniform than 95% of
+    the days of OTHER uniform wearers on this camera. ``in_uniform``: they do not, and the cluster reads
+    more like a uniform than 99% of the days of the other people who do not. The person's own days can
+    only loosen the bar, never tighten it, and only when there are enough of them: what is normal for them
+    is never held against them. None whenever there is too little to compare."""
+    found = uniform_bar(person, stream, days) if read is not None else None
+    if found is None:
+        return None
+    why, bar = found
+    return why if (read < bar if why == "no_uniform" else read > bar) else None
 
 
 def exemplar_id(person: str, crop_id: str, source: str) -> str:

@@ -733,7 +733,8 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    The nightly `run_person_recognition_eval.py` keeps its counts and gate without this rule, and reports the rule
    beside them in `metrics.uniform_veto`: outcomes with it on (`on`), each person's median and kind (`people`, to see
    somebody drift towards a line), the unnamed groups it speaks against and why (`street`), and its cost on album
-   days after it was tuned (`own_days_since`: "ok", "costs too much" or "too few days"). "costs too much" means turn
+   days after it was tuned (`own_days_since`, per person, each day judged by the days before it: "ok", "costs too much"
+   or "too few days"). A failure there gives `{"error": ..}` and the rest of the row is written. "costs too much" means turn
    the switch off. Nothing alerts on it. The clue veto is still not applied there.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,

@@ -89,11 +89,11 @@ Second measure, harder: the nightly check guesses each of 372 groups Juniper nam
 ## Tests run
 
 ```text
-tests/test_vision_person_model.py with a throwaway Postgres: 107 passed, 0 skipped
+tests/test_vision_person_model.py with a throwaway Postgres: 110 passed, 0 skipped
 orion/vision/tests/test_uniform_read.py, test_age_band.py, tests/test_no_personal_terms.py: 15 passed
 evals/test_uniform_veto_replay_eval.py: 2 passed
 Before the review fixes, 7 deliberate breaks of the rule: each turned at least one test red
-After Orion's review, 5 deliberate breaks of the nightly report: each turned a test red
+After Orion's review, 10 deliberate breaks of the nightly report: each turned a test red
 ```
 
 ## Evals run
@@ -101,7 +101,8 @@ After Orion's review, 5 deliberate breaks of the nightly report: each turned a t
 ```text
 PYTHONPATH=. python services/orion-sql-writer/evals/run_uniform_veto_replay_eval.py   (live database, read-only)  exit 0
 PYTHONPATH=. python services/orion-sql-writer/evals/run_person_recognition_eval.py --live ...   (read-only, no --write)  exit 1
-  2 wrong accepts, the same with the rule off and on. This check already failed in the last nightly log, before this change.
+  2 wrong accepts, the same with the rule off and on. The check first failed on 2026-12-24 (1 wrong accept), before this change ran.
+  The new cost measure, tried on album days since 2026-12-01: held against the right person on 5 of 273, "ok".
 Rerun the replay after Juniper's first sitting from feat/recognize-anyone, because her answers there join the albums this rule reads.
 ```
 
@@ -132,6 +133,16 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
 - Finding (Orion): the planned check on later answers could not work. A dropped question is never asked, so never answered.
   - Fix: the nightly check counts how often the rule speaks against the right person on album days from 2026-12-25 on.
   - Evidence: `test_the_rule_is_judged_on_album_days_after_it_was_tuned`
+
+- Finding (second code review): that count let a person's new days lift their own bar, so a slow drift read as free. It also hid one badly hurt person among many.
+  - Fix: each day is judged by the days before it, only where the rule can speak, with a verdict per person.
+  - Evidence: `test_the_rule_is_judged_on_album_days_after_it_was_tuned`, `test_one_badly_hurt_person_is_not_hidden_by_the_others`
+- Finding (second code review): the nightly list of groups ignored names Juniper had already ruled out.
+  - Fix: it uses her answers, as live does.
+  - Evidence: `test_eval_leaves_out_a_name_juniper_already_ruled_out`
+- Finding (second code review): an error in the uniform read would lose the whole nightly row.
+  - Fix: only this report is lost, with the reason in it.
+  - Evidence: `test_eval_keeps_its_row_when_the_uniform_read_fails`
 
 ## Restart required
 

@@ -50,6 +50,7 @@ MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(minutes=20)
 DEADLINE = timedelta(hours=6)
 CALL_TIMEOUT_SEC = 300.0
+RESULT_WAIT = timedelta(minutes=30)  # then a miss starts its run also without its event in the timeline
 SKIPS: tuple[UnderstandingMissOutcome, ...] = ("capped", "skipped_presence_off")
 READ_NOTHING: tuple[UnderstandingMissOutcome, ...] = (*SKIPS, "model_error")
 USED_UP = ("already_ran", "gave_up")
@@ -64,6 +65,7 @@ STARTED_SQL = """
 SELECT count(*) AS day, count(*) FILTER (WHERE created_at > %(hour)s) AS hour
 FROM durable_admission_runs WHERE run_id LIKE %(like)s AND created_at > %(day)s
 """
+RESULTS_IN_TIMELINE_SQL = "SELECT event_id FROM temporal_self_event WHERE event_id = ANY(%(ids)s) AND ingested_at <= %(by)s"
 ATTEMPTS_SQL = "SELECT run_id, terminal, updated_at FROM durable_admission_runs WHERE run_id = ANY(%(ids)s)"
 MODEL_ERRORS_SQL = "SELECT miss_id FROM understanding_miss WHERE miss_id = ANY(%(ids)s) AND outcome = 'model_error'"
 READ_UP_TO_SQL = """
@@ -102,10 +104,19 @@ async def in_flight(conn: Any) -> Optional[str]:
 
 
 async def miss_triggers(conn: Any, *, line: float, now: datetime) -> list[Trigger]:
-    """The guesses that went wrong by more than the line, and that a claim of the picture still has to answer for."""
+    """The guesses that went wrong by more than the line, and that a claim of the picture still has to answer for.
+
+    The chronicle writes a result into the timeline about five minutes after it settled. A run started before that could not cite it, and a
+    new claim that answers the miss would be refused as not linked to the old one. So the run waits for it, up to RESULT_WAIT."""
     _, claims = await read_picture(conn)
     misses, _ = await read_waiting(conn, claims, line=line, now=now)
-    return [Trigger("expectation_miss", f"expectation:{m.expectation_id}", datetime.fromisoformat(m.settled_at), line) for m in big(misses, line)]
+    found = [(m.expectation_id, datetime.fromisoformat(m.settled_at)) for m in big(misses, line)]
+    if not found:
+        return []
+    there = {r["event_id"] for r in await _all(conn, RESULTS_IN_TIMELINE_SQL, {
+        "ids": [f"expectation_result:{name}" for name, _ in found], "by": now - WINDOW_SETTLE})}
+    return [Trigger("expectation_miss", f"expectation:{name}", at, line) for name, at in found
+            if f"expectation_result:{name}" in there or now - at >= RESULT_WAIT]
 
 
 async def away_trigger(conn: Any, *, since: datetime, now: datetime) -> Optional[Trigger]:

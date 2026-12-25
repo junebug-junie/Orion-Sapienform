@@ -82,6 +82,10 @@ async def went_wrong(pool, name, root, *, weight=-0.9, stated=0.8, usual_n=28, a
     await settle(pool, name, weight=weight, at=at)
 
 
+async def in_timeline(pool, name, at):
+    await add_event(pool, f"expectation_result:{name}", "expectation_result", "I expected the kite to come down, and it did not happen", at=at, source_ref=name)
+
+
 def guesses(*words, claims=("P1",), why="She said so."):
     return {"guesses": [{"thing": f"X{i}", "why": why, "claims": list(claims), "word": w} for i, w in enumerate(words, 1)]}
 
@@ -379,6 +383,32 @@ def test_a_record_that_is_lost_takes_the_claim_out_and_its_words_do_not_come_bac
     go(scenario)
 
 
+def test_a_lost_claim_whose_misses_did_not_fit_in_the_prompt_is_asked_about_before_it_leaves():
+    async def scenario(pool, saver, store, gpu, first, t):
+        await add_event(pool, "prime_thought:kettle", label="the kettle clicks at night", at=t)
+        model = Model({"claims": [claim("Juniper waits for me to listen to the fan.", "E1"), claim("The kettle is what clicks, not the shelf.", "E2")]})
+        rt = boot(pool, saver, store, gpu, model, Prediction(pool, error=RuntimeError("no guesses in this test")))
+        assert await run(rt, store, FIRST, first, t) == "completed"
+        ids = {r["claim_text"].split()[0]: r["claim_id"] for r in await rows(pool, "SELECT claim_id, claim_text FROM understanding_claim")}
+        for i in range(7):
+            await went_wrong(pool, f"exp_a{i}", ids["Juniper"], weight=-0.8, stated=0.95)
+        for i in range(4):
+            await went_wrong(pool, f"exp_b{i}", ids["The"], weight=-0.8, stated=0.6)
+        model.answers = [{"nothing_changed": True}, {"nothing_changed": True}]
+        gone = []
+        for i in (2, 3):
+            assert await run(rt, store, f"mind-understanding-{i}", "expectation:exp_a0", now_utc()) == "completed"
+            asked = {r["root_claim_id"] for r in await rows(pool, "SELECT root_claim_id FROM understanding_miss_answer WHERE run_id = %s", (f"mind-understanding-{i}",))}
+            dropped = await rows(pool, "SELECT d->>'claim_id' AS id, d->>'reason' AS reason FROM (SELECT jsonb_array_elements(dropped_claims) AS d, created_at "
+                                       "FROM understanding_miss UNION ALL SELECT jsonb_array_elements(dropped_claims), created_at FROM understanding_version) x")
+            gone.append((asked, {(d["id"], d["reason"]) for d in dropped}))
+        roots = dict(zip(("a", "b"), (ids["Juniper"], ids["The"])))
+        assert gone[0][0] == {roots["a"]} and {reason for _, reason in gone[0][1]} == {"record_lost"} and len(gone[0][1]) == 1
+        assert gone[1][0] == {roots["b"]} and len(gone[1][1]) == 2, "the second claim leaves once it was asked about"
+        await rt.close()
+    go(scenario)
+
+
 def test_a_claim_whose_time_is_up_is_asked_about_twice_and_then_leaves():
     async def scenario(pool, saver, store, gpu, first, t):
         rt, model, old = await first_picture(pool, saver, store, gpu, first, t)
@@ -424,6 +454,7 @@ def test_only_a_big_miss_starts_a_run_once_and_feeling_moves_the_line():
         try:
             w = World(pool)
             await went_wrong(pool, "exp_small", old, stated=0.7, weight=-0.51)  # what happened had been given 30 in 100
+            await in_timeline(pool, "exp_small", w.t - 2 * MINUTE)
             line[0] = WAKE_LINE
             assert await w.tick() == "nothing_new"
             line[0] = 0.33
@@ -434,6 +465,7 @@ def test_only_a_big_miss_starts_a_run_once_and_feeling_moves_the_line():
             await w.ends("completed", "nothing_changed")
             assert await w.tick() == "nothing_new", "one run for one miss"
             await went_wrong(pool, "exp_big", old, weight=-1.5, stated=0.95)
+            await in_timeline(pool, "exp_big", w.t - 2 * MINUTE)
             await add_turn(pool, "t9", at=w.t - 2 * MINUTE, arrived=w.t)
             assert await w.tick(2 * MINUTE) == "submitted" and w.sent[-1].brief.trigger_kind == "chat_turn", "a message comes first, and its run shows the miss too"
             await w.ends("completed", "nothing_changed")
@@ -445,6 +477,25 @@ def test_only_a_big_miss_starts_a_run_once_and_feeling_moves_the_line():
             assert await w.tick() == "capped" and w.poller.last.trigger_ref == "expectation:exp_big", "it counts in the same six an hour"
         finally:
             poll.feeling_line = real
+        await rt.close()
+    go(scenario)
+
+
+def test_a_miss_starts_its_run_when_its_result_is_in_the_timeline_or_after_half_an_hour():
+    """The chronicle is five minutes behind. A run that starts at once could not cite the result, so its new claim would not be linked."""
+    async def scenario(pool, saver, store, gpu, first, t):
+        rt, model, old = await first_picture(pool, saver, store, gpu, first, t)
+        w = World(pool)
+        await went_wrong(pool, "exp_a", old, weight=-1.5, stated=0.95, at=w.t)
+        assert await w.tick(MINUTE) == "nothing_new", "it settled a minute ago"
+        assert await w.tick(28 * MINUTE) == "nothing_new"
+        await in_timeline(pool, "exp_a", w.t)
+        assert await w.tick(MINUTE / 2) == "nothing_new", "a run's window ends a minute back, so this event is not in it yet"
+        assert await w.tick(MINUTE / 2) == "submitted" and w.sent[-1].brief.trigger_ref == "expectation:exp_a"
+        await w.ends("completed", "nothing_changed")
+        await went_wrong(pool, "exp_b", old, weight=-1.5, stated=0.95, at=w.t)
+        assert await w.tick(29 * MINUTE) == "nothing_new"
+        assert await w.tick(MINUTE) == "submitted" and w.sent[-1].brief.trigger_ref == "expectation:exp_b", "a chronicle that stands still holds nothing up"
         await rt.close()
     go(scenario)
 

@@ -166,6 +166,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                      arc_subjects=subjects)
         shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
+        unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}
+        spared = {c.claim_text for c in previous if c.claim_id in unasked}
         return {
             "as_of": as_of.isoformat(), "since": since.isoformat(),
             "parent_version_id": parent["version_id"] if parent else None,
@@ -177,7 +180,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "ask": bool(got.events or shown.due or shown.misses),
             # Shown before with its time already up, so this is the second and last time.
             "time_up": sorted(c.claim_id for c in due if asked_at is not None and asked_at >= c.expect_by),
-            "lost_texts": lost, "wake_line": line,
+            "lost_texts": [t for t in lost if t not in spared], "wake_line": line,
             "shown": {"prompt": shown.prompt, "events": dict(shown.events), "concerns": dict(shown.concerns),
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
                       "misses": {h: m.plain() for h, m in shown.misses.items()}},

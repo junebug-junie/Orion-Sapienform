@@ -1155,10 +1155,9 @@ def test_an_unreadable_graph_is_none_and_no_findings_is_zero() -> None:
 
 
 def test_a_reply_the_driver_could_not_parse_is_unreadable_not_empty() -> None:
-    """`rows_from_reply` returns `[]` ONLY on a reply shape it does not
-    recognise -- a driver or protocol change under us -- because a genuine
-    zero-finding run comes back as a real `(0, 0)` row (asserted above, and
-    confirmed against the live graph).
+    """This query always yields one row: a genuine zero-finding run comes back
+    as a real `(0, 0)` row (asserted above, and confirmed against the live
+    graph). A reply with no rows part raises before it gets here.
 
     So no rows means the INSTRUMENT broke, and rendering it as the benign
     `no findings` would log a healthy-looking string on every run while the

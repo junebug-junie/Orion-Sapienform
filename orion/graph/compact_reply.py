@@ -32,13 +32,14 @@ def read_rows(client: Any, graph: str, cypher: str) -> list[dict[str, Any]]:
 
 
 def rows_from_reply(reply: Any) -> list[dict[str, Any]]:
-    """``[header, rows, stats]`` to ``[{column: value}]``. Empty when the reply has no rows part.
+    """``[header, rows, stats]`` to ``[{column: value}]``. ``[]`` means the graph answered with zero rows.
 
-    Raises ValueError for a reply in the plain format, and for a whole node, edge or path."""
-    if not isinstance(reply, (list, tuple)) or len(reply) < 2 or not isinstance(reply[0], (list, tuple)):
-        return []
+    Raises ValueError for a reply with no rows part, so that no answer never looks like zero rows. Also for a
+    reply in the plain format, and for a whole node, edge or path."""
+    if not isinstance(reply, (list, tuple)) or len(reply) < 2 or not all(isinstance(p, (list, tuple)) for p in reply[:2]):
+        raise ValueError("the graph sent no rows part: this is not an answer of zero rows")
     names = [str(column[-1]) if isinstance(column, (list, tuple)) and column else str(column) for column in reply[0]]
-    rows = [row for row in reply[1] or [] if isinstance(row, (list, tuple))]
+    rows = [row for row in reply[1] if isinstance(row, (list, tuple))]
     return [{name: _value(cell, name) for name, cell in zip(names, row)} for row in rows]
 
 

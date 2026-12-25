@@ -1587,10 +1587,9 @@ def read_finding_connectivity(
     real ROW, verified against the live graph: a run_id with no findings at
     all returns `(total=0, connected=0)`, not an empty result.
 
-    Which is why NO ROWS is `None` and not `(0, 0)`. `rows_from_reply` returns
-    `[]` only when the reply does not have the shape it expects -- a driver or
-    protocol change under us -- so an empty list here is an INSTRUMENT
-    FAILURE, and the first version of this function rendered it as the benign
+    Which is why NO ROWS is `None` and not `(0, 0)`. This query always yields
+    one row, so an empty list here is an INSTRUMENT FAILURE (a reply with no
+    rows part at all raises in `rows_from_reply`), and the first version of this function rendered it as the benign
     `no findings`. That is the unreadable-vs-empty conflation this module
     refuses everywhere else, arriving in the one reader built to keep those
     apart: every run would have logged a healthy-looking string while the

@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's graph store crashes and loses the last minutes of what was written to it. FalkorDB has a bug: when it prints a list as text and the text exactly fills its buffer, it writes one byte too far, and the whole server stops. Hub asked it to print more than 400 lists each time it checked what to tell Juniper about Orion's reading. Both crashes in the last day happened during that read.
+Orion's graph store crashes and loses the last minutes of what was written to it. FalkorDB has a bug: when it prints a list as text and the text exactly fills its buffer, it writes one byte too far, and the whole server stops. Hub asked it to print more than 400 lists each time it checked what to tell Juniper about Orion's reading. It crashed three times in about 16 hours, each time during that read.
 
 ## The broader arc
 
@@ -19,13 +19,14 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 
 - Our services no longer ask FalkorDB to print lists. The read that ran at both crashes now uses a format that never does.
 - Orion sees the evidence from peer briefs as whole lines. Until now the kickoff prompt showed it one letter per line ("evidence: [", "evidence: o", "evidence: r").
-- Orion sees up to eight separate citations on an earlier answer. Until now they saw one text cut at 60 characters.
+- Orion sees up to eight separate citations on an earlier answer. Until now they saw one text cut at 60 characters. Only this view was wrong: the stored records already had every citation.
+- A reply from the graph with no rows part is now an error. Until now it looked the same as "nothing matched".
 - Hub reads Orion's graph once per round of findings. It used to read about 3 MB again for each finding.
 
 ## What this does not do
 
-- It does not repair FalkorDB. Orion still types graph queries by hand, and those still print lists: about 160 of 2,286 commands in the last 7 days, a few lists each. That risk is much smaller, not zero.
-- It does not bring back the changes lost in the two crashes.
+- It does not repair FalkorDB. Orion still types graph queries by hand, and those still print lists: about 150 of 2,240 shell commands in the last 7 days. The size of that risk is not measured. No check covers it.
+- It does not bring back the changes lost in the three crashes.
 - It is not verified on the running system. Nothing is deployed.
 - It does not explain what damaged the bus graph on 2026-12-24.
 
@@ -47,6 +48,22 @@ Crash test on throwaway servers with no network. Same data and same query each t
 | 4.24.1 | crashed after 30 reads | 1,600 reads, no crash |
 
 Lists a few characters shorter or longer did not crash the plain format in 1,600 reads.
+
+The third live crash came at 2026-12-25 12:49:37Z, after this branch was written, with the same assertion. The last save before it was at 12:46:52Z, so up to 2 min 45 s of graph changes were lost.
+
+Old and new code on a copy of the live graphs, taken 2026-12-25 13:03Z:
+
+| Read | Old | New |
+|---|---|---|
+| Run `282fbb9a08e4`, first query: citations | 1 | 8 |
+| Same run, `read_self_definition` (it already read them one by one) | 8 | 8 |
+| Newest self-definition, as the next kickoff shows it (`45ac6e6e7cd7`) | 1 | 10 |
+| All 179 self-definitions, citations read in one query | 160 | 1,251 |
+| 134 current lived answers, citations | 134 | 1,017 |
+| Body atlas, bus only: parts, flows, organs | same | same |
+| 40 reading findings, 50 cited graph records | same | same |
+
+In Postgres, the stored row for run `282fbb9a08e4` has 9 references: its 8 citations and its own run. So no stored record needs a repair.
 
 ## Current architecture
 
@@ -71,7 +88,7 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `WorldviewReader.query` and `Falkor.rows` return a list where they returned text. Asking for a whole node now raises an error that names the column.
+- Behavior changed: `WorldviewReader.query` and `Falkor.rows` return a list where they returned text. Asking for a whole node now raises an error that names the column, and so does a reply with no rows part. No service query returns a whole node.
 - Compatibility notes: single values are unchanged. On a copy of the live graphs, 2,139 results from the old and new code differed only in lists.
 
 ## Env/config changes
@@ -80,7 +97,7 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
 
 ## Tests run
 
-- `tests/test_no_plain_falkor_reads.py`, `orion/graph`, `orion/world_pulse_read`, `orion/curiosity`, `orion/body_atlas`, `orion/person_model`, `tests/test_curiosity_*.py`, `orion/personality`: 2,323 passed, 42 skipped, 21 failed. The same 21 fail without this change: 20 need `rapidfuzz`, which is not installed here, and one is an older route list test.
+- `tests/test_no_plain_falkor_reads.py`, `orion/graph`, `orion/world_pulse_read`, `orion/curiosity`, `orion/body_atlas`, `orion/person_model`, `tests/test_curiosity_*.py`, `orion/personality`: 2,323 passed, 42 skipped, 21 failed. Run again after Orion's review, without `orion/personality`: 2,000 passed, 41 skipped, the same 21 failed. The same 21 fail without this change: 20 need `rapidfuzz`, which is not installed here, and one is an older route list test.
 - Hub curiosity, reading, day-letter and graph workbench tests: 1,003 passed, 53 skipped.
 - Decoder tests against real FalkorDB 4.18.11 and 4.24.1: 13 passed on each.
 - Each fix was undone in turn, and a test failed each time: no `--compact`, one graph read per finding, a plain read put back.
@@ -108,6 +125,12 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
 - Finding: five comments or tests described the old text form, and a list in a text field showed Python quotes.
   - Fix: rewritten, and lists are joined with "; ".
 
+- Finding (Orion, round 1): a reply with no rows part read as "zero rows".
+  - Fix: it raises, and `WorldviewReader` reports it as the graph being unavailable.
+  - Evidence: `test_no_answer_is_an_error_and_zero_rows_is_an_empty_list`, `test_a_reader_reports_no_answer_as_the_graph_being_unavailable`.
+- Finding (Orion, round 1): the live readers were compared by value, but the body atlas and the citation reader had not run on a copy.
+  - Fix: both ran on a copy, old code against new. See the table under "Outcome moved".
+
 ## Restart required
 
 Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new reader. The last orion-durable-runs restart took about 17 minutes.
@@ -116,7 +139,10 @@ Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new r
 
 - Severity: medium
   - Concern: Orion's own hand-typed queries can still set off the crash.
-  - Mitigation: rare now. A full fix is a FalkorDB image with the one-line repair, or a repair by FalkorDB itself.
+  - Mitigation: none in this change. These are `redis-cli` calls in Orion's shell, and no check sees them. A full fix is a FalkorDB image with the one-line repair, or a repair by FalkorDB itself.
+- Severity: low
+  - Concern: `read_latest_self_definition` and `read_latest_body_self_definition` return nothing both when the graph is down and when nothing was written. This is older than this change.
+  - Mitigation: none here. `read_self_definition` has a strict mode that tells them apart.
 - Severity: low
   - Concern: the check does not notice when an allowed query starts to return a list.
   - Mitigation: nine files are left on the allowed list, each with a reason.

@@ -47,9 +47,19 @@ def test_a_duration_reads_as_text_and_an_unknown_type_is_refused():
         rows_from_reply([[[1, "d"]], [[[99, 1]]], []])
 
 
-@pytest.mark.parametrize("reply", [None, [], ["only-stats"], "not a list", 7])
-def test_a_reply_with_no_rows_part_is_empty(reply):
-    assert rows_from_reply(reply) == []
+@pytest.mark.parametrize("reply", [None, [], [["only stats"]], ["only-stats"], [["h"], None, []], "not a list", 7])
+def test_no_answer_is_an_error_and_zero_rows_is_an_empty_list(reply):
+    with pytest.raises(ValueError, match="no rows part"):
+        rows_from_reply(reply)
+    assert rows_from_reply(compact_reply(["x"], [])) == []
+
+
+def test_a_reader_reports_no_answer_as_the_graph_being_unavailable():
+    from orion.curiosity.worldview import WorldviewReader, WorldviewUnavailable
+
+    reader = WorldviewReader(host="x", port=1, graph_name="g", client=_Client([["only stats"]]))
+    with pytest.raises(WorldviewUnavailable, match="no rows part"):
+        reader.query("MATCH (a) RETURN a.x AS x")
 
 
 def test_a_plain_reply_is_refused_not_misread():

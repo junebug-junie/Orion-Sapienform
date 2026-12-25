@@ -65,8 +65,10 @@ None.
 
 ```text
 tests/test_verify_evolving_self_patch1.py + tests/test_check_self_now_gate.py + orion/curiosity/tests/test_self_now_readers.py
-34 passed (throwaway local Postgres, the SQL test included)
-Six deliberate breaks of the SQL, one at a time: the test went red each time.
+37 passed (throwaway local Postgres, the SQL test included)
+Deliberate breaks, one at a time: six of the SQL in the first round, three in the second (the view check, C6's query,
+the refusal names). A test went red each time.
+Merged with PR #5941 in a throwaway worktree: no conflict, and this test plus PR #5941's own reader scan pass (18).
 ```
 
 ## Evals run
@@ -83,9 +85,9 @@ PASS   C1  Patch 1's three columns (change_note, change_note_by, words_by) and t
 PASS   C2  6 self:body rows, all named self-body:<run_id>, first at 2026-12-22T21:58:30.067667+00:00; no unmarked self:definition row since 2026-12-22T17:07:51.010109+00:00
 PASS   C3  first self.now version v149 at 2026-12-22T17:07:51.010109+00:00: no_prior, 3 cites, finding-register entry (no sitting row: expected before PR #5695)
 PASS   C4  retested: v150 moved; sittings: stored=1; 1 linked to a stored version
-NOTE   C4  no answer has been refused for no_independent_cite on live, so that guard is proven by tests only
+NOTE   C4  no answer has been refused on live for resting on no record, so that refusal is proven by tests only
 PASS   C5  orion_readonly can select orion_scope.orion_day_correction (19 rows)
-PASS   C6  the readers' order picks self.now version v150 (2026-12-24T09:33:59.770925+00:00)
+PASS   C6  chat's query picks self.now version v150 (2026-12-24T09:33:59.770925+00:00)
 VERDICT: Patch 1 is live and holding.
 exit 0
 ```
@@ -119,9 +121,28 @@ From the code review (a subagent; it reviewed by hand because the review skill d
 - Finding: C2 missed a "Who am I now?" answer stored as the anatomy answer.
   - Fix: that fails now. The docstring names what C2 still cannot see.
 - Finding: PR #5941 lets Orion take an answer back, and C6 would still have named it.
-  - Fix: C6 skips such rows, and works before and after that column exists. PR #5941's own source scan flagged four queries here before and none now.
+  - Fix: C6 now runs chat's own query (see below), and PR #5941 changes that query itself.
 
-The fixes after that review were tested, but not reviewed again.
+From Orion's second review:
+
+- Finding: C6 was a hand copy of the readers' order, and could name a version chat does not show.
+  - Fix: it runs `SELF_DEFINITION_SQL` as it stands in `orion/self_state/reader.py`.
+  - Evidence: a test compares the two. C6 names v150 live.
+- Finding: nothing would notice a table name leading Orion's role to a view.
+  - Fix: C1 looks at what each name leads to. Anything but the public table is CANNOT, exit 2.
+  - Evidence: the SQL test puts a view in front of the table.
+- Finding: C4 would look for a refusal name that PR #5941 removes.
+  - Fix: it looks for the old and the new name. A test fails when Hub's code has neither.
+  - Evidence: the test went red with both names wrong, here and merged with PR #5941.
+
+From a second code review (a subagent, by hand again):
+
+- Finding: a reader query written in another form would crash the script with exit 1, the code for a real finding.
+  - Fix: that is CANNOT, exit 2, and the other checks still run. A test covers it.
+- Finding: two docstring claims about C6 were wrong, C6 was not tested on a withdrawn answer, and C4 would have called a waiting draft "not finished".
+  - Fix: all four corrected.
+
+The fixes after the second code review were tested, but not reviewed again.
 
 ## Restart required
 
@@ -132,8 +153,12 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: PR #5941 replaces the `no_independent_cite` refusal with `rests_on_no_record_that_was_shown`. After it merges, C4's note describes a guard that is gone.
-- Mitigation: whichever of the two merges second updates that one string.
+- Concern: a renamed table or a new view shows only when somebody runs the script. CI cannot see the live database.
+- Mitigation: C1 says so on the next run.
+
+- Severity: low
+- Concern: C6 runs the query in this checkout. A service still running older code may use another one.
+- Mitigation: run it from the primary checkout after the deploy.
 
 - Severity: low
 - Concern: nobody is told if the split breaks later. The daily trial check counts such a row as "unmarked", but does not comment on it.

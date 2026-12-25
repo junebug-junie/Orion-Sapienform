@@ -55,7 +55,7 @@ No env key, bus channel or service was added.
 ## Tests
 
 - Gate, run-now and pages on Postgres: 174 passed.
-- `orion/prime` 1127, `orion/temporal_self` 542, `orion/curiosity`, `orion/schemas`, `orion/orion_day` and `orion/hub` 1011 (38 skipped), `services/orion-mind` 874, the order, activity and Python 3.10 tests of Hub 97: all passed.
+- `orion/prime`, `orion/self_monitor` and `orion/physiology` 1765, `orion/temporal_self` 542, `orion/curiosity`, `orion/schemas`, `orion/orion_day` and `orion/hub` 1011 (38 skipped), `services/orion-mind` 874, the order, activity and Python 3.10 tests of Hub 97: all passed.
 - JavaScript: GPU page 21, activity strip 17, all passed.
 - Hub's real image (Python 3.10.12) imports this branch's `scripts.main`. That is the check that was missing when a file of PR #5890 kept Hub down for 17 minutes.
 
@@ -75,20 +75,25 @@ My own test found one more: a run that got the GPU in the same second as it was 
 
 After the merge and with Juniper's yes, on athena:
 
-1. Pull. 2. Apply the migration by hand (the command is in the file). 3. Rebuild orion-mind, then orion-hub, then orion-durable-runs. 4. Apply the grant.
+1. Merge PR #5901 first. This branch contains it.
+2. Pull. 3. Apply the migration by hand (the command is in the file). 4. Rebuild orion-mind and check that it answers. 5. Rebuild orion-hub, then orion-durable-runs. 6. Apply PR #5901's grant, then this one.
 
-If Hub is newer than Prime for a few minutes, Prime cannot read a finished run's answer and asks again. Nothing is lost.
+orion-mind goes first for a reason. An older Prime cannot read a finished run's answer that carries a finding. It asks again until it can, but only until the act's own time is up. After that it would close the act as not carried, which would be false. So Hub is not rebuilt while orion-mind is still old.
 orion-durable-runs needs about 12 minutes before it answers after a restart, and runs wait meanwhile.
 
 ## Proof owed after the deploy
 
 - One run seen as queued, starting and done in three emails.
 - That run's finding in `grammar_acts.outcome_note`, in `temporal_self_event`, and in Prime's next frame.
+- As `orion_readonly`: `SELECT concern_id, act_id, run_id, gpu_at, found FROM prime_gate_event WHERE found IS NOT NULL` returns a row.
+- After ten finished runs: how many findings are only the start of the reply (`found LIKE '(no FOUND line%'`), how many mostly repeat the concern's own text, and how many finished runs have no `gpu_at`.
 - The strip and the GPU page showing its name, in Firefox and in Safari on a phone.
 
 UNVERIFIED until then: whether the model writes a useful `FOUND:` line every time.
 
 ## Risks
 
+- **A line that says little.** "The run is complete" counts as a finding. The check after ten runs is there to see that.
+- **A failed run has no finding.** 1 of the 50 take-on runs that ended so far failed, and it had no reply to take one from. A run that finished and says "it did not work" does carry its line.
 - **More email.** Seven runs in one evening are 21 emails. Up to 40 an hour go out one by one.
 - **The attention test 2026-12-h.** Two sections Prime already read get longer lines. Both arms get them from the same moment, and it is noted in `config/attention_win_test.json`.

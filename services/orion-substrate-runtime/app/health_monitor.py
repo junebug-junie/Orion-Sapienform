@@ -88,10 +88,11 @@ def _stall_hint(loop: dict) -> str:
     while the real cause was a graph load that failed every time (issue #5919)."""
     if loop.get("graph_read_error"):
         last_good = _format_local(loop.get("graph_last_good_read_at")) or "none since this process started"
-        return (
+        hint = (
             f"It cannot load the substrate graph: {loop['graph_read_error']}. Last good load: {last_good}. "
             "Look for falkor_substrate_hydrate_failed in its log."
         )
+        return f"{hint} Look for *_tick_timed_out too." if loop["stuck_threads"] else hint
     return "Look for *_tick_timed_out in its log."
 
 

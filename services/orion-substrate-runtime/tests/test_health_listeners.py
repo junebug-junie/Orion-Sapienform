@@ -114,6 +114,9 @@ def test_the_stall_card_says_when_the_graph_cannot_be_loaded(monkeypatch):
     # Not a new way to be unhealthy: a loop that still makes progress stays quiet.
     assert checks["substrate_graph_loop_stalled:dynamics"].healthy
 
+    stuck = {"x": {"stalled": True, "last_progress_age_sec": 5000, "stuck_threads": 2, "graph_read_error": "e"}}
+    assert "Look for *_tick_timed_out too" in hm._graph_loop_checks(stuck)[0].message
+
     receipt.complete = True
     card = hm._graph_loop_checks(worker.graph_loop_status())[0]
     assert "Look for *_tick_timed_out" in card.message

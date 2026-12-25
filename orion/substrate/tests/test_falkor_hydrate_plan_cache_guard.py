@@ -56,6 +56,18 @@ def test_shifted_cached_plan_is_retried_with_variant_and_reload_succeeds(caplog)
     assert len(suspect) == 1 and "decay_floor" in suspect[0] and "node0" in suspect[0]
 
 
+def test_one_truly_bad_row_does_not_hide_that_the_other_text_works():
+    """A poisoned text and a bad row on the same page: the working text must still
+    be remembered, or every reload pays for the poisoned one again."""
+    client = StalePlanClient()
+    client._hydrate_node_rows[0]["anchor_scope"] = "invalid"
+    store = build(client)
+    store._hydrate_from_durable()
+    assert store.last_hydrate_ok is True and store.last_scan_receipt.node_count == 6
+    assert store.hydrate_plan_cache_retries_total == 1
+    assert store.hydrate_plan_cache_recovered_total == 1
+
+
 def test_variant_also_bad_fails_as_before_and_keeps_old_cache():
     client = StalePlanClient()
     store = build(client)
@@ -65,7 +77,8 @@ def test_variant_also_bad_fails_as_before_and_keeps_old_cache():
     assert store.last_hydrate_ok is False
     assert store._cache is good_cache
     assert not store.last_scan_receipt.complete
-    assert "could not convert" in store.last_scan_receipt.reason
+    # Names the row and the error type, never the value (issue #5919).
+    assert "node_id='node0' reason=ValueError" in store.last_scan_receipt.reason
     assert store.hydrate_plan_cache_retries_total == 2
     assert store.hydrate_plan_cache_recovered_total == 1
 

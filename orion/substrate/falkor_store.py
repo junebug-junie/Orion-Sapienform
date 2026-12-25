@@ -15,6 +15,7 @@ from __future__ import annotations
 from .neighborhood import NeighborhoodRequestV1, NeighborhoodResultV1
 
 import logging
+import re
 import math
 import os
 import threading
@@ -71,6 +72,8 @@ logger = logging.getLogger("orion.substrate.falkor_store")
 # Scan decode sentinel: a row of a node kind / edge shape newer than this
 # reader (skipped and counted, never a decode failure).
 _UNKNOWN_SHAPE = object()
+# An edge that ends at a node the reader refused, or at one that has no node_id.
+_LOST_ENDPOINT = object()
 
 
 @dataclass(frozen=True)
@@ -103,18 +106,30 @@ def _decode_native_node(row: dict[str, Any]) -> Any:
     a page of them counts as undecodable for the plan-cache retry (#3455)."""
     if not node_row_is_known(row):
         return _UNKNOWN_SHAPE
-    if not row.get("node_id"):
+    if row.get("node_id") in (None, "", "None"):
         # decode_node would turn a missing id into the string "None".
         raise _UndecodableRow("invalid durable node: no node_id")
     node = decode_node(row)
     if node is None:
-        raise _UndecodableRow(f"undecodable durable node row: {row.get('node_id')!r}")
+        raise _UndecodableRow(f"undecodable durable node row: {_shown(row.get('node_id'))}")
     return node
+
+
+_ID_SHAPED = re.compile(r"[\w.:|@/+-]{1,200}")
+
+
+def _shown(value: Any) -> str:
+    """An id for a log line or an alert card. A broken read can put any column here,
+    and a label can be chat text, so only a value shaped like an id is printed."""
+    if value is None or (isinstance(value, str) and _ID_SHAPED.fullmatch(value)):
+        return repr(value)
+    return f"<{type(value).__name__}, not an id>"
 
 
 def _row_ref(row: dict[str, Any], id_field: str) -> str:
     """Names a refused or skipped row. The object id is the only handle left on a row that lost its own id."""
-    return f"object_id={row.get('object_id')} {id_field}={row.get(id_field)!r}"
+    return f"object_id={row.get('object_id')} {id_field}={_shown(row.get(id_field))}"
+
 
 NODE_ADAPTER = TypeAdapter(SubstrateNodeV1)
 
@@ -614,6 +629,9 @@ class FalkorSubstrateStore:
                     errors.append(exc)
             return out, errors
 
+        def broken_read(rows, errors) -> bool:
+            return len(errors) == len(rows) and (cursor == -1 or len(rows) > self._INTEGRITY_ANOMALY_FLOOR)
+
         while True:
             rows = fetch(query + self._PLAN_CACHE_BYPASS_SUFFIX if bypassed else query)
             progress["pages"] += 1
@@ -621,35 +639,40 @@ class FalkorSubstrateStore:
                 return
             decoded, errors = decode_page(rows)
             if errors and len(errors) == len(rows) and not retried:
-                sample = rows[0]
-                id_field = fields[0]
-                shifted = sorted(k for k, v in sample.items()
-                                 if k not in (id_field, "object_id") and v is not None
-                                 and v == sample.get(id_field))
-                logger.warning(
-                    "falkor_hydrate_plan_cache_suspect graph=%s scan=%r rows=%d field=%s "
-                    "sample_%s=%r bad_text=%s error=%s",
-                    self._cfg.graph_name, where, len(rows), ",".join(shifted) or "unknown",
-                    id_field, sample.get(id_field), "variant" if bypassed else "exact", errors[0],
-                )
-                self.hydrate_plan_cache_retries_total += 1
+                sample, bad_text = rows[0], "variant" if bypassed else "exact"
+                first_reason, bad_rows = _refusal_reason(errors[0]), len(rows)
                 retried, bypassed = True, not bypassed
                 rows = fetch(query + self._PLAN_CACHE_BYPASS_SUFFIX if bypassed else query)
                 progress["pages"] += 1
                 if not rows:
-                    return
+                    raise _UndecodableRow(f"undecodable page, empty when read again: "
+                                          f"{_row_ref(sample, fields[0])} reason={first_reason}")
                 decoded, errors = decode_page(rows)
-                if not errors:
-                    self.hydrate_plan_cache_recovered_total += 1
-                    if bypassed:
-                        self._plan_cache_bypass.add(where)
-                    else:
-                        self._plan_cache_bypass.discard(where)
-            if errors:
-                whole_page = len(errors) == len(rows)
-                broken_read = whole_page and (cursor == -1 or len(rows) > self._INTEGRITY_ANOMALY_FLOOR)
-                if broken_read or not tolerate_refused:
-                    raise errors[0]
+                if tolerate_refused and not broken_read(rows, errors) and len(errors) == len(rows):
+                    # Bad rows alone on the last page, not a poisoned plan.
+                    retried, bypassed = False, not bypassed
+                else:
+                    id_field = fields[0]
+                    shifted = sorted(k for k, v in sample.items()
+                                     if k not in (id_field, "object_id") and v is not None
+                                     and v == sample.get(id_field))
+                    logger.warning(
+                        "falkor_hydrate_plan_cache_suspect graph=%s scan=%r rows=%d field=%s "
+                        "sample_%s=%s bad_text=%s error=%s",
+                        self._cfg.graph_name, where, bad_rows, ",".join(shifted) or "unknown",
+                        id_field, _shown(sample.get(id_field)), bad_text, first_reason,
+                    )
+                    self.hydrate_plan_cache_retries_total += 1
+                    if len(errors) < len(rows):
+                        self.hydrate_plan_cache_recovered_total += 1
+                        if bypassed:
+                            self._plan_cache_bypass.add(where)
+                        else:
+                            self._plan_cache_bypass.discard(where)
+            if errors and (broken_read(rows, errors) or not tolerate_refused):
+                bad = next(i for i, obj in enumerate(decoded) if isinstance(obj, _RefusedRow))
+                raise _UndecodableRow(f"undecodable durable row: {_row_ref(rows[bad], fields[0])} "
+                                      f"reason={decoded[bad].reason}")
             page_start = cursor
             for row, obj in zip(rows, decoded):
                 object_id = row.get("object_id")
@@ -763,14 +786,18 @@ class FalkorSubstrateStore:
             identity = str(row.get("identity_key") or self._edge_identity(edge))
             # Most identity keys end with the edge's own source|predicate|target.
             # Only the true copy of an edge agrees with that; a phantom does not.
-            confirmed = identity.endswith(self._edge_identity(edge))
+            def agrees(candidate: SubstrateEdgeV1) -> bool:
+                own = self._edge_identity(candidate)
+                return identity == own or identity.endswith(f"|{own}")
 
             def displaces(held: SubstrateEdgeV1) -> bool:
-                """The held edge has the wrong ends and this one has the right ones."""
-                if not confirmed or identity.endswith(self._edge_identity(held)):
+                """Both carry this key; the held edge has the wrong ends, this one the right ones.
+                Two edges with different keys are different relations: keep the first."""
+                if edge_keys[held.edge_id] != identity or agrees(held) or not agrees(edge):
                     return False
                 fresh._edges.pop(held.edge_id, None)
-                fresh._edge_identity_index.pop(identity, None)
+                if fresh.get_edge_id_by_identity(identity) == held.edge_id:
+                    fresh._edge_identity_index.pop(identity, None)
                 edge_ids.discard(held.edge_id)
                 return True
 
@@ -794,15 +821,20 @@ class FalkorSubstrateStore:
                 else:
                     progress["edge_identity_aliases"] += 1
             edge_ids.add(edge.edge_id)
+            edge_keys[edge.edge_id] = identity
             fresh.upsert_edge(identity_key=identity, edge=edge)
             if previous_id is not None and previous_id < edge.edge_id:
                 # Preserve all parallel edges, with a stable representative for
                 # the historical one-ID lookup API (not a uniqueness claim).
                 fresh.upsert_edge(identity_key=identity, edge=previous)
 
+        edge_keys: dict[str, str] = {}
+        # Skipped nodes by node_id, and by object id for those that have no node_id.
         skipped_nodes: set[str] = set()
+        skipped_objects: set[int] = set()
+        refused_ids: set[str] = set()
         skipped = {"nodes": 0, "edges": 0}
-        node_rows = edge_rows = nameless_edges = 0
+        node_rows = edge_rows = lost_edges = 0
         try:
             for row, node in self._scan_pages(
                 match="MATCH (n:SubstrateNode)", where="n.payload_json IS NULL",
@@ -811,17 +843,21 @@ class FalkorSubstrateStore:
                 decode=_decode_native_node, tolerate_refused=True,
             ):
                 node_rows += 1
+                if isinstance(node, _RefusedRow) or node is _UNKNOWN_SHAPE:
+                    if row.get("node_id") in (None, "", "None"):
+                        skipped_objects.add(row.get("object_id"))
+                    else:
+                        skipped_nodes.add(str(row["node_id"]))
                 if isinstance(node, _RefusedRow):
-                    skipped_nodes.add(str(row.get("node_id")))
+                    refused_ids.add(str(row.get("node_id")))
                     note_refused("refused_node", row, "node_id", node.reason)
                     continue
                 if node is _UNKNOWN_SHAPE:
                     # A kind newer than this code: skip it (and, below, its edges).
                     # Also a node that lost every property (issue #5919).
-                    skipped_nodes.add(str(row.get("node_id")))
                     skipped["nodes"] += 1
                     if len(skipped_sample) < self._INTEGRITY_SAMPLE_SIZE:
-                        skipped_sample.append(f"{_row_ref(row, 'node_id')} node_kind={row.get('node_kind')!r}")
+                        skipped_sample.append(f"{_row_ref(row, 'node_id')} node_kind={_shown(row.get('node_kind'))}")
                     continue
                 add_node(row, node)
             for row, node in self._scan_pages(
@@ -846,9 +882,25 @@ class FalkorSubstrateStore:
             # A skipped row can share its node_id with a good twin; that twin keeps its edges.
             skipped_nodes -= node_ids
 
+            def endpoint_state(row, end: str) -> str:
+                node_id = row.get(f"{end}_id")
+                if node_id in (None, "", "None"):
+                    # Excused only when it is one of the nameless nodes the node pass
+                    # skipped. Any other missing id is a broken read.
+                    return "lost" if row.get(f"{end}_object_id") in skipped_objects else "unexplained"
+                if str(node_id) not in skipped_nodes:
+                    return "ok"
+                return "lost" if str(node_id) in refused_ids else "unknown_kind"
+
             def decode_native_edge(row):
-                if (not edge_row_is_known(row) or str(row.get("source_id")) in skipped_nodes
-                        or str(row.get("target_id")) in skipped_nodes):
+                if not edge_row_is_known(row):
+                    return _UNKNOWN_SHAPE
+                ends = {endpoint_state(row, "source"), endpoint_state(row, "target")}
+                if "unexplained" in ends:
+                    raise _UndecodableRow("invalid durable edge: an endpoint has no node_id")
+                if "lost" in ends:
+                    return _LOST_ENDPOINT
+                if "unknown_kind" in ends:
                     return _UNKNOWN_SHAPE
                 edge = decode_edge(row)
                 if edge is None:
@@ -858,17 +910,19 @@ class FalkorSubstrateStore:
             for row, edge in self._scan_pages(
                 match="MATCH (source:SubstrateNode)-[e]->(target:SubstrateNode)",
                 where="e.substrate_edge = true AND e.payload_json IS NULL", alias="e",
-                returns=_edge_hydrate_return_clause(NATIVE_EDGE_RETURN_FIELDS),
-                fields=NATIVE_EDGE_RETURN_FIELDS, progress=progress, decode=decode_native_edge,
+                returns=_edge_hydrate_return_clause(NATIVE_EDGE_RETURN_FIELDS)
+                + ", id(source) AS source_object_id, id(target) AS target_object_id",
+                fields=(*NATIVE_EDGE_RETURN_FIELDS, "source_object_id", "target_object_id"),
+                progress=progress, decode=decode_native_edge,
                 tolerate_refused=True,
             ):
                 edge_rows += 1
                 if isinstance(edge, _RefusedRow):
                     note_refused("refused_edge", row, "edge_id", edge.reason)
                     continue
-                if edge is _UNKNOWN_SHAPE:
+                if edge is _UNKNOWN_SHAPE or edge is _LOST_ENDPOINT:
                     skipped["edges"] += 1
-                    nameless_edges += row.get("source_id") is None or row.get("target_id") is None
+                    lost_edges += edge is _LOST_ENDPOINT
                     continue
                 add_edge(row, edge)
             for row, edge in self._scan_pages(
@@ -879,17 +933,19 @@ class FalkorSubstrateStore:
             ):
                 add_edge(row, edge)
                 legacy_edges.append(row)
-            # Edges of a node without an id are skipped outside the budget, so one
-            # bad node with many edges cannot stop the load. But when most edges
-            # read that way, the endpoint column itself is broken.
-            for kind, bad, read in (("node", anomalies.get("refused_node", 0), node_rows),
-                                    ("edge", anomalies.get("refused_edge", 0), edge_rows)):
-                # Edges alone can make rows_seen large enough to hide this.
-                if bad > read / 2:
+            # Refused nodes and refused edges each have a budget of their own: a
+            # large edge count must not make room for a graph missing half its nodes.
+            for kind, read in (("node", node_rows), ("edge", edge_rows)):
+                bad = anomalies.get(f"refused_{kind}", 0)
+                if bad > min(max(self._INTEGRITY_ANOMALY_FLOOR, self._INTEGRITY_ANOMALY_FRACTION * read), read / 2):
                     raise ValueError(f"integrity anomalies over budget: {bad} of {read} {kind}s refused "
                                      f"(sample: {'; '.join(refused)})")
-            if nameless_edges > max(self._INTEGRITY_ANOMALY_FLOOR, edge_rows / 2):
-                raise ValueError(f"edge endpoints have no node_id: {nameless_edges} of {edge_rows} edges")
+            # The edges of a refused node are skipped outside the budget, so one bad
+            # node with many edges cannot stop the load. A graph that loses most of
+            # its edges that way is still not a good copy.
+            if lost_edges > max(self._INTEGRITY_ANOMALY_FLOOR, edge_rows / 2):
+                raise ValueError(f"most edges end at a refused node: {lost_edges} of {edge_rows} edges "
+                                 f"(sample: {'; '.join(refused)})")
             # A few corrupt rows are skipped and counted; many mean the scan
             # itself is broken (a poisoned plan shifting columns makes every
             # edge's endpoint kind wrong), and an edgeless cache must not read
@@ -1319,7 +1375,8 @@ class FalkorSubstrateStore:
                 node = decode_node(row)
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "falkor_substrate_identity_lookup_undecodable node_id=%s error=%s", row.get("node_id"), exc,
+                    "falkor_substrate_identity_lookup_undecodable node_id=%s error=%s",
+                    _shown(row.get("node_id")), _refusal_reason(exc),
                 )
                 continue
             with self._cache_lock:

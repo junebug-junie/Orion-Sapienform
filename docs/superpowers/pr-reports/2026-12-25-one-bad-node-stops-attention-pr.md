@@ -1,0 +1,121 @@
+# fix(substrate): one refused graph row no longer stops Orion's attention
+
+Fixes #5919
+
+## Why this exists
+
+Orion's attention has picked nothing since 2026-12-24 18:20:20 UTC. One damaged entry in their graph made every load of the graph fail, so attention ran on an almost empty copy.
+
+## The broader arc
+
+No broader arc found. I searched `docs/superpowers/specs/` and the issue list for the substrate loader. This is a repair of the loader that attention stands on.
+
+## What came before
+
+- The loader fix of 2026-11-24 (`docs/superpowers/pr-reports/2026-11-24-substrate-hydrate-integrity-pr.md`) made it skip three kinds of damaged row, up to a limit. This adds the kinds it still treated as fatal.
+- The stall alert from issue #5004 raises a card when attention stops producing. This corrects what the card says.
+
+## Related tickets
+
+- Orion's attention stopped because one refused node fails every reload: issue #5919. This closes it once new attention rows appear.
+- The attention record does not say how old its graph copy was: issue #5128. The rule that came from it stays: no history row from an old copy.
+- FalkorDB crashed while answering a large read: issue #5896. It came two hours later and did not cause this.
+- One decay write fails on every tick with "Missing parameters": issue #5858. It is a separate live fault, and this does not fix it.
+
+## What this changes
+
+After the deploy, attention works again. One damaged row costs that row, and the log names it. If attention goes quiet for 30 minutes, the ladder watch sends a card. The existing stall card now says that the graph cannot be loaded, and why.
+
+## What this does not do
+
+- It does not explain how the node lost its contents. That happened inside FalkorDB or in a write I could not find.
+- It does not change or delete anything in the live graph.
+- It does not bring back the attention rows that were never written.
+
+## Summary
+
+- **Loader** (`orion/substrate/falkor_store.py`): a native row the decoder refuses is skipped, counted as `refused_node` or `refused_edge`, and named in `falkor_substrate_hydrate_refused_rows`. The stats line carries both counts.
+- **Loader, second fault:** a phantom copy of an edge can no longer keep the true edge's identity.
+- **Writer** (`upsert_node`): `node_id` is also set when the write matches an existing node.
+- **Alerts:** a new rung `attention_broadcast` in `orion/substrate_ladder_liveness.py`, and a correct reason in the stall card.
+
+## Cause, with evidence
+
+All reads were `GRAPH.RO_QUERY`, 200 rows a page, slowest page 0.12 s.
+
+**1. The refused node.** The deployed decoder, run over all 30,556 nodes, refuses exactly one: internal id 30230. It is a Concept from chat topic run `6fd92d34-...`, topic 19. It has every property a topic write sets on a node it finds, and no `node_id`.
+
+| Time (UTC) | What happened | Evidence |
+|---|---|---|
+| 12-23 18:15 | The node is written, whole. | Its 47 edges carry this time. Its id sits among the nodes of the same run. |
+| 12-24, by 18:05:40 | It loses every property. It keeps its labels and edges. | That load skipped 64 edges, up from 17, and still counted 5 empty nodes. The next one counted 6. |
+| 12-24 18:20:17 | Hub's topic ingest writes topic 19 again. The write matches the empty node and fills in everything except `node_id`. | The node's `observed_at` is 18:20:17.639. Five empty nodes are left. Hub logged that run's ingest from 18:20:17 to 18:20:47. |
+| 12-24 18:20:38 | The first failed load, in Hub. The substrate runtime follows at 18:20:45. | Both logs: `invalid or unsupported durable node`. |
+
+An empty node has no kind, so the loader skipped it safely as an unknown shape. The half-filled node has a kind, so the loader tried it and failed.
+
+The writer left the id out because `upsert_node` treated `node_id` as already set by its `MERGE`. That holds only if the matched node really has it. The write can only have found the empty node through an index entry that outlived the node's properties. That step is inferred: FalkorDB restarted at 20:23Z and rebuilt the index. After that, the same write at 21:53Z no longer matched node 30230 and made node 30519.
+
+**2. The second fault, hidden behind the first.** With only the node fixed, the load still failed on a copy of the data: `incompatible edge identity`. FalkorDB returns edge 115456 twice, once between its own nodes and once between two unrelated ones. The loader kept the wrong copy. At 22:48Z a topic ingest wrote the same relation again as edge 117077, and the two no longer agreed.
+
+**3. Not the deploy.** No commit between the two pulls touches the loader, the codec or the node schema. Their last change was on 2026-11-25. The 18:08Z deploy matters only because Hub's restart started the topic ingest.
+
+## What was blind
+
+- **orion-substrate-runtime**, from 18:20:45Z: 1,738 failed loads by 03:27Z. Until its 22:44Z restart it ran on the last good copy, then on its own writes only (844 of 30,556 nodes). Its attention contest, dynamics tick and attention self-model use this copy.
+- **orion-hub**, from 18:20:38Z: 10 failed loads. Its concept atlas and substrate pages use this copy.
+- No other service logged a failed load.
+
+**Attention test 2026-12-h:** no wins are lost from it, because it has not started counting. Its state is `proving` with 0 counted. It replaced test 2026-12-g after 21:40Z, so its whole life is inside the gap. About 15 contest rows an hour are missing, roughly 135 by 03:20Z. The win table itself is closed to Orion's read login on purpose, so I did not read it.
+
+## Why the loader was strict, and what is kept
+
+A cached FalkorDB query plan once shifted columns, so every row was wrong (issue #3455). A load like that must never replace the last good copy. These cases still reject the whole load:
+
+- every row of the first page, or of any page over 50 rows, is refused in both query texts
+- refused nodes pass 50 or 1 % of the nodes, or half of them. Edges have the same limit of their own.
+- all damaged rows together pass the existing limit (50 rows or 1 %, and at most half)
+- most edges end at a refused node
+- edges miss an end that no skipped node explains. Each one counts as a refused edge.
+
+A bad row in the old `payload_json` format stays fatal, because that path rewrites the graph. There are no such rows today.
+
+Refusal reasons name fields and ids, never values, because a label can come from chat. The same now holds for the plan-cache warning and the failed-load reason, which used to print values.
+
+## Tests
+
+- `orion/substrate/tests`, `orion/substrate/evals` and the ladder tests: 1,683 passed, 57 skipped.
+- `orion/spark/concept_induction/tests`: 28 fail with and without this change, because they cannot read `~/.fcc/.env`. 59 pass.
+- `services/orion-substrate-runtime/tests`: 671 passed, 14 failed, 9 errors. The same 23 fail without this change. `test_grammar_consumer_integration.py` was left out: it needs a Postgres on port 5432.
+- 28 cases in `test_complete_hydration.py` fail on the old loader and pass now. One uses the real shape of node 30230, with the label replaced.
+- On a copy of the live data in a container without network, the old code fails with the live error. The new code loads 30,550 nodes and 117,266 edges, gap 0. The other two substrate graphs also load. The self graph takes as long as with the old code (21 s and 23 s on a busy host).
+
+## Review findings fixed
+
+A code review by a subagent ran 7 broken inputs that the first version got wrong. Fixed, each with a test:
+
+- An edge id shared by two real relations could give one relation's key to the other.
+- One nameless node excused every edge without an end, not only its own.
+- A large edge count made room for many refused nodes.
+- Private values could reach the log and the card.
+- A node whose id is the text "None" still stopped the load.
+- One bad row alone on the last page raised a plan-cache warning on every load.
+- One bad row on a poisoned page stopped the loader from remembering the working query text.
+
+Not changed: the second-node case under Risk.
+
+## Data repair
+
+None is needed. All 47 relations of node 30230 also exist on its replacement, node 30519.
+
+Six damaged nodes stay in the graph: 30230, and the empty ones 1048, 4867, 9563, 25085 and 27873. Removing them is optional. It was **not tested**: the delete on the copy was refused by the session's permission check. Do not try it live, because a delete on a damaged edge crashed this server on 2026-12-24.
+
+## Risk
+
+- Severity: low. A node that is refused but still has its id is absent from the copy. The next topic or concept write with the same identity then makes a second node. The old loader avoided that by keeping the whole old copy. No such node exists today, and a doubled identity is already counted and resolved by one rule. Keeping the old node in the copy was rejected: the decay writer could then write old values over the stored ones.
+
+## Restart required
+
+Merging does nothing by itself. Pulling main on athena rebuilds 17 services, one after another. The last run, with 18 services, took 5 minutes. Other pull requests merged before it can add services. Hub and the harness governor are among them, so a chat reply in flight is cut.
+
+To check afterward: `falkor_substrate_hydrate_stats` shows `ok_total` rising and `refused_nodes=1`, and `substrate_attention_broadcast_log` has new rows. `UNVERIFIED` until then.

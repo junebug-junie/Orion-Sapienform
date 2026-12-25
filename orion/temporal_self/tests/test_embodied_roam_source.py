@@ -54,8 +54,8 @@ def test_one_event_carries_the_roams_numbers_and_ids():
     assert p["places_new"] == ["p1"] and p["things_seen"] == ["door"] and p["segments_missing"] == 0
     assert p["available_at"] == (T + timedelta(seconds=45)).isoformat()
     # Every clause of the label is one of those numbers or words.
-    assert ev.label == ("I chose to roam for 40 s (find the door); motors on 80% of the time, camera shift 80 px; "
-                        "stuck 1 time, 1 escape; the car steered itself: 3 looks, Kev picked the way 2 times; 1 new place, 0 known; saw door; ended: time up")
+    assert ev.label == ("I chose to roam for 40 s (find the door); ended: time up; motors on 80% of the time, camera shift 80 px; "
+                        "stuck 1 time, 1 escape; the car steered itself: 3 looks, Kev picked the way 2 times; 1 new place, 0 known; saw door")
     assert len(ev.label) <= LABEL_MAX
     TemporalNowItemV1.model_fields  # the kind is a legal now item kind
     assert "embodied_roam" in get_args(TemporalSourceKind)

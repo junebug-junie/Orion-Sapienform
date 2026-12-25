@@ -24,8 +24,8 @@ are checked again just before the steer. The row's intent is the one the
 options and Kev's question were made for.
 
 timings_ms holds one entry per stage that finished. A stage that is missing
-from it is the one that failed. save_place is there only when the place reached
-its table, so a row without it says the place memory was not stored. A frame_too_old row also holds frame_age: how
+from it is the one that failed. save_place is there only when the place was
+confirmed in its table in time: a row without it was not confirmed, and a slow save can still land later. A frame_too_old row also holds frame_age: how
 old the frame was when the steer would have been sent.
 
 This module does no I/O of its own: the service passes in the calls (deps).

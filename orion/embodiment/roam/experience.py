@@ -99,7 +99,8 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
     decs = sorted((dict(d) for d in decisions if d.get("decision_id")), key=lambda d: str(d.get("decided_at") or ""))
     chosen = Counter(str(d["chosen"]) for d in decs if d.get("chosen_by") == "kev" and d.get("chosen"))
     reflex = Counter(str(d.get("outcome") or "no_reason") for d in decs if d.get("chosen_by") == "reflex_only")
-    # The planner writes a save_place time only when the place reached its table. Without the table, a place it
+    # The planner writes a save_place time only when the save was confirmed in time (a slow one can still land later).
+    # Without the table, a place it
     # knew from an earlier start can count as new.
     places_unsaved = sum(1 for d in decs if d.get("place_id") and "save_place" not in (_json(d.get("timings_ms")) or {}))
     new_places: list[str] = []
@@ -179,6 +180,12 @@ def roam_label(summary: Mapping[str, Any]) -> str:
     parts = [f"{who} for {'at least ' if not seen and duration else ''}{length}"]
     if summary.get("intent"):
         parts[0] += f" ({summary['intent']})"
+    # Second, not last: a long line is cut from its end.
+    reason = summary.get("ended_reason")
+    if not seen:
+        parts.append("the end was not seen: the car's program stopped in the middle of the roam")
+    else:
+        parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
     if summary.get("segments_missing"):
         parts.append(f"{_count(int(summary['segments_missing']), 'stretch', 'stretches')} of it not stored when this was written")
     share = summary.get("driven_share")
@@ -199,16 +206,11 @@ def roam_label(summary: Mapping[str, Any]) -> str:
         if new or known:
             parts.append(f"{_count(new, 'new place', 'new places')}, {known} known")
             if summary.get("places_unsaved"):
-                parts.append(f"place memory not saved on {_count(int(summary['places_unsaved']), 'look', 'looks')}")
+                parts.append(f"place memory not confirmed saved on {_count(int(summary['places_unsaved']), 'look', 'looks')}")
         else:
             parts.append("no place was read")
-        if summary.get("things_seen"):
-            parts.append("saw " + ", ".join(summary["things_seen"]))
     else:
         parts.append("the planner stored no looks")
-    reason = summary.get("ended_reason")
-    if not seen:
-        parts.append("the end was not seen: the car's program stopped in the middle of the roam")
-    else:
-        parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
+    if summary.get("things_seen"):
+        parts.append("saw " + ", ".join(summary["things_seen"]))
     return "; ".join(parts)

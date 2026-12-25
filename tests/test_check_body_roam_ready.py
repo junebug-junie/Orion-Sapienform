@@ -63,9 +63,10 @@ def test_no_answer_is_not_ready_and_the_bus_url_is_not_printed(capsys):
 
 def test_a_deploy_run_that_left_a_reader_behind_is_not_ready(tmp_path):
     head = tmp_path / "head"
-    head.write_text("abc123\npending=orion-hub,orion-other\n")
-    ok, text = ready.readers(head, lambda _cmd: "")
-    assert ok is False and "orion-hub" in text and "orion-other" not in text
+    for service in ("orion-hub", "orion-cortex-orch", "orion-body-roam"):
+        head.write_text(f"abc123\npending=orion-other {service}\n")
+        ok, text = ready.readers(head, lambda _cmd: "")
+        assert ok is False and service in text and "orion-other" not in text
 
     def old(cmd):
         if "main.py" in cmd[-1]:

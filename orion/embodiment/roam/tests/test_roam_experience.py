@@ -50,9 +50,9 @@ def test_summary_of_three_segments_and_four_decisions():
     assert s["places_new"] == ["p1", "p2"] and s["places_known"] == []
     assert s["things_seen"] == ["door", "chair", "plant"]
     label = roam_label(s)
-    assert label == ("I chose to roam for 50 s (find the door); motors on 60% of the time, camera shift 30.5 px; "
+    assert label == ("I chose to roam for 50 s (find the door); ended: stuck; motors on 60% of the time, camera shift 30.5 px; "
                      "stuck 3 times, 3 escapes; the car steered itself: 4 looks, Kev picked the way 3 times; 2 new places, 0 known; "
-                     "saw door, chair, plant; ended: stuck")
+                     "saw door, chair, plant")
     assert "moved" not in label and "drove" not in label
 
 
@@ -73,13 +73,13 @@ def test_a_roam_with_no_decisions_says_so_and_invents_nothing():
     assert s["decision_ids"] == [] and s["kev_choices"] == {} and s["things_seen"] == [] and s["places_new"] == []
     label = roam_label(s)
     assert label.startswith("Juniper started a roam of my car for 20 s (find the door)")
-    assert "the planner stored no looks" in label and label.endswith("ended: rc takeover")
+    assert "the planner stored no looks" in label and "; ended: rc takeover; motors" in label
 
 
 def test_a_missing_segment_is_counted_and_a_missing_end_is_said():
     s = roam_summary([seg(0), seg(2)], [])
     assert s["segments_missing"] == 1 and s["ended_reason"] is None
-    assert roam_label(s).endswith("no end recorded")
+    assert "; no end recorded; " in roam_label(s)
     assert "; 1 stretch of it not stored when this was written; motors on" in roam_label(s)
     assert "not stored" not in roam_label(roam_summary([seg(0), seg(1)]))
 
@@ -89,7 +89,7 @@ def test_nothing_new_and_a_place_memory_that_was_down_read_differently():
     assert known["places_unsaved"] == 0 and "0 new places, 1 known; saw" in roam_label(known)
     lost = roam_summary([seg(0, ended="time_up")], [dict(dec(1, new=True), timings_ms={"fetch": 90.0}), dec(2)])
     assert lost["places_unsaved"] == 1
-    assert "1 new place, 0 known; place memory not saved on 1 look; saw" in roam_label(lost)
+    assert "1 new place, 0 known; place memory not confirmed saved on 1 look; saw" in roam_label(lost)
     blind = roam_summary([seg(0, ended="time_up")], [dec(1, by="reflex_only", outcome="vision_down", place=None, things=())])
     assert blind["reflex_only"] == {"vision_down": 1} and "Kev picked the way 0 times; no place was read" in roam_label(blind)
 
@@ -120,8 +120,8 @@ def test_a_roam_cut_by_a_crash_says_its_end_was_not_seen():
                    events=[[0, "end_not_observed", "the runtime restarted during the roam"]])
     later = roam_summary([seg(0), closing(1)])
     assert later["end_observed"] is False and later["duration_s"] == 20.0 and later["driven_share"] == 1.0
-    assert roam_label(later).startswith("I chose to roam for at least 20 s (find the door); motors on 100%")
-    assert roam_label(later).endswith("the end was not seen: the car's program stopped in the middle of the roam")
+    assert roam_label(later).startswith("I chose to roam for at least 20 s (find the door); the end was not seen: ")
+    assert "the end was not seen: the car's program stopped in the middle of the roam; motors on 100%" in roam_label(later)
     first = roam_label(roam_summary([closing(0)]))
     assert first.startswith("I chose to roam for an unknown time") and "motor time not recorded" in first
     assert "0 s" not in first
@@ -134,3 +134,15 @@ def test_a_camera_shift_nobody_measured_is_not_told_as_zero():
     assert s["shift_px_total"] is None and "camera shift not measured" in roam_label(s)
     still = roam_summary([seg(0, shift=0.0, ended="stuck", trace=[[0, 150, 150, 80, 0, 0], [250, 150, 150, 80, 0, 0]])])
     assert still["shift_px_total"] == 0.0 and "camera shift 0 px" in roam_label(still)
+
+
+def test_a_long_busy_roam_still_says_how_it_ended():
+    from orion.schemas.temporal_self import LABEL_MAX
+
+    things = ("person", "door", "screen", "laptop", "keyboard", "whiteboard", "backpack", "guitar")
+    refused = [[n, "steer_refused", 3.4] for n in range(3)]
+    segments = [seg(0, intent="see what is behind the desk", stuck=2, escapes=2),
+                seg(15, intent="see what is behind the desk", ended="stopped_by_orion", events=refused)]
+    decisions = [dict(dec(n, place=f"p{n}", new=n < 14, things=things), timings_ms={}) for n in range(90)]
+    label = roam_label(roam_summary(segments, decisions))
+    assert "ended: stopped by orion" in label[:LABEL_MAX]

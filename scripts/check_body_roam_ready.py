@@ -33,8 +33,10 @@ NEEDS = {
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
     "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
 }
-# Every service this change touches that a pull must have rebuilt.
+# Every service this change touches that a pull must have rebuilt. orion-cortex-orch: a verb it was not rebuilt with
+# is inactive to it (2026-09-04, scripts/rebuild_services_from_git_diff.sh).
 SERVICES = ("orion-thought", "orion-hub", "orion-mind", "orion-prediction", "orion-sql-writer", "orion-cortex-exec",
+            "orion-cortex-orch", "orion-body-roam",
             "orion-durable-runs", "orion-substrate-runtime", "orion-vision-window", "orion-vision-council",
             "orion-signal-gateway", "orion-field-digester")
 # channel -> how many must listen: orion-sql-writer and the planner on segments, one of them on each other channel.

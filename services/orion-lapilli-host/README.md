@@ -56,6 +56,16 @@ letters, Deep Thinker chat), against Lapilli's real server code with a scripted 
 live run shows: `evals/run_lane_replay.py` sends every kind three times and counts the answers its caller could use. Run
 it on both models and compare.
 
+**Do not `accept` the new model before all of this was seen on it, live, and Juniper said yes:**
+
+1. `run_lane_replay.py` on both models. Every kind is usable every time (exit 0), or the 27B fails that same kind too.
+2. One real curiosity run, one reading, one letter and one Deep Thinker chat, each finished and read by a person.
+3. One turn shaped like Orion's own: it calls one of Orion's MCP tools, gets the answer and uses it. Then that session is
+   stopped and picked up again with `--resume`, and still knows what the tool said. No runner does this yet.
+
+Whoever does the swap runs them in the debug lane and posts the results, failures included, on the pull request or in
+`docs/bench/`.
+
 ## Build it (hecate, no GPU needed, vLLM can stay up)
 
 The sources (242 GB) go in the Docker volume `orion-lapilli-build`. The finished pack (115 GB) goes in

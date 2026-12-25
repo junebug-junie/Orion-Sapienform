@@ -42,7 +42,7 @@ Finding out whether Tinfield-1, on the Lapilli engine, should do Orion's slow, d
 - Thinking is off by default for the fast and metacog classes on every engine. It was llama.cpp only.
 - `json_object_only` without a schema now sends `response_format`.
 - Cut or empty JSON on Lapilli becomes a 502-shaped failure. The thinking judge is then asked again without thinking.
-- Curiosity hop readings get the 6,000 tokens they ask for. They were cut at 512.
+- Curiosity hop readings get the 6,000 tokens they ask for instead of the default 512. This comes from the code: these readings are started by hand, and none ran in the 14 days before 2026-12-25.
 - New request builders, tests and a live replay runner in `services/orion-lapilli-host`.
 
 ## Outcome moved
@@ -93,7 +93,7 @@ GPU pool, LLM gateway, route view, the final thinking judge, the shared context-
 ```text
 orion/gpu_pool + orion-lapilli-host     1249 passed, 8 skipped (Lapilli alone after the review fixes: 236 passed, 8 skipped)
 orion-gpu-pool                          291 passed, 17 skipped
-orion-llm-gateway                       785 passed
+orion-llm-gateway                       786 passed
 orion-thought                           690 passed, 32 skipped
 harness, journaler, embodiment,
   cognition, crystallization            1534 passed
@@ -144,10 +144,13 @@ Nothing yet. A pull on athena rebuilds the services that use the changed files, 
 
 - Severity: medium
 - Concern: the thinking and JSON changes also reach today's lanes at deploy, before any swap.
-- Mitigation: after the deploy, compare failures per route in `llm_call_usage` with the day before.
+- Mitigation: after the deploy, compare failures and output tokens per route in `llm_call_usage` with the day before. The thinking default changes little: the fast lane runs llama.cpp, which had it already, and only 4 of about 13,500 fast and metacog calls in 3 days ran on another engine.
 - Severity: medium
 - Concern: Tinfield's real answers on Orion's steps are untested.
-- Mitigation: run `run_lane_replay.py` on both models, and one real curiosity run, reading, letter and Deep Thinker chat, before accepting it.
+- Mitigation: the README lists what must be seen live before anyone accepts it. That includes an answered Orion tool call and a resumed session (Orion's review). The runner for those two is not written yet.
+- Severity: low
+- Concern: that a request went out as JSON shows only in the gateway's log, which Orion can not query (issue #5589 is about storing it).
+- Mitigation: whoever deploys posts the counts from that log on this pull request.
 
 ## PR link
 

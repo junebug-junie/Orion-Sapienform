@@ -15,6 +15,7 @@ from app.structured_output import (  # noqa: E402
     METHOD_JSON_OBJECT_SCHEMA,
     METHOD_JSON_SCHEMA_SCHEMA,
     METHOD_NONE,
+    apply_structured_output_to_payload,
     build_response_format,
     resolve_structured_output_method,
     response_format_shape_label,
@@ -24,6 +25,13 @@ from app.models import ChatBody, ChatMessage  # noqa: E402
 
 
 class TestStructuredOutputHelpers(unittest.TestCase):
+    def test_json_object_only_without_a_schema_is_sent_and_reported(self) -> None:
+        opts, diag = apply_structured_output_to_payload(
+            {"structured_output_method": "json_object_only"}, backend_name="strata")
+        self.assertEqual(opts["response_format"], {"type": "json_object"})
+        self.assertTrue(diag["structured_output_requested"])   # what the gateway's log line needs
+        self.assertEqual((diag["structured_output_method"], diag["response_format_shape"]), ("json_object_only",) * 2)
+
     def test_json_object_only_shape(self) -> None:
         rf = build_response_format(METHOD_JSON_OBJECT_ONLY, {"type": "object"})
         self.assertEqual(rf, {"type": "json_object"})

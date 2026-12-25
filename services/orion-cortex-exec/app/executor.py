@@ -470,7 +470,7 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name == "curiosity_compactor_digest_v1":
         return 3000, requested, "curiosity_compactor_digest_budget"
 
-    # The supervisor asks for 6000 in options, which are not read here: readings of a long run were cut at 512.
+    # The supervisor asks for 6000 in options, which are not read here: without this the default (512) applies.
     if step.verb_name == "curiosity_hop_reading":
         return 6000, requested, "curiosity_hop_reading_budget"
 

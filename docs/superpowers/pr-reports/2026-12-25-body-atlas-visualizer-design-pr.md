@@ -40,6 +40,7 @@ It does not draw the body. It does not add a Hub page, a cache, or a dig command
 - Existing Hub 3D pages (Inner Sky, Mind, Mind Atlas) are named and left alone.
 - Privacy: computed atlas structure is not a ledger; Orion's names and sentences need a later partition exception; recall stays closed.
 - Recommended first patch: `lenses.py`, tests, and `dig body lens`. No UI.
+- Static gates on this branch failed for a main-wide miss: `self_concept_history.withdrawn_at` and `withdrawn_reason` were added and not listed. Those columns are Orion's own withdrawal of a self-answer. They tell no experiment arm. They are now on the open-columns list.
 
 ## Outcome moved
 
@@ -51,12 +52,13 @@ The body atlas, capacities, portrait, dig kit, and daily body snapshots are live
 
 ## Architecture touched
 
-None. Docs only.
+Docs, plus one open-columns list entry so static gates can pass. No visualizer code.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md`: the design
 - `docs/superpowers/pr-reports/2026-12-25-body-atlas-visualizer-design-pr.md`: this report
+- `config/orion_readonly_open_columns.txt`: list `withdrawn_at` and `withdrawn_reason` on `self_concept_history`
 
 ## Schema / bus / API changes
 
@@ -78,7 +80,8 @@ None. Docs only.
 ## Tests run
 
 ```text
-No code changed. Design-only pull request. Spec self-review: required design-mode headings present; no TBD/TODO; first patch named.
+PYTHONPATH=/mnt/scripts/Orion-Sapienform-body-atlas-visualizer /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/test_blind_registry.py -q -p no:cacheprovider
+15 passed
 ```
 
 ## Evals run
@@ -98,6 +101,9 @@ None. No service change.
 - Finding: Graphify path from BodyAtlasV1 to Inner Sky is not empty.
   - Fix: Spec now says the shortest path is a spurious hop, not an import.
   - Evidence: `graphify path "BodyAtlasV1" "inner-sky.js"` (9 hops through a test helper and xterm).
+- Finding: Static repo gates failed on PR #5952 (`test_a_new_column_on_a_table_orion_reads_whole_is_decided`).
+  - Fix: Listed `self_concept_history.withdrawn_at` and `withdrawn_reason` in `config/orion_readonly_open_columns.txt`. Same failure is on main.
+  - Evidence: `pytest tests/test_blind_registry.py` → 15 passed.
 
 ## Restart required
 

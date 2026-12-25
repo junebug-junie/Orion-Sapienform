@@ -36,7 +36,7 @@ The camera line itself does come back. A looser rebuild is possible: the day, th
 
 `scripts/run_caption_trial.py` was not built, because this check had to say yes first.
 
-A trial is possible only on prompts kept from now on. Prime answers about 21 readings a day (296 in 14 days). If 34 in 47 hold both a list and a caption, as the design counted, that is about 15 a day: roughly two weeks of keeping for the floor of 200, and over three weeks for 350. Keeping them means a folder of Prime's full private prompts for that long. That needs Juniper's yes, and nothing here does it.
+A trial is possible only on prompts kept from now on. Prime answers about 21 readings a day (296 in 14 days). If 34 in 47 hold both a list and a caption, as the design counted, that is about 15 a day: roughly two weeks of keeping for the floor of 200, and over three weeks for 350. Keeping them means a folder of Prime's full private prompts for that long. Juniper dropped the trial on 2026-12-25, so no prompts are kept.
 
 ## How to run it again
 

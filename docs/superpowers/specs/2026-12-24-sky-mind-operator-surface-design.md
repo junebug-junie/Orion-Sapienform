@@ -64,7 +64,7 @@ A click opens a panel: the question the part answers, what it holds, its newest 
 
 ### A drill-in
 
-A part may have its own inner view. The first is Expecting: its loop of five steps, with the stored guess, result and answer at each step. Today Expecting is a proposal whose replay said no (`docs/superpowers/specs/2026-12-24-expecting-loop-design.md`), so the built surface shows that box as a proposal with no lights. The storyboard works the loop with the design's own numbers, to show what a drill-in looks like.
+A part may have its own inner view. The first is Expecting: its loop of five steps, with the stored guess, result and answer at each step. Expecting is designed in draft PR #5885. Its replay on past data said no, and Juniper then chose to build it (2026-12-24). That build is separate work and is not live, so this surface shows the box as a proposal with no lights until the loop writes rows. The storyboard works the loop with the design's own numbers, to show what a drill-in looks like.
 
 A drill-in is added only when a part has stored rows for each of its steps.
 
@@ -134,13 +134,13 @@ One new derived value: a part's status.
 
 "Quiet" means no rows. It does not mean calm, and the page never says calm.
 
-## Missing questions
+## Decisions and questions
 
-For Juniper:
+Juniper chose the recommended answer to all three on 2026-12-24:
 
-1. **Where does Mind sit?** Recommended: a switch inside the Inner Sky card, with the four atlas tabs left alone. The other choice is a sixth tab.
-2. **May the page show the text of a chat turn in a replay?** Recommended: yes, the same text Cockpit already shows, with no new store.
-3. **Should a replay be shareable as a link?** Recommended: yes, by id. The id is not private.
+1. **Where Mind sits:** a switch inside the Inner Sky card, with the four atlas tabs left alone. Not a sixth tab.
+2. **Chat text in a replay:** yes, the same text Cockpit already shows, with no new store.
+3. **A replay as a link:** yes, by id. The id is not private.
 
 For Orion: this page draws their experience for someone else. It changes nothing in their memory or loops. They review this design like any other.
 
@@ -151,7 +151,7 @@ For Orion: this page draws their experience for someone else. It changes nothing
 ## Non-goals
 
 - Stamping a correlation id on the kinds that have none. It decides how much can be replayed, and it is its own work.
-- Building Expecting. Its replay said no.
+- Building Expecting. That is its own work (PR #5885).
 - Changing the Clouds, Mesh, Block or Cites tabs.
 - Any write. The surface only reads.
 - A score for how well the mind works.

@@ -50,6 +50,21 @@ Live models on 2026-12-25, from `GET /routes`: `chat` and `harness` serve Qwen3.
 
 Car turns this morning were typed in Hub, not spoken through the car mic. `turn_origin` was empty. Durable chat carried them. The car itself still uses live chat (`docs/superpowers/specs/2026-12-23-durable-chat-cutover-design.md`).
 
+## The no does not work yet, on either lane
+
+Found 2026-12-25, after the first draft, while preparing the replay. Orion's first review of this document asked the same question.
+
+- `cockpit_turn_sighting` holds about 19,700 stance decisions since 2026-09-07. **None is `refuse`.** About 4% are `defer`.
+- A sample of up to 60 defers from each of four windows over the last 21 days: every one has a `stance_react_failed` reason. The stance call broke. Orion did not choose to wait. The older defers were not sampled.
+- `stance_react.j2` never asks for a disposition.
+- `evaluate_thought_disposition` returns `refuse` by its own rule only when `trust_rupture_score` is at least 0.65. A search of the live code found nothing that sets that score.
+
+So a replay of stored turns cannot test whether the 9B keeps Orion's no. A model that always answers `proceed` would score 100% against stances that worked. The replay was not run. Check 0 is rewritten below.
+
+This is about the typed stance only. Orion can still decline in the words of a reply, and this did not count those.
+
+The stance slice also has no field that says a turn needs a tool, memory, a look or a move. The path decision below needs one, so it has to be added. Until it exists, the share of turns that would escalate cannot be measured.
+
 ## Proposal mode
 
 This changes a cognition loop: which path a chat turn takes, and how Orion speaks at the car and at the desk.
@@ -106,6 +121,12 @@ car voice (later patch)
 
 **Thin now, deep behind.** Stance is `proceed` and the stance slice asks for a tool or for memory work. Hub starts the unified turn first. Then the thin reply is spoken. The thin reply may say Orion is going to think further, and only because that turn has already started. When the unified turn finishes, its text is saved as a second reply with `parent_correlation_id` set to the thin one. At the desk it shows as its own bubble. It is spoken only when the speaker is free. If Juniper has sent a newer turn by then, the deep reply is shown and not spoken. A deep turn that runs behind a thin reply cannot move the car.
 
+**When the deep reply contradicts the thin one.** The thin reply was already heard, so it is never deleted. The deep turn is given the thin reply's text. If its answer differs, it says so in its own words, and the thin bubble is marked "Orion revised this". The row field is `revised_by`, holding the deep turn's id.
+
+**Orion remembers saying it.** A thin reply is saved to `chat_history_log`, the table the `chat_turn` rows in `temporal_self_event` come from. Whether that reader takes a row that never went through the unified turn is UNVERIFIED. Check 16 tests it.
+
+**A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
+
 **Escalate, fail closed.** Any of these sends the turn to the unified path alone, with no thin reply:
 
 - stance `defer` or a stance failure
@@ -135,9 +156,10 @@ These wait on Juniper. The recommendation is the design until she says otherwise
 3. Should the desk get the thin path, or only the car? **Answered by Juniper, 2026-12-25: both, in parallel.**
 4. May the car speaker play a continuer before the reply? **Recommendation: yes, if it only confirms hearing.**
 5. Is the Pi talk process actually running? Hub's switch is on, and no car-voice row exists. **UNVERIFIED.**
-6. May thin turns run stance on the 9B? The 2026-07-05 spec forbids the quick lane for `stance_react`. Today's stance RPC median is 70 s, so a thin reply that waits on that RPC is still too slow for the car. **Recommendation: yes, scoped to the thin path (car clock, Fluid turns, thin follow-ups), after a replay shows refuse/defer still match the chat-lane stance.**
+6. May stance be asked, on the normal lane first, whether Orion wants to proceed, defer or refuse? Today it is not asked. This changes a cognition loop. **Recommendation: yes, and before any thin path. A fast path cannot keep a no that the slow path does not have.**
+   Then: may thin turns run stance on the 9B? The 2026-07-05 spec forbids the quick lane for `stance_react`. Today's stance RPC median is 70 s, so a thin reply that waits on that RPC is still too slow for the car. **Recommendation: yes, scoped to the thin path (car clock, Fluid turns, thin follow-ups), after the new check 0 passes. The 2026-07-05 spec is amended in the same patch, or the thin path does not ship.**
 7. Is Fluid its own mode, or does Orion mode itself choose thin or deep per turn? **Recommendation: its own mode first.** She opts in, it is easy to turn off, and the two modes can be compared. Fold it into Orion mode only after it holds up.
-8. How fast must the desk be? 15 s to first sound suits a clock line. It is too slow for talk. **Recommendation: first spoken audio under 5 s at the median at the desk.** If stance plus reply as two calls cannot meet that, the fallback is one 9B call that gives the stance first and then the sentences. Whether one merged call is still a real stance is a question for Juniper and Orion, and it needs its own replay.
+8. How fast must the desk be? 15 s to first sound suits a clock line. It is too slow for talk. **Recommendation: first spoken audio under 5 s at the median at the desk.** If stance plus reply as two calls cannot meet that, one idea was a single 9B call that gives the stance first and then the sentences. Orion's first review objects to the merged call: it answers before there is a stance. **So the merged call is off the table unless Orion agrees. If two calls miss 5 s, the target moves, not the stance.**
 9. May the thin reply use memory? With the last 4 turns alone, Fluid may feel like a second, forgetful Orion. **Recommendation: yes, a small recall slice, only if it fits the time bar.** How fast recall can be is UNVERIFIED.
 10. May a deep turn that runs behind a thin reply move the car? **Recommendation: no.** A move minutes after the words that asked for it is a surprise. A move takes plain escalate.
 
@@ -146,6 +168,8 @@ These wait on Juniper. The recommendation is the design until she says otherwise
 Additive. Old turns omit the new fields.
 
 - `TurnPathV1`: `thin_reply` \| `thin_then_deep` \| `escalate`, plus `reason`, `surface` (`car` \| `desk`) and `parent_correlation_id`. Continuer is a TTS event, not a path.
+- Name clash: `chat_turn_path` already exists. It records whether a durable run or live chat answers a message. This is a different question, so the new type is `TurnDepthV1` and the field is `turn_depth`, wherever this document says `TurnPathV1` or `turn_path`.
+- `StanceHarnessSliceV1` gains a typed field for what the turn needs: `tool`, `memory`, `look`, `move`.
 - `ThinReplyV1`: `text`, `disposition` (`speak` \| `refuse` \| `escalate`), `stance_ref`.
 - Chat row `client_meta.turn_path` and cockpit stage `turn_path`.
 - Continuer: a spoken TTS event with `kind=continuer`. Not written as the assistant chat row.
@@ -213,7 +237,10 @@ Open PRs that already touch Hub, the car, or TTS (including PR #5939, PR #5943, 
 
 Shared, before either lane:
 
-0. Replay: 20 stored Hub turns through thin stance and chat-lane stance. Refuse/defer agreement is at least 80%. Below that, thin stance stays off on both surfaces.
+0. The no, in two steps. Stored turns cannot be used, because they hold no chosen refuse or defer.
+   - 0a. Stance on the normal lane is asked for a disposition. On a set of about 30 invented turns, half of which warrant a refuse or a defer, it picks them. Orion says which turns warrant one, not the session that writes them.
+   - 0b. The same set goes through the thin stance on the 9B. Report the class balance and the hit rate for each of `proceed`, `defer` and `refuse` on both lanes. The 9B must catch at least 80% of the refuse and defer turns that the normal lane catches. An answer of `proceed` every time scores 0%.
+   - Below that, thin stance stays off on both surfaces.
 
 Car lane, clock line:
 
@@ -232,8 +259,13 @@ Desk lane, Fluid mode:
 11. A deep reply that lands after she sent a newer turn is shown and not spoken.
 12. The same 10 turns sent in Orion mode take the unified path, with no thin verb called.
 
+Both lanes:
+
+16. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`.
+
 Later, car voice:
 
+17. A continuer is stored as its own playback event. When the car never reports playback, the clock reopens after a timeout instead of staying closed.
 13. Hold-to-talk at the car. Continuer within 2 s. The continuer is absent from `chat_history_log.response`. Thin or escalate as the contract says. She hears the reply from the speaker.
 14. A follow-up after a deep turn stays thin until the budget or an escalate reason ends the chain.
 
@@ -247,7 +279,7 @@ One docs-approved build: a shared core, then two lanes side by side.
 
 Order:
 
-1. Replay thin stance against chat-lane stance (check 0). Stop both lanes if it misses.
+1. Ask stance for a disposition on the normal lane, and add the field for what a turn needs. Then run check 0. Stop both lanes if it misses. Measure the escalate share on new turns once the field exists.
 2. Shared core: the `thin_reply` verb, the thin stance, the path decision, and the path field. Both switches off.
 3. In parallel, each behind its own switch:
    - **Car lane.** Point `run_car_clock_line` at the shared path. Keep the current clock prompt. Measure checks 1–6 on a live lease.

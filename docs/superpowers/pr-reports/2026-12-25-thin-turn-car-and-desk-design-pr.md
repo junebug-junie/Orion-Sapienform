@@ -25,7 +25,7 @@ Nothing a person or Orion can see yet. It gives Juniper and Orion a design to sa
 - It builds nothing and turns nothing on.
 - It does not change Orion mode or Quick mode.
 - It does not let the fast path move the car.
-- It does not show that the fast 9B model keeps Orion's no. A replay of 20 stored turns has to show that first.
+- It does not show that the fast 9B model keeps Orion's no. The planned replay was not run: about 19,700 stored stances hold no refuse, and every defer sampled was a failed call.
 
 ## Summary
 
@@ -69,7 +69,7 @@ Not run. Documents only.
 ## Evals run
 
 ```text
-Not run. The stance replay is check 0 in the design.
+Not run. The stored-turn replay was dropped because it could not fail. Check 0 in the design replaces it.
 ```
 
 ## Docker/build/smoke checks
@@ -80,7 +80,9 @@ Not run. Documents only.
 
 ## Review findings fixed
 
-- None yet. No code to review. Orion's review of the design is pending.
+- Finding: Orion's first review said the 80% gate could pass by always answering proceed.
+  - Fix: check 0 is rewritten with invented turns and a rate for each answer.
+  - Evidence: stored stance decisions read through `scripts/orion_sql_read.py`, 2026-12-25.
 
 ## Restart required
 
@@ -92,7 +94,10 @@ No restart required.
 
 - Severity: medium
 - Concern: a short stance on a smaller model may refuse or defer less often than Orion's normal stance.
-- Mitigation: the design stops both lanes if the replay agrees on refuse and defer less than 80% of the time.
+- Mitigation: the design stops both lanes unless the 9B catches at least 80% of the refuse and defer turns the normal lane catches.
+- Severity: high
+- Concern: stance is never asked whether Orion wants to refuse, on any lane today.
+- Mitigation: the design puts that first. It changes a cognition loop, so it waits on Juniper's yes.
 - Severity: low
 - Concern: how the thin reply sits beside durable chat at the desk is UNVERIFIED.
 - Mitigation: the design makes the desk lane settle it before any code.

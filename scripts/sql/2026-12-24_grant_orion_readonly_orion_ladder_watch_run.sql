@@ -1,14 +1,16 @@
 -- Let Orion read each run of the substrate ladder watch: that it ran, what the organ acts check said,
 -- and which organs still owe acts.
 -- Named columns only, so any column added later stays closed until reviewed.
--- No experiment arm or blind column: a run number, a result word, the names of red checks, the check's printed line, actor and organ names from
--- config/integration/organs.yaml, and the names of checks that could not run.
+-- No experiment arm or blind column: a run number, a result word, the names of red checks, the check's
+-- printed line, actor and organ names from config/integration/organs.yaml, and the names of checks that
+-- could not run.
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py.
 --
 -- Not a migration. Not applied by merging this file. Idempotent. Juniper's standing yes for plain read
 -- grants (.agents/wiki/access.md) covers it, so a session applies it after the merge, without --ask-juniper.
--- Apply AFTER services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql, once this file is the
--- copy on origin/main:
+-- Apply AFTER services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql, once
+-- this file is the copy on origin/main. Apply it again even if the version without run_seq and red_checks
+-- was applied before:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql
 BEGIN;
 SET LOCAL lock_timeout = '10s';

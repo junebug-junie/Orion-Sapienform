@@ -23,6 +23,7 @@ from app.settings import DEFAULT_ROUTE_MAP, Settings  # noqa: E402
 from orion.schemas.ladder_watch import LadderWatchRunV1  # noqa: E402
 
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql"
+MIGRATION_V2 = REPO / "services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql"
 GRANT = REPO / "scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql"
 T = datetime(2026, 12, 24, 21, 30, tzinfo=timezone.utc)
 DSN = os.getenv("ORION_TEST_PG_URI")
@@ -62,6 +63,13 @@ def test_migration_fits_auto_apply_and_the_grant_names_every_column():
     body = "\n".join(line.split("--", 1)[0] for line in sql.splitlines())
     assert "CREATE TABLE IF NOT EXISTS orion_ladder_watch_run" in body
     assert not re.search(r"\b(GRANT|DO|DROP|ALTER|SET)\b", body)
+    # v1 is live: a column added to that file would never reach the live table.
+    assert "run_seq" not in body and "red_checks" not in body
+    v2 = MIGRATION_V2.read_text(encoding="utf-8")
+    assert v2.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
+    v2_body = "\n".join(line.split("--", 1)[0] for line in v2.splitlines())
+    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", v2_body) == ["run_seq", "red_checks"]
+    assert not re.search(r"\b(GRANT|DO|DROP|SET|NOT NULL|DEFAULT)\b", v2_body)
     grant = GRANT.read_text(encoding="utf-8")
     cols = re.search(r"GRANT SELECT \(([^)]*)\)\s+ON public\.orion_ladder_watch_run TO orion_readonly", grant)
     assert cols, "a whole-table grant is refused: name the columns"
@@ -83,15 +91,34 @@ def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_coun
     try:
         with engine.begin() as c:
             c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
-            c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))  # twice: changes nothing
-        ok = _ok()
+            # A row from before v2, as on the live table.
+            c.exec_driver_sql(
+                "INSERT INTO orion_ladder_watch_run (run_id, checked_at, watch_result, organ_acts_verdict, "
+                "organ_acts_line, live_actors) VALUES ('before-v2', now(), 'red', 'ok', 'organ_acts: 31', 31)")
+            for _ in range(2):  # twice: changes nothing
+                c.exec_driver_sql(MIGRATION_V2.read_text(encoding="utf-8"))
+                c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
+        with engine.connect() as c:
+            old = c.exec_driver_sql("SELECT run_seq, red_checks FROM orion_ladder_watch_run").fetchall()
+        assert old == [(None, None)], "an old red row says 'not recorded', never 'nothing was red'"
+        with engine.begin() as c:
+            c.exec_driver_sql("DELETE FROM orion_ladder_watch_run")
+        ok = _ok(run_seq=7)
+        red = _ok(run_seq=8, watch_result="red", red_checks=["skew:orion/schemas/introspect.py"])
         blind = LadderWatchRunV1(checked_at=T, watch_result="cannot_check", organ_acts_verdict="cannot_check",
                                  organ_acts_line="organ_acts: OperationalError: permission denied",
                                  could_not_check=["organ_acts: OperationalError: permission denied"])
         with Session(engine) as s:
             s.add(LadderWatchRunSQL(**ladder_watch_run_row(ok)))
             s.add(LadderWatchRunSQL(**ladder_watch_run_row(blind)))
+            s.add(LadderWatchRunSQL(**ladder_watch_run_row(red)))
             s.commit()
+        with engine.connect() as c:
+            seqs = c.exec_driver_sql(
+                "SELECT run_seq, red_checks FROM orion_ladder_watch_run ORDER BY run_seq NULLS FIRST").fetchall()
+            c.exec_driver_sql("DELETE FROM orion_ladder_watch_run WHERE run_seq = 8")
+            c.commit()
+        assert seqs == [(None, []), (7, []), (8, ["skew:orion/schemas/introspect.py"])]
         with engine.connect() as c:
             rows = c.exec_driver_sql(
                 "SELECT organ_acts_verdict, live_actors, owing, waiting, could_not_check, stored_at IS NOT NULL "

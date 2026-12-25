@@ -3,7 +3,7 @@
 The watch (``scripts/check_substrate_ladder_liveness.py --record``, host cron) publishes one
 ``LadderWatchRunV1`` per run on ``orion:record:ladder_watch_run``. This writer appends it to
 ``orion_ladder_watch_run`` (insert-only: a redelivered run is a duplicate key and is skipped).
-Table: services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql.
+Table: services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql, then the _v2 file beside it.
 """
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ class LadderWatchRunSQL(Base):
     run_seq = Column(Integer, nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=False)
     watch_result = Column(String, nullable=False)
-    red_checks = _list_column()
+    # NULL only on rows stored before the column was written. The writer always sends a list.
+    red_checks = Column(ARRAY(Text), nullable=True)
     organ_acts_verdict = Column(String, nullable=False)
     organ_acts_line = Column(Text, nullable=False)
     live_actors = Column(Integer, nullable=True)

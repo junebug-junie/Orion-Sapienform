@@ -203,11 +203,12 @@ How to read a lost number with the last query:
 - A run that finishes just before a 5-minute mark can be sent in the next bucket. That shows as two
   neighbouring buckets, one with `stored` too high and one with `sent` too high. Nothing was lost.
 
-The first row after the first deploy is not expected to hold `run_seq` 1. Counting starts at the
-pull, and storing starts when `orion-sql-writer` is rebuilt. If the first row holds N, the N - 1 runs
-before it fell in that window. The holes query cannot show them, because no row comes before the
-first. A later restart of `orion-sql-writer` can lose a run in the same way. That does show as
-`lost`, so compare its time with the deploy before you call it a fault.
+Rows without `run_seq` and `red_checks` (both NULL) were stored before those columns were written.
+A red row with `red_checks` NULL means "not recorded", not "nothing was red". Counting starts at the
+pull that brings `run_seq`, and storing it starts when `orion-sql-writer` is rebuilt, so the first
+stored number may be above 1. Nothing was lost by that: the old writer stores those runs without the
+number. A restart of `orion-sql-writer` can lose a run. That shows as `lost`, so compare its time with
+the deploy before you call it a fault.
 
 Read-only against Postgres, docker, and git. Cron, same shape as the other
 watchdogs (`crontab -e`, then paste):

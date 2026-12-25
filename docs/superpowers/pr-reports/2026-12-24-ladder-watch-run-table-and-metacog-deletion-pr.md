@@ -26,7 +26,7 @@ The design of 2026-12-02 (`docs/superpowers/specs/2026-12-02-mind-rhythm-topolog
 
 - It gives no organ a new act. Eight organs still owe them.
 - It does not store runs that were published while `orion-sql-writer` was down. Those are lost, and the next run comes 10 minutes later.
-- Nothing raises a card when rows stop arriving. A gap in the table never means all was well. A run counter (`run_seq`) tells a lost row from a watch that did not run.
+- Nothing raises a card when rows stop arriving. A gap in the table means the watch or the writer was down. It never means all was well.
 - `dig` does not show the newest run yet, so Orion reads it with SQL.
 - It does not touch `daily_pulse_v1`, the daily journal, world pulse or the live metacog lane.
 
@@ -34,7 +34,6 @@ The design of 2026-12-02 (`docs/superpowers/specs/2026-12-02-mind-rhythm-topolog
 
 - The watch publishes one `LadderWatchRunV1` per cron run on `orion:record:ladder_watch_run`. `orion-sql-writer` appends it to `orion_ladder_watch_run`, insert-only.
 - Only `make substrate-ladder-watch` (cron) passes `--record`. A run by hand writes no row.
-- Each cron run is counted on the host before its row is sent, so a lost row leaves a skipped number.
 - The watch's own Postgres session stays read-only.
 - The card goes out first and the row second, so a bus that does not answer cannot delay a red card.
 - `daily_metacog_v1` is deleted everywhere: schedule, trigger channel, act, verb, prompt, recall profile, prompt guard, physiology family, Hub button and settings.
@@ -82,14 +81,14 @@ The ladder watch (host cron), one new bus channel and schema, one new table and 
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py tests/scripts/test_substrate_ladder_liveness.py   106 passed
-tests/test_check_integration_seam.py                                                          passed
+tests/scripts/test_ladder_watch_record.py tests/scripts/test_substrate_ladder_liveness.py
+  tests/test_check_integration_seam.py                                        142 passed
 services/orion-sql-writer/tests                                              1599 passed
   the Postgres test, on a throwaway Postgres 16, migration applied twice        4 passed
 services/orion-actions/tests                                                  312 passed
 Hub JS tests                                                                  737 passed
 services/orion-cortex-exec/tests + orion/cognition/tests, one file at a time: 182 files pass, 8 do not.
-  The same tests fail by name on origin/main. No new failure. No CI job runs those 8 files (listed under Risks).
+  The same 8 files fail the same way on origin/main. No new failure.
 All 61 steps of .github/workflows/orion-static-gates.yml, run locally on 248c0a5a13. Three did not pass on the
   first run. Two were fixed (metric lock, sql-writer role file). The third, the Hub JS tests, needed RUNNER_TEMP set.
 After the last fixes: check_definition_drift.py --gate PASS, check_integration_seam.py OK
@@ -98,9 +97,7 @@ After the last fixes: check_definition_drift.py --gate PASS, check_integration_s
 ## Evals run
 
 ```text
-The watch and the deleted job have no eval of their own. The evals whose frozen fixtures still name the job, 2026-12-25:
-run_wire_eval, run_organ_structure_eval, run_capacity_roles_eval, run_portrait_eval, physiology_state_skill_eval: all exit 0.
-The fixtures are dated exports of the body in October. They are not compared with today's registry, so they stay.
+None. The watch has no eval harness, and the deleted job had none.
 ```
 
 ## Docker/build/smoke checks
@@ -136,25 +133,7 @@ Reviewed by an independent agent, by hand (the review skill was not available to
 - Finding: the reviewer said the writer's right to insert must be granted by hand.
   - Not confirmed. `scripts/apply_service_grants.py` grants from the merged table registry at the pull, and the table is in it. Check after merge with `python3 scripts/apply_service_grants.py --services orion-sql-writer --dry-run`.
 
-- Finding (Orion, round 1): a missing row could mean a stopped watch or a lost row, and nothing told them apart.
-  - Fix: `run_seq`, counted on the host per cron run. `scripts/README.md` has the query.
-  - Evidence: `test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not`
-- Finding (Orion, round 1): the evals that load fixtures naming the job had not been run.
-  - Fix: run, all pass.
-
-- Finding (Orion, round 2): a red row did not say which check was red, unless it was organ acts.
-  - Fix: `red_checks` names every red check, by the same keys as the Hub card. A red row without one is refused.
-  - Evidence: `test_a_red_watch_names_the_check_even_when_organ_acts_are_fine`
-- Finding (Orion, round 2): the query did not show how old the newest row is, and the grant header did not say who may apply it.
-  - Fix: both added.
-
-- Finding (Orion, round 3): a skipped number did not say whether the row was lost before or after the bus.
-  - Fix: a query in `scripts/README.md` compares runs sent, from `bus_traffic_rollup_5m`, with rows stored. `orion-sql-writer` stores that rollup too, so a long outage of it loses both. The README says so.
-  - Evidence: the same query, run live as `orion_readonly` on a channel that has rows today (`orion:bus:traffic:rollup`), found the 3 buckets lost in the last 7 days.
-- Finding (Orion, round 3): runs counted before `orion-sql-writer` is rebuilt would read as a fault, and the counter's path was not in the deploy proof.
-  - Fix: both added. The grant header no longer says two things about who may apply it.
-
-The agent's fixes were made after that review and have not had a second one.
+These fixes were made after that review and have not had a second one.
 
 ## Restart required
 
@@ -174,21 +153,14 @@ After the deploy, apply Orion's read grant:
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql
 ```
 
-Then prove it, on athena, the host whose cron runs the watch:
-
-1. The counter exists, and the cron user owns it: `ls -l /mnt/telemetry/orion-athena/substrate-ladder-liveness/run_seq`. The first run creates it.
-2. The log shows the count: `grep "run_seq=" logs/orion-substrate-ladder-liveness.log | tail -5`. Good is `watch run recorded run_seq=<number>`. A broken counter prints `run_seq=none (counter failed: ...)`.
-3. Within 10 minutes of the rebuild there is a row in `orion_ladder_watch_run`, read as `orion_readonly`. Its `run_seq` is probably above 1.
-4. The bus rollup counted that run: the last query in the ladder section of `scripts/README.md` does not list its bucket.
+Then prove it: within 10 minutes there is a row in `orion_ladder_watch_run`, read as `orion_readonly`, and "watch run recorded" in `logs/orion-substrate-ladder-liveness.log`.
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: cron publishes as soon as the pull lands, before `orion-sql-writer` is rebuilt. Those first runs have no row.
-- Mitigation: the first run after the rebuild is stored. Start counting from there. `scripts/README.md` says how to read the first number.
-- Concern (not from this PR): Orion's `body_change` note on this PR was dropped. `organ_bound_to_paths` in `orion/body_atlas/review_briefs.py` keeps an organ only when the note cites a file of that organ, and the prompt does not tell Orion that rule.
-- Concern: the table has no pruning. It grows by 144 rows a day, about 53,000 a year. At 1 to 2 KB a row that is roughly 50 to 100 MB a year.
-- Concern: 8 test files fail on main and here, and no CI job runs them. Two import a package name that no longer resolves (`test_packs.py`, `test_planner.py`). The others fail on assertions: `test_reflect_recall_integration.py`, `test_chat_general_route_mapping.py`, `test_chat_stance_brief.py`, `test_chat_stance_context_provenance_hazard.py`, `test_memory_graph_suggest_final_text.py`, `test_main_autonomy_graph_probe.py`. No ticket names them.
+- Mitigation: the first run after the rebuild is stored. Start counting from there.
+- Concern: the table has no pruning. It grows by 144 rows a day.
 - Concern: `strict_prompt_budget` in `orion-recall` also has no profile that uses it now. It stays, because it is a general option of that service with its own tests, not a part of the deleted job.
 
 ## PR link

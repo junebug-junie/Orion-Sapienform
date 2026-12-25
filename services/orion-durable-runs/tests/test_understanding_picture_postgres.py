@@ -27,6 +27,9 @@ from app.temporal_self_sources import SourceReader
 from app.understanding_picture import PictureDesk, attention_test_open, build_picture_router, reaches_prime
 from app.understanding_shadow import latest
 from app.understanding_store import record_skip
+from orion.prime.choice import ShownConcern, option_key
+from orion.sql_migration_drift import auto_apply_refusals, parse_required_by
+from orion.understanding.picture import PICTURE_HEADER
 from orion.schemas.understanding import (
     IntentHeadStartV1, PrimePictureReadV1, UnderstandingDroppedClaimV1, UnderstandingMissV1, UnderstandingPictureReadV1,
 )
@@ -85,6 +88,12 @@ def test_a_test_file_that_cannot_be_read_counts_as_open(monkeypatch, tmp_path):
     assert attention_test_open() is True and reaches_prime(ON) is False
 
 
+def test_the_post_pull_step_may_apply_the_migration_by_itself():
+    text = (SQL / "manual_migration_understanding_reaches_prime_v1.sql").read_text()
+    assert auto_apply_refusals(text, {"understanding_version", "understanding_claim"}) == []
+    assert "orion-durable-runs" in str(parse_required_by(text))
+
+
 @postgres
 def test_prime_gets_the_picture_or_its_place_in_the_other_group(caplog):
     async def scenario(pool):
@@ -93,8 +102,9 @@ def test_prime_gets_the_picture_or_its_place_in_the_other_group(caplog):
         assert shown.offered and CLAIM in shown.text and shown.text.startswith("Your picture as of 20") and "not checked yet" in shown.text
         held = await desk(pool, draw=0.1).for_prime("prime_thought:b")
         assert held.offered and held.text is None and held.reason is None
-        # The same thought asks again after a failed model call: the first draw stands.
-        assert (await desk(pool, draw=0.1).for_prime("prime_thought:a")).text == shown.text
+        # A turn's own tools can reach the route, and thought ids are in the block it reads: a second answer tells nothing, for either group.
+        for known in ("prime_thought:a", "prime_thought:b"):
+            assert (await desk(pool).for_prime(known)) == PrimePictureReadV1(offered=False, reason="already_asked")
         got = {r["thought_id"]: r for r in await rows(pool, "SELECT * FROM prime_picture_arm")}
         assert {k: r["arm"] for k, r in got.items()} == {"prime_thought:a": "shown", "prime_thought:b": "held_back"}
         [version] = await rows(pool, "SELECT version_id FROM understanding_version")
@@ -242,14 +252,19 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
 
     async def scenario(pool):
         await reaching(pool)
-        await apply(pool, "personality_graph_v1", "personality_choice_v1")
-        await rows(pool, "UPDATE understanding_claim SET concern_id = 'a' RETURNING claim_id")
-        for i, (draw, picked, other) in enumerate([(0.9, "a", "b"), (0.9, "b", "a"), (0.1, "b", "a")]):
+        await apply(pool, "personality_graph_v1", "personality_choice_v1", "prime_thought_attention_v1", "prime_thought_attention_reads_v1")
+        await rows(pool, "UPDATE understanding_claim SET concern_id = 'aaa' RETURNING claim_id")
+        a, b = (option_key(ShownConcern(concern_id=c, text=c, family=f), {}) for c, f in (("aaa", "hub.world_pulse_read"), ("bbb", None)))
+        assert a != "aaa" and b == "bbb", "a real key names the family too"
+        # The last thought was drawn, but the answer came too late to be read.
+        for i, (draw, picked, other, late) in enumerate([(0.9, a, b, False), (0.9, b, a, False), (0.1, b, a, False), (0.9, a, b, True)]):
             await desk(pool, draw=draw).for_prime(f"prime_thought:{i}")
+            await rows(pool, """INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads)
+                VALUES (%s, now(), 'x', %s) RETURNING thought_id""", (f"prime_thought:{i}", ["YOUR LAST READING"] + ([] if late else [PICTURE_HEADER])))
             await rows(pool, """INSERT INTO personality_choice (choice_id, occurred_at, lane, written_by, chosen, alternatives, declined_all)
                 VALUES (%s, now(), 'prime', 'bus', jsonb_build_object('key', %s::text), jsonb_build_array(jsonb_build_object('key', %s::text)), false)
                 RETURNING choice_id""", (f"prime:prime_thought:{i}", picked, other))
-        got = report.readout(await rows(pool, report.SQL), per_group=1)
+        got = report.readout(await rows(pool, report.SQL, {"header": PICTURE_HEADER}), per_group=1)
         assert got["could_tell"] == {"shown": 2, "held_back": 1}
         said = got["picked_a_concern_the_picture_names"]
         assert (said["shown"], said["held_back"], said["differs"]) == (0.5, 0.0, False)

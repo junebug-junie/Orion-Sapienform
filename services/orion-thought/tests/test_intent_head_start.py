@@ -37,7 +37,7 @@ class Turn:
     """run_stance_react with every other part faked; what Mind and the stance were given, and every request made."""
 
     def __init__(self, monkeypatch, *, on, answer=None, prime="ok", mind_on=True):
-        self.mind, self.stance, self.http, self.redis_reads = 0, [], [], 0
+        self.mind, self.stance, self.http, self.redis_reads, self.marks = 0, [], [], 0, []
         monkeypatch.setattr(settings, "intent_head_start_enabled", on)
         monkeypatch.setattr(settings, "mind_enrichment_enabled", mind_on)
 
@@ -45,6 +45,9 @@ class Turn:
             self.http.append(req)
             if req.url.path == hs.RECORD_ROUTE:
                 return httpx.Response(200, json={"stored": True})
+            if req.url.path == hs.LIVE_TURN_ROUTE:
+                self.marks.append((req.url.host, json.loads(req.content)))
+                return httpx.Response(200, json={"live": True})
             if isinstance(answer, BaseException):
                 raise answer
             return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
@@ -118,6 +121,10 @@ async def test_a_fresh_picture_takes_the_place_of_the_mind_run(monkeypatch):
     rec = turn.record
     assert (rec["outcome"], rec["reason"], rec["version_id"], rec["picture_age_sec"], rec["mind_ms"]) == ("used", None, "uv_1", 10800.0, None)
     assert rec["gather_ms"] >= 0
+    # Prime learns of her turn from its Mind run, and there was none.
+    host = httpx.URL(settings.mind_base_url).host
+    assert turn.marks == [(host, {"correlation_id": "corr-1", "seconds": settings.stance_react_timeout_sec}),
+                          (host, {"correlation_id": "corr-1", "seconds": 0})]
 
 
 @pytest.mark.asyncio
@@ -139,7 +146,7 @@ async def test_anything_else_runs_mind_as_before_and_names_why(monkeypatch, answ
     out = await turn.run()
     [given] = turn.stance
     assert turn.mind == 1 and given["mind_coloring"] == COLORING and given["head_start"] is None and out.mind_work_shape == COLORING
-    assert (turn.record["outcome"], turn.record["reason"]) == ("fallback", reason) and turn.record["mind_ms"] >= 0
+    assert (turn.record["outcome"], turn.record["reason"]) == ("fallback", reason) and turn.record["mind_ms"] >= 0 and turn.marks == []
 
 
 @pytest.mark.asyncio
@@ -159,7 +166,7 @@ async def test_a_slow_read_is_cut_off(monkeypatch):
 async def test_a_row_that_cannot_be_stored_does_not_fail_the_turn(monkeypatch, caplog):
     turn = Turn(monkeypatch, on=True, answer=picture())
     monkeypatch.setattr(hs, "RECORD_ROUTE", "/gone")
-    monkeypatch.setattr(hs, "_client", lambda t: (_ for _ in ()).throw(RuntimeError("no client")) if t == hs.RECORD_TIMEOUT_SEC else
+    monkeypatch.setattr(hs, "_client", lambda t, base=None: (_ for _ in ()).throw(RuntimeError("no client")) if t == hs.RECORD_TIMEOUT_SEC else
                         httpx.AsyncClient(base_url="http://x", transport=hs._transport()))
     await turn.run()
     assert turn.stance and "intent_head_start_unrecorded" in caplog.text

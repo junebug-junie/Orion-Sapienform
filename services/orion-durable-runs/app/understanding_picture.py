@@ -25,7 +25,7 @@ from app.understanding_store import _all
 from orion.schemas.understanding import (
     IntentHeadStartV1, PrimePictureAskV1, PrimePictureReadV1, UnderstandingPictureReadV1, UnderstandingVersionV1,
 )
-from orion.understanding.picture import BREAKER_RECORDS, PictureAbsent, picture_text, refused_share
+from orion.understanding.picture import BREAKER_RECORDS, PictureAbsent, picture_text, refused_share, shown_claims
 
 logger = logging.getLogger("orion-durable-runs.understanding.picture")
 
@@ -42,12 +42,12 @@ SELECT refused_claims_by_reason, refused_carried_by_reason, created_at, 0 FROM u
 WHERE outcome IN ('nothing_changed', 'no_valid_claims')
 ORDER BY created_at DESC LIMIT %(n)s
 """
-# The first draw stands: a thought that asks again (one model call failed) stays in its group.
+# One answer per thought. Prime's thought ids are in the block that chat turns read, and a turn's tools can reach this service: a second
+# answer would tell which group the thought was in. Prime asks once per id, and every try of a thought has a new id.
 DRAW_SQL = """
-WITH drawn AS (
-  INSERT INTO prime_picture_arm (thought_id, drawn_at, version_id, arm, picture_age_sec)
-  VALUES (%(thought_id)s, %(at)s, %(version_id)s, %(arm)s, %(age)s) ON CONFLICT (thought_id) DO NOTHING RETURNING arm)
-SELECT arm FROM drawn UNION ALL SELECT arm FROM prime_picture_arm WHERE thought_id = %(thought_id)s LIMIT 1
+INSERT INTO prime_picture_arm (thought_id, drawn_at, version_id, arm, picture_age_sec, concern_ids)
+VALUES (%(thought_id)s, %(at)s, %(version_id)s, %(arm)s, %(age)s, %(concern_ids)s)
+ON CONFLICT (thought_id) DO NOTHING RETURNING arm
 """
 INTENT_SQL = """
 INSERT INTO intent_head_start (correlation_id, at, outcome, reason, version_id, picture_age_sec, gather_ms, mind_ms)
@@ -83,8 +83,12 @@ class PictureDesk:
 
     async def picture(self) -> UnderstandingPictureReadV1:
         """The newest picture, however old, or the reason there is none. Never raises."""
-        def none(reason: PictureAbsent) -> UnderstandingPictureReadV1:
-            return UnderstandingPictureReadV1(usable=False, reason=reason)
+        return (await self._read())[0]
+
+    async def _read(self) -> tuple[UnderstandingPictureReadV1, list[str]]:
+        """The picture, and the concerns its text is about."""
+        def none(reason: PictureAbsent) -> tuple[UnderstandingPictureReadV1, list[str]]:
+            return UnderstandingPictureReadV1(usable=False, reason=reason), []
 
         if self.test_open():
             return none("attention_test_open")
@@ -105,7 +109,8 @@ class PictureDesk:
             return UnderstandingPictureReadV1(
                 usable=True, version_id=found["version_id"], age_sec=max(0.0, found["age_sec"]),
                 text=picture_text(created_at=found["created_at"], claims=found["claims"], grade_status=found["grade_status"],
-                                  verdicts={k: str(v.get("verdict")) for k, v in said.items()}, now=now))
+                                  verdicts={k: str(v.get("verdict")) for k, v in said.items()}, now=now),
+            ), sorted({c["concern_id"] for c in shown_claims(found["claims"]) if c.get("concern_id")})
         except Exception as exc:  # noqa: BLE001 -- a reader goes on without it, and hears that it could not be read
             logger.warning("understanding_picture_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
             return none("read_failed")
@@ -113,18 +118,20 @@ class PictureDesk:
     async def for_prime(self, thought_id: str) -> PrimePictureReadV1:
         if not self.to_prime:
             return PrimePictureReadV1(offered=False, reason="switch_off")
-        got = await self.picture()
+        got, concern_ids = await self._read()
         if not got.usable:
             return PrimePictureReadV1(offered=False, reason=got.reason)
         try:
             async with self.pool.connection() as conn:
-                [row] = await _all(conn, DRAW_SQL, {
-                    "thought_id": thought_id, "at": self.now(), "version_id": got.version_id, "age": got.age_sec,
+                drawn = await _all(conn, DRAW_SQL, {
+                    "thought_id": thought_id, "at": self.now(), "version_id": got.version_id, "age": got.age_sec, "concern_ids": concern_ids,
                     "arm": "held_back" if self.draw() < self.holdback else "shown"})
         except Exception as exc:  # noqa: BLE001 -- the error's type only: its text can hold the row, and so the arm
             logger.warning("prime_picture_not_offered err=%s: is %s applied, and its rights", type(exc).__name__, MIGRATION)
             return PrimePictureReadV1(offered=False, reason="group_not_stored")
-        return PrimePictureReadV1(offered=True, text=got.text if row["arm"] == "shown" else None)
+        if not drawn:
+            return PrimePictureReadV1(offered=False, reason="already_asked")
+        return PrimePictureReadV1(offered=True, text=got.text if drawn[0]["arm"] == "shown" else None)
 
     async def store_intent(self, rec: IntentHeadStartV1) -> bool:
         async with self.pool.connection() as conn:

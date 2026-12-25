@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.settings import Settings
+from orion.mindloop.turns import JuniperTurns
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from test_prime_loop import MOVE, runtime
 
@@ -40,6 +41,38 @@ def think(answer, *, on=True):
 
 def said(offered=True, text=None, reason=None):
     return {"schema_version": "understanding.prime_read.v1", "offered": offered, "text": text, "reason": reason}
+
+
+def test_prime_yields_to_a_turn_that_runs_no_mind(monkeypatch):
+    """Step 2: her turn starts from the picture, so orion-mind only knows of it by the mark."""
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    turns = JuniperTurns()
+    monkeypatch.setattr(main, "JUNIPER_TURNS", turns)
+    client = TestClient(main.app)  # no lifespan: no loop, no bus
+    assert client.post("/turns/live", json={"correlation_id": "t1", "seconds": 60}).json() == {"live": True}
+    waiting = runtime(answer=MOVE, turns=turns)
+    asyncio.run(waiting.tick())
+    assert waiting.bids == [] and waiting.llm.calls == []
+    client.post("/turns/live", json={"correlation_id": "t1", "seconds": 0})
+    assert not turns.active()
+    asyncio.run(waiting.tick())
+    assert len(waiting.llm.calls) == 1
+    assert client.post("/turns/live", json={"correlation_id": "t1", "seconds": 9999}).status_code == 422
+
+
+def test_a_mark_whose_end_was_lost_runs_out(monkeypatch):
+    clock = {"t": 100.0}
+    monkeypatch.setattr("orion.mindloop.turns.time", SimpleNamespace(monotonic=lambda: clock["t"]))
+    turns = JuniperTurns()
+    turns.mark("a", 60)
+    turns.mark("b", 90)
+    clock["t"] = 170.0
+    assert turns.active() and turns.started_since(99.0)
+    clock["t"] = 191.0
+    assert not turns.active() and turns.started_since(100.0) and not turns.started_since(100.5)
 
 
 def test_it_ships_off():

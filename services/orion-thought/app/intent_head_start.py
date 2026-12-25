@@ -35,7 +35,9 @@ logger = logging.getLogger("orion-thought.intent_head_start")
 PICTURE_ROUTE = "/understanding/picture"
 RECORD_ROUTE = "/understanding/intent-start"
 RECORD_TIMEOUT_SEC = 5.0
-_RECORD_TASKS: set[asyncio.Task] = set()
+LIVE_TURN_ROUTE = "/turns/live"  # orion-mind
+LIVE_TURN_TIMEOUT_SEC = 2.0
+_RECORD_TASKS: set[asyncio.Task] = set()  # everything here that runs beside the turn
 
 
 @dataclass(frozen=True)
@@ -54,8 +56,8 @@ def _transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
-def _client(timeout_sec: float) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url=settings.temporal_self_frame_url.rstrip("/"), timeout=httpx.Timeout(timeout_sec),
+def _client(timeout_sec: float, base_url: Optional[str] = None) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=(base_url or settings.temporal_self_frame_url).rstrip("/"), timeout=httpx.Timeout(timeout_sec),
                              transport=_transport())
 
 
@@ -129,6 +131,30 @@ async def _post_record(rec: IntentHeadStartV1) -> bool:
         why = f"err={type(exc).__name__}"
     logger.warning("intent_head_start_unrecorded corr=%s %s", rec.correlation_id, why)
     return False
+
+
+async def _tell_mind(correlation_id: str, seconds: float, after: Optional[asyncio.Task]) -> None:
+    if after is not None:
+        await asyncio.wait({after})
+    try:
+        async with _client(LIVE_TURN_TIMEOUT_SEC, settings.mind_base_url) as client:
+            resp = await client.post(LIVE_TURN_ROUTE, json={"correlation_id": correlation_id, "seconds": seconds})
+        if resp.status_code == 200:
+            return
+        why = f"status={resp.status_code}"
+    except Exception as exc:  # noqa: BLE001 -- the turn goes on; Prime may take the card beside it
+        why = f"err={type(exc).__name__}"
+    logger.warning("intent_head_start_turn_not_marked corr=%s seconds=%s %s", correlation_id, seconds, why)
+
+
+def mark_live_turn(correlation_id: str, seconds: float, *, after: Optional[asyncio.Task] = None) -> asyncio.Task:
+    """Juniper first: Prime learns of her turn from its Mind run, and a turn with a head start has none. So orion-mind is told
+    that her stance has the card, for at most ``seconds``, and told again with 0 when it is done. Never waited for. ``after``: the
+    first call, so that the end can not overtake it."""
+    task = asyncio.create_task(_tell_mind(correlation_id, seconds, after), name=f"live-turn-{correlation_id}")
+    _RECORD_TASKS.add(task)
+    task.add_done_callback(_RECORD_TASKS.discard)
+    return task
 
 
 def schedule_record(correlation_id: str, start: HeadStart, *, mind_ms: Optional[float]) -> Optional[asyncio.Task]:

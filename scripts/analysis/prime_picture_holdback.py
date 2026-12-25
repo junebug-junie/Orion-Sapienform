@@ -6,7 +6,8 @@
 The picture is held back from a share of Prime's thoughts at random (prime_picture_arm). A thought counts when Prime made a
 choice, the picture named at least one of the concerns to choose from, and it left at least one out. The question is then: did
 Prime pick a concern the picture is about, more or less often than without it? Fisher's exact test, two-sided.
-Beside it: how often Prime declined every option.
+Beside it: how often Prime declined every option. Only thoughts whose stored list of what Prime read has the picture's section are
+counted: that list has it for both groups, and not when the answer came too late to be used.
 
 It says no result before BOTH groups have --per-group thoughts. Looking earlier and stopping at a good moment would make the
 test mean nothing. If the picks do not differ, the picture does nothing for Prime, and the design removes the link.
@@ -23,16 +24,24 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from orion.physiology.weights import OPTION_FAMILY_SEP  # noqa: E402
 from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
+from orion.understanding.picture import PICTURE_HEADER  # noqa: E402
 
 PER_GROUP = 100
 GROUPS = ("shown", "held_back")
 SQL = """
-SELECT a.thought_id, a.arm, c.declined_all, c.chosen->>'key' AS picked,
-       ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others,
-       ARRAY(SELECT DISTINCT k.concern_id FROM understanding_claim k WHERE k.version_id = a.version_id AND k.concern_id IS NOT NULL) AS named
-FROM prime_picture_arm a JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
+SELECT a.thought_id, a.arm, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
+       ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others
+FROM prime_picture_arm a
+JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
+JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
 """
+
+
+def concern_of(key: Optional[str]) -> Optional[str]:
+    """The concern in an option's key: ``<family>::<concern id>``, or the id alone (orion/prime/choice.py option_key)."""
+    return key.rsplit(OPTION_FAMILY_SEP, 1)[-1] if key else None
 
 
 def readout(rows: Iterable[Mapping[str, Any]], per_group: int = PER_GROUP) -> dict[str, Any]:
@@ -41,11 +50,12 @@ def readout(rows: Iterable[Mapping[str, Any]], per_group: int = PER_GROUP) -> di
         c = count[r["arm"]]
         c["choices"] += 1
         c["declined"] += bool(r["declined_all"])
-        options, named = {*(r["others"] or []), *([r["picked"]] if r["picked"] else [])}, set(r["named"] or [])
-        if r["declined_all"] or not r["picked"] or not options & named or not options - named:
+        picked, named = concern_of(r["picked"]), set(r["named"] or [])
+        options = {concern_of(k) for k in [*(r["others"] or []), r["picked"]] if k}
+        if r["declined_all"] or not picked or not options & named or not options - named:
             continue
         c["could_tell"] += 1
-        c["picked_named"] += r["picked"] in named
+        c["picked_named"] += picked in named
     ready = all(count[g]["could_tell"] >= per_group for g in GROUPS)
     if not ready:
         return {"ready": False, "per_group": per_group, "could_tell": {g: count[g]["could_tell"] for g in GROUPS}}
@@ -85,7 +95,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from psycopg.rows import dict_row
 
     with psycopg.connect(args.dsn, row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
-        print(text(readout(conn.execute(SQL).fetchall(), args.per_group)))
+        print(text(readout(conn.execute(SQL, {"header": PICTURE_HEADER}).fetchall(), args.per_group)))
     return 0
 
 

@@ -152,7 +152,7 @@ class PrimePictureReadV1(_Forbid):
 
     schema_version: Literal["understanding.prime_read.v1"] = "understanding.prime_read.v1"
     offered: bool
-    reason: Optional[str] = None  # why it was not offered
+    reason: Optional[str] = None  # why it was not offered: PictureAbsent or NotForPrime (orion/understanding/picture.py)
     text: Optional[str] = Field(default=None, min_length=1)
 
     @model_validator(mode="after")

@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS prime_picture_arm (
     drawn_at timestamptz NOT NULL,
     version_id text NOT NULL,
     arm text NOT NULL CHECK (arm IN ('shown', 'held_back')),
-    picture_age_sec double precision NOT NULL
+    picture_age_sec double precision NOT NULL,
+    concern_ids text[] NOT NULL  -- Prime's concerns that the claims in the picture's text are about
 );
 CREATE TABLE IF NOT EXISTS intent_head_start (
     correlation_id text PRIMARY KEY,
@@ -39,6 +40,5 @@ CREATE TABLE IF NOT EXISTS intent_head_start (
     mind_ms double precision,
     CHECK ((outcome = 'fallback') = (reason IS NOT NULL))
 );
-CREATE INDEX IF NOT EXISTS idx_understanding_version_stored_at ON understanding_version (stored_at);
 CREATE INDEX IF NOT EXISTS idx_intent_head_start_at ON intent_head_start (at);
 COMMIT;

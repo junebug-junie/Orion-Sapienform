@@ -18,6 +18,11 @@ PictureAbsent = Literal[
     "refused_share_high",  # the model writes too many claims the code has to refuse
     "read_failed",
 ]
+NotForPrime = Literal[
+    "switch_off",
+    "group_not_stored",  # its group could not be written, so it would be in neither
+    "already_asked",  # one answer per thought: a second one would tell anyone who asks which group it was in
+]
 # The section Prime reads in place of YOUR LAST READING (orion/prime/thought.py).
 PICTURE_HEADER = "WHAT IS GOING ON, AS YOU LAST UNDERSTOOD IT"
 LAST_READING_HEADER = "YOUR LAST READING"  # the section it replaces
@@ -35,6 +40,11 @@ _CHECKED = {
     "thrown_out": "its check was thrown out, because that judge also passed claims that were wrong on purpose",
 }
 _VERDICT = {"not_supported": "the check did not find this in its evidence", "restatement": "the check says this only repeats its evidence"}
+
+
+def shown_claims(claims: Sequence[Mapping[str, Any]]) -> Sequence[Mapping[str, Any]]:
+    """The claims ``picture_text`` has room for."""
+    return claims[:CLAIMS_SHOWN]
 
 
 def ago(then: datetime, now: datetime) -> str:
@@ -73,7 +83,7 @@ def picture_text(*, created_at: datetime, claims: Sequence[Mapping[str, Any]], g
             f"({_CHECKED[grade_status]}).")
     if now - created_at > STALE_AFTER:
         head += " It is more than a day old: what happened since is not in it."
-    lines = [_claim_line(c, verdicts.get(c["claim_id"]) if grade_status == "graded" else None, now) for c in claims[:CLAIMS_SHOWN]]
+    lines = [_claim_line(c, verdicts.get(c["claim_id"]) if grade_status == "graded" else None, now) for c in shown_claims(claims)]
     if len(claims) > CLAIMS_SHOWN:
         lines.append(f"({len(claims) - CLAIMS_SHOWN} more claims are not shown here)")
     return "\n".join([head, *lines])

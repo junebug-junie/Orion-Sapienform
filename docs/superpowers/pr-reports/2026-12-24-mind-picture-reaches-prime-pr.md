@@ -1,0 +1,156 @@
+## Why this exists
+
+Orion keeps a standing picture of what is going on, with a source for every claim, and nothing in Orion reads it. Prime still starts each thought from one free-text line it wrote last time. And when Juniper writes, Orion first runs a whole Mind pass before starting on the answer: over the last 7 days the middle wait before the writer started was 62 s, and 137 s at p95. This builds the two missing links. Both are off.
+
+## The broader arc
+
+"Mind as Prime's faculty": Understanding, Expecting, Feeling and Intent feed one Prime instead of a separate Mind run. Design: `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`. This is its step 1b and step 2.
+
+## What came before
+
+- PR #5641 designed the shadow picture. This is what that shadow was for.
+- PR #5732 built its rules and prompt. The picture's text is made from those stored claims.
+- PR #5848 built the run that writes it. This adds its first readers.
+- PR #5886 let the picture cite the camera's on/off note. It is kept as it is.
+
+## Related tickets
+
+- The epic for Orion's lasting presence, which this design belongs to, is issue #5159. It stays open.
+
+## What this changes
+
+Nothing while both switches are off. Turned on:
+
+- **Prime reads the picture** in place of its last reading. At random, 3 of 10 thoughts do not get it, so we can see whether it changes what Prime picks.
+- **Each new picture is one event** in Orion's own history, and the events its claims cite count as used.
+- **A message from Juniper starts at once** from the picture and Prime's current concerns. If those are missing, old or slow, Mind runs as today and the row says why.
+
+## What this does not do
+
+- It does not turn anything on, and it does not remove or slow Mind's work between turns.
+- It cannot act while the attention winner's test is open, whatever the switches say.
+- It does not prove that the picture helps. That needs the comparison, after the test closes.
+- It opens no act for a picture run. The registry still lists that as owed.
+
+## Summary
+
+- New `orion/understanding/picture.py` (the words) and `app/understanding_picture.py` in orion-durable-runs (who gets them, the groups, the uses, three routes).
+- New `app/intent_head_start.py` in orion-thought, and one block in `stance_react.j2` that is empty without it.
+- New event kind `understanding_version`, in every place the design's table lists.
+- Two reports: `scripts/analysis/prime_picture_holdback.py` and `scripts/analysis/intent_head_start_timing.py`.
+
+## Outcome moved
+
+None yet, because it is off. The number step 2 must move is measured: Juniper's 79 messages of 2026-12-18 to 12-24, before the writer starts median 62.0 s and p95 137.3 s (n=73), to the finished reply median 371.2 s and p95 1169.7 s (n=72).
+
+## Can a changed stance reach the attention test? Yes
+
+The stance steers the reply. The first line of the reply is what Prime reads under TURNS THAT HANDED BACK TO YOU, and a promise in the reply can open a concern. Both change Prime's frame, and a concern can wake a thought. `check_attention_test_reads.py` compares section names, so it would not notice. That is why step 2 also stays on today's path while `config/attention_win_test.json` says open. The rule is kept in orion-durable-runs, the one image with that file. A file that cannot be read counts as open.
+
+## Architecture touched
+
+orion-durable-runs hands the picture out and is the only writer. orion-mind asks once per Prime thought. orion-thought asks once per turn of Juniper's, tells orion-mind while that turn has the card, and sends one row.
+
+### Choices the design left open
+
+- The group is drawn at random and not worked out from the thought's id, because Orion can read the id.
+- A thought without the picture reads YOUR LAST READING, as today. `last_reading` is still written.
+- The event says only how many claims there are and how many were let go. A claim in it would reach the thoughts the picture is held back from.
+- Uses: at most 3 a run, as for every organ, new claims first, only events that run was shown.
+- The head start is for Juniper's turns only, and needs a fresh Prime block too. Such a turn stores no `mind_runs` artifact and no work shape.
+- Freshness limit: 24 h. Refused-claims limit: 0.5, provisional. About 4 of the first 71 claims were refused, too few to set it from.
+- Explorers skip the new kind for now. Pictures stored before the migration never become events.
+
+## Files changed
+
+- `orion/understanding/picture.py`, `orion/schemas/understanding.py`: the text, the reasons, the shapes
+- `services/orion-durable-runs/app/{understanding_picture,understanding_graph,understanding_shadow,temporal_self_sources,admission_runtime,main,settings,run_acts}.py`: routes, groups, events, uses
+- `services/orion-mind/app/{prime_loop,main,settings}.py`, `orion/prime/thought.py`, `orion/mindloop/turns.py`: Prime's read, and yielding to a turn without a Mind run
+- `services/orion-thought/app/{intent_head_start,bus_listener,settings}.py`, `orion/cognition/prompts/stance_react.j2`: the head start
+- `orion/schemas/temporal_self.py`, `orion/temporal_self/{sources,arcs,catchup,now}.py`, `orion/sky_trail/{hops,blind}.py`, `orion/understanding/evidence.py`, `orion/substrate/integration_rung_load.py`, `services/orion-explorer/app/readers.py`, `config/rhythm/clocks.yaml`, `config/integration/organs.yaml`, `scripts/analysis/prime_catchup_backlog.sql`: the new kind
+- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_durable_runs.sql`: the writer's rights
+
+## Schema / bus / API changes
+
+- Added: kind `understanding_version`; `GET /understanding/picture`, `POST /understanding/prime-read`, `POST /understanding/intent-start` (orion-durable-runs); `POST /turns/live` (orion-mind); tables `prime_picture_arm`, `intent_head_start`; column `understanding_version.stored_at`.
+- Removed, renamed: none.
+- Compatibility: every reader must know the new kind before orion-durable-runs writes it. See "How to turn it on".
+
+## Env/config changes
+
+- orion-mind and orion-durable-runs: `UNDERSTANDING_REACHES_PRIME_ENABLED=false`
+- orion-durable-runs: `UNDERSTANDING_PRIME_HOLDBACK_FRACTION=0.3`, `UNDERSTANDING_REFUSED_SHARE_MAX=0.5`
+- orion-thought: `INTENT_HEAD_START_ENABLED=false`, `INTENT_HEAD_START_MAX_AGE_SEC=86400`, `INTENT_HEAD_START_TIMEOUT_SEC=1.0`. Its compose file passes the whole `.env`, so it has no line per key.
+- `.env_example` updated. Local `.env` synced with `--all-keys` for the three services: only these seven keys were added.
+
+## How to turn it on
+
+First, for both:
+
+1. The attention winner's test is closed (`"open": false`), and orion-durable-runs is rebuilt with that file.
+2. `manual_migration_understanding_reaches_prime_v1.sql` is applied. The step after a pull may do it by itself.
+3. The services that read events run this version before orion-durable-runs writes the new kind: orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer.
+
+**Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Decide the prompt-size leak below first.
+
+**Head start:** orion-cortex-exec, which has the stance prompt in its image, and orion-mind run this version. Then `INTENT_HEAD_START_ENABLED=true` in orion-thought, and restart it.
+
+By hand, any time after the migration: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
+
+**Off again:** set the switch to `false` and restart the same services. Rows and events that were written stay.
+
+## Tests run
+
+```text
+@@TESTS@@
+```
+
+The tests for "off" compare with the path from before the switch: Prime's frame is equal byte for byte with a settings object that has no such key, and the stance prompt is equal byte for byte with the template without the new block.
+
+## Evals run
+
+```text
+intent_head_start_timing.py --days 7: the baseline above (read-only).
+prime_picture_holdback.py: run in a test over real tables. There is no live data while it is off.
+No model was called.
+```
+
+## Docker/build/smoke checks
+
+```text
+No image was built and nothing was deployed.
+```
+
+## Review findings fixed
+
+- The migration could not be applied by the step after a pull, because it indexed an existing table.
+  - Fix: the index is gone. Evidence: a test runs the repo's own checker on the file.
+- Anyone who could reach the route could ask again for a known thought and learn its group.
+  - Fix: one answer per thought; a second gets `already_asked`, the same for both groups. Evidence: Postgres test.
+- The hold-back report skipped every concern whose stored key also names its family, which is most of them. It also counted claims Prime was not shown, and answers that came too late.
+  - Fix: it reads the key as Prime writes it, stores the concerns that were shown, and counts only thoughts that read the section. Evidence: a test over the real tables with a real key.
+- With the head start, Prime no longer yielded to Juniper, because it learns of her turn from the Mind run.
+  - Fix: `POST /turns/live` marks the turn, and the mark ends with the stance, or runs out. Evidence: tests on both sides.
+- The turn-on steps did not name orion-cortex-exec.
+  - Fix: named here, in `.env_example` and in the README.
+- The size of a prompt hints at the group.
+  - Not fixed: see the first risk.
+
+## Restart required
+
+Merging needs no restart: off is today's behavior. To carry the code live, these are rebuilt, in this order, each with Juniper's yes: orion-cortex-exec, orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, then orion-durable-runs.
+
+## Risks / concerns
+
+- Severity: medium, only when on. `llm_call_usage` is open to Orion and holds each prompt's size. With the picture a prompt is longer, so the sizes hint at the group.
+  - Mitigation: Juniper decides before the comparison: close `prompt_tokens` for Prime's routes for that time, or accept it. I did not take a right away from Orion.
+- Severity: low. The hold-back report needs 100 telling thoughts in each group. How long that takes is not known.
+  - Mitigation: it shows no share before then.
+- Severity: low, not verified on the running system: how much of the 62 s the head start saves, and whether replies stay as good without the Mind run.
+  - Mitigation: one row per message and the timing report. The head start is one switch.
+
+## PR link
+
+Not opened.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

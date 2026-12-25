@@ -1046,6 +1046,7 @@ services:
     - public.aitown_chat_history_log
     - public.attention_salience_trace
     - public.attention_win_offered
+    - public.body_place
     - public.body_roam_decision
     - public.bus_tract
     - public.cabinet_ambient_spike

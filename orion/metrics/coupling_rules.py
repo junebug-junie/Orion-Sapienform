@@ -86,7 +86,7 @@ def coupling_definitions() -> dict[str, str]:
             f"{', '.join(sorted(BIOMETRICS_DERIVED_BUS_CHANNELS))}, except those left out below. Mind: every other bus "
             f"channel, and the rows of {', '.join(k for k, side in COUNT_SOURCES.items() if side == 'mind')}. Names the bus catalog pools, such as orion:vision:reply:*, count as one "
             f"channel. World channels ({', '.join(k for k, side in COUNT_SOURCES.items() if side == 'world')}, "
-            f"{', '.join(LEVEL_CHANNELS)}) are on neither side, but they enter the copy merge and the shifted copies. A merged "
+            f"{', '.join(LEVEL_CHANNELS)}) are on neither side, without the vision_events of the body car's own view, but they enter the copy merge and the shifted copies. A merged "
             "copy takes the group of its alphabetically first member. "
             f"Left out, because they carry both body and mind messages: {', '.join(sorted(TWO_SIDED_BUS_CHANNELS))}. "
             f"A count channel must be nonzero in {MIN_PRESENCE:.0%} of its covered buckets; {BODY_CHANNEL_PREFIX}* and "

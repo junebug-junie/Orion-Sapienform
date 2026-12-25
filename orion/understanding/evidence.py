@@ -108,6 +108,8 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "choice_sitting",
     "camera_answer",  # the same: allow it as EvidenceRule("template", ("question", "answer")) once a live row was read
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
+    # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
+    "name_told", "name_correction",
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "reverie_chain", "expectation_verdict",  # retired
 })

@@ -983,6 +983,8 @@ exemptions:
   temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:letter_chore: "one moment of a fix picked from a daily letter (offered, refused, taken, review, nothing_to_fix, blocked, unclear, never_ran); event-driven, not a period loop"
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
+  temporal_kind:name_told: "a turn carried a camera's name for somebody to Orion, once per person and visit; it rides the turn, not its own period loop"
+  temporal_kind:name_correction: "Juniper said a camera's name was wrong, or took that back; event-driven, not a period loop"
   temporal_kind:camera_answer: "a camera answered a question Prime asked; it rides Prime's own thoughts, not its own period loop"
   temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
   temporal_kind:understanding_version: "one new version of the standing picture; it rides each mind.understanding run, which starts after a chat turn or, with none, at most every 6 h"

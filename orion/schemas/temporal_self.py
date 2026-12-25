@@ -259,6 +259,12 @@ TemporalSourceKind = Literal[
     # (orion/temporal_self/now.py HELD_FROM_READERS). ADDITIVE on TemporalNowItemV1: an older reader drops the item and logs temporal_now_item_dropped, so deploy the now's readers
     # (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes the first one.
     "choice_sitting",
+    # Recognize anyone (PR #5913), Juniper's yes of 2026-12-25. name_told: a turn carried a camera's name for somebody to Orion, once per
+    # person and visit. name_correction: Juniper said a camera's name was wrong; taken back, the same row says so (revised in place).
+    # Both hold private names. Experience only (no arc folds them), no magnitude: salience NULL.
+    # ADDITIVE on TemporalNowItemV1: deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before
+    # orion-durable-runs writes the first one.
+    "name_told", "name_correction",
     # What one still picture showed when Prime asked a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md): the
     # camera, the time of the picture, the question and the answer, "could not tell" included. orion-durable-runs inserts the row when
     # orion-mind sends the answer (source_table prime_look). Experience only, no magnitude: salience NULL. No row while

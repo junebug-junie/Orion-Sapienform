@@ -25,6 +25,7 @@ import math
 import re
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
+from zoneinfo import ZoneInfo
 
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
@@ -1787,6 +1788,63 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     )
 
 
+def _name_moment(at: datetime, tz_name: str) -> str:
+    return at.astimezone(ZoneInfo(tz_name)).strftime("%-I:%M %p on %B %-d").replace(" AM ", " am ").replace(" PM ", " pm ")
+
+
+def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """A turn carried a camera's name for somebody to Orion: one moment per person and visit, at the first such turn the
+    chronicle reads.
+
+    Told, not known: the name is in the brief that turn stored (cockpit_turn_sighting, stage situation: the ids in
+    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record names the model that replied
+    (harness_turn_trace, fcc_served_model). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
+    Time: the brief. Available: when the turn's record was stored. It never becomes a second row and is never rewritten: a later
+    correction is its own moment."""
+    from orion.situational.camera_words import HOW, PLACES
+
+    visit, name, seen = row.get("visit_id"), str(row.get("said_label") or "").strip(), as_utc(row.get("last_seen_at"))
+    if not visit or not name or seen is None or not row.get("belief_id") or as_utc(row.get("traced_at")) is None:
+        return None
+    # The id can be cited in public, so it holds no name and no hash of one (a list of names would undo it). A belief can be decided again
+    # as somebody else, so the turn is in it too.
+    return _event(
+        kind="name_told", table="cockpit_turn_sighting", ref=f"{row['belief_id']}:{row.get('correlation_id')}", at=row.get("told_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("correlation_id"), related_refs=[f"vision_visit_belief:{row['belief_id']}"],
+        label=clip(f"Orion was told a name: {name} {PLACES.get(row.get('stream_id'), 'at another camera')}, last seen "
+                   f"{_name_moment(seen, tz_name)} ({HOW.get(row.get('top_clue'), 'from a picture')})"),
+        privacy_class="juniper_chat",
+        payload={"belief_id": row["belief_id"], "visit_id": visit, "visit_kind": row.get("visit_kind"), "said_label": name, "stream_id": row.get("stream_id"),
+                 "last_seen_at": seen.isoformat(), "top_clue": row.get("top_clue"),
+                 "brief_row": f"cockpit_turn_sighting:{row.get('correlation_id')}#{row.get('seq')}",
+                 "available_at": as_utc(row.get("traced_at")).isoformat()})
+
+
+def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """Juniper said a camera's name for somebody was wrong (vision_name_correction). Time: when she said it.
+
+    It says Orion was told that name only when the name_told moment is there (told_event_id): was_told on the row means the name could
+    have reached Orion. An empty true_label (a stranger, or a name Orion may not read) is "somebody else": it names only the wrong name. Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words (_REVISED)."""
+    from orion.situational.camera_words import PLACES
+
+    said, seen, at = str(row.get("said_label") or "").strip(), as_utc(row.get("seen_at")), as_utc(row.get("corrected_at"))
+    if not said or seen is None or at is None:
+        return None
+    told, back, true = row.get("told_event_id"), as_utc(row.get("withdrawn_at")), str(row.get("true_label") or "").strip()
+    what = "a name Orion was told" if told else "a name the cameras gave"
+    took = f"at {_name_moment(seen, tz_name)} {PLACES.get(row.get('stream_id'), 'at another camera')} the cameras took somebody for {said}"
+    label = (f"Juniper took back a correction of {what}: {took}" if back
+             else f"Juniper said {what} was wrong: {took}. She said it was {true or 'somebody else'}")
+    return _event(
+        kind="name_correction", table="vision_name_correction", ref=row.get("correction_id"), at=at, tz_name=tz_name,
+        subject_ref=None, related_refs=[told] if told else [], label=clip(label), privacy_class="juniper_chat",
+        # The visit's keys are None for a body match: it has no belief row.
+        payload={"correction_id": row.get("correction_id"), "belief_id": row.get("belief_id"), "visit_id": row.get("visit_id"),
+                 "visit_kind": row.get("visit_kind"), "said_label": said, "true_label": true or None, "stream_id": row.get("stream_id"),
+                 "seen_at": seen.isoformat(), "told_event_id": told, "withdrawn_at": back.isoformat() if back else None,
+                 "available_at": (back or at).isoformat()})
+
+
 GOAL_VERDICT_WORDS = {"completed": "an act of mine landed", "failed": "none of my acts landed",
                       "void": "no verdict, Juniper is rarely there at that hour"}
 
@@ -2743,6 +2801,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
     "expectation_result": expectation_result,
+    "name_told": name_told,
+    "name_correction": name_correction,
     "understanding_version": understanding_version,
 }
 
@@ -2761,6 +2821,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                   "name_told", "name_correction",
                                    "camera_answer", "understanding_version"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
@@ -2768,6 +2829,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "pr
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice", "mind_expectation_result",
+                                    "cockpit_turn_sighting", "vision_name_correction",
                                     "prime_look", "understanding_version"})
 
 

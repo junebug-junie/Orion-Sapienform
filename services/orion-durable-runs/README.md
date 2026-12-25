@@ -1429,6 +1429,23 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
   The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
   `camera_answer` (Prime can look, ships off) is kept from curiosity for the same reason and is lifted with it.
+- **A name Orion was told, and a name that was wrong** (`name_told`, `name_correction`; needs PR #5913's tables). `name_told`: one moment per
+  person and visit, at the first turn of any kind the chronicle reads that carried a camera's name for them. Proof: the name and its ids are in that turn's stored brief
+  (`cockpit_turn_sighting`, stage `situation`, `raw.diagnostics.face_names_told`), and its `harness_turn_trace` row names the model that replied (`fcc_served_model`). Steps prove nothing: the tool's own start-up can write five.
+  A resumed attempt (`session_continuation.reason` = `resumed_after_*`) never counts: its new brief is stored but not sent to the model.
+  Most kinds of turn never resume and store no reason. Hub marks a turn that may (`raw.may_resume` on its `ingress` row); if that turn's record has a model and no reason, there is no moment, and `no_reason` counts it. Either the stamp was lost, or the harness could not plan the session and sent the whole prompt after all (its log says `fcc_session_resume_plan_failed`); then a true telling is missed, not made up.
+  The moment's id is the belief and the turn, never a name or a hash of one.
+  "No camera named anybody" or "the proof never came"? Six hours after a turn began, a brief that named somebody is counted in the log line `temporal_self_named_briefs named= proven= no_record= no_model= resumed= no_reason=`:
+  a warning when one had no proof. `proven` means a model read the brief, not that a moment was stored. A pass that is retried after an error logs its briefs again. No line: no brief named anybody, or the read waits for its grant (`temporal_self_source_waits_for_grant`, once per start).
+  Is the running service able to read names? Its log says `temporal_self_source_reading kind=name_told` once, at the first pass that read them. An old image, a missing table or a missing grant never gives that line.
+  A name with no turn, or cut from a full brief, is no moment. Nor is one told by the older chat path in orion-cortex-exec, which stores no brief.
+  To see on a real database that both would be stored, before any camera may say a name: `/mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-durable-runs/scripts/rehearse_name_moment.py`
+  (made-up rows, read and stored as `orion_durable_runs`, in one transaction that is always rolled back).
+  `name_correction`: Juniper said the name was wrong (`vision_name_correction`, `was_told`). It links the `name_told` moment when there is one, and only
+  then says Orion was told. When she takes it back, the same row says so and the old words go to `payload.supersedes`; `name_told` is never rewritten.
+  A name whose belief is silent (`shadow`) is never said, so a name that was withheld has no moment. "Somebody else" (empty `true_label`) names only the wrong name and
+  still links. Keys: `belief_id`, `visit_id`, `visit_kind` on both (null for a body match, which has no belief), `correction_id` on the second.
+  A correction stored while the telling turn still ran has no link until she takes it back. `now.HELD_FROM_READERS` keeps both out of `organ=curiosity` while that trial runs, and out of `organ=play` for good: a guest can be the one playing.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no

@@ -4097,7 +4097,7 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
   row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
 - **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
-  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built.
+  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built or that no row shows. A join is built only when its query (`PROOFS` in `orion/integration/mind_map.py`) reads a stored row that shows it. One proof belongs to one join.
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
@@ -4107,11 +4107,11 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 | Route (`scripts/mind_view_routes.py`) | Gives |
 |---|---|
 | `GET /api/mind-view/map` | the map |
-| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, the rows that show it. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
+| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, how many rows of all show it, or why they could not be read. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
 | `GET /api/mind-view/part/{part}` | the newest rows of one part |
 | `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
 | `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
-| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many steps of the newest 500 stored stretches are not on the map. Null until worked out after a restart |
+| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many of all steps stored in 24 hours are not on the map, by service and channel, with when each was first seen. Null until worked out after a restart |
 
 ### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
 

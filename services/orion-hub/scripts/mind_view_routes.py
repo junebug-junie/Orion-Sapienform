@@ -41,7 +41,6 @@ DAYS = 28
 BASELINE_TTL_SEC = 3600.0  # 28-day gaps, delays and cites move slowly
 COVERAGE_TTL_SEC = 3600.0  # 18.5 s in one cold run: never on a page load
 RETRY_SEC = 60.0  # a slow read that failed waits this long, so an open page cannot hammer a struggling database
-TRACTS = 500  # newest stored paths that are placed on the map each hour, to notice steps that stop landing in a box
 MAX_LIGHTS = 20000
 ORDER_NOTE = "order of arrival, not cause"
 READ_MS, COVERAGE_MS = 15_000, 60_000  # a hung read must not hold one of Hub's worker threads
@@ -52,6 +51,8 @@ SCAN_CHUNK, SCAN_MAX_IDS, SCAN_SEC = 400, 12_000, 6.0
 def _rows(sql: str, params: Mapping[str, Any], timeout_ms: int = READ_MS) -> list[dict[str, Any]]:
     return _atlas_rows(sql, params, timeout_ms=timeout_ms)
 
+
+NOTES = "_prime_notes"  # beside the feeds in the baselines: a name no feed can have
 
 # --------------------------------------------------------------------------- slow facts, kept for an hour
 
@@ -115,6 +116,18 @@ def _safe(sql: str, params: Mapping[str, Any]) -> Optional[list[dict[str, Any]]]
         return None
 
 
+def _unreadable(tables: Iterable[str]) -> dict[str, str]:
+    """table -> why this database login cannot read it, asked of the live database. A table that is fine is left out."""
+    got = _safe(
+        """
+        SELECT t AS name, to_regclass('public.' || t) IS NOT NULL AS there,
+               coalesce(has_table_privilege(to_regclass('public.' || t)::oid, 'SELECT'), false) AS may
+        FROM unnest(CAST(:tables AS text[])) AS t
+        """, {"tables": sorted(set(tables))})
+    return {str(r["name"]): f"table {r['name']} is not in this database" if not r["there"] else f"Hub's login may not read {r['name']}"
+            for r in got or [] if not (r["there"] and r["may"])}
+
+
 def _baselines() -> dict[str, dict[str, Any]]:
     """feed key -> rows in 28 days, the 99th percentile gap and delay (seconds), cites by organ, and how often Prime's
     catch-up showed the kind. A table that could not be read is ``{"failed": True}``."""
@@ -165,33 +178,46 @@ def _baselines() -> dict[str, dict[str, Any]]:
         """, {"days": DAYS}):
         if str(r["key"]) in out:
             out[str(r["key"])]["shown"] = {"n": int(r["n"]), "last": float(r["last"])}
+    # How many notes that list was read from. A list that stops being written, or changes its form, then shows here.
+    notes = _rows(
+        """
+        SELECT count(*) AS acts, count(*) FILTER (WHERE outcome_note LIKE '%shown_episodes:%') AS marked,
+               count(*) FILTER (WHERE outcome_note ~ 'shown_episodes: [a-z_]+:') AS parsed
+        FROM grammar_acts WHERE actor = 'prime' AND opened_at > now() - make_interval(days => :days)
+        """, {"days": DAYS})
+    if notes:
+        out[NOTES] = {k: int(notes[0][k]) for k in ("acts", "marked", "parsed")}
     return out
 
 
 def _proofs() -> dict[str, dict[str, Any]]:
-    """"from>to" -> rows that show a built join in 28 days, and the newest. n is None when the read failed."""
+    """"from>to" -> of how many rows how many show a built join in 28 days, and the newest. n is None when the read failed, with why."""
     m = mm.load_map()
     out: dict[str, dict[str, Any]] = {}
     for a, b, _what, state, *proof in m.raw.get("joins") or []:
         if state != mm.BUILT:
             continue
-        sql = mm.PROOFS[proof[0]][1]
+        sql = mm.PROOFS[proof[0]][2]
         params = {"days": DAYS, "kinds": [f.key for f in m.feeds if f.part == a and f.kind],
                   "organs": list((m.parts.get(b) or {}).get("organs") or [])}
         got = _safe(sql, {k: v for k, v in params.items() if f":{k}" in sql})
-        out[f"{a}>{b}"] = {"n": int(got[0]["n"]), "last": sky._epoch(got[0]["last"])} if got else {"n": None, "last": None}
+        out[f"{a}>{b}"] = ({"n": int(got[0]["n"]), "total": int(got[0]["total"]), "last": sky._epoch(got[0]["last"])} if got else
+                           {"n": None, "total": None, "last": None,
+                            "why": "; ".join(_unreadable(mm.proof_tables(proof[0])).values()) or "the read failed; Hub's log has the reason"})
     return out
 
 
 def _paths_on_map() -> dict[str, Any]:
-    """Where the steps of the newest stored paths land. A rising "not on the map" means that the map fell behind the bus."""
-    segments = _rows("""SELECT extract(epoch FROM segment_started_at) AS start, extract(epoch FROM ended_at) AS "end", steps, step_count,
-                        truncated, closed_by FROM bus_tract ORDER BY segment_started_at DESC LIMIT :n""", {"n": TRACTS})
-    for s in segments:
-        s["steps"] = _json(s.get("steps"), [])
-    got = mm.shape_replay(mm.load_map(), segments[::-1])
-    return {"paths": len(segments), "since": float(segments[-1]["start"]) if segments else None, "counts": got["counts"],
-            "unmapped": got["unmapped"]}
+    """Where every step stored in 24 hours lands: all of them, so a service that speaks once an hour counts too. A rising "not on the
+    map" means that the map fell behind the bus. Nothing keeps this number: it can be worked out again for as long as the paths are kept."""
+    pairs = _rows("""SELECT s->>'organ' AS organ, s->>'channel' AS channel, count(*) AS n, extract(epoch FROM min(segment_started_at)) AS first
+                     FROM bus_tract, jsonb_array_elements(CASE WHEN jsonb_typeof(steps) = 'array' THEN steps ELSE '[]'::jsonb END) AS s
+                     WHERE segment_started_at > now() - interval '24 hours' GROUP BY 1, 2""", {}, COVERAGE_MS)
+    whole = _rows("""SELECT count(*) AS paths, coalesce(sum(step_count), 0) AS steps FROM bus_tract
+                     WHERE segment_started_at > now() - interval '24 hours'""", {}, COVERAGE_MS)[0]
+    got = mm.census(mm.load_map(), pairs)
+    got["counts"]["missing"] = max(0, int(whole["steps"]) - got["counts"]["stored"])
+    return {"paths": int(whole["paths"]), **got}
 
 
 def _coverage() -> dict[str, Any]:
@@ -276,7 +302,8 @@ def _writers_seen(now: float) -> tuple[dict[str, float], Optional[str]]:
 
 def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]], newest: Mapping[str, tuple],
                 base: Optional[Mapping[str, Mapping[str, Any]]], seen: Mapping[str, float], graph_error: Optional[str],
-                failed: Iterable[str] = (), joins: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+                failed: Iterable[str] = (), joins: Optional[Mapping[str, Any]] = None,
+                unreadable: Optional[Mapping[str, str]] = None) -> dict[str, Any]:
     """``base`` None: the slow facts are not worked out yet. ``failed``: tables that could not be read just now."""
     failed = {*failed, *(k for k, b in (base or {}).items() if b.get("failed"))}
     feeds: dict[str, dict[str, Any]] = {}
@@ -297,13 +324,14 @@ def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]],
                         "cites_28d": sums, "lights": list(lights.get(f.key, ())),
                         # Why a feed was not read: "failed" (the read broke) or "waiting" (the slow facts come after a restart).
                         "not_read": "failed" if f.key in failed else "waiting" if base is None else None,
+                        "why_not": (unreadable or {}).get(f.table) if f.key in failed else None,
                         # Two different facts. What the code of this image lists, and what Prime's own acts say was shown.
                         "prime_lists": "some rows" if f.kind == SPLIT_KIND else "each row" if f.kind in EPISODE_KINDS else None,
                         "prime_shown_28d": b["shown"]}
     direct = {f.part for f in m.feeds if f.kind is None and any(s != f.writer for s in m.readers.get(f.table, ()))}
     direct |= {f.part for f in m.feeds if feeds[f.key]["prime_shown_28d"]}
     has_feed = {f.part for f in m.feeds}
-    return {"as_of": now, "feeds": feeds, "bus_error": graph_error, "joins": joins,
+    return {"as_of": now, "feeds": feeds, "bus_error": graph_error, "joins": joins, "prime_notes": (base or {}).get(NOTES),
             # No service is declared to read it, and nothing cited its rows. It cannot say "nobody reads this".
             "in_shadow": [] if base is None else sorted(p for p in has_feed if p not in direct and not cited.get(p))}
 
@@ -319,8 +347,9 @@ def state(hours: int = Query(default=12, ge=1, le=24)) -> dict[str, Any]:
     seen, graph_error = _writers_seen(now)
     failed: set[str] = set()
     lights = _lights(hours, failed)
-    out = shape_state(mm.load_map(), now=now, lights=lights, newest=_newest(failed), base=BASELINES.peek(), seen=seen,
-                      graph_error=graph_error, failed=failed, joins=JOINS.peek())
+    newest = _newest(failed)
+    out = shape_state(mm.load_map(), now=now, lights=lights, newest=newest, base=BASELINES.peek(), seen=seen, graph_error=graph_error,
+                      failed=failed, joins=JOINS.peek(), unreadable=_unreadable(failed) if failed else None)
     return {**out, "hours": hours, "baselines_as_of": BASELINES.as_of, "baselines_error": BASELINES.error}
 
 

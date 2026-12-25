@@ -16,6 +16,8 @@
   };
   const ORDER = ['running', 'quiet', 'writer_not_seen', 'not_known', 'not_read', 'rare', 'never', 'retired'];
 
+  const MIN_ROWS = 30; // the same number as in orion/integration/mind_map.py
+
   function ago(sec) {
     if (sec == null || !isFinite(sec)) return 'never';
     sec = Math.max(0, sec);
@@ -48,7 +50,8 @@
   // Why a feed has its status. `stores` counts the kinds of row its writer keeps: one service keeps every row of the now,
   // so its sighting says nothing about the organ behind one kind.
   function why(f, now, stores) {
-    if (f.not_read === 'failed') return 'Its rows could not be read. Hub\'s log has the reason.';
+    if (f.not_read === 'failed') return f.why_not ? 'Its rows could not be read: ' + f.why_not + '.' : 'Its rows could not be read. Hub\'s log has the reason.';
+    if (f.status === 'rare' && f.rows_28d < MIN_ROWS) return STATUS.rare.says + ' Below ' + MIN_ROWS + ' rows in 28 days there is no "usual", so a kind near that number can change its word from day to day.';
     const says = STATUS[f.status].says, many = stores > 1 ? ' It stores ' + stores + ' kinds of row, so this says nothing about ' + (f.organ ? 'the organ itself.' : 'this one.') : '';
     if (f.status === 'quiet' && f.writer) return says + ' ' + f.writer + ', which stores it, was on the bus ' + ago(now - f.writer_last) + ' ago.' + many;
     if (f.status === 'writer_not_seen' && f.writer) return says + (stores > 1 ? ' That is ' + f.writer + ', and it stores ' + stores + ' kinds: one fault, not ' + stores + '.' : ' That is ' + f.writer + '.');
@@ -70,12 +73,15 @@
 
   // How an arrow is drawn, and what is said about it. `seen` is {n, last} from the rows, null before it is read.
   function joinState(j, seen, now) {
-    if (j.state === 'not_built') return { solid: false, says: 'not built' };
-    if (j.state === 'unproven') return { solid: false, says: 'no row shows it' };
-    if (!seen) return { solid: true, says: 'built, its rows are not read yet' };
-    if (seen.n == null) return { solid: false, says: 'built, its rows could not be read' };
-    if (!seen.n) return { solid: false, says: 'built, and no row showed it in 28 days' };
-    return { solid: true, says: seen.n.toLocaleString() + ' ' + j.proof + ' in 28 days, newest ' + ago(now - seen.last) + ' ago' };
+    // `built`: the code is there and the rows were read. An arrow whose rows could not be read has shown nothing, whatever the map says.
+    if (j.state === 'not_built') return { solid: false, built: false, says: 'not built' };
+    if (j.state === 'unproven') return { solid: false, built: false, says: 'no row shows it' };
+    if (!seen) return { solid: false, built: false, says: 'its rows are not read yet' };
+    if (seen.n == null) return { solid: false, built: false, says: 'no row shows it: ' + (seen.why || 'its rows could not be read') };
+    const of = ' of ' + seen.total.toLocaleString() + ' ' + j.proof[0] + ' in 28 days ' + j.proof[1];
+    if (!seen.n) return { solid: false, built: true, says: 'built, and 0' + of };
+    const all = seen.n / seen.total >= 0.99 ? '. ' + (seen.n === seen.total ? 'Every' : 'Nearly every') + ' row does. That is how the row is written: it shows that this arrives, not that it changes anything' : '';
+    return { solid: true, built: true, says: seen.n.toLocaleString() + of + ', newest ' + ago(now - seen.last) + ' ago' + all };
   }
 
   function hash01(s, salt) {
@@ -162,11 +168,17 @@
     return shown ? '' : 'No exchange with a stored path matches in this window.';
   }
 
+  // How many of Prime's notes the "shown" counts were read from. '' when that was not read.
+  function notesText(n) {
+    if (!n) return '';
+    return ' Counted from ' + n.parsed + ' of ' + n.acts + " acts of Prime: the ones whose note lists what was shown." + (n.marked > n.parsed ? ' ' + (n.marked - n.parsed) + ' more have a list that could not be read.' : '');
+  }
+
   // #replay/<id> and #part/<name>: a view that can be sent as a link.
   function parseHash(hash) {
     let h; try { h = decodeURIComponent(String(hash || '').replace(/^#/, '')); } catch (_e) { return null; } // a broken link opens the plain view
     const m = /^(replay|part)\/(.+)$/.exec(h);
     return m ? { view: m[1], id: m[2] } : null;
   }
-  return { STATUS, ORDER, DARK, ago, span, tally, boxTally, why, storeFault, lastRow, joinState, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, parseHash, hash01 };
+  return { STATUS, ORDER, DARK, ago, span, tally, boxTally, why, storeFault, lastRow, joinState, placeLights, schedule, beatAt, whereAt, litSoFar, holeText, countText, costText, listNote, notesText, parseHash, hash01 };
 });

@@ -185,21 +185,32 @@ def test_each_built_join_is_counted_from_rows_and_a_failed_read_is_not_zero(monk
         asked[sql] = params
         if "parent_act_id" in sql:
             raise mr.HTTPException(503, "x")
-        return [{"n": 3, "last": T}]
+        if "to_regclass" in sql:
+            return [{"name": n, "there": n != "grammar_acts", "may": False} for n in params["tables"]]
+        return [{"n": 3, "total": 9, "last": T}]
     monkeypatch.setattr(mr, "_rows", rows)
     got = mr._proofs()
     built = {f"{j[0]}>{j[1]}" for j in mm.load_map().raw["joins"] if j[3] == "built"}
-    assert set(got) == built and got["prime>acting"] == {"n": None, "last": None} and got["t10>acting"] == {"n": 3, "last": NOW}
-    cited = asked[mm.PROOFS["cited"][1]]
+    assert set(got) == built and got["t10>acting"] == {"n": 3, "total": 9, "last": NOW}
+    assert got["prime>acting"] == {"n": None, "total": None, "last": None, "why": "table grammar_acts is not in this database"}
+    cited = asked[mm.PROOFS["place_row_cited_by_organ"][2]]
     assert "presence_transition" in cited["kinds"] and "curiosity" in cited["organs"]
 
 
 def test_steps_that_stop_landing_in_a_box_are_counted(monkeypatch):
-    step = {"offset_ms": 0, "channel": "orion:new:thing", "organ": "stranger"}
-    monkeypatch.setattr(mr, "_rows", lambda sql, params, *_a: [
-        {"start": 9.0, "end": 10.0, "steps": [step], "step_count": 1, "truncated": False, "closed_by": "idle"}])
+    monkeypatch.setattr(mr, "_rows", lambda sql, params, *_a: [{"paths": 7, "steps": 12}] if "sum(step_count)" in sql else [
+        {"organ": "stranger", "channel": "orion:new:thing", "n": 1, "first": 9.0}])
     got = mr._paths_on_map()
-    assert got["counts"]["unmapped"] == 1 and got["unmapped"] == [{"what": "stranger on orion:new:thing", "n": 1}]
+    assert (got["paths"], got["counts"]["unmapped"], got["counts"]["missing"]) == (7, 1, 11)
+    assert got["unmapped"] == [{"what": "stranger on orion:new:thing", "n": 1, "first": 9.0}]
+
+
+def test_a_feed_that_cannot_be_read_says_why_and_the_notes_are_counted():
+    base = {mr.NOTES: {"acts": 782, "marked": 234, "parsed": 230}}
+    out = mr.shape_state(mm.load_map(), now=NOW, lights={}, seen={}, newest={}, base=base, graph_error=None, failed={"mind_expectation"},
+                         unreadable={"mind_expectation": "table mind_expectation is not in this database"})
+    assert out["feeds"]["mind_expectation"]["why_not"] == "table mind_expectation is not in this database"
+    assert out["feeds"]["person_fact"]["why_not"] is None and out["prime_notes"]["parsed"] == 230
 
 
 def test_the_now_allows_for_rows_that_arrive_late(monkeypatch):
@@ -208,6 +219,8 @@ def test_the_now_allows_for_rows_that_arrive_late(monkeypatch):
 
     def rows(sql, _params):
         asked.append(sql)
+        if "outcome_note ~" in sql:
+            return []
         return [{"n": 100, "gap": 40.0, "delay": 600.0}] if "GROUP BY" not in sql.replace("WITHIN GROUP", "") else []
 
     monkeypatch.setattr(mr, "_rows", rows)
@@ -269,7 +282,8 @@ def test_the_list_is_whole_or_says_how_far_back_it_goes(client, monkeypatch):
 
 def test_every_read_has_a_time_limit(monkeypatch):
     asked = []
-    monkeypatch.setattr(mr, "_atlas_rows", lambda sql, params, timeout_ms=None: asked.append(timeout_ms) or [])
+    monkeypatch.setattr(mr, "_atlas_rows", lambda sql, params, timeout_ms=None: asked.append(timeout_ms) or (
+        [{"paths": 0, "steps": 0}] if "sum(step_count)" in sql else []))
     mr._rows("SELECT 1", {})
     mr._coverage()
-    assert asked == [mr.READ_MS, mr.READ_MS, mr.COVERAGE_MS]
+    assert asked == [mr.READ_MS, mr.COVERAGE_MS, mr.COVERAGE_MS, mr.COVERAGE_MS]

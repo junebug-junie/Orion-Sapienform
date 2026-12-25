@@ -76,14 +76,14 @@ def test_a_retired_kind_must_be_real_and_dated(repo):
 
 def test_a_join_to_nowhere_fails_and_a_turn_step_is_a_place(repo):
     assert ["prime", "t3", "a head start", "not_built"] in repo["raw"]["joins"]
-    repo["raw"]["joins"].append(["prime", "t99", "x", "built", "cited"])
+    repo["raw"]["joins"].append(["prime", "t99", "x", "not_built"])
     assert errs(repo) == [f"join prime -> t99 in {mm.MAP} names 't99', which is no part and no step."]
 
 
 @pytest.mark.parametrize("join, says", [
     (["replicants", "sleep", "x", "built"], "names no proof"),
     (["replicants", "sleep", "x", "built", "no_such_query"], "names no proof"),
-    (["replicants", "sleep", "x", "not_built", "cited"], "does not say built"),
+    (["replicants", "sleep", "x", "not_built", "no_such_proof"], "does not say built"),
     (["replicants", "sleep", "x", "maybe"], "must be [from, to"),
 ])
 def test_a_join_is_built_only_with_a_query_that_can_find_its_row(repo, join, says):
@@ -96,7 +96,7 @@ def test_what_orion_disputed_is_not_drawn_as_built(repo):
     state = {(j[0], j[1]): j[3:] for j in repo["raw"]["joins"]}
     assert state[("sleep", "people")] == state[("sleep", "habits")] == ["not_built"] and state[("sleep", "self")] == ["unproven"]
     assert state[("prime", "acting")] == ["built", "act_with_prime_parent"]
-    assert "parent_act_id" in mm.PROOFS["act_with_prime_parent"][1]
+    assert "parent_act_id" in mm.PROOFS["act_with_prime_parent"][2]
 
 
 def test_every_table_the_view_reads_is_one_hub_may_read(repo):
@@ -195,3 +195,29 @@ def test_a_path_over_the_cap_is_cut_just_before_its_last_step():
     out = mm.shape_replay(mm.load_map(REPO), [{"start": 0.0, "end": 9.0, "truncated": True, "step_count": 50, "steps": steps}], max_steps=4)
     assert [b.get("hole") or b["target"] for b in out["beats"]] == ["t6", "cut", "t10"]
     assert out["beats"][1]["missing"] == 46
+
+
+def test_one_proof_belongs_to_one_join(repo):
+    """Orion's second review of PR #5931: a proof that fits any join lets any join say built."""
+    repo["raw"]["joins"].append(["replicants", "sleep", "x", "built", "reply_is_act"])
+    assert any("proof 'reply_is_act' is in 2 places" in e for e in errs(repo))
+
+
+def test_a_proof_reads_named_fields_and_counts_against_all_rows():
+    for name, (things, does, sql) in mm.PROOFS.items():
+        assert things and does and "AS total" in sql and " AS n" in sql and "AS last" in sql, name
+        assert "payload_json::text" not in sql and "LIKE" not in sql, name
+    # A turn that raised a thought always has some attention row. Only the picked thought's own id shows that this one was picked.
+    assert "w.attended_id = s.loop_id" in mm.PROOFS["raised_thought_was_picked"][2]
+    assert mm.proof_tables("raised_thought_was_picked") == ["attention_salience_trace", "substrate_attention_schema", "temporal_self_event"]
+
+
+def test_the_census_counts_a_service_that_speaks_once():
+    got = mm.census(mm.load_map(), [{"organ": "orion-hub", "channel": "orion:chat:history", "n": 900, "first": 1.0},
+                                    {"organ": "stranger", "channel": "orion:new:thing", "n": 1, "first": 5.0}])
+    assert got["counts"]["stored"] == 901 and got["counts"]["placed"] == 900 and got["services"] == 2
+    assert got["unmapped"] == [{"what": "stranger on orion:new:thing", "n": 1, "first": 5.0}]
+
+
+def test_a_program_name_after_a_colon_is_still_its_service():
+    assert mm.place(mm.load_map(), "orion:gpu_pool:actuate:request", "orion-mesh-guardian:gpu-watch")[0] == mm.SHARED

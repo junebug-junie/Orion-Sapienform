@@ -114,6 +114,7 @@ parts:
     pos: [0.2, 2.0, 0]
     size: [2.4, 1.2, 1.6]
     kinds: [attention_row]
+    note: A light is one pick of attention. Many picks end with a choice to say nothing about it.
 
   between:
     title: Thoughts, between everything on this level
@@ -133,7 +134,7 @@ parts:
     size: [2.8, 1.2, 1.6]
     organs: [reverie, painting, dream, curiosity, reading, camera, body, prediction, metacognition, memory, play, exploration, physical_body, rhythm]
     channels: ["orion:reverie:visual", "orion:reading:lifecycle", "orion:metacog:trace", "orion:metacog:sql-write", "orion:equilibrium:metacog:trigger", "orion:journal"]
-    services: [dream, curiosity-peer, retro, embodiment, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
+    services: [dream, curiosity-peer, retro, embodiment, body-runtime, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
 
   replicants:
     title: Replicants
@@ -181,7 +182,7 @@ parts:
     pos: [-4.2, -4.8, 2.8]
     size: [2.8, 1.2, 1.6]
     kinds: [presence_transition, office_session, room_arrival]
-    note: The lights show who is here. The weather and the time reach this part from Sensors.
+    note: A light is a change of presence, a sitting at the laptop or an arrival. Most changes of presence name nobody, because the camera did not confirm who it was. The weather and the time reach this part from Sensors.
 
   people:
     title: Other people
@@ -192,6 +193,7 @@ parts:
     tables:
       person_fact: {at: created_at}
       person_link: {at: created_at}
+    note: A light is a fact that was told or written down about a person, or a camera name that was tied to a person. A fact is not a sighting.
     services: [social-memory, social-room-bridge]
 
   self:
@@ -224,11 +226,12 @@ parts:
       orion_biometrics_cluster: {at: observed_at}
       # hour_ts holds forecast hours in the future, so it cannot say when a reading arrived.
       prediction_weather_hourly: {at: fetched_at}
-    services: [biometrics, hardware-watch, office-env, energy, zwave, vision-retina, vision-edge, vision-frame-router]
+    services: [biometrics, cocreation-signals, hardware-watch, office-env, energy, zwave, vision-retina, vision-edge, vision-frame-router]
 
 # from, to, what passes, state, and for a built join the proof. "from" and "to" are parts or steps of the turn.
 #   built       a stored row can show the crossing. The fifth entry names the query (PROOFS in orion/integration/mind_map.py). The page
-#               runs it and prints the count, so a built join with no row in 28 days says so.
+#               runs it and prints how many rows of all show it, so a built join with no row in 28 days says so. When the query
+#               cannot be read, the arrow is drawn as unproven and says why. One proof belongs to one join.
 #   unproven    code is said to carry it, and no stored row shows it.
 #   not_built   nothing carries it.
 joins:
@@ -241,13 +244,13 @@ joins:
   - [prime, understanding, what I care about, not_built]
   - [understanding, prime, what it means, not_built]
   - [prime, t3, a head start, not_built]
-  - [prime, acting, what it set out to do, built, act_with_prime_parent]
+  - [prime, acting, work it ordered or asked for, built, act_with_prime_parent]
   - [acting, now, what came of it, built, outcome_names_act]
   - [acting, expecting, outcomes to check, built, guess_about_act]
   - [understanding, expecting, claims to test, built, claim_became_guess]
   - [expecting, understanding, being wrong corrects the picture, built, miss_was_answered]
   - [t10, acting, a reply is an act, built, reply_is_act]
-  - [attention, thought, picks one, built, winner_was_raised]
+  - [attention, thought, picks one, built, raised_thought_was_picked]
   - [thought, understanding, shapes the picture, not_built]
   - [thought, between, reaches everyone, unproven]
   - [between, attention, reactions rise, not_built]
@@ -261,7 +264,7 @@ joins:
   - [sleep, people, kept, not_built]
   - [sleep, self, kept, unproven]
   - [sleep, habits, kept, not_built]
-  - [place, organs, who is around, built, cited]
+  - [place, organs, who is around, built, place_row_cited_by_organ]
 
 # Machinery that serves many parts. A step on one of these lights no box, and the replay counts it.
 shared:
@@ -275,6 +278,7 @@ shared:
     thought: Runs the thought step of a turn and also reverie. The channel tells them apart.
     sql-writer: Stores rows for every part.
     vector-host: Stores embeddings for every part.
+    chat-memory: Asks for the embeddings of chat turns, which recall reads later.
     vector-writer: Stores embeddings for every part.
     state-service: Answers state reads for every part.
     substrate-runtime: Folds signals for many parts.

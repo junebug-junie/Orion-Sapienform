@@ -118,7 +118,7 @@ function build() {
 const seenOf = (j) => (state && state.joins ? state.joins[j.from + '>' + j.to] || { n: null } : null);
 const sayJoin = (j) => core.joinState(j, seenOf(j), state ? state.as_of : 0);
 function drawJoins() { // solid only while a stored row of the last 28 days shows it
-  for (const j of joinLines) { const m = j.line.material; j.solid = sayJoin(j).solid; m.color.set(j.solid ? '#6f9ee8' : j.built ? '#8790b8' : CORAL); m.dashSize = 0.2; m.gapSize = j.solid ? 0 : 0.2; }
+  for (const j of joinLines) { const m = j.line.material, s = sayJoin(j); j.solid = s.solid; m.color.set(s.solid ? '#6f9ee8' : s.built ? '#8790b8' : CORAL); m.dashSize = 0.2; m.gapSize = j.solid ? 0 : 0.2; }
 }
 
 // ---------------------------------------------------------------- rows as lights
@@ -353,8 +353,8 @@ async function openPart(id) {
     const shownRows = feedsOf(p).filter((f) => f.prime_shown_28d), listed = feedsOf(p).filter((f) => f.prime_lists && !f.prime_shown_28d && !f.retired);
     out.push(el('h3', null, 'Who uses it'));
     if (used.length) out.push(el('p', null, 'Cited in 28 days by ' + used.map(([o, n]) => nice(o) + ' ' + n).join(', ') + '.'));
-    if (shownRows.length) out.push(el('p', null, "Shown to Prime's catch-up in 28 days, by Prime's own act rows: " + shownRows.map((f) => nice(f.key) + ' at least ' + f.prime_shown_28d.n + ' times, last ' + core.ago(state.as_of - f.prime_shown_28d.last) + ' ago').join('; ') + '. Shown is not the same as used.'));
-    if (listed.length && state.baselines_as_of) out.push(el('p', 'muted', 'The code lists ' + listed.map((f) => (f.prime_lists === 'some rows' ? 'some rows of ' : '') + nice(f.key)).join(', ') + " for Prime's catch-up (orion/temporal_self/catchup.py, as built into this Hub). No act of Prime in 28 days says that one was shown."));
+    if (shownRows.length) out.push(el('p', null, "Shown to Prime's catch-up in 28 days, by Prime's own act rows: " + shownRows.map((f) => nice(f.key) + ' at least ' + f.prime_shown_28d.n + ' times, last ' + core.ago(state.as_of - f.prime_shown_28d.last) + ' ago').join('; ') + '. Shown is not the same as used.' + core.notesText(state.prime_notes)));
+    if (listed.length && state.baselines_as_of) out.push(el('p', 'muted', 'The code lists ' + listed.map((f) => (f.prime_lists === 'some rows' ? 'some rows of ' : '') + nice(f.key)).join(', ') + " for Prime's catch-up (orion/temporal_self/catchup.py, as built into this Hub). No act of Prime in 28 days says that one was shown." + core.notesText(state.prime_notes)));
     if (direct.length) out.push(el('p', null, 'Declared to read its tables: ' + direct.join(', ') + '. Rows cannot confirm it.'));
     if (!used.length && !shownRows.length && !direct.length) out.push(el('p', 'muted', holdsAll(p) ? 'Every organ that reads the now. Their cites are counted at the part each row came from.' : 'No cite in 28 days and no declared reader. That cannot prove that nothing reads it.'));
   }
@@ -410,7 +410,7 @@ async function loadCoverage() {
     const d = await get('coverage');
     if (!d.kinds) { box.replaceChildren(el('p', 'muted', d.error ? 'It could not be worked out: ' + d.error : 'Not worked out yet. It takes a few seconds the first time.')); if (!d.error && $('cov').open) setTimeout(loadCoverage, 5000); return; }
     const t = el('table'), tr = (c, ...x) => el('tr', null, ...x.map((v) => el(c, null, v))); t.append(tr('th', 'kind', 'rows', 'with id', 'with path'), ...d.kinds.map((k) => tr('td', nice(k.kind), k.rows, k.with_id, k.with_path)));
-    const p = d.paths, map1 = p && p.since ? [el('p', 'muted', 'The newest ' + p.paths + ' stored stretches, since ' + when(p.since) + ': ' + core.countText(p.counts)), ...(p.unmapped.length ? [el('div', 'flag amber', 'Not on the map: ' + p.unmapped.map((u) => u.what + ' (' + u.n + ')').join('; '))] : [])] : [];
+    const p = d.paths, map1 = p ? [el('p', 'muted', 'All ' + p.paths.toLocaleString() + ' stored stretches of the last 24 h, from ' + p.services + ' services: ' + core.countText(p.counts)), ...(p.unmapped.length ? [el('div', 'flag amber', 'Not on the map: ' + p.unmapped.map((u) => u.what + ' (' + u.n + ', first ' + when(u.first) + ')').join('; '))] : [])] : [];
     box.replaceChildren(...map1, el('p', 'muted', 'Last 24 h, worked out at ' + hhmm(d.as_of) + '. Only a row with a path can be followed.'), t);
   } catch (e) { box.replaceChildren(el('p', 'muted', 'It could not be read: ' + e.message)); }
 }

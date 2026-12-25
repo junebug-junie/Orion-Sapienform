@@ -37,55 +37,67 @@ WRITER_SEEN_SEC = 3600.0
 RUNNING, QUIET, WRITER_UNSEEN, NOT_KNOWN, RARE, NEVER, RETIRED, NOT_READ = (
     "running", "quiet", "writer_not_seen", "not_known", "rare", "never", "retired", "not_read")
 
-# What a stored row must show before a join may be called built: name -> (in words, a query that gives n and last over :days days).
-# :kinds are the "from" part's kinds and :organs the "to" part's organs. A row shows that it crossed, not that it always does.
-PROOFS: dict[str, tuple[str, str]] = {
-    "cabinet_heat_in_arousal": ("changes of arousal that carry the cabinet's temperature", """
-        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'arousal_transition'
-          AND occurred_at > now() - make_interval(days => :days) AND payload_json->'reading'->>'cabinet_temp_c' IS NOT NULL"""),
-    "body_state_in_feeling": ("changes of feeling that name a change of arousal as evidence", """
-        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'feeling_transition'
-          AND occurred_at > now() - make_interval(days => :days)
-          AND payload_json->>'evidence_refs' LIKE '%temporal_self_event:arousal_transition:%'"""),
-    "need_woke_prime": ("Prime thoughts with a need among the reasons that woke them", """
-        SELECT count(*) AS n, max(occurred_at) AS last FROM temporal_self_event WHERE source_kind = 'prime_thought'
-          AND occurred_at > now() - make_interval(days => :days) AND payload_json::text LIKE '%"need:%'"""),
-    "act_with_prime_parent": ("acts of other organs whose parent is an act of Prime", """
-        SELECT count(*) AS n, max(c.opened_at) AS last FROM grammar_acts c JOIN grammar_acts p ON p.act_id = c.parent_act_id
-        WHERE p.actor = 'prime' AND c.actor <> 'prime' AND c.opened_at > now() - make_interval(days => :days)"""),
-    "outcome_names_act": ("outcomes in the now that name a stored act", """
-        SELECT count(*) AS n, max(e.occurred_at) AS last FROM temporal_self_event e
-        JOIN grammar_acts a ON a.act_id = e.payload_json->>'act_id'
-        WHERE e.source_kind = 'action_outcome' AND e.occurred_at > now() - make_interval(days => :days)"""),
-    "reply_is_act": ("reply acts that share their id with a stored turn", """
-        SELECT count(*) AS n, max(a.opened_at) AS last FROM grammar_acts a
-        WHERE a.actor = 'hub.chat_reply' AND a.opened_at > now() - make_interval(days => :days)
-          AND EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = a.correlation_id)"""),
-    "winner_was_raised": ("raised thoughts whose id is on a winner's row", """
-        SELECT count(*) AS n, max(l.occurred_at) AS last FROM temporal_self_event l
-        WHERE l.source_kind = 'attention_loop_raised' AND l.occurred_at > now() - make_interval(days => :days)
-          AND EXISTS (SELECT 1 FROM temporal_self_event r WHERE r.source_kind = 'attention_row' AND r.correlation_id = l.correlation_id)"""),
-    "turn_row_has_path": ("chat turns in the now that have a stored path on the bus", """
-        SELECT count(*) AS n, max(e.occurred_at) AS last FROM temporal_self_event e
-        WHERE e.source_kind = 'chat_turn' AND e.occurred_at > now() - make_interval(days => :days)
-          AND EXISTS (SELECT 1 FROM bus_tract b WHERE b.correlation_id = e.correlation_id)"""),
-    "arc_names_now_row": ("stretches of the day that name a row of the now as evidence", """
-        SELECT count(DISTINCT x.arc_id) AS n, max(x.began_at) AS last FROM (
-          SELECT arc_id, began_at, jsonb_array_elements_text(arc_json->'evidence_refs') AS ref FROM temporal_self_arc
-          WHERE began_at > now() - make_interval(days => :days)) x
-        JOIN temporal_self_event e ON e.event_id = x.ref"""),
-    "guess_about_act": ("guesses about what an act will bring", """
-        SELECT count(*) AS n, max(placed_at) AS last FROM mind_expectation
-        WHERE act_id IS NOT NULL AND placed_at > now() - make_interval(days => :days)"""),
-    "claim_became_guess": ("guesses made from a claim of the picture", """
-        SELECT count(*) AS n, max(placed_at) AS last FROM mind_expectation
-        WHERE cardinality(claim_ids) > 0 AND placed_at > now() - make_interval(days => :days)"""),
-    "miss_was_answered": ("misses that the picture answered", """
-        SELECT count(*) AS n, max(answered_at) AS last FROM understanding_miss_answer
-        WHERE answer <> 'not_answered' AND answered_at > now() - make_interval(days => :days)"""),
-    "cited": ("cites of its rows", """
-        SELECT count(*) AS n, max(u.cited_at) AS last FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
-        WHERE u.cited_at > now() - make_interval(days => :days) AND e.source_kind = ANY(:kinds) AND u.citing_organ = ANY(:organs)"""),
+# What a stored row must show before a join may be called built: name -> (the rows looked at, what the counted ones do, a query).
+# The query gives total (the rows looked at), n (those that show the crossing) and last, over :days days. Each asks a named column or
+# JSON field, never the text of a whole payload. One proof belongs to one join. n over total says how often the row shows it. When every
+# row does, that is how the row is written, and the page says so. :kinds are the "from" part's kinds, :organs the "to" part's organs.
+PROOFS: dict[str, tuple[str, str, str]] = {
+    "cabinet_heat_in_arousal": ("changes of arousal", "carry the cabinet's temperature", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, e.payload_json->'reading'->>'cabinet_temp_c' IS NOT NULL AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'arousal_transition' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "body_state_in_feeling": ("changes of feeling", "name a change of arousal as evidence", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, jsonb_typeof(e.payload_json->'evidence_refs') = 'array' AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(e.payload_json->'evidence_refs') r WHERE starts_with(r, 'temporal_self_event:arousal_transition:')) AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'feeling_transition' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "need_woke_prime": ("Prime thoughts", "have a need among the reasons that woke them", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, starts_with(coalesce(e.payload_json->>'wake_reason', ''), 'need:') OR (jsonb_typeof(e.payload_json->'wake_also') = 'array' AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements(e.payload_json->'wake_also') a WHERE starts_with(a->>'reason', 'need:'))) AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'prime_thought' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "act_with_prime_parent": ("acts of other organs", "have an act of Prime as parent (Prime's act has no shared id, so no replay can show it)", """
+        SELECT count(*) AS total, count(p.act_id) AS n, max(c.opened_at) FILTER (WHERE p.act_id IS NOT NULL) AS last
+        FROM grammar_acts c LEFT JOIN grammar_acts p ON p.act_id = c.parent_act_id AND p.actor = 'prime'
+        WHERE c.actor <> 'prime' AND c.opened_at > now() - make_interval(days => :days)"""),
+    "outcome_names_act": ("outcomes in the now", "name a stored act", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = e.payload_json->>'act_id') AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'action_outcome' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "reply_is_act": ("reply acts", "share their id with a stored turn", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(opened_at) FILTER (WHERE hit) AS last FROM (
+          SELECT a.opened_at, EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = a.correlation_id) AS hit
+          FROM grammar_acts a WHERE a.actor = 'hub.chat_reply' AND a.opened_at > now() - make_interval(days => :days)) x"""),
+    "raised_thought_was_picked": ("raised thoughts", "are the very thought that attention then picked in that turn", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, e.source_ref IN (
+            SELECT s.trace_id FROM attention_salience_trace s JOIN substrate_attention_schema w
+              ON w.correlation_id = s.correlation_id AND w.attended_id = s.loop_id
+            WHERE s.created_at > now() - make_interval(days => :days + 1) AND w.created_at > now() - make_interval(days => :days + 1)) AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'attention_loop_raised' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "turn_row_has_path": ("chat turns in the now", "have a stored path on the bus", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(occurred_at) FILTER (WHERE hit) AS last FROM (
+          SELECT e.occurred_at, EXISTS (SELECT 1 FROM bus_tract b WHERE b.correlation_id = e.correlation_id) AS hit
+          FROM temporal_self_event e WHERE e.source_kind = 'chat_turn' AND e.occurred_at > now() - make_interval(days => :days)) x"""),
+    "arc_names_now_row": ("stretches of the day", "name a row of the now as evidence", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(began_at) FILTER (WHERE hit) AS last FROM (
+          SELECT a.began_at, jsonb_typeof(a.arc_json->'evidence_refs') = 'array' AND EXISTS (
+            SELECT 1 FROM jsonb_array_elements_text(a.arc_json->'evidence_refs') r JOIN temporal_self_event e ON e.event_id = r) AS hit
+          FROM temporal_self_arc a WHERE a.began_at > now() - make_interval(days => :days)) x"""),
+    "guess_about_act": ("guesses", "are about what an act will bring", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE act_id IS NOT NULL) AS n, max(placed_at) FILTER (WHERE act_id IS NOT NULL) AS last FROM mind_expectation
+        WHERE placed_at > now() - make_interval(days => :days)"""),
+    "claim_became_guess": ("guesses", "come from a claim of the picture", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE cardinality(claim_ids) > 0) AS n, max(placed_at) FILTER (WHERE cardinality(claim_ids) > 0) AS last FROM mind_expectation
+        WHERE placed_at > now() - make_interval(days => :days)"""),
+    "miss_was_answered": ("answers to a miss", "say something about the picture", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE answer <> 'not_answered') AS n, max(answered_at) FILTER (WHERE answer <> 'not_answered') AS last FROM understanding_miss_answer
+        WHERE answered_at > now() - make_interval(days => :days)"""),
+    "place_row_cited_by_organ": ("cites of Place's rows", "were made by an organ of this part", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE u.citing_organ = ANY(:organs)) AS n,
+               max(u.cited_at) FILTER (WHERE u.citing_organ = ANY(:organs)) AS last
+        FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
+        WHERE u.cited_at > now() - make_interval(days => :days) AND e.source_kind = ANY(:kinds)"""),
 }
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -201,9 +213,13 @@ def readable_by(doc: Mapping[str, Any], service: str) -> set[str]:
     return out
 
 
+def proof_tables(name: str) -> list[str]:
+    return sorted(set(re.findall(r"(?:FROM|JOIN) ([a-z_]+)\b(?!\()", PROOFS[name][2])))
+
+
 def tables_read(m: MindMap) -> set[str]:
     """Every table the Mind view's queries name: the feeds, the proofs, and the replay's own."""
-    proofs = {t for _says, sql in PROOFS.values() for t in re.findall(r"(?:FROM|JOIN) ([a-z_]+)\b(?!\()", sql)}
+    proofs = {t for name in PROOFS for t in proof_tables(name)}
     return {f.table for f in m.feeds} | proofs | {"bus_tract", "experience_use", "grammar_acts", "chat_history_log"}
 
 
@@ -332,6 +348,7 @@ def check_map(raw: Mapping[str, Any], organs: Mapping[str, Any], writers: Mappin
             if not _said(why):
                 errs.append(f"shared.{key}.{name} in {MAP} has no reason.")
 
+    errs += _twice("proof", [(j[4], f"{j[0]} -> {j[1]}") for j in raw.get("joins") or [] if isinstance(j, list) and len(j) == 5])
     seen: set[tuple[str, str]] = set()
     for join in raw.get("joins") or []:
         if not (isinstance(join, list) and len(join) in (4, 5) and join[3] in JOIN_STATES and _said(join[2])):
@@ -416,7 +433,7 @@ def place(m: MindMap, channel: Any, service: Any) -> tuple[str, Optional[str]]:
         return found
     if str(service or "").strip().lower().startswith("operator:") or is_door(service):
         return OUTSIDE, None
-    node = normalize_node(service)
+    node = normalize_node(service).partition(":")[0]  # mesh-guardian:gpu-watch is mesh-guardian
     while node:
         if node in m.services:
             return m.services[node]
@@ -489,6 +506,22 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
             "unmapped": [{"what": k, "n": n} for k, n in unmapped.most_common(12)]}
 
 
+def census(m: MindMap, pairs: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Where every stored step lands. ``pairs``: ``organ``, ``channel``, ``n`` steps, ``first`` (epoch s), one per pair that was seen."""
+    where: Counter[str] = Counter()
+    services: set[str] = set()
+    lost: list[dict[str, Any]] = []
+    for p in pairs:
+        n, part = int(p["n"]), place(m, p.get("channel"), p.get("organ"))[0]
+        services.add(str(p.get("organ") or ""))
+        where["stored"] += n
+        where[part if part in (SHARED, OUTSIDE, UNMAPPED) else "placed"] += n
+        if part == UNMAPPED:
+            lost.append({"what": f"{p.get('organ')} on {channel_key(p.get('channel'))}", "n": n, "first": float(p["first"])})
+    return {"services": len(services), "unmapped": sorted(lost, key=lambda u: -u["n"]),
+            "counts": {k: where[k] for k in ("stored", "placed", SHARED, OUTSIDE, UNMAPPED)}}
+
+
 def page_map(m: MindMap) -> dict[str, Any]:
     """The map as the page draws it. Status is not in it: that comes from rows."""
     feeds: dict[str, list[dict[str, Any]]] = {}
@@ -505,5 +538,5 @@ def page_map(m: MindMap) -> dict[str, Any]:
                       "feeds": feeds.get(ident, [])})
     return {"parts": parts,
             "joins": [{"from": j[0], "to": j[1], "what": j[2], "state": j[3], "built": j[3] == BUILT,
-                       "proof": PROOFS[j[4]][0] if len(j) == 5 else None} for j in m.raw.get("joins") or []],
+                       "proof": list(PROOFS[j[4]][:2]) if len(j) == 5 else None} for j in m.raw.get("joins") or []],
             "exempt_parts": m.raw.get("exempt_parts") or {}}

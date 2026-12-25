@@ -58,10 +58,14 @@ test('a box with nothing running says how old its newest row is', () => {
   assert.equal(core.lastRow([{ status: 'never' }], 10), null);
 });
 test('an arrow is solid only while a row shows it', () => {
-  const j = { state: 'built', proof: 'acts' };
-  assert.deepEqual(core.joinState(j, { n: 23, last: 940 }, 1000), { solid: true, says: '23 acts in 28 days, newest 60 s ago' });
-  assert.equal(core.joinState(j, { n: 0, last: null }, 1000).solid, false);
-  assert.match(core.joinState(j, { n: null }, 1000).says, /could not be read/);
+  const j = { state: 'built', proof: ['acts', 'name a turn'] };
+  assert.deepEqual(core.joinState(j, { n: 23, total: 46, last: 940 }, 1000), { solid: true, built: true, says: '23 of 46 acts in 28 days name a turn, newest 60 s ago' });
+  assert.match(core.joinState(j, { n: 35, total: 35, last: 940 }, 1000).says, /Every row does. That is how the row is written/);
+  assert.match(core.joinState(j, { n: 647, total: 649, last: 940 }, 1000).says, /Nearly every row does/);
+  assert.equal(core.joinState(j, { n: 0, total: 5, last: null }, 1000).solid, false);
+  const unread = core.joinState(j, { n: null, why: 'table x is not in this database' }, 1000);
+  assert.deepEqual(unread, { solid: false, built: false, says: 'no row shows it: table x is not in this database' });
+  assert.equal(core.joinState(j, null, 1000).solid, false); // nothing was read yet, so nothing was shown yet
   assert.equal(core.joinState({ state: 'unproven' }, null, 0).says, 'no row shows it');
   assert.equal(core.joinState({ state: 'not_built' }, null, 0).solid, false);
 });
@@ -99,4 +103,11 @@ test('the comet only crosses between two stored steps, and waits at a hole', () 
 test('a path cut before its first stored step starts on that step', () => {
   const beats = [{ t: 0, hole: 'cut', missing: 4, stored: 5, why: 'x' }, { t: 1, n: 1, target: 't6' }];
   assert.equal(core.whereAt(beats, core.schedule(beats), 0).from, 't6');
+});
+test('a kind near the floor says why its word can change, and a list says how many notes it was read from', () => {
+  assert.match(core.why({ status: 'rare', rows_28d: 29 }, 0, 1), /Below 30 rows/);
+  assert.doesNotMatch(core.why({ status: 'rare', rows_28d: 200 }, 0, 1), /Below 30 rows/);
+  assert.match(core.why({ status: 'not_read', not_read: 'failed', why_not: 'table x is not in this database' }, 0, 1), /table x is not in this database/);
+  assert.match(core.notesText({ acts: 782, marked: 234, parsed: 230 }), /230 of 782 acts.*4 more have a list that could not be read/);
+  assert.equal(core.notesText(null), '');
 });

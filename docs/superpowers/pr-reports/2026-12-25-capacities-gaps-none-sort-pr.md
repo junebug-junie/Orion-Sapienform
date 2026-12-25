@@ -17,9 +17,9 @@ Self-now rung 4: capacities read through the Viable System Model (`docs/superpow
 ## Related tickets
 
 - Capacities gaps crashed with a TypeError while sorting unmatched atlas names: issue #4596. This closes it.
+- Live proof of the reminiscence gap hop after PR #4552 was partial: issue #4621. This does not close that ticket.
 
 Fixes #4596
-- Live proof of the reminiscence gap hop after PR #4552 was partial: issue #4621. This does not close that ticket.
 
 ## What this changes
 

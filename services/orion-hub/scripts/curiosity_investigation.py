@@ -1267,6 +1267,7 @@ class CuriosityInvestigation:
         # pending focus Orion queued from chat, shows it first, and stamps the
         # disposition the run wrote at turn end.
         focus_enabled: bool = False,
+        ask_juniper_enabled: bool = False,
         # --- the self-inquiry line -----------------------------------------
         self_inquiry_enabled: bool = False,
         self_inquiry_daily_cap: int = 3,
@@ -1452,6 +1453,7 @@ class CuriosityInvestigation:
                                  pool_provider=pool_provider)
         self.orion_day_corrections_enabled = bool(orion_day_corrections_enabled)
         self.focus_enabled = bool(focus_enabled)
+        self.ask_juniper_enabled = bool(ask_juniper_enabled)
         # Other Hub loops that want terminal durable-run states without a second
         # subscription (Orion's Day: scripts/orion_day_mailer.py). Each hook gets
         # every DurableRunStateV1 this listener decodes; a failing hook is logged
@@ -2270,6 +2272,51 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_consult_beliefs_failed run=%s err=%s", run_id, exc)
 
+    async def _take_juniper_answers(self, run_id: str) -> tuple:
+        """What came of Orion's earlier questions for Juniper (scripts/curiosity_ask_juniper.py), claimed for this
+        run. Not gated on the flag: a card opened while it was on still gets its answer back."""
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return ()
+        try:
+            from scripts.curiosity_ask_juniper import take_answers
+
+            return tuple(await take_answers(pool, run_id=run_id))
+        except Exception as exc:  # noqa: BLE001 -- the run goes on without them; they stay unclaimed
+            logger.warning("curiosity_juniper_answers_failed run=%s err=%s", run_id, type(exc).__name__)
+            return ()
+
+    async def _release_juniper_answers(self, run_id: str) -> None:
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return
+        try:
+            from scripts.curiosity_ask_juniper import release_answers
+
+            await release_answers(pool, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("curiosity_juniper_answers_release_failed run=%s err=%s", run_id, type(exc).__name__)
+
+    async def _ask_juniper(self, run_id: str) -> None:
+        """A finished run that began from a reverie question may have left one for Juniper. Never raises."""
+        pool = self._pool_provider()
+        if not self.ask_juniper_enabled or not run_id or pool is None or self._reader is None:
+            return
+        try:
+            from orion.curiosity.ask_juniper import ask_cypher, parse_ask
+            from orion.curiosity.focus import REVERIE_CORRELATION_PREFIX, is_reverie_focus
+            from scripts.curiosity_ask_juniper import open_card
+
+            focus = (await read_focus_for_runs(pool, [run_id])).get(run_id)
+            if focus is None or not is_reverie_focus(focus):
+                return
+            rows = await asyncio.to_thread(self._reader.query, ask_cypher(run_id))
+            question_id = str(focus.chat_correlation_id or "")[len(REVERIE_CORRELATION_PREFIX):]
+            await open_card(pool, run_id=run_id, ask=parse_ask(rows[0] if rows else None),
+                            focus_ref=f"reverie_question:{question_id}")
+        except Exception as exc:  # noqa: BLE001 -- the run's own result stands
+            logger.warning("curiosity_ask_juniper_failed run=%s err=%s", run_id, type(exc).__name__)
+
     async def _release_consult_outcomes(self, run_id: str, *, refund: bool) -> None:
         try:
             from scripts.consult_loop import release_outcomes
@@ -2501,14 +2548,17 @@ class CuriosityInvestigation:
             logger.info("curiosity_corrections_released_unstarted run=%s", run_id)
         if started is False:
             await self._release_consult_outcomes(run_id, refund=True)
+            await self._release_juniper_answers(run_id)
         else:
             await self._stamp_consult_beliefs(run_id)
 
     async def _release_offers(
         self, run_id: str, *, dream: bool, corrections: bool = False,
-        focus: bool = False, consults: bool = False,
+        focus: bool = False, consults: bool = False, answers: bool = False,
     ) -> None:
         """Give back what this run claimed but Orion never saw (cancelled before the turn)."""
+        if answers:
+            await self._release_juniper_answers(run_id)
         if consults:
             await self._release_consult_outcomes(run_id, refund=True)
         if focus:
@@ -3056,7 +3106,8 @@ class CuriosityInvestigation:
         finally:
             if run.claim_tried and not run.handed_over:
                 # No run exists for it: everything it claimed or spent is given back, and it can be asked again.
-                await self._release_offers(run.run_id, dream=True, corrections=True, focus=True, consults=True)
+                await self._release_offers(run.run_id, dream=True, corrections=True, focus=True, consults=True,
+                                           answers=True)
                 if run.spent:
                     await self._refund_investigation(run.previous_stamp, counted=run.counted)
                     self._last_investigation_monotonic, self._done_today = run.previous_in_process
@@ -3417,6 +3468,7 @@ class CuriosityInvestigation:
         dream_hypotheses = await self._take_dream_hypotheses(view, run_id)
         corrections = await self._take_corrections(view, run_id)
         consult_outcomes = await self._take_consult_outcomes(view, run_id)
+        juniper_answers = await self._take_juniper_answers(run_id)
         focus = carried.focus if carried is not None else await self._take_focus(view, run_id)
         # Typed copy for the governor's task anchor (survives CLI compaction).
         focus_anchor = self._focus_anchor(focus, run_id)
@@ -3452,11 +3504,16 @@ class CuriosityInvestigation:
             personality_cue=personality_cue.text or None,
             focus=focus,
             consult_outcomes=consult_outcomes,
+            juniper_answers=juniper_answers,
+            ask_juniper_enabled=self.ask_juniper_enabled,
             now=now_read,
             prior_finding_bets=await self._read_prior_finding_bets(view),
             readable_tables=await self._read_readable_tables(),
         )
         logger.info("curiosity_personality_cue run=%s %s", run_id, cue_status(personality_cue))
+        if juniper_answers:
+            logger.info("curiosity_juniper_answers_shown run=%s asks=%s", run_id,
+                        ",".join(f"{a['ask_id']}:{a['status']}" for a in juniper_answers))
         if today_fact:
             logger.info("curiosity_today_fact_offered run=%s fact=%s", run_id, today_fact)
         if open_lived_questions:
@@ -3522,7 +3579,7 @@ class CuriosityInvestigation:
                     await self._release_offers(
                         run_id, dream=bool(dream_hypotheses),
                         corrections=bool(corrections), focus=focus is not None,
-                        consults=bool(consult_outcomes),
+                        consults=bool(consult_outcomes), answers=bool(juniper_answers),
                     )
                 raise
             if dispatched:
@@ -3581,6 +3638,8 @@ class CuriosityInvestigation:
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
                 await self._stamp_focus(run_id, turn_ok=bool(text))
+                if text:
+                    await self._ask_juniper(run_id)
         except asyncio.CancelledError:
             # Hub is going away mid-turn. Give the slot back and let the
             # cancellation continue -- swallowing it would leave a task the
@@ -3596,6 +3655,7 @@ class CuriosityInvestigation:
                 # Consult outcomes go back either way (a finding is MERGEd, so a re-offer cannot
                 # write twice); the offer is refunded only when Orion never saw them.
                 consults=bool(consult_outcomes) and not turn_began,
+                answers=bool(juniper_answers) and not turn_began,
             )
             if consult_outcomes and turn_began:
                 # Orion may have written them before the cancel: read back, give back the rest.
@@ -8862,6 +8922,8 @@ class CuriosityInvestigation:
             return
         # Normally the turn end already stamped it; this only catches a stamp that failed.
         await self._settle_focus_after_run_end(state.run_id, completed=True)
+        # A durable run asks once, here: an attempt that is retried may still change its question.
+        await self._ask_juniper(state.run_id)
         # The durable turn end stamps without giving anything back (a retry may still write it);
         # the run is over now, so what it did not record goes to a later run.
         await self._stamp_consult_beliefs(state.run_id)

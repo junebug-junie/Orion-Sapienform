@@ -1,0 +1,119 @@
+"""Orion's question for Juniper, from the end of a curiosity run to a card and back
+(docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md, parts 4 and 5).
+
+* ``open_card``: a finished run that began from a reverie question and filled in ``ask_juniper`` gets one
+  ``orion_ask`` row (``source_kind="curiosity_question"``, ``source_ref="curiosity_run:<run id>"``). At most one a
+  day and one open. A question that cannot be asked is kept as a ``withdrawn`` row with the reason, so Orion hears
+  that Juniper was not asked. One row per run, so a second call for the same run does nothing.
+* ``take_answers``: what came of earlier questions, claimed for the run about to start and shown once.
+* ``release_answers``: gives them back when that run ended before Orion saw its prompt.
+
+The row is read, never the bus event: nothing replays a lost event. No log line here carries the words.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Dict, List, Optional
+
+from orion.curiosity.ask_juniper import ASK_KIND, AskForJuniper
+from orion.reverie.questions import is_near_duplicate
+
+logger = logging.getLogger("orion-hub.curiosity-ask-juniper")
+
+EXPIRES_AFTER_DAYS = 7
+ONE_A_DAY_HOURS = 24
+# Two runs ending together must not both see "none open".
+LOCK_KEY = 0x0C0F0C0A
+
+ALREADY_OPEN = "another question of yours was already waiting for her"
+ONE_TODAY = "she had already been asked one that day"
+ASKED_BEFORE = "she was asked this, or something very close to it, before"
+HAS_A_WANT = "it belongs to something you want, and that has its own way to reach her"
+
+EARLIER_SQL = (
+    "SELECT question, source_kind, status, "
+    "status = 'open' AND (expires_at IS NULL OR expires_at > now()) AS is_open, "
+    "created_at > now() - make_interval(hours => $2) AS is_recent "
+    "FROM orion_ask WHERE source_kind = ANY($1::text[]) AND status <> 'withdrawn'"
+)
+# Read through to_jsonb: ``about`` arrives with PR #5908, and its absence means no want can name a run yet.
+WANT_SQL = "SELECT EXISTS (SELECT 1 FROM orion_want_event e WHERE to_jsonb(e) -> 'about' ?| $1::text[])"
+INSERT_SQL = (
+    "INSERT INTO orion_ask (ask_id, asked_of, question, evidence_refs, image_refs, status, created_at, expires_at, "
+    "source_kind, source_ref, answer_detail) VALUES ($1, 'juniper', $2, $3::jsonb, '[]'::jsonb, $4, now(), "
+    "now() + make_interval(days => $5), $6, $7, $8::jsonb) ON CONFLICT (ask_id) DO NOTHING RETURNING ask_id"
+)
+TAKE_SQL = (
+    "UPDATE orion_ask SET applied_at = now(), status = CASE WHEN status = 'open' THEN 'expired' ELSE status END, "
+    "answer_detail = coalesce(answer_detail, '{}'::jsonb) || jsonb_build_object('shown_to_run', $2::text) "
+    "WHERE ask_id IN (SELECT ask_id FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+    "AND (status <> 'open' OR expires_at <= now()) ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
+    "RETURNING ask_id, question, status, answer, answer_detail, created_at"
+)
+RELEASE_SQL = (
+    "UPDATE orion_ask SET applied_at = NULL, answer_detail = answer_detail - 'shown_to_run' "
+    "WHERE source_kind = $1 AND answer_detail ->> 'shown_to_run' = $2"
+)
+
+
+def ask_id_for(run_id: str) -> str:
+    return f"curiosity-question-{run_id}"
+
+
+def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optional[str]:
+    """The reason this question gets no card, in words Orion will read, or None. Pure."""
+    if has_want:
+        return HAS_A_WANT
+    if any(is_near_duplicate(question, str(r["question"] or "")) for r in earlier):
+        return ASKED_BEFORE
+    mine = [r for r in earlier if r["source_kind"] == ASK_KIND]
+    if any(r["is_open"] for r in mine):
+        return ALREADY_OPEN
+    if any(r["is_recent"] for r in mine):
+        return ONE_TODAY
+    return None
+
+
+async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, focus_ref: str) -> Optional[str]:
+    """"asked", "not_asked", or None when there is no question or this run already has its row."""
+    if not ask.question:
+        return None
+    refs = [f"curiosity_run:{run_id}", *([focus_ref] if focus_ref else [])]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK_KEY)
+            earlier = await conn.fetch(EARLIER_SQL, [ASK_KIND, "person_fact"], ONE_A_DAY_HOURS)
+            has_want = bool(await conn.fetchval(WANT_SQL, refs))
+            reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
+            detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,
+                      **({"not_asked": reason} if reason else {})}
+            stored = await conn.fetchval(
+                INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
+                EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
+    if stored is None:
+        return None
+    logger.info("curiosity_ask_juniper run=%s asked=%s reason=%s known_by=%s", run_id, reason is None, reason or "-",
+                ask.known_by or "unknown")
+    return "not_asked" if reason else "asked"
+
+
+def _detail(value: Any) -> Dict[str, Any]:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return dict(value) if isinstance(value, dict) else {}
+
+
+async def take_answers(pool: Any, *, run_id: str) -> List[Dict[str, Any]]:
+    rows = [dict(r) for r in await pool.fetch(TAKE_SQL, ASK_KIND, run_id)]
+    for row in rows:
+        row["not_asked"] = _detail(row.pop("answer_detail", None)).get("not_asked")
+    return sorted(rows, key=lambda r: r["created_at"])
+
+
+async def release_answers(pool: Any, *, run_id: str) -> None:
+    await pool.execute(RELEASE_SQL, ASK_KIND, run_id)

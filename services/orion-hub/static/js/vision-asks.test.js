@@ -31,6 +31,28 @@ test('the asked time is on Juniper\'s clock, so an evening card is not the next 
   assert.equal(asks.askedAtText('not a date'), 'not a date');
 });
 
+test('an "Orion wants to know" card shows why and what was found, takes a long answer, and can be passed', async () => {
+  const doc = fakeDoc();
+  const seen = [];
+  const card = asks.renderAsk(doc, {
+    ask_id: 'curiosity-question-r1', source_kind: 'curiosity_question', question: 'What did the garden smell like?',
+    why: 'I only have the picture.', found: 'Two old memories, neither says.',
+  }, async (id, action, text) => { seen.push([id, action, text]); });
+  const all = (n) => [n, ...(n.children || []).flatMap(all)];
+  const nodes = all(card);
+  const texts = nodes.map((n) => n.textContent);
+  assert.ok(texts.includes('Orion wants to know'));
+  assert.ok(texts.includes('Why it matters to Orion: I only have the picture.'));
+  assert.ok(texts.includes('What Orion found so far: Two old memories, neither says.'));
+  const by = (k, v) => nodes.find((n) => n.getAttribute && n.getAttribute(k) === v);
+  const box = by('data-ask-input', 'curiosity-question-r1');
+  assert.equal(box.getAttribute('maxlength'), '2000');
+  box.value = 'Wet soil.\n\nAnd mint.';
+  await by('data-ask-action', 'answer').listeners.click();
+  await by('data-ask-action', 'dismiss').listeners.click();
+  assert.deepEqual(seen, [['curiosity-question-r1', 'answer', 'Wet soil.\n\nAnd mint.'], ['curiosity-question-r1', 'dismiss', '']]);
+});
+
 test('409 explains that it was already answered or expired', () => {
   assert.match(asks.errorLine(409), /already answered|expired/);
 });

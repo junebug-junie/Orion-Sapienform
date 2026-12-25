@@ -1241,6 +1241,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_FOCUS_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_FOCUS_ENABLED"
     )
+    # A curiosity run that began from a reverie question may end in one card for Juniper, at most one a day
+    # (scripts/curiosity_ask_juniper.py). Off = no run is told it can ask and no card opens; answers to cards
+    # already opened still come back.
+    HUB_CURIOSITY_ASK_JUNIPER_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_ASK_JUNIPER_ENABLED"
+    )
     # Reveries that ask (2026-11-18 spec, Patch 1): orion-thought's reverie may queue its question
     # (invocation_context "reverie": origin forced self, never replaces a pending focus) at most this
     # many times in a rolling 24 h. 0 = refused. Same key and meaning as orion-thought's own cap (it

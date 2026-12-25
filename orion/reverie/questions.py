@@ -13,6 +13,7 @@ Stdlib only: imported by thin services.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
@@ -118,7 +119,31 @@ def render_question_line(row: Mapping[str, Any], *, now: datetime | None = None,
     return line if len(line) <= max_chars else line[: max_chars - 1] + "…"
 
 
+WORD = re.compile(r"[a-z0-9']+")
+# The reverie organ's own deterministic "says nothing new" matcher (chain.py is_repeat_thought, retired
+# with the chain; calibrated live 2026-10-16 on 2,963 consecutive reverie pairs: word-set Jaccard p50
+# 0.36, p90 0.53). 0.6 only catches near-restatements. No word lists.
+NEAR_DUPLICATE_JACCARD = 0.6
+# When one voice is much shorter, Jaccard against a long definition almost never hits 0.6 (a 30-word
+# cue wholly inside a 171-word definition scores ~0.18). Containment catches that restatement shape.
+NEAR_DUPLICATE_CONTAINMENT = 0.85
+
+
+def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICATE_JACCARD) -> bool:
+    a = set(WORD.findall((text or "").lower()))
+    b = set(WORD.findall((other or "").lower()))
+    if not a or not b:
+        return False
+    inter = len(a & b)
+    if inter / len(a | b) >= threshold:
+        return True
+    smaller = a if len(a) <= len(b) else b
+    return inter / len(smaller) >= NEAR_DUPLICATE_CONTAINMENT
+
+
 __all__ = [
+    "WORD",
+    "is_near_duplicate",
     "ACCEPTED_SQL_ASYNCPG",
     "ACCEPTED_SQL_PG",
     "ACCEPTED_SQL_SA",

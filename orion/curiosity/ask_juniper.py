@@ -1,0 +1,97 @@
+"""A curiosity run that wants to ask Juniper something, and her answer coming back
+(docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md, parts 3 to 5).
+
+Only runs that began from a reverie question are offered this. The run writes its question on its own
+``:TurnOutcome``; Hub (services/orion-hub/scripts/curiosity_ask_juniper.py) turns it into one ``orion_ask``
+card and shows her answer to a later run, once. Words and parsing live here; the database lives in Hub.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional, Sequence
+
+ASK_KIND = "curiosity_question"
+KNOWN_BY = ("record", "look", "person", "nobody")
+QUESTION_MAX_CHARS = 300
+DETAIL_MAX_CHARS = 600
+
+
+@dataclass(frozen=True)
+class AskForJuniper:
+    question: str
+    why: str
+    found: str
+    known_by: Optional[str]  # None = the run did not say
+
+
+# The extra ``SET`` lines of a reverie run's :TurnOutcome. Copied unchanged they ask nothing.
+OUTCOME_LINES = [
+    '      t.known_by = "<record | look | person | nobody>",  // who or what could know the answer',
+    '      t.ask_juniper = "",       // one question for Juniper, in your own words; empty = you are not asking',
+    '      t.ask_why = "",           // if you ask: why it matters to you',
+    '      t.ask_found = "",         // if you ask: what you already looked at and found',
+]
+
+ASKING = [
+    "ASKING JUNIPER. If you fill in ask_juniper, Hub shows her a card with your question, why it matters to you and "
+    "what you found. Look first. She has not seen what you are looking at, so write it so it makes sense by itself. "
+    "She can answer, pass, or leave it; it goes away after a week. You will see her words at the start of a later run. "
+    "At most one card goes to her a day. Do not ask who someone is to her: other cards do that. "
+    "This is not reach_out: use one or the other.",
+    "",
+]
+
+
+def ask_cypher(run_id: str) -> str:
+    from orion.curiosity.worldview import _RUN_ID_RE, LABEL_TURN_OUTCOME
+
+    if not _RUN_ID_RE.match(str(run_id or "")):
+        raise ValueError(f"refusing to build Cypher for a non-hex run_id: {run_id!r}")
+    return (f"MATCH (t:{LABEL_TURN_OUTCOME}) WHERE t.run_id = '{run_id}' "
+            "RETURN t.known_by AS known_by, t.ask_juniper AS ask_juniper, t.ask_why AS ask_why, "
+            "t.ask_found AS ask_found ORDER BY t.written_at DESC LIMIT 1")
+
+
+def _text(value: Any, limit: int) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def parse_ask(row: Optional[Mapping[str, Any]]) -> AskForJuniper:
+    row = row or {}
+    known_by = str(row.get("known_by") or "").strip().lower()
+    return AskForJuniper(question=_text(row.get("ask_juniper"), QUESTION_MAX_CHARS),
+                         why=_text(row.get("ask_why"), DETAIL_MAX_CHARS),
+                         found=_text(row.get("ask_found"), DETAIL_MAX_CHARS),
+                         known_by=known_by if known_by in KNOWN_BY else None)
+
+
+# What became of a question, in words that never turn a pass or a silence into a "no".
+ENDINGS = {
+    "dismissed": "She passed on this one. That is not a no, and not an answer.",
+    "expired": "No answer. The card waited a week and went away. She did not pass on it.",
+}
+
+
+def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Kickoff lines: each question Orion had for Juniper that ended, with her exact words. Empty when none."""
+    if not rows:
+        return []
+    lines = ["WHAT CAME OF QUESTIONS YOU HAD FOR JUNIPER (shown to you once)."]
+    for row in rows:
+        status = str(row.get("status") or "")
+        asked = "You wanted to ask" if status == "withdrawn" else "You asked"
+        lines += ["", f"    {asked}: {_text(row.get('question'), QUESTION_MAX_CHARS)}"]
+        if status == "answered":
+            lines.append("    She answered, in her own words:")
+            lines += [f"        {part}" for part in str(row.get("answer") or "").splitlines() if part.strip()]
+        elif status == "withdrawn":
+            lines.append(f"    She was not asked: {row.get('not_asked') or 'the reason was not kept'}.")
+        else:
+            lines.append(f"    {ENDINGS.get(status, 'What came of it is not known.')}")
+    return [*lines, "", "What you do with these is yours.", ""]
+
+
+__all__ = ["ASKING", "ASK_KIND", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "OUTCOME_LINES",
+           "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "parse_ask"]

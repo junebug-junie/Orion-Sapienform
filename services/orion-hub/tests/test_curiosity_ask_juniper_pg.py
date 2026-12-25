@@ -1,0 +1,107 @@
+"""Orion's question for Juniper: asked, shown, answered, and shown to Orion once, in real Postgres
+(docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md, acceptance checks 5 and 6).
+
+Set ORION_MEMORY_EPISODE_TEST_DATABASE_URL (admin DSN of a throwaway server). Synthetic rows only.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_ask_names_pg import ADMIN_DSN, SQL_DIR, _run  # noqa: F401 -- same throwaway database
+
+from orion.curiosity.ask_juniper import AskForJuniper, answers_section
+from scripts import curiosity_ask_juniper as caj
+
+pytestmark = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
+
+ANSWER = "Wet soil.\n\nAnd MINT, by the gate.  " + "It was early. " * 60
+
+
+def _ask(question="What did the garden smell like that morning?"):
+    return AskForJuniper(question=question, why="I only have the picture.", found="Two old memories.", known_by="person")
+
+
+async def _open(pool, run_id, question="What did the garden smell like that morning?"):
+    return await caj.open_card(pool, run_id=run_id, ask=_ask(question), focus_ref=f"reverie_question:{run_id}")
+
+
+async def _wants(pool):
+    await pool.execute("CREATE TABLE orion_want_event (event_id text PRIMARY KEY, want_id text, about text[] DEFAULT '{}')")
+
+
+def test_a_question_goes_the_whole_way(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        for i in range(25):  # more camera cards than the panel asks for: this one must still be on it
+            await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref, created_at) VALUES "
+                               "($1, 'who is this?', 'open', 'vision_individual', $1, now() + interval '1 minute')", f"cam{i}")
+        assert await _open(pool, "aa11") == "asked"
+        assert await _open(pool, "aa11") is None  # the same run never makes a second row
+
+        card = (await client.get("/api/asks")).json()["asks"][0]
+        assert card["source_kind"] == "curiosity_question" and card["source_ref"] == "curiosity_run:aa11"
+        assert card["why"] == "I only have the picture." and card["found"] == "Two old memories."
+        assert await caj.take_answers(pool, run_id="bb22") == []  # still open: nothing to show yet
+
+        assert len(ANSWER) > 500
+        r = await client.post(f"/api/asks/{card['ask_id']}/answer", json={"answer": ANSWER})
+        assert r.status_code == 200, r.text
+        r = await client.post("/api/asks/cam1/answer", json={"answer": "x" * 501})
+        assert r.status_code == 422 and r.json()["detail"] == "answer_too_long"
+
+        first = await caj.take_answers(pool, run_id="bb22")
+        assert [a["answer"] for a in first] == [ANSWER.strip()]
+        assert await caj.take_answers(pool, run_id="cc33") == []  # once
+        await caj.release_answers(pool, run_id="bb22")  # that run never saw its prompt
+        again = await caj.take_answers(pool, run_id="cc33")
+        assert len(again) == 1 and "And MINT, by the gate." in "\n".join(answers_section(again))
+    _run(body, monkeypatch)
+
+
+def test_one_a_day_one_open_and_never_the_same_twice(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        assert await _open(pool, "a1") == "asked"
+        assert await _open(pool, "a2", "Why did the old song make you laugh?") == "not_asked"
+        (kept,) = await caj.take_answers(pool, run_id="b1")
+        assert kept["status"] == "withdrawn" and kept["not_asked"] == caj.ALREADY_OPEN
+        assert "She was not asked" in "\n".join(answers_section([kept]))
+        assert len((await client.get("/api/asks")).json()["asks"]) == 1
+
+        await client.post(f"/api/asks/{caj.ask_id_for('a1')}/dismiss")
+        assert await _open(pool, "a3", "Which walk was the longest one?") == "not_asked"  # one that day already
+        await pool.execute("UPDATE orion_ask SET created_at = created_at - interval '25 hours'")
+        assert await _open(pool, "a4") == "not_asked"  # she passed on it
+        rows = await caj.take_answers(pool, run_id="b2")
+        assert [(r["status"], r["not_asked"]) for r in rows] == [
+            ("dismissed", None), ("withdrawn", caj.ONE_TODAY), ("withdrawn", caj.ASKED_BEFORE)]
+        words = "\n".join(answers_section(rows[:1]))
+        assert "She passed on this one. That is not a no" in words
+        assert await _open(pool, "a5", "Why did the old song make you laugh?") == "asked"  # never asked before
+    _run(body, monkeypatch)
+
+
+def test_an_expired_card_is_no_answer_and_not_a_pass(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await _open(pool, "a1")
+        await pool.execute("UPDATE orion_ask SET expires_at = now() - interval '1 minute'")
+        assert (await client.get("/api/asks")).json()["asks"] == []
+        (row,) = await caj.take_answers(pool, run_id="b1")
+        assert row["status"] == "expired" and "She did not pass on it" in "\n".join(answers_section([row]))
+    _run(body, monkeypatch)
+
+
+def test_a_question_that_belongs_to_a_want_or_a_person_card_is_left_to_it(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await pool.execute("INSERT INTO orion_want_event VALUES ('e1', 'w1', ARRAY['curiosity_run:a1'])")
+        assert await _open(pool, "a1") == "not_asked"
+        await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref) VALUES "
+                           "('p1', 'Who is Sam to you?', 'dismissed', 'person_fact', 'sam|relation')")
+        assert await _open(pool, "a2", "Who is Sam to you?") == "not_asked"
+        assert [r["not_asked"] for r in await caj.take_answers(pool, run_id="b1")] == [caj.HAS_A_WANT, caj.ASKED_BEFORE]
+        # Before PR #5908 the table has no ``about`` column: the question is simply asked.
+        await pool.execute("ALTER TABLE orion_want_event DROP COLUMN about")
+        assert await _open(pool, "a3") == "asked"
+    _run(body, monkeypatch)

@@ -65,6 +65,9 @@ CURIOSITY_LANE_TABLES = frozenset({
     "curiosity_compaction", "curiosity_finding_register", "curiosity_focus_request", "curiosity_novelty_corpus",
     "curiosity_offer_decisions", "curiosity_offer_plans", "curiosity_run_outcomes", "curiosity_self_questions",
     "curiosity_finding_bet", "self_now_sitting", "self_answer_check",
+    # a run's question for Juniper (Hub curiosity_ask_juniper.py). The table also holds the camera and memory
+    # cards; a bet on those is refused with it.
+    "orion_ask",
     # bus-mediated (sql-writer writes them from envelopes the curiosity lane publishes)
     "journal_entries", "substrate_attention_schema", "self_concept_history", "orion_disposition_naming",
     "self_sense_eval_log",

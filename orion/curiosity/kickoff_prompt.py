@@ -1267,7 +1267,8 @@ def _write_section(*, own_graph: str, run_id: str, max_hops: int) -> list[str]:
     ]
 
 
-def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Sequence[str] = ()) -> list[str]:
+def _outcome_section(*, run_id: str, focus: bool = False, can_ask_juniper: bool = False,
+                     readable_tables: Sequence[str] = ()) -> list[str]:
     """How a decision made inside the turn crosses back out of it.
 
     Absence is the safe default and is stated as such: a turn that ran out of
@@ -1277,6 +1278,8 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
     ``focus``: this run was shown a focus Orion queued (orion.curiosity.focus), so the node also
     carries ``focus_disposition``, and writing none is recorded as unknown, not explored.
     """
+    from orion.curiosity.ask_juniper import ASKING, OUTCOME_LINES
+
     lines = [
         "LAST, IF YOU WANT EITHER OF THESE. Two decisions are yours and only "
         "reach anything outside this turn if you write them down:",
@@ -1289,6 +1292,8 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
         # A placeholder, not a value: a run that copies it unchanged is recorded as unknown,
         # never as explored (orion.curiosity.focus.parse_disposition keeps it as raw text).
         lines.append('      t.focus_disposition = "<explored | set_aside: why not>",')
+    if can_ask_juniper:
+        lines += OUTCOME_LINES
     lines += [
         "      t.continue_line = true,   // open the next run on this instead of a cold menu",
         '      t.continue_note = "what I still do not know and want to keep pulling on",',
@@ -1315,6 +1320,8 @@ def _outcome_section(*, run_id: str, focus: bool = False, readable_tables: Seque
             "silence here is silence, not a default guess.",
             "",
         ]
+    if can_ask_juniper:
+        lines += ASKING
     return lines + [
         "If you set reach_out, you are not writing the message. A separate turn "
         "composes it later and can still decide the moment is wrong -- Juniper "
@@ -1426,10 +1433,10 @@ def _dream_section(dream_hypotheses: Sequence = ()) -> list[str]:
     return format_dream_section(dream_hypotheses or ())
 
 
-def _focus_section(focus=None) -> list[str]:
+def _focus_section(focus=None, *, can_ask_juniper: bool = False) -> list[str]:
     from orion.curiosity.focus import format_focus_section
 
-    return format_focus_section(focus)
+    return format_focus_section(focus, can_ask_juniper=can_ask_juniper)
 
 
 def _corrections_section(corrections: Sequence = ()) -> list[str]:
@@ -1604,6 +1611,8 @@ def build_kickoff_prompt(
     personality_cue: Optional[str] = None,
     focus=None,
     consult_outcomes: Sequence = (),
+    juniper_answers: Sequence = (),
+    ask_juniper_enabled: bool = False,
     now=None,
     prior_finding_bets: Sequence = (),
     readable_tables: Sequence[str] = (),
@@ -1618,6 +1627,9 @@ def build_kickoff_prompt(
     ``orion.curiosity.now_section``): other organs' most salient experiences, each citable as
     ``[experience:<id>]``. None or empty renders nothing. Shown on every graph state, after the
     personality block: it is a candidate source, not a graph write.
+
+    ``juniper_answers``: rows from ``orion_ask`` (Hub claims them for this run): what came of earlier questions for
+    her. ``ask_juniper_enabled``: a run that began from a reverie question may ask her one.
 
     ``consult_outcomes``: rows from ``orion_consult`` (Hub claims them for this run): consults with
     Claude that ended since the last run, and Juniper's answers to their briefs. Writable graph only.
@@ -1662,10 +1674,15 @@ def build_kickoff_prompt(
     view = view or WorldviewSnapshot()
     writable = graph_enabled and not view.is_unavailable and bool(run_id)
     lines = [_HEADER, ""]
+    from orion.curiosity.ask_juniper import answers_section
+    from orion.curiosity.focus import is_reverie_focus
+
+    can_ask_juniper = bool(ask_juniper_enabled and writable and focus is not None and is_reverie_focus(focus))
 
     if graph_enabled:
         if writable:
-            lines += _focus_section(focus)
+            lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)
+        lines += answers_section(juniper_answers)
         lines += _continuation_section(view.continuation)
         # Thread BEFORE priors: the priors list is ordered by uncertainty and
         # reads as a menu, and a menu answers "what could I pick" while this
@@ -1717,6 +1734,7 @@ def build_kickoff_prompt(
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)
         lines += _outcome_section(run_id=run_id, focus=writable and focus is not None,
+                                  can_ask_juniper=can_ask_juniper,
                                   readable_tables=readable_tables)
 
     lines += _prior_finding_bets_section(prior_finding_bets)

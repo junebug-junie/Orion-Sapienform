@@ -88,3 +88,10 @@ async def test_http_error_keeps_status_and_logs_the_reason(caplog) -> None:
     assert result["success"] is False
     assert result["error"] == "http_410"
     assert "ENDPOINT_REMOVED" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_error_without_a_message_still_has_a_name() -> None:
+    with patch("orion.autonomy.fetch_backends.urllib.request.urlopen", side_effect=TimeoutError()):
+        result = await firecrawl_search_backend("gpu news", max_articles=2, api_key="k")
+    assert result == {"success": False, "error": "TimeoutError"}

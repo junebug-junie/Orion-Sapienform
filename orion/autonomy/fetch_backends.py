@@ -33,7 +33,7 @@ async def firecrawl_search_backend(query: str, *, max_articles: int, api_key: st
             detail = exc.read().decode("utf-8", errors="replace")[:200]
             return {"success": False, "error": f"http_{exc.code}", "detail": detail}
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "error": str(exc)}
+            return {"success": False, "error": str(exc) or type(exc).__name__}
 
         if not isinstance(parsed, dict):
             return {"success": False, "error": "invalid_response"}

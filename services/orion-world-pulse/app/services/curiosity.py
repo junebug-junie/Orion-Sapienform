@@ -149,7 +149,9 @@ def build_curiosity_followups(
                     correlation_id=run_id,
                 )
             )
-        except Exception:
+        except Exception as exc:
+            if warnings is not None:
+                warnings.append(f"gap_fill_failed:{section}:{type(exc).__name__}")
             logger.warning(
                 "world_pulse_curiosity_fetch_failed section=%s run_id=%s",
                 section,

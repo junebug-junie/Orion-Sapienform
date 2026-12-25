@@ -178,7 +178,9 @@ def test_mapping_error_degrades_to_skip(monkeypatch):
         return _Outcome()
 
     monkeypatch.setattr(curiosity, "execute_readonly_fetch", _fake_exec)
+    warnings: list[str] = []
     result = curiosity.build_curiosity_followups(
+        warnings=warnings,
         run_id="r1",
         section_coverage=_coverage(hardware_compute_gpu="missing"),
         enabled=True,
@@ -189,6 +191,7 @@ def test_mapping_error_degrades_to_skip(monkeypatch):
     )
     # A schema-mapping failure must be caught per-section and never fail the run.
     assert result == []
+    assert warnings == ["gap_fill_failed:hardware_compute_gpu:ValidationError"]
 
 
 def test_no_real_active_goal_denies_via_missing_goal(monkeypatch):

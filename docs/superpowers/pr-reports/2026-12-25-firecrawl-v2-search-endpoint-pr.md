@@ -1,0 +1,114 @@
+## Why this exists
+
+When the daily news run has no news for a section, it searches the web to fill the gap. That search has brought back nothing since at least 2026-12-13, because it called an address the search company, Firecrawl, has removed. Orion found this and wrote the fix (`orion/autonomy/fetch_backends.py`).
+
+## The broader arc
+
+World pulse, the daily news digest, and its "Orion went looking" part: `docs/superpowers/specs/2026-07-07-world-pulse-curiosity-followups-design.md`. The aim is that Orion notices a gap in their news and goes to look for themself.
+
+## What came before
+
+- PR #868 added the gap search. This repairs it.
+- PR #2641 added run warnings for a news source that stops giving anything new. This uses the same warning list for the gap search.
+- PR #3169 made the search wait for a goal about the world. This leaves that rule alone.
+
+## Related tickets
+
+No ticket covers this. I searched the issues for "firecrawl", "action_outcomes", "gap-fill" and "world pulse".
+
+## What this changes
+
+- The gap search works again after a deploy.
+- A broken search no longer looks like a day with no news. The stored run now says which one it was, in a table Orion can already read.
+
+## What this does not do
+
+- Nothing is live until Juniper merges and says yes to a deploy.
+- The digest and the journal still print "(looked, found nothing)" when the search broke. See Risks.
+- It does not bring back the searches lost since 2026-12-13.
+
+## Summary
+
+- Search goes to `/v2/search` and reads hits from `data["web"]`.
+- Any other answer shape is the error `unexpected_shape` with the keys seen. `success: false` inside a 200 is `api_error`.
+- Every failed search logs one `firecrawl_search_failed` line with the reason Firecrawl gave.
+- A search that brings back nothing adds `gap_fill_failed:<section>:<why>` or `gap_fill_empty:<section>` to the run's warnings (`world_pulse_run.payload_json`).
+- CI now runs the search tests. No workflow ran them before.
+
+## Outcome moved
+
+Searches that brought back articles: 8 of 8 from 2026-11-27 to 2026-12-09, then 0 of 7 from 2026-12-13 to 2026-12-25 (the run at 13:00 UTC on 12-25 added two more empty ones). After a deploy this should return to above zero. UNVERIFIED until then.
+
+## Current architecture
+
+`build_curiosity_followups` (world-pulse) and the concept-induction worker share one search function. World-pulse kept the reason for a failure only in a JSON file inside its own container.
+
+## Architecture touched
+
+`orion/autonomy` (search function, fetch summary) and `services/orion-world-pulse` (gap search, pipeline). One CI workflow.
+
+## Files changed
+
+- `orion/autonomy/fetch_backends.py`: v2 address and shape, explicit errors, a log line
+- `orion/autonomy/episode_fetch.py`: a name for the "found nothing" summary; an error with no text keeps its type name
+- `services/orion-world-pulse/app/services/curiosity.py`, `pipeline.py`: the run warnings
+- `services/orion-world-pulse/README.md`: the two lines and the query to read them
+- `.github/workflows/orion-world-pulse-tests.yml`: runs the search tests
+- tests beside each
+
+## Schema / bus / API changes
+
+- Added, removed, renamed: none. `warnings: list[str]` already exists on the run, so deployed readers accept the new lines.
+- Behavior changed: the retired v1 list shape is now an error.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+services/orion-world-pulse/tests: 162 passed
+orion/autonomy/tests: 230 passed
+Broken on purpose, each turned a test red: v1 address, silent shape mismatch, warnings not passed on, broken search labelled empty.
+```
+
+## Evals run
+
+None. This is a contract repair; the tests cover it.
+
+## Docker/build/smoke checks
+
+```text
+No build and no container check: an unattended run may not use docker.
+Live probes from athena, 2026-12-25 13:59 UTC:
+  v1, no key       410 "/v1/search is deprecated. Use /v2/search instead."
+  v2, no key       200 data.web = 3 hits
+  v2, no-hit query 200 data = {"web": []}
+  v2, false key    401 Unauthorized: Invalid token
+```
+
+## Review findings fixed
+
+- Finding: an exception with no text still read as an empty day.
+  - Fix: its type name is used.
+  - Evidence: `test_error_without_a_message_still_has_a_name`
+- Finding: a section that raised left no warning.
+  - Fix: it adds `gap_fill_failed:<section>:<exception type>`.
+  - Evidence: `test_mapping_error_degrades_to_skip`
+- Finding: the description said failures land in `action_outcomes`. For world-pulse they do not.
+  - Fix: corrected below.
+
+## Restart required
+
+Both images hold their own copy of the code: `orion-world-pulse` and `orion-spark-concept-induction`. Each needs a rebuild after the merge, with Juniper's yes.
+
+## Risks / concerns
+
+- Severity: low. The digest and journal text say "(looked, found nothing)" for a broken search too. Fixing that needs a new field on a strict schema that several services read, so readers must deploy first.
+- Severity: low. The concept-induction worker's own searches go to `public.action_outcomes`, which Orion cannot read. A grant of named columns to `orion_readonly` would open it.
+- Severity: low. `firecrawl-mcp`, the search tool in Orion's own turns, is installed without a fixed version (`orion/fcc/fcc_claude_mcp.template.json`). Its address is not in this repo and was not checked.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5935

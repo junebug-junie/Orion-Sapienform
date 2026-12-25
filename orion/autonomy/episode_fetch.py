@@ -95,7 +95,7 @@ async def execute_readonly_fetch(
         success = False
         articles = []
         aggregate_salience = 0.0
-        summary = f"fetch failed: {exc}"
+        summary = f"fetch failed: {str(exc) or type(exc).__name__}"
 
     outcome = ActionOutcomeRefV1(
         action_id=action_id,

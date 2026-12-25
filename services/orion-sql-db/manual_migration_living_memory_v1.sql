@@ -30,7 +30,9 @@ CREATE TABLE IF NOT EXISTS memory_use_reading (
     stored_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
     CONSTRAINT memory_use_reading_status_ck CHECK (status IN ('read', 'unreadable'))
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_use_reading_output ON memory_use_reading (output_ref);
+-- One reading of a reply per reader. A repaired reader (a new prompt_version) reads it again; the older reading stays, and the
+-- marks that count are those of the newest 'read' one.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_memory_use_reading_output ON memory_use_reading (output_ref, prompt_version);
 CREATE INDEX IF NOT EXISTS idx_memory_use_reading_at ON memory_use_reading (output_at);
 
 CREATE TABLE IF NOT EXISTS memory_mark (
@@ -44,10 +46,6 @@ CREATE TABLE IF NOT EXISTS memory_mark (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_mark_ref ON memory_mark (memory_ref, output_at);
 CREATE INDEX IF NOT EXISTS idx_memory_mark_at ON memory_mark (output_at);
-
--- The reading, sql-writer's check and the report all find a turn's recalls by this. 127 MB on 2026-12-25: built in about a second,
--- during which recall's own telemetry insert waits.
-CREATE INDEX IF NOT EXISTS idx_recall_telemetry_corr_id ON recall_telemetry (corr_id);
 
 CREATE TABLE IF NOT EXISTS memory_hold_event (
     event_id    text PRIMARY KEY,

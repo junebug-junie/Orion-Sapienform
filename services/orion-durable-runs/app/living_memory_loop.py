@@ -8,7 +8,7 @@ It never asks while a turn runs, and waits until a reply is SETTLE old. What can
 
 * no seat, a hot body, a timeout, any other failed call: not the reply's fault. Asked again later, waiting longer each time.
 * the model answered, and not in the asked shape: MAX_ASKS times, then stored as ``unreadable``, so "could not read" is counted
-  and never looks like "used nothing".
+  and never looks like "used nothing". A repaired reader (a new PROMPT_VERSION) reads every reply of the lookback again.
 * the reading was sent and is not in the table an hour later (sql-writer was down, or refused it): the same reading is sent
   again, without a new model call.
 * MAX_TRIES of any kind: given up until the next restart, counted in the health as ``given_up``.
@@ -53,7 +53,7 @@ STORED_WITHIN = timedelta(hours=1)
 SEAT_WAIT_SEC = 60.0
 RPC_TIMEOUT_SEC = 300.0
 
-READ_SQL = "SELECT output_ref FROM memory_use_reading WHERE output_at > %(since)s"
+READ_SQL = "SELECT output_ref FROM memory_use_reading WHERE output_at > %(since)s AND prompt_version = %(version)s"
 TODAY_SQL = "SELECT count(*) AS n FROM memory_use_reading WHERE read_at > %(since)s"
 
 
@@ -116,7 +116,7 @@ class LivingMemoryReader:
         now = self.now()
         since = now - self.lookback
         self.last_look = now.isoformat()
-        stored = {r["output_ref"] for r in await self._rows(READ_SQL, {"since": since})}
+        stored = {r["output_ref"] for r in await self._rows(READ_SQL, {"since": since, "version": PROMPT_VERSION})}
         for ref in stored & set(self._open):
             del self._open[ref]
         done = 0

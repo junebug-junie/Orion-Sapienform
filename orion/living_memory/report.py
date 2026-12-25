@@ -18,10 +18,12 @@ from itertools import combinations
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.living_memory.evals.run_memory_use_trial import interval
+from orion.living_memory.reading import PROMPT_VERSION
 
 OLD_DAYS = 7.0        # what the design counted: 535 of 709 offers in 28 days were of memories older than this
 OLDER_DAYS = 30.0     # printed beside it
 MIN_OLD_MARKS = 100   # of OLD_DAYS. Under this after 8 weeks, paths do not steer (design, "what build 1 can show")
+LOOKBACK_DAYS = 28.0   # LIVING_MEMORY_LOOKBACK_DAYS: a reply older than this is not read any more
 TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
 
 ROWS_SQL = """
@@ -29,7 +31,17 @@ SELECT u.output_ref, u.output_at, u.status, u.offered, u.decoys, u.decoys_claime
        coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id), '[]'::jsonb) AS used,
        (SELECT jsonb_agg(r.lived_trace->'why') FROM recall_telemetry r
          WHERE r.corr_id = u.correlation_id AND r.lived_trace ? 'why') AS whys
-FROM memory_use_reading u WHERE u.output_at > %(since)s ORDER BY u.output_at
+FROM memory_use_reading u WHERE u.output_at > %(since)s AND u.prompt_version = %(version)s ORDER BY u.output_at
+"""
+# Every reply that should have a reading: the same turns TURNS_SQL picks, without their words.
+TURNS_OFFERED_SQL = """
+SELECT DISTINCT ON (c.correlation_id) 'chat_history_log:' || c.id AS output_ref, c.created_at AT TIME ZONE 'UTC' AS replied_at
+FROM chat_history_log c
+WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0
+  AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND c.created_at <= (%(until)s::timestamptz AT TIME ZONE 'UTC')
+  AND EXISTS (SELECT 1 FROM recall_telemetry r WHERE r.corr_id = c.correlation_id
+              AND jsonb_array_length(coalesce(r.lived_trace->'injected_ids', '[]'::jsonb)) > 0)
+ORDER BY c.correlation_id, c.created_at DESC
 """
 AGES_SQL = """
 SELECT 'episode_memory:' || memory_id AS ref, coalesce(occurred_at, created_at) AS at FROM episode_memory
@@ -76,7 +88,16 @@ def path_test(rows: Sequence[dict[str, Any]], since: datetime, now: datetime) ->
             "pairs_without": seen[False], "used_together_anyway": both[False]}
 
 
-def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime) -> dict[str, Any]:
+def never_read(turns: Sequence[dict[str, Any]], rows: Sequence[dict[str, Any]], now: datetime) -> dict[str, int]:
+    """Replies with no reading of any status: "nobody looked", which is not "used nothing"."""
+    have = {r["output_ref"] for r in rows}
+    left = [t for t in turns if t["output_ref"] not in have]
+    late = sum(now - t["replied_at"] > timedelta(days=LOOKBACK_DAYS) for t in left)
+    return {"replies_offered_a_memory": len(turns), "never_read": len(left), "never_read_and_now_too_old": late}
+
+
+def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime,
+           turns: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     read = [r for r in rows if r["status"] == "read" and r["offered"]]
     unreadable = sum(r["status"] == "unreadable" for r in rows)
 
@@ -90,10 +111,12 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
              for k in ("episode_memory", "stance", "person_fact")}
     old_used = sum(old(r, x) for r, x in used)
     return {
-        "since": since.isoformat(), "replies_read": len(read), "unreadable": unreadable,
+        "since": since.isoformat(), "reader": PROMPT_VERSION, **never_read(turns, rows, now), "replies_read": len(read), "unreadable": unreadable,
         "not_asked_memories_gone": len(rows) - len(read) - unreadable,
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
-        "decoys": decoys, "decoys_claimed": claimed, "gap_95": interval(read), "by_kind": kinds,
+        "decoys": decoys, "decoys_claimed": claimed,
+        "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor: the week-2 hand read gives the real error (hand_read.py)
+        "gap_95": interval(read), "by_kind": kinds,
         "old_offered": sum(old(r, x) for r, x in offered), "old_used": old_used, "enough_old_marks": old_used >= MIN_OLD_MARKS,
         "older_than_30d_used": sum(old(r, x, OLDER_DAYS) for r, x in used),
         "order": order_change(read), "paths": path_test(read, since, now),
@@ -111,9 +134,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=args.days)
     with psycopg.connect(os.environ["PGURL"], row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
-        rows = conn.execute(ROWS_SQL, {"since": since}).fetchall()
+        rows = conn.execute(ROWS_SQL, {"since": since, "version": PROMPT_VERSION}).fetchall()
+        turns = conn.execute(TURNS_OFFERED_SQL, {"since": since, "until": now - timedelta(minutes=10)}).fetchall()
         ages = {r["ref"]: r["at"] for r in conn.execute(AGES_SQL).fetchall() if r["at"]}
-    print(json.dumps(report(rows, ages, since=since, now=now), indent=1))
+    print(json.dumps(report(rows, ages, since=since, now=now, turns=turns), indent=1))
     return 0
 
 

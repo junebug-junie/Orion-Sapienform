@@ -17,7 +17,9 @@ logger = logging.getLogger("orion-recall.lived_marks")
 
 # All of it, each refresh: a mark is one row per memory a chat reply used, some tens a month. The bound is a safety stop.
 MARKS_SQL = """
-SELECT memory_ref, output_ref, organ, output_at AS at FROM memory_mark ORDER BY output_at DESC LIMIT 20000
+SELECT m.memory_ref, m.output_ref, m.organ, m.output_at AS at FROM memory_mark m
+WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
+ORDER BY m.output_at DESC LIMIT 20000
 """
 HOLDS_SQL = "SELECT memory_ref, action, at FROM memory_hold_event ORDER BY at DESC LIMIT 20000"
 

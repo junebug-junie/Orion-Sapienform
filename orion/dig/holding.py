@@ -22,7 +22,8 @@ from orion.schemas.living_memory import MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, M
 
 ACTOR = "orion.memory_hold"
 ACT_HORIZON_SEC = 60.0
-ACT_BASIS = "Orion chose to keep a memory from fading, or to let it go. The stored event is the result."
+ACT_BASIS = ("Orion chose to keep a memory from fading, or to let it go. The result is the stored event: not seen in the table, the act "
+             "did not produce. It says nothing about recall, whose order holds change only while marks steer.")
 GRANT_HINT = "scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql"
 SHOWN = 12
 TEXT_CHARS = 160
@@ -38,7 +39,12 @@ SELECT row_to_json(x) FROM (
     AND NOT EXISTS (SELECT 1 FROM episode_memory c WHERE c.supersedes_memory_id = m.memory_id AND c.status = 'active')
 ) x
 """
-MARKS_SQL = "SELECT row_to_json(x) FROM (SELECT memory_ref, output_ref, organ, output_at AS at, quote FROM memory_mark) x"
+MARKS_SQL = """
+SELECT row_to_json(x) FROM (
+  SELECT m.memory_ref, m.output_ref, m.organ, m.output_at AS at, m.quote FROM memory_mark m
+  WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
+) x
+"""
 HOLDS_SQL = "SELECT row_to_json(x) FROM (SELECT memory_ref, action, because, at FROM memory_hold_event ORDER BY at) x"
 
 
@@ -130,7 +136,7 @@ def _publish_hold(event: MemoryHoldV1) -> None:
     _publish_bus_payload(MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, event.model_dump(mode="json"))
 
 
-def hold_act_events(event: MemoryHoldV1, *, session_id: Optional[str]) -> tuple[str, list[Any]]:
+def hold_act_events(event: MemoryHoldV1, *, session_id: Optional[str], stored: bool = True) -> tuple[str, list[Any]]:
     from orion.dig.look import ACT_SOURCE_SERVICE
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
     from orion.grammar.output_used_families import act_signal_for
@@ -139,8 +145,9 @@ def hold_act_events(event: MemoryHoldV1, *, session_id: Optional[str]) -> tuple[
                     **act_signal_for("regulate", ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
                     object_ref=event.memory_ref, test_before=f"memory_hold:{event.action}")
     common = dict(source_service=ACT_SOURCE_SERVICE, source_component="dig.hold", session_id=session_id)
-    note = f"{'held' if event.action == 'hold' else 'let go'}: {event.because}"[:500]
-    return act.act_id, [act_opened_event(act, at=event.at, **common), act_closed_event(act, produced=True, note=note, at=event.at, **common)]
+    said = "held" if event.action == "hold" else "let go"
+    note = (f"{said}: {event.because}" if stored else f"sent, and not seen in the table ({said}): {event.because}")[:500]
+    return act.act_id, [act_opened_event(act, at=event.at, **common), act_closed_event(act, produced=stored, note=note, at=event.at, **common)]
 
 
 def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional[Callable[[MemoryHoldV1], None]] = None,
@@ -149,6 +156,9 @@ def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional
     from orion.dig import look as lk
 
     ref, because = parse(args)
+    turn = lk.turn_id()
+    if not turn:  # a coding session, or a script: not Orion
+        raise HoldError("a hold is Orion's own choice, so it is taken only inside one of Orion's turns. Nothing was sent")
     now = now or datetime.now(timezone.utc)
     mine = [m for m in _memories(runner, now) if m["ref"] == ref]
     if not mine and ref.startswith("episode_memory:"):
@@ -160,9 +170,8 @@ def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional
         raise HoldError(f"{ref} is not held")
     if action == "hold" and m["held"] and m["near"] <= m["kept"] + 0.005:  # nearer since (a reply used it): holding again keeps that
         raise HoldError(f"{ref} is already held at {round(100 * m['kept'])} of 100, because: {m['because']}")
-    turn = lk.turn_id()
     event = MemoryHoldV1(event_id=f"memhold_{uuid.uuid4().hex[:12]}", memory_ref=ref, action=action, because=because, at=now,
-                         turn_corr=(turn or "")[:128])
+                         turn_corr=turn[:128])
     (publish or _publish_hold)(event)
     check = f"SELECT row_to_json(x) FROM (SELECT event_id FROM memory_hold_event WHERE event_id = '{event.event_id}') x"
     stored, waited = False, 0.0
@@ -172,9 +181,9 @@ def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional
         if _rows(runner, check):
             stored = True
             break
+    act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn, stored=stored), publish_act or lk._publish_bus)
     if not stored:
-        return [f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig fading"], event.model_dump_json()
-    act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn), publish_act or lk._publish_bus)
+        return [f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig fading", act_line], event.model_dump_json()
     return [("held" if action == "hold" else "let go") + f": {_line(mine[0])[2:]}", f"because: {because}",
             "Recall records what this does to the order. It changes the order in your prompt once marks are switched on "
             "(RECALL_LIVED_MEMORY_MARKS_STEER).", act_line], event.model_dump_json()

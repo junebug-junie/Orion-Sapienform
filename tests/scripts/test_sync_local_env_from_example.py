@@ -1200,3 +1200,15 @@ def test_force_keys_refuses_to_blank_a_filled_dsn_password(tmp_path, monkeypatch
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_PG_DSN", "svc")
     assert code == 1 and "ZZ_PG_DSN would replace a non-empty live value" in out
     assert "LIVEpw" not in out and _env(live, "svc").read_bytes() == before
+
+
+def test_a_live_list_entry_the_template_lacks_is_named(tmp_path):
+    """A channel of another open branch: --check says it is there, and --force-keys says what it is about to drop."""
+    svc = tmp_path / "orion-x"
+    svc.mkdir()
+    (svc / ".env").write_text('CHANNELS=["a","b","of-another-branch"]\n')
+    (svc / ".env_example").write_text('CHANNELS=["a","b"]\n')
+    look = sync_mod.plan_file(svc / ".env", svc / ".env_example", all_keys=True)
+    force = sync_mod.plan_file(svc / ".env", svc / ".env_example", all_keys=True, force_keys={"CHANNELS"})
+    assert look.new_text is None and any("of-another-branch" in x for x in look.live_only)
+    assert any("of-another-branch" in x for x in force.dropped_on_force)

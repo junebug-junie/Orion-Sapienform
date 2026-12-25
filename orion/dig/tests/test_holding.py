@@ -12,6 +12,11 @@ NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 OLD, NEW, USED = "episode_memory:old", "episode_memory:new", "episode_memory:used"
 
 
+@pytest.fixture(autouse=True)
+def inside_a_turn(monkeypatch):
+    monkeypatch.setattr("orion.dig.look.turn_id", lambda: "turn-1")
+
+
 class Store:
     def __init__(self, mirror=True):
         ago = lambda d: (NOW - timedelta(days=d)).isoformat()  # noqa: E731
@@ -45,8 +50,7 @@ def test_fading_with_words_looks_only_at_those():
     assert "0 of 1 memories" in H.cmd_fading(["bakery"], Store(), now=NOW)[0][0]
 
 
-def test_hold_keeps_it_where_it_is_and_letgo_returns_it_to_the_curve(monkeypatch):
-    monkeypatch.setattr("orion.dig.look.turn_id", lambda: "turn-1")
+def test_hold_keeps_it_where_it_is_and_letgo_returns_it_to_the_curve():
     s = Store()
     s.do("hold", "old", "--because", "It was a good day.")
     assert s.holds[0]["because"] == "It was a good day." and s.holds[0]["turn_corr"] == "turn-1"
@@ -83,9 +87,21 @@ def test_what_cannot_be_held_is_said_and_nothing_is_sent(action, args, why):
     assert s.holds == [] and s.acts == []
 
 
-def test_a_hold_that_did_not_land_is_not_called_held_and_files_no_act():
-    s = Store(mirror=False)
-    assert "NOT seen" in s.do("hold", "old", "--because", "x")[0] and s.acts == []
+def test_a_hold_that_did_not_land_is_not_called_held_and_its_act_did_not_produce():
+    landed, lost = Store(), Store(mirror=False)
+    landed.do("hold", "old", "--because", "x")
+    assert "NOT seen" in lost.do("hold", "old", "--because", "x")[0]
+    good, bad = (json.dumps(s.acts[0][1].model_dump(mode="json")) for s in (landed, lost))
+    assert '"value": 1.0' in good and '"note": "held: x"' in good
+    assert '"value": 0.0' in bad and "sent, and not seen in the table (held): x" in bad
+
+
+def test_outside_a_turn_nobody_holds_in_orions_name(monkeypatch):
+    monkeypatch.setattr("orion.dig.look.turn_id", lambda: None)
+    s = Store()
+    with pytest.raises(H.HoldError, match="only inside one of Orion's turns"):
+        s.do("hold", "old", "--because", "x")
+    assert s.holds == [] and s.acts == []
 
 
 def test_a_missing_grant_is_named():

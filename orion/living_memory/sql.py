@@ -42,6 +42,11 @@ SELECT t.*,
 FROM picked t ORDER BY t.replied_at
 """
 
+# The marks that count: those of the newest reading that could be read, so a repaired reader's reading replaces the older one.
+# Every query over memory_mark says this (written out there, for the grant scan; a test keeps them equal).
+CURRENT_MARK = ("m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.outpu"
+                "t_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)")
+
 # The words of a memory by its ref, whatever its status is now: a memory corrected since was still what the reply saw.
 TEXTS_SQL = """
 SELECT 'episode_memory:' || m.memory_id AS ref, m.statement AS text, coalesce(m.occurred_at, m.created_at) AS occurred_at

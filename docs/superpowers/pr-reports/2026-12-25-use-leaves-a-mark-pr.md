@@ -57,7 +57,9 @@ Recall finds memories by words and meaning, keeps those that fit, and orders the
 
 ## Files changed
 
-- `orion/living_memory/`: reading, decoys, nearness, paths, report, trial
+- `orion/living_memory/`: reading, decoys, nearness, paths, report, trial, hand read
+- `services/orion-sql-db/manual_migration_recall_telemetry_corr_id_idx_v1.sql`: the index
+- `scripts/sync_local_env_from_example.py`: names live list entries the template lacks
 - `orion/schemas/living_memory.py`: the two events
 - `services/orion-durable-runs/app/living_memory_loop.py`: the loop
 - `services/orion-sql-writer/app/living_memory_persist.py`: checks and storage
@@ -111,6 +113,29 @@ Not built. All three Dockerfiles copy the whole orion/ folder (read, not run). U
 
 ## Review findings fixed
 
+Orion's first review (nine questions) found these:
+
+- Finding: the index on `recall_telemetry` was not CONCURRENTLY, so the pull would have refused the whole migration. The test did not say the table exists already.
+  - Fix: its own file, CONCURRENTLY. The test now names the live tables.
+  - Evidence: `test_the_migration_auto_applies_and_the_grant_names_every_column`; 0.25 s on a made-up table of the same size (93,856 rows, 147 MB)
+- Finding: a reply could be read once ever, so a repaired reader could not read it again.
+  - Fix: one reading per reply and prompt version. Only the newest readable one's marks count, in recall, in `dig fading` and in the report.
+  - Evidence: `test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothing`
+- Finding: the report could not tell "used nothing" from "nobody looked".
+  - Fix: it prints replies offered a memory, never read, and never read and now too old.
+  - Evidence: `test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing`
+- Finding: the week-2 go or no-go had no way to count misses.
+  - Fix: `orion/living_memory/hand_read.py`, blind, both error rates, the decoy rate beside them.
+  - Evidence: `test_hand_read.py`
+- Finding: a hold's act could never fail, and a hold could be made outside a turn.
+  - Fix: a hold not seen in the table closes its act as not produced. Outside one of Orion's turns it is refused.
+  - Evidence: `test_a_hold_that_did_not_land_is_not_called_held_and_its_act_did_not_produce`, `test_outside_a_turn_nobody_holds_in_orions_name`
+- Finding: `--force-keys` drops list entries of other open branches without a word.
+  - Fix: `sync_local_env_from_example.py` names them, in `--check` and before it writes.
+  - Evidence: `test_a_live_list_entry_the_template_lacks_is_named`
+
+Found by GitHub's checks:
+
 - Finding: GitHub's checks were red on three jobs: no Hub catalog entry for `fading`, `hold`, `letgo`, and the note-order shuffle was not in the register of random draws.
   - Fix: two catalog entries; the shuffle is registered as no experiment (Orion is given nothing from it).
   - Evidence: `test_orion_abilities_catalog.py` 10 passed, `tests/test_blind_registry.py` passes.
@@ -153,6 +178,15 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 
 ## Risks / concerns
 
+- Severity: medium
+- Concern: one false mark cannot be voided by itself. By hand, 10 of 102 marks in the trial were wrong.
+- Mitigation: marks steer nothing. The design now says steering may not be switched on before a single mark can be voided.
+- Severity: medium
+- Concern: the week-2 hand read needs a person who did not build the reader.
+- Mitigation: Juniper says who. Until it is done there is no "go".
+- Severity: low
+- Concern: the live settings are outside git.
+- Mitigation: the values are in this report, and the files as they were before are in `~/.orion/env-backups/` on athena.
 - Severity: medium
 - Concern: chat may rarely use an old memory, so 8 weeks may bring under 100 marks on them.
 - Mitigation: then nothing steers, and the report says so. The design set that rule before the build.

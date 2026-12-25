@@ -1825,6 +1825,7 @@ services:
     - public.memory_crystallizations
     - public.memory_hold_event
     - public.memory_mark
+    - public.memory_use_reading
     - public.person
     - public.person_fact
     - public.referent_alias

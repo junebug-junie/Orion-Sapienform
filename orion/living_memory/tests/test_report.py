@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orion.living_memory.report import order_change, path_test, report
+from orion.living_memory.report import never_read, order_change, path_test, report
 
 NOW = datetime(2026, 12, 25, tzinfo=timezone.utc)
 SINCE = NOW - timedelta(days=56)
@@ -36,3 +36,8 @@ def test_report_keeps_unreadable_apart_and_counts_old_uses():
     got = report([row(5, [A, B], [A, B], claimed=[D]), row(4, [A], [], status="unreadable"), row(3, [], [])], ages, since=SINCE, now=NOW)
     assert (got["replies_read"], got["unreadable"], got["used"], got["old_used"], got["decoys_claimed"]) == (1, 1, 2, 1, 1)
     assert got["enough_old_marks"] is False and got["not_asked_memories_gone"] == 1 and got["older_than_30d_used"] == 1
+
+
+def test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing():
+    turns = [{"output_ref": f"chat_history_log:{d}", "replied_at": NOW - timedelta(days=d)} for d in (1, 2, 40)]
+    assert never_read(turns, [row(1, [A], [])], NOW) == {"replies_offered_a_memory": 3, "never_read": 2, "never_read_and_now_too_old": 1}

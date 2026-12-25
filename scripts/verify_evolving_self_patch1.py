@@ -1,311 +1,232 @@
 #!/usr/bin/env python3
-"""Did evolving-self Patch 1 (PR #5525) actually take on live? Issue #5526. Read-only.
+"""Did evolving-self Patch 1 (PR #5525) take on live, and is the split still holding? Issue #5526. Read-only.
 
     python3 scripts/verify_evolving_self_patch1.py [--json]
 
-Runs the five acceptance checks from issue #5526 against live Postgres and prints
-PASS / FAIL / NOTE / CANNOT for each, then a one-line verdict. It checks the ledger
-artifacts, not behaviour it cannot observe: the Hub mirror LOG LINE and a live
-refusal of an ungrounded `moved` draft come out as NOTE when no row proves them,
-never as PASS.
+Run it by hand after a deploy that touches the self:body / self:definition split. Nothing schedules it.
+scripts/check_self_now_gate.py is the daily check of the 14-day self.now trial, a different question.
 
-This is not scripts/check_self_now_gate.py. That one tracks the 14-day self.now
-trial (#5678, #5679); this one answers "did the split and the first sittings
-land" and can be re-run any time to see the split is still holding.
+It reads the ledger only. The Hub mirror log line is not checked here.
 
 Checks
-  C1  Patch 1 migration applied: ``self_now_sitting`` exists with its columns, and
-      ``self_concept_history`` has ``retest_outcome``, ``change_note``, ``prior_entry_id``.
-  C2  anatomy.made_of mirrors to ``concept_id = 'self:body'`` with
-      ``entry_id LIKE 'self-body:%'``, and no new ``self:definition`` row was written
-      without a ``change_note`` after the first mirror (a leak would be an anatomy
-      write landing on the old concept).
-  C3  First ``self.now`` sitting ran end-to-end: the oldest marked ``self:definition``
-      row has ``retest_outcome = 'no_prior'``, a first-answer ``change_note``, a
-      non-empty ``evidence_refs``, and a ``self_question:self.now`` finding-register
-      entry at the same time. The ``self_now_sitting`` row for it is OPTIONAL: Hub
-      only started writing the register with PR #5695 (2026-12-23 03:19Z), and the
-      first sitting predates that.
-  C4  A subsequent sitting exists and retested against a prior: a marked
-      ``self:definition`` row with ``retest_outcome IN ('moved','unchanged','still_stands')``
-      and a ``self_now_sitting`` row whose ``outcome`` is terminal with ``entry_id`` set.
-      Refusal of an ungrounded ``moved`` draft is only a NOTE unless a refusal row exists.
-  C5  The #5519 grant landed: ``orion_scope.orion_day_correction`` is selectable
-      as this role (tracked in #5519).
+  C1  The three columns Patch 1's migration added exist, and so do the older and newer columns the checks below
+      read. Read from the catalog, so a missing grant does not look like a missing column.
+  C2  anatomy.made_of writes ``self:body`` rows named ``self-body:<run_id>``, and ``self:definition`` got no row
+      without a ``change_note`` since the split first showed (the earlier of the first self.now version and the
+      first self:body row). Every self.now version carries a note, and an anatomy row never does.
+  C3  The first self.now version is ``no_prior``, says it is a first answer, has cites, and its own run has a
+      finding-register entry. Its sitting row is optional: Hub writes those only since PR #5695.
+  C4  A later version was retested against an earlier one, and a finished sitting links to a version that exists.
+      A separate NOTE says whether live has ever refused an answer for ``no_independent_cite``.
+  C5  orion_readonly can read ``orion_scope.orion_day_correction`` (issue #5519).
+  C6  The order all six current-self readers use picks a self.now version. That they use it is pinned by
+      orion/curiosity/tests/test_self_now_readers.py.
 
-  C6  (reader agreement) Which row the six current-self readers will serve: the
-      ordering every reader pins — ``ORDER BY (change_note IS NOT NULL) DESC,
-      created_at DESC`` — resolves to a marked (self.now) row. The pytest test
-      ``orion/curiosity/tests/test_self_now_readers.py`` pins that all six readers
-      use that ordering; this resolves it against live rows.
+C1, C3, C5 and C6 prove something landed; they rarely change again. C2 is the one that shows the split breaking.
 
-It reads as orion_readonly (ORION_READONLY_PG_DSN, else ORION_CURIOSITY_PG_DSN).
-Exit 0: every check PASS or NOTE. 1: a check FAILed. 2: the ledger could not be read.
+It always reads as orion_readonly, through the same door as check_self_now_gate.py: the read-only DSN when one is set
+(another role is refused), else scripts/orion_sql_read.py.
+Exit 0: no check failed. 1: a check FAILed, a real finding. 2: something could not be read, and nothing failed.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
 
-DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_self_now_gate import _read  # noqa: E402
 
-SITTING_COLS = {
-    "run_id", "started_at", "unreadable", "charter_titles", "charter_sha256",
-    "finished_at", "outcome", "outcome_reason", "entry_id",
+#: Patch 1 added change_note, change_note_by and words_by. prior_entry_id and retest_outcome are older (PR #5397);
+#: self_now_sitting is newer (PR #5695).
+COLUMNS = {
+    "self_concept_history": {"change_note", "change_note_by", "prior_entry_id", "retest_outcome"},
+    "curiosity_self_questions": {"words_by"},
+    "self_now_sitting": {"run_id", "started_at", "unreadable", "charter_titles", "charter_sha256",
+                         "finished_at", "outcome", "outcome_reason", "entry_id"},
 }
-HISTORY_EXTRA_COLS = {"retest_outcome", "change_note", "prior_entry_id"}
 FIRST_ANSWER_MARK = "first answer to a new question"
-RETEST_VOCAB = ("moved", "unchanged", "still_stands")
+
+Finding = tuple[str, str]  # (status, detail)
+
+C1_SQL = """
+SELECT coalesce(json_agg(t.name || '.' || a.attname)::text, '[]')
+FROM (VALUES ('self_concept_history'), ('curiosity_self_questions'), ('self_now_sitting')) AS t(name)
+JOIN pg_attribute a ON a.attrelid = to_regclass(t.name) AND a.attnum > 0 AND NOT a.attisdropped
+"""
+
+# >= : an anatomy row written in the same instant as the first split row is a leak too.
+C2_SQL = """
+WITH body AS (SELECT count(*) AS n, count(*) FILTER (WHERE entry_id NOT LIKE 'self-body:%') AS misnamed,
+                     min(created_at) AS first_at FROM self_concept_history WHERE concept_id = 'self:body'),
+split AS (SELECT least((SELECT first_at FROM body),
+                       (SELECT min(created_at) FROM self_concept_history
+                        WHERE concept_id = 'self:definition' AND change_note IS NOT NULL)) AS at)
+SELECT json_build_object(
+  'n', body.n, 'misnamed', body.misnamed, 'first_at', body.first_at, 'split_at', split.at,
+  'leaks', (SELECT coalesce(json_agg(h.entry_id ORDER BY h.created_at), '[]') FROM self_concept_history h
+            WHERE h.concept_id = 'self:definition' AND h.change_note IS NULL AND h.created_at >= split.at))::text
+FROM body, split
+"""
+
+C3_SQL = """
+SELECT coalesce((SELECT json_build_object(
+    'version', h.version, 'created_at', h.created_at, 'retest_outcome', h.retest_outcome,
+    'change_note', h.change_note, 'cites', coalesce(jsonb_array_length(h.evidence_refs::jsonb), 0),
+    'registered', EXISTS (SELECT 1 FROM curiosity_finding_register r
+                          WHERE r.question_ref = 'self_question:self.now'
+                            AND h.entry_id = 'self-definition:' || r.run_id),
+    'has_sitting', EXISTS (SELECT 1 FROM self_now_sitting s WHERE s.entry_id = h.entry_id))
+  FROM self_concept_history h WHERE h.concept_id = 'self:definition' AND h.change_note IS NOT NULL
+  ORDER BY h.created_at LIMIT 1)::text, 'null')
+"""
+
+C4_SQL = """
+SELECT json_build_object(
+  'retested', (SELECT coalesce(json_agg(json_build_array(version, retest_outcome) ORDER BY created_at), '[]')
+               FROM self_concept_history WHERE concept_id = 'self:definition' AND change_note IS NOT NULL
+                 AND prior_entry_id IS NOT NULL AND retest_outcome IN ('moved', 'unchanged', 'still_stands')),
+  'outcomes', (SELECT coalesce(json_object_agg(o, n), '{}') FROM (
+                 SELECT coalesce(outcome, 'not finished') AS o, count(*) AS n
+                 FROM self_now_sitting GROUP BY 1) t),
+  'linked', (SELECT count(*) FROM self_now_sitting s JOIN self_concept_history h ON h.entry_id = s.entry_id
+             WHERE s.finished_at IS NOT NULL AND s.outcome IN ('stored', 'reaffirmed')
+               AND h.concept_id = 'self:definition'),
+  'ungrounded', (SELECT coalesce(json_agg(run_id ORDER BY started_at), '[]') FROM self_now_sitting
+                 WHERE outcome = 'refused' AND outcome_reason = 'no_independent_cite'))::text
+"""
+
+C5_SQL = "SELECT count(*)::text FROM orion_scope.orion_day_correction"
+
+C6_SQL = """
+SELECT coalesce((SELECT json_build_object('version', version, 'created_at', created_at,
+                                          'marked', change_note IS NOT NULL)
+  FROM self_concept_history WHERE concept_id = 'self:definition'
+  ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1)::text, 'null')
+"""
 
 
-class Report:
-    def __init__(self) -> None:
-        self.checks: list[dict[str, str]] = []
-
-    def add(self, cid: str, status: str, detail: str) -> None:
-        self.checks.append({"check": cid, "status": status, "detail": detail})
-
-    def exit_code(self) -> int:
-        if any(c["status"] == "CANNOT" for c in self.checks):
-            return 2
-        return 1 if any(c["status"] == "FAIL" for c in self.checks) else 0
+def judge_c1(got: Sequence[str]) -> list[Finding]:
+    missing = sorted({f"{table}.{col}" for table, cols in COLUMNS.items() for col in cols} - set(got))
+    if missing:
+        return [("FAIL", f"missing on live: {', '.join(missing)}")]
+    return [("PASS", "Patch 1's three columns (change_note, change_note_by, words_by) and the ones the checks read "
+                     "are present")]
 
 
-def connect() -> Any:
-    import psycopg2
-
-    last_err = "no DSN env set"
-    for env in DSN_ENVS:
-        dsn = os.environ.get(env)
-        if not dsn:
-            continue
-        try:
-            conn = psycopg2.connect(dsn)
-            conn.set_session(readonly=True, autocommit=True)
-            return conn
-        except Exception as exc:  # noqa: BLE001 - try the next DSN
-            last_err = f"{env}: {exc}"
-    raise RuntimeError(last_err)
-
-
-def q1(cur: Any, sql: str, args: Optional[tuple] = None) -> Optional[tuple]:
-    # args=None, not (): psycopg2 only interpolates when args is not None, and a
-    # bare ``%`` in a LIKE pattern breaks interpolation.
-    if args is None:
-        cur.execute(sql)
-    else:
-        cur.execute(sql, args)
-    rows = cur.fetchall()
-    return rows[0] if rows else None
-
-
-def check_c1(cur: Any, rep: Report) -> None:
-    cur.execute(
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE table_name = 'self_now_sitting'"
-    )
-    cols = {r[0] for r in cur.fetchall()}
-    cur.execute(
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE table_name = 'self_concept_history'"
-    )
-    hist = {r[0] for r in cur.fetchall()}
-    missing_t = SITTING_COLS - cols
-    missing_h = HISTORY_EXTRA_COLS - hist
-    if not cols:
-        rep.add("C1", "CANNOT", "self_now_sitting not visible to this role")
-        return
-    if missing_t or missing_h:
-        rep.add(
-            "C1", "FAIL",
-            f"self_now_sitting missing {sorted(missing_t)}; "
-            f"self_concept_history missing {sorted(missing_h)}",
-        )
-    else:
-        rep.add("C1", "PASS", "self_now_sitting and the three history columns are present")
-
-
-def check_c2(cur: Any, rep: Report) -> None:
-    row = q1(
-        cur,
-        "SELECT count(*), count(*) FILTER (WHERE entry_id LIKE 'self-body:%'), min(created_at) "
-        "FROM self_concept_history WHERE concept_id = 'self:body'",
-    )
-    n, prefixed, first_body_at = row or (0, 0, None)
-    if not n:
-        rep.add("C2", "FAIL", "no self:body rows: the anatomy mirror has not run on live")
-        return
-    leak = q1(
-        cur,
-        "SELECT count(*) FROM self_concept_history "
-        "WHERE concept_id = 'self:definition' AND created_at > %s AND change_note IS NULL",
-        (first_body_at,),
-    )[0]
-    bad_prefix = n - prefixed
-    if bad_prefix or leak:
-        rep.add(
-            "C2", "FAIL",
-            f"self:body rows without self-body: prefix = {bad_prefix}; "
-            f"self:definition rows after first mirror without change_note = {leak}",
-        )
-    else:
-        rep.add(
-            "C2", "PASS",
-            f"{n} self:body rows, all entry_id self-body:<run_id>, first at {first_body_at}; "
-            "no anatomy-shaped write landed on self:definition after the split",
-        )
-
-
-def check_c3(cur: Any, rep: Report) -> None:
-    row = q1(
-        cur,
-        "SELECT version, created_at, retest_outcome, change_note, "
-        "jsonb_array_length(evidence_refs::jsonb) "
-        "FROM self_concept_history "
-        "WHERE concept_id = 'self:definition' AND change_note IS NOT NULL "
-        "ORDER BY created_at ASC LIMIT 1",
-    )
-    if not row:
-        rep.add("C3", "FAIL", "no self:definition row carries a change_note: no self.now answer is stored")
-        return
-    version, created_at, retest, note, n_refs = row
-    reg = q1(
-        cur,
-        "SELECT count(*) FROM curiosity_finding_register WHERE question_ref = 'self_question:self.now'",
-    )[0]
+def judge_c2(got: Mapping[str, Any]) -> list[Finding]:
     problems = []
-    if retest != "no_prior":
-        problems.append(f"retest_outcome={retest!r}, expected 'no_prior'")
-    if FIRST_ANSWER_MARK not in (note or "").lower():
-        problems.append(f"change_note has no {FIRST_ANSWER_MARK!r} marker")
-    if not n_refs:
-        problems.append("evidence_refs is empty")
-    if not reg:
-        problems.append("no self_question:self.now finding-register entry")
+    if not got["n"]:
+        problems.append("no self:body rows: the anatomy mirror has not run on live")
+    if got["misnamed"]:
+        problems.append(f"{got['misnamed']} self:body rows without the self-body: prefix")
+    if got["leaks"]:
+        problems.append(f"self:definition rows without a change_note since {got['split_at']}: "
+                        f"{', '.join(got['leaks'])}")
     if problems:
-        rep.add("C3", "FAIL", f"first self.now row (v{version}): " + "; ".join(problems))
+        return [("FAIL", "; ".join(problems))]
+    return [("PASS", f"{got['n']} self:body rows, all named self-body:<run_id>, first at {got['first_at']}; "
+                     f"no unmarked self:definition row since {got['split_at']}")]
+
+
+def judge_c3(got: Optional[Mapping[str, Any]]) -> list[Finding]:
+    if not got:
+        return [("FAIL", "no self:definition row carries a change_note: no self.now answer is stored")]
+    problems = []
+    if got["retest_outcome"] != "no_prior":
+        problems.append(f"retest_outcome={got['retest_outcome']!r}, expected 'no_prior'")
+    if FIRST_ANSWER_MARK not in got["change_note"].lower():
+        problems.append(f"change_note does not say {FIRST_ANSWER_MARK!r}")
+    if not got["cites"]:
+        problems.append("evidence_refs is empty")
+    if not got["registered"]:
+        problems.append("its run has no self_question:self.now finding-register entry")
+    if problems:
+        return [("FAIL", f"first self.now version (v{got['version']}): " + "; ".join(problems))]
+    sitting = "" if got["has_sitting"] else " (no sitting row: expected before PR #5695)"
+    return [("PASS", f"first self.now version v{got['version']} at {got['created_at']}: no_prior, "
+                     f"{got['cites']} cites, finding-register entry{sitting}")]
+
+
+def judge_c4(got: Mapping[str, Any]) -> list[Finding]:
+    problems = []
+    if not got["retested"]:
+        problems.append("no self.now version was retested against an earlier one")
+    if not got["linked"]:
+        problems.append("no finished sitting links to a stored version")
+    outcomes = ", ".join(f"{k}={n}" for k, n in sorted(got["outcomes"].items())) or "none"
+    retested = ", ".join(f"v{v} {o}" for v, o in got["retested"])
+    main = (("FAIL", "; ".join(problems) + f"; sittings: {outcomes}") if problems else
+            ("PASS", f"retested: {retested}; sittings: {outcomes}; {got['linked']} linked to a stored version"))
+    if got["ungrounded"]:
+        note = (f"refused for no_independent_cite: {', '.join(got['ungrounded'])}. Read the draft before calling it "
+                "ungrounded: a failed cite read can give the same reason (issue #5694)")
     else:
-        reg_note = q1(
-            cur,
-            "SELECT count(*) FROM self_now_sitting WHERE started_at < %s",
-            (created_at,),
-        )[0]
-        extra = (
-            "" if reg_note else
-            " (no self_now_sitting row for it: it predates Hub's register writes, PR #5695)"
-        )
-        rep.add(
-            "C3", "PASS",
-            f"first self.now sitting v{version} at {created_at}: no_prior, "
-            f"{n_refs} cite(s), finding-register entry{extra}",
-        )
+        note = "no answer has been refused for no_independent_cite on live, so that guard is proven by tests only"
+    return [main, ("NOTE", note)]
 
 
-def check_c4(cur: Any, rep: Report) -> None:
-    cur.execute(
-        "SELECT version, retest_outcome FROM self_concept_history "
-        "WHERE concept_id = 'self:definition' AND change_note IS NOT NULL "
-        "ORDER BY created_at"
-    )
-    marks = cur.fetchall()
-    later = [m for m in marks if m[1] in RETEST_VOCAB]
-    cur.execute(
-        "SELECT outcome, count(*) FROM self_now_sitting GROUP BY outcome ORDER BY 2 DESC"
-    )
-    sittings = cur.fetchall()
-    linked = q1(
-        cur,
-        "SELECT count(*) FROM self_now_sitting "
-        "WHERE finished_at IS NOT NULL AND entry_id IS NOT NULL",
-    )[0]
-    vocab = ", ".join(f"{o}={n}" for o, n in sittings) or "empty"
-    if not later:
-        rep.add("C4", "FAIL", f"no marked self:definition row retested with {RETEST_VOCAB}")
-        return
-    note = ""
-    refused = sum(n for o, n in sittings if "refus" in str(o).lower())
-    if not refused:
-        note = (
-            " NOTE: no refusal row on live — the ungrounded-moved refusal path is "
-            "not census-provable; watch self_now_sitting.outcome_reason for one."
-        )
-    rep.add(
-        "C4", "PASS",
-        f"retested rows: {[m[0] for m in later]} ({', '.join(m[1] for m in later)}); "
-        f"sittings by outcome: {vocab}; {linked} finished with entry_id." + note,
-    )
+def judge_c5(got: int) -> list[Finding]:
+    return [("PASS", f"orion_readonly can select orion_scope.orion_day_correction ({got} rows)")]
 
 
-def check_c5(cur: Any, rep: Report) -> None:
-    try:
-        n = q1(cur, "SELECT count(*) FROM orion_scope.orion_day_correction")[0]
-    except Exception as exc:  # noqa: BLE001
-        cur.connection.rollback()
-        rep.add("C5", "CANNOT", f"orion_scope.orion_day_correction not readable: {exc}")
-        return
-    rep.add("C5", "PASS", f"orion_readonly can select orion_scope.orion_day_correction ({n} rows)")
+def judge_c6(got: Optional[Mapping[str, Any]]) -> list[Finding]:
+    if not got:
+        return [("FAIL", "no self:definition row at all")]
+    where = f"v{got['version']} ({got['created_at']})"
+    if not got["marked"]:
+        return [("FAIL", f"the readers' order picks {where}, an answer from before the split")]
+    return [("PASS", f"the readers' order picks self.now version {where}")]
 
 
-def check_c6(cur: Any, rep: Report) -> None:
-    row = q1(
-        cur,
-        "SELECT version, created_at, (change_note IS NOT NULL) AS marked "
-        "FROM self_concept_history WHERE concept_id = 'self:definition' "
-        "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1",
-    )
-    if not row:
-        rep.add("C6", "CANNOT", "self_concept_history unreadable")
-        return
-    version, created_at, marked = row
-    if marked:
-        rep.add(
-            "C6", "PASS",
-            f"the pinned reader ordering resolves to self.now row v{version} ({created_at})",
-        )
-    else:
-        rep.add(
-            "C6", "FAIL",
-            f"reader ordering resolves to unmarked v{version}: a reader would serve "
-            "a pre-split row as current",
-        )
+CHECKS: tuple[tuple[str, str, Callable[[Any], list[Finding]]], ...] = (
+    ("C1", C1_SQL, judge_c1), ("C2", C2_SQL, judge_c2), ("C3", C3_SQL, judge_c3),
+    ("C4", C4_SQL, judge_c4), ("C5", C5_SQL, judge_c5), ("C6", C6_SQL, judge_c6),
+)
 
 
-def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--json", action="store_true")
-    args = ap.parse_args(argv)
+def run_checks(read: Callable[[str], str]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for cid, sql, judge in CHECKS:
+        try:
+            found = judge(json.loads(read(sql)))
+        except Exception as exc:  # noqa: BLE001 - one unreadable check must not hide the others
+            reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
+            # C5 asks whether the grant is there, so for it a refusal is the answer, not a failed read.
+            denied = cid == "C5" and "permission denied" in reason.lower()
+            found = [("FAIL" if denied else "CANNOT", reason)]
+        out += [{"check": cid, "status": status, "detail": detail} for status, detail in found]
+    return out
 
-    rep = Report()
-    try:
-        conn = connect()
-    except Exception as exc:  # noqa: BLE001
-        print(f"CANNOT  connect: {exc}", file=sys.stderr)
-        return 2
-    try:
-        with conn.cursor() as cur:
-            for fn in (check_c1, check_c2, check_c3, check_c4, check_c5, check_c6):
-                try:
-                    fn(cur, rep)
-                except Exception as exc:  # noqa: BLE001 - one bad check must not sink the run
-                    conn.rollback()
-                    rep.add(fn.__name__[6:], "CANNOT", str(exc).strip().splitlines()[0])
-    finally:
-        conn.close()
 
+def exit_code(checks: Sequence[Mapping[str, str]]) -> int:
+    statuses = {c["status"] for c in checks}
+    return 1 if "FAIL" in statuses else 2 if "CANNOT" in statuses else 0
+
+
+VERDICTS = {
+    0: "VERDICT: Patch 1 is live and holding.",
+    1: "VERDICT: at least one check FAILed.",
+    2: "VERDICT: nothing failed, but not everything could be read.",
+}
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    checks = run_checks(_read)
+    code = exit_code(checks)
     if args.json:
-        print(json.dumps({"checks": rep.checks, "exit": rep.exit_code()}, indent=2))
+        print(json.dumps({"checks": checks, "exit": code}, indent=2))
     else:
-        for c in rep.checks:
+        for c in checks:
             print(f"{c['status']:6} {c['check']}  {c['detail']}")
-        verdict = {0: "VERDICT: Patch 1 is live and holding.",
-                   1: "VERDICT: at least one acceptance check FAILed.",
-                   2: "VERDICT: could not read the ledger."}[rep.exit_code()]
-        print(verdict)
-    return rep.exit_code()
+        print(VERDICTS[code])
+    return code
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main())

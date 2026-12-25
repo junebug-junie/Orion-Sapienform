@@ -2579,11 +2579,11 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> fini
 **Routes:** `GET /understanding/picture` (Intent), `POST /understanding/prime-read` (Prime; draws and stores the group), `POST /understanding/intent-start` (one row per turn of Juniper's, from orion-thought). A picture that is not handed over comes with a reason: `switch_off`, `attention_test_open`, `no_version`, `emptied`, `refused_share_high`, `read_failed`, `group_not_stored`, `already_asked`.
 
 **Blind:** which group a thought was in is in `prime_picture_arm` only. Orion's read login has no right to it, no log line says it, and the route answers once per thought, so asking again about a known thought tells nothing. A held-back thought reads its last reading, as today, and logs nothing. **Known leak:** `llm_call_usage` is open to Orion and holds the size of each prompt. A shown picture makes Prime's
-prompt longer, so the sizes hint at the group. Close `prompt_tokens` for Prime's routes before the comparison starts, or accept it (Juniper's call).
+prompt longer, so the sizes hint at the group. A guess from the size alone would be right about 2 times in 3, and `bus_tract` has the same number, so closing one column does not end it. Juniper decides before the comparison starts.
 
 **Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
 
-**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
+**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, and Orion may run it) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
 ## Feeling shadow node (Patch 1)
 

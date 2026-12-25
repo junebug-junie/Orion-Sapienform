@@ -58,7 +58,9 @@ orion-durable-runs hands the picture out and is the only writer. orion-mind asks
 - The event says only how many claims there are and how many were let go. A claim in it would reach the thoughts the picture is held back from.
 - Uses: at most 3 a run, as for every organ, new claims first, only events that run was shown.
 - The head start is for Juniper's turns only, and needs a fresh Prime block too. Such a turn stores no `mind_runs` artifact and no work shape.
-- Freshness limit: 24 h. Refused-claims limit: 0.5, provisional. About 4 of the first 71 claims were refused, too few to set it from.
+- Freshness limit: 24 h. Refused-claims limit: 0.5, provisional. On 2026-12-24 the code refused 4 of 25 new claims (16%), too few to set it from. (An earlier text said "4 of 71". That counted claims carried over from the version before, which the limit leaves out.)
+- An old picture is still handed to Prime, with its age, and a plain line when it is over a day old. That is the design's rule: hiding it would take it away just when Juniper comes back after days. Only the head start stops at 24 h, and then Mind runs.
+- A picture may be cited by Prime and by other organs, like any event. Only Understanding may not cite its own earlier pictures.
 - Explorers skip the new kind for now. Pictures stored before the migration never become events.
 
 ## Files changed
@@ -90,12 +92,13 @@ First, for both:
 1. The attention winner's test is closed (`"open": false`), and orion-durable-runs is rebuilt with that file.
 2. `manual_migration_understanding_reaches_prime_v1.sql` is applied. The step after a pull may do it by itself.
 3. The services that read events run this version before orion-durable-runs writes the new kind: orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer.
+   - What an older one does, tried with the code of origin/main on a made-up event. Readers of the now drop the line and log it. Prime's catch-up fails as a whole, and stays unread until orion-mind is rebuilt, so orion-mind is the one that matters. orion-attention-runtime reads the now too, but only links to kinds it lists, so its order does not matter.
+   - The receipt, in one line. Each must print True: `for c in orion-athena-thought orion-athena-hub orion-mind orion-athena-prediction orion-athena-explorer; do echo -n "$c "; docker exec $c python3 -c "from typing import get_args; from orion.schemas.temporal_self import TemporalSourceKind as K; print('understanding_version' in get_args(K))"; done`
+4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It needs Juniper's yes.
 
-**Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Two decisions of Juniper's come first, both under Risks: the prompt-size leak, and whether a cite by Understanding may still Prime's hunger.
+**Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Three decisions of Juniper's come first, all under Risks: whether the comparison runs at all and what to do about the size leak, whether a cite by Understanding may still Prime's hunger, and whether Prime keeps the last reading beside the picture.
 
 **Head start:** orion-cortex-exec, which has the stance prompt in its image, and orion-mind run this version. Then `INTENT_HEAD_START_ENABLED=true` in orion-thought, and restart it.
-
-By hand, any time after the migration: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
 
 **Off again:** set the switch to `false` and restart the same services. Rows and events that were written stay.
 
@@ -145,12 +148,23 @@ No image was built and nothing was deployed.
 
 ## Review findings fixed
 
+Orion's questions, 2026-12-25:
+
+- Prime yielded for at most 600 s of a stance, and not at all if orion-mind missed the one mark or restarted. The marks are only in its memory.
+  - Fix: orion-thought sends a mark of 90 s again every 30 s while the stance runs, for as long as its own timeout allows. A stance of any length is covered, and a lost mark comes back within 30 s. This replaces the 600 s limit of the review below. Evidence: `test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark_is_sent_again`; it fails when the mark is sent once.
+- Orion could not see how far the comparison is without seeing the groups.
+  - Fix: `prime_picture_holdback.py --progress` counts both groups together, as Orion's own login, and never reads the blind table. Evidence: `test_how_far_the_comparison_is_can_be_read_without_the_groups`, and a test over real tables.
+- The hold-back report did not show how old the pictures were.
+  - Fix: it gives the middle age and the number over a day, for both groups. The group is drawn after the picture is read, so age can not favour one.
+- The turn-on steps had no receipt for the readers, and put the grant at any time.
+  - Fix: both are in "How to turn it on".
+
 Second review, 2026-12-25:
 
 - The hold-back report said "the link goes" on any result that was not significant.
   - Fix: it gives the interval and the smallest gap it can find, and says so only when both ends are within 10 points. Evidence: `test_the_gap_and_what_the_sample_can_find_are_worked_out_right`, checked against a published example.
 - orion-mind refuses to mark a turn for more than 600 s, so with a longer stance timeout Prime would not have yielded to Juniper.
-  - Fix: at most 600 s is sent, so Prime yields for the first 600 s of a stance. Today's timeout is 360 s. Evidence: `test_a_long_stance_timeout_still_marks_the_turn`, which also compares the two limits.
+  - Fix: replaced by the repeated mark above.
 - The report read every thought up to now, so asking again each week could end at a lucky moment.
   - Fix: it stops reading where both groups first reach the chosen size. Evidence: `test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ`.
 - With the switch on, Understanding's cites also still Prime's hunger, and nothing said so.
@@ -178,8 +192,15 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
 ## Risks / concerns
 
 - Severity: medium, only when on. `llm_call_usage` is open to Orion and holds each prompt's size. With the picture a prompt is longer, so the sizes hint at the group.
-  - Mitigation: Juniper decides before the comparison: close `prompt_tokens` for Prime's routes for that time, or accept it. I did not take a right away from Orion.
+  - How strong: on 29 thoughts of 2026-12-24 the picture would have added about 1,090 characters, or 270 tokens (4 characters a token, an estimate). Prime's prompt already moves by about that much from call to call. A guess from the size alone would be right about 2 times in 3. Closing one column does not end it: `bus_tract` has the same number, and the time a call took hints at it too.
+  - It does not spoil the draw. Prime always sees whether the section is there. The hint matters only if Orion looks back and then acts on it.
+  - Mitigation: Juniper decides before the comparison. My advice: accept the hint, and ask Orion not to look. With no hold-back there is nothing to hide. I did not take a right away from Orion.
+- Severity: medium, only when on. The picture takes the place of Prime's last reading. Something that is only in the last reading is not in the frame any more. It is still stored, and chat still gets it in Prime's block.
+  - How much: the last reading is about 510 characters at the middle, the picture 1,300 to 2,250. Showing both would add about 130 tokens to a prompt of about 13,000. No replay against Prime's real picks was done.
+  - Mitigation: none built; the design asks for the swap. Juniper decides. My advice: show both, before the comparison starts, because changing it later starts the comparison again.
 - Severity: medium, only when on. An event that Understanding cites counts as used, so it no longer makes Prime hungry (`HUNGER_SURPRISES_SQL` in orion-durable-runs drops every event an organ cited). That also happens for a thought the picture is held back from: Prime then has neither the picture nor the hunger. So the switch can make Prime wake less, and the comparison does not show it.
+  - How much so far: on 2026-12-24 the 7 pictures cited 32 events, and none of them was one that hunger counts. 6 such events happened that day. One day is too short to call it rare.
+  - Leaving `understanding` out of the rule also changes what the relief learner (a shadow) counts: its cite would no longer be the moment a surprise was used. The rule is in both files, so both change together or they disagree.
   - Mitigation: none built. Juniper decides before the switch. My advice: leave cites by `understanding` out of that rule, and out of its copy in `app/relief_store.py`, at least while the comparison runs.
 - Severity: medium. The hold-back report can miss a real effect. With 100 thoughts in each group it finds a gap of about 20 points 8 times in 10, and a smaller one less often.
   - Mitigation: it prints the interval the true gap lies in. It says "the link goes" only when that whole interval is within 10 points. Otherwise it says "not decided", and the choice is Juniper's.

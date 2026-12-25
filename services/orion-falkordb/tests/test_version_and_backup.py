@@ -17,6 +17,7 @@ SCRIPT = ROOT / "scripts" / "pre_rebuild.sh"
 FAKE_DOCKER = """#!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$*" in
+  inspect*StartedAt*) echo "${FAKE_STARTED:-t2}" ;;
   inspect*)
     case "$FAKE_STATE" in
       running) echo "true $FAKE_DATA" ;;
@@ -32,9 +33,13 @@ case "$*" in
     else
       echo "Background saving started"
     fi ;;
-  *GRAPH.LIST) printf 'a\\nb\\n' ;;
-  *" PING") echo PONG ;;
-  *GRAPH.RO_QUERY*) printf 'count\\n%s\\nstats\\n' "${FAKE_COUNT:-7}" ;;
+  *GRAPH.LIST)
+    n=$(grep -c GRAPH.LIST "$FAKE_LOG")
+    if [ "$FAKE_LIST" = empty ]; then exit 0; fi
+    if [ "$FAKE_LIST" = crash ] && [ "$n" -gt 1 ]; then echo "LOADING Redis is loading the dataset in memory"; exit 1; fi
+    printf 'a\\nb\\n' ;;
+  *" PING") [ "$FAKE_LIST" = down ] || echo PONG ;;
+  *GRAPH.RO_QUERY*) [ "$FAKE_LIST" != crash ] || { echo "LOADING Redis is loading the dataset in memory"; exit 0; }; printf 'count\\n%s\\nstats\\n' "${FAKE_COUNT:-7}" ;;
   *"INFO persistence") printf 'rdb_bgsave_in_progress:%s\\r\\nrdb_last_save_time:%s\\r\\nrdb_last_bgsave_status:%s\\r\\n' "$FAKE_SAVING" "$FAKE_SAVED" "$FAKE_STATUS" ;;
 esac
 """
@@ -55,7 +60,7 @@ def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status
             "FALKORDB_CONTAINER": "fake", "FALKORDB_DATA_DIR": str(tmp_path / "data"),
             "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FALKORDB_SAVE_WAIT_SEC": str(wait),
             "FAKE_LOG": str(tmp_path / "calls"), "FAKE_DATA": str(tmp_path / "data"), "FAKE_STATE": state,
-            "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
+            "FAKE_LIST": "", "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
         },
     )
     return proc, sorted((tmp_path / "backups").glob("*.rdb"))
@@ -148,7 +153,7 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
     assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1
 
 
-def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0):
+def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2"):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
     for name, body in fakes.items():
@@ -160,14 +165,14 @@ def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7"
         copy = backups / "dump-41811-x"
         if before is not None:
             copy.with_suffix(".counts").write_text(before)
-        (backups / "this-restart").write_text(f"{copy}\t2026-12-25T00:00:00Z\n")
+        (backups / "this-restart").write_text(f"{copy}\t2026-12-25T00:00:00Z\tt1\n")
     elif marker == "none":
-        (backups / "this-restart").write_text("none\tnone\n")
+        (backups / "this-restart").write_text("none\tnone\tnone\n")
     proc = subprocess.run(
         ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
         env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
              "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
-             "FAKE_NOTIFY": str(notify)},
+             "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1"},
     )
     sent = tmp_path / "calls.curl"
     record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
@@ -210,6 +215,28 @@ def test_no_counts_for_this_restart_is_a_failure_even_with_older_counts(tmp_path
         assert record["severity"] == "error"
 
 
+@pytest.mark.parametrize("graphs,word", [("empty", "LOST"), ("crash", "NOT CHECKED"), ("down", "NOT CHECKED")])
+def test_the_worst_losses_are_recorded_and_name_the_copy(tmp_path, graphs, word):
+    proc, record = _post(tmp_path, graphs=graphs)
+    assert proc.returncode != 0
+    assert record["severity"] == "error" and word in record["body_text"] and "dump-41811-x.rdb" in record["body_text"]
+
+
+def test_a_loss_is_not_forgotten_at_the_next_pull(tmp_path):
+    proc, _ = _post(tmp_path, before="gone\t7\t7\n")
+    assert proc.returncode != 0
+    proc, copies = _run(tmp_path, wait=5)
+    assert proc.returncode != 0 and copies == [] and "dump-41811-x.rdb" in proc.stderr
+    (tmp_path / "backups" / "graphs-lost").unlink()
+    proc, copies = _run(tmp_path, wait=5)
+    assert proc.returncode == 0 and len(copies) == 1
+
+
+def test_no_restart_is_not_recorded_as_one(tmp_path):
+    proc, record = _post(tmp_path, started="t1")
+    assert proc.returncode == 0 and record is None
+
+
 def test_a_first_start_passes(tmp_path):
     proc, _ = _post(tmp_path, marker="none")
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -222,7 +249,7 @@ def test_a_rollback_is_checked_against_the_counts_of_the_copy_put_back(tmp_path)
         (tmp_path / "backups" / f"{name}.counts").write_text(counts)
     proc, _ = _run(tmp_path, state="stopped")
     assert proc.returncode == 0, proc.stderr
-    copy, _ = (tmp_path / "backups" / "this-restart").read_text().strip().split("\t")
+    copy, *_ = (tmp_path / "backups" / "this-restart").read_text().strip().split("\t")
     assert Path(copy).name.startswith("dump-stopped-rdb0013-")
     assert Path(copy + ".counts").read_text() == "a\t5\t5\n"
 

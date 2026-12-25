@@ -85,7 +85,7 @@ The FalkorDB stack only. No Python service, schema, or channel.
 ## Tests run
 
 ```text
-services/orion-falkordb/tests  29 passed
+services/orion-falkordb/tests  34 passed
 Breaking the script four ways: each made at least 1 test fail
 Graph code against real throwaway databases (orion/substrate, curiosity writes, substrate-runtime):
   4.18.11  119 passed, 1 skipped
@@ -134,12 +134,24 @@ Ordinary edge with no properties: read, SET and DELETE work on 4.18.11 and 4.24.
   - Fix: test graphs are printed, not failed. The rule is the one the body atlas already uses.
 - Finding (Orion, round 2): nothing Orion can read recorded a restart or a rewind.
   - Fix: one `notify_requests` row per restart. UNVERIFIED live until the first deploy.
+- Finding (code review): a FalkorDB that crashed again during the count could read as "no graph lost".
+  - Fix: an error reply is never read as a graph list. Evidence: test.
+- Finding (code review): losing every graph, or no answer at all, left no record and did not name the copy.
+  - Fix: both are recorded and name it. Evidence: tests.
+- Finding (code review): after a loss, the next pull would count the damaged database as normal and pass.
+  - Fix: a `graphs-lost` file stops later pulls from touching FalkorDB until someone removes it. Evidence: test.
+- Finding (code review): a pull that did not restart FalkorDB would still record a restart.
+  - Fix: the container's start time is compared. Evidence: test.
 
 ## Restart required
 
 A pull on athena restarts `orion-falkordb`. It needs Juniper's yes. Every graph is unavailable while it reloads. After the two crashes on 2026-12-24 that took 5 to 7 seconds.
 
 ## Risks / concerns
+
+- Severity: low
+- Concern: after a lost graph, FalkorDB is skipped by every pull until the `graphs-lost` file is removed.
+- Mitigation: the pull prints it each time, and the README says when to remove the file.
 
 - Severity: medium
 - Concern: going back loses every graph write since the copy.

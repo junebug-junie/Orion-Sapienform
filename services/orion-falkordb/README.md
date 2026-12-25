@@ -141,7 +141,10 @@ A copy made while FalkorDB is stopped is named `dump-stopped-rdb<format>-<time>.
 After the restart, `scripts/post_rebuild.sh` prints nodes and edges for every graph, before and after. A graph that is
 gone, or that came back empty, fails the rebuild. So does having no counts for this restart. A missing test graph
 (`t_*`, `*_livetest`) is only printed. The restart is recorded in `notify_requests`, source `orion-falkordb`, with the
-version and the time of the data. To count by hand: `scripts/graph_counts.sh`.
+version and the time of the data.
+
+If a graph was lost, `~/.orion/falkordb-backups/graphs-lost` names the copy to go back to, and every later pull leaves
+FalkorDB alone while that file is there. Remove it after putting the copy back, or after deciding to accept the loss. To count by hand: `scripts/graph_counts.sh`.
 `make up` and `make rebuild` run it too. `scripts/safe_docker_build.sh`, a raw `docker compose up` and the
 `up_all_services*.sh` scripts do not: run `services/orion-falkordb/scripts/pre_rebuild.sh` by hand before those.
 

@@ -23,12 +23,15 @@ BACKUP_DIR="${FALKORDB_BACKUP_DIR:-${HOME}/.orion/falkordb-backups}"
 WAIT="${FALKORDB_SAVE_WAIT_SEC:-120}"
 
 fail() { echo "pre_rebuild: $* -- FalkorDB is left as it is" >&2; exit 1; }
-note() { printf '%s\t%s\n' "$1" "$2" >"$BACKUP_DIR/this-restart"; }
+note() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >"$BACKUP_DIR/this-restart"; }
+started() { local at; at="$(docker inspect -f '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null)" || at=none; echo "$at"; }
 cli() { docker exec "$CONTAINER" redis-cli "$@" | tr -d '\r'; }
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 rm -f -- "$BACKUP_DIR/this-restart"
+# Going on would count the damaged database as the new "before", pass, and push out the good copy.
+[ ! -e "$BACKUP_DIR/graphs-lost" ] || fail "graphs were lost at an earlier restart: $(cat "$BACKUP_DIR/graphs-lost"). See README, Version"
 
 # The folder comes from the container itself when there is one. Only a container docker says does not
 # exist counts as absent: any other error must not read as "nothing to copy".
@@ -70,7 +73,7 @@ if [ "$RUNNING" = "true" ]; then
     done
 elif [ -z "$RUNNING" ] && [ ! -e "$DUMP" ]; then
     echo "pre_rebuild: no FalkorDB container and no $DUMP, nothing to copy"
-    note none none
+    note none none none
     exit 0
 fi
 
@@ -94,5 +97,5 @@ mv -- "$COPY.partial" "$COPY"
 [ -z "$COUNTS" ] || printf '%s\n' "$COUNTS" >"${COPY%.rdb}.counts"
 # The newest 3 of each version, so later pulls never push out the copy from before an upgrade.
 ls -1 "$BACKUP_DIR/dump-$VERSION-"*.rdb | sort -r | tail -n +4 | while read -r old; do rm -f -- "$old" "${old%.rdb}.counts"; done
-note "${COPY%.rdb}" "$AS_OF"
+note "${COPY%.rdb}" "$AS_OF" "$(started)"
 echo "pre_rebuild: graph data as of $AS_OF copied to $COPY"

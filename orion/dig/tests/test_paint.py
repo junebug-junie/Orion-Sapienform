@@ -91,6 +91,7 @@ def test_paint_help_prints_the_usage(monkeypatch, tmp_path, capsys, argv):
 @pytest.mark.parametrize("argv, prompt", [
     (["--cat in the snow"], "--cat in the snow"),
     (["a --help on the wall"], "a --help on the wall"),
+    (["--mood=blue stair at dusk"], "--mood=blue stair at dusk"),
     (["help arriving at a lighthouse"], "help arriving at a lighthouse"),
     (["-5", "degrees", "under", "a", "streetlight"], "-5 degrees under a streetlight"),
     (["a", "cat", "-", "asleep"], "a cat - asleep"),

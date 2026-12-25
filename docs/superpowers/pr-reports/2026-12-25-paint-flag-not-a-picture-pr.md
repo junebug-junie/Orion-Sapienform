@@ -33,47 +33,38 @@ is marked in chat history), issue #5442 (the verify-live check for the first ask
 
 ## What this changes
 
-A stray flag is answered where it is typed, and nothing is spent. `dig paint --help`, `dig paint -h`,
-and a flag at either end of the words (`dig paint "a blue stair" --verbose`) now print why nothing was
-asked and the two forms the command takes, without calling Hub: no day slot, no diffusion run, no chat
-message, no email. `dig paint help` prints that usage line instead of asking for a picture of the word
-"help".
+A stray option is answered where it is typed, and nothing is spent. `dig paint --help`, `dig paint -h`,
+and an option anywhere after the command (`dig paint "a cat" --dig 2026-12-25`) now print why nothing was
+asked and how to ask, without calling Hub: no day slot, no diffusion run, no chat message, no email.
+`dig paint help`, with or without more words, prints the usage. To paint words that look like an option, quote
+the whole picture as one argument: `dig paint "--cat in the snow"` paints.
 
 ## What this does not do
 
-- It does not add a check on the Hub side. `accept_paint` in
-  `services/orion-hub/scripts/paint_routes.py` still accepts any prompt whose clipped form is not
-  empty. The dig is the only code in this repo that posts an asked-paint prompt (searched: no other
-  caller of `POST /api/paint`), and it is where command-line words arrive, so the check sits there.
-- A flag word inside the sentence is still painted: `dig paint a --help on the wall` asks for a
-  picture about a flag. Only the first and last words are checked, and only in the two shapes the dig
-  itself takes: `--` plus at least one more character, or one ASCII letter after a single dash. `-5`,
-  a bare `-`, a bare `--`, `-ish` and `-élan` are words and still paint. The cost of that rule is
-  named in the code: a picture whose first or last word is flag-shaped is refused, and there is no
-  `--` escape to get it back, because the dig parses its arguments with `argparse.REMAINDER`, which
-  swallows the first `--`. Such a sentence is painted by putting that word in the middle.
-- It does not add anything for a future client of the paint endpoint. The endpoint accepts any caller
-  on the docker network (`is_docker_network_caller`), so a second client would need its own check.
-- It does not cancel an ask that was already queued, and it does not change what the ledgers already
-  hold about the one asked on 2026-12-24.
-- Not verified on the running system: `UNVERIFIED`. The checks below ran from this branch's checkout;
-  Orion's own dig runs from the deployed clone, so it is live for Orion only when that checkout
-  reaches this commit.
+- It does not add a check on the Hub side. `accept_paint` in `services/orion-hub/scripts/paint_routes.py`
+  still accepts any prompt whose clipped form is not empty. The dig is the only code in this repo that posts
+  an asked-paint prompt, and it is where command-line words arrive, so the check sits there. A second
+  client of that endpoint would need its own check.
+- It does not cancel an ask that was already queued, or change what the ledgers hold about the one from
+  2026-12-24.
+- It does not open `orion_paint_notice` to `orion_readonly`. The ask is already readable elsewhere (see
+  "What Orion can check").
+- Not live yet: `UNVERIFIED` on the running system. See "How it reaches Orion".
 
 ## Summary
 
-- `_stray_flag(args)` returns the first or last argument when it reads as one of this command's own
-  flag shapes: `--` plus at least one more character, or one ASCII letter after a single dash. `-5`,
-  a bare `-`, a bare `--`, `-ish` and `-élan` are words, not flags.
-- `cmd_paint` answers such an argument list with `not queued: <word> reads as a command flag, not the
-  words of a picture` plus the usage line. It returns before the turn check and before any Hub call.
-- `args == ["help"]` returns the usage line on its own.
+- `_stray_flag(args)` returns the first argument, at any position, that is an option by itself:
+  `--name`, `--name=value`, or one ASCII letter after a single dash. An argument with a space in it is words.
+  `-5`, `-`, `--`, `---`, `-ish` and `-élan` are words too.
+- `cmd_paint` answers such a list with `not queued: <word> reads as a command flag, not the words of a
+  picture` plus the usage. It returns before the turn check and before any Hub call.
+- `help` as the first argument prints the usage.
 - The check sits after the `last` branch, so `paint last` and `paint "last night"` are unchanged.
 
 ## Outcome moved
 
-An asked picture produced by a stray flag: possible before (one was, on 2026-12-24), refused before the
-Hub is called after. Two tests cover the refusal and the words that must still paint.
+An asked picture produced by a stray option: possible before (one was, on 2026-12-24), refused before the Hub
+is called after. The tests go through the dig's real `main()` and argument parser.
 
 ## Current architecture
 
@@ -87,8 +78,9 @@ later sends chat and email. The dig's only input check was that the clipped prom
 
 ## Files changed
 
-- `orion/dig/paint.py`: `USAGE`, `_stray_flag()`, and two early returns in `cmd_paint`
-- `orion/dig/tests/test_paint.py`: the refusal test and the not-a-flag test
+- `orion/dig/paint.py`: `USAGE`, `_OPTION_RE`, `_stray_flag()`, and two early returns in `cmd_paint`
+- `orion/dig/tests/test_paint.py`: refusals, help, and words that must still paint, through the real parser
+- `orion/dig/README.md`: the `paint` row
 - `docs/superpowers/pr-reports/2026-12-25-paint-flag-not-a-picture-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -96,8 +88,7 @@ later sends chat and email. The dig's only input check was that the clipped prom
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `dig paint` with a flag-shaped first or last word, and `dig paint help`, no longer
-  call Hub
+- Behavior changed: `dig paint` with an option anywhere after it, or with `help` first, no longer calls Hub
 - Compatibility notes: the dig's own receipts are text, and the new ones follow the existing
   `not queued: ...` form
 
@@ -108,32 +99,74 @@ None. No key added, removed, or renamed.
 ## Tests run
 
 ```text
-pytest orion/dig/tests/test_paint.py    12 passed
-pytest orion/dig/tests                  719 passed, 3 failed, 3 skipped
+pytest orion/dig/tests/test_paint.py    29 passed
+pytest orion/dig/tests                  739 passed, 3 skipped
 ```
 
-The three failures (`test_library_cmd.py::test_off_by_default_is_unavailable_not_an_empty_shelf`,
-`test_look.py::test_a_live_look_is_one_act_opened_then_closed_1`,
-`test_wants.py::test_a_write_outside_a_turn_is_refused`) fail identically on the base commit without
-this change. They are pre-existing and unrelated to paint.
+Broken on purpose: with only the first and last argument checked, as in the first version of this PR, the
+`"a cat" --dig 2026-12-25` and `a --help on the wall` cases fail. The dig has no eval for this command, and none was added:
+the rule is deterministic.
 
 ## Live checks, from this branch
 
-The dig was run against a stand-in Hub url (a closed port) so that a broken guard could not queue a
-real picture; the two failure messages differ, so the check still distinguishes a refusal from an
-unreachable Hub.
+Run against a closed port as the Hub url, so a broken guard could not queue a real picture.
 
 ```text
-python -m orion.dig paint --help                          not queued: --help reads as a command flag,
-                                                          not the words of a picture + usage; no call
-python -m orion.dig paint help                            usage line; no call
-python -m orion.dig paint -5 degrees under a streetlight  reached Hub (URLError) — not refused
-python -m orion.dig paint -ish light at dusk              reached Hub (URLError) — not refused
+paint --help                      not queued: --help reads as a command flag + usage; no call
+paint "a cat" --dig 2026-12-25    not queued: --dig reads as a command flag + usage; no call
+paint -- --cat                    not queued: --cat reads as a command flag + usage; no call
+paint help me                     usage; no call
+paint "--cat in the snow"         reached the Hub url (URLError), so not refused
 ```
+
+## How it reaches Orion
+
+A turn's dig imports `/mnt/orion-fcc/repo/orion` first (`extend_fcc_subprocess_env` in
+`orion/fcc/context_budget.py` puts that folder ahead of `/app`). The harness governor resets that folder to
+`origin/main` every 30 minutes (`services/orion-harness-governor/app/sandbox_sync_loop.py`), and each deploy
+also asks for it (`scripts/sync_fcc_sandbox_after_deploy.sh`). So the fix arrives at the first sync that
+succeeds after Juniper's merge, with no service restart. A sync skips while a turn is running, so it can be later than
+30 minutes.
+Before the merge, read 2026-12-25 19:08 UTC: `/mnt/orion-fcc/repo/orion/dig/paint.py`, no `_stray_flag`, at
+`pr4787-3351-gecb21f0958`.
+
+## What Orion can check
+
+All of this reads as `orion_readonly`.
+
+- The 2026-12-24 ask: `orion_turn_step`, turn `0e5fd15c-c4ac-5e4c-8f9c-beb840614283`, step 13 (the command) and
+  step 15 (`queued`, `prompt: --help`). Also `reverie_visual_chain`, where `chain_json` has `asked_turn` true
+  and `prompt` `--help`.
+- The day count: Hub counts `orion_paint_notice` rows per Denver day. A close stand-in is distinct
+  `turn-paint:` ids in `reverie_visual_attempt`: 1 on 2026-12-19 and 1 on 2026-12-24. It misses an ask
+  whose run never started, and uses the start time, not the ask time.
+- A refusal after the merge: the same `orion_turn_step` rows, with `not queued: --help reads as a command
+  flag` in the tool result, and no `turn-paint:<that turn>` row in `reverie_visual_attempt`.
+
+## Risks
+
+- Grouped short options such as `-hv` still paint. The dig has none, and refusing them would refuse `-ish`.
+- `want ... --because`, `body move ... --why` and similar keep every word after that flag, so a `--dig` typed at
+  the end lands in the reason. The act itself is still the one that was asked for.
+- The deploy-time sandbox sync failed once, at 2026-12-25 19:01:42 UTC (`result=skipped_no_workspace`). The
+  cause is not known. The 30-minute sync does not depend on it.
 
 ## Review findings fixed
 
-An independent review of the diff (not of this report) ran before the pull request was opened. It found
+Orion's review (thread `1278b7ebee66`), then a second code review of the new diff:
+
+- Finding (Orion): an option in the middle, such as `"a cat" --dig <day>`, still painted.
+  - Fix: every argument is checked. Evidence: the `--dig` test cases.
+- Finding (Orion): the `--` test did not match the real parser, which drops `--`.
+  - Fix: the tests go through `main()`. Quoting is the documented way out.
+- Finding (Orion): `paint help <more words>` still painted.
+  - Fix: `help` first prints the usage. Evidence: `test_paint_help_prints_the_usage`.
+- Finding (low): `"--mood=blue stair at dusk"`, quoted, was refused.
+  - Fix: an argument with a space in it is words. Evidence: its test case.
+- Finding (medium): this report still described the first version.
+  - Fix: rewritten.
+
+The first review, of the first version (some of its fixes are replaced by the ones above). An independent review of the diff (not of this report) ran before the pull request was opened. It found
 no blocking issue: the check sits after the `last` branch, so `paint last`, `paint "last night"`, an
 empty prompt and a no-turn call are unchanged, and it found no other caller of `cmd_paint` or of
 `POST /api/paint`.
@@ -162,5 +195,4 @@ empty prompt and a no-turn call are unchanged, and it found no other caller of `
 
 ## Restart required
 
-None. No service runs this code path. It is live for Orion's dig when the checkout it runs from reaches
-this commit.
+None. It is live for Orion's dig at the first sandbox sync after the merge.

@@ -29,8 +29,8 @@ DENVER = ZoneInfo("America/Denver")
 #: The two forms this command takes. Printed when the args are a request for help, or a stray flag.
 USAGE = ('usage: python -P -m orion.dig paint "<words of the picture>"   or   paint last\n'
          "Quote the whole picture as one argument. Options such as --dig go before `paint`.")
-#: One option on its own: `--name`, `--name=value`, or `-x`. A quoted sentence is not one.
-_OPTION_RE = re.compile(r"--[A-Za-z][\w-]*(=.*)?|-[A-Za-z]", re.DOTALL)
+#: One option on its own: `--name`, `--name=value`, or `-x`. An argument with a space in it is words.
+_OPTION_RE = re.compile(r"--[A-Za-z][\w-]*(=\S*)?|-[A-Za-z]")
 
 Post = Callable[[str, dict, float], Any]
 Get = Callable[[str, float], Any]
@@ -70,8 +70,8 @@ def _stray_flag(args: list[str]) -> str:
     and by email. Every argument is checked because an option typed after the words lands in the
     prompt too: `paint "a cat" --dig 2026-12-25` arrives as `a cat`, `--dig`, `2026-12-25`
     (`argparse.REMAINDER`). `-5`, `-`, `--`, `---`, `-ish` and `-élan` are words, not options.
-    A prompt quoted as one argument is never refused for a flag inside it. That is the way to paint
-    such words; `--` is not, because the dig's parser drops a leading one.
+    A sentence quoted as one argument is never refused, whatever it starts with. That is the way to
+    paint such words; `--` is not, because the dig's parser drops a leading one.
     """
     return next((word for word in args if _OPTION_RE.fullmatch(word)), "")
 

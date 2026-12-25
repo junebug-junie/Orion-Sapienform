@@ -12,6 +12,7 @@ from app.coordinator import START_WORDLESS
 from app.readers import Readers
 from app.settings import Settings
 from conftest import NOW, migration, play as play_at_rest
+from orion.exploration import words
 from orion.exploration.rules import Start
 from orion.schemas.exploration import ExplorationPickAnswerV1
 
@@ -138,7 +139,7 @@ def test_on_a_read_that_fails_is_no_record_without_words_and_rests(db):
     event(db, FAN, "The fan will fail this week")
     sent, work = look(db, start=FAN, to=(M + "11111111-1111-1111-1111-111111111111", HOUR), EXPLORER_WORDS_ENABLED=True)
     asked = [s.pick for s in work.steps_json if s.pick]
-    assert sent == [] and len(asked) == 1 and asked[0].reason.startswith("unasked: RuntimeError: ") and "unread: UndefinedTable" in asked[0].reason
+    assert sent == [] and len(asked) == 1 and asked[0].reason.startswith("unasked: WordsUnread: ") and "unread: UndefinedTable" in asked[0].reason
 
 
 def test_on_a_read_that_is_too_slow_is_not_called_wordless_and_is_logged(db, monkeypatch, caplog):
@@ -154,7 +155,7 @@ def test_on_a_read_that_is_too_slow_is_not_called_wordless_and_is_logged(db, mon
     assert f"explorer_pick_unasked pick_id={asked[0].pick_id} start={FAN} reason=unasked: TimeoutError" in caplog.text
 
 
-@pytest.mark.parametrize("fails, cause", [("slow", "read_too_slow"), ("stopped", "read_too_slow"), ("broken", "RuntimeError"), ("http", "TimeoutError")])
+@pytest.mark.parametrize("fails, cause", [("slow", "read_too_slow"), ("stopped", "read_too_slow"), ("both", "read_too_slow"), ("broken", "UndefinedTable"), ("http", "TimeoutError")])
 def test_health_counts_a_slow_read_apart_from_everything_else_that_was_not_asked(db, monkeypatch, fails, cause):
     """The share of slow reads among the questions says whether WORDS_SEC is too tight. An error of the request itself is not one."""
     async def slow(*_a, **_k):
@@ -163,13 +164,12 @@ def test_health_counts_a_slow_read_apart_from_everything_else_that_was_not_asked
     event(db, FAN, "The fan will fail this week")
     edge(db, START, FAN)
     edge(db, START, HOUR)
-    monkeypatch.setattr("app.coordinator.WORDS_SEC", 0.3)
     if fails == "slow":
+        monkeypatch.setattr("app.coordinator.WORDS_SEC", 0.1)
         monkeypatch.setattr("app.readers.read_words", slow)
-    if fails == "stopped":      # the server ends one statement before the whole limit is over
-        monkeypatch.setitem(__import__("orion.exploration.words", fromlist=["_BY_ID"])._BY_ID, "energy_hour",
-                            ("SELECT set_config('statement_timeout', '20', true), pg_sleep(1)", lambda *_: None))
-    if fails == "broken":
+    if fails in ("stopped", "both"):    # the server ends one statement, long before the whole limit is over
+        monkeypatch.setitem(words._BY_ID, "organ", ("SELECT pg_cancel_backend(pg_backend_pid()), pg_sleep(1)", words._organ))
+    if fails in ("broken", "both"):     # the energy hour is read first
         db.execute("DROP TABLE orion_energy_attribution_hourly")
 
     async def go(co, world, clock, presence):
@@ -181,9 +181,13 @@ def test_health_counts_a_slow_read_apart_from_everything_else_that_was_not_asked
         co.readers, co.pick = real, pick
         await co.one_pass()
         await co.settle()
+        seen.extend(s.pick.reason for w in await co.store.work("true", {}) for s in w.steps_json if s.pick)
         return co.health()["model_picks"]
+    seen: list[str] = []
     got = play_at_rest(go, EXPLORER_WORDS_ENABLED=True)
     assert got["refused_by_reason"] == {"unasked": 1} and got["unasked_by_cause"] == {cause: 1}
+    if fails in ("stopped", "both"):
+        assert "organ unread: QueryCanceled" in seen[0]
 
 
 def test_on_a_name_made_from_an_id_is_shown_as_only_a_name(db):

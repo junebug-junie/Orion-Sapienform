@@ -231,7 +231,7 @@ async def _read_events(rows: Rows, refs: Sequence[str], limit: int) -> dict[str,
 async def read_words(rows: Rows, refs: Iterable[str], *, limit: int = WORDS_MAX, private: bool = True) -> dict[str, Words]:
     """Every ref asked about, each with its words or why it has none. One kind that can not be read costs only that kind.
 
-    ``private`` False: what was said in a chat, and what a memory says, stay in the database."""
+    ``private`` False: a chat, a memory and a person's name stay in the database."""
     out: dict[str, Words] = {}
     by_kind: dict[str, list[str]] = defaultdict(list)
     events: list[str] = []
@@ -271,6 +271,8 @@ async def read_words(rows: Rows, refs: Iterable[str], *, limit: int = WORDS_MAX,
         for ident in ids:
             ref = f"{kind}:{ident}"
             out[ref] = make(ref, found[ident], limit) if ident in found else Words(ref, kind_words(ref), why=why)
+            if not private and kind == "referent" and out[ref].text.startswith("person:"):      # its ref is only a hash
+                out[ref] = Words(ref, kind_words(ref), why="private_name")
     return out
 
 

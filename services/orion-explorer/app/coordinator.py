@@ -71,6 +71,14 @@ Tell = Callable[[ExplorationFindingV1], Awaitable[None]]
 Pick = Callable[[ExplorationPickRequestV1], Awaitable[ExplorationPickAnswerV1]]
 
 
+class WordsUnread(RuntimeError):
+    """The words of a record could not be read. ``cause``: the name of the database error."""
+
+    def __init__(self, text: str, cause: str) -> None:
+        super().__init__(text)
+        self.cause = cause
+
+
 @dataclass(frozen=True)
 class Around:
     """What the next step is chosen from."""
@@ -690,8 +698,9 @@ class Coordinator:
             return {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in (await eyes.labels(refs)).items()}, {}
         words = await eyes.words(refs, limit_sec=min(WORDS_SEC, words_sec))
         # A read that failed is not a record without words: raised, it is an "unasked" refusal that rests, as a failed label read is.
-        if lost := next((w for w in words.values() if (w.why or "").startswith("unread")), None):
-            raise RuntimeError(f"{lost.kind} {lost.why}")
+        if lost := [w for w in words.values() if (w.why or "").startswith("unread: ")]:
+            worst = next((w for w in lost if w.why == "unread: QueryCanceled"), lost[0])
+            raise WordsUnread(f"{worst.kind} {worst.why}", worst.why.removeprefix("unread: "))
         return ({r: PickThingV1(ref=r, kind=w.kind, label=clip(f'known only by its name: "{w.text}"', WORDS_MAX) if w.named else w.text)
                  for r, w in words.items() if w.text},
                 {r: w.why for r, w in words.items() if w.why})
@@ -718,9 +727,9 @@ class Coordinator:
                 asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
-            # All the reads together ran out of time, or the server stopped one statement: read_words says that one as "unread: QueryCanceled".
-            slow = reading and (isinstance(exc, TimeoutError) or "QueryCanceled" in asked.reason)
-            cause = "read_too_slow" if slow else type(exc).__name__
+            cause = exc.cause if isinstance(exc, WordsUnread) else type(exc).__name__
+            if reading and (isinstance(exc, TimeoutError) or cause == "QueryCanceled"):     # all the reads together, or one that the server stopped
+                cause = "read_too_slow"
             self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
             # Not "no words": the read or the request failed. No text of a record is in it.
             logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)

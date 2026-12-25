@@ -132,6 +132,13 @@ def test_a_memory_statement_stays_in_the_database_when_asked():
     assert (kept.text, kept.why) == ("", "private_memory") and rows.asked == []
 
 
+def test_a_persons_name_stays_in_the_database_when_asked_and_a_place_does_not():
+    rows = database({w.REFERENT_SQL: [{"id": "n1", "name": "person:ada"}, {"id": "n2", "name": "place:garage"}]})
+    kept = asyncio.run(read_words(rows, ["referent:n1", "referent:n2"], private=False))
+    assert {r: (x.text, x.why) for r, x in kept.items()} == {"referent:n1": ("", "private_name"), "referent:n2": ("place:garage", None)}
+    assert asyncio.run(read_words(rows, ["referent:n1"]))["referent:n1"].text == "person:ada"
+
+
 def test_an_act_says_what_its_event_says():
     got = read({EVENTS_BY_ID_SQL: [event("prime_thought:act_1", "The garage was cold again"), event("reading_turn:act_2", "completed: https://e.org")]},
                "act:act_1", "act:act_2")

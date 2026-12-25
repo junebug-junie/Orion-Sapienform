@@ -209,6 +209,8 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+      - name: FalkorDB's version is pinned, and an upgrade copies the graphs first
+        run: python -m pytest services/orion-falkordb/tests -q -p no:cacheprovider
 
       # Python jobs use the shared pip-cache composite (2026-12-09). The gate
       # checks real requirement paths, refuses fat wheels (torch, spacy, …),

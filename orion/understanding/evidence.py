@@ -68,6 +68,10 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "vision_percept": EvidenceRule("template", ("entities",)),
     "presence_transition": EvidenceRule("template", ("from_state", "to_state")),
     "room_arrival": EvidenceRule("template", ("stream_id",)),
+    # Hub's button. The words are the stored label. It names the button, never who pressed or why. Nothing here compares the
+    # label with the state, and the chronicle never rewrites a stored one: Hub's write_camera_switch_event is the only
+    # writer and makes both from one argument.
+    "camera_switch": EvidenceRule("template", ("stream_id", "state")),
     "street_event": _LABEL,
     "office_session": _LABEL,
     "retro_play": _LABEL,
@@ -79,6 +83,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
     "prediction_surprise": _LABEL,
+    "expectation_result": _LABEL,  # one settled guess of Orion's own (orion-prediction): what I expected, and what came of it
     "experiment_result": _LABEL,
     "rest_transition": EvidenceRule("template", ("host", "from", "to")),
 }
@@ -94,10 +99,10 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # A new kind starts excluded. It had no live row when it was added (PR #5802), so nobody has read what it renders.
     # To allow it: EvidenceRule("template", ("verdict", "day")), like its sibling "chore".
     "letter_chore",
-    # The same, and not meant to last: allow it as EvidenceRule("template", ("stream_id", "state")) once a live row was read.
-    "camera_switch",
     "dream_hypothesis",  # blind experiment join key: never cited
     "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
+    # The same: allow it as _LABEL once a live row was read (issue #5348).
+    "choice_sitting",
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
     "reverie_chain", "expectation_verdict",  # retired
 })

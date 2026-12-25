@@ -23,7 +23,7 @@ import json
 import logging
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
 
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
@@ -31,6 +31,7 @@ from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
+from orion.schemas.introspect import PICTURE_ORIGINS
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -161,9 +162,9 @@ MAX_SHOWN_PICTURES = 4
 
 
 def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
-    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+    """The hashes of the pictures Orion put on this message, which it carried to Juniper (``client_meta.attachments``).
 
-    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    Only an origin in ``PICTURE_ORIGINS`` with a 64-hex sha counts, in order, once each, at most
     ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
     caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
     does not say that her browser drew it, or that she looked.
@@ -171,7 +172,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
     raw = _json(row.get("attachments"))
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or item.get("origin") != "daydream":
+        if not isinstance(item, dict) or item.get("origin") not in PICTURE_ORIGINS:
             continue
         sha = item.get("sha256")
         sha = sha.strip().lower() if isinstance(sha, str) else ""
@@ -197,7 +198,7 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
 
-    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the pictures Orion put on this message for her. ``attach``
     is the other fact, whether *Orion* was shown the picture on that turn. A row with no
     ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
     written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
@@ -1596,6 +1597,10 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # --- Orion's now, patch 7a (integration design A1, #3429): the last three organs emit. Experience only.
 
 INTENTION_REF_PREFIX = "intention:"
+# orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
+INTENTION_FOUND = " | found: "
+# The same file's NO_LINE: the run wrote no finding, and this is only how its reply begins.
+INTENTION_NO_LINE = "(no FOUND line; the reply begins:) "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1604,8 +1609,8 @@ LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
 def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One intention closing: Prime's CLOSED ``make intention:<concern_id>`` act (grammar_acts, orion/schemas/
     intention.py). Time: opened_at .. closed_at (available at closed_at). Verdict: produced (outcome 1, the reply
-    was stored on its route) | not_produced. Label: the act's own outcome note ("carried: ..." or why Hub
-    refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
+    was stored on its route) | not_produced. Label: what the run found, in Orion's words, when its reply was
+    kept with that; else the act's own outcome note ("carried: ..." or why Hub refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
     ``surprise_nats``: the act close's own (no magnitude rule: salience NULL)."""
     if row.get("closed_at") is None:
         return None
@@ -1616,7 +1621,12 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     outcome = _finite(row.get("outcome_value"))
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
-    note = clip(row.get("outcome_note") or "")
+    said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
+    if found.startswith(INTENTION_NO_LINE):
+        said = f"{word}; the reply begins: {found.removeprefix(INTENTION_NO_LINE)}"
+    elif found.strip():
+        said = f"{word}: {found}"
+    note = clip(said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"
@@ -1697,6 +1707,59 @@ def personality_choice(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
         payload={"chosen_at": _iso(row.get("occurred_at")), "choice_id": choice_id, "disposition_id": disp,
                  "disposition_status": row.get("disposition_status"), "similarity": _finite(row.get("similarity")),
                  "alternatives": n, "declined_all": declined},
+    )
+
+
+# lane -> (what the options were, one, many). Prime's lane is personality_choice, above.
+SITTING_OPTIONS = {"reading": ("link to read next", "links to read next"),
+                   "curiosity": ("claim to test", "claims to test"),
+                   "outreach": ("thing to tell Juniper", "things to tell Juniper")}
+SITTING_PICKS_NAMED = 3  # picks whose words go in the label
+SITTING_PICKS_KEPT = 7   # picks whose words go in the payload; every choice id is kept
+SITTING_GRACE = timedelta(minutes=10)  # a sitting with fewer rows than it said it had is read this long after its last row
+
+
+def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One sitting in which Orion chose what to read next, what to test, or what to tell Juniper (issue #5348): every
+    ``personality_choice`` row of one decision, as one experience. A sitting is one reading, one curiosity run, or one
+    composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose, also in the id, so
+    a reading done again is a second sitting (of its new picks: a repeated pick keeps its first row). Available: when the last of
+    its rows was stored; a sitting missing a row it announced waits SITTING_GRACE. Verdict: chose | declined_all.
+    Never carries ``situation`` or a market rank (orion/sky_trail/blind.py), nor the options' stored order."""
+    lane, sitting = str(row.get("lane") or ""), row.get("sitting")
+    last, chose_at = as_utc(row.get("last_row_at")), as_utc(row.get("occurred_at"))
+    if lane not in SITTING_OPTIONS or not sitting or last is None or chose_at is None:
+        return None
+    declined = row.get("declined_all") is True
+    picks = [] if declined else [p for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping)]
+    ids = [str(p["choice_id"]) for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping) and p.get("choice_id")]
+    said, stored = row.get("picks_expected"), len(ids)
+    n = max(said if isinstance(said, int) else 0, stored)
+    left = row.get("turned_down") if isinstance(row.get("turned_down"), int) else 0
+    one, many = SITTING_OPTIONS[lane]
+    words = [w for p in picks if (w := clip(p.get("text"), 80))]
+    if declined:
+        label = f"declined all {left} {many}" if left != 1 else f"declined the one {one}"
+    else:
+        rest = n - len(words[:SITTING_PICKS_NAMED])
+        # Before the picks' words, so a clipped label still says it.
+        lost = f" ({n - stored} not saved)" if n > stored else ""
+        label = f"chose {n} {one if n == 1 else many}{lost}, passed on {left}"
+        if words:
+            label += ": " + "; ".join(words[:SITTING_PICKS_NAMED]) + (f"; and {rest} more" if rest > 0 else "")
+    key = str(sitting).split(":", 1)[1] if ":" in str(sitting) else ""
+    # Outreach has none: its act_id is the want's id, which names no row on the act ledger.
+    source = {"reading": f"world_pulse_read_seed:{key}", "curiosity": f"curiosity_run:{key}"}.get(lane)
+    return _event(
+        kind="choice_sitting", table="personality_choice", ref=f"{sitting}:t{int(chose_at.timestamp())}", at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("correlation_id") or None,
+        related_refs=([source] if source else []) + [f"personality_choice:{i}" for i in ids[:SITTING_PICKS_KEPT]],
+        label=clip(label), verdict="declined_all" if declined else "chose",
+        # An outreach option can quote Juniper.
+        privacy_class="juniper_chat" if lane == "outreach" else "orion_internal",
+        payload={"lane": lane, "declined_all": declined, "picked": 0 if declined else n, "not_saved": 0 if declined else n - stored, "turned_down": left,
+                 "picks": words[:SITTING_PICKS_KEPT], "choice_ids": ids,
+                 "available_at": (last if stored >= n else last + SITTING_GRACE).isoformat()},
     )
 
 
@@ -2060,6 +2123,39 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
+
+
+def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One settled guess Orion made with their standing picture (mind_expectation joined to mind_expectation_result, orion-prediction).
+    Time: settled_at, when the answer was known. The same guess made without the picture is a comparison, never an experience.
+
+    surprise_nats is None when the guess was about an act or a forecast, or when an overlapping one already told the same surprise
+    (``surprise_told``, temporal_self_sources.py): it has its own event already, and one surprise feeds Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
+    if not row.get("with_picture") or row.get("result") not in ("happened", "did_not_happen", "unknown"):
+        return None
+    stated, usual = _finite(row.get("stated")), _finite(row.get("usual"))
+    if stated is None or usual is None:
+        return None
+    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast" or bool(row.get("surprise_told"))
+    surprise = None if elsewhere else _finite(row.get("surprise_nats"))
+    payload: dict[str, Any] = {
+        "stated_p": stated, "usual_p": usual, "usual_n": row.get("usual_n"), "word": row.get("word"), "weight": _finite(row.get("weight")),
+        "family": row.get("family"), "act_id": row.get("act_id"), "seen_ref": row.get("seen_ref"), "version_id": row.get("version_id"),
+        "opened_at": _iso(row.get("opened_at")), "deadline": _iso(row.get("deadline")), "orion_can_cause": bool(row.get("orion_can_cause"))}
+    if surprise is not None:
+        payload |= {"surprise_nats": surprise, "surprise_kind": "surprisal"}
+    # What came of it goes first: every reader cuts a label at its end, and a promise in Orion's own words can be long.
+    came = {"happened": "it happened", "did_not_happen": "it did not happen",
+            "unknown": f"nobody could see ({clip(row.get('unknown_reason') or 'no reason stored', 80)})"}[row["result"]]
+    refs = [f"act:{row['act_id']}"] if row.get("act_id") else []
+    refs += [f"understanding_claim:{c}" for c in row.get("claim_ids") or ()]
+    if row.get("seen_ref") and row["seen_ref"] not in refs:
+        refs.append(str(row["seen_ref"]))
+    return _event(
+        kind="expectation_result", table="mind_expectation_result", ref=row.get("expectation_id"), at=row.get("settled_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("run_id"), related_refs=refs,
+        label=clip(f"{came}, I said {stated:.0%} (usually {usual:.0%}): {row.get('item_text')}"), verdict=row["result"], payload=payload)
+
 
 # --------------------------------------------------------------------------- code-review body-change briefs
 #
@@ -2576,6 +2672,8 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "integration_measure": integration_measure,
+    "choice_sitting": choice_sitting,
+    "expectation_result": expectation_result,
 }
 
 
@@ -2592,13 +2690,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure"})
+                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure"})
+                                    "integration_measure", "personality_choice", "mind_expectation_result"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

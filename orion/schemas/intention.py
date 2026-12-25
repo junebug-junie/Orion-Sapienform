@@ -29,6 +29,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer
 
+from orion.schemas.prime_gate import PrimeGateAnswerV1, PrimeGateNoticeV1
+
 INTENTION_CARRY_WORKFLOW = "intention.carry"
 # The want family (config/physiology/families.yaml, tier 1) and act-ledger actor of the run's own act.
 INTENTION_FAMILY = "durable.intention"
@@ -40,6 +42,8 @@ INTENTION_CARRY_STEP_KEY = "carry"
 INTENTION_CARRY_NODES: tuple[str, ...] = ("harness_step", "finish")
 INTENTION_ORDER_PATH = "/api/intention/run"
 INTENTION_DELIVER_PATH = "/api/intention/deliver"
+# Prime says that it can read ``IntentionDeliverResultV1.found``: ``?reads=found``. An older Hub ignores it.
+INTENTION_READS_FOUND = "found"
 # The carry turn's budget per attempt (the attempt timer and Hub's turn limit derive from it; the FCC motor gets it
 # minus the 30 s reply grace and Hub's 330 s finalize reserve). 1800 -> 3600 (#3354): the first live carry (a "look
 # into X" dig on the agent lane, Bonsai 2 27B) needed ~1,757 s of FCC work in total (attempt 1 cut at its 1,440 s
@@ -142,6 +146,9 @@ class IntentionOrderV1(_Model):
     # Hub starts no run after this. Without it an order stuck in Hub could start one after Prime had closed the take-on and
     # read "no such run" as the end of it. Sent with every order: an older orion-hub answers 422, which Prime retries.
     start_by: Optional[AwareDatetime] = None
+    # What Juniper is told about this take-on (orion/schemas/prime_gate.py). An older orion-hub answers 422 to it, which Prime
+    # retries: deploy orion-hub first.
+    gate: Optional[PrimeGateNoticeV1] = None
 
 
 IntentionOrderStatus = Literal["submitted", "exists", "refused", "unavailable"]
@@ -161,6 +168,16 @@ class IntentionOrderResultV1(_Model):
     horizon_at: Optional[AwareDatetime] = None
     route: Optional[IntentionRoute] = None
     route_target: Optional[str] = Field(default=None, max_length=200)
+    # What the gate stored. Only on the answer to an order with ``gate``, and left off the wire otherwise, so a Prime from before
+    # the gate still reads the answer.
+    gate: Optional[PrimeGateAnswerV1] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_gate(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("gate") is None:
+            data.pop("gate", None)
+        return data
 
 
 class IntentionCarryBriefV1(_Model):
@@ -249,12 +266,18 @@ class IntentionDeliverResultV1(_Model):
     # ``notes_only`` project_step only: the step row's produced (a commit landed). None on a chat delivery,
     # and left off the wire then so an older Prime still reads the result.
     step_produced: Optional[bool] = None
+    # What the run found, in Orion's own words (orion/prime/found.py). Only on ``already_delivered``, and left off the wire when
+    # there is none, and for a Prime that did not say it can read it: an older one forbids the key, and would in the end close a run
+    # that worked as not carried.
+    found: Optional[str] = Field(default=None, max_length=700)
 
     @model_serializer(mode="wrap")
-    def _omit_unset_step_produced(self, handler):
+    def _omit_unset(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("step_produced") is None:
-            data.pop("step_produced", None)
+        if isinstance(data, dict):
+            for key in ("step_produced", "found"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 
@@ -269,7 +292,7 @@ def aware(value: Optional[datetime]) -> Optional[datetime]:
 
 __all__ = [
     "CONCERN_ID_PATTERN", "INTENTION_CARRY_NODES", "INTENTION_CARRY_STEP_KEY", "INTENTION_CARRY_TAG",
-    "INTENTION_CARRY_WORKFLOW", "INTENTION_DELIVER_PATH", "INTENTION_FAMILY", "INTENTION_ORDER_PATH",
+    "INTENTION_CARRY_WORKFLOW", "INTENTION_DELIVER_PATH", "INTENTION_READS_FOUND", "INTENTION_FAMILY", "INTENTION_ORDER_PATH",
     "INTENTION_SESSION_ID", "INTENTION_TURN_TIMEOUT_SEC", "IntentionCarryBriefV1", "IntentionDeliverResultV1",
     "IntentionDeliverStatus", "IntentionDeliverV1", "IntentionOrderResultV1", "IntentionOrderStatus",
     "IntentionOrderV1", "IntentionRoute", "IntentionSource", "IntentionSourceV1", "aware", "intention_correlation_id",

@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     # NOT load-tested against 3 sequential Mind calls per turn plus whatever
     # metacog_background traffic is mid-wait. metacog is a real 4-slot shared
     # resource (memory-consolidation, vision-council, reverie, hub's concept
-    # classifier, and orion-cortex-exec's daily metacog/journal draft all use
+    # classifier, and orion-cortex-exec's daily journal draft all use
     # it too) and orion-llm-gateway/.env_example's own LLM_GATEWAY_UPSTREAM_
     # MAX_INFLIGHT comment documents a 2026-09-05 flood that starved metacog
     # calls for 19 min (a gateway thread-pool sizing issue since fixed by
@@ -189,6 +189,14 @@ class Settings(BaseSettings):
     PRIME_CONCERN_CONTEST_ENABLED: bool = Field(default=True, alias="PRIME_CONCERN_CONTEST_ENABLED")
     # The score lead a scored waiting concern needs over a scored held one. A bracketed default to grade on live data.
     PRIME_CONCERN_CONTEST_MARGIN: float = Field(default=0.1, ge=0.0, le=1.0, alias="PRIME_CONCERN_CONTEST_MARGIN")
+    # What Prime holds is decided in about 2 hours (design 2026-12-24-prime-two-hour-rule-design.md; orion/prime/decide.py,
+    # app/prime_decide_side.py): taken on (now or later), handed to curiosity, or let go. The clock stands still while something Orion
+    # took on about it or a question about it is open, and while it waits for a slot. A quarter of the time in, a thought is told to decide;
+    # half the time in, Prime is woken for it, outside the daily limit; at the end it leaves the list as undecided, and only if a finished
+    # thought was told to decide. A promise to Juniper that leaves unkept is one email through the gate. Several take-ons in one answer.
+    # Needs PRIME_INTENTION_TAKE_ON_ENABLED. false: concerns fade as before (instant rollback; owed emails wait). Shipped ON.
+    PRIME_CONCERN_DECIDE_ENABLED: bool = Field(default=True, alias="PRIME_CONCERN_DECIDE_ENABLED")
+    PRIME_CONCERN_DECIDE_HOURS: float = Field(default=2.0, ge=0.5, le=24.0, alias="PRIME_CONCERN_DECIDE_HOURS")
     # Living Prime Part 2, every turn ends back in Prime (orion/prime/handback.py, app/prime_loop.py): Prime listens
     # to the cockpit hops Hub already publishes (orion:cockpit:hop) and folds each finished chat, curiosity, consult
     # and letter turn into its state on the tick. A turn that made a promise opens a concern (at most 1 held, 4 a
@@ -206,7 +214,7 @@ class Settings(BaseSettings):
     # Runs ordered for one day at most: a run that wrote nothing is ordered again while the deadline holds.
     PRIME_DAY_LETTER_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10, alias="PRIME_DAY_LETTER_MAX_ATTEMPTS")
     # The letter turn's budget per attempt (the run's timeout_sec).
-    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=1800.0, ge=60.0, le=3600.0,
+    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                      alias="PRIME_DAY_LETTER_TURN_TIMEOUT_SEC")
     # The letter runs' shared admission deadline, counted from the act's open (every attempt must finish by it).
     PRIME_DAY_LETTER_RUN_DEADLINE_HOURS: float = Field(default=12.0, gt=0.0, le=48.0,
@@ -217,6 +225,10 @@ class Settings(BaseSettings):
     # the chat a promise to Juniper was made in, or waits for the next daily letter. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
+    # Juniper is told as Prime acts (app/prime_gate_side.py; docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md): a take-on's
+    # order carries Prime's words for the email, Prime may write to her with or without a move, and Hub hears of refused moves.
+    # false = none of that, and take-ons go as before. Deploy orion-hub first: an older Hub refuses the order's new key. Shipped ON.
+    PRIME_GATE_ENABLED: bool = Field(default=True, alias="PRIME_GATE_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")

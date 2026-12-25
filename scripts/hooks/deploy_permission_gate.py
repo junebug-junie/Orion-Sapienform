@@ -62,7 +62,7 @@ WRAPPERS = {
     "env": ({"-u", "-C", "--unset", "--chdir"}, 0), "nice": ({"-n"}, 0), "ionice": ({"-c", "-n", "-p"}, 0),
     "nohup": (set(), 0), "setsid": (set(), 0), "stdbuf": ({"-i", "-o", "-e"}, 0), "command": (set(), 0),
     "exec": ({"-a"}, 0), "builtin": (set(), 0), "rtk": (set(), 0), "proxy": (set(), 0),
-    "flock": ({"-w", "-E", "--timeout"}, 1),
+    "flock": ({"-w", "-E", "--timeout"}, 1), "uv": ({"--with", "--python", "-p"}, 1),     # uv run <command>
     "xargs": ({"-I", "-n", "-P", "-L", "-d", "-a", "-s", "-E"}, 0), "watch": ({"-n", "--interval"}, 0),
 }
 SSH_VALUE_FLAGS = set("-b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w".split())
@@ -82,7 +82,7 @@ PROGRAM_LIST = re.compile(r"\[([^\[\]]{3,600})\]")
 PROGRAM_WORD = re.compile(r"[rbf]{0,2}'([^'\n]*)'|[rbf]{0,2}\"([^\"\n]*)\"|([A-Za-z_]\w*)")
 THROWAWAY = re.compile(r"pgtest|throwaway|scratch|(?:^|[-_=])test(?:[-_]|\b)")
 FALLBACK = re.compile(r"\bgit\b[^\n]*\bpull\b|\bdocker\b[^\n]*\b(?:up|restart|start|stop|down|kill|rm)\b"
-                      r"|safe_docker_build|rebuild_services_from_git_diff")
+                      r"|safe_docker_build|rebuild_services_from_git_diff|apply_orion_readonly_grant[^\n]*--ask-juniper")
 
 
 # --- a small shell reader -------------------------------------------------------------------------
@@ -568,6 +568,10 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
                         ctx, "up" if named else "rebuild", _script_top(path, ctx))]
     if name == "install_deploy_permission_gate.py" and "--remove" in args:
         return [Finding("turns off the check that asks you before a deploy", ctx)]
+    if name == "apply_orion_readonly_grant.py" and "--ask-juniper" in args:     # not a deploy: a database write
+        given = " ".join(a for a in args if a != "--ask-juniper")
+        return [Finding(f"changes what Orion may read in the live database, beyond your standing yes ({given}); "
+                        "the file may reach a table that holds hidden experiment data", ctx)]
     if {"--check", "--dry-run", "--help"} & set(args):
         return []
     # Over ssh the same path in this host's checkout stands in for the remote file.
@@ -726,6 +730,9 @@ def _command(words: list[str], stmt: Stmt, piped: list[str], ctx: Ctx) -> list[F
             if a in {"-c", "-e"} and i + 1 < len(args):
                 return _program(args[i + 1], ctx)
         _, rest = _skip_flags(args, {"-W", "-X"})
+        module = args.index("-m") + 1 if "-m" in args else len(args)
+        if args[module:module + 1] and args[module].endswith("apply_orion_readonly_grant"):     # python -m scripts.x
+            return _script("apply_orion_readonly_grant.py", args[module + 1:], ctx, "program")
         if rest and rest[0] != "-":
             return _script(rest[0], rest[1:], ctx, "program")
         return [f for text in inputs for f in _program(text, ctx)]

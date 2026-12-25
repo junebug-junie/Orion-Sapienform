@@ -6,7 +6,13 @@ on:
       - "services/orion-prediction/**"
       - "orion/curiosity/value.py"
       - "orion/curiosity/finding_bet.py"
+      - "orion/expecting/**"
+      - "orion/schemas/expecting.py"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "scripts/sql/2026-12-25_grant_orion_readonly_mind_expectation.sql"
       - "orion/curiosity/returned_bets.py"
+      - "orion/curiosity/answer_check.py"
+      - "services/orion-sql-db/manual_migration_self_answer_check_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
@@ -49,7 +55,13 @@ on:
       - "services/orion-prediction/**"
       - "orion/curiosity/value.py"
       - "orion/curiosity/finding_bet.py"
+      - "orion/expecting/**"
+      - "orion/schemas/expecting.py"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "scripts/sql/2026-12-25_grant_orion_readonly_mind_expectation.sql"
       - "orion/curiosity/returned_bets.py"
+      - "orion/curiosity/answer_check.py"
+      - "services/orion-sql-db/manual_migration_self_answer_check_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
@@ -86,6 +98,12 @@ on:
       - "orion/embodiment/town_sessions.py"
       - "config/gpu_pool.yaml"
       - ".github/workflows/orion-prediction-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prediction:

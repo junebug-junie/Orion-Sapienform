@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_orion_day_graph as base  # noqa: E402
 
 HARNESS = "2ce0b486a356bbd2"
-PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 8
+PAD = " I sat with that for a while, and I am not sure what to make of it yet." * 48
 
 
 def brief_1009(*, with_block: bool = True) -> OrionDayRunBriefV1:

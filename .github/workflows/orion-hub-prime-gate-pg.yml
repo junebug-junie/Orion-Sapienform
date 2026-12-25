@@ -1,0 +1,107 @@
+# Workflow: Prime's gate (services/orion-hub/scripts/prime_gate.py) against a real Postgres: one record and one email for each act,
+# whatever dies in between. The hub full-suite job has no database, so these tests skip there; here they must not skip.
+
+name: orion-hub-prime-gate-pg
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-hub/scripts/prime_gate*.py"
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/scripts/endogenous_outreach.py"
+      - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
+      - "services/orion-hub/tests/test_prime_gate_*.py"
+      - "orion/prime/gate.py"
+      - "orion/prime/run_now.py"
+      - "orion/curiosity/focus.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_curiosity_carried_question.py"
+      - "orion/prime/intention.py"
+      - "orion/schemas/prime_gate.py"
+      - "orion/schemas/intention.py"
+      - "orion/schemas/notify.py"
+      - "orion/notify/**"
+      - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
+      - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
+      - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
+      - ".github/workflows/orion-hub-prime-gate-pg.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-hub/scripts/prime_gate*.py"
+      - "services/orion-hub/scripts/intention_order.py"
+      - "services/orion-hub/scripts/endogenous_outreach.py"
+      - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
+      - "services/orion-hub/tests/test_prime_gate_*.py"
+      - "orion/prime/gate.py"
+      - "orion/prime/run_now.py"
+      - "orion/curiosity/focus.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_curiosity_carried_question.py"
+      - "orion/prime/intention.py"
+      - "orion/schemas/prime_gate.py"
+      - "orion/schemas/intention.py"
+      - "orion/schemas/notify.py"
+      - "orion/notify/**"
+      - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
+      - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
+      - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
+      - ".github/workflows/orion-hub-prime-gate-pg.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prime-gate-pg:
+    name: Prime gate and its emails — Postgres (must not skip)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16 (Docker Hub rate-limits shared runners)
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: conjourney
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "off"
+      - name: Install
+        # Same install as orion-hub-full-suite (faster-whisper has no build for this runner).
+        run: |
+          python -m pip install --upgrade pip
+          grep -v '^faster-whisper' services/orion-hub/requirements.txt > /tmp/hub-requirements.txt
+          python -m pip install -r /tmp/hub-requirements.txt -r requirements-dev.txt \
+            "fakeredis[lua]>=2.23,<3" "mcp>=1,<2" "pytest-timeout>=2.3,<3"
+      - name: The email client's two promises (what was surely not received may be sent again)
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider --timeout=60 orion/notify/tests
+      - name: Run the gate's Postgres tests (must not skip)
+        # The tests apply the migration and the grant file themselves.
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py | tee /tmp/prime_gate_pg.out
+          if grep -q "SKIPPED" /tmp/prime_gate_pg.out; then echo "the gate's Postgres tests skipped" >&2; exit 1; fi

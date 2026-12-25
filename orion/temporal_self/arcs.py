@@ -266,7 +266,7 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
                                 "embodied_action", "embodied_body_event", "body_change_review",
-                                "exploration_finding", "integration_measure"})
+                                "exploration_finding", "integration_measure", "choice_sitting"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

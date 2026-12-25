@@ -242,9 +242,20 @@
     return { kind: "hold", workClass: cls };
   }
 
+  /** Gated debug lanes (orion/gpu_pool/debug_lane.py): roles out of Orion's work for a test. One stays listed after its
+   *  session ends, until its normal model is back, or the one someone with the key accepted in its place. */
+  function debugModel(state) {
+    return Object.values((state && state.shed && state.shed.debug_sessions) || {}).map((s) => ({
+      role: s.role, open: s.state === "open", actor: s.actor, purpose: s.purpose, backend: s.backend || null,
+      openedAt: s.opened_at, expiresAt: s.expires_at, closedAt: s.closed_at || null, closedBy: s.closed_by || null,
+      closeReason: s.close_reason || null, expectedProfile: s.expected_profile || null, acceptedBy: s.accepted_by || null,
+    })).sort((a, b) => a.role.localeCompare(b.role));
+  }
+
   function modeLabel(state) {
     const a = actuationModel(null, state);
-    return `mode: ${state && state.mode}${a.paused ? " · model loading PAUSED" : ""}`;
+    const debug = debugModel(state).map((d) => d.role).join(", ");
+    return `mode: ${state && state.mode}${a.paused ? " · model loading PAUSED" : ""}${debug ? ` · debug lane: ${debug}` : ""}`;
   }
 
   const BACKFILL_LIMIT = 1000;  // the pool's own cap
@@ -252,8 +263,18 @@
     return n >= BACKFILL_LIMIT ? `${BACKFILL_LIMIT}+` : String(n);
   }
 
-  const api = { EDGES, NODES, pct, fmtMs, fmtAt, stateAgeSec, holdClassFor, backfillLabel, BACKFILL_LIMIT, cardModel, liveByRole, liveByClass, walkerPath, seriesModel,
-                slotUse, swapModel, guardModel, holdModel, actuationModel, holdControlFor, modeLabel };
+  const RUN_PREFIX = "durable-runs:";
+
+  /** Who holds a lease, as HTML: a run Orion started is named in words and linked to its page. names: GET /api/prime/gate/names. */
+  function holderHtml(holder, names, escape) {
+    const id = String(holder || "");
+    const known = id.startsWith(RUN_PREFIX) && Object.hasOwn(names || {}, id.slice(RUN_PREFIX.length)) ? names[id.slice(RUN_PREFIX.length)] : null;
+    if (!known || !/^\/[A-Za-z0-9]/.test(String(known.url))) return escape(id);
+    return `<a href="${escape(known.url)}" target="_blank" rel="noopener" title="${escape(id)}">${escape(known.name)}</a>`;
+  }
+
+  const api = { holderHtml, EDGES, NODES, pct, fmtMs, fmtAt, stateAgeSec, holdClassFor, backfillLabel, BACKFILL_LIMIT, cardModel, liveByRole, liveByClass, walkerPath, seriesModel,
+                slotUse, swapModel, guardModel, holdModel, actuationModel, holdControlFor, debugModel, modeLabel };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.OrionGpuPool = api;
   if (typeof document === "undefined") return;
@@ -262,7 +283,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s === null || s === undefined ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const view = { config: null, configYaml: "", state: null, events: [], range: "live", history: null,
+  const view = { names: {}, config: null, configYaml: "", state: null, events: [], range: "live", history: null,
                  streamUp: false, previewedBackfill: null, configLoading: false };
   const STALE_AFTER_SEC = 20;  // the pool publishes every ~5 s
 
@@ -320,6 +341,7 @@
     $("swapGuards").innerHTML = guards.length
       ? `Swap-load guards: ${guards.map((g) => `<span class="badge ${g.clear ? "guard-clear" : "guard-block"}" title="${esc(g.why || "clear")}">${esc(g.name)}: ${g.clear ? "clear" : esc(g.why)}</span>`).join(" ")}`
       : "";
+    renderDebug();
     renderHolds();
     $("spanning").innerHTML = m.spanning.length
       ? `<div class="muted">Spans several cards:</div>${m.spanning.map((r) => roleHtml(r).replace('class="role', `title="${esc(r.cards.join(", "))}" class="role`)).join("")}` : "";
@@ -327,6 +349,19 @@
     $("unclaimed").textContent = unclaimed.length ? `Unclaimed servers (announcing, but no role in the YAML): ${unclaimed.join("; ")}` : "";
     $("yaml").textContent = view.configYaml || "";
     renderControls(m);
+  }
+
+  function renderDebug() {
+    const at = (iso) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "?");
+    const lanes = debugModel(view.state);
+    $("debugPanel").hidden = !lanes.length;
+    $("debugLanes").innerHTML = lanes.map((d) => `<div class="swapline swap-loading" data-debug-role="${esc(d.role)}" data-debug-open="${d.open}">
+      <strong>${esc(d.role)}</strong>: ${esc(d.purpose)}
+      <div class="meta">${d.open
+        ? `Opened by ${esc(d.actor)} at ${esc(at(d.openedAt))}. Ends by itself at ${esc(at(d.expiresAt))}, or sooner if nobody uses it.${d.backend ? ` Test engine: ${esc(d.backend)}.` : ""}`
+        : `Ended at ${esc(at(d.closedAt))} (${esc(d.closeReason)}, by ${esc(d.closedBy)}). Orion's work stays off it until ${esc(d.expectedProfile)} is loaded there${d.acceptedBy ? ` (accepted as its model by ${esc(d.acceptedBy)})` : ""}.`}</div>
+      ${d.open ? `<button type="button" data-verb="debug_close" data-role="${esc(d.role)}">End this debug session</button>` : ""}
+    </div>`).join("");
   }
 
   function renderHolds() {
@@ -339,7 +374,7 @@
       <td>${esc(k.status)}</td><td>${esc(k.role || "–")}</td><td></td><td class="muted">${esc(k.turn_correlation_id || "")}</td></tr>`;
     $("holds").innerHTML = `<div class="scroll"><table><thead><tr><th>holder</th><th>hold</th><th>status</th><th>role</th>
       <th class="num">gen</th><th>calls</th></tr></thead><tbody>${holds.map((h) => `
-      <tr class="clickable hold" data-lease="${esc(h.leaseId)}"><td>${esc(h.holder)}</td><td>${esc(h.leaseId.slice(0, 8))} · ${esc(h.priority)}</td>
+      <tr class="clickable hold" data-lease="${esc(h.leaseId)}"><td>${holderHtml(h.holder, view.names, esc)}</td><td>${esc(h.leaseId.slice(0, 8))} · ${esc(h.priority)}</td>
         <td>${esc(h.status)}${h.recallBy ? ` (give back by ${esc(fmtAt(h.recallBy))})` : ""}</td><td>${esc(h.role || "waiting")}</td>
         <td class="num">${esc(h.generation)}</td><td>${h.inFlight} running · ${h.waiting} waiting</td></tr>
       ${h.children.map(kid).join("")}`).join("")}</tbody></table></div>`;
@@ -387,6 +422,7 @@
   function table(el, cols, rows) {
     const cell = (k, r) => {
       if (k.endsWith("_ms")) return `<td class="num">${fmtMs(r[k])}</td>`;
+      if (k === "holder") return `<td>${holderHtml(r[k], view.names, esc)}</td>`;
       if (k === "slots" && "busy" in r) return `<td class="num">${r.busy}/${r.slots}</td>`;
       return typeof r[k] === "number" ? `<td class="num">${r[k]}</td>` : `<td>${esc(r[k])}</td>`;
     };
@@ -420,7 +456,7 @@
       <th class="num">waited</th><th class="num">held</th><th>attempt</th><th>reason</th><th>lease</th></tr></thead><tbody>${
       events.slice(0, 300).map((e) => `<tr class="clickable" data-lease="${esc(e.lease_id || "")}">
         <td>${esc((e.generated_at || "").replace("T", " ").slice(0, 19))}</td><td class="ev-${esc(e.event)}">${esc(e.event)}</td>
-        <td>${esc(e.work_class)}</td><td>${esc(e.priority)}</td><td>${esc(e.role)}</td><td>${esc(e.holder)}</td>
+        <td>${esc(e.work_class)}</td><td>${esc(e.priority)}</td><td>${esc(e.role)}</td><td>${holderHtml(e.holder, view.names, esc)}</td>
         <td class="num">${fmtMs(e.waited_ms)}</td><td class="num">${fmtMs(e.held_ms)}</td><td>${esc(e.attempt)}</td>
         <td>${esc(e.reason)}</td><td class="muted">${esc((e.lease_id || "").slice(0, 8))}</td></tr>`).join("")}</tbody>`;
   }
@@ -569,6 +605,18 @@
     else live(true, `live · state ${Math.round(age)} s old`);
   }
 
+  /** What Orion's runs are, in words. Without it the page shows their ids, as before. */
+  async function loadNames() {
+    try {
+      const res = await fetch("/api/prime/gate/names");
+      if (!res.ok) return;
+      const names = await res.json();
+      if (JSON.stringify(names) === JSON.stringify(view.names)) return;
+      view.names = names;
+      if (view.state) { renderHolds(); renderTraffic(); }
+    } catch (err) { /* tried again in a minute */ }
+  }
+
   async function loadConfig() {
     if (view.configLoading) return;
     view.configLoading = true;
@@ -598,6 +646,10 @@
       if (btn.dataset.card) body.card = btn.dataset.card;
       if (btn.dataset.lease) body.lease_id = btn.dataset.lease;
       if (btn.dataset.class) body.work_class = btn.dataset.class;
+      if (body.verb === "debug_close") {
+        body.role = btn.dataset.role;
+        if (!confirm(`End the debug session on ${body.role}? The test running there is stopped. Orion gets it back once its normal model is loaded.`)) return;
+      }
       if (body.verb === "clear_fault" && !confirm(`Clear the fault on ${body.card}? The pool asks the actuator what is loaded and believes it.`)) return;
       if (body.verb === "hold" && !confirm(`Hold ${body.work_class}? Every card it spans is drained first.`)) return;
       if (body.verb === "pause_actuation" && !confirm("Pause ALL model loading and unloading? Nothing is loaded or unloaded until you resume; a swap already running finishes. It stays paused across a pool restart.")) return;
@@ -606,6 +658,7 @@
       try { await control(body); } finally { btn.disabled = false; }
       return;
     }
+    if (ev.target.closest("a[href]")) return;   // a link in a row opens its page only
     const row = ev.target.closest("tr[data-lease]");
     if (row && row.dataset.lease) walk(row.dataset.lease);
   });
@@ -637,6 +690,8 @@
       await control({ verb: "backfill", backfill: spec });
     });
     setInterval(freshness, 5000);
+    loadNames();
+    setInterval(loadNames, 60000);
     loadConfig().finally(() => connect(2000));
   });
 })(typeof window !== "undefined" ? window : globalThis);

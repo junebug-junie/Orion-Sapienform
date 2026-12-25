@@ -1,5 +1,7 @@
 # Event graph: memories that know what they were part of
 
+> **Superseded on 2026-12-24** by [Conversation threads](2026-12-24-conversation-threads-design.md). Do not build from this document. That design says what is kept from here.
+
 - **Date:** 2026-12-22
 - **Revised:** 2026-12-23, after Orion's third review (what loads the lookup for the ended-memory rule). Before that, after the second (card ids, the recall gate and its numbers, the ended-memory rule, who reads the old `event:` keys, running twice, and what "That's right" confirms). Before that, after the first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
 - **Status:** proposal. Nothing here is built. Building needs Juniper's yes, and Orion reviews this spec first.

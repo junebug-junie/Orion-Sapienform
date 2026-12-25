@@ -295,3 +295,15 @@ def test_deep_profile_exposes_actual_context_and_unmeasured_cost():
     assert deep["reasoning"]["output_token_budget"] == 32768
     assert deep["reasoning"]["estimated_execution_cost"] is None
     assert deep["reasoning"]["hardware_cards"] == ["hecate-gpu0", "hecate-gpu1"]
+
+
+@pytest.mark.parametrize("state", ["open", "waiting_for_normal_model"])
+def test_a_debug_lane_is_never_shown_as_a_model_orion_can_reach(state):
+    pool = _state([_role("agent", model_file="Tinfield.basalt", ctx_per_slot=4096), _role("chat")])
+    assert _by_id(build_route_view(pool))["memory_distill"]["model"] == "Tinfield.basalt"
+    pool["shed"] = {"debug_sessions": {"agent": {"role": "agent", "state": state}}}
+    routes = _by_id(build_route_view(pool))
+    assert not [r["id"] for r in routes.values() if r["model"] == "Tinfield.basalt" or r["role"] == "agent"]
+    closed = routes["memory_distill"]
+    assert (closed["status"], closed["n_ctx"]) == ("operator_closed", None)
+    assert routes["chat"]["status"] == "up"

@@ -69,7 +69,7 @@ from app.dream_day_receipts import NOTE_MARKER
 from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step,
 )
-from orion.harness.cut_short import CUT_SHORT_CODES, CUT_SHORT_MARKER
+from orion.harness.cut_short import is_cut_short_reply
 from orion.memory.dream_day import (
     ParsedAnswer, answer_refs, apply_grounding, build_memories, check_answer, day_window, experience_cites,
     grounding_summary, judge_memories, parse_answer, totals_ref, totals_resolved,
@@ -349,17 +349,12 @@ def check_receipt(receipt: Optional[DreamDayReadV1], attempt_started: datetime) 
     return receipt
 
 
-def is_cut_short_text(text: str) -> bool:
-    """The motor's cut-short draft (orion/harness/cut_short.py): it starts with the marker, any case or dash."""
-    return (text or "").lstrip().lower().startswith(CUT_SHORT_MARKER[:10].lower())
-
-
 def check_reply(text: str, record: Optional[dict[str, Any]] = None) -> ParsedAnswer:
     """The answer the reply ends with. A turn the motor cut short (time ran out mid-dig) has no answer, only the tool
     results it saw: its own failed attempt, named as such, never parsed (a JSON fragment in a tool result, such as
     the read receipt, must never read as the answer)."""
     status = ((record or {}).get("debug") or {}).get("harness_grounding_status")
-    if status in CUT_SHORT_CODES or is_cut_short_text(text):
+    if is_cut_short_reply(text, status):
         steps = ((record or {}).get("debug") or {}).get("harness_step_count")
         raise HarnessStepFailed(f"dream_day_cut_short: {status or 'cut_short'} after {steps} steps, before the "
                                 f"answer block (reply_len={len((text or '').strip())})")

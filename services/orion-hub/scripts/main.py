@@ -28,6 +28,7 @@ from scripts.session_thread_routes import router as session_thread_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
+from scripts.sitting_routes import router as sitting_router
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
 from scripts.wants_routes import router as wants_router
@@ -121,6 +122,8 @@ from scripts.orion_day_built import BuiltDayReader
 from scripts.orion_day_order import ORION_SELF_DIR, DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
 from scripts.cortex_kickoff import CortexKickoff
 from scripts.intention_order import IntentionDesk, build_intention_router
+from scripts.prime_gate import PrimeGate
+from scripts.prime_gate_routes import build_prime_gate_router
 from scripts.letter_chore_desk import LetterChoreDesk
 from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
@@ -2144,6 +2147,13 @@ async def startup_event():
         await orion_day_mailer.start()
     except Exception:  # noqa: BLE001
         logger.exception("orion_day_mailer_start_failed")
+    # The gate's emails and ends. Same listener as above; its own sweep converges without it.
+    try:
+        if curiosity_investigation is not None:
+            curiosity_investigation.run_state_hooks.append(prime_gate.on_run_state)
+        await prime_gate.start()
+    except Exception:  # noqa: BLE001
+        logger.exception("prime_gate_start_failed")
 
     # Pictures Orion asked for during a turn. Same pool as the day mailer. The loop
     # only sends; durable-runs still owns the painter. Hub deploys last.
@@ -2346,6 +2356,7 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("self_question_door_stop_failed", exc_info=True)
         self_question_door = None
+    await prime_gate.stop_loop()
     if orion_day_mailer is not None:
         try:
             await orion_day_mailer.stop()
@@ -2482,7 +2493,20 @@ letter_chore_desk = app.state.letter_chore_desk = LetterChoreDesk(
     durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
     outreach_provider=lambda: endogenous_outreach,  # the chat hears it when a check it was told about ends with no answer
 )
+# The gate every act of Prime's passes: one record and one email each (scripts/prime_gate.py).
+prime_gate = PrimeGate(
+    enabled=settings.HUB_PRIME_GATE_ENABLED,
+    email_enabled=settings.HUB_PRIME_GATE_EMAIL_ENABLED,
+    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+    durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
+    notify=NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None, timeout=settings.HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC),
+    outreach_provider=lambda: endogenous_outreach,
+    curiosity_provider=lambda: curiosity_investigation,
+    public_base=settings.HUB_CHAT_ATTACHMENT_PUBLIC_BASE,
+)
+app.include_router(build_prime_gate_router(lambda: prime_gate))
 intention_desk = IntentionDesk(
+    gate_provider=lambda: prime_gate,
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
@@ -2502,6 +2526,7 @@ intention_desk = IntentionDesk(
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
+app.include_router(sitting_router)
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
 app.include_router(wants_router)

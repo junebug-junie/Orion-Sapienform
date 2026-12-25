@@ -12,6 +12,7 @@ from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingCl
 from orion.understanding.evidence import (
     ALLOWED_KINDS, EVIDENCE_RULES, EXCLUDED_KINDS, LABEL_DEPENDENT_KINDS, evidence_text, label_lost_by_kind,
 )
+from orion.vision import camera_switch
 
 AT = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 
@@ -24,7 +25,7 @@ def ev(kind, label="", verdict=None, **payload):
 def test_understanding_kind_partition():
     assert ALLOWED_KINDS | EXCLUDED_KINDS == set(get_args(TemporalSourceKind))
     assert not ALLOWED_KINDS & EXCLUDED_KINDS
-    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (35, 18)
+    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (37, 18)
 
 
 @pytest.mark.parametrize("kind", sorted(ALLOWED_KINDS))
@@ -71,6 +72,17 @@ def test_chat_turn_carries_both_sides_cut_at_600():
 ])
 def test_a_template_kind_needs_every_one_of_its_fields(event):
     assert evidence_text(event).reason == "fields_missing"
+
+
+@pytest.mark.parametrize("state", camera_switch.STATES)
+@pytest.mark.parametrize("stream_id", [camera_switch.LAPTOP_STREAM_ID, "another"])
+def test_the_camera_note_reads_as_hub_stores_it(stream_id, state):
+    """The words come from the writer's own function. Hub's test_camera_switch_routes.py pins them word for word."""
+    label = camera_switch.label(stream_id, state)
+    got = evidence_text(ev("camera_switch", label=label, verdict=state, state=state, stream_id=stream_id))
+    assert (got.readable, got.text) == (True, f"camera switch: {label}")
+    for hole in ({"state": state}, {"stream_id": stream_id}):
+        assert evidence_text(ev("camera_switch", label=label, verdict=state, **hole)).reason == "fields_missing"
 
 
 def test_the_word_none_in_a_real_label_is_not_a_hole():
@@ -141,7 +153,7 @@ def test_label_dependent_kinds_cover_the_nineteen_of_the_spec():
     spec = set("""arousal_transition dream_day experiment_result faculty_status_changed goal_episode office_session
         prediction_surprise prime_thought reading_turn replica_thought retro_look retro_play reverie_question street_event
         finding_bet body_change_review personality_choice intention_close project_step""".split())
-    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding"} and spec <= LABEL_DEPENDENT_KINDS
+    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding", "expectation_result"} and spec <= LABEL_DEPENDENT_KINDS
 
 
 def test_contracts_refuse_empty_shells():

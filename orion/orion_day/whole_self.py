@@ -22,7 +22,9 @@ from zoneinfo import ZoneInfo
 
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
+from orion.prime.found import split_found
 from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
+from orion.prime.state import COULD_NOT_END, UNDECIDED_END
 from orion.prime.wake import split_wake
 from orion.schemas.orion_day import (
     BuiltDayV1, OrionDayMaterialV1, PrimeDayV1, PrimeEventDayV1, PrimeThoughtDayV1, ReminiscenceDayV1,
@@ -105,7 +107,7 @@ _WOKE = (  # first match wins; the text after it is never shown
 _WOKE_CODES = {  # orion/prime/wake.py ChangeCode
     "promise_made": "I had made a promise", "promise_took_slot": "a promise of mine took a place among what I hold",
     "concern_answered": HELD_CHANGED, "concern_lapsed": HELD_CHANGED, "concern_displaced": HELD_CHANGED,
-    "concern_faded": HELD_CHANGED,
+    "concern_faded": HELD_CHANGED, "concern_undecided": "something I held was waiting for my decision",
     "taken_on_moved": "something I took on had moved", "project_step": "a project of mine was waiting for a step",
     "letter_written": "I had just written my daily letter", "letter_named_thread": "my letter had named a thread to keep",
     "dream_reviewed_concerns": "my night's dream had gone over what I hold", "sitting_open": "a game was under way",
@@ -133,6 +135,8 @@ def _held_words(h: PrimeHeldV1) -> str:
 
 
 _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is the harness's prose, never shown
+    ("a curiosity run now is not open", "I wanted a curiosity run of my own right then, and none could be asked for"),
+    ("my waiting question could be taken back", "I could not tell whether an earlier question of mine that waited could be taken back"),
     ("could not read whether curiosity", "I could not tell whether my curiosity was free to take a question"),
     ("timed out reading", "I could not tell whether my curiosity was free to take a question"),
     ("outside refs", "I wrote a reference inside my question that a curiosity run cannot open"),
@@ -146,6 +150,7 @@ _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is
     ("already carrying something that won my attention", "I was already carrying something that won my attention, and I carry one at a time"),
     ("already carrying something I chose to follow up", "I was already following up something else I held, and I carry one at a time"),
     ("was told to stop and that is not confirmed", "a run I had ended was not known to have stopped yet, and I carry one at a time"),
+    ("about this same thing, and that is not over", "I was already carrying something about the same thing"),
     ("about this same thing, and that ended", "I had taken on the same thing a short while before"),
     ("no words left once the ids", "my question had no words left once the references in it were taken out"),
     ("nothing can carry that concern out", "what I wanted to take on is not a kind of concern I can take on"),
@@ -171,21 +176,26 @@ def _changed_something(segments: Sequence[str]) -> bool:
 
 
 def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callable[[str], str], made: set[str]) -> str | None:
+    """One thought can take on several things beside its one move: each is said, in the note's order."""
+    said: list[str] = []
     for seg in segments:
         m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
-        if m:
-            kind, rest = m.group(1), m.group(2).strip()
-            if kind == "take_on":
-                cid = rest.split(" ", 1)[0].rstrip(":")
-                what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
-                return f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started."
-            return {"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
-                    "steer": "I changed a look under way."}[kind]
-        if seg.startswith("move refused: curiosity already has a focus") or seg.startswith("move refused: one of my questions"):
-            return None  # only a queue that was full
-        if seg.startswith("move refused:"):
-            return refused_words(seg)
-    return None
+        if m and m.group(1) == "take_on":
+            cid = m.group(2).strip().split(" ", 1)[0].rstrip(":")
+            what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
+            said.append(f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started.")
+        elif m:
+            said.append({"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
+                         "steer": "I changed a look under way."}[m.group(1)])
+        elif seg.startswith("move refused:"):
+            if not seg.startswith(("move refused: curiosity already has a focus", "move refused: one of my questions")):  # only a queue that was full
+                refused = refused_words(seg)
+                said.extend([refused] if refused else [])
+        else:
+            continue
+        if not (m and m.group(1) == "take_on"):
+            break   # the one move; what follows it are its words
+    return " ".join(said) or None
 
 
 def _closing_words(note: str, held: str | None) -> str | None:
@@ -194,6 +204,10 @@ def _closing_words(note: str, held: str | None) -> str | None:
     what = f'"{held}"' if held else "something I was holding"
     if note.startswith("displaced:"):
         return f"I set {what} aside to make room for something else."
+    if note.startswith("faded:") and note.endswith(UNDECIDED_END):
+        return f"I held {what} and did not decide on it in time."
+    if note.startswith("faded:") and note.endswith(COULD_NOT_END):
+        return f"I decided about {what}, and what I chose was refused until its time ran out."
     if note.startswith("faded:"):
         return f"I let {what} fade: nothing renewed it for a day."
     if note.startswith("settled: answered in"):
@@ -203,6 +217,7 @@ def _closing_words(note: str, held: str | None) -> str | None:
 
 def _made_words(note: str) -> str:
     """An intention's close note in plain words: the commit it left, or what became of it."""
+    note = split_found(note)[0]   # what a run found is in this day's material by its own road, whole
     commit = re.search(r"commit: (.+?)'?(?:; no chat ping.*)?$", note, re.DOTALL)
     if note.startswith("project step closed"):
         made = "produced=1" in note

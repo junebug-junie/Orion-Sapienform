@@ -960,15 +960,6 @@ channels:
     stability: "experimental"
     since: "2026-02-15"
 
-  - name: "orion:actions:trigger:daily_metacog.v1"
-    kind: "event"
-    schema_id: "GenericPayloadV1"
-    producer_services: ["orion-actions"]
-    consumer_services: ["orion-actions"]
-    stability: "experimental"
-    since: "2026-02-15"
-
-
   - name: "orion:actions:trigger:journal.v1"
     kind: "event"
     schema_id: "JournalTriggerV1"
@@ -3163,8 +3154,7 @@ channels:
     # source_service="orion-bus" on rpc_transport_timeout markers published from
     # whichever service's bus client timed out.
     producer_services:
-      # act ledger (body economy A5): daily_metacog_v1 attempts (`infer`) and in-process journal
-      # composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
+      # act ledger (body economy A5): in-process journal composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
       # gated by ACTIONS_ACT_EMIT_ENABLED. Durable journal.compose runs are left to orion-durable-runs (its act producer is not shipped yet).
       - orion-actions
       - orion-biometrics
@@ -3806,7 +3796,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-10-30"
-    description: "Ask Hub to take one curiosity self-inquiry turn now (tick_self_inquiry(force=True) limited to the line's cooldown and daily cap; heat, strain, rest, the time window, enabled and the health gates still hold it). cortex-orch checks the channel has a listener (PUBSUB NUMSUB) before claiming the request. Published by cortex-orch's self_review workflow, which the chat phrase 'reflect on yourself' resolves to, after the self-study reflection loop was retired. docs/superpowers/specs/2026-10-29-self-study-into-curiosity-proposal.md"
+    description: "Ask Hub to take one curiosity self-inquiry turn now (tick_self_inquiry(force=True) limited to the line's cooldown, its daily cap and the in-conversation hold; heat, strain, rest, the time window, enabled and the health gates still hold it). cortex-orch checks the channel has a listener (PUBSUB NUMSUB) before claiming the request. Published by cortex-orch's self_review workflow, which the chat phrase 'reflect on yourself' resolves to, after the self-study reflection loop was retired. docs/superpowers/specs/2026-10-29-self-study-into-curiosity-proposal.md"
 
   - name: "orion:session_threads:review_claim:request"
     kind: "request"
@@ -4286,7 +4276,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-12-23"
-    description: "orion-introspect daydream_pictures tool RPC. Without picture: Orion's daydream pictures, newest or matched by caption words, from reverie_visual_chain in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
+    description: "orion-introspect daydream_pictures tool RPC. Without picture or path: Orion's pictures (daydream, dream, asked, file), newest or matched by caption words, from reverie_visual_chain, dreams, orion_paint_notice and chat_history_log.client_meta in a READ ONLY transaction. With picture: Hub copies that file into the running turn's sandbox folder (binding.parent_trace_id names the turn) and returns the path; show_juniper also puts it on that turn's reply. With path and show_juniper: an image file from Orion's own folder goes on that turn's reply, and Hub keeps a copy in the chat attachment store. ok=false says why in words when the turn is not running, may not show, or opened its limit. Reply on orion:introspect:result:<correlation_id>."
 
   - name: "orion:introspect:result:*"
     kind: "result"
@@ -4495,6 +4485,17 @@ channels:
     stability: "experimental"
     since: "2026-12-04"
     description: "One row from the door's hourly live host_reach census (D3). Host census-YYYY-MM-DD.jsonl is the copy of record; Postgres is the query mirror. A census_failed row means the daemon or an inspect failed — Hub must not read that as calm."
+
+  # One row per run of the substrate ladder watch. Host cron publishes; sql-writer stores it.
+  - name: "orion:record:ladder_watch_run"
+    kind: "event"
+    schema_id: "LadderWatchRunV1"
+    message_kind: "ladder.watch.run.v1"
+    producer_services: []
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "One row per run of the substrate ladder watch (scripts/check_substrate_ladder_liveness.py --record, host cron every 10 minutes through make substrate-ladder-watch; a host script, so no service is its producer). It carries the whole watch's result (green, red, cannot_check), what the organ acts check said word for word, and which organs still owe acts. orion-sql-writer appends it to orion_ladder_watch_run (insert-only), which Orion reads as orion_readonly. A check that could not run is cannot_check, never ok. Pub/sub: a run published while orion-sql-writer is down is lost, so a gap in the table means the watch or the writer was down."
 
   # Orion project lifecycle (safe-sandbox Swing B slice 1). dig project publishes;
   # sql-writer mirrors to orion_project for ReadOnlyPsql list/close checks.

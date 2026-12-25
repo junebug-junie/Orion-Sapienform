@@ -1,5 +1,5 @@
 [Unit]
-Description=Orion nightly database backups (Postgres, FalkorDB, Chroma, Convex)
+Description=Orion nightly database backups (Postgres, FalkorDB, Chroma, Orion's files)
 Documentation=file:/mnt/scripts/Orion-Sapienform/scripts/backup/README.md
 Wants=network-online.target docker.service
 After=network-online.target docker.service

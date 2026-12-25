@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
@@ -19,6 +20,8 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--plan" in args and os.environ.get("FAKE_TESTS_ONLY"):
+    open(os.environ["ORION_PLAN_TESTS_ONLY_FILE"], "w").write(os.environ["FAKE_TESTS_ONLY"])
 if "--predecessor-block" in args:
     rc = os.environ.get("FAKE_BLOCK_RC", "")
     if rc:
@@ -137,10 +140,14 @@ def _run(
     gh_shim: bool = False,
     permission_hook: bool = False,
     stray_file: str = "",
+    more_stray_files: tuple[str, ...] = (),
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
     fake_scripts.mkdir(parents=True)
+    # Tracked, as in the real repo: git shows a folder with no tracked file as one line.
+    (fake_root / "docs/superpowers/evidence").mkdir(parents=True)
+    (fake_root / "docs/superpowers/evidence/kept.json").write_text("{}")
 
     script = fake_scripts / SCRIPT.name
     shutil.copy2(SCRIPT, script)
@@ -208,8 +215,16 @@ def _run(
             g("commit", "-qm", "ahead", cwd=other)
             g("push", "-q", "origin", "main", cwd=other)
 
+    else:  # a clean repository with no remote: the run refuses when git status fails
+        for args in (("init", "-q", "-b", "main"), ("add", "-A"),
+                     ("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init")):
+            subprocess.run(["git", *args], cwd=fake_root, check=True, capture_output=True)
+
     if stray_file:
+        (fake_root / stray_file).parent.mkdir(parents=True, exist_ok=True)
         (fake_root / stray_file).write_text("")
+    for name in more_stray_files:
+        (fake_root / name).write_text("")
     env = os.environ.copy()
     env.pop("ORION_DEPLOY_PINNED_HEAD", None)
     env["REBUILD_TEST_CAPTURE"] = str(capture)
@@ -1461,6 +1476,55 @@ def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path
     assert not (tmp_path / "post_pull_deployed_head").exists()
 
 
+@pytest.mark.parametrize("name", ["stub.json", "a stub.json"])  # git quotes the second
+def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run(tmp_path: Path, name: str) -> None:
+    """2026-12-24: one stub evidence file stopped 38 services and 6 migrations."""
+    stray = f"docs/superpowers/evidence/{name}"
+    completed, calls = _run(tmp_path, plan="orion-a,build;orion-b,build", init_git=True, stray_file=stray)
+    assert completed.returncode == 0, completed.stderr
+    assert [c.split()[0] for c in calls] == ["orion-a", "orion-b"]
+    assert "not a reason to stop" in completed.stderr and stray in completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
+    assert "count=1 files=" in line and stray in line
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+@pytest.mark.parametrize("plan", ["", "orion-a,build"])
+def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: str) -> None:
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
+    completed, _ = _run(tmp_path, plan=plan, init_git=True, env_extra={"FAKE_TESTS_ONLY": "orion-b orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln]
+    assert (tmp_path / "repo" / "logs" / "orion-deploy-tests-only.log").read_text().splitlines() == [line]
+    assert line.endswith(" TESTS_ONLY not_rebuilt=orion-b orion-c")
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+def test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-cortex-exec,build", init_git=True,
+                            env_extra={"FAKE_TESTS_ONLY": "orion-cortex-orch orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    assert "orion-cortex-orch" in [c.split()[0] for c in calls]
+    assert [ln.split(" TESTS_ONLY ")[1] for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln] == ["not_rebuilt=orion-c"]
+
+
+def test_the_log_counts_files_not_folders(tmp_path: Path) -> None:
+    """git shows a new folder as one line without -uall."""
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file="docs/superpowers/new/a.json",
+                        more_stray_files=("docs/superpowers/new/b.json", "docs/superpowers/new/c.json"))
+    assert completed.returncode == 0, completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
+    assert "count=3 " in line and "new/c.json" in line
+
+
+# The charter: Hub reads it live from the mounted repo. .git/index: an empty one makes git status fail.
+@pytest.mark.parametrize("stray, named", [("docs/charter/new.md", "docs/charter/"), (".git/index", "git status failed")])
+def test_a_stray_charter_file_or_a_failed_git_status_still_stops_the_run(tmp_path: Path, stray: str, named: str) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file=stray)
+    assert completed.returncode == 1 and calls == []
+    assert "REFUSED reason=dirty_main" in _log_lines(tmp_path)[-1] and named in _log_lines(tmp_path)[-1]
+
+
 def _undeployed_report(log: Path) -> list[str]:
     spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
     mod = importlib.util.module_from_spec(spec)
@@ -1477,7 +1541,7 @@ def test_the_session_report_reads_the_lines_the_real_scripts_write(tmp_path: Pat
     assert "not clean: python3" in text and "rebuilt: orion-a orion-b; 1 migration(s) not tried" in text
 
     # Refused one by one, by the real wrapper; then a run that brings the service up ends the report.
-    refusing = "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"
+    refusing = "git switch -q -C topic && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"
     log = tmp_path / "shared.log"
     _run(tmp_path / "refused", plan="orion-a,build", safe_build_body=refusing,
          env_extra={"CLAUDECODE": "", "ORION_REBUILD_LOG": str(log)})
@@ -1504,7 +1568,7 @@ def test_a_stopped_services_run_prints_the_command_that_finishes_it(tmp_path: Pa
 def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:
     # The real wrapper, refusing for its own reason: orion-a's checkout is on a branch.
     completed, _ = _run(tmp_path, plan="orion-a,build", safe_build_body=(
-        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        "git switch -q -C topic && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
         env_extra={"CLAUDECODE": ""})
     assert completed.returncode == 1
     [end] = [line for line in _log_lines(tmp_path) if " END " in line]
@@ -1514,7 +1578,7 @@ def test_the_refusal_reason_is_in_the_end_line(tmp_path: Path) -> None:
 def test_one_services_refusal_reason_never_lands_on_the_next_service(tmp_path: Path) -> None:
     """Orion's second review of PR #5762, question 4. orion-a is refused by the real wrapper; orion-b fails without a reason."""
     completed, _ = _run(tmp_path, plan="orion-a,build;orion-b,build", safe_build_body=(
-        "git init -q -b topic . && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
+        "git switch -q -C topic && exec sh '" + str(ROOT / "scripts" / "safe_docker_build.sh") + "' \"$@\"\n"),
         env_extra={"CLAUDECODE": "", "FAKE_FAIL_SERVICES": "orion-b"})
     assert completed.returncode == 1
     first, second = [line for line in _log_lines(tmp_path) if " END " in line]

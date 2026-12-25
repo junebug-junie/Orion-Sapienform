@@ -19,7 +19,7 @@ import time
 import urllib.parse
 from collections import Counter
 from datetime import datetime, timedelta
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,7 +31,7 @@ from orion.prime.acts import thought_act
 from orion.prime.agenda import (ITEM_TTL, LOOK_BACK, admit, answer as answer_agenda, commission, hear_looks, new_agenda, pick_agenda_wake, refresh,
                                 ripe_threads, stop_agenda_clocks, take_up, wake_held_by)
 from orion.prime.agenda_acts import (COMMISSION_COMPONENT, STEER_COMPONENT, commission_act, look_outcome, steer_act, steer_outcome, steers)
-from orion.prime.answers import read_answers, read_look, read_steer
+from orion.prime.answers import LeftOut, read_answers, read_look, read_steer
 from orion.prime.processes import ProcessInputs, Shown, process_lines
 from orion.prime.state import touch_concern
 from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1
@@ -49,6 +49,7 @@ logger = logging.getLogger("orion-mind.prime")
 
 FINDINGS_READ_SEC = 60.0        # a nudge reads at once
 FINDINGS_PAGE = 200
+MISSES_PATH = "/expecting/findings"    # orion-durable-runs
 PAGES_MAX = 20                  # 4,000 findings in 72 h
 RESAVE_SEC = 60.0               # ``as_of`` tells a reader that orion-mind is alive
 CONTEXT_LIMIT = 50
@@ -66,6 +67,19 @@ def _compact_refusal(text: str, cap: int = REFUSAL_SLOT_CAP) -> str:
     m = _REFUSAL_PREFIX_RE.match(text)
     short = f"{m.group('act')} {m.group('tid')}: {m.group('why')}" if m else text
     return short if len(short) <= cap else short[: cap - 1].rstrip() + "…"
+
+
+DIRECTION_NOTE_MAX = 120    # six ids
+
+
+def direction_note(ids: Sequence[str]) -> str:
+    """The directions a thought gave, on its act's close note. Whole ids only: ones that do not fit are counted, never cut."""
+    for n in range(len(ids), 0, -1):
+        left = len(ids) - n
+        note = "directions: " + ", ".join(ids[:n]) + (f", and {left} more" if left else "")
+        if len(note) <= DIRECTION_NOTE_MAX:
+            return note
+    return ""
 
 
 def _refusal_note_tail(problems: list[str]) -> str:
@@ -105,6 +119,7 @@ class AgendaUnread(Exception):
 
 
 class AgendaSide:
+    _direction_note_ids: Sequence[str] = ()    # the directions this thought gave, for its close note
     """Uses the loop's own parts: ``s``, ``bus``, ``clock``, ``source``, ``state``, ``_read``, ``_post``, ``_tell``, ``_open``, ``_close``, ``_presence_step``."""
 
     def _agenda_init(self) -> None:
@@ -256,6 +271,18 @@ class AgendaSide:
             since = page.findings[-1].found_at
         return list(found.values()), regions, list(reports.values()), f"more than {PAGES_MAX * FINDINGS_PAGE} findings in one read"
 
+    async def _read_misses(self, since: datetime) -> list[AgendaFindingV1]:
+        """Orion's own guesses that keep going wrong with no known cause (orion/expecting/unexplained.py). A failed read is logged and tried
+        again in a minute. It never counts against the explorers' findings: those are another service's."""
+        raw, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{MISSES_PATH}?" + urllib.parse.urlencode({"since": since.isoformat()}))
+        try:
+            if raw is not None:
+                return [AgendaFindingV1.model_validate(f) for f in raw["findings"]]
+        except (KeyError, TypeError, ValueError) as exc:
+            err = f"not a list of findings ({' '.join(str(exc).split())[:120]})"
+        logger.warning("prime_misses_unread err=%s", err)
+        return []
+
     def _own_refs(self) -> list[str]:
         """What Prime itself holds. Used when the working context could not be read: that is not the same as holding nothing."""
         out = []
@@ -296,8 +323,8 @@ class AgendaSide:
         if due or self._findings_nudged:
             self._findings_nudged, self._findings_tried_at = False, now
             back = now - LOOK_BACK
-            (found, regions, reports, err), held = await asyncio.gather(
-                self._read_findings(min(self.agenda.read_up_to or back, back)), self._read_held())
+            (found, regions, reports, err), held, misses = await asyncio.gather(
+                self._read_findings(min(self.agenda.read_up_to or back, back)), self._read_held(), self._read_misses(back))
             if err:
                 logger.warning("prime_findings_unread err=%s read=%d", err, len(found))
             else:
@@ -306,9 +333,12 @@ class AgendaSide:
             before = self.agenda
             # A kept thread outlives the 72 h that are read, so what is known about a chain on the agenda is kept.
             self._closed_chains &= {i.chain_id for i in before.items}
-            self._closed_chains |= {f.chain_id for f in found if f.chain_closed and f.chain_id}
+            self._closed_chains |= {f.chain_id for f in (*found, *misses) if f.chain_closed and f.chain_id}
             # A page that came is used, also when a later one did not: the next read starts 72 h back again.
-            self.agenda = hear_looks(admit(before, found, held=held, now=at, ttl=self._agenda_ttl()), reports, at)
+            self.agenda = hear_looks(admit(before, [*found, *misses], held=held, now=at, ttl=self._agenda_ttl()), reports, at)
+            # Up to where the explorers were read. A miss is newer than what they could not be asked about, and must not hide it.
+            read = max((x for x in (before.read_up_to, *(f.found_at for f in found)) if x), default=None)
+            self.agenda = self.agenda.model_copy(update={"read_up_to": read})
             if self.agenda.items_opened != before.items_opened:
                 logger.info("prime_agenda_admitted new=%d read=%d threads=%d ripe=%d", self.agenda.items_opened - before.items_opened, len(found),
                             len(self.agenda.threads), len(ripe_threads(self.agenda)))
@@ -379,21 +409,35 @@ class AgendaSide:
             return "agenda unread" if raw else None
         now = self.clock()
         answers, problems = read_answers(raw, shown, thought_id=thought_id, at=now)
+        before = {d.direction_id for d in self.agenda.directions}
         agenda = take_up(self.agenda, shown.threads, shown_at=shown.at, now=now)
         self.agenda, refused = answer_agenda(agenda, answers, shown_threads=shown.threads, shown_items=shown.items, now=now, ttl=self._agenda_ttl())
+        gone = [r.answer for r in refused]
+        # What was trimmed from an answer the agenda then refused is no news: the refusal is the news.
+        problems = [p for p in problems if not (isinstance(p, LeftOut) and any(a.thread_id == p.thread for a in gone))]
         problems += [f"the answer {r.answer.action} for thread {r.answer.thread_id} was not carried out: {r.why}" for r in refused]
+        # A trimmed field is not a lost answer: the keep or set_aside was still carried out. Counted apart, so the note does not call it a
+        # failure. The lost ones go first, so the note's cut takes a trimmed field before it takes a lost answer.
+        problems.sort(key=lambda p: isinstance(p, LeftOut))
+        trimmed = sum(isinstance(p, LeftOut) for p in problems)
+        lost = len(problems) - trimmed
         if problems:
             self._tell(_tell_problems(problems))
         await self._save_agenda()
-        gone = [r.answer for r in refused]
         done = Counter(a.action for a in answers if a not in gone)
         # An answer that copies the template's empty lists tells the explorers nothing and is not counted here.
         directed = [a for a in answers if a not in gone and (a.prefer_refs or a.avoid_refs)]
+        # The ids the explorer writes on the look it opens (asked_by = agenda_direction:<id>). They go on the act's close note after its
+        # 500 characters (``direction_note``), so the pairing outlives the container log and no long note cuts an id.
+        ids = [d.direction_id for d in self.agenda.directions if d.direction_id and d.direction_id not in before and (d.prefer_refs or d.avoid_refs)]
+        self._direction_note_ids = [*self._direction_note_ids, *ids]
         if done or problems:
-            logger.info("prime_agenda_answered thought=%s done=%s directed=%d prefer=%s avoid=%s problems=%s", thought_id, dict(done), len(directed),
-                        [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs], problems)
+            logger.info("prime_agenda_answered thought=%s done=%s directed=%d directions=%s prefer=%s avoid=%s left_out=%d problems=%s", thought_id,
+                        dict(done), len(directed), ids, [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs],
+                        trimmed, problems)
             tail = _refusal_note_tail(problems)
-            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else []),
+            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={lost}"] if lost else []),
+                                          *([f"left_out={trimmed}"] if trimmed else []),
                                           *([f"directed={len(directed)}"] if directed else [])]) + tail
         return None
 
@@ -430,24 +474,28 @@ class AgendaSide:
         """Carry out the move. Returns why it did not happen, or None."""
         now = self.clock()
         if isinstance(move, SteerMoveV1):
-            steer, why, left_out = read_steer(move, shown, thought_id=thought_id, at=now)
+            steer, why, trimmed = read_steer(move, shown, thought_id=thought_id, at=now)
             if steer is None:
                 return why
             agenda, why = self._steer(steer, shown, now)
             if why:
                 return why
+            # A steer that names a thing to look at first can open a look too, so its id is kept for the close note like an answer's.
+            before = {d.direction_id for d in self.agenda.directions}
             self.agenda = agenda
+            self._direction_note_ids = [*self._direction_note_ids, *(d.direction_id for d in agenda.directions
+                                                                     if d.direction_id and d.direction_id not in before and d.prefer_refs)]
             await self._open(steer_act(thought_id, steer.action, steer.thread_id or steer.applies_to[0][len(REQUEST_REF):], thought_act_id=thought_act_id,
                                        ttl=self._agenda_ttl()), STEER_COMPONENT)
             await self._save_agenda()
             logger.info("prime_steer action=%s thread=%s about=%s", steer.action, steer.thread_id or "-", ",".join(steer.applies_to) or "-")
         else:
-            look, why, left_out = read_look(move, shown, thought_id=thought_id, at=now, held={c.concern_id for c in self.state.concerns}, added=added)
+            look, why, trimmed = read_look(move, shown, thought_id=thought_id, at=now, held={c.concern_id for c in self.state.concerns}, added=added)
             if look is None:
                 return why
             why = await self._commission(look, thought_act_id)
-        if left_out:
-            self._tell("; ".join(left_out)[:600])
+        if trimmed:
+            self._tell("; ".join(trimmed)[:600])
         return why
 
     async def _commission(self, look: CommissionedLookV1, thought_act_id: str) -> Optional[str]:

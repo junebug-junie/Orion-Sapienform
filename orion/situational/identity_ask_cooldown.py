@@ -93,6 +93,12 @@ def _key(stream_id: str, reason: str) -> str:
     across an evening of lid-closed chat. Separate keys let each carry its
     own TTL (see SituationSettings' two cooldown fields).
 
+    2026-12-24: a third reason, `identity_unread` (somebody there, no face
+    read), claims the `unmatched_face` key: it is the same question about the
+    same camera, and one sitting flips between the two. The price: somebody
+    unknown who arrives within the pause after it is asked about up to 20
+    minutes late. That turn is stored as `unmatched_face:held_back`.
+
     Changing the key shape retires any cooldown claimed under the old
     stream-only key; the one-time cost is at most one extra ask per camera
     on the first turn after deploy.

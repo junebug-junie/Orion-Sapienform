@@ -324,6 +324,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "personality_choice": lambda p: ("Prime declined every option" if p.get("declined_all")
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
+    "choice_sitting": lambda p: (f"declined every option in one {p.get('lane') or 'unnamed'} sitting" if p.get("declined_all")
+                                 else f"chose {p.get('picked') or 'something'} in one {p.get('lane') or 'unnamed'} sitting"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -336,6 +338,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Swing A: used only when a stored finding bet carries no label of its own.
     "finding_bet": lambda p: (f"finding bet at {float(p['stated_p']):.0%}" if p.get("stated_p") is not None
                               else "a finding bet"),
+    # Expecting: used only when a stored guess carries no label of its own.
+    "expectation_result": lambda p: (f"a guess of mine at {float(p['stated_p']):.0%}, answered" if p.get("stated_p") is not None
+                                     else "a guess of mine, answered"),
     # Body-change Patch 3: used only when a stored brief event carries no label of its own. Never "noticed".
     "body_change_review": lambda p: (f"reviewed PR #{p['pr_number']}" if p.get("pr_number") is not None
                                      else "reviewed a PR"),
@@ -348,13 +353,20 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
-# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after attention
-# winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
+# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after
+# issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-# integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
-# move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+
+# Kinds one reader is not shown yet; every other reader of the now sees them.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now, and it must see
+#              the same kinds of material on every day. So a kind that starts during the trial goes here too.
+# The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
+HELD_FROM_READERS: dict[str, frozenset[str]] = {
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result"}),
+}
+
 
 _FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
 _FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
@@ -416,7 +428,7 @@ def _attach_words(p: Mapping[str, Any]) -> str:
 
 
 def _shown_words(p: Mapping[str, Any]) -> str:
-    """The paintings this message carried to Juniper, by short hash. Nothing when none is recorded:
+    """The pictures Orion put on this message for Juniper, by short hash. Nothing when none is recorded:
     a missing key is "not recorded" (rows before 2026-12-23), so the label never says she got none.
     One row holds a prompt and Orion's reply to it, and the pictures are always the reply's: on a row that
     someone else began, say so, or the line reads as if they sent it."""
@@ -449,7 +461,7 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = source_kind.replace("_", " ")
     if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
-    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # The store rewrote this row (embodied_action or choice_sitting, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
     # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
     sup = (payload or {}).get("supersedes")
     if isinstance(sup, list) and sup:
@@ -553,7 +565,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action only, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action or choice_sitting, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

@@ -32,9 +32,11 @@ is final: ``adapter_for`` never falls through to ``FALLBACK`` for a ref an adapt
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
-One take-on of each ``ONE_AT_A_TIME`` source is open at a time (``open_same_kind``). An attention win: Prime cannot see a win's
-source, and a carry that acts on the body could cause the next win. A general take-on: any concern can be one, so without
-the limit they could fill the GPU. The second one stays held and is offered again when the first closes.
+One attention win is open at a time (``ONE_AT_A_TIME``, ``open_same_kind``): Prime cannot see a win's source, and a carry that acts on
+the body could cause the next win. The second one stays held and is offered again when the first closes.
+One general take-on RUNS at a time (``WAITS_ITS_TURN``, ``general_wait``), because any concern can be one and they could fill the GPU.
+A second one is taken on and waits (design docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md: over a limit means
+waits, not no). Two about the same thing are never open together (``same_thing_open``).
 
 State lives in its own Redis key (``INTENTIONS_KEY``), apart from ``orion:prime:state``, so an older image still
 loads Prime's state after a rollback. It never holds a promise's quote: the quote reaches only the carry turn's
@@ -46,7 +48,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timedelta
 from types import ModuleType
-from typing import Any, Iterable, Literal, Optional
+from typing import Any, Collection, Iterable, Literal, Optional
 
 from pydantic import (
     AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler, model_serializer,
@@ -82,10 +84,11 @@ ADAPTERS: dict[str, ModuleType] = {
 # Every concern no adapter above claims: a letter thread, a dream's concern, a funded event, one Prime wrote itself.
 FALLBACK: ModuleType = own_choice
 # source -> how a refusal names it. One open at a time each.
-ONE_AT_A_TIME: dict[str, str] = {
-    attention_win.SOURCE: "something that won my attention",
-    own_choice.SOURCE: "something I chose to follow up",
-}
+ONE_AT_A_TIME: dict[str, str] = {attention_win.SOURCE: "something that won my attention"}
+# One RUNS at a time. The next one is taken on and waits (``general_wait``).
+WAITS_ITS_TURN = frozenset({own_choice.SOURCE})
+# How Hub's answer to an order that only waits begins: no run can have started for it.
+WAITING_PREFIX = "waiting: "
 
 INTENTIONS_KEY = "orion:prime:intentions"
 INTENTION_COMPONENT = "prime.intention"
@@ -293,11 +296,15 @@ def turn_timeout_sec(event_ref: Optional[str], default: float) -> float:
     return float(specific)
 
 
-def carry_prompt(concern_id: str, body: str) -> str:
+def carry_prompt(concern_id: str, body: str, *, source: Optional[str] = None) -> str:
     """The carry turn's prompt: the concern ref first, so the hand-back settles it when the turn completes
     (orion/prime/handback.py reads ``prime_concern:<id>`` from the PROMPT only). The sub-agent line goes last,
-    after the task: how the work may be done, not part of it."""
-    return f"prime_concern:{concern_id}\n\n{body}\n\n{CARRY_SUBAGENT_HINT}"
+    after the task: how the work may be done, not part of it. ``source``: how a reply says what it found and that it needs Juniper,
+    unless that source's reply already ends with a line of its own (orion/prime/gate.py)."""
+    from orion.prime.gate import ENDING_INSTRUCTION, asked_for_found
+
+    needs = f"\n\n{ENDING_INSTRUCTION}" if asked_for_found(source) else ""
+    return f"prime_concern:{concern_id}\n\n{body}{needs}\n\n{CARRY_SUBAGENT_HINT}"
 
 
 # --- the take-on ------------------------------------------------------------------------------------------------
@@ -330,6 +337,10 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
         again = ended.closed_at + timedelta(seconds=wait)
         return (f"I already took something on about this same thing, and that ended {ended.closed_at:%Y-%m-%d %H:%MZ}: {why}. "
                 f"I can take it on again after {again:%Y-%m-%d %H:%MZ}")
+    same = same_thing_open(st, concern, state.concerns)
+    if same is not None:
+        return (f"I already took something on about this same thing, and that is not over yet (concern {same.concern_id}). "
+                "This one stays held until it is")
     busy = open_same_kind(st, concern)
     if busy is not None:
         return (f"I am already carrying {ONE_AT_A_TIME[busy.source]} (concern {busy.concern_id}), and I carry one at a "
@@ -409,6 +420,44 @@ def open_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1) -> Optio
     return next((o for o in st.open if o.source == source), None) if source in ONE_AT_A_TIME else None
 
 
+def same_thing_open(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
+                    concerns: Iterable[PrimeConcernV1]) -> Optional[PrimeIntentionOpenV1]:
+    """The open general take-on about the same thing as this concern, or None. ``cooling`` holds back the next one about it only
+    once the first has ended, so without this one thing could get two runs. ``concerns``: the held ones, for their words."""
+    if adapter_for(concern.event_ref) is not FALLBACK:
+        return None
+    words = {c.concern_id: c.text for c in concerns}
+    key = _same_ref(_same_again_key(carry_ref(concern), concern.concern_id, concern.text))
+    return next((o for o in st.open if o.source == FALLBACK.SOURCE and o.concern_id != concern.concern_id
+                 and _same_ref(_same_again_key(o.event_ref, o.concern_id, words.get(o.concern_id))) == key), None)
+
+
+def may_have_started(op: PrimeIntentionOpenV1) -> bool:
+    """Whether a run may be working for this take-on: Hub accepted it, or an order went out and no answer said that it only waits."""
+    if op.run_status in TERMINAL or op.order_status in (None, "refused"):
+        return False
+    return op.order_status in ("submitted", "exists") or not (op.order_detail or "").startswith(WAITING_PREFIX)
+
+
+def general_wait(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, now: datetime) -> Optional[str]:
+    """Why this take-on must wait for another one's run, in the third person (Juniper reads it), or None. One whose run may have
+    started already never waits: its order goes out again until Hub says what became of it. The rest go in the order they were
+    taken on, so exactly one is next."""
+    if op.source not in WAITS_ITS_TURN or may_have_started(op):
+        return None
+    rule = "Orion carries one thing of this kind at a time"
+    others = [o for o in st.open if o.source == op.source and o.concern_id != op.concern_id]
+    running = next((o for o in others if may_have_started(o)), None)
+    if running is not None:
+        return f"something else Orion took on may still be running (concern {running.concern_id}), and {rule}"
+    live = next((d for d in stopping(st, now) if d.source == op.source), None)
+    if live is not None:
+        return f"the run of concern {live.concern_id} was told to stop and that is not confirmed yet, and {rule}"
+    earlier = [o.concern_id for o in st.open].index(op.concern_id) if find_open(st, op.concern_id) is not None else len(st.open)
+    first = next((o for o in st.open[:earlier] if o.source == op.source and order_due(o, now)), None)
+    return f"something Orion took on before it goes first (concern {first.concern_id}), and {rule}" if first is not None else None
+
+
 def owed_cancels(st: PrimeIntentionsStateV1) -> list[PrimeIntentionDoneV1]:
     return [d for d in st.done if d.cancel_until is not None]
 
@@ -476,11 +525,18 @@ def cooling(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
 
 def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1], now: datetime) -> set[str]:
     """Concerns the frame must not mark "you can take this on": already taken on, open or ended, every one held back by an
-    open take-on of its own kind (or by an ended one whose run is not known to have stopped), and one about an event just
-    carried (``take_on_refusal`` would refuse it)."""
+    open take-on of its own kind (or by an ended one whose run is not known to have stopped), and one about something just
+    carried or still open (``take_on_refusal`` would refuse it)."""
+    concerns = list(concerns)
     return (open_ids(st) | {d.concern_id for d in st.done}
             | {c.concern_id for c in concerns if open_same_kind(st, c) is not None or stopping_same_kind(st, c, now) is not None
-               or cooling(st, c, now) is not None})
+               or cooling(st, c, now) is not None or same_thing_open(st, c, concerns) is not None or _no_room(c, now)})
+
+
+def _no_room(concern: PrimeConcernV1, now: datetime) -> bool:
+    """Its horizon leaves no room for a run, so a take-on is refused (issue #5647)."""
+    horizon = horizon_for(concern)
+    return horizon is not None and now >= horizon - timedelta(seconds=MIN_RUN_ROOM_SEC)
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
@@ -545,14 +601,16 @@ def keep_taken_on(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime
         c.model_copy(update={"last_evidence_at": now}) if c.concern_id in taken else c for c in state.concerns]})
 
 
-def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime) -> PrimeStateV1:
-    """"Not yet" has an end: a concern whose adapter gives it a horizon that passed, not taken on, leaves Prime's list."""
+def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """"Not yet" has an end: a concern whose adapter gives it a horizon that passed, not taken on, leaves Prime's list.
+    ``keep``: concerns that stay although it passed. Not something that won attention: that always ends after its day."""
     taken = open_ids(st)
     ended = {d.concern_id: d.outcome for d in st.done}
     kept: list[PrimeConcernV1] = []
     for c in state.concerns:
         horizon = horizon_for(c)
-        if horizon is None or c.concern_id in taken or now < horizon:
+        kept_for_now = c.concern_id in keep and adapter_for(c.event_ref).SOURCE != "attention_win"
+        if horizon is None or c.concern_id in taken or now < horizon or kept_for_now:
             kept.append(c)
             continue
         hours = (horizon - c.opened_at).total_seconds() / 3600.0
@@ -586,6 +644,8 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
                 doing += f", reply {o.deliver_status}"
                 if o.deliver_status == "unavailable" and o.deliver_detail:
                     doing += f" ({' '.join(o.deliver_detail.split())[:FRAME_DETAIL_MAX]})"
+        elif o.order_status == "unavailable" and (o.order_detail or "").startswith(WAITING_PREFIX):
+            doing = f"{o.order_detail}. It starts by itself when that is over"
         else:
             doing = f"order not taken yet ({o.order_detail or 'unanswered'})"
         out.append(f"- concern {o.concern_id} ({o.source}), taken on {_age(now, o.taken_at)}: {doing}; horizon "
@@ -598,12 +658,14 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
             if d.source in ONE_AT_A_TIME or d.source in OFFERED_ONE_AT_A_TIME:
                 line += (f", so I take on nothing else of this kind until it is, or until {d.cancel_until:%Y-%m-%d %H:%MZ} "
                          "at the latest")
+            elif d.source in WAITS_ITS_TURN:
+                line += f", so the next one of this kind waits until it is, or until {d.cancel_until:%Y-%m-%d %H:%MZ} at the latest"
         out.append(line)
     return out or ["(nothing taken on yet)"]
 
 
 __all__ = [
-    "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "ONE_AT_A_TIME", "OFFERED_ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
+    "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "WAITING_PREFIX", "WAITS_ITS_TURN", "general_wait", "may_have_started", "same_thing_open", "ONE_AT_A_TIME", "OFFERED_ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
     "RETAKE_SEC", "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
     "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "CANCEL_404_FINAL_SEC", "RETAKE_FAILED_SEC", "stopping", "stopping_same_kind", "owed_cancels", "no_run_is_final", "with_unused_reply", "update_done", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_may_live", "run_terminal",

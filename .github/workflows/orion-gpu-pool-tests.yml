@@ -7,6 +7,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -109,6 +110,7 @@ on:
       - "services/orion-vllm-host/**"
       - "orion/gpu_pool/**"
       - "orion/schemas/gpu_pool.py"
+      - "scripts/gpu_debug_lane.py"
       # the swap guard's thermal line is owned here (test_guard_thermal_line_pin.py)
       - "orion/autonomy/thermal_gate.py"
       - "orion/autonomy/cabinet_heat.py"
@@ -178,6 +180,12 @@ on:
       - "orion/situational/context.py"
       - "orion/weather/**"
       - "orion/schemas/situation.py"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pool:

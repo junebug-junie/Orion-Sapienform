@@ -462,6 +462,19 @@ services/orion-vllm-host/scripts/hecate-deep.sh -f .orion/dflash-mount.yml up -d
 Then recreate the pool and gateway from their base compose files, wait until the pool shows `deep.thinker.v1` as
 confirmed, run one real deep thinker turn, lend the cards again if they were lent before, and tell Orion it is over.
 
+**With a debug lane instead of steps 2 and 3.** Once debug lanes are deployed (`services/orion-gpu-pool/README.md`, "Debug
+lanes"), the pool and gateway keep their normal config and are not recreated, and the cards do not need un-lending. **Not
+tried live yet.** On athena, in the primary checkout, `P` being `.venv/bin/python scripts/gpu_debug_lane.py`:
+
+1. With vLLM still running: `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"`. Deep Thinker
+   chat waits from here on.
+2. Wait until the query in step 2 prints nothing, up to 10 minutes. Then stop vLLM and start Lapilli as in step 3, without
+   the candidate pool config. If loading takes longer than about 15 minutes, run the `open` command again: a session with
+   no seat held for 30 minutes ends by itself.
+3. `P run agent-deep -- <the test command>`.
+4. `P close agent-deep`, then go back as in step 4 above. Skip its last paragraph's recreate: the pool gives the lane back
+   to Orion once it sees `deep.thinker.v1` confirmed.
+
 ### Strata evidence
 
 Cached Strata `0.2.7-cuda12` digest

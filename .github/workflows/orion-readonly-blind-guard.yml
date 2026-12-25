@@ -31,6 +31,8 @@ on:
       - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
       - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
       - 'services/orion-sql-writer/app/models/energy.py'
+      - 'tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py'
+      - 'services/orion-sql-writer/app/models/notify_models.py'
       - 'orion/self_monitor/collect.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/pg_query_target.py'
@@ -52,6 +54,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   guard:
     runs-on: ubuntu-latest
@@ -146,6 +154,16 @@ jobs:
           psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE energy_bills_grant_test"
           python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_energy_bills_grant_sql.py | tee energy_bills_grant.out
           if grep -q "SKIPPED" energy_bills_grant.out; then exit 1; fi
+      # Picture file records and message dismissals: named columns, and Orion's two counts run as their role (issue #5813).
+      # DROPs the picture and notify tables, so it gets its own database.
+      - name: Picture files and receipts grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/picture_receipts_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE picture_receipts_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py | tee picture_receipts_grant.out
+          if grep -q "SKIPPED" picture_receipts_grant.out; then exit 1; fi
       # The model-call counter: v1 and v2 migrations, both views, and reserve/refuse/sweep on real SQL (PR #5581).
       - name: Model-call budget counter against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider orion/exploration/tests/test_call_budget.py

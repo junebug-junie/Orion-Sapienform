@@ -117,6 +117,61 @@ with that reason.
 "Resume" (`resume_actuation`) first asks the actuator what each card holds (enforce), then acts on
 queued demand.
 
+## Debug lanes
+
+A debug lane takes one GPU role out of Orion's work so a test engine can run there. Nothing shared is restarted.
+Orion's own work never lands on it while it is open. Rules and proofs: `orion/gpu_pool/debug_lane.py`. Placement:
+rules G1 to G4 in `orion/gpu_pool/scheduler.py`.
+
+| lane | cards | longest session |
+| --- | --- | --- |
+| `agent` | circe gpu1 | 4 h. Distilling, judging and most agent work wait while it is held |
+| `agent-deep` | hecate, both cards | 12 h. Deep Thinker chat waits |
+
+Run these on athena, in the primary checkout. `P` is `.venv/bin/python scripts/gpu_debug_lane.py`:
+
+| step | command |
+| --- | --- |
+| once: make the key | `P init-key` |
+| open | `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"` |
+| see what is open | `P status` |
+| run a test on it | `P run agent-deep -- <command>` |
+| end it | `P close agent-deep`, or the button on Hub's GPU panel |
+| only when the usual model was changed on purpose | `P accept agent-deep <profile>` |
+
+- **Open it before you stop the normal model.** The pool notes which model Orion uses there, and gives the lane back only
+  to that one. When it sees no confirmed model it refuses: `normal_model_not_confirmed`.
+- **It opens only with the key.** The key is the file `~/.orion/secrets/gpu-debug/key` on athena, mounted into the
+  pool's container only (`GPU_POOL_DEBUG_KEY_HOST_DIR`). No file means no lane can open. The pool reads it at each use, so
+  deleting it takes effect at once. Every open, every accept, every seat and every call carries a proof made from it. The key itself is never sent, stored or logged.
+  Hub can end a session but cannot open one.
+- **Work already there gets up to 10 minutes to finish.** Change the engine only after `P status` shows the lane open and
+  the panel shows no other holder on it. `--backend` names the test engine's kind when it differs from the lane's own, and
+  a seat then waits until that kind answers. Two engines of one kind look alike here: check the model name in the results.
+- **Tests get in through `orion/evals/leased_llm.py`.** Under `run` it asks for a seat in the open session, and calls go
+  through the gateway as always. The command must use that helper; it takes the key out of its own environment first.
+  When the session ends, the next seat is refused. It never falls back to a normal one. Other lanes (a judge on chat, say)
+  still give normal seats.
+- **It ends by itself** at its time limit, or after 30 minutes with no seat held (`GPU_POOL_DEBUG_IDLE_SEC`). Time spent
+  loading a test model counts as unused. Your own `open` again extends it, up to the longest session.
+- **Ending it does not bring the normal model back.** You stop the test engine and start the normal one. Until the pool
+  sees the normal model confirmed, the lane takes nobody's work, and after 10 minutes Hub shows a card about it.
+- **If the model was changed on purpose,** someone with the key names it: `P accept agent-deep <profile>`. The pool checks
+  that this model is loaded, and the `debug_closed` event keeps the old model, the new one and who said so. Hub has no
+  button for this, because it decides which model does Orion's work.
+- **Opening again does not reset the time limit** until the normal model has run in between. After that the answer is
+  `debug_time_used_up`. Every event carries `first_opened_at`, so sessions in one stretch can be found together.
+- **What this does not stop.** Orion's own turns run in containers that do not mount the key. But anything that runs as the
+  owner of the key file, a coding session included, or as root on athena can read it. That includes every container that
+  holds the docker socket: Hub, cortex-exec, mesh-guardian and the docker door. While `run` works, the key is also in
+  that process's `/proc/<pid>/environ`.
+  A call sent straight to a model server's port goes around the pool. The lane keeps Orion's normal work out and makes
+  every opening visible. It is not a wall against someone who goes looking for the key.
+
+First deploy: `orion-sql-writer`, `orion-llm-gateway` and `orion-durable-runs` with the pool, before the first lane
+opens. The writer must know the `debug_opened` and `debug_closed` events, the gateway must read the grant's engine, and
+durable-runs must put off a hecate project session while a test has the lane.
+
 ### History: stage 1 observe mode
 
 Stage 1 deployed the pool with nothing depending on it; swap decisions were only published. The

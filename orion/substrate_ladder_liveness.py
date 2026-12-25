@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
@@ -216,6 +216,173 @@ def evaluate_alarm_pe_absence(rows: Iterable[Sequence]) -> AlarmPeAbsenceResult:
     counted = sorted((str(r[0]), int(r[1] or 0)) for r in rows if int(r[1] or 0) > 0)
     newest = [_as_utc(r[2]) for r in rows if r[2] is not None]
     return AlarmPeAbsenceResult(rows_by_node=tuple(counted), newest=max(newest) if newest else None)
+
+
+# ---------------------------------------------------------------------------
+# 1b2. Camera visits: work went in, nothing came out
+# ---------------------------------------------------------------------------
+
+VISIT_WRITER_KEY = "visit_writer"
+#: One row each: visits that went in, how many have no row behind them, when the newest of those was.
+#: Both writers run inside orion-sql-writer every few minutes. They can fail alone while every other table fills.
+#: Every arrival of the 14 days to 2026-12-24 had its session (16 of 16). The lower edge gives the writer time
+#: (a pass is decided again while it is young); the upper edge lets a fixed fault go green within a day.
+VISIT_WRITER_SQL: tuple[tuple[str, str], ...] = (
+    # Somebody came into the office or in front of the laptop: vision_office_sessions.build_spans names the session after that row.
+    ("rooms", """
+SELECT count(*), count(*) FILTER (WHERE o.session_id IS NULL), max(t.occurred_at) FILTER (WHERE o.session_id IS NULL)
+FROM vision_presence_transition t
+LEFT JOIN vision_office_session o ON o.session_id = t.presence_id || '-' || t.transition_id
+WHERE t.presence_id IN ('cam0', 'carbon') AND t.to_state = 'present'
+  AND (t.from_state IS NULL OR t.from_state IN ('absent', 'unknown'))
+  AND t.occurred_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'"""),
+    # A pass or a room visit with a face vector: app/vision_belief.py writes at least one row for each, even "unclear".
+    ("beliefs", """
+WITH visit AS (
+    SELECT s.story_id AS id, s.ended_at FROM vision_motion_story s
+    WHERE s.kind = 'person' AND s.ended_at BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_embedding IS NOT NULL)
+    UNION ALL
+    SELECT o.session_id, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
+    WHERE coalesce(o.ended_at, o.last_seen_at) BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
+                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_embedding IS NOT NULL)
+), judged AS (
+    SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
+)
+SELECT count(*), count(*) FILTER (WHERE NOT done), max(ended_at) FILTER (WHERE NOT done) FROM judged"""),
+    # Every saved person picture is also searched for a face by the model the beliefs read. When that stops, "beliefs" above sees
+    # no visits and says nothing. Counted while the newest picture lacks its look, or when more than 1 in 20 of the
+    # window do (and at least 5): a search that fails now and then. A restart in between is under that. A burst of failures stays
+    # red until it leaves the window. 0 of 3,182 lacked it on 2026-12-24, 0 of 3,862 on 2026-12-25.
+    ("looks", """
+WITH crop AS (
+    SELECT c.observed_at, coalesce(c.adaface_model_id, 'failed:') NOT LIKE 'failed:%' AS looked FROM vision_crop_observation c
+    WHERE c.label = 'person' AND c.embedding IS NOT NULL
+      AND c.observed_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'
+)
+SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND count(*) FILTER (WHERE NOT looked) < greatest(5, count(*) / 20.0)
+                      THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
+       max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
+)
+
+
+@dataclass(frozen=True)
+class VisitWriterResult:
+    """Red: a visit went in and nothing came out. No visits at all is neither red nor green: it proves nothing."""
+
+    name: str
+    seen: int
+    missing: int
+    newest_missing: Optional[datetime] = None
+
+    @property
+    def key(self) -> str:
+        return f"{VISIT_WRITER_KEY}:{self.name}"
+
+    @property
+    def red(self) -> bool:
+        return self.missing > 0
+
+    @property
+    def green(self) -> bool:
+        return self.seen > 0 and not self.red
+
+    def summary(self) -> str:
+        what = {"rooms": "arrivals have no session", "looks": "saved person pictures were not searched for a face"}.get(
+            self.name, "visits with a readable face have no answer about who it was")
+        newest = f" (newest {_as_utc(self.newest_missing).isoformat()})" if self.newest_missing else ""
+        return f"{self.key}: {self.missing} of {self.seen} {what} in the last 20 h{newest}"
+
+
+# ---------------------------------------------------------------------------
+# 1c. Organ acts: the live half of the integration gate's rule 7
+# ---------------------------------------------------------------------------
+
+ORGAN_ACTS_KEY = "organ_acts"
+#: Every actor that ever filed an act. The whole table on purpose ("ever seen"): 16,000 rows on 2026-12-24.
+ORGAN_ACTS_SQL = "SELECT actor, count(*), max(opened_at) FROM grammar_acts GROUP BY actor"
+
+
+@dataclass(frozen=True)
+class OrganActProblem:
+    kind: str  # "unowned" | "never_seen" | "retired_seen"
+    actor: str
+    text: str
+
+    @property
+    def key(self) -> str:
+        return f"{ORGAN_ACTS_KEY}:{self.kind}:{self.actor}"
+
+
+@dataclass(frozen=True)
+class OrganActsResult:
+    """grammar_acts' actors against the ``acts`` lists in config/integration/organs.yaml."""
+
+    problems: tuple[OrganActProblem, ...] = ()
+    live: int = 0
+    waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
+    arrived: tuple[str, ...] = ()  # listed as unproven and has rows now: a note, never a card (nothing is wrong)
+    owing: tuple[str, ...] = ()  # organs with owed_acts: what they choose is not in grammar_acts at all
+
+    @property
+    def red(self) -> bool:
+        return bool(self.problems)
+
+    def red_keys(self) -> list[str]:
+        return [p.key for p in self.problems]
+
+    def summary(self) -> str:
+        waiting = f"; no act yet, waiting: {', '.join(f'{a} (until {u})' for a, u in self.waiting)}" if self.waiting else ""
+        found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
+        arrived = f"; first act seen, remove from unproven_acts: {', '.join(self.arrived)}" if self.arrived else ""
+        owing = f"; NOT covered, {len(self.owing)} organs still owe acts: {', '.join(self.owing)}" if self.owing else ""
+        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}"
+
+
+def _day(entry: object, key: str) -> Optional[date]:
+    value = entry.get(key) if isinstance(entry, Mapping) else None
+    return value if type(value) is date else None
+
+
+def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date) -> OrganActsResult:
+    """Pure: ``rows`` are (actor, count, newest) from ORGAN_ACTS_SQL; ``registry`` is organs.yaml, parsed."""
+    live = {str(r[0]): (int(r[1] or 0), r[2]) for r in rows if r[0]}
+    organs = registry.get("organs") or {}
+    organ_of = {str(a): str(o) for o, spec in organs.items() for a in (spec or {}).get("acts") or []}
+    family_of = {str(f): str(o) for o, spec in organs.items() for f in (spec or {}).get("families") or []}
+    unproven = registry.get("unproven_acts") or {}
+    retired = {str(a): e for spec in organs.values() for a, e in ((spec or {}).get("retired_acts") or {}).items()}
+    problems: list[OrganActProblem] = []
+    waiting: list[tuple[str, str]] = []
+    for actor, (n, newest) in sorted(live.items()):
+        if actor in retired and actor not in organ_of:
+            last = _day(retired[actor], "last")
+            if last is None or (newest is not None and _as_utc(newest).date() > last):
+                problems.append(OrganActProblem("retired_seen", actor, f"{actor}: listed as retired on {last}, and its newest act is {newest}"))
+        elif actor not in organ_of:
+            organ = family_of.get(actor)
+            spec = (organs.get(organ) or {}) if organ else {}
+            hint = f"; it is a family of organ {organ}" if organ else ""
+            if spec.get("owed_acts"):
+                hint += ", which is listed as owing acts and now has one"
+            elif spec.get("exempt_acts"):
+                hint += ", which is listed as never acting"
+            when = _as_utc(newest).isoformat() if newest else "?"
+            problems.append(OrganActProblem("unowned", actor, f"{actor}: {n} act(s), newest {when}, and no organ claims it{hint}"))
+    for actor, organ in sorted(organ_of.items()):
+        if actor in live:
+            continue
+        entry = unproven.get(actor)
+        until = _day(entry, "until")
+        if until is not None and today <= until:
+            waiting.append((actor, until.isoformat()))
+            continue
+        late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
+        problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
+    return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
+                           arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
+                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -529,6 +696,18 @@ class LadderReport:
     detection_rates: list[dr.DetectionRateResult] = field(default_factory=list)
     # Alarm rows back in the PE table (#4234). None = the check did not run this tick.
     alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
+    # grammar_acts' actors vs config/integration/organs.yaml. None = the check did not run this tick.
+    organ_acts: Optional[OrganActsResult] = None
+    # Camera visits with no row behind them. A check that could not run is absent.
+    visit_writers: list[VisitWriterResult] = field(default_factory=list)
+
+    @property
+    def red_visit_writers(self) -> list[VisitWriterResult]:
+        return [v for v in self.visit_writers if v.red]
+
+    @property
+    def red_organ_acts(self) -> bool:
+        return self.organ_acts is not None and self.organ_acts.red
 
     @property
     def red_alarm_pe_absence(self) -> bool:
@@ -554,7 +733,7 @@ class LadderReport:
     def red(self) -> bool:
         return bool(
             self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
-            or self.red_alarm_pe_absence
+            or self.red_alarm_pe_absence or self.red_organ_acts or self.red_visit_writers
         )
 
     def red_keys(self) -> list[str]:
@@ -565,15 +744,21 @@ class LadderReport:
         keys += [f"rung:{d.name}" for d in self.red_detection_rates]
         if self.red_alarm_pe_absence:
             keys.append(ALARM_PE_ABSENCE_KEY)
+        if self.organ_acts is not None:
+            keys += self.organ_acts.red_keys()
+        keys += [v.key for v in self.red_visit_writers]
         return sorted(set(keys))
 
-    def green_keys(self) -> list[str]:
+    def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
         """Keys whose check actually ran this tick and came back not-red.
 
         A rung whose query errored is absent from ``rungs`` entirely, and a
         container that could not be inspected is ``unknown``/``not_running``;
         neither counts as recovered, so a flaky DB/docker read cannot re-arm a
         card that was already delivered.
+
+        ``delivered``: keys already carded. An organ-act key names an actor, and an actor can leave the
+        organ list, so any delivered one that is not red now has recovered.
         """
         keys = [f"rung:{r.rung}" for r in self.rungs if not r.red]
         # Only "ok" (>= rearm ratio): unknown, quiet (a night proves nothing
@@ -598,13 +783,18 @@ class LadderReport:
         # Only when the check ran this tick (a failed read leaves None and re-arms nothing).
         if self.alarm_pe_absence is not None and not self.alarm_pe_absence.red:
             keys.append(ALARM_PE_ABSENCE_KEY)
+        if self.organ_acts is not None:
+            still = set(self.organ_acts.red_keys())
+            keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
+        keys += [v.key for v in self.visit_writers if v.green]
         return sorted(keys)
 
     def severity(self) -> str:
         """critical when anything that stops cognition is red; warning when the
-        only findings are a blind detector (perception degraded, nothing stopped)."""
+        only findings are a blind detector (perception degraded, nothing stopped), camera
+        visits with no record, or an act filed under the wrong name (nothing stopped, the record is incomplete)."""
         keys = self.red_keys()
-        warning_only = all(k.startswith("rung:detection_rate:") for k in keys)
+        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:", f"{VISIT_WRITER_KEY}:")) for k in keys)
         return "warning" if keys and warning_only else "critical"
 
     def alert_message(self) -> str:
@@ -630,6 +820,15 @@ class LadderReport:
         if self.red_detection_rates:
             lines.append("A camera's detector has gone blind or silent (frames keep arriving, detections collapsed or stopped vs the same hours on recent days):")
             lines += [f"- {d.summary()}" for d in self.red_detection_rates]
+        if self.red_organ_acts:
+            lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
+            lines += [f"- {p.text}" for p in self.organ_acts.problems]
+            lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
+        if self.red_visit_writers:
+            lines.append("Somebody was on camera and Orion has no record of the visit:")
+            lines += [f"- {v.summary()}" for v in self.red_visit_writers]
+            lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
+                         "the orion-vision-host status (adaface_shadow).")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -666,6 +865,19 @@ class LadderReport:
                 "newest": self.alarm_pe_absence.newest.isoformat() if self.alarm_pe_absence.newest else None,
                 "window_sec": self.alarm_pe_absence.window_sec,
             },
+            "organ_acts": None if self.organ_acts is None else {
+                "red": self.organ_acts.red,
+                "live_actors": self.organ_acts.live,
+                "problems": [{"kind": p.kind, "actor": p.actor, "text": p.text} for p in self.organ_acts.problems],
+                "waiting": [{"actor": a, "until": u} for a, u in self.organ_acts.waiting],
+                "arrived": list(self.organ_acts.arrived),
+                "owing": list(self.organ_acts.owing),
+            },
+            "visit_writers": [
+                {"key": v.key, "red": v.red, "seen": v.seen, "missing": v.missing,
+                 "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
+                for v in self.visit_writers
+            ],
             "detection_rates": [
                 {
                     "rung": d.name,

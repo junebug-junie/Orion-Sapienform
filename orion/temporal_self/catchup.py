@@ -46,6 +46,11 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     # Juniper turned one of Orion's cameras off or on: something she did to Orion's senses, not a sensor reading.
     "camera_switch",
+    # One sitting in which Orion chose what to read, test or tell Juniper, and the weekly measure of how linked the organs were
+    # (one row a week). Both were held back until the attention winner test closed on 2026-12-24.
+    "choice_sitting", "integration_measure",
+    # A guess of Orion's own came due: what they expected from their picture of what is going on, and what came of it.
+    "expectation_result",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",
@@ -54,10 +59,9 @@ SENSING_KINDS: frozenset[str] = frozenset({
     "field_dominance_run", "consolidation_window_close", "retro_look",
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
-# feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 after test 2026-12-c).
-# integration_measure is shadow-only while the test in config/attention_win_test.json is open (issue #3296).
+# feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 and issue #5625).
 EXCLUDED_KINDS: frozenset[str] = frozenset({
-    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition", "integration_measure",
+    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition",
 })
 
 SPLIT_KIND = "curiosity_run"

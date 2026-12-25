@@ -11,6 +11,8 @@ on:
       - 'scripts/apply_post_pull_migrations.py'
       - 'scripts/apply_service_grants.py'
       - 'scripts/apply_orion_readonly_grant.py'
+      - 'scripts/check_orion_readonly_blind_live.py'
+      - 'orion/sky_trail/blind.py'
       - 'scripts/check_sql_migrations_applied.py'
       - 'scripts/rebuild_services_from_git_diff.sh'
       - 'scripts/rebuild_affected_services.py'
@@ -26,12 +28,19 @@ on:
       - 'scripts/check_postgres_live_drift.py'
       - 'scripts/pg_scram_verifier.py'
       - 'orion/postgres/**'
+      - 'services/orion-sql-db/manual_migration_prime_gate_v*.sql'
       - 'config/integration/postgres_table_writers.yaml'
       - 'tests/test_d1_role_sql_postgres.py'
       - '.github/workflows/post-pull-migrations.yml'
   workflow_dispatch:
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   apply:
     runs-on: ubuntu-latest

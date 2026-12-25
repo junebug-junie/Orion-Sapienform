@@ -7,6 +7,7 @@ import pytest
 from orion.schemas.understanding import UnderstandingClaimV1
 from orion.understanding.verify import CandidateClaim as C
 from orion.understanding.verify import MERGED, NOT_RETURNED, ModelDrop, claim_id_for, restates, standing_text, verify
+from orion.vision import camera_switch
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 TEXT = "Juniper is waiting on the cabinet fan before the next run."
@@ -24,6 +25,12 @@ EVENTS = {e["event_id"]: e for e in [
 ]}
 BODIES = {"chat": {"prompt": "is the fan here?", "response": "not yet"},
           "mem": {"statement": "Juniper ordered a fan.", "invalid_at": None}}
+
+
+def one_subject(*ids):
+    """The events with these ids are all news about one thing, so a claim on one of them may take the place of a claim on another."""
+    return {**EVENTS, **{i: {**EVENTS[i], "source_kind": "prediction_surprise", "payload_json": {"series_id": "fan"}, "label": f"the fan is late, note {i}"}
+                         for i in ids}}
 
 
 def run(candidates, previous=(), events=EVENTS, bodies=BODIES, concerns=("k1",), drops=(), version="v2"):
@@ -67,6 +74,18 @@ def test_refusals(candidate, reason, kind):
     assert got.outcome == "no_valid_claims" and not got.claims
     assert got.refused_claims_by_reason == {reason: 1}
     assert got.refused_citations_by_kind == ({kind: 1} if kind else {})
+
+
+def test_a_camera_note_supports_a_claim_that_says_more_than_the_note():
+    """The copy is refused, as for every kind. With a second event, or with words of its own, the claim stands."""
+    note = ev("cam", camera_switch.KIND, camera_switch.label("carbon", "off"), stream_id="carbon", state="off")
+    events = {**EVENTS, "cam": note}
+    copy = "The laptop camera was turned off with Juniper's button in Hub."
+    assert run([C(copy, ("cam",))], events=events).refused_claims_by_reason == {"restatement_only": 1}
+    for claim in (C("The laptop camera was turned off, so I will not see the desk from there for now.", ("cam",)),
+                  C("The laptop camera was turned off while I was still asking about the fan.", ("cam", "chat"))):
+        got = run([claim], events=events)
+        assert got.outcome == "version" and got.claims[0].citations[0].source_kind == camera_switch.KIND
 
 
 def test_length_bounds_are_inclusive():
@@ -147,11 +166,12 @@ def test_a_claim_that_replaces_two_supersedes_both_and_a_refused_one_loses_neith
 
 
 def test_a_merge_is_told_by_its_own_field_and_not_by_the_drops_words():
-    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    KNOWN = one_subject("b", "mem")
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)), events=KNOWN)
     one, two = (c.claim_id for c in prev)
     both = C("The late fan is why I want a calmer workshop.", ("a", "mem"), None, None, one, (two,))
 
-    def second(drops=(), events=EVENTS, claims=(both,)):
+    def second(drops=(), events=KNOWN, claims=(both,)):
         (left,) = run(list(claims), prev, events=events, drops=drops).dropped
         assert left.claim_id == two
         return left.reason, left.merged
@@ -159,7 +179,7 @@ def test_a_merge_is_told_by_its_own_field_and_not_by_the_drops_words():
     assert second() == ("superseded", True)
     # merged, and the model also dropped it in its own words; or its own evidence is gone too
     assert second([ModelDrop(two, "superseded", "now part of the new claim")]) == ("superseded", True)
-    assert second(events={k: v for k, v in EVENTS.items() if k != "b"}) == ("evidence_expired", True)
+    assert second(events={k: v for k, v in KNOWN.items() if k != "b"}) == ("evidence_expired", False)  # nothing left to show that they are about one thing
     # not merged: the model ended it, or only used the same words
     assert second([ModelDrop(two, "contradicted", MERGED)]) == ("contradicted", False)
     # "superseded" is no reason the model can give: with no claim that replaces it, the claim stands
@@ -376,11 +396,12 @@ def test_no_new_claim_takes_the_place_of_one_whose_rewrite_was_refused():
 
 
 def test_two_rewrites_on_the_same_links_do_not_count_as_evidence_decaying():
-    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    known = one_subject("a", "b")
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)), events=known)
     one, two = (c.claim_id for c in prev)
     # the first moves onto the second one's links, and the second one's own rewrite is then a duplicate
     got = run([C("The dream was about the fan.", ("b",), carried_from_claim_id=one),
-               C("The dream was about a calmer day.", ("b",), carried_from_claim_id=two)], prev)
+               C("The dream was about a calmer day.", ("b",), carried_from_claim_id=two)], prev, events=known)
     assert [c.carried_from_claim_id for c in got.claims] == [one]
     assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [(two, "superseded", MERGED)]
     assert (got.refused_claims_by_reason, got.refused_carried_by_reason) == ({"duplicate_claim": 1}, {})
@@ -396,10 +417,11 @@ def test_a_claim_that_loses_evidence_cannot_push_out_an_untouched_one():
 
 
 def test_that_order_also_holds_for_claims_put_back_after_a_duplicate():
+    known = one_subject("mem", "a", "b")
     prev = picture(C("Juniper ordered it at last, I think.", ("mem", "chat")), C(TEXT, ("a", "b")),
-                   C("Orion wants a calmer workshop.", ("b",)))
+                   C("Orion wants a calmer workshop.", ("b",)), events=known)
     fan, half, whole = (c.claim_id for c in prev)
-    left = {k: v for k, v in EVENTS.items() if k != "a"}
+    left = {k: v for k, v in known.items() if k != "a"}
     got = run([C("Juniper chose the quiet fan.", ("mem",), carried_from_claim_id=fan),
                C("The quiet fan was the right one.", ("mem",), carried_from_claim_id=half),
                C("I liked the quiet fan best.", ("mem",), carried_from_claim_id=whole)], prev, events=left)
@@ -429,10 +451,11 @@ def test_a_copied_claim_is_matched_to_the_exact_earlier_one_first():
 
 
 def test_a_second_rewrite_of_one_claim_keeps_the_released_concern_when_it_is_matched_to_another():
-    prev = picture(C(TEXT, ("a",), concern_id="k1"), C("Orion wants a calmer workshop.", ("mem", "chat")))
+    known = one_subject("a", "mem")
+    prev = picture(C(TEXT, ("a",), concern_id="k1"), C("Orion wants a calmer workshop.", ("mem", "chat")), events=known)
     one, other = (c.claim_id for c in prev)
     got = run([C("The fan and the dream are one plan now.", ("a", "b"), carried_from_claim_id=one),
-               C("The quiet fan is the one I wanted.", ("mem", "chat"), carried_from_claim_id=one)], prev, concerns=())
+               C("The quiet fan is the one I wanted.", ("mem", "chat"), carried_from_claim_id=one)], prev, concerns=(), events=known)
     assert [(c.carried_from_claim_id, c.released_concern_id) for c in got.claims] == [(one, "k1"), (other, "k1")]
 
 
@@ -449,3 +472,117 @@ def test_a_standing_claim_that_no_longer_passes_is_counted_once():
     got = run(None, prev, events=now)
     assert got.refused_claims_by_reason == got.refused_carried_by_reason == {"restatement_only": 1}
     assert [(d.claim_id, d.reason) for d in got.dropped] == [(prev[0].claim_id, "superseded")]
+
+
+# --------------------------------------------------------------------------- looking ahead (Expecting)
+
+HOUR = timedelta(hours=1)
+
+
+def aged(hours, **claim_kw):
+    """(events, one stored claim whose newest evidence is that many hours old)."""
+    events = {**EVENTS, "a": {**EVENTS["a"], "occurred_at": NOW - hours * HOUR}}
+    return events, picture(C(TEXT, ("a",), **claim_kw), events=events)
+
+
+def test_the_look_ahead_is_stored_and_a_first_one_is_a_change():
+    plain = picture(C(TEXT, ("a",)))
+    ahead = dict(expects="She says the fan is here.", expect_by=NOW + 24 * HOUR, ends_when="The fan runs.")
+    got = run([C(TEXT, ("a",), carried_from_claim_id=plain[0].claim_id, **ahead)], plain)
+    assert got.outcome == "version" and {k: getattr(got.claims[0], k) for k in ahead} == ahead
+    # other words for the same look ahead, before its time is up, change nothing
+    again = C(TEXT, ("a",), carried_from_claim_id=got.claims[0].claim_id, **{**ahead, "expects": "She tells me about the fan."})
+    assert run([again], got.claims, version="v3").outcome == "nothing_changed"
+
+
+@pytest.mark.parametrize("hours, extra, left", [
+    (71, {}, None), (73, {}, "finished"), (73, {"expects": "The fan comes.", "expect_by": NOW + HOUR}, None), (73, {"concern_id": "k1"}, None)])
+def test_a_claim_with_nothing_ahead_and_nothing_new_is_finished_after_72_hours(hours, extra, left):
+    events, prev = aged(hours, **extra)
+    got = run(None, prev, events=events)
+    assert [d.reason for d in got.dropped] == ([left] if left else [])
+    assert got.outcome == ("no_valid_claims" if left else "nothing_changed")
+
+
+def test_a_concern_prime_let_go_or_a_new_event_decides_whether_it_is_finished():
+    events, prev = aged(73, concern_id="k1")
+    assert [d.reason for d in run(None, prev, events=events, concerns=()).dropped] == ["finished"]
+    fresh_link = C(TEXT, ("a", "b"), carried_from_claim_id=prev[0].claim_id)
+    assert run([fresh_link], prev, events=events, concerns=()).dropped == ()
+
+
+def test_time_up_takes_out_only_a_claim_the_model_left_as_it_was():
+    late = dict(expects="The fan comes.", expect_by=NOW - HOUR)
+    prev = picture(C(TEXT, ("a",), **late))
+    one = prev[0].claim_id
+
+    def second(cand, due=(one,)):
+        return verify([cand] if cand else None, version_id="v2", events=EVENTS, bodies=BODIES, concern_ids=(), previous=prev, as_of=NOW, time_up=due)
+
+    assert second(None, due=()).outcome == "nothing_changed"
+    assert [d.reason for d in second(None).dropped] == ["time_up"]
+    moved = second(C(TEXT, ("a",), carried_from_claim_id=one, expects="The fan comes.", expect_by=NOW + HOUR))
+    assert moved.outcome == "version" and moved.claims[0].expect_by == NOW + HOUR and moved.dropped == ()
+    new = second(C("The fan is here now, and it is quiet.", ("a", "b"), carried_from_claim_id=one))
+    assert [c.claim_text for c in new.claims] == ["The fan is here now, and it is quiet."] and new.dropped == ()
+
+
+def test_over_eight_the_claims_that_expect_nothing_leave_first_and_then_the_oldest():
+    ids = [f"n{i}" for i in range(10)]
+    events = {i: ev(i, age=timedelta(hours=n + 1)) for n, i in enumerate(ids)}  # n9 is the oldest
+    ahead = dict(expects="Something comes.", expect_by=NOW + HOUR)
+    prev = picture(*[C(f"The {i} story is not over yet.", (i,), **({} if i == "n0" else ahead)) for i in ids[:8]], events=events)
+    news = [C(f"The {i} story has only begun.", (i,), **ahead) for i in ids[8:]]
+    got = run([*(C(c.claim_text, (c.citations[0].event_id,), carried_from_claim_id=c.claim_id, expects=c.expects, expect_by=c.expect_by) for c in prev),
+               *news], prev, events=events)
+    assert len(got.claims) == 8 and [d.reason for d in got.dropped] == ["over_limit"] and got.dropped[0].claim_id == prev[0].claim_id
+    assert got.refused_claims_by_reason == {"over_limit": 1}, "the oldest of the rest is a new one, so it was never stored"
+    assert [c.claim_id for c in got.claims] == [claim_id_for("v2", i) for i in range(8)], "the ids still give the order"
+    assert set(got.became.values()) <= {c.claim_id for c in got.claims} and prev[0].claim_id not in got.became
+
+
+def test_a_claim_that_lost_its_record_leaves_with_its_words():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    kw = dict(version_id="v2", events=EVENTS, bodies=BODIES, concern_ids=(), previous=prev, as_of=NOW, lost_texts={TEXT})
+    got = verify(None, **kw)
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(prev[0].claim_id, "record_lost")] and len(got.claims) == 1
+    assert verify([C(TEXT, ("a", "b")), C("Orion wants a calmer workshop.", ("b",), carried_from_claim_id=prev[1].claim_id)], **kw
+                  ).refused_claims_by_reason == {"record_lost": 1}, "the words cannot come back as a new claim either"
+    new = verify([C("The fan is late, and that is the shop's doing.", ("a",), carried_from_claim_id=prev[0].claim_id)], **kw)
+    assert new.dropped[0].claim_id == prev[1].claim_id and new.claims[0].claim_text.startswith("The fan is late")
+
+
+def test_lost_words_cannot_take_a_good_claim_out_by_replacing_it():
+    lost, good = "Orion wants a louder workshop.", picture(C(TEXT, ("a",)))
+    got = verify([C(lost, ("a",), carried_from_claim_id=good[0].claim_id)], version_id="v2", events=EVENTS, bodies=BODIES, concern_ids=(),
+                 previous=good, as_of=NOW, lost_texts={lost})
+    assert got.outcome == "nothing_changed" and got.refused_claims_by_reason == {"record_lost": 1}
+
+
+def test_a_replacement_needs_a_link_and_the_old_claim_stands_without_one():
+    """The made-up twin of 2026-12-24: two replacements about something else are refused, the one about the same forecast is stored."""
+    forecast = {i: ev(i, "prediction_surprise", f"the shelf was {w}", series_id="shelf.temp") for i, w in (("f1", "cool"), ("f2", "warm"))}
+    events = {**EVENTS, **forecast, "chat2": {**ev("chat2", "chat_turn", ""), "subject_ref": "someone"},
+              "chat": {**EVENTS["chat"], "subject_ref": "someone"}}
+    bodies = {**BODIES, "chat2": {"prompt": "did you see the bird?", "response": "yes"}}
+    prev = picture(C("The two promises are kept now.", ("chat",)), C("The shelf stays cool for now.", ("f1",)), events=events, bodies=bodies)
+    talk, shelf = (c.claim_id for c in prev)
+    got = run([C("I wait for a word about the bird.", ("chat2",), carried_from_claim_id=talk),
+               C("The shelf is warm after all.", ("f2",), carried_from_claim_id=shelf)], prev, events=events, bodies=bodies)
+    assert got.refused_claims_by_reason == {"unlinked_replacement": 1}
+    assert {c.claim_text: c.carried_from_claim_id for c in got.claims} == {"The two promises are kept now.": talk, "The shelf is warm after all.": shelf}
+    # the result of one of its own guesses is a link as well, and that of another claim's guess is not
+    events["r1"] = {**ev("r1", "expectation_result", "I expected a message, and none came"), "source_ref": "exp_1"}
+    said = C("She writes when she has news, not every day.", ("r1",), carried_from_claim_id=talk)
+    for results, stored in (({talk: {"exp_1"}}, True), ({shelf: {"exp_1"}}, False)):
+        got = verify([said], version_id="v2", events=events, bodies=bodies, concern_ids=(), previous=prev, as_of=NOW, results_of=results)
+        assert (said.text in [c.claim_text for c in got.claims]) is stored
+
+
+def test_new_words_for_a_claim_that_was_asked_about_are_never_only_wording():
+    prev = picture(C(TEXT, ("a",)))
+    one = prev[0].claim_id
+    new = C("The fan is what Juniper still waits for.", ("a",), carried_from_claim_id=one)
+    assert run([new], prev).outcome == "nothing_changed"
+    got = verify([new], version_id="v2", events=EVENTS, bodies=BODIES, concern_ids=(), previous=prev, as_of=NOW, results_of={one: {"exp_1"}})
+    assert got.outcome == "version" and got.became == {one: got.claims[0].claim_id}

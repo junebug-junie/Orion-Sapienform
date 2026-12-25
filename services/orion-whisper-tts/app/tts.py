@@ -51,6 +51,23 @@ def _ensure_torch_load_compat() -> None:
     _ensure_torch_load_compat._patched = True
 
 
+def _import_coqui() -> Any:
+    """Import Coqui without losing this service's own log.
+
+    The import sets the root logger to WARNING: scipy pulls in numpy.distutils
+    (numpy 1.22), whose log module does it. From then on no INFO line showed: not
+    tts_warm_done, not one "Sent TTS reply" (seen live 2026-12-24).
+
+    INFO is set, not the level found on entry: something may have silenced the root
+    before this runs. The Dockerfile runs scripts/check_log_after_coqui.py.
+    """
+    try:
+        from TTS.api import TTS
+    finally:
+        logging.getLogger().setLevel(logging.INFO)
+    return TTS
+
+
 def _is_xtts_model(model_name: str) -> bool:
     return "xtts" in model_name.lower()
 
@@ -315,7 +332,7 @@ class CoquiBackend:
         # Reference clips -> (gpt_cond_latent, speaker_embedding). See _voice_latents.
         self._latents: dict[tuple, tuple[Any, Any]] = {}
         _ensure_torch_load_compat()
-        from TTS.api import TTS
+        TTS = _import_coqui()
 
         self.cfg = cfg
         _validate_xtts_defaults(cfg)

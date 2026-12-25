@@ -66,6 +66,11 @@ def open_test_id() -> str:
     return json.loads(TEST_FILE.read_text())["test_id"]
 
 
+def test_is_open() -> bool:
+    """False once the test was closed by hand (``open`` in the file). orion-durable-runs then judges no win and makes no offer."""
+    return bool(json.loads(TEST_FILE.read_text())["open"])
+
+
 def expected_reads() -> list[str]:
     """What the pull request check says Prime reads, worked out from the example settings. The live list should be the same."""
     return json.loads(TEST_FILE.read_text())["prime_reads"]
@@ -127,6 +132,7 @@ def possible_inputs(settings: Any) -> FrameInputs:
         stretch_on=_on(settings, "PRIME_CATCHUP_ENABLED"),
         needs=line if _on(settings, "PRIME_HUNGER_NEEDS_ENABLED") else None,
         attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
+        told_juniper=line if _on(settings, "PRIME_GATE_ENABLED") else None,
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
     )
 

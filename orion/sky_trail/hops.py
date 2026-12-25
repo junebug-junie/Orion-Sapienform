@@ -23,8 +23,8 @@ MAX_FIELD_CHARS = 2048
 DETAIL_CHARS = 300
 MAX_RELATED = 5
 # The source row's own words for what happened, in the order they are trusted.
-DETAIL_FIELDS = ("reason", "trigger_reason", "detail", "last_error", "error", "unknown_reason", "stage2_error",
-                 "why", "summary")
+DETAIL_FIELDS = ("reason", "reasons", "trigger_reason", "outcome_note", "detail", "last_error", "error", "unknown_reason",
+                 "stage2_error", "why", "summary")
 _TYPE_RE = re.compile(r"[a-z][a-z0-9 _()]{0,40}")
 
 
@@ -69,14 +69,28 @@ def duration_words(ms: Any) -> str:
     return f"{h} h {m} min"
 
 
+def _clip_detail(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+
+
+def _is_number(value: Any) -> bool:
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def detail_of(fields: Mapping[str, Any]) -> Optional[str]:
+    """The first field that holds words. A bare number is not a reason: grammar_acts.error is a prediction error."""
     for name in DETAIL_FIELDS:
         value = fields.get(name)
-        if value in (None, "", [], {}):
+        if value in (None, "", [], {}) or _is_number(value):
             continue
-        text = value if isinstance(value, str) else json.dumps(value, default=str)
-        text = " ".join(text.split())
-        return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            value = "; ".join(value)
+        return _clip_detail(value if isinstance(value, str) else json.dumps(value, default=str))
     return None
 
 
@@ -109,6 +123,9 @@ def _hub_only(table: str, db: SkyDb) -> list[str]:
     return [HUB_ONLY_GAP.format(table=table)] if got and got[0].get("ro") is False else []
 
 
+REF_COLUMN = {"reverie_visual_attempt": "attempt_id"}
+
+
 def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
     """The row an experience came from, by the table's one-column primary key, clipped and blind-filtered."""
     if not is_ident(table):
@@ -133,6 +150,8 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
     if len(keys) > 1:
         return None, [f"{table} has a {len(keys)}-column key; source_ref alone cannot find its row"]
     col, typ = str(keys[0]["col"]), str(keys[0]["typ"])
+    if table in REF_COLUMN:  # its experiences name the row by another id than the primary key
+        col, typ = REF_COLUMN[table], "text"
     if not is_ident(col) or not _TYPE_RE.fullmatch(typ):
         return None, [f"{table} key {col!r} of type {typ!r} is not one this resolver can query"]
     try:
@@ -220,6 +239,50 @@ def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
 
 
 GENERIC_HOP: Hop = generic_hop
+
+
+def metacog_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """The trigger's exact reason first, then the sentence written about it."""
+    out = generic_hop(ev, db)
+    if out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("trigger_reason", "summary")]
+        out.detail = _clip_detail(". ".join(dict.fromkeys(s for s in said if s))) or None
+    return out
+
+
+def action_outcome_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """A claim that did not hold, in words: what was expected, on what, and the chance the act ledger gave it."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") != "claim_upheld=false" or out.row is None:
+        return out
+    row = out.row.fields
+    what = f"{row.get('signal_id') or 'an unnamed signal'} on {row.get('target_id') or 'an unnamed target'}"
+
+    def num(name: str) -> Optional[float]:
+        return float(row[name]) if _is_number(row.get(name)) else None
+
+    if str(row.get("dispatch_kind") or "").startswith("act:"):
+        words = f"Expected {what}; it did not happen"
+        chance = num("predicted_delta")
+        if chance is not None and 0.0 <= chance <= 1.0:
+            words += f". The act ledger had given it a {chance:.0%} chance"
+    else:  # a self_regulate row expects a reading to move, so its direction is the claim
+        way = {"increase": "to go up", "decrease": "to go down", "no_change": "to stay the same"}.get(
+            str(row.get("direction") or ""), "to change as predicted")
+        before, after = num("baseline"), num("observed_after")
+        words = f"Expected {what} {way}; " + (f"it went from {before:.3g} to {after:.3g}"
+                                               if before is not None and after is not None else "it did not")
+    out.detail = _clip_detail(words + ".")
+    return out
+
+
+def reverie_question_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """Its ``why`` is why the question was asked. A refused one opens with why it was refused."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") == "refused" and out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("refused_reason", "refused_detail")]
+        out.detail = _clip_detail(": ".join(s for s in said if s)) or None
+    return out
 
 
 # --- gpu_pool_events: who waited, for what, and who held the card -----------------------------------------------
@@ -587,11 +650,32 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+def choice_sitting_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One sitting is several personality_choice rows, so there is no single source row: each pick opens by its own ref."""
+    out = HopResult()
+    out.trail, out.gaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail += related_hops(ev.get("related_refs"))
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    ids = payload.get("choice_ids")
+    named = sum(1 for h in out.trail if str(h.ref or "").startswith("personality_choice:"))
+    if isinstance(ids, list) and len(ids) > named:
+        out.gaps.append(f"this sitting has {len(ids)} stored choices; {named} are linked here, the rest are in payload choice_ids")
+    return out
+
+
 HOPS: dict[str, Hop] = {
+    "personality_choice": choice_sitting_hop,
     "gpu_pool_events": gpu_pool_hop,
     "body_change_review_event": body_change_review_hop,
+    "orion_metacog": metacog_hop,
+    "substrate_action_outcomes": action_outcome_hop,
+    "reverie_question": reverie_question_hop,
 }
 
+# Names experiences give as their source that are no table: built from live state, so their words are in the payload.
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "regulation", "rest_mode", "self_monitor"})
+# Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
+HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
 _GENERIC = "the source row by its key plus same-correlation and arc hops answer what it is"
 GENERIC_OK: dict[str, str] = {
@@ -636,6 +720,7 @@ GENERIC_OK: dict[str, str] = {
     "project_step": _GENERIC,
     "rhythm_measure": _GENERIC,
     "finding_bet": _GENERIC,
+    "expectation_result": _GENERIC,
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",

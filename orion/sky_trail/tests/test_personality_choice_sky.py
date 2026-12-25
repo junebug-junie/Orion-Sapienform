@@ -35,7 +35,51 @@ def test_a_declined_choice_of_another_lane_says_why_there_is_no_experience():
     d, _ = _go("personality_choice:reading:1", pk("choice_id"),
                ("AS at FROM orion_scope.personality_choice", rows(row)), ("SELECT * FROM orion_scope.personality_choice", rows(row)))
     assert "Declined every option" in d.plain
-    assert any("this one is reading" in g for g in d.gaps)
+    assert any("no reading sitting has become an experience yet" in g for g in d.gaps)
+
+
+def test_a_reading_choice_opens_its_sitting_and_the_sitting_opens_its_choices():
+    from orion.sky_trail.hops import HOPS
+
+    row = {**ROW, "choice_id": "reading:reading:s1:a", "lane": "reading"}
+    d, db = _go("personality_choice:reading:reading:s1:a", pk("choice_id"), ("AS at FROM orion_scope.personality_choice", rows(row)),
+                ("SELECT * FROM orion_scope.personality_choice", rows(row)),
+                ("source_kind = 'choice_sitting' AND payload_json->'choice_ids'", rows({"event_id": "choice_sitting:reading:reading:s1"})))
+    assert d.trail[0].ref == "experience:choice_sitting:reading:reading:s1"
+    ids = [f"reading:reading:s1:{i}" for i in range(9)]
+    res = HOPS["personality_choice"]({"event_id": "choice_sitting:reading:reading:s1", "payload_json": {"choice_ids": ids},
+                                      "related_refs": ["world_pulse_read_seed:reading:s1", f"personality_choice:{ids[0]}"]}, FakeDb([]))
+    assert [h.ref for h in res.trail] == [None, f"personality_choice:{ids[0]}"] and res.row is None
+    assert any("9 stored choices; 1 are linked" in g for g in res.gaps) and not any("is gone" in g for g in res.gaps)
+
+
+def test_primes_own_choice_experience_still_opens_its_evidence_row():
+    # Orion's review of PR #5876, question 1: Prime's experiences come from personality_evidence, so the sitting hop never sees them.
+    from datetime import datetime, timezone
+
+    from orion.sky_trail.hops import GENERIC_HOP, HOPS, adapter_tables
+    from orion.temporal_self.sources import personality_choice
+
+    assert adapter_tables(personality_choice) == {"personality_evidence"} and "personality_evidence" not in HOPS
+    e = personality_choice({"evidence_id": "choice:prime:1", "lane": "prime", "created_at": datetime(2026, 12, 24, tzinfo=timezone.utc),
+                            "excerpt": "read a book", "meta": {"choice_id": "prime:1", "alternatives": 2}})
+    ev = {**e.model_dump(mode="json"), "payload_json": e.payload}
+    res = GENERIC_HOP(ev, FakeDb([pk("evidence_id"), ("SELECT * FROM", rows({"evidence_id": "choice:prime:1", "excerpt": "read a book"}))]))
+    assert res.row is not None and res.row.table == "personality_evidence"
+
+
+def test_a_reading_choice_from_before_sittings_were_kept_says_so():
+    row = {**ROW, "lane": "reading"}
+    d, _ = _go("personality_choice:reading:1", ("AS sitting_first", rows({"sitting_first": NOW + 50})), pk("choice_id"),
+               ("AS at FROM orion_scope.personality_choice", rows(row)), ("SELECT * FROM orion_scope.personality_choice", rows(row)))
+    assert any("reading sittings only began" in g and "after this one" in g for g in d.gaps)
+
+
+def test_a_chat_choice_says_chat_choices_are_never_experiences():
+    row = {**ROW, "lane": "chat"}
+    d, _ = _go("personality_choice:chat:1", pk("choice_id"), ("AS at FROM orion_scope.personality_choice", rows(row)),
+               ("SELECT * FROM orion_scope.personality_choice", rows(row)))
+    assert any("made in chat do not become experiences" in g for g in d.gaps)
 
 
 def test_an_old_run_cite_lists_the_picks_of_that_run():

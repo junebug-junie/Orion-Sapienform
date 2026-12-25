@@ -5,8 +5,8 @@ flag column here (``has_prompt``, ``unsolicited``, ``attach``, the ``chat_turn``
 thought list, ``trigger_timestamp``); the replay eval loads that export into these same table shapes
 and checks that this module reproduces it. ``attach`` is ``client_meta->'attach'`` (sha256 and state
 only; the adapter drops a caption). A recorded day with no attach stays the no-attach case.
-``attachments`` is the pictures the message showed Juniper; the adapter keeps the hash of Orion's own
-paintings only.
+``attachments`` is the pictures the message showed Juniper; the adapter keeps the hash of the
+pictures Orion put there only, never Juniper's uploads.
 
 How a window is read. The reducer orders items by when they became AVAILABLE (a process event at
 its end, ``arcs._event_available_at``). Each query selects a SUPERSET by an indexed natural column
@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
+from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.integration_measure import IntegrationMeasureV1
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
@@ -92,6 +93,11 @@ class SourceQuery:
     # under the same grant: until the grant is there, nothing is in it, so no window is lost. Any other refused read fails the window.
     waits_for_grant: bool = False
 
+
+# Which sitting a personality_choice row ``c`` belongs to. reading:<seed id>:<option> (orion/world_pulse_read/next_read_choice.py),
+# curiosity:<run id>:<prior id> (orion/personality/choices.py; a prior id may hold colons), outreach:<want id> (one row each).
+CHOICE_SITTING_KEY = r"""CASE c.lane WHEN 'reading' THEN regexp_replace(c.choice_id, ':[^:]*$', '')
+  WHEN 'curiosity' THEN 'curiosity:' || split_part(c.choice_id, ':', 2) ELSE c.choice_id END"""
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
 
@@ -609,6 +615,21 @@ FROM personality_evidence e LEFT JOIN personality_disposition d ON d.disposition
 WHERE e.lane = 'prime' AND e.occurred_at >= %(lo)s
   AND e.created_at >= %(lo)s::timestamptz + interval '3 days' AND e.created_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="personality_evidence", also_requires=("personality_disposition",)),
+    # Issue #5348: one sitting in which Orion chose outside Prime. ``fresh`` finds sittings with a row stored in the
+    # window, then every row of each is read, so a sitting cut by a window's edge comes out once and whole, in the
+    # window its last row lands in (sources.choice_sitting available_at). Rows of one sitting share occurred_at.
+    # slack: a sitting short of a row is offered SITTING_GRACE (10 min) after its last one.
+    SourceQuery("choice_sitting", f"""
+WITH fresh AS (
+  SELECT DISTINCT c.lane, c.occurred_at, {CHOICE_SITTING_KEY} AS sitting FROM personality_choice c
+  WHERE c.lane IN ('reading', 'curiosity', 'outreach') AND c.created_at >= %(lo)s AND c.created_at < %(hi)s)
+SELECT f.sitting, f.lane, f.occurred_at, max(c.created_at) AS last_row_at, bool_or(c.declined_all) AS declined_all,
+  max(c.picks_in_decision)::int AS picks_expected, max(c.correlation_id) AS correlation_id,
+  max(CASE WHEN jsonb_typeof(c.alternatives) = 'array' THEN jsonb_array_length(c.alternatives) ELSE 0 END)::int AS turned_down,
+  json_agg(json_build_object('choice_id', c.choice_id, 'text', c.chosen->>'text') ORDER BY c.choice_id) AS picks
+FROM fresh f JOIN personality_choice c ON c.lane = f.lane AND c.occurred_at = f.occurred_at AND {CHOICE_SITTING_KEY} = f.sitting
+GROUP BY f.sitting, f.lane, f.occurred_at
+""", slack=timedelta(minutes=15), optional_table="personality_choice"),
     # Act consequence bets Patch 2 (#3953): a goal episode that got its verdict, available at verdict_at (the
     # sql-writer grader writes it once every serving act settled; partial index ix_field_goal_episode_verdict_at).
     # verdict_at is written once and never moves, so the window is exact (no slack). optional_table only checks the
@@ -695,6 +716,24 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Expecting: one settled guess Orion made with their picture, available at settled_at (orion-prediction writes the row once,
+    # insert-only). The guess made without the picture is a comparison and never an event.
+    SourceQuery("expectation_result", f"""
+SELECT e.expectation_id, e.version_id, e.run_id, e.with_picture, e.claim_ids, e.item_text, e.family, e.usual, e.usual_n, e.usual_kind,
+  e.word, e.stated, e.act_id, e.orion_can_cause, e.opened_at, e.deadline, r.result, r.unknown_reason, r.seen_ref, r.surprise_nats, r.weight, r.settled_at,
+  -- One silence can answer "within 3 hours", "within 12 hours" and "a reply to my message". Its surprise is told once: by the one known first.
+  e.family = 'juniper_message' AND (EXISTS (
+    SELECT 1 FROM mind_expectation o JOIN mind_expectation_result s USING (expectation_id)
+    WHERE o.family = e.family AND o.with_picture AND o.act_id IS NULL AND o.opened_at < e.deadline AND e.opened_at < o.deadline
+      AND s.result = r.result AND s.surprise_nats >= {SURPRISE_BAR_FLOOR!r} AND (s.settled_at, o.expectation_id) < (r.settled_at, e.expectation_id))
+  OR EXISTS (
+    SELECT 1 FROM grammar_acts a WHERE a.signal_id = 'juniper_replied' AND a.actor = 'hub.outreach' AND a.opened_at < e.deadline
+      AND a.horizon_at > e.opened_at AND a.closed_at <= r.settled_at AND (a.outcome_value > 0) = (r.result = 'happened')
+      AND to_jsonb(a) ->> 'surprise_kind' = 'surprisal' AND (to_jsonb(a) ->> 'surprise_nats')::float8 >= {SURPRISE_BAR_FLOOR!r})
+  ) AS surprise_told
+FROM mind_expectation_result r JOIN mind_expectation e USING (expectation_id)
+WHERE e.with_picture AND r.settled_at >= %(lo)s AND r.settled_at < %(hi)s
+""", optional_table="mind_expectation_result", also_requires=("mind_expectation", "grammar_acts")),
     # Code-review body-change Patch 3 (#4463): one written review brief, available when the mirror row turned written
     # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
     # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:

@@ -91,6 +91,7 @@ from app.models import (
     WantLedgerSQL,
     OrionDockerCallSQL,
     OrionHostReachCensusSQL,
+    LadderWatchRunSQL,
     OrionProjectSQL,
     OrionProjectIdeaSQL,
     OrionProjectChoiceSQL,
@@ -166,7 +167,9 @@ from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
 from app.models.orion_want import orion_want_event_row
+from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
+from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
 from orion.schemas.orion_want import OrionWantEventV1
@@ -243,6 +246,7 @@ from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
 from orion.schemas.thought import ThoughtEventV1
 from orion.schemas.cockpit_sighting import CockpitHopV1
 from orion.schemas.chat_history import ChatHistoryMessageV1
+from orion.schemas.room_claude import is_help_reply
 from orion.schemas.chat_response_feedback import ChatResponseFeedbackV1
 from orion.schemas.chat_gpt_log import (
     ChatGptConversationV1,
@@ -321,6 +325,7 @@ SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
     OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
+    LadderWatchRunSQL,  # one row per watch run; a redelivery is skipped
     GpuPoolEventSQL,
     GpuPoolStateSQL,
     PhysiologyStateSQL,
@@ -639,6 +644,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
+    "LadderWatchRunSQL": (LadderWatchRunSQL, LadderWatchRunV1),
     "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
     "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
@@ -2229,7 +2235,10 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
                 content = filtered_data.get("content")
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
-                if corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                # Claude's reply to Orion's help request stays a chat_message row, which names its writer. Readers of
+                # chat_history_log take `response` as Orion's words (issue #5685).
+                if (corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip()
+                        and not is_help_reply(client_meta)):
                     accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,
@@ -2615,6 +2624,7 @@ async def _write(
                 orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
+                ladder_watch_run_row(obj) if sql_model_cls is LadderWatchRunSQL else
                 orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
                 orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else

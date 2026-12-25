@@ -119,9 +119,34 @@ def test_a_failed_post_is_tried_again(run, issue, capsys):
     assert len(run(_trial(4.1))[1]) == 1
 
 
-def test_a_dry_run_and_a_finished_issue_post_nothing(run, issue, capsys):
+def test_the_pass_names_every_kind_that_is_held(run, monkeypatch):
+    """Orion asked: three kinds are held, and the comment named one (PR #5941)."""
+    rows = [_row(d, "stored") for d in range(5)] + [_row(5, "reaffirmed"), _row(6, "reaffirmed")]
+    text = mod.comment_text(_trial(15, rows), set(), "2027-01-10")
+    assert mod.held_from_curiosity() and all(f"`{kind}`" in text for kind in mod.held_from_curiosity())
+    monkeypatch.setattr(mod, "held_from_curiosity", lambda: [])
+    assert "HELD_FROM_READERS" not in mod.comment_text(_trial(15, rows), set(), "2027-01-10")
+
+
+def test_a_hold_that_outlives_the_trial_is_said_once(run, issue, monkeypatch):
+    monkeypatch.setattr(mod, "held_from_curiosity", lambda: ["a_kind", "b_kind"])
+    issue.reason = "completed"
+    code, said = run(_trial(20))
+    assert code == 0 and len(said) == 1 and "`a_kind`, `b_kind`" in said[0] and "still there" in said[0]
+    assert run(_trial(21)) == (0, [])
+
+
+def test_a_hold_list_that_cannot_be_found_is_not_an_empty_one(monkeypatch, tmp_path):
+    (tmp_path / "now.py").write_text("OTHER = {}\n")
+    monkeypatch.setattr(mod, "NOW_FILE", tmp_path / "now.py")
+    with pytest.raises(RuntimeError, match="was not found"):
+        mod.held_from_curiosity()
+
+
+def test_a_dry_run_and_a_finished_issue_post_nothing(run, issue, capsys, monkeypatch):
     assert run(_trial(3.1), "--dry-run") == (0, [])
     assert "would post" in capsys.readouterr().out
+    monkeypatch.setattr(mod, "held_from_curiosity", lambda: [])
     issue.reason = "completed"
     assert run(_trial(3.1)) == (0, [])
     issue.reason = "not_planned"  # the stale-ticket sweep closed it: the trial still runs

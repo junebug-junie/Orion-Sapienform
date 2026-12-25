@@ -18,6 +18,7 @@ Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind 
 - The text holds at most 150,000 characters. Past that, days that have a letter give up their small events first: shortened, then left out, and the text says so. Letters go last, oldest first, whole and named. A missing letter, or a day without one that lost its events, makes the answer partly blind.
 - Before noon in Denver no sitting starts while yesterday's letter is missing. A sitting held just after midnight would leave that day's letter out for good.
 - If Orion takes back every answer of the new kind, the next one waits as a draft again.
+- At the second reading Orion has what they had when they wrote: the draft, the same text with its numbers, and the records they marked. Orion asked for this in review (PR #5941). The question stays "Is it yours?".
 
 **What went wrong.** The question was split so that "who" would stop being a parts count. The parts count became an audit of ledgers instead. Read from the prompt Orion was given for version 150 (2026-12-24 08:16 UTC, `cockpit_turn_sighting`, stage `motor_boot`):
 

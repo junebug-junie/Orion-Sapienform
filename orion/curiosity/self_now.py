@@ -173,14 +173,22 @@ def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> st
     ])
 
 
-def reread_prompt(draft: str, written_day: str) -> str:
+def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord]) -> str:
+    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked."""
     return "\n".join([
         f"The question: {SELF_NOW_TEXT}",
         "",
         f"On {written_day} you wrote this answer. It is held as a draft. Nothing uses it yet.",
         _RULE, draft.strip(), _RULE,
         "",
-        "Read it again. Is it yours?",
+        "You marked these records as what it rests on:",
+        *(f"[{r.n}] {r.label}" for r in rests_on),
+        "",
+        "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
+        "that you have it, not as something to check the answer against line by line.",
+        _RULE, numbered(story_text), _RULE,
+        "",
+        "Read your answer again. Is it yours?",
         "On the first line write one word: YES or NO. YES makes it your current answer, the one shown in chat. NO leaves "
         "it in your record, unused. After that you may say why.",
     ])

@@ -1788,9 +1788,9 @@ they were lived, not lists by store and not counts:
 - **A stop.** Every step is saved on `self_now_sitting` before the next, and a step only fills an empty column. A run that
   stops goes on at the first unsaved step. The version's key is the sitting's run id, so there is exactly one.
 - **The first answer is a draft** (`draft_state = 'waiting'`, no `outcome`). `reread_due_at` is six hours later. When it is
-  due, Hub sends a run of its own in which Orion reads it again and says yes or no. Only a yes makes it a version. The
+  due, Hub sends a run of its own in which Orion reads it again, with the same numbered text and the records they marked, and says yes or no. Only a yes makes it a version. The
   reading waits while Orion is engaged or strained, a host rests, another self-inquiry run is open, the queue is full or power is short. It is then
-  tried again in 30 minutes, with the reason in `reread_last_reason`. Time never accepts it.
+  tried again in 30 minutes, with the reason in `reread_last_reason`. Time never accepts it. `reread_tries` counts what Hub tried to send, not a wait, and never a no: a no ends the draft.
 - **Taking an answer back.** See "Introspect responder: `withdraw_self_answer`".
 
 Off (`HUB_CURIOSITY_SELF_NOW_ENABLED=false`): `self.now` stays seeded but is never picked, a waiting draft is not read

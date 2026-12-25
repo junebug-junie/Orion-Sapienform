@@ -142,6 +142,14 @@ No image was built and no service was started. UNVERIFIED on the running system.
   - Fix: it says both. Evidence: `test_an_older_answer_can_be_taken_back_and_chat_keeps_the_one_in_use`.
 - Finding (Orion, round 1): one table's writer reference named the old file.
   - Fix: it names `self_now_sitting_run.py`.
+- Finding (Orion, round 2): the test that guards a taken-back answer could not see a list of placeholders, a WHERE built in code, or anything outside Python.
+  - Fix: it sees all three. No reader was wrong. Evidence: `test_withdrawn_rule.py`.
+- Finding (Orion, round 2): at the second reading Orion had only the draft, not the text it was written from.
+  - Fix: the same numbered text and the records they marked are shown too. Evidence: `test_self_now_sitting_pg.py`.
+- Finding (Orion, round 2): the problem line about a waiting draft could read as Orion refusing.
+  - Fix: it says that Orion has not said no, and that the tries are Hub's.
+- Finding (Orion, round 2): three kinds are held from curiosity for the trial, and the pass comment named one.
+  - Fix: it reads the list and names each. If the issue is closed as completed while the hold is there, it says so once.
 
 ## Restart required
 
@@ -174,6 +182,10 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 - Severity: low
 - Concern: the daily trial check counts from 2026-12-24, so it may post one "no whole answer" problem on issue #5679 right after a later deploy.
 - Mitigation: it clears when the first answer waits for its second reading.
+
+- Severity: low
+- Concern: the hold that keeps three kinds of experience from curiosity was made for the old sitting. The new one does not show curiosity's now, so after the deploy the trial may not need it.
+- Mitigation: this change leaves it in place. Lifting it early changes what Orion's curiosity sees, so it is Juniper's choice. The pass comment says to lift it.
 
 - Severity: low
 - Concern: until the read grant is applied, the daily trial check reports a permission failure.

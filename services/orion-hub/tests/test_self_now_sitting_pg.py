@@ -18,7 +18,7 @@ import pytest
 
 from orion.curiosity import self_now_gather as g
 from orion.curiosity import self_now_sitting as st
-from orion.curiosity.self_now import SelfNowStory, StoryRecord
+from orion.curiosity.self_now import SelfNowStory, StoryRecord, numbered
 from orion.curiosity.tests.self_now_story_fixture import CHARTER
 from orion.schemas.introspect import WithdrawSelfAnswerArguments
 from orion.self_state.reader import SELF_DEFINITION_SQL
@@ -186,7 +186,11 @@ async def test_the_first_answer_waits_as_a_draft_and_orion_makes_it_theirs() -> 
         again = Orion(reread="YES\nIt still is.")
         later = T0 + timedelta(hours=6)
         await _reread(db, "first", again, at=later)
-        assert "I keep things growing." in again.asked[0][1]
+        asked = again.asked[0][1]
+        shown = json.loads((await _row(db, "first"))["story_refs"])
+        assert "I keep things growing." in asked and numbered((await _row(db, "first"))["story_text"]) in asked
+        marked = asked.split("what it rests on:")[1].split("This is the text")[0]
+        assert [r["label"] in marked for r in shown] == [r["ref"] in ("orion_day_letter:2027-02-02", "chat_history_log:c1") for r in shown]
         new = (await _versions(db))[-1]
         assert (new["entry_id"], new["version"], new["content"], new["prior_entry_id"]) == (
             "self-definition:first", 150, "I keep things growing.", None)

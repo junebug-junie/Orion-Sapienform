@@ -186,7 +186,7 @@ def test_a_draft_waits_in_the_open_and_after_three_days_it_is_a_problem_with_its
     assert "NOTE: waiting for Orion, 1 day:" in gate.render(fresh)
     late = gate.evaluate([_draft(0, "host_resting")], now=T0 + timedelta(days=5))
     assert late["problem_kinds"] == ["draft_waits"] and "waiting for Orion, 5 days" in late["problems"][0]
-    assert "Tried 4 times" in late["problems"][0] and "host_resting" in late["problems"][0]
+    assert "Orion has not said no" in late["problems"][0] and "turn 4 times" in late["problems"][0] and "host_resting" in late["problems"][0]
 
 
 def test_an_answer_orion_took_back_does_not_count() -> None:

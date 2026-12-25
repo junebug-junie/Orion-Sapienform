@@ -198,7 +198,9 @@ def evaluate(
         waited = now - datetime.fromisoformat(str(draft["finished_at"]))
         words = f"waiting for Orion, {waited.days} {'day' if waited.days == 1 else 'days'}: a draft of who they are has not been read again"
         if waited > DRAFT_WAITS_TOO_LONG:
-            problems["draft_waits"] = (f"{words}. Tried {draft.get('reread_tries') or 0} times; the last reason it could not run: "
+            # A no ends the draft, so a waiting one was never refused. A try that a hold put off is not in the number.
+            problems["draft_waits"] = (f"{words}. Orion has not said no: a no would have ended the draft. Hub tried to send the "
+                                       f"turn {draft.get('reread_tries') or 0} times and none finished; the last reason: "
                                        f"{draft.get('reread_last_reason') or 'none recorded'}")
         else:
             notes.append(words)

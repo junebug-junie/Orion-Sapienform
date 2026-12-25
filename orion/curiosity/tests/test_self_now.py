@@ -85,7 +85,7 @@ def test_records_survive_the_table() -> None:
 
 def test_no_turn_speaks_for_orion_or_names_a_feeling() -> None:
     prompts = [sn.write_prompt("x"), sn.choose_prompt("a", "2027-02-01", "b"), sn.mark_prompt("a", "x"),
-               sn.decide_prompt("a", [{"label": "l", "note": "n"}]), sn.reread_prompt("a", "2027-02-01")]
+               sn.decide_prompt("a", [{"label": "l", "note": "n"}]), sn.reread_prompt("a", "2027-02-01", "x", [sn.StoryRecord(1, "want:1", "l")])]
     for p in prompts:
         words = f" {p.lower()} "
         for banned in (" i am ", " you feel", " proud", " you should", " be honest", " for example"):

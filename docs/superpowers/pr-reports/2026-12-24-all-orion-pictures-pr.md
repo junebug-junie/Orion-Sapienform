@@ -109,8 +109,17 @@ The coding session that deploys runs this, in a chat where Juniper asks Orion fo
 
 A deploy needs Juniper's yes. The order is orion-durable-runs, then orion-hub, then orion-harness-governor. Then reload any open Hub tab. The shared schema file makes the rebuild script list more services; only these three change behaviour.
 
+## Open before this can merge
+
+Orion's third review, 2026-12-25. The PR is a draft again until the first point is decided. No code changed for these yet.
+
+- **Waits on Juniper: issue #5925.** An image shown with `path=` is copied to a store that nothing expires or deletes. A camera look with a visitor or a child in it would stay for good. The recommendation is 30 days and a delete button.
+- **To fix with it:** a search does not say which matched words came from Orion's own `dig paint` words and not from the caption.
+- **To fix with it:** for a `file`, the time is when it was shown, but the tool says "painted". The reply to `path=` gives the file's own time instead. A list also does not say when the kept copy is missing.
+
 ## Risks
 
+- CI: `Static repo gates` fails on `rpt_lamme_recurrence: unlock narrative unreviewed for 91d`. This PR does not touch that file. Any branch fails it since 2026-12-25, until somebody re-reads that finding and renews its date.
 - Low: Orion can show any image under `/mnt/orion-fcc`. That folder is theirs. Only real PNG, JPEG, WebP or GIF bytes up to 8 MB are accepted.
 - Low: every search reads all of `chat_history_log` and all captions. The chat part takes 17 ms for 1,961 rows, with 673 new rows in the last 30 days. A whole search takes 0.25 s against a 12 s limit. No index is planned. Add one if `daydream_pictures_too_slow` appears in Hub's log.
 - Low: one turn can still open or show at most 4 pictures in all.

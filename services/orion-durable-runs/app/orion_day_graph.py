@@ -204,8 +204,9 @@ def roundup_refs(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
 
 
 def reviews_cited(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
-    """How many reviewed pull requests the writer was shown, and how many of them the letter cites by [pr:] or [rb:].
-    Reported, not enforced: a letter that skips the reviews, or whose record lost them, shows here."""
+    """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:] or
+    [rb:]. Reported, not enforced. It cannot tell a letter that skipped the reviews from a record that was summarised away in
+    the turn before the letter was written, and a pull request named in passing counts too."""
     shown_refs, cited = set(brief.llm_view.included_refs), set(extract_refs(text))
     shown = [r for r in brief.material.body_change_reviews if r.brief_id in shown_refs]
     return {"shown": len({r.pr_number for r in shown}),

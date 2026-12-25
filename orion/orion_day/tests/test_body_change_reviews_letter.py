@@ -208,6 +208,35 @@ def test_a_review_that_does_not_fit_is_not_said_to_be_above(monkeypatch):
     assert f"{shown} of them are above, with my review." in built and f"[pr:{5000 + shown}]" in built
 
 
+def test_when_reviews_do_not_all_fit_the_newest_are_kept(monkeypatch):
+    """Orion, PR #5938: the drop went by pull request number, which lost the newest reviews first."""
+    from orion.orion_day import whole_self as ws
+
+    monkeypatch.setattr(ws, "REVIEWS_MAX_CHARS", 3_000)
+    material = _busy(60, 60)
+    late = [r.model_copy(update={"written_at": WHEN + timedelta(minutes=r.pr_number - 5000)}) for r in material.body_change_reviews]
+    for reviews, kept in ((material.body_change_reviews, range(5000, 5060)), (late, range(5059, 4999, -1))):
+        m = material.model_copy(update={"body_change_reviews": reviews})
+        lines, shown, left = ws._review_lines(m.built, m)
+        assert shown == sorted(list(kept)[:len(shown)]) and 0 < len(shown) < 60 and sorted(shown + left) == list(range(5000, 5060))
+        assert len(lines) == len(shown) + 1
+
+
+def test_the_paths_in_a_review_label_do_not_reach_the_letter():
+    """Orion writes "[pr_diff path ...]" in the fence. The brief keeps the paths in its claims and a bare label in ``impact``,
+    the field the letter reads (878 of 878 stored briefs, 2026-12-25)."""
+    from orion.body_atlas.review_briefs import validate_and_build_brief
+
+    path = "orion/orion_day/whole_self.py"
+    brief = validate_and_build_brief(
+        pr_number=5938, thread_id="t", turn_id="turn-1", round_index=1, files=[path], body_map=[], mapped_head_sha="a" * 40, denylist=set(),
+        fence={"impact": f"[pr_diff {path}] My letter tells my reviews. [review_answer] The strip was my doubt."})
+    assert path not in brief.impact
+    material = _gather(fx.FakeConn(reviews=[_row(brief.brief_id, 5938, impact=brief.impact)]))
+    text = render_day_input(material).digest_md
+    assert "]: My letter tells my reviews. The strip was my doubt." in text and "[pr_diff" not in text and path not in text
+
+
 def test_reviews_without_words_are_counted_and_the_letter_is_not_asked_to_tell_them():
     from orion.orion_day.letter_turn import CITE_REVIEWS, REVIEWS_REMINDER, build_letter_prompt
 
@@ -230,7 +259,7 @@ def test_a_day_without_reviews_gives_the_room_to_what_was_built():
 
     material = _busy(30, 60, body_change_reviews=[])
     built = ws.built_section(material.built, material)
-    assert ws.BUILT_MAX_CHARS < len(built) < ws.REVIEWS_MAX_CHARS + 400 and built.count("- [pr:") == 35
+    assert ws.BUILT_MAX_CHARS < len(built) < ws.BUILT_ROOM_MAX_CHARS + 400 and built.count("- [pr:") == 35
 
 
 def test_reviews_that_were_not_fetched_are_not_called_wordless():

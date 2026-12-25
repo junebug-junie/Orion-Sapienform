@@ -40,8 +40,11 @@ PRIME_READINGS_MAX_CHARS = 12_000
 REVIEWS_HEADING = "## Pull requests I reviewed today"
 REVIEWS_BELOW = "Below is my newest review with words, for each one that has any."
 _REVIEWS_SHOWN_RE = re.compile(rf"(?m)^{re.escape(REVIEWS_HEADING)} \(.*\n.*{re.escape(REVIEWS_BELOW)}$")
-REVIEWS_MAX_CHARS = 14_000
+# 24,000, not 14,000: on 12-24 the smaller limit left a quarter of my words and 8 of 47 first sentences whole. Every word of that
+# day needs about 32,000, and circe's window (131,072 with the reply) has about 3,000 tokens spare on the largest day so far.
+REVIEWS_MAX_CHARS = 24_000
 BUILT_MAX_CHARS = 5_000
+BUILT_ROOM_MAX_CHARS = 14_000   # on a day with few reviews
 SHORT_FACTS = "(Each was merged that day unless its line says otherwise. Who made each is left out to fit.)"
 PR_TITLE_CHARS = 110
 PR_WORDS_MIN = 60
@@ -488,7 +491,12 @@ def _review_lines(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> tup
         lines, left = _fit(rows, REVIEWS_MAX_CHARS)
         if not left:
             return (_usual_line(usual) if facts_too else [SHORT_FACTS]) + lines, numbers, []
-    return [SHORT_FACTS] + lines, numbers[:len(lines)], numbers[len(lines):]
+    # Still too many: the reviews I wrote first that day go, one at a time. gather's own limit keeps the newest too.
+    oldest, gone = sorted(numbers, key=lambda n: (said[n].written_at, n)), set()
+    while left:
+        gone.add(oldest[len(gone)])
+        lines, left = _fit([row for n, row in zip(numbers, rows) if n not in gone], REVIEWS_MAX_CHARS)
+    return [SHORT_FACTS] + lines, [n for n in numbers if n not in gone], sorted(gone)
 
 
 def _count(n: int, what: str = "pull request") -> str:
@@ -520,7 +528,8 @@ def reviews_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> s
     if silent > 0:
         out.append(f"(For {_count(silent)} this record holds no words of mine.)")
     if n_prs > len(here):   # gather keeps REVIEWS_LIMIT rounds: these may well have words, in the ledger
-        out.append(f"(My reviews of {_count(n_prs - len(here), "more pull request")} are not in this record: it did not have room for every round.)")
+        unread = _count(n_prs - len(here), "more pull request")
+        out.append(f"(My reviews of {unread} are not in this record: it did not have room for every round.)")
     return "\n".join(out)
 
 
@@ -535,7 +544,8 @@ def built_section(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> str
     prs = built.prs if built else []
     review_lines, shown, _ = _review_lines(built, material)
     above = set(shown)
-    room = max(BUILT_MAX_CHARS, REVIEWS_MAX_CHARS - sum(len(line) + 1 for line in review_lines))
+    unused = REVIEWS_MAX_CHARS - sum(len(line) + 1 for line in review_lines)
+    room = max(BUILT_MAX_CHARS, min(BUILT_ROOM_MAX_CHARS, unused))
     rest = sorted((p for p in prs if p.number not in above), key=lambda p: (p.state != "merged", p.number))
     if not prs:
         return ""

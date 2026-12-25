@@ -191,7 +191,6 @@ file copy:
 | Postgres | `docker exec -u postgres ... pg_dumpall`, piped through `docker exec -i ... zstd -3 -q -T0` to the destination file | Logical dump, always consistent regardless of concurrent writes; streamed rather than buffered in memory since a full cluster dump has been observed at 1.2GB+ live and only grows. zstd replaced `gzip` on 2026-11-05: with the cluster at 105GB the single-threaded host-side `gzip -6` (~105 MB/s measured) was the slowest stage in the pipeline and nightly runs started timing out against `POSTGRES_DUMP_TIMEOUT_SEC` (failed Nov 3/5, passed Nov 4 -- straddling the ceiling). zstd -3 measures ~695 MB/s on a raw stream and compresses *better* (101MB vs 200MB on a live sample); it runs inside the postgres container because the athena host has no zstd binary. Deliberately two separate `docker exec` processes piped at the OS level, not one `sh -c 'pg_dumpall | zstd'`: a shell pipe would collapse both exit codes into the pipeline's tail and hide a failed dump behind zstd's 0. The compressor's `docker exec` **must carry `-i`** -- without it Docker never forwards stdin, zstd reads an empty stream and exits 0 on a 13-byte frame while pg_dumpall's client dies of SIGPIPE (reproduced live 2026-11-05). Verification status: the full `capture_postgres` wiring ran end-to-end against a throwaway `postgres:15` container from the same image (dump -> `.zst` artifact -> `zstd -dc` restores to a valid cluster dump); the 695 MB/s figure is zstd's raw-stream rate, and docker attach copies ~620 MB/s per hop measured -- **end-to-end timing against the live 105GB cluster is UNVERIFIED until the next nightly run** |
 | FalkorDB | `redis-cli BGSAVE`, poll `INFO persistence` for `rdb_bgsave_in_progress`/`rdb_last_bgsave_status`, then copy the resulting `dump.rdb` | Atomic point-in-time RDB snapshot; polling the explicit status fields (not just watching `LASTSAVE` change) avoids both false-negatives from `LASTSAVE`'s 1-second resolution and false-failures on a save that legitimately takes longer than a short fixed timeout |
 | Chroma | `docker stop`, plain copy of the host bind-mount path, `docker start` | Chroma's per-collection index segments mutate on write with no CLI-accessible checkpoint API available here; an earlier version of this tool tried a live `sqlite3 .backup` for the metadata file only and left the segment files raw-copied, which doesn't actually solve the consistency problem for those files (and can leave a stale `-wal`/`-shm` sidecar next to a `.backup` output, corrupting restore) -- stopping for the copy window is simple and actually consistent |
-| Convex | Same stop/copy/start treatment, against the resolved Docker volume mountpoint (`docker volume inspect ... --format '{{.Mountpoint}}'`) | Same reason -- confirmed live that a raw copy of Convex's `db.sqlite3` tears mid-write ("file changed as we read it"), and its data directory also mixes in live RocksDB-style segment files that have no safe online-backup API exposed to this tool either |
 
 The `-u postgres` matters: since 2026-12-12 the database accepts a local login as
 `postgres` only from the `postgres` OS user. Plain `docker exec` runs as root and gets
@@ -257,9 +256,8 @@ too. If you're debugging an unrelated Postgres issue and notice this script's
 log lines mention terminating a backend, that's expected routine cleanup, not
 a sign of a new bug.
 
-Chroma and Convex are non-critical services (an internal vector store and an
-AI-town simulation backend, not user-facing production data paths), so the
-downtime during the 05:00 Mountain backup window is an acceptable trade for actual
+Chroma is a non-critical service (an internal vector store, not a user-facing
+production data path), so the downtime during the 05:00 Mountain backup window is an acceptable trade for actual
 consistency -- unlike Postgres/FalkorDB above, which stay fully up via their
 own online-backup mechanisms.
 
@@ -325,9 +323,7 @@ sudo PYTHONPATH=. ./venv/bin/python scripts/backup/orion_backup_databases.py --o
 ```
 
 Root is required for the real run: the backup root under `/mnt/storage-warm`
-is root-owned (same as the `/mnt/scripts` backup above), and Convex's volume
-mountpoint under `/mnt/docker/volumes/.../_data` is only host-readable as
-root. The systemd service below runs as root by default (no `User=` override),
+is root-owned (same as the `/mnt/scripts` backup above). The systemd service below runs as root by default (no `User=` override),
 matching this.
 
 ### Install the nightly timer
@@ -381,13 +377,56 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_orion_backup_databases.py -q
   but isn't wired into this tool.
 - **bus-mirror**: not a backup target -- it's a disabled debug tap, not a
   database (see `services/orion-bus-mirror/README.md`).
-- **convex (orion-ai-town)**: removed 2026-07-29 when ai-town moved from
-  athena to atlas -- this tool's targets all assume the container lives on
-  the same host the nightly timer runs on (athena), which no longer holds
-  for ai-town. UPDATE 2026-08-21: atlas itself is now decommissioned, and
-  ai-town's actual current host (if any) is unconfirmed -- see
-  `services/orion-ai-town/README.md`. The "dedicated backup mechanism"
-  follow-up needs a real host target before it can be scoped, not just
-  re-pointed at atlas. In the meantime `services/orion-ai-town/scripts/compact_convex_data.sh` still
-  captures a pre-compaction `db.sqlite3` snapshot on every compaction run,
-  which is partial coverage, not a substitute.
+
+## Nightly checked copy of the AI Town
+
+`orion_backup_ai_town.py` saves the live town, which runs on circe, onto athena. The town
+keeps running while it does. Each night it:
+
+1. asks circe for a Convex export and the server's settings, copies both here, and removes
+   circe's copy;
+2. checks that each file's SHA-256 here equals the one taken on circe;
+3. loads the export into a throwaway server of the same version as the live one, exports it
+   again, and checks that every table is identical, that the saved world has residents, and
+   that there are at least 1,000 documents (an emptied town exports cleanly too);
+4. keeps the copy, then writes its time to circe:
+   `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
+
+A copy that fails a check is not kept and its time is not written. The first run took 8.5
+minutes (2026-12-25). It proves the data restores. It does not prove a full town starts from it.
+
+**Where:** `/mnt/storage-lukewarm/backups/<node>/db/ai-town/`, laid out like the database copies,
+with the same retention (14 copies, 14 days, never below 7). `server-images/` holds the exact
+server version, because the registry no longer has it. The copy made by hand on 2026-12-24 is
+in `/mnt/storage-lukewarm/backups/ai-town/`, and nothing here deletes it.
+
+**An old copy stops a town deploy.** `services/orion-ai-town/scripts/pre_rebuild.sh` reads the
+time on circe and refuses when it is missing or over 24 hours old. Take a fresh copy with the
+manual command below, then deploy again. A deploy done by hand, around
+`scripts/rebuild_services_from_git_diff.sh`, misses this check.
+
+**An old copy raises an alarm.** The database job above fails its run and sends the critical
+card when the newest town copy is missing or over 24 hours old. It runs from a systemd timer,
+not from this job's crontab, so it notices when the town job never started.
+
+Install (athena's crontab, no root needed; 10:00 UTC is two hours before the database job in
+winter and one in summer):
+
+```cron
+0 10 * * * cd /mnt/scripts/Orion-Sapienform && PYTHONPATH=. PATH=/usr/local/bin:/usr/bin:/bin venv/bin/python scripts/backup/orion_backup_ai_town.py >> logs/orion-backup-ai-town.log 2>&1 # orion-backup-ai-town
+```
+
+Manual run, from the primary checkout:
+
+```bash
+PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py
+```
+
+Restoring into the live town replaces its world, so it needs Juniper's yes. On circe, with the
+chosen `export.zip` copied into `upstream/`:
+
+```bash
+bash services/orion-ai-town/scripts/run_convex.sh import --replace-all -y export.zip
+```
+
+Tests: `PYTHONPATH=. venv/bin/python -m pytest tests/test_orion_backup_ai_town.py -q`

@@ -410,3 +410,59 @@ def test_without_the_read_grant_the_chronicle_goes_on():
             await w.conn.execute(f"DROP OWNED BY {role}; DROP ROLE {role}", prepare=False)
 
     in_world(scenario)
+
+
+def test_every_frame_that_names_a_model_also_says_whether_it_was_resumed():
+    """name_told takes a named model as proof that the brief was read, unless session_continuation says "resumed". A frame of the harness with the
+    model and without that record would be a false memory."""
+    import ast
+
+    tree = ast.parse((REPO_ROOT / "orion/harness/fcc_motor.py").read_text(encoding="utf-8"))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    stamped = {id(a) for c in calls if c.func.id == "_stamp_continuation" for a in c.args}
+    # the second run of a held final: _with_metadata adds to a frame that is stamped already
+    stamped |= {id(k.value) for c in calls if c.func.id == "_with_metadata" for k in c.keywords if k.arg is None}
+    named = [d for d in ast.walk(tree) if isinstance(d, ast.Dict)
+             and any(isinstance(k, ast.Constant) and k.value == "fcc_served_model" for k in d.keys)]
+    assert len(named) >= 5
+    assert [d.lineno for d in named if id(d) not in stamped] == []
+
+
+@pytest.mark.parametrize("missing", [None, "cockpit_turn_sighting"])
+def test_the_rehearsal_stores_both_moments_as_the_service_and_leaves_nothing(missing):
+    """scripts/rehearse_name_moment.py, with the grants of the role file and no others."""
+    import re
+
+    import psycopg
+    from psycopg.rows import dict_row
+
+    sys.path.insert(0, str(SERVICE / "scripts"))
+    from rehearse_name_moment import rehearse
+
+    tables = ("cockpit_turn_sighting", "harness_turn_trace", "vision_visit_belief", "vision_name_correction", "temporal_self_event")
+    role_file = (REPO_ROOT / "scripts/sql/2026-12-11_create_role_orion_durable_runs.sql").read_text()
+    grants = {t: p for p, t in re.findall(r"^GRANT ([A-Z, ]+) ON public\.(\w+) TO orion_durable_runs;$", role_file, re.M)}
+
+    async def scenario(w):
+        schema = (await (await w.conn.execute("SELECT current_schema() AS s")).fetchone())["s"]
+        await w.conn.execute("DO $$ BEGIN CREATE ROLE orion_durable_runs; EXCEPTION WHEN duplicate_object THEN NULL; END $$")
+        await w.conn.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO orion_durable_runs')
+        for t in tables:
+            if t != missing:
+                await w.conn.execute(f"GRANT {grants[t]} ON {t} TO orion_durable_runs")
+
+        def run():
+            with psycopg.connect(DSN, autocommit=True, row_factory=dict_row, options=f"-c search_path={schema}") as conn:
+                return rehearse(conn, T0)
+
+        if missing:
+            with pytest.raises(psycopg.errors.InsufficientPrivilege, match=missing):
+                await asyncio.to_thread(run)
+        else:
+            told, wrong = await asyncio.to_thread(run)
+            assert told.startswith("Orion was told a name: Rehearsal Person on the walkway")
+            assert wrong.startswith("Juniper said a name Orion was told was wrong") and wrong.endswith("She said it was somebody else")
+        for t in tables:
+            assert (await (await w.conn.execute(f"SELECT count(*) AS n FROM {t}")).fetchone())["n"] == 0
+
+    in_world(scenario)

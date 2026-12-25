@@ -193,6 +193,13 @@ Orion's first review of this pull request:
 - Finding: the note on typed names in that file was easy to read wrongly.
   - Fix: it now says that `vision_name_correction.true_label` is empty for a name that is not in the people list.
 
+Orion's second review of this pull request:
+
+- Finding: a broken read or insert on the live tables would show only when the first real name comes, months later.
+  - Fix: `rehearse_name_moment.py`, step 5 below. Evidence: `test_the_rehearsal_stores_both_moments_as_the_service_and_leaves_nothing`. Not run on the live database.
+- Question: can a resumed attempt name a model and not say that it was resumed? No path found in the code, and no live row since the harness began to store it (2026-12-19).
+  - A test now holds that: `test_every_frame_that_names_a_model_also_says_whether_it_was_resumed`.
+
 Orion's round 3 on PR #5913, question 5:
 
 - The keys to join on are in both moments. For a correction of a body match the visit's keys are empty, because such a match has no belief row.
@@ -207,11 +214,13 @@ Each step needs Juniper's yes. The order matters:
 2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
 3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file).
 4. `orion-durable-runs` last.
+5. `python3 services/orion-durable-runs/scripts/rehearse_name_moment.py` must say OK. It writes made-up rows to five live tables in one transaction and always rolls them back. Then the service's log must have no `temporal_self_source_waits_for_grant` for these tables.
 
 ## Risks / concerns
 
 - Severity: low. A correction made while the telling turn still runs is stored without its link, until she takes it back. She checks past visits in a sitting, so this should be rare.
 - Severity: low. A name told before the grant is applied never becomes a moment. The service logs that it waits.
+- Severity: low. "Merge this before Orion's read grant of PR #5913" is written down, not enforced. In the wrong order Orion's own count of the gate fails with a missing column, and nothing else does. The recovery is in the grant file.
 - Severity: low. The moments tie a name to a visit, not to a person's id, because the belief itself only has a name. Two people with one name would be two sets of visits under that one name. Today no two people in the table share a name, and nothing forbids it.
 - Severity: low. When a card in the people list is marked "not a person" or as a pet, its name is no longer checked for in Orion's public writes. A moment stored before that keeps the name. No code changes a name in the list, but a change by hand would do the same.
 - Severity: low. `orion_durable_runs` may read every stage of a stored turn, though it needs two. That role already reads all chat and all turn records, and other services have the same grant.

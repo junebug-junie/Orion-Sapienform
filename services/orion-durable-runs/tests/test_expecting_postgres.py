@@ -22,7 +22,7 @@ from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, 
 
 from app import expecting_step
 from app.expecting_health import expecting_report
-from app.expecting_store import feeling_line, read_waiting
+from app.expecting_store import RESULTS_SQL, _all, feeling_line, read_waiting
 from app.understanding_shadow import UnderstandingShadow, latest
 from app.understanding_store import read_picture
 from orion.expecting.score import WAKE_LINE
@@ -350,6 +350,8 @@ def test_the_same_words_again_are_the_same_record():
         await went_wrong(pool, "exp_b", old, weight=-0.5)
         async with pool.connection() as conn:
             [[back], _] = await read_waiting(conn, [again], line=WAKE_LINE, now=now_utc())
+            [seen, _] = await _all(conn, RESULTS_SQL, {"roots": [old]})
+            assert {"family", "orion_can_cause", "event_id"} <= set(seen), "orion/expecting/view.py reads them"
         assert (back.expectation_id, back.claim_id, back.root_claim_id, back.record) == ("exp_b", again.claim_id, old, pytest.approx(-1.4))
         await rt.close()
     go(scenario)

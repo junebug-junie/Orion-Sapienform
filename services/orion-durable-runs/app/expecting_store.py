@@ -26,7 +26,7 @@ SELECT DISTINCT ON (claim_text) claim_text, claim_id FROM understanding_claim WH
 ORDER BY claim_text, created_at, claim_id
 """
 RESULTS_SQL = """
-SELECT e.expectation_id, e.root_claim_ids, e.item_text, e.word, e.usual, e.usual_n, e.stated, e.why, r.result, r.weight, r.settled_at, t.event_id
+SELECT e.expectation_id, e.root_claim_ids, e.family, e.orion_can_cause, e.item_text, e.word, e.usual, e.usual_n, e.stated, e.why, r.result, r.weight, r.settled_at, t.event_id
 FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
 LEFT JOIN temporal_self_event t ON t.event_id = 'expectation_result:' || e.expectation_id
 WHERE e.with_picture AND e.root_claim_ids && %(roots)s::text[]

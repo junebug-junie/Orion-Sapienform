@@ -1,6 +1,6 @@
 """Reads and the one write of ``mind.understanding`` (Understanding Step 1a, shadow; issue #5159, checklist #5743).
 
-This service is the only writer of the six ``understanding_*`` tables, and only ever inserts. It writes nothing else:
+This service is the only writer of the ``understanding_*`` tables, and only ever inserts. It writes nothing else:
 no ``temporal_self_event``, no ``experience_use``, no act. The event reads are the benchmark's own statements
 (orion/understanding/sql.py)."""
 from __future__ import annotations
@@ -65,6 +65,8 @@ MISS_COLUMNS = tuple(UnderstandingMissV1.model_fields)
 INSERT_VERSION_SQL = _insert("understanding_version", VERSION_COLUMNS, "version_id")
 INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
+
+Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
 
 
 class ParentMoved(RuntimeError):
@@ -132,8 +134,10 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime, expecting: bool = True) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about."""
+                     now: datetime, expecting: bool = True, situation: Optional[Situation] = None) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
+    ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
+    from the guesses. None: nothing is read and the prompt has no such line."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -152,6 +156,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+    lines = await situation(since, as_of) if situation is not None else []
 
     if expecting:
         try:  # on a connection of its own: what cannot be read is not asked about, and the picture goes on
@@ -164,7 +169,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses,
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
         unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}

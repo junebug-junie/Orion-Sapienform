@@ -685,6 +685,10 @@ class Settings(BaseSettings):
     # rhythm_measure into temporal_self_event. The measure table can still be
     # written. Leave this false until the now readers know the census.
     rhythm_census_emit_enabled: bool = Field(False, alias="RHYTHM_CENSUS_EMIT_ENABLED")
+    # Mind design step 4 (app/understanding_replies.py): for each closed chat reply, the picture that stood, and whether Juniper wrote again,
+    # against the chance the act ledger stated for it when the act opened. The next picture is shown one line of it as context. "expired" is no miss.
+    # Needs manual_migration_understanding_reply_v1.sql. It changes the picture's prompt: wait until the shadow's own review is over.
+    understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
     # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Runs inside temporal_self.update on the existing ~120 s + chat-turn cadence, caching FeelingFrameV1
     # in Redis orion:feeling:latest (TTL FEELING_REDIS_TTL_SEC) and persisting budgeted feeling_transition

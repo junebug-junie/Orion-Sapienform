@@ -26,7 +26,7 @@ MISSES = [
 ]
 SHADOW = [{"n": "4064", "shadow_mse": "0.18", "served_mse": "0.11",
            "example_bet_id": "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26"}]
-STATUS = [{"open": "0", "never_settled": "0", "void": "0", "settled": "0",
+STATUS = [{"n": "2567", "open": "0", "never_settled": "0", "void": "0", "settled": "2567",
            "last_placed": "2026-12-13 03:04:00+00"}]
 
 
@@ -77,27 +77,51 @@ def test_play_prints_last_misses_with_bet_ids():
     assert "last miss" in text.lower() or "Last misses" in text
     assert "traverse" in text
     assert "prediction_action_bet:retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26" in text
-    assert "0.42" in text or "42" in text
+    assert "0.42" in text
+    assert "2.4e-05" in text
+    assert "shadow chance 0.00" not in text
 
 
-def test_play_says_whether_the_shadow_is_beating_counts():
+def test_play_says_whether_the_shadow_is_beating_the_served_chance():
     text = dig.cmd_play(dig.Out("t"), runner=Runner())
-    lower = text.lower()
-    assert "shadow" in lower
-    assert "4064" in text
-    assert "counts" in lower or "served" in lower
-    # served_mse 0.11 beats shadow_mse 0.18: the counts were closer.
-    assert "not beating" in lower or "worse" in lower or "counts were closer" in lower
+    assert "World-model shadow is not beating the served chance on 4064 settled bets" in text
+    assert "not the live page's paired test by session" in text
     assert "prediction_action_bet:retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26" in text
 
 
+def test_play_says_when_the_shadow_is_beating_the_served_chance():
+    winning = [{"n": "40", "shadow_mse": "0.08", "served_mse": "0.12",
+                "example_bet_id": "retro:zelda:win:1:1"}]
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(shadow=winning))
+    assert "World-model shadow is beating the served chance on 40 settled bets" in text
+    assert "is not beating" not in text
+
+
+def test_play_says_when_the_shadow_and_served_chance_tie():
+    tied = [{"n": "12", "shadow_mse": "0.10", "served_mse": "0.10",
+             "example_bet_id": "retro:zelda:tie:1:1"}]
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(shadow=tied))
+    assert "World-model shadow and the served chance scored the same on 12 settled bets" in text
+
+
 def test_empty_ledger_is_not_a_zero_skill_chance():
-    empty_status = [{"open": "0", "never_settled": "0", "void": "0", "settled": "0", "last_placed": ""}]
+    empty_status = [{"n": "0", "open": "0", "never_settled": "0", "void": "0", "settled": "0", "last_placed": ""}]
     text = dig.cmd_play(dig.Out("t"), runner=Runner(skills=[], misses=[], shadow=[{"n": "0", "shadow_mse": "",
                                                                                 "served_mse": "", "example_bet_id": ""}],
                                                     status=empty_status))
     assert "no play bets" in text.lower()
     assert "worked 0 of 0" not in text
+
+
+def test_void_only_ledger_is_not_empty():
+    void_status = [{"n": "3", "open": "0", "never_settled": "3", "void": "3", "settled": "0",
+                    "last_placed": "2026-12-13 03:04:00+00"}]
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(skills=[], misses=[], shadow=[{"n": "0", "shadow_mse": "",
+                                                                                "served_mse": "", "example_bet_id": ""}],
+                                                    status=void_status))
+    assert "no play bets" not in text.lower()
+    assert "3 void" in text
+    assert "never settled (all-time)" in text
 
 
 def test_missing_grant_names_the_grant_file_not_an_empty_answer():

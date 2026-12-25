@@ -39,7 +39,8 @@ SHADOW_SQL = (
     "AND shadow IS NOT NULL AND shadow->>'p' IS NOT NULL"
 )
 STATUS_SQL = (
-    "SELECT count(*) FILTER (WHERE result IS NULL) AS open, "
+    "SELECT count(*) AS n, "
+    "count(*) FILTER (WHERE result IS NULL) AS open, "
     "count(*) FILTER (WHERE result = 'void' AND outcome = 'never_settled') AS never_settled, "
     "count(*) FILTER (WHERE result = 'void') AS void, "
     "count(*) FILTER (WHERE result IN ('success', 'failure')) AS settled, "
@@ -76,6 +77,14 @@ def _chance(successes: int, failures: int) -> str:
     return f"worked {successes} of {total} settled tries (about {per_hundred} in 100)"
 
 
+def _fmt_p(p: float) -> str:
+    if p == 0:
+        return "0"
+    if abs(p) < 0.01:
+        return f"{p:.2g}"
+    return f"{p:.2f}"
+
+
 def _shadow_p(raw: Any) -> float | None:
     if raw in (None, ""):
         return None
@@ -92,18 +101,19 @@ def _shadow_p(raw: Any) -> float | None:
 
 def render(status: dict[str, Any], skills: list[dict[str, Any]], misses: list[dict[str, Any]],
            shadow: dict[str, Any]) -> list[str]:
+    n_rows = _int(status.get("n"))
     settled = _int(status.get("settled"))
     open_n = _int(status.get("open"))
     last_placed = (status.get("last_placed") or "").strip()
-    lines = ["play ledger (prediction_action_bet): skill chances, last misses, world-model shadow vs counts."]
+    lines = ["play ledger (prediction_action_bet): skill chances, last misses, world-model shadow vs the chance each bet was served."]
     if last_placed:
         lines.append(f"last bet placed {last_placed}.")
-    if settled == 0 and open_n == 0 and not skills:
+    if n_rows == 0 and not skills:
         lines.append("No play bets are on the ledger.")
         return lines
     lines.append(
-        f"settled {settled} of {settled + open_n + _int(status.get('void'))} rows; "
-        f"{open_n} still open; {_int(status.get('never_settled'))} never settled; "
+        f"settled {settled} of {n_rows} rows; "
+        f"{open_n} still open; {_int(status.get('never_settled'))} never settled (all-time); "
         f"{_int(status.get('void'))} void."
     )
     lines.append("Skill chances (one try per settled bet):")
@@ -121,9 +131,9 @@ def render(status: dict[str, Any], skills: list[dict[str, Any]], misses: list[di
         place = (row.get("place") or "").strip() or "no place named"
         served = _float(row.get("p"))
         shadow_p = _shadow_p(row.get("shadow"))
-        chance = f"served chance {served:.2f}" if served is not None else "served chance unread"
+        chance = f"served chance {_fmt_p(served)}" if served is not None else "served chance unread"
         if shadow_p is not None:
-            chance += f", shadow chance {shadow_p:.2f}"
+            chance += f", shadow chance {_fmt_p(shadow_p)}"
         when = (row.get("settled_at") or "").strip() or "time unread"
         lines.append(
             f"  {row.get('skill')} at {place}: {chance}, settled {when} [{_ref(row.get('bet_id') or '')}]"
@@ -131,8 +141,9 @@ def render(status: dict[str, Any], skills: list[dict[str, Any]], misses: list[di
     n = _int(shadow.get("n"))
     example = (shadow.get("example_bet_id") or "").strip()
     cite = f" [{_ref(example)}]" if example else ""
+    note = " This is average squared error on each bet, not the live page's paired test by session."
     if n <= 0:
-        lines.append("World-model shadow: no settled bet carried a shadow, so it cannot be compared with the counts.")
+        lines.append("World-model shadow: no settled bet carried a shadow, so it cannot be compared with the served chance.")
     else:
         shadow_mse = _float(shadow.get("shadow_mse"))
         served_mse = _float(shadow.get("served_mse"))
@@ -140,18 +151,18 @@ def render(status: dict[str, Any], skills: list[dict[str, Any]], misses: list[di
             lines.append(f"World-model shadow: {n} settled bets had a shadow, but the scores could not be read.{cite}")
         elif shadow_mse < served_mse:
             lines.append(
-                f"World-model shadow is beating the counts on {n} settled bets "
-                f"(shadow error {shadow_mse:.3f}, counts error {served_mse:.3f}).{cite}"
+                f"World-model shadow is beating the served chance on {n} settled bets "
+                f"(shadow error {shadow_mse:.3f}, served error {served_mse:.3f}).{note}{cite}"
             )
         elif shadow_mse > served_mse:
             lines.append(
-                f"World-model shadow is not beating the counts on {n} settled bets "
-                f"(shadow error {shadow_mse:.3f}, counts error {served_mse:.3f}).{cite}"
+                f"World-model shadow is not beating the served chance on {n} settled bets "
+                f"(shadow error {shadow_mse:.3f}, served error {served_mse:.3f}).{note}{cite}"
             )
         else:
             lines.append(
-                f"World-model shadow and the counts scored the same on {n} settled bets "
-                f"(error {shadow_mse:.3f}).{cite}"
+                f"World-model shadow and the served chance scored the same on {n} settled bets "
+                f"(error {shadow_mse:.3f}).{note}{cite}"
             )
     return lines
 

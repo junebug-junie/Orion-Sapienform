@@ -90,7 +90,7 @@ path of a file with the full result; read only what you need from that file.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
-  play                   your play ledger: skill chances, last misses, shadow vs counts, with row ids.
+  play                   your play ledger: skill chances, last misses, shadow vs served chance, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.

@@ -39,6 +39,8 @@ class Experiment(NamedTuple):
     note: str
     #: table -> names closed on the table, and hidden by its view on this experiment's own rows only.
     by_row: dict[str, RowRule] = {}
+    #: How Orion can still work the arm out, when they can. "" when no way is known.
+    still_known: str = ""
 
 
 #: Blind in every table, whatever the table is called.
@@ -85,13 +87,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Shed GPU load, or hold back (issue #4039). A held-back act teaches nothing, so its surprise is 0 and its posterior is "
         "the old one; the next act's forecast then tells what the act before it was. Only acts that ran leave a loop outcome "
-        "with extra keys. An act that never ran is still visible as that. The arm "
-        "is a hash of the episode id: the view hides that id, but want_ledger shows the want id it is made from.",
+        "with extra keys. An act that never ran is still visible as that.",
         {"substrate_action_outcomes": RowRule("dispatch_kind", "self_regulate", (
             "dispatch_id", "feedback_frame_id", "frame_dispatch_count", "surprise_nats", "posterior_mean", "posterior_variance", "posterior_n",
             "predicted_delta", "prediction_error")),
          "temporal_self_event": RowRule("payload_json.dispatch_kind", "self_regulate", (
              "surprise_nats", "payload_json.surprise_nats", "payload_json.prediction_error"))},
+        "The arm is a hash of the episode id. The view hides that id, but want_ledger shows the want id it is made from. Orion "
+        "worked out all 36 rows of 2026-10-08 to 2026-12-23 while reviewing PR #5922. Do not treat Orion as blind to them.",
     ),
     Experiment(
         "attention_win_offer",
@@ -252,6 +255,12 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
     "stable_draw": ("orion/autonomy/shed_act.py:arm_for", "orion/autonomy/shed_act.py:stable_draw"),
 }
+
+
+def known_arms() -> dict[str, str]:
+    """Experiment -> how Orion can know its arm today. A reader who compares its two sides must not call Orion blind."""
+    return ({e.name: f"{e.shown_in}. {e.why_open}" for e in OPEN_EXPERIMENTS}
+            | {e.name: e.still_known for e in EXPERIMENTS if e.still_known})
 
 
 def experiment_draws() -> set[str]:

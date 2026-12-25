@@ -1179,7 +1179,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
                  f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
                  f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}"
-                 f" known_open={len(stats.get('known_open', []))}")
+                 f" known_open={len(stats.get('known_open', []))} arms_known={','.join(sorted(REGISTRY.known_arms())) or '-'}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} kinds={','.join(sorted({k for k, _ in found}))}"
                    f" first={found[0][1][:160]}{cover}")
@@ -1197,6 +1197,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         print(f"HIDDEN {column} (no read view on that table shows it)")
     for row in stats.get("uncovered", []):
         print(f"UNCOVERED {row}")
+    for name, how in sorted(REGISTRY.known_arms().items()):
+        print(f"ARM_KNOWN {name}: {how}")
     for column in stats.get("known_open", []):
         print(f"KNOWN_OPEN {column} ({KNOWN_OPEN[column]})")
     if not found:

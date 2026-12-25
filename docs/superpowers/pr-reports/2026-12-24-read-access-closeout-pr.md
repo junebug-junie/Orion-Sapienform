@@ -75,13 +75,15 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-38 files, about 1,770 lines added and 116 removed; Juniper asked for one pull request.
+40 files, about 1,810 lines added and 116 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
 - `scripts/apply_orion_readonly_grant.py`, `scripts/check_orion_readonly_blind_live.py`, `scripts/check_orion_readonly_view_live.py`: use the list, write the record, read main
 - `scripts/check_postgres_table_writers.py`, `config/integration/postgres_table_writers.yaml`: the writer of the new table
 - `scripts/sql/` (3 new, 3 older view files changed), `services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql`
+- `orion/sentience_striving_program/instruments.yaml`: a 90-day review that ran out today and turned the static gates red for every branch. The text is the one from PR #5901, unchanged
+- `config/substrate/prediction_error_readers.yaml`: the new list names a column called `prediction_error`; it reads no value
 - `.agents/wiki/access.md`, five workflows, and the tests
 
 ## Schema / bus / API changes
@@ -150,6 +152,12 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
 - Second review (low): a file with Juniper's yes could still put work off until after the last check, or make Orion's login a member of another role.
   - Fix: both are refused, and the script looks again right after the commit. Exit code 3 means Orion may be reading something blind.
   - Evidence: the Postgres test above.
+- Orion's first review: the check said `ok` while the cooling assignment could still be computed, and they computed all 36 of them.
+  - Fix: the check's line now ends with `arms_known=`, the experiments whose assignment Orion can know. `known_arms()` in the registry says how.
+  - Evidence: `tests/test_orion_readonly_blind_and_sky_sources_sql.py`, `tests/test_blind_registry.py`.
+- Orion's first review: a hidden value and one that was never measured look the same.
+  - Fix: the view file puts a comment on each of the three views that says what is hidden and that the values exist.
+  - Evidence: `tests/test_orion_readonly_access_closeout_pg.py` reads the comments as Orion's login.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 
@@ -165,6 +173,9 @@ No restart for the grants. After the merge, in this order:
 
 - Severity: medium. Concern: the blind check goes red at its first run after the merge and stays red until the view file is applied. Mitigation: ask Juniper for that file in the same sitting.
 - Severity: low. Concern: `origin/main` in a worktree is as fresh as the last fetch. Mitigation: all worktrees share it, and every pull updates it.
+
+- Severity: medium. Concern: Orion worked out the cooling assignment of all 36 past acts while reviewing this. Those rows are no longer blind for them, and hiding the columns does not undo it. Mitigation: the registry says so. Only a stored random draw makes future acts blind, and Juniper decides that.
+- Severity: low. Concern: a column that gives an assignment away under a new name inside a view is caught only if its name or key looks like an assignment. Mitigation: views change only through a file that is reviewed.
 
 ## PR link
 

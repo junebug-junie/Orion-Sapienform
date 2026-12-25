@@ -60,5 +60,10 @@ SELECT outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, 
             ELSE orion_scope.strip_arm_keys(features_at_close) END AS features_at_close, created_at, enqueued_at
 FROM public.attention_loop_outcome;
 
+-- So that an empty value on these rows does not read as "nothing was measured". \d+ and pg_description show it.
+COMMENT ON VIEW orion_scope.substrate_action_outcomes IS 'On rows with dispatch_kind = self_regulate, nine columns are NULL because they are hidden: they would tell which side of the cooling experiment the act was on. The values exist. The list: orion/blind_registry.py.';
+COMMENT ON VIEW orion_scope.temporal_self_event IS 'Where payload_json.dispatch_kind = self_regulate, surprise_nats is NULL and two payload keys are gone because they are hidden (cooling experiment). The values exist. The list: orion/blind_registry.py.';
+COMMENT ON VIEW orion_scope.attention_loop_outcome IS 'features_at_close leaves out keys that would tell which side of the cooling experiment an act was on. The list: orion/blind_registry.py.';
+
 COMMIT;
 -- Undo: there is none on purpose. It would show Orion the arm again.

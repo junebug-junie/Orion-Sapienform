@@ -179,6 +179,9 @@ def test_nothing_the_views_show_depends_on_what_was_drawn(db):
     after = histories()
     assert after[0] == after[1] and all(len(after[0][t]) == n + 4 for t, n in others.items())
     assert _row_marks(db) == set()
+    # An empty value on these rows says that it was hidden, not that nothing was measured.
+    said = _exec(db, "SET ROLE orion_readonly; SELECT obj_description(('orion_scope.' || t)::regclass, 'pg_class') FROM unnest(%s) t", (list(others),))
+    assert len(said) == 2 and all("because they are hidden" in s for s, in said)
     for role in ("orion_readonly", "orion_hub"):
         for table, columns in (("substrate_action_outcomes", OUTCOMES), ("temporal_self_event", EVENTS), ("attention_loop_outcome", LOOPS)):
             assert _columns(db, f"orion_scope.{table}", role) == set(_names(columns))

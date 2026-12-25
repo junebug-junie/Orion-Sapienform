@@ -212,6 +212,11 @@ def test_the_share_of_turns_is_still_all_of_them():
     assert "sample_percent: int = Field(default=100," in (ROOT / "orion/core/schemas/calibration_adoption.py").read_text()
 
 
+def test_an_arm_orion_can_know_is_named():
+    known = reg.known_arms()
+    assert set(known) == {"cooling_act", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
+
+
 def test_a_draw_is_listed_once():
     sites = [s for e in (*reg.EXPERIMENTS, *reg.OPEN_EXPERIMENTS) for s in e.drawn_by]
     sites += [s for v in reg.NOT_EXPERIMENTS.values() for s in v]

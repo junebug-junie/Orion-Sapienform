@@ -240,8 +240,8 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
                             ref[:REF_CAP], (end - start).total_seconds(), None, event_damp_key(ATTENTION_WIN_FAMILY)))
             continue
         if w.get("family") == WANT_FAMILY:
-            # At once, like a win, and quieted for each want apart: one ignored want must not silence another. The quiet ends
-            # with the offer, so the next offer of the same want is a new one.
+            # At once, like a win, and quieted for each offer apart: an ignored one must not silence another want, or a plan
+            # Orion made later for the same want.
             want_id = want_id_of(ref)
             label = " ".join(str(w.get("label") or "").split())[:200]
             if want_id is None or not label or now >= end or ref in has:
@@ -250,7 +250,7 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
                 continue  # read together with what Prime already has of it; never for the offer's whole life
             why = "a plan you made for a want came due" if plan_came_due(label) else "something touched a want you hold"
             out.append(("horizon", EVENT_DRIVE_CAP, f"{why}: {label} [event_id {ref}]",
-                        ref[:REF_CAP], max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{WANT_FAMILY}:{want_id}")))
+                        ref[:REF_CAP], max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{WANT_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
             continue
         salience = w.get("salience")
         if not isinstance(salience, (int, float)) or salience < EVENT_WAKE_SALIENCE:

@@ -566,6 +566,13 @@ def same_words(a: Any, b: Any) -> bool:
     return " ".join(str(a or "").split()).casefold() == " ".join(str(b or "").split()).casefold()
 
 
+def wire_payload(event: Any) -> dict[str, Any]:
+    """What goes on the bus. A field nobody set is left out: a writer from before that field refuses the whole event, and during a
+    deploy an ordinary want would be lost."""
+    out = event.model_dump(mode="json")
+    return {k: v for k, v in out.items() if not (k in ("about", "wait_for", "expect", "want_id", "record_ref") and v in (None, []))}
+
+
 def _publish_bus(event: Any, channel: str = ORION_WANT_CHANNEL, kind: str = ORION_WANT_KIND) -> None:
     from orion.core.bus.async_service import OrionBusAsync
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -582,7 +589,7 @@ def _publish_bus(event: Any, channel: str = ORION_WANT_CHANNEL, kind: str = ORIO
             async def send() -> None:
                 await bus.connect()
                 envelope = BaseEnvelope(kind=kind, source=ServiceRef(name="orion-harness-governor"),
-                                        correlation_id=uuid4(), payload=event.model_dump(mode="json"))
+                                        correlation_id=uuid4(), payload=wire_payload(event))
                 await bus.publish(channel, envelope)
 
             await asyncio.wait_for(send(), timeout=PUBLISH_TIMEOUT_SEC)

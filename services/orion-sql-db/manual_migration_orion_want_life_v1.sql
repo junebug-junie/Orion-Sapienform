@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-hub, orion-durable-runs
+-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-hub, orion-durable-runs, orion-harness-governor
 -- The life of a want (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md, PR #5908).
 --
 -- orion_want_event: three added columns, and both CHECKs widened for held, rested, waiting, trying, still_open and met. No row changes. Every

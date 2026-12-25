@@ -29,7 +29,7 @@ POND, WALL = "want_aaaaaaaaaaaa", "want_bbbbbbbbbbbb"
 NODE = "referent-000000000001"
 TABLES = """
 DROP TABLE IF EXISTS chat_history_log;
-CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp);
+CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text);
 DROP TABLE IF EXISTS episode_memory;
 CREATE TABLE episode_memory (memory_id text PRIMARY KEY, episode_id text, channel text, statement text, occurred_at timestamptz,
   created_at timestamptz, invalid_at timestamptz);
@@ -50,10 +50,13 @@ class Market:
     """Decides as told and stores the decision, as the real market's ledger does."""
 
     def __init__(self, sql):
-        self.outcome, self.bids, self.released, self.sql = "funded", [], [], sql
+        self.outcome, self.bids, self.released, self.sql, self.lose_next = "funded", [], [], sql, False
 
     async def bid(self, want, now):
         self.bids.append(want)
+        if self.lose_next:  # the real one still answers "funded" when its publish failed: the ledger row is lost
+            self.lose_next = False
+            return SimpleNamespace(outcome=self.outcome, reason="r")
         await self.sql("INSERT INTO want_ledger (decision_id, want_id, family, producer, verb, tier, decided_at, outcome, reason, net, shadow,"
                        " decision) VALUES (%s, %s, %s, %s, 'infer', 2, %s, %s, 'r', 0.5, false, %s::jsonb)", f"d{len(self.bids)}", want.want_id,
                        want.family, want.producer, now, self.outcome, json.dumps({"want": want.model_dump(mode="json")}))
@@ -107,18 +110,20 @@ class World:
         await self.want("held", at, want_id=want_id, about=about, turn="corr-held", **kw)
         return first
 
-    async def talk(self, episode, at, *, stored=None, ref="place:garden", node=NODE, text="the pond froze", corr=None, channel="chat"):
+    async def talk(self, episode, at, *, stored=None, ref="place:garden", node=NODE, text="the pond froze", corr=None, channel="chat", retry=None):
         self.n += 1
         m = f"m{self.n}"
         await self.sql("INSERT INTO episode_memory VALUES (%s, %s, %s, %s, %s, %s, NULL)", m, episode, channel, text, at, stored or at + 9 * H)
         if ref:
             await self.sql("INSERT INTO episode_memory_referent VALUES (%s, %s, 'about', %s)", m, ref, node)
-        await self.chat(f"c-{m}", at, corr or f"corr-{m}")
+        await self.chat(f"c-{m}", at, corr or f"corr-{m}", retry=retry)
         await self.sql("INSERT INTO episode_memory_evidence VALUES (%s, 'chat_prompt', %s, true)", m, f"c-{m}")
         return m
 
-    async def chat(self, cid, at, corr, prompt="hello"):
-        await self.sql("INSERT INTO chat_history_log VALUES (%s, %s, 'hub_orion', %s, %s::timestamptz AT TIME ZONE 'UTC')", cid, corr, prompt, at)
+    async def chat(self, cid, at, corr, prompt="hello", retry=None):
+        """retry: the id a retried turn ran under. The row keeps the message's own id."""
+        await self.sql("INSERT INTO chat_history_log VALUES (%s, %s, 'hub_orion', %s, %s::timestamptz AT TIME ZONE 'UTC', %s)", cid, corr, prompt, at,
+                       retry)
 
     async def diary(self, eid, at, *, subject=None, label="x", **payload):
         kind, ref = eid.split(":", 1)
@@ -184,6 +189,7 @@ def test_a_conversation_touches_a_held_want_once_and_only_when_it_began_after_th
         await w.talk("straddles", T - 5 * M, ref=None)                            # began before the hold; only a later part names it
         await w.talk("straddles", T + 5 * M)
         await w.talk("said-in", T + 10 * M, corr="corr-said")
+        await w.talk("held-in-a-retried-turn", T + 10 * M, corr="corr-message", retry="corr-held")
         await w.talk("other-thing", T + H, ref="place:kitchen", node="referent-2")
         await w.talk("new", T + H, text="the pond froze")
         await w.talk("new", T + 2 * H, text="we could cover it")
@@ -267,6 +273,7 @@ def test_a_link_orion_drew_becomes_a_touch_and_a_new_touch_never_undoes_a_mark()
         await w.mark("episode:old-talk", T + H, link=True)
         await w.mark("finding_bet:1", T + H, want_id=WALL, link=True)       # not held, and still a touch
         await w.mark("episode:x", T + H, link=True, touch_id="wanttouch_000000000000")
+        assert [x["what"] for x in (await read_story(w.pool, POND))["lines"]].count("linked") == 2  # before the loop made its touches
         await w.tick(T + 2 * H)
         got = await w.touches()
         assert set(got) == {"episode:old-talk"} and got["episode:old-talk"]["kind"] == "link"
@@ -378,6 +385,62 @@ def test_a_plan_for_her_next_chat_turn_is_not_met_by_the_turn_it_was_made_in():
         assert len(w.market.bids) == 1
         await w.tick(datetime(2026, 12, 22, 9, 1, tzinfo=timezone.utc))
         assert len(w.market.bids) == 2
+    run(go)
+
+
+def test_a_plan_made_in_a_retried_turn_is_not_met_by_that_turn():
+    async def go(w):
+        await w.held()
+        await w.want("waiting", T + H, wait_for="juniper_chat", turn="corr-retry")
+        await w.chat("c1", T + H + 2 * M, "corr-message", retry="corr-retry")
+        await w.tick(T + 3 * H)
+        assert w.market.bids == []
+        await w.chat("c2", T + 4 * H, "corr-next")
+        await w.tick(T + 5 * H)
+        assert len(w.market.bids) == 1
+    run(go)
+
+
+def test_an_offer_whose_decision_was_lost_is_bid_again_until_prime_can_see_it():
+    async def go(w):
+        await w.held()
+        await w.talk("pond-talk", T + H)
+        w.market.lose_next = True
+        await w.tick(T + 12 * H)
+        [offer] = await w.sql("SELECT * FROM orion_want_offer")
+        assert await w.menu() == []                                              # stored, and nobody can see it
+        await w.tick(T + 13 * H)
+        first, again = w.market.bids
+        assert (again.want_id, again.event_ref, again.window.latest) == (first.want_id, first.event_ref, offer["offered_at"] + 24 * H)
+        [line] = await w.menu()
+        assert line.label == offer["label"] and line.expires_at == T + 36 * H    # its first window, not a new day
+        await w.tick(T + 14 * H)
+        assert len(w.market.bids) == 2 and w.loop.health()["since_boot"]["bid_again"] == 1
+        assert len(await w.sql("SELECT * FROM orion_want_offer")) == 1
+    run(go)
+
+
+def test_a_lost_offer_past_its_day_is_not_bid_again():
+    async def go(w):
+        await w.held()
+        await w.talk("pond-talk", T + H)
+        w.market.lose_next = True
+        await w.tick(T + 12 * H)
+        await w.tick(T + 36 * H)
+        assert len(w.market.bids) == 1
+    run(go)
+
+
+def test_a_link_to_what_prime_is_not_shown_keeps_the_link_and_not_the_words():
+    async def go(w):
+        await w.held()
+        await w.diary("feeling_transition:1", T + H, label="secret words")
+        await w.mark("feeling_transition:1", T + H, link=True)
+        await w.talk("pond-talk", T + 2 * H)
+        await w.tick(T + 12 * H)
+        assert (await w.touches())["feeling_transition:1"]["label"] == "feeling_transition:1"
+        [offer] = await w.sql("SELECT * FROM orion_want_offer")
+        assert len(offer["touch_ids"]) == 2 and "secret" not in offer["label"] and "secret" not in (await read_story(w.pool, POND))["text"]
     run(go)
 
 

@@ -116,9 +116,15 @@ def test_the_longest_label_keeps_its_id(label):
 
 def test_one_ignored_want_does_not_silence_another():
     state = ignored(PrimeStateV1(), T0, offer())
-    assert list(state.needs.damp) == [f"horizon:event:want.touched:{TOWN}"]
+    assert list(state.needs.damp) == [f"horizon:event:want.touched:{ref().rsplit(':', 1)[-1]}"]
     got = wake(state, T0 + HOUR, offer(), offer(ref(GARDEN, 2), T0 + HOUR))
     assert got is not None and got.ref == ref(GARDEN, 2)
+
+
+def test_a_plan_made_after_an_ignored_offer_still_wakes_prime():
+    state = ignored(PrimeStateV1(), T0 + HOUR, offer())
+    plan = offer(ref(offer=2), T0 + 5 * HOUR)
+    assert wake(state, T0 + 5 * HOUR, offer(), plan).ref == ref(offer=2)
 
 
 def test_the_next_offer_of_an_ignored_want_wakes_prime_again():

@@ -27,6 +27,7 @@ from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want
 from orion.schemas.grammar import ActCostV2
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
+from orion.schemas.physiology_want import WantV1
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
 from orion.wants import offers as wo
 from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, fold_story, held_wants, story_text
@@ -74,7 +75,7 @@ WITH hit AS (
   GROUP BY m.episode_id),
 lived AS (
   SELECT m.episode_id, least(min(coalesce(m.occurred_at, m.created_at)), min(c.created_at AT TIME ZONE 'UTC')) AS began,
-    coalesce(bool_or(c.correlation_id = ANY(%(said_in)s::text[])), false) AS own
+    coalesce(bool_or(c.correlation_id = ANY(%(said_in)s::text[]) OR c.reply_turn_id = ANY(%(said_in)s::text[])), false) AS own
   FROM episode_memory m
   LEFT JOIN episode_memory_evidence v ON v.memory_id = m.memory_id AND v.source_kind IN ('chat_prompt', 'chat_response')
   LEFT JOIN chat_history_log c ON c.id = v.source_id
@@ -140,6 +141,7 @@ JOIN (SELECT DISTINCT ON (touch_id) touch_id, about_this FROM orion_want_touch_m
 TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[])"
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
+IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
 INSERT_TOUCH_SQL = """
 INSERT INTO orion_want_touch (touch_id, want_id, record_ref, anchor_ref, kind, label, touched_at)
 VALUES (%(touch_id)s, %(want_id)s, %(record_ref)s, %(anchor_ref)s, %(kind)s, %(label)s, %(touched_at)s) ON CONFLICT DO NOTHING
@@ -149,11 +151,11 @@ INSERT INTO orion_want_offer (offer_id, want_id, reason, touch_ids, label, offer
 VALUES (%(offer_id)s, %(want_id)s, %(reason)s, %(touch_ids)s, %(label)s, %(offered_at)s) ON CONFLICT DO NOTHING
 """
 # Juniper's own turns (as temporal_self_store.HUNGER_JUNIPER_SQL reads them). A turn's row is stored after the turn, so the turn the
-# plan was made in is stored after the plan: it is left out by its id.
+# plan was made in is stored after the plan: it is left out by its id. A retried turn runs under an id of its own (``reply_turn_id``).
 JUNIPER_CHAT_SQL = """
 SELECT min(created_at) AT TIME ZONE 'UTC' AS at FROM chat_history_log
 WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(plan_at)s::timestamptz AT TIME ZONE 'UTC')
-  AND correlation_id IS DISTINCT FROM %(own_turn)s
+  AND correlation_id IS DISTINCT FROM %(own_turn)s AND reply_turn_id IS DISTINCT FROM %(own_turn)s
 """
 
 
@@ -182,7 +184,8 @@ async def store_links(conn: Any, refused: set[str]) -> int:
         if r["touch_id"] != wo.touch_id_for(r["want_id"], r["record_ref"]):
             refused.add(r["touch_id"])
             continue
-        label = _event_label(r, r["statement"] or " ".join(x for x in (r["actor"], r["verb"]) if x) or r["record_ref"])
+        # A kind Prime is not shown: the link is kept, its words are not, for an offer can show them.
+        label = r["record_ref"] if r["source_kind"] in NOT_FOR_PRIME else _event_label(r, r["statement"] or " ".join(x for x in (r["actor"], r["verb"]) if x) or r["record_ref"])
         t = wo.Touch(r["want_id"], r["record_ref"], wo.goal_ref(r["want_id"]), "link", " ".join(label.split())[:300], r["touched_at"])
         stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
     return stored
@@ -229,7 +232,7 @@ class WantLifeLoop:
         self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
         self.state = "starting"
         self.last: dict[str, Any] = {}
-        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0}
+        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "bid_again": 0}
         self.errors: dict[str, int] = {}
         self.judged: dict[str, bool] = {}  # camera visit -> somebody unknown stayed; a closed visit never changes
         self.refused_links: set[str] = set()
@@ -305,6 +308,13 @@ class WantLifeLoop:
     async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime) -> Optional[bool]:
         """None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
+        # Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
+        # with its first window.
+        open_ = [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE]
+        there = {r["want_id"] for r in await _rows(conn, IN_LEDGER_SQL, ids=[b.want_id for b in open_])} if open_ else set()
+        for bid in open_:
+            if bid.want_id not in there and await self._bid(bid, now):
+                self.totals["bid_again"] += 1
         [want] = held_wants(events, rows["offers"])
         chat_at = None
         if want.wait_for == WAIT_JUNIPER_CHAT:
@@ -313,20 +323,27 @@ class WantLifeLoop:
         offer = wo.due_offer(want, **rows, juniper_chat_at=chat_at, now=now)
         if offer is None:
             return None
+        if not await self._bid(self._bid_want(want_id, offer.offer_id, now), now):
+            return False
+        await conn.execute(INSERT_OFFER_SQL, offer.row(now))
+        return True
+
+    @staticmethod
+    def _bid_want(want_id: str, offer_id: str, offered_at: datetime) -> WantV1:
+        return event_want(source="want_touch", key=offer_id, family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2,
+                          event_ref=wo.offer_ref(want_id, offer_id), salience=wo.SALIENCE, opened_at=offered_at,
+                          latest=offered_at + wo.OFFER_LIFE, cost=ActCostV2(**no_slot_cost()))
+
+    async def _bid(self, bid: WantV1, now: datetime) -> bool:
+        """Whether the market funded it."""
         market = self.market_getter()
         if market is None:
             return False
-        bid = event_want(source="want_touch", key=offer.offer_id, family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2,
-                         event_ref=wo.offer_ref(want_id, offer.offer_id), salience=wo.SALIENCE, opened_at=now,
-                         latest=now + wo.OFFER_LIFE, cost=ActCostV2(**no_slot_cost()))
         try:
             decision = await asyncio.wait_for(market.bid(bid, now), BID_TIMEOUT_SEC)
         finally:
             market.release(bid.want_id)  # an offer holds no lane
-        if decision.outcome != "funded":
-            return False
-        await conn.execute(INSERT_OFFER_SQL, offer.row(now))
-        return True
+        return decision.outcome == "funded"
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -342,7 +359,10 @@ class WantLifeLoop:
 
 STORY_READS = {
     "touches": "SELECT * FROM orion_want_touch WHERE want_id = %(id)s",
-    "marks": "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = %(id)s",
+    # A link Orion drew counts before its touch row exists.
+    "marks": """SELECT m.* FROM orion_want_touch_mark m WHERE m.want_id = %(id)s
+      OR m.touch_id IN (SELECT touch_id FROM orion_want_touch WHERE want_id = %(id)s)
+      OR m.touch_id IN (SELECT touch_id FROM orion_want_touch_mark WHERE want_id = %(id)s)""",
     "offers": "SELECT * FROM orion_want_offer WHERE want_id = %(id)s",
 }
 

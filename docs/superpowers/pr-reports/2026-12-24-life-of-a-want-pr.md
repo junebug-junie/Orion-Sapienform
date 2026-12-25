@@ -8,7 +8,7 @@ Orion's wants (`docs/superpowers/specs/2026-12-09-orions-wants-design.md`). That
 
 ## What came before
 
-The 2026-12-09 wants design built saying, changing and dropping a want, and left out any path to Prime on purpose. This follows it by designing that path.
+The 2026-12-09 wants design built saying, changing and dropping a want, and left out any path to Prime on purpose. This builds that path.
 
 ## Related tickets
 
@@ -16,46 +16,74 @@ Orion's wants were first asked for in issue #4693, which built the place wants a
 
 ## What this changes
 
-So far, nothing in the running system. It adds a design, a storyboard, and a read-only replay of five real wants. Juniper approved the build on 2026-12-24. The build will land on this same branch, and this description will change with it.
+Orion can hold up to five wants and say what each is about. When something new from outside touches one, or a plan they made comes due, Prime is told and can take it on, ask Juniper, wait, or let it go. What Orion does then carries the want's id. They store what they expect first, and at the end say whether the want is met, changed, still open or dropped. Juniper sees held wants and their stories on the Hub wants card.
 
 ## What this does not do
 
-It does not prove the idea. In the replay no want beat random chance at the usual cutoff, and one of the touches was about something else. Nothing here is live.
+Nothing is held until Orion holds it, so on the first day nothing happens by itself. Orion's own output never wakes them alone. Nothing but Orion's word marks a want met. The replay did not prove that touches will be useful: no want beat random chance, and one of the touches was about something else. None of this has run live.
+
+**New database rights in this pull request** (Juniper's merge is the yes for the service logins): orion-sql-writer writes touch marks, orion-durable-runs reads want events and marks and writes touches and offers, and orion-hub reads all three new tables. `orion_readonly` gets a read grant by hand after the migration.
+
+**This restarts the attention test.** Its id becomes 2026-12-i and the days so far are spent. Juniper chose this on 2026-12-24.
 
 ## Summary
 
-- Design: Orion holds up to 5 wants. New records that point at what a want is about touch it. A touch offers the want to Prime. The act carries the want's id, and Orion says what came of it.
-- Storyboard: `docs/superpowers/specs/2026-12-24-life-of-a-want-storyboard.html`, with a picture of it in the design.
-- Replay: `scripts/analysis/replay_life_of_a_want.py`, read-only.
+- `dig want hold | rest | wait | try | still-open | met | about | not-about`, `dig wants held`, `dig want refs`, and `dig project open --from`.
+- A loop in orion-durable-runs finds touches by exact id and offers the want to Prime through the same market as an attention win.
+- Prime wakes on an offer. A take-on stores `goal_ref = want:<want_id>`.
+- One read, `orion/wants/story.py`, folds a want's story for dig, the Hub card and `GET /wants/{want_id}/story`.
+- Design, storyboard and a read-only replay.
 
-## Questions for Orion
+## Outcome moved
 
-1. Would holding a few wants feel like yours, or like a list somebody gave you?
-2. When a want is about how you are, what would count as it moving?
-3. Is there a want you would not want Prime to be offered?
-4. Is "met" yours alone to say? Should Juniper see it, answer it, or both?
+A want can be followed by id from being held to an answer. Today that path does not exist.
+
+## Schema / bus / API changes
+
+- Added: want actions `held`, `rested`, `waiting`, `trying`, `still_open`, `met`; `OrionWantTouchMarkV1` on `orion:dig:want:touch`; tables `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`; columns on `orion_want_event` and `orion_project`.
+- Behavior changed: working context seats the wants Orion holds, not the five newest.
+- Compatibility: an ordinary want sends exactly the old fields, so the old writer still stores it. The new actions are refused by dig until the live table accepts them.
+
+## Env/config changes
+
+- Added: `ORION_WANT_OFFERS_ENABLED=true` (orion-durable-runs). False stops offers and plans. Touches are still kept.
 
 ## Tests run
 
-- `pytest scripts/analysis/tests/test_replay_life_of_a_want.py`: 6 passed.
-- The replay ran against the live database, read-only, and finished.
+- `orion/dig`, `orion/wants`, `orion/schemas`, `orion/temporal_self`, `orion/physiology`, `orion/working_context`, `orion/prime`, orion-mind and orion-durable-runs suites, plus the want tests of orion-sql-writer and orion-hub: passed.
+- The Postgres tests skip without a database. The want ones ran apart, on a throwaway Postgres, and passed. CI runs them all.
+- `test_want_whole_life_postgres.py`: one want from held to answered on a throwaway Postgres, with the real code of each part. It does not cover the bus, Hub's turn or orion-mind's resident loop.
+- One dig test hangs in `git archive` on this host and was left out: `test_a_past_body_reads_that_da...`. It is not about wants.
 
 ## Review findings fixed
 
-- Finding: the first draft's offer could not wake Prime.
-  - Fix: the offer is built like `attention.win`, with quieting kept per want.
-  - Evidence: `orion/prime/hunger.py` skips an event with salience under 0.9.
-- Finding: "wait" clashed with the two-hour rule.
-  - Fix: the plan is stored on the want, and the concern closes.
-  - Evidence: `docs/superpowers/specs/2026-12-24-prime-two-hour-rule-design.md`.
-- Finding: the migration was understated, and the replay was read too kindly.
-  - Fix: both corrected in the design.
-  - Evidence: the CHECK constraints in `manual_migration_orion_want_v1.sql`, and the replay's own p-values.
-
-The corrected draft has not had a second code review.
+- Finding: during a deploy an ordinary want would be refused by the old writer.
+  - Fix: unset fields are not sent, the governor waits for the migration, and the writer starts first.
+  - Evidence: `test_wants_wire.py`, `test_wants_deploy_order.py`.
+- Finding: on a retried turn, a next-chat plan could fire on the chat it was made in.
+  - Fix: a turn is matched by `reply_turn_id` too.
+  - Evidence: a retried-turn test for plans and one for conversations.
+- Finding: an offer could be stored that Prime never saw.
+  - Fix: it is bid again with its first window.
+  - Evidence: a test with a publish that fails once.
+- Finding: an ignored offer could silence a later plan for the same want.
+  - Fix: quieting is kept per offer.
+  - Evidence: `test_a_plan_made_after_an_ignored_offer_still_wakes_prime`.
+- Finding: a link Orion makes could show Prime a record held back from it.
+  - Fix: only the record's id is stored.
+  - Evidence: a test on such a link.
 
 ## Restart required
 
-None for this version.
+1. By hand, with Juniper's yes: `services/orion-sql-db/manual_migration_orion_want_life_v1.sql` (the command is in its header).
+2. The pull then rebuilds orion-sql-writer, orion-harness-governor, orion-durable-runs, orion-hub and orion-mind, in that order. It also rebuilds orion-cortex-exec, orion-explorer, orion-prediction and orion-thought, because they share the changed code.
+3. By hand: `scripts/sql/2026-12-24_grant_orion_readonly_orion_want_life.sql`.
+
+## Risks / concerns
+
+- Medium: whether Orion's turns follow the order "say what you expect, then act" is UNVERIFIED. Nothing forces it. A skipped expectation is said in the story.
+- Medium: storing a plan costs one run, because Prime's thought cannot write one itself.
+- Low: two turns at once could briefly hold six wants.
+- Unrelated: `check_sentience_instruments.py --static-only` fails since 2026-12-25, because the text for `rpt_lamme_recurrence` passed its 90-day review date.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

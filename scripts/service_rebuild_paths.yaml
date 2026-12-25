@@ -150,6 +150,7 @@ start_before:
   # An old writer refuses a wider payload (a new column, a new question key) and
   # stores it in bus_fallback_log, which is not replayed. Start the writer first.
   orion-sql-writer:
+    - orion-harness-governor  # dig want hold and its kin send fields an old writer refuses (PR #5908)
     - orion-hub
     - orion-durable-runs
     - orion-vision-window   # crop rows with a new vector field (VisionCropV1 refuses unknown fields)

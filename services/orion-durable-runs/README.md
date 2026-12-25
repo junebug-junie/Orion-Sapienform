@@ -1940,6 +1940,7 @@ Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/w
 2. **An offer** goes to the market as `want.touched` when something new touched the want, or its plan came due: the next touch, Juniper's
    next stored chat turn after the plan's own turn, or a time. At most one per want in 24 hours. While a want has a plan, it waits for
    that plan. A deferred bid is made again on the next pass; an `orion_want_offer` row means it was funded.
+   If the decision was then lost before `want_ledger`, the same offer is bid again with its first window (`since_boot.bid_again`).
 3. **What Orion made never starts an offer:** any cite, an act for the want, a dream, a link, a diary row of their own making
    (`OUTSIDE_KINDS` in `orion/wants/offers.py` names the rest). Prime answers each offer with such things, so they would bring the
    same want back every day. They are touches, in the story, and read with the next offer.

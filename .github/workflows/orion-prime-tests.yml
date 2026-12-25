@@ -66,6 +66,7 @@ on:
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
       - "orion/attention/concern_contest.py"
+      - "orion/attention/reactions.py"  # reads what orion-mind's replicant writes
       - "orion/attention/world_first.py"
       - "orion/attention/tests/test_concern_contest.py"
       - "orion/mindloop/**"
@@ -170,6 +171,7 @@ on:
       - "config/integration/organs.yaml"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
       - "orion/attention/concern_contest.py"
+      - "orion/attention/reactions.py"  # reads what orion-mind's replicant writes
       - "orion/attention/world_first.py"
       - "orion/attention/tests/test_concern_contest.py"
       - "orion/mindloop/**"
@@ -243,8 +245,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-mind/requirements.txt
           python -m pip install -r requirements-dev.txt
-          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx.
-          python -m pip install httpx
+          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx. test_replica_reply_is_readable.py loads orion.substrate, which
+          # needs requests; the service itself does not.
+          python -m pip install httpx requests
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

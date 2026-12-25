@@ -1557,6 +1557,13 @@ def load_rehearse_last_turn() -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+def load_thread_words(refs: list[str]) -> dict[str, str]:
+    """What the stored events an agenda thread names say, by event id. An event with no words is left out."""
+    from .reverie_seeds import THREAD_WORDS_SQL
+
+    return {str(r["event_id"]): str(r["label"]) for r in _rows(THREAD_WORDS_SQL, {"refs": refs}) if r["label"]}
+
+
 def load_contradiction_definition() -> dict[str, Any] | None:
     """Latest self:definition row from self_concept_history, or None."""
     from .reverie_seeds import CONTRADICTION_DEFINITION_SQL

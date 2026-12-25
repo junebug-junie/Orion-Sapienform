@@ -51,6 +51,12 @@ test('isLive uses the server clock and treats a never-seen service as dead', () 
   assert.equal(core.isLive({ last: null }, 1000, 3600), false);
 });
 
+test('graphStaleSince: one fresh service means the recorder works; none means it stopped', () => {
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 990 }], 1000, 300), null);
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 600 }, { last: null }], 1000, 300), 600);
+  assert.equal(core.graphStaleSince([], 1000, 300), null);
+});
+
 // ---------------------------------------------------------------- pocket
 const item = (n, extra) => ({ ref: 'experience:k:' + n, title: 'thing ' + n, at: 100 + n, severity: 'normal', ...extra });
 
@@ -176,4 +182,13 @@ test('citeText: a code-written arc cite is never shown as the organ\'s own use (
   const arc = { ...model, via: 'arc', by: 'chat' };
   assert.equal(core.citeText(arc), "code linked a memory experience to chat's work (via arc): kept a memory");
   assert.ok(!core.citeText(arc).startsWith('chat used'));
+});
+
+test('drawnWhy: a slow link that recovered before the click still says why it was amber', () => {
+  const drawn = { kind: 'link', sev: 'amber', z: 161.23, last: 5 };
+  assert.match(core.drawnWhy(drawn, 'normal', () => '5:26'), /hop at 5:26 was slow for this link: 161\.2 times its normal spread above its average\. .* no longer slow/);
+  assert.equal(core.drawnWhy(drawn, 'amber', () => 't'), null); // the card explains it itself
+  assert.equal(core.drawnWhy(null, 'normal', () => 't'), null);
+  assert.match(core.drawnWhy({ kind: 'organ', sev: 'amber', last: 5, label: 'timed out' }, 'normal', () => '5:26'), /last problem on the page was at 5:26: timed out/);
+  assert.match(core.drawnWhy({ kind: 'service', sev: 'red' }, 'normal', () => 't'), /an hour without a message/);
 });

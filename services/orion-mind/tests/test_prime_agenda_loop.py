@@ -981,3 +981,58 @@ def test_multiple_thread_refusals_each_get_a_capped_slot_in_durable_act_note():
     assert "+1 more)" in note
     told = rt.state.recent_outcomes[-1]
     assert "+1 more" in told and "set_aside needs a reason" in told
+
+
+# --- Expecting: guesses that keep going wrong
+
+
+def misses(rt, answer):
+    """``answer``: what orion-durable-runs says at /expecting/findings (an exception: its failure)."""
+    plain, asked = rt.get_json, []
+
+    def get_json(url):
+        if "/expecting/findings" not in url:
+            return plain(url)
+        asked.append(url)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+    rt.get_json = get_json
+    return asked
+
+
+def missed(n):
+    return finding(f"miss-exp_{n}", ("guess_family:promise", f"expectation_result:exp_{n}"), kind="contradiction", chain_id="misses-1", domain="intention")
+
+
+def test_three_misses_on_one_thing_reach_the_agenda_as_one_ripe_thread_once():
+    rt = made()
+    asked = misses(rt, {"findings": [missed(n) for n in range(3)]})
+    tick(rt)
+    agenda = saved(rt)
+    [thread] = agenda.threads
+    assert thread.support_count == 3 and thread.taken_up_at is not None  # it was ripe, and this very thought was shown it
+    assert asked and "since=" in asked[0]
+    tick(rt, 2)
+    assert len(saved(rt).items) == 3 and len(saved(rt).threads) == 1
+
+
+def test_a_miss_does_not_hide_a_finding_made_while_the_explorers_could_not_be_read():
+    """Out for longer than the 72 h that are read again. The next read must start where the last good one ended."""
+    rt = made([finding("a")])
+    misses(rt, {"findings": []})
+    tick(rt)
+    read = saved(rt).read_up_to
+    rt.page = RuntimeError("down")
+    late = [{**missed(n), "found_at": (rt.clock_box["now"] + timedelta(hours=79)).isoformat()} for n in range(3)]
+    misses(rt, {"findings": late})
+    tick(rt, 80 * 60)
+    assert len(saved(rt).items) >= 3 and saved(rt).read_up_to == read
+
+
+@pytest.mark.parametrize("answer", [RuntimeError("down"), {"other": 1}, {"findings": [{"finding_id": "x"}]}])
+def test_misses_that_cannot_be_read_cost_nothing_else(answer):
+    rt = made([finding("a")])
+    misses(rt, answer)
+    tick(rt)
+    assert [i.finding_id for i in saved(rt).items] == ["a"]

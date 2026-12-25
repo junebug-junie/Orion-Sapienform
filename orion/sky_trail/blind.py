@@ -43,6 +43,23 @@ def _value_at(fields: Mapping[str, Any], name: str) -> Any:
     return (value.get(sub) if isinstance(value, Mapping) else None) if dot else value
 
 
+def _drop_arms(value: Any) -> tuple[Any, bool]:
+    """(value without any key named "arm" at any depth, whether one was dropped). A self-inquiry run's arm is kept."""
+    if isinstance(value, Mapping):
+        kept, dropped = {}, False
+        for k, v in value.items():
+            if k == "arm" and v != "self_inquiry":  # an empty arm goes too: it can be what marks the control group
+                dropped = True
+                continue
+            kept[k], inner = _drop_arms(v)
+            dropped = dropped or inner
+        return kept, dropped
+    if isinstance(value, list):
+        pairs = [_drop_arms(v) for v in value]
+        return [v for v, _ in pairs], any(d for _, d in pairs)
+    return value, False
+
+
 def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = frozenset()) -> tuple[dict[str, Any], list[str]]:
     """(fields without the blind columns, the columns dropped). ``keep`` exempts named columns."""
     out = dict(fields)
@@ -60,6 +77,10 @@ def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = froze
         elif top in out:
             del out[top]
             hidden.append(col)
+    # Every table, named above or not: a new experiment's "arm" key stays hidden without anyone listing it first.
+    out, dropped = _drop_arms(out)
+    if dropped:
+        hidden.append("arm")
     return out, hidden
 
 

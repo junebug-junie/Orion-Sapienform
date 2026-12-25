@@ -563,3 +563,202 @@ def test_an_empty_wait_during_a_model_swap_says_the_model_was_loading():
             "holding the card.") in d.plain
     d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=0))
     assert not any("swapping models" in p for p in d.plain)
+
+
+def _metacog(row, **ev):
+    return {**GPU_EVENT, "event_id": "metacog_observation:m1", "source_kind": "metacog_observation", "correlation_id": None,
+            "source_table": "orion_metacog", "source_ref": "m1", "verdict": "critical", "payload_json": {}, **ev}, row
+
+
+def test_a_red_metacog_card_gives_the_trigger_and_the_sentence_about_it():
+    ev, row = _metacog({"id": "m1", "trigger_reason": "transport:timeouts=6", "summary": "Six lease timeouts."})
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.orion_metacog", rows(row))])
+    assert _go("experience:metacog_observation:m1", db).status.detail == "transport:timeouts=6. Six lease timeouts."
+
+
+def test_a_bare_number_is_never_the_reason():
+    # live 12-24: grammar_acts.error (a prediction error, -0.945) was shown as why an intention was not carried
+    ev, _ = _metacog(None, event_id="intention_close:a1", source_kind="intention_close", source_table="grammar_acts",
+                     source_ref="a1", verdict="not_produced")
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("act_id"),
+                 ("FROM orion_scope.grammar_acts", rows({"act_id": "a1", "error": -0.945, "outcome_note": "unclear: 0 of 3 read"}))])
+    assert _go("experience:intention_close:a1", db).status.detail == "unclear: 0 of 3 read"
+
+
+def test_a_faculty_change_shows_its_reasons_from_the_payload():
+    ev, _ = _metacog(None, event_id="faculty_status_changed:f1", source_kind="faculty_status_changed",
+                     source_table="self_monitor", source_ref="f1", verdict="unreliable",
+                     payload_json={"reasons": ["works 22%", "31 tries"]})
+    d = _go("experience:faculty_status_changed:f1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert d.status.detail == "works 22%; 31 tries" and not any("no reason text" in g for g in d.gaps)
+
+
+def test_a_claim_that_did_not_hold_says_what_was_expected():
+    def card(**row):
+        ev, _ = _metacog(None, event_id="action_outcome:7", source_kind="action_outcome",
+                         source_table="substrate_action_outcomes", source_ref="7", verdict="claim_upheld=false")
+        full = {"id": 7, "signal_id": "juniper_replied", "target_id": "hub.chat_reply", "predicted_delta": 0.61, **row}
+        return _go("experience:action_outcome:7", FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "bigint"),
+                   ("FROM orion_scope.substrate_action_outcomes", rows(full))])).status.detail
+    assert card(dispatch_kind="act:say") == ("Expected juniper_replied on hub.chat_reply; it did not happen. "
+                                             "The act ledger had given it a 61% chance.")
+    # live 159965: heat was meant to fall and rose; "it did not happen" would read as if Orion wanted the heat
+    heat = {"dispatch_kind": "self_regulate", "signal_id": "heat", "target_id": "gpu", "direction": "decrease"}
+    assert card(**heat, baseline=0.541, observed_after=0.565) == "Expected heat on gpu to go down; it went from 0.541 to 0.565."
+    assert card(**heat) == "Expected heat on gpu to go down; it did not."
+
+
+def test_a_refused_question_says_why_it_was_refused_not_why_it_was_asked():
+    ev, _ = _metacog(None, event_id="reverie_question:q1", source_kind="reverie_question", source_table="reverie_question",
+                     source_ref="q1", verdict="refused")
+    row = {"id": "q1", "why": "the dig showed x", "refused_reason": "too_long", "refused_detail": "274 chars"}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.reverie_question", rows(row))])
+    assert _go("experience:reverie_question:q1", db).status.detail == "too_long: 274 chars"
+
+
+def test_a_deferred_painting_finds_its_row_by_attempt_id():
+    ev, _ = _metacog(None, event_id="visual_deferral:a1", source_kind="visual_deferral", source_ref="a1",
+                     source_table="reverie_visual_attempt", verdict="abandoned")
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("dispatch_id"),
+                 ('FROM public.reverie_visual_attempt WHERE "attempt_id"', rows({"dispatch_id": "d", "attempt_id": "a1"}))])
+    assert _go("experience:visual_deferral:a1", db).row.key == "attempt_id=a1"
+
+
+def test_an_organ_whose_reason_could_not_be_read_says_so():
+    db = _organ_db([_v(1, "critical")])
+    db.rules = [(n, denied("orion_metacog")) if "orion_metacog" in n else (n, f) for n, f in db.rules]
+    d = _go("organ:metacognition", db)
+    assert "no read grant on orion_metacog" in d.status.detail and "no read grant on orion_metacog" in d.gaps
+
+
+def _organ_db(verdict_rows):
+    ev, row = _metacog({"id": "m1", "trigger_reason": "transport:timeouts=6"})
+    return FakeDb([("verdict IS NOT NULL", rows(*verdict_rows)), ("WHERE event_id = :id", lambda p: [{**ev, "event_id": p["id"]}]),
+                   pk("id"), ("FROM public.orion_metacog", rows(row)), ("count(*) AS n", rows({"n": 9}))])
+
+
+def _v(i, verdict):
+    return {"event_id": f"metacog_observation:{i}", "at": NOW - i, "source_kind": "metacog_observation", "verdict": verdict,
+            "payload_json": {}}
+
+
+def test_an_organ_that_flared_red_opens_with_what_broke_and_why():
+    d = _go("organ:metacognition", _organ_db([*(_v(i, "degraded") for i in range(8)), _v(8, "critical")]))
+    assert d.status.severity == "red" and "critical: " in d.status.detail and "transport:timeouts=6" in d.status.detail
+    assert "1 broke (critical 1) and 8 went wrong (degraded 8)" in d.plain
+    assert d.trail[0].relation == "broke" and d.trail[0].ref == "experience:metacog_observation:8"  # older, never hidden
+    assert len([h for h in d.trail if h.relation == "went wrong"]) == 5
+
+
+def test_an_organ_with_no_trouble_reads_normal():
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved")]))
+    assert d.status.severity == "normal" and d.status.detail is None
+
+
+@pytest.mark.parametrize("n,words", [(20, "none of its 20 records in the last 12 h was judged"), (0, "recorded nothing")])
+def test_an_organ_nobody_scored_is_not_called_calm(n, words):
+    db = FakeDb([("verdict IS NOT NULL", rows()), ("count(*) AS n", rows({"n": n}))])
+    status = _go("organ:metacognition", db).status
+    assert status.severity == "unknown" and words in status.rule
+
+
+def test_a_calm_organ_says_how_many_records_were_scored():
+    assert "(1 of 9 records were judged)" in _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "unknown")])).status.rule
+
+
+def test_an_organ_whose_only_verdict_is_unknown_is_not_called_calm():
+    status = _go("organ:metacognition", _organ_db([_v(1, "unknown")])).status
+    assert status.severity == "unknown" and "none of its 9 records" in status.rule
+
+
+def test_a_passed_line_with_odd_values_neither_crashes_nor_prints_none():
+    from orion.sky_trail.verdicts import severity_of
+    assert severity_of("crossed", {"name": ["shed"]}) is None
+    ev = {**GPU_EVENT, "event_id": "prediction_surprise:p1", "source_kind": "prediction_surprise", "source_ref": "p1",
+          "source_table": "prediction_exceedance", "verdict": "crossed", "correlation_id": None,
+          "payload_json": {"name": "shed", "threshold": 34.0, "max_raw": None}}
+    d = _go("experience:prediction_surprise:p1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert d.status.severity == "amber" and not d.status.detail and any("no reason text" in g for g in d.gaps)
+
+
+def test_a_capped_scan_that_found_nothing_is_not_called_calm(monkeypatch):
+    import importlib
+    monkeypatch.setattr(importlib.import_module("orion.sky_trail.resolve"), "TROUBLE_SCAN", 2)
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "resolved")]))
+    assert d.status.severity == "unknown" and "older ones were not checked" in d.status.rule
+
+
+@pytest.mark.parametrize("name,severity", [("shed", "amber"), ("experiment_guard", "normal")])
+def test_a_passed_heat_line_is_trouble_only_when_it_is_the_critical_one(name, severity):
+    ev = {**GPU_EVENT, "event_id": "prediction_surprise:p1", "source_kind": "prediction_surprise", "source_ref": "p1",
+          "source_table": "prediction_exceedance", "verdict": "crossed", "correlation_id": None,
+          "payload_json": {"series_id": "athena.cabinet_temp_c", "name": name, "threshold": 34.0, "max_raw": 35.08, "probability": 0.03}}
+    status = _go("experience:prediction_surprise:p1", FakeDb([("WHERE event_id = :id", rows(ev))])).status
+    assert status.severity == severity
+    if severity == "amber":
+        assert "reached 35.08, at or over its shed line of 34.0. The forecast had given that 3%." in status.detail
+
+
+def test_a_slow_link_says_how_slow():
+    graph = {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 6.46, "usual_sec": 0.4}]}
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "6.5 times its normal spread" in d.status.detail and "running average is 400 ms" in d.status.detail
+    assert "Only 9 hops are counted" in d.status.detail
+    graph["links"][0]["n"] = 400
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "rough guess" not in d.status.detail
+
+
+def test_a_service_is_red_only_when_it_just_went_silent():
+    def status(age):
+        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - age}, {"id": "hub", "n": 5, "last": NOW}], "links": []}
+        return resolve("service:dream", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW).status
+    assert status(3610).severity == "red" and "No message stored for 1 h 0 min" in status(3610).detail
+    # a colourless reader (dig sky) must not read "normal" beside a two-hour silence
+    assert status(7200).severity == "unknown" and "No message stored for 2 h 0 min" in status(7200).detail
+    assert status(60).detail is None
+
+
+def test_a_stopped_graph_recorder_never_calls_a_service_silent():
+    def status(others):
+        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - 3610}, {"id": "hub", "n": 5, "last": NOW - others}], "links": []}
+        return resolve("service:dream", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW).status
+    assert status(10).severity == "red"
+    assert status(3600).severity == "unknown" and "stopped recording" in status(3600).rule
+
+
+def test_an_organ_with_an_unsorted_verdict_is_not_called_calm():
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "exploded")]))
+    assert d.status.severity == "unknown" and "1 verdicts are unsorted" in d.status.rule
+    assert any("exploded 1" in g for g in d.gaps)
+
+
+def test_an_organs_count_says_records_and_names_the_shared_cause():
+    evs = [{**_v(i, "critical"), "source_table": "orion_metacog", "source_ref": f"m{i}", "correlation_id": "c1"} for i in range(3)]
+    db = _organ_db(evs)
+    db.rules.insert(0, ("trigger_reason AS reason", rows({"reason": "transport:rpc_timeout", "n": 3})))
+    d = _go("organ:metacognition", db)
+    assert "These are records, not separate failures. They come from 1 piece of work." in d.plain
+    assert "The most common reason, 3 times: transport:rpc_timeout." in d.plain
+
+
+def test_an_organ_line_for_a_kind_with_no_table_does_not_say_no_reason_was_stored():
+    ev, _ = _metacog(None, source_kind="faculty_status_changed", source_table="self_monitor", source_ref="f1", verdict="broken")
+    db = FakeDb([("verdict IS NOT NULL", rows({**_v(1, "broken"), "source_kind": "faculty_status_changed"})),
+                 ("WHERE event_id = :id", lambda p: [{**ev, "event_id": p["id"]}]), ("count(*) AS n", rows({"n": 1}))])
+    d = _go("organ:metacognition", db)
+    assert "self_monitor is not a stored table" in d.status.detail and "no reason stored" not in d.status.detail
+
+
+def test_an_arm_key_is_hidden_in_any_table_at_any_depth():
+    from orion.sky_trail.blind import scrub
+    out, hidden = scrub("a_table_nobody_listed", {"a": 1, "j": {"x": [{"arm": "holdback", "y": 2}]}, "arm": None})
+    assert out == {"a": 1, "j": {"x": [{"y": 2}]}} and hidden == ["arm"]
+    assert scrub("t", {"arm": "self_inquiry"}) == ({"arm": "self_inquiry"}, [])
+
+
+def test_a_source_that_is_no_table_is_not_called_a_missing_grant():
+    ev, _ = _metacog(None, event_id="faculty_status_changed:f1", source_kind="faculty_status_changed",
+                     source_table="self_monitor", source_ref="f1", verdict="broken", payload_json={"reasons": ["11/16 failed"]})
+    d = _go("experience:faculty_status_changed:f1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert any("not a stored table" in g for g in d.gaps) and not any("no read grant" in g for g in d.gaps)

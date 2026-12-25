@@ -118,6 +118,9 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
 - Finding: dropping `:ro` on the self mount would not fail the door test.
   - Fix: the door test asserts the self bind is present and read-only.
   - Evidence: `test_door_allows_exec_into_recall`
+- Finding: static gates failed because recall now reads `OrganNameV1` and `OrganIdV1`, and schema-skew discovery had no declared writer.
+  - Fix: declare `orion-harness-governor` as the writer. The partition test allows `orion/schema_skew_discovery.py` as a registry, not a ledger reader.
+  - Evidence: `test_every_unresolved_candidate_is_declared` and the organ-name/id partition tests pass locally
 
 ## Restart required
 

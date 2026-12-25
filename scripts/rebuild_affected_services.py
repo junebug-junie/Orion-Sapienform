@@ -63,6 +63,8 @@ _DEP_SOURCE_EXCLUDED_TOPS = frozenset({"", _ORION_DIR})
 # image never runs them).
 _SERVICE_OFFLINE_DIRS = frozenset({"tests", "evals"})
 
+_SERVICE_TESTS = "service tests (no auto rebuild)"
+
 MODE_BUILD = "build"
 MODE_RECREATE = "recreate"
 
@@ -875,6 +877,7 @@ def resolve_affected_services(
     skip_exact = set(mapping.get("skip_exact") or [])
     migration_globs: list[str] = list(mapping.get("hand_applied_migration_globs") or [])
     rebuild_only: dict[str, list[str]] = mapping.get("service_rebuild_only") or {}
+    tests_read_live: list[str] = list(mapping.get("service_tests_read_live") or [])
     script_services: dict[str, list[str]] = mapping.get("script_services") or {}
     orion_extra: dict[str, list[str]] = mapping.get("orion_package_extra_services") or {}
     start_before: dict[str, list[str]] = mapping.get("start_before") or {}
@@ -896,6 +899,15 @@ def resolve_affected_services(
         # rules: config/ is skipped for the generic rule but is exactly what
         # Dockerfiles COPY (config/vision_zones.yaml, PR #2677).
         hits = [d for d in dependency_hits(path, dep_sources) if d.service in known_services]
+        # A folder COPY such as `COPY services/<svc> /app` puts the tests in the image, but no running service reads
+        # them. Only a source that names the tests themselves counts (2026-12-24: one test file restarted two services).
+        is_service_test = (
+            path.startswith(f"{_SERVICES_DIR}/")
+            and _is_test_path(tuple(path.split("/")))
+            and not any(_path_matches_prefix(path, p) for p in tests_read_live)
+        )
+        if is_service_test:
+            hits = [d for d in hits if _is_test_path(tuple(d.prefix.split("/")))]
         dep_reason = ""
         if hits:
             for dep in hits:
@@ -932,6 +944,12 @@ def resolve_affected_services(
             continue
 
         owner = _service_from_path(path)
+        if is_service_test and not any(
+            d.service == owner and _is_test_path(tuple(d.prefix.split("/")))
+            for d in dependency_hits(path, own_dep_sources)
+        ):
+            note(_SERVICE_TESTS, skip=True)
+            continue
         is_migration = any(_glob_match(path, g) for g in migration_globs)
         only = rebuild_only.get(owner or "")
         outside_only = (
@@ -1432,6 +1450,13 @@ def _emit_host_summary(result: ResolveResult) -> None:
         )
 
 
+def tests_only_services(result: ResolveResult, repo_root: Path) -> list[str]:
+    """Services this host deploys whose tests changed and that nothing else in the change rebuilds."""
+    owners = {_service_from_path(p) for p in result.skipped if result.reasons.get(p) == _SERVICE_TESTS} - {None}
+    here = owners & set(result.host_allowlist) if result.host_allowlist else owners - _load_excludes(repo_root)
+    return sorted(here - set(result.services))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", help="Git ref before the merge/pull (default: ORIG_HEAD, MERGE_HEAD, …)")
@@ -1638,6 +1663,13 @@ def main(argv: list[str] | None = None) -> int:
         recreate = set(result.recreate)
         for svc in result.services:
             print(f"{svc}\t{MODE_RECREATE if svc in recreate else MODE_BUILD}")
+        # For the deploy log: which services keep an image with older tests in it.
+        note_file = os.environ.get("ORION_PLAN_TESTS_ONLY_FILE")
+        if note_file:
+            try:
+                Path(note_file).write_text(" ".join(tests_only_services(result, repo_root)))
+            except OSError as exc:   # a full /tmp must not stop the deploy
+                print(f"rebuild_affected_services: WARNING: no tests-only note: {exc}", file=sys.stderr)
     elif args.list_only:
         for svc in result.services:
             print(svc)

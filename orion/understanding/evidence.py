@@ -84,6 +84,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
     "prediction_surprise": _LABEL,
+    "expectation_result": _LABEL,  # one settled guess of Orion's own (orion-prediction): what I expected, and what came of it
     "experiment_result": _LABEL,
     "rest_transition": EvidenceRule("template", ("host", "from", "to")),
 }

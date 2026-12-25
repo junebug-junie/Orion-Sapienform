@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
+from orion.prime.hunger import SURPRISE_BAR_FLOOR
 from orion.schemas.integration_measure import IntegrationMeasureV1
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
@@ -730,6 +731,24 @@ LEFT JOIN curiosity_finding_bet b ON b.run_id = substr(s.correlation_id, 9)   --
 WHERE s.faculty = 'curiosity.finding' AND s.status IN ('happened', 'not_happened')   -- void is not experience
   AND s.settled_at >= %(lo)s AND s.settled_at < %(hi)s
 """, optional_table="curiosity_finding_bet", also_requires=("prediction_turn_self_bet",)),
+    # Expecting: one settled guess Orion made with their picture, available at settled_at (orion-prediction writes the row once,
+    # insert-only). The guess made without the picture is a comparison and never an event.
+    SourceQuery("expectation_result", f"""
+SELECT e.expectation_id, e.version_id, e.run_id, e.with_picture, e.claim_ids, e.item_text, e.family, e.usual, e.usual_n, e.usual_kind,
+  e.word, e.stated, e.act_id, e.orion_can_cause, e.opened_at, e.deadline, r.result, r.unknown_reason, r.seen_ref, r.surprise_nats, r.weight, r.settled_at,
+  -- One silence can answer "within 3 hours", "within 12 hours" and "a reply to my message". Its surprise is told once: by the one known first.
+  e.family = 'juniper_message' AND (EXISTS (
+    SELECT 1 FROM mind_expectation o JOIN mind_expectation_result s USING (expectation_id)
+    WHERE o.family = e.family AND o.with_picture AND o.act_id IS NULL AND o.opened_at < e.deadline AND e.opened_at < o.deadline
+      AND s.result = r.result AND s.surprise_nats >= {SURPRISE_BAR_FLOOR!r} AND (s.settled_at, o.expectation_id) < (r.settled_at, e.expectation_id))
+  OR EXISTS (
+    SELECT 1 FROM grammar_acts a WHERE a.signal_id = 'juniper_replied' AND a.actor = 'hub.outreach' AND a.opened_at < e.deadline
+      AND a.horizon_at > e.opened_at AND a.closed_at <= r.settled_at AND (a.outcome_value > 0) = (r.result = 'happened')
+      AND to_jsonb(a) ->> 'surprise_kind' = 'surprisal' AND (to_jsonb(a) ->> 'surprise_nats')::float8 >= {SURPRISE_BAR_FLOOR!r})
+  ) AS surprise_told
+FROM mind_expectation_result r JOIN mind_expectation e USING (expectation_id)
+WHERE e.with_picture AND r.settled_at >= %(lo)s AND r.settled_at < %(hi)s
+""", optional_table="mind_expectation_result", also_requires=("mind_expectation", "grammar_acts")),
     # Code-review body-change Patch 3 (#4463): one written review brief, available when the mirror row turned written
     # (updated_at; nothing updates a written row again). written_at is the ledger's own time, which a retry passes back
     # unchanged, so a mirror write that lands late would sit behind the window (review finding). Live 2026-12-09:

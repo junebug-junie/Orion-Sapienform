@@ -2,11 +2,12 @@
 
 Every POLL_SEC, one decision:
 
-1. A run is on its way: nothing. It read the world when it started, before it waited for a GPU; what arrived since starts the next.
+1. A run is on its way, and its picture is not stored yet: nothing. (One that is only guessing holds nothing up.) It read the world when it started, before it waited for a GPU; what arrived since starts the next.
 2. A message of Juniper's was stored since the last run read the world, and over WINDOW_SETTLE ago: a run for the newest one. Ten in a row are one run.
-3. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
+3. A guess of Orion's went wrong by more than the line Feeling sets, and its claim still waits for an answer: a run for that miss.
+4. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
    A message whose tries are used up counts as read here, or it would block every away run until the next message.
-4. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
+5. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
 
 "The last run read the world" is ``created_at`` of the newest version or miss (orion/understanding/record.py). A failed run
 stores neither, and a ``model_error`` miss read nothing, so that trigger is still new: it is tried again after RETRY_AFTER, MAX_ATTEMPTS times in all, then left
@@ -26,7 +27,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
-from app.understanding_store import FIRST_WINDOW, WINDOW_SETTLE, _all, record_skip
+from app.expecting_store import feeling_line, read_waiting
+from app.understanding_store import FIRST_WINDOW, WINDOW_SETTLE, _all, read_picture, record_skip
+from orion.expecting.misses import big
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.presence import PRIME_PRESENCE_KEY, parse_presence, presence_now
 from orion.schemas.resource_admission import ResourceRequirementV1
@@ -34,7 +37,7 @@ from orion.schemas.understanding import (
     UNDERSTANDING_RUN_PREFIX, UNDERSTANDING_WORKFLOW, UnderstandingMissOutcome, UnderstandingMissV1, UnderstandingRunBriefV1,
     UnderstandingTriggerKind,
 )
-from orion.understanding.record import miss_id_for, skip_id_for
+from orion.understanding.record import miss_id_for, skip_id_for, version_id_for
 from orion.understanding.sql import JUNIPER_TURNS_SQL
 
 logger = logging.getLogger("orion-durable-runs.understanding.poll")
@@ -47,16 +50,22 @@ MAX_ATTEMPTS = 3
 RETRY_AFTER = timedelta(minutes=20)
 DEADLINE = timedelta(hours=6)
 CALL_TIMEOUT_SEC = 300.0
+RESULT_WAIT = timedelta(minutes=30)  # then a miss starts its run also without its event in the timeline
 SKIPS: tuple[UnderstandingMissOutcome, ...] = ("capped", "skipped_presence_off")
 READ_NOTHING: tuple[UnderstandingMissOutcome, ...] = (*SKIPS, "model_error")
 USED_UP = ("already_ran", "gave_up")
 
 RUNS_LIKE = UNDERSTANDING_RUN_PREFIX + "%"
-IN_FLIGHT_SQL = "SELECT run_id FROM durable_admission_runs WHERE run_id LIKE %(like)s AND terminal IS NULL LIMIT 1"
+IN_FLIGHT_SQL = "SELECT run_id FROM durable_admission_runs WHERE run_id LIKE %(like)s AND terminal IS NULL"
+STORED_SQL = """
+SELECT version_id AS id FROM understanding_version WHERE version_id = ANY(%(versions)s)
+UNION ALL SELECT miss_id FROM understanding_miss WHERE miss_id = ANY(%(misses)s)
+"""
 STARTED_SQL = """
 SELECT count(*) AS day, count(*) FILTER (WHERE created_at > %(hour)s) AS hour
 FROM durable_admission_runs WHERE run_id LIKE %(like)s AND created_at > %(day)s
 """
+RESULTS_IN_TIMELINE_SQL = "SELECT event_id FROM temporal_self_event WHERE event_id = ANY(%(ids)s) AND ingested_at <= %(by)s"
 ATTEMPTS_SQL = "SELECT run_id, terminal, updated_at FROM durable_admission_runs WHERE run_id = ANY(%(ids)s)"
 MODEL_ERRORS_SQL = "SELECT miss_id FROM understanding_miss WHERE miss_id = ANY(%(ids)s) AND outcome = 'model_error'"
 READ_UP_TO_SQL = """
@@ -74,6 +83,7 @@ class Trigger:
     kind: UnderstandingTriggerKind
     ref: str
     at: datetime
+    wake_line: Optional[float] = None  # expectation_miss: the line it passed
 
 
 @dataclass
@@ -82,6 +92,31 @@ class Tick:
     decision: str  # submitted | nothing_new | in_flight | already_ran | retry_later | gave_up | duplicate | one of SKIPS
     trigger_ref: Optional[str] = None
     run_id: Optional[str] = None
+
+
+async def in_flight(conn: Any) -> Optional[str]:
+    """A run whose picture is still to come."""
+    flying = [r["run_id"] for r in await _all(conn, IN_FLIGHT_SQL, {"like": RUNS_LIKE})]
+    if not flying:
+        return None
+    stored = {r["id"] for r in await _all(conn, STORED_SQL, {"versions": [version_id_for(i) for i in flying], "misses": [miss_id_for(i) for i in flying]})}
+    return next((i for i in flying if not {version_id_for(i), miss_id_for(i)} & stored), None)
+
+
+async def miss_triggers(conn: Any, *, line: float, now: datetime) -> list[Trigger]:
+    """The guesses that went wrong by more than the line, and that a claim of the picture still has to answer for.
+
+    The chronicle writes a result into the timeline about five minutes after it settled. A run started before that could not cite it, and a
+    new claim that answers the miss would be refused as not linked to the old one. So the run waits for it, up to RESULT_WAIT."""
+    _, claims = await read_picture(conn)
+    misses, _ = await read_waiting(conn, claims, line=line, now=now)
+    found = [(m.expectation_id, datetime.fromisoformat(m.settled_at)) for m in big(misses, line)]
+    if not found:
+        return []
+    there = {r["event_id"] for r in await _all(conn, RESULTS_IN_TIMELINE_SQL, {
+        "ids": [f"expectation_result:{name}" for name, _ in found], "by": now - WINDOW_SETTLE})}
+    return [Trigger("expectation_miss", f"expectation:{name}", at, line) for name, at in found
+            if f"expectation_result:{name}" in there or now - at >= RESULT_WAIT]
 
 
 async def away_trigger(conn: Any, *, since: datetime, now: datetime) -> Optional[Trigger]:
@@ -110,7 +145,7 @@ def next_run(ids: Sequence[str], tried: Sequence[Mapping[str, Any]], *, now: dat
 
 def run_request(run_id: str, trigger: Trigger, *, now: datetime) -> DurableRunRequestV1:
     brief = UnderstandingRunBriefV1(understanding="mind.understanding", trigger_kind=trigger.kind, trigger_ref=trigger.ref,
-                                    trigger_at=trigger.at, timeout_sec=CALL_TIMEOUT_SEC)
+                                    trigger_at=trigger.at, timeout_sec=CALL_TIMEOUT_SEC, wake_line=trigger.wake_line)
     return DurableRunRequestV1(
         run_id=run_id, workflow=UNDERSTANDING_WORKFLOW,
         # Deterministic: a second submit of the same run id is the same request.
@@ -129,7 +164,7 @@ async def plan(conn: Any, trigger: Trigger, *, now: datetime) -> tuple[Optional[
     return next_run(ids, tried, now=now)
 
 
-async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Optional[str], str]:
+async def choose(conn: Any, *, now: datetime, misses: Sequence[Trigger] = ()) -> tuple[Optional[Trigger], Optional[str], str]:
     """(what a run would be for now, the run to start, why not)."""
     [row] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
     since = max((t for t in (row["version_at"], row["miss_at"]) if t), default=now - FIRST_WINDOW)
@@ -140,6 +175,10 @@ async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Option
         if why_not not in USED_UP:
             return turn, run_id, why_not
         none, since = (turn, None, why_not), turn.at
+    for miss in misses:
+        run_id, why_not = await plan(conn, miss, now=now)
+        if why_not not in USED_UP:  # its one run did not settle it: the next message or away run asks once more
+            return miss, run_id, why_not
     if away := await away_trigger(conn, since=since, now=now):
         return (away, *await plan(conn, away, now=now))
     return none
@@ -147,8 +186,10 @@ async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Option
 
 class UnderstandingPoller:
     def __init__(self, pool: Any, redis_getter: Callable[[], Any], submit: Callable[[DurableRunRequestV1], Awaitable[Any]], *,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
-        self.pool, self.redis_getter, self.submit, self.now = pool, redis_getter, submit, now
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc), expecting: bool = True) -> None:
+        self.pool, self.redis_getter, self.submit, self.now, self.expecting = pool, redis_getter, submit, now, expecting
+        self.wake_line: Optional[float] = None  # the last one used
+        self.misses_error: Optional[str] = None
         self.last: Optional[Tick] = None
         self.last_error: Optional[str] = None
 
@@ -160,9 +201,11 @@ class UnderstandingPoller:
             return self.last
 
         async with self.pool.connection() as conn:
-            if flying := await _all(conn, IN_FLIGHT_SQL, {"like": RUNS_LIKE}):
-                return end("in_flight", run_id=flying[0]["run_id"])
-            trigger, run_id, why_not = await choose(conn, now=now)
+            if flying := await in_flight(conn):
+                return end("in_flight", run_id=flying)
+        misses = await self._misses(now)
+        async with self.pool.connection() as conn:
+            trigger, run_id, why_not = await choose(conn, now=now, misses=misses)
             [started] = await _all(conn, STARTED_SQL, {"like": RUNS_LIKE, "hour": now - timedelta(hours=1), "day": now - timedelta(days=1)})
         if trigger is None or run_id is None:
             return end(why_not, trigger)
@@ -183,6 +226,21 @@ class UnderstandingPoller:
         logger.info("understanding_run_submitted %s", json.dumps(vars(tick)))
         return tick
 
+    async def _misses(self, now: datetime) -> list[Trigger]:
+        """On a connection of its own. Misses that cannot be read start no run, and never stop the runs a message starts."""
+        if not self.expecting:
+            return []
+        try:
+            self.wake_line = await feeling_line(lambda key: self.redis_getter().get(key))
+            async with self.pool.connection() as conn:
+                found = await miss_triggers(conn, line=self.wake_line, now=now)
+        except Exception as exc:  # noqa: BLE001
+            self.misses_error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("understanding_misses_unread err=%s", self.misses_error)
+            return []
+        self.misses_error = None
+        return found
+
     async def _skip(self, outcome: UnderstandingMissOutcome, trigger: Trigger, detail: str, now: datetime) -> None:
         miss = UnderstandingMissV1(miss_id=skip_id_for(outcome, trigger.ref), created_at=now, trigger_kind=trigger.kind,
                                    trigger_ref=trigger.ref, outcome=outcome, detail=detail)
@@ -202,4 +260,5 @@ class UnderstandingPoller:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"last_tick": vars(self.last) if self.last else None, "last_error": self.last_error}
+        return {"last_tick": vars(self.last) if self.last else None, "last_error": self.last_error,
+                "wake_line": self.wake_line, "misses_error": self.misses_error}

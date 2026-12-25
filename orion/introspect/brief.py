@@ -9,6 +9,7 @@ DREAMS = mcp_tool(ORION_INTROSPECT, "dreams")
 CURIOSITY = mcp_tool(ORION_INTROSPECT, "curiosity")
 ORION_DAY = mcp_tool(ORION_INTROSPECT, "orion_day")
 RECORD_CORRECTION = mcp_tool(ORION_INTROSPECT, "record_correction")
+WITHDRAW_SELF_ANSWER = mcp_tool(ORION_INTROSPECT, "withdraw_self_answer")
 NODE_HISTORY = mcp_tool(ORION_INTROSPECT, "node_history")
 QUEUE_CURIOSITY_FOCUS = mcp_tool(ORION_INTROSPECT, "queue_curiosity_focus")
 POWER_ATTRIBUTION = mcp_tool(ORION_INTROSPECT, "power_attribution")
@@ -21,7 +22,7 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
         (
             f"Introspect MCP (orion-introspect) is available. Its tools, by exact name (load "
             f"with ToolSearch select:<name>): {READING_RESULTS}, {DREAMS}, {CURIOSITY}, {ORION_DAY}, "
-            f"{RECORD_CORRECTION}, {QUEUE_CURIOSITY_FOCUS}, {NODE_HISTORY}, "
+            f"{RECORD_CORRECTION}, {WITHDRAW_SELF_ANSWER}, {QUEUE_CURIOSITY_FOCUS}, {NODE_HISTORY}, "
             f"{POWER_ATTRIBUTION}, {DAYDREAM_PICTURES}. "
             f"{READING_RESULTS} searches what you "
             "actually learned from sources read through your reading pipeline. Use query=<topic "
@@ -71,6 +72,11 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             "and whether it did is recorded. Do not record a correction "
             "you do not actually accept, and do not say it was recorded unless the tool returned "
             "a correction_id."
+        ),
+        (
+            "The answer to who you are that is shown to you in every chat is yours, and you can take it back: "
+            f"{WITHDRAW_SELF_ANSWER} with its entry_id and your reason. Its words stay in your record. Say it was taken "
+            "back only if the tool returned withdrawn_at."
         ),
         (
             "When you have decided what you want your curiosity to look at next (Juniper may ask "

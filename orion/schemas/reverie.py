@@ -317,14 +317,15 @@ class ResonanceAlertV1(BaseModel):
 # history in substrate_reverie_* still parses.
 
 ReverieSeedKind = Literal[
-    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "agenda_thread"
 ]
 # Patch 1: absence / lost_bet / far_memory. Patch 2: rehearse / body_change / contradiction.
+# agenda_thread (mind design step 5): an open thread of Prime's agenda. Read only with ORION_REVERIE_AGENDA_THREADS_ENABLED.
 REVERIE_SEED_KINDS: tuple[str, ...] = (
-    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "agenda_thread"
 )
 # Where an accepted question is offered. Focus slot (investigate line) vs self-question pool (self-inquiry).
-FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse"})
+FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse", "agenda_thread"})
 SELF_QUESTION_SEED_KINDS: frozenset[str] = frozenset({"body_change", "contradiction"})
 
 MAX_REVERIE_QUESTION_CHARS = 300
@@ -353,7 +354,7 @@ class ReverieSeedV1(BaseModel):
     stored row or an immutable git object: ``vision_percept_expectation:<expectation_id>``,
     ``self_bet_bin:<faculty>:<lo>-<hi>``, ``episode_memory:<id>`` / ``stance:<id>`` / ``person_fact:<id>``,
     ``promise:<act_id>``, ``chat_turn:<correlation_id>``, ``commit:<sha>`` / ``path:<repo-relative>``,
-    ``self_definition:<entry_id>``. Body-change refs are SHA + paths only; reverie never reads the body atlas.
+    ``self_definition:<entry_id>``, ``thread:<thread_id>`` (Prime's agenda, orion/schemas/agenda.py). Body-change refs are SHA + paths only; reverie never reads the body atlas.
     """
 
     model_config = ConfigDict(extra="forbid")

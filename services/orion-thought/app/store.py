@@ -639,7 +639,7 @@ def load_latest_self_study_reflection(
         from orion.cognition.compactor.truncate import truncate_at_word_boundary
 
         params: dict[str, Any] = {"produced_by": SELF_STUDY_PRODUCED_BY}
-        where_sql = "produced_by = :produced_by AND content <> ''"
+        where_sql = "produced_by = :produced_by AND content <> '' AND withdrawn_at IS NULL"
         if max_age_sec is not None:
             # Same now() - make_interval() freshness idiom load_latest_
             # reverie_interpretation already uses.
@@ -1555,6 +1555,13 @@ def load_rehearse_last_turn() -> dict[str, Any] | None:
 
     rows = _rows(REHEARSE_LAST_TURN_SQL)
     return rows[0] if rows else None
+
+
+def load_thread_words(refs: list[str]) -> dict[str, str]:
+    """What the stored events an agenda thread names say, by event id. An event with no words is left out."""
+    from .reverie_seeds import THREAD_WORDS_SQL
+
+    return {str(r["event_id"]): str(r["label"]) for r in _rows(THREAD_WORDS_SQL, {"refs": refs}) if r["label"]}
 
 
 def load_contradiction_definition() -> dict[str, Any] | None:

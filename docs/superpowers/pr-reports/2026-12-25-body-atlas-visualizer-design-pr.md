@@ -28,11 +28,11 @@ Temporal Self weeks, months, and body-change arcs were parked, not finished. Iss
 
 ## What this changes
 
-A reader can see how a later voyage would work: which ids stay stable, what a lens is, where the page would live, and what the first code patch should be. Nothing on the running system changes.
+A reader can see how a later voyage would work: which ids stay stable, what a lens is, where the page would live, and what the first code patch should be. The open-columns list now names two self-answer withdrawal columns Orion already reads. Nothing on the running system changes.
 
 ## What this does not do
 
-It does not draw the body. It does not add a Hub page, a cache, or a dig command. It does not open the recall partition. It does not merge or deploy.
+It does not draw the body. It does not add a Hub page, a cache, or a dig command. It does not open the recall partition. It does not merge or deploy. The open-columns listing does not grant a new live read; the grant file already said Orion reads `self_concept_history` whole.
 
 ## Summary
 

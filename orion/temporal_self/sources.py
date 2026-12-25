@@ -2259,6 +2259,26 @@ def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
                   subject_ref=None, label=label, payload=payload)
 
 
+# --------------------------------------------------------------------------- the standing picture (Understanding Step 1b)
+
+
+def understanding_version(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One new version of Orion's standing picture, as counts. Never a claim's words: every reader of events sees this one,
+    also a Prime thought the picture was held back from. Time: when the run read the events. Available when it was stored
+    (AVAILABLE_AT_KINDS): the run waits for a model seat in between. A row stored before that time was kept is not read."""
+    from orion.understanding.picture import version_label
+
+    version_id, claims = row.get("version_id"), int(row.get("claims") or 0)
+    if not version_id or claims < 1 or row.get("available_at") is None:
+        return None
+    before, dropped = int(row.get("claims_before") or 0), int(row.get("dropped") or 0)
+    return _event(kind="understanding_version", table="understanding_version", ref=version_id, at=row.get("created_at"),
+                  tz_name=tz_name, subject_ref=None,
+                  label=version_label(claims=claims, claims_before=before, dropped=dropped, first=row.get("parent_version_id") is None),
+                  payload={"available_at": _iso(row.get("available_at")), "version_id": version_id, "claims": claims,
+                           "claims_before": before, "dropped": dropped, "trigger_kind": row.get("trigger_kind")})
+
+
 # --------------------------------------------------------------------------- the body car (Phase 4)
 #
 # docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3. Rows come from the two tables
@@ -2696,6 +2716,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "expectation_result": expectation_result,
+    "understanding_version": understanding_version,
 }
 
 
@@ -2712,13 +2733,15 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result"})
+                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                   "understanding_version"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure", "personality_choice", "mind_expectation_result"})
+                                    "integration_measure", "personality_choice", "mind_expectation_result",
+                                    "understanding_version"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

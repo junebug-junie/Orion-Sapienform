@@ -263,10 +263,12 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A review brief (code-review body-change Patch 3) is ordered by when its SQL mirror row turned written: a retried
 # run passes the ledger's first written_at back, so the mirror can land after it.
 # A finding is ordered by when its agenda item was first stored: it can wait on the list for as long as Prime is off.
+# A version of the standing picture is dated when its run read the events, and stored after its wait for a model seat.
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
                                 "embodied_action", "embodied_body_event", "embodied_roam",
-                                "body_change_review", "exploration_finding", "integration_measure", "choice_sitting"})
+                                "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
+                                "understanding_version"})
 
 
 def event_available_at(e: TemporalSelfEventV1) -> datetime:

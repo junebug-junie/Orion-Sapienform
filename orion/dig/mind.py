@@ -178,6 +178,9 @@ def mind_now(rows: Rows, get: Optional[Get] = None) -> tuple[list[str], dict[str
             lines.append(_cut(f"look Prime asked for: {k['why']} (from {k['start']}): {k['became']}" + (f", {k['reason']}" if k["reason"] else "")))
         if len(v["looks"]) > LOOKS_SHOWN:
             lines.append(f"and {len(v['looks']) - LOOKS_SHOWN} more looks in the file.")
+        for w in v.get("work", [])[:LOOKS_SHOWN]:
+            why = w["reason"] or w["waits_for"]
+            lines.append(_cut(f"{w['kind']} Prime asked for: {w['question']}: {w['became']}" + (f", {why}" if why else "") + (f": {w['says']}" if w["says"] else "")))
         if v["refused"]:
             lines.append(f"{len(v['refused'])} answer(s) were refused; the file says why.")
         if v["dropped"]:

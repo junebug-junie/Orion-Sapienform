@@ -194,7 +194,8 @@ channels:
   - name: "orion:cortex:exec:request:background"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here.
+    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here, and for
+    # skills.exploration.commission_work.v1 (issue #5159, step 7b; off by default).
     producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true

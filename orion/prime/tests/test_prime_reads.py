@@ -32,12 +32,16 @@ INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_fo
           "woke_thread", "run_now", "decide"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
                    "needs", "sitting_line", "attention_schema", "processes", "told_juniper"}
+# The standing picture is not a line of possible_inputs: its switch alone shows nothing while the attention test is open, and which
+# thought it was held back from is blind. orion-mind lists both of its headers for every thought it was offered to
+# (services/orion-mind/tests/test_prime_picture.py).
+LISTED_BY_THE_RUNTIME = {"picture", "picture_offered"}
 
 
 def test_a_new_frame_input_must_be_placed():
     """A new input either opens a section (then add it to possible_inputs, or a section that comes and goes would stop the test)
     or is only words inside one."""
-    assert {f.name for f in fields(FrameInputs)} == INSIDE | OPENS_A_SECTION
+    assert {f.name for f in fields(FrameInputs)} == INSIDE | OPENS_A_SECTION | LISTED_BY_THE_RUNTIME
 
 
 def test_every_section_is_named_once_and_a_name_holds_no_words_of_its_content():

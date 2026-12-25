@@ -53,7 +53,7 @@ None. Documents only.
 - `docs/superpowers/specs/2026-12-24-living-memory-design.md`: the design
 - `docs/superpowers/specs/assets/2026-12-24-living-memory-storyboard.html`: the storyboard
 - `docs/superpowers/pr-reports/2026-12-24-living-memory-design-pr.md`: this report
-- `orion/sentience_striving_program/instruments.yaml`: one overdue review, not part of the design. Its 90-day limit passed on 2026-12-25 and failed the static gates on every open pull request. The claim was checked again before the date was changed.
+- `tests/test_attention_world_first_field_frame.py`: one test, not part of the design. It holds the attention finding below in place.
 
 ## Schema / bus / API changes
 
@@ -68,6 +68,7 @@ None.
 ```text
 tests/test_no_personal_terms.py, with the new files staged: 7 passed
 orion/sentience_striving_program/tests: passed
+tests/test_attention_world_first_field_frame.py and tests/test_no_personal_terms.py: 22 passed
 tests/test_attention_candidate_society_of_mind.py, tests/test_attention_field_selectors.py: passed
 scripts/check_sentience_instruments.py --static-only: exit 0
 Live frames, for the overdue review: 137,480 of 137,480 same-target pairs over 6 h had novelty equal to the pressure change.
@@ -102,10 +103,13 @@ No separate code review was run, because there is no code. Found while checking 
 - Finding (Orion, round 2): `moved` marks rested on a measurement nobody has made, reach was a fourth decay clock, recall's list had no join to a use, and naming could be matched in prose.
   - Fix: `moved` is out, reach replaces recall's 30-day term, the list, output and owner are named, and only whole ids in a field count.
   - Evidence: the design, "What makes a mark evidence" and "One clock, and where it applies"
+- Finding (Orion, round 3): chat cannot name a memory today, thinning could have meant more forgetting than now, and the attention finding rested on wording.
+  - Fix: build 1 adds the field, a memory with no mark follows today's curve exactly, and a test checks the attention finding by id.
+  - Evidence: the design, "One clock, and where it applies" and "How many marks to expect"; `test_a_real_novelty_jump_never_picks_the_winner` fails when novelty targets are let in
 
 ## The overdue attention review: query and terms
 
-`rpt_lamme_recurrence` changed in this PR only because its review date had failed the static gates everywhere. PRs #5898 and #5909 carry the same words, so whichever merges first settles it.
+The review note on `rpt_lamme_recurrence` was written in this PR and reached main with PR #5898, so this PR no longer changes `instruments.yaml`. What is left here is the evidence and a test.
 
 **Picked** means: the target is in the frame's `dominant_targets` and its reason text says the novelty scorer produced it. The control column shows the same text is found in every frame, among the targets that were seen and not attended. So the zero is not a text that never matches. The code agrees: `_build_world_first_frame` in `orion/attention/field_attention/builder.py` puts novelty targets only in `suppressed_targets`.
 
@@ -119,6 +123,8 @@ FROM substrate_attention_frames;
 -- (the table keeps 72 h, so the first reading was 57,820 with a winner)
 ```
 
+Checked again by id, with no reason text: over 6 h the novelty scorer produced 14 targets, and over 72 h the winners were 11 targets. None is in both lists.
+
 ## Restart required
 
 ```text
@@ -127,9 +133,6 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: low
-- Concern: PRs #5897 and #5915 change only the date of the attention review. If one merges first, the finding could be lost in the conflict.
-- Mitigation: the version with the note is the one to keep. Making "never picks a winner" a checked claim is not done here.
 - Severity: medium
 - Concern: almost nothing on record shows an old memory being used, so paths may grow slowly and creatures could all starve.
 - Mitigation: creatures come last, after the first build has real counts.

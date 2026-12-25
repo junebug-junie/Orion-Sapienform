@@ -90,11 +90,14 @@ Recall already lowers old memories: `RECENCY_HALF_LIFE_DAYS = 30`, up to 1 point
 
 - The fit bar comes first and looks only at how well the memory fits the words. Reach is not part of it. So a faded memory that fits still clears the bar, and fading can cost it at most what age costs today.
 - A path can bring in a memory as an extra candidate, as shared names do now. It must clear the same bar.
+- **At launch every memory holds exactly today's recency value.** A memory with no mark follows today's 30-day curve and nothing faster, so with zero marks recall orders things as it does now. A mark restarts the curve. Marks and holds can only slow fading. Thinning faster than that curve is a later choice, made from real marks and with Juniper's yes.
+- Paths thin on their own, apart from memories. A path that thins to nothing leaves recall as it is today.
+- "The fit bar" is `fit < min_fit` in `rank()`, where fit is the reranker's reading of the message against the memory's text. Age is not in it. When the reranker is down, the exact-word fallback runs with no fit score and no recency (96 of 9,797 recalls in 28 days). Reach, paths and body do not apply there. Those recalls can still make marks, and the mark's list says it ran degraded.
 - `half_life_days` on memories stays unread. The 18 to 72 hour clocks in `fusion.py` belong to chat fragments. Lived memories are added after that step.
 
 ### How many marks to expect
 
-The offers above allow at most 535 marks on old memories in 28 days of chat. If chat names 4% of them, as it does with the day's items, that is about 20 a month. Nothing in build 1 changes what Orion is offered, so recording may simply show that old memories go unused. That is a real answer: under 100 marks on old memories after 8 weeks, paths do not steer and the problem is what recall offers, not how it is ordered.
+The offers above allow at most 535 marks on old memories in 28 days of chat. **Chat has no way to name a memory today.** All 279 of its stored uses are arcs of the day, spread to items by code. Build 1 adds the field, so its first real number is how often chat names a memory at all. As a rough guide only: 4% of the day's items shown to chat ended up used (279 of 6,920), and at that rate it would be about 20 a month. Reaching 100 in 8 weeks needs about 9%. Nothing in build 1 changes what Orion is offered, so recording may simply show that old memories go unused. That is a real answer: under 100 marks on old memories after 8 weeks, paths do not steer. The next thing to look at is what recall offers and whether the field gets filled, not the order. If it stays at zero, paths and marks are removed and only the score record is kept, because that is useful alone. A 20-reply read by hand at week 2 tells "used it and did not name it" from "did not use it".
 
 ### Whose marks
 
@@ -109,7 +112,7 @@ Uses are uneven. In 28 days the direct cites were: Prime 427, painting 179, fiel
 
 The test: on the same candidates, body match against today's order and against memories picked from the same date and hour. It stays only if the memory a reply went on to use lands in the served lines at least 2 points more often than with both, with the 95% interval above zero.
 
-The four channels vary on every day read. Lanes that are always zero (`experiment`, `kev`, `world`) or come and go (`metacog`) are not used. A reading with one of the four missing makes no stamp. The stamp uses the raw heat level, not the heat price, so it does not wait for the overdue heat refit.
+The four channels vary on every day read. Lanes that are always zero (`experiment`, `kev`, `world`) or come and go (`metacog`) are not used. A reading with one of the four missing makes no stamp. The stamp is a pointer to one existing row, `physiology_state.tick_id`. Its `constraints` list holds all four (`heat`, `lane:chat`, `lane:agent`, `lane:fast`), and Orion can read that table. The stamp uses the raw heat level, not the heat price, so it does not wait for the overdue heat refit.
 
 ### By night
 
@@ -224,9 +227,11 @@ For this design:
 
 For build 1, before it steers anything:
 
-- Marks and paths can be rebuilt from stored use, and give the same result twice.
+- Marks and paths can be rebuilt from the lists and cites recorded since build 1 started, and give the same result twice. This is not a replay of older use. There is none to replay.
+- Path thickness is built on the first 5 weeks and tested on the last 3, which it has not seen.
 - Recall's stored trace shows, per memory, why it ranked where it did.
 - Eight weeks of marks, split by part, with a result on later chats, for or against.
+- With zero marks, the order of every recall is the same as today's.
 - Holding something keeps its reach through a night of thinning.
 
 ## Recommended next patch

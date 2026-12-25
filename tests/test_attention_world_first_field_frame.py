@@ -135,6 +135,23 @@ def test_host_and_capability_novelty_is_observed_not_attended() -> None:
     assert [t.target_id for t in second.suppressed_targets].count(EVENT_BODY) == 1
 
 
+def test_a_real_novelty_jump_never_picks_the_winner() -> None:
+    """instruments.yaml rpt_lamme_recurrence says this novelty is recorded and does not choose.
+    Checked by id, not by reason text: only a candidate can be attended, however big the jump."""
+    def at(load: float, tick: str, previous=None):
+        field = _field(tick)
+        field.node_vectors["node:athena"] = {"cortex_exec_step_load": load}
+        return build_attention_frame(
+            field=field, policy=POLICY, prediction_error_baselines={}, previous_frame=previous,
+            now=NOW, world_first_candidates=[_node(EVENT_BODY, 0.95)],
+        )
+
+    second = at(1.0, "t2", previous=at(0.0, "t1"))
+    seen = {t.target_id: t for t in second.suppressed_targets}
+    assert seen["node:athena"].novelty_score > 0.0  # the jump was measured
+    assert [t.target_id for t in second.dominant_targets] == [EVENT_BODY]
+
+
 def test_goal_provenance_names_an_attended_world_winner() -> None:
     """Decision 1 (2026-11-08): a world winner may emit a goal. It outranks a
     body node here on its own-week percentile, so it names the goal."""

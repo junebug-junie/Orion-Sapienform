@@ -2613,6 +2613,47 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expe
 
 **Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
 
+### Reading Self (step 9b)
+
+Switch: `UNDERSTANDING_READS_SELF_ENABLED` (ships off, until the first "Who am I now?" story is accepted). On, the model that writes the picture is also shown Orion's own words, whole: the current answer to "Who am I now?" (`self:definition`, the same row chat reads, and only when it was told as a story: the sitting that wrote it has `story_refs`, PR #5941), up to 5 wants that were not dropped, and `page:juniper`. Code: `orion/understanding/self_context.py`.
+
+- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them (or all its words, when it has fewer), in its text, `expects` or `ends_when`, is refused as `from_self`. It passes when somebody else wrote those words in a chat turn it cites, or when it cites the want where Orion spoke them. Orion's own replies, thoughts, reveries and letters can repeat the words, so they excuse no copy. A want excuses one because the story names what Orion took on: without that, a claim about a want would be refused for using its words. So an echo inside a want, or inside a message that quotes Orion, still passes. A name that those words have and the cited events do not is refused too (`unsaid_name`); it is known by its capital letter, so one that both texts have only at the start of a sentence is missed. Understanding never writes Self.
+- **A claim leaves only when an event shows why.** With the words shown, `resolved` or `contradicted` must name a stored event that the claim did not rest on already, or be Orion's answer to a guess that went wrong. The event may also stand on the claim that replaces it. Else the drop is refused (`no_event`) and the claim stands. The event ids are kept with the drop (`dropped_claims[].event_ids`). Code sees that there is such an event, not that it proves the drop. With the switch off a drop needs only its reason, as before.
+- **The words are not saved with the run.** The saved prompt has a place where they go, and the run keeps the row ids; the words are read again by id when the model is asked and when its answer is checked. An answer that Orion took back while the run waited is not shown: the model gets the plain prompt, and the run says `taken_back`. (Saved state is kept for good while `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE=dry_run`, and Orion can take an answer back.) The model's own reply is saved, with whatever it copied. The full prompt travels to the model over the bus, like every prompt.
+- **No answer, no section.** Without a current answer, or when it cannot be read, the prompt is exactly the old one. A page or wants that cannot be read are left out and named.
+- **What a run was shown:** its last event, `detail.self_shown` (row ids, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `before_the_story`, `unread`, `taken_back`, `no_reply` when every call failed, or `not_asked` when there was nothing to ask the model). Each read may take 5 seconds, then it counts as unread. Never the words. It stays in `substrate_durable_run_state.detail` after the checkpoints are gone, beside the `version_id`.
+
+**When to turn it off again.** Whoever turns it on opens a dated ticket for it and reads the query below twice: just before the switch, and after the first 20 pictures made with the words, about five days. Each line covers the newest 20 runs of its kind, so the runs just before the switch are what the new ones are held against. A run that ended every claim stored no picture and counts too. A collapse counts once, however many alerts it sent. "With the words" is a run where they were really shown.
+
+1. Look closer when `not_returned` (a claim left out without a word), as a share of `standing_before`, is more than twice as high with the words, or when there are at least two more collapses.
+2. Looking closer is `scripts/analysis/compare_understanding_with_self.py --turns 24 --out <private file>`: the same moments asked without the words, without them again, and with them. The switch goes off when the try with the words loses more standing claims than both others, by more than those two differ from each other. Else the turnover is the picture's own, and the switch stays.
+
+So the live count alone never turns it off: on 2026-12-25, with the switch off, it was already 10 of 86 claims, and 2 of 10 pictures had collapsed. (Orion found that the first rule, a fixed 15 of 100 or two alerts, was met before anything was switched on.)
+
+```sql
+WITH runs AS (
+  SELECT DISTINCT ON (id) coalesce(detail->>'version_id', detail->>'miss_id') AS id, coalesce(detail->>'self_shown', '') <> '' AS with_self
+  FROM substrate_durable_run_state
+  WHERE workflow = 'mind.understanding' AND coalesce(detail->>'version_id', detail->>'miss_id') IS NOT NULL
+  ORDER BY id, generated_at DESC),
+ended AS (
+  SELECT version_id AS id, created_at, claims_before, dropped_claims FROM understanding_version
+  UNION ALL  -- a run that ended every claim stored no picture
+  SELECT miss_id, created_at, claims_before, dropped_claims FROM understanding_miss
+  WHERE outcome NOT IN ('capped', 'skipped_presence_off')),
+seen AS (
+  SELECT r.with_self, e.claims_before AS n, row_number() OVER (PARTITION BY r.with_self ORDER BY e.created_at DESC) AS newest,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE d->>'reason' = 'not_returned') AS not_returned,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE d->>'reason' IN ('resolved', 'contradicted')) AS by_model,
+         (SELECT count(*) FROM jsonb_array_elements(e.dropped_claims) d WHERE coalesce(d->>'merged', '') IN ('', 'false')) AS lost
+  FROM ended e JOIN runs r USING (id))
+SELECT with_self, count(*) AS runs, sum(n) AS standing_before, sum(not_returned) AS not_returned,
+       sum(by_model) AS ended_by_the_model, count(*) FILTER (WHERE n >= 3 AND lost >= 0.5 * n) AS collapsed
+FROM seen WHERE newest <= 20 GROUP BY 1
+```
+
+**A guard that has not fired.** `from_self`, `unsaid_name` and `no_event` can only fire on a picture made with the words, so `/understanding/health` shows 0 for them while the switch is off. `compare_understanding_with_self.py --standing` runs the first two over every claim that is stored, without a model. On 2026-12-25, over 33 claims: `from_self` 0, `unsaid_name` 0. Those claims were held against the answers of their time, which are all from before the story, so read it again once a story stands. `no_event` has no such count: the 9 claims the model had ended until then were stored without an event, because nothing asked for one (3 of the 9 reasons name one in passing). After the switch, a drop without an event can still be right: the event may stand on the claim that replaces it, or the drop answers a guess that went wrong.
+
 **Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
 
 What the grader said of the claims that cite a finding. `orion_readonly`, Orion's own read role, can run it: no operator is needed. `named`: a cited finding holds a name made from an id. `only_findings`: the claim cites nothing else, so the verdict is about the finding's sentence alone. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the words of a finding again, so they can differ from what the writer read. A verdict says whether the claim goes further than the cited words, not whether the finding is right.

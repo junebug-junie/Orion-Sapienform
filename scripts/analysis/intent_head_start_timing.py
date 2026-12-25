@@ -87,7 +87,8 @@ def text(found: dict[str, dict[str, Any]], days: int) -> str:
 
 def read(sql: str) -> list[dict[str, Any]]:
     try:
-        return json.loads(check_self_now_gate._read(" ".join(sql.split())))
+        # As text: over the login of Orion's turn a json value comes back as a Python list, and str() of that is no JSON.
+        return json.loads(check_self_now_gate._read(f"SELECT ({' '.join(sql.split())})::text"))
     except Exception as exc:  # noqa: BLE001 -- the caller says that it could not read
         raise RuntimeError((str(exc).strip() or type(exc).__name__).splitlines()[0]) from exc
 

@@ -240,7 +240,8 @@ def hunger_text(days: Sequence[Mapping[str, Any]]) -> str:
 def _json(sql: str) -> list[dict[str, Any]]:
     """As orion_readonly: Orion can run the same."""
     try:
-        return json.loads(check_self_now_gate._read(" ".join(sql.split())))
+        # As text: over the login of Orion's turn a json value comes back as a Python list, and str() of that is no JSON.
+        return json.loads(check_self_now_gate._read(f"SELECT ({' '.join(sql.split())})::text"))
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(f"UNKNOWN: could not be read: {(str(exc).strip() or type(exc).__name__).splitlines()[0]}") from exc
 

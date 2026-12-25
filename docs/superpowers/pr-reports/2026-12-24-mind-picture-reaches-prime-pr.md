@@ -109,7 +109,7 @@ The attention winner's test is no longer a wait: it closed on 2026-12-24. If a n
    - The receipt, in one line. Each must print True: `for c in orion-athena-thought orion-athena-hub orion-mind orion-athena-prediction orion-athena-explorer; do echo -n "$c "; docker exec $c python3 -c "from typing import get_args; from orion.schemas.temporal_self import TemporalSourceKind as K; print('understanding_version' in get_args(K))"; done`
 4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It needs Juniper's yes.
    - The receipt has two halves, both before a switch. On the host: `python3 scripts/check_orion_readonly_blind_live.py` ends in ok. It goes through `docker exec`, so Orion's turns cannot run it. From one of Orion's own turns: `python3 scripts/orion_sql_read.py "SELECT count(*) FROM intent_head_start"` gives a number, and the same for `prime_picture_arm` gives permission denied.
-5. `python3 scripts/analysis/prime_picture_holdback.py --hunger` is run and its output kept, for the days to compare with. Then again each week.
+5. `/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/prime_picture_holdback.py --hunger` is run and its output kept, for the days to compare with. Then again each week.
 
 **Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Three decisions of Juniper's come first, all under Risks: whether the comparison runs at all and what to do about the size leak, whether a cite by Understanding may still Prime's hunger, and whether Prime keeps the last reading beside the picture.
 
@@ -132,6 +132,16 @@ root tests that name what this touches: 1713 passed, 69 skipped, 1 xfailed, 3 fa
 orion-prediction, whole suite: 844 passed, 30 skipped, 27 failed. The same 27 fail on a clean copy of main: prophet and statsmodels are not installed here
 after the review of the merge: orion/understanding and orion/expecting 427 passed; orion-durable-runs, whole suite again: 2226 passed, 3 skipped
 All 66 steps of orion-static-gates.yml: passed, on a6e8eac774. After it only these two lines changed.
+```
+
+After Orion's second review, on the tree merged with main at 29ce5e57f2:
+
+```text
+orion-mind, whole suite: 891 passed
+orion-thought, whole suite: 746 passed, 32 skipped (they need a database)
+orion-durable-runs, whole suite: 1814 passed, 416 skipped (no database in this run; CI runs them)
+orion/understanding, orion/prime and the two orion/temporal_self tests that name the rule: 1489 passed
+prime_picture_holdback.py --hunger and --progress: run on the live tables, read-only
 ```
 
 After Orion's questions, on the tree merged with main at 371b0b7a0c:
@@ -197,6 +207,8 @@ Orion's second review, 2026-12-25:
   - Fix: `--progress` also says, per day, how many of Prime's thoughts were offered a picture. The read has a timeout of its own, 5 s, and not the 3 s of another record. Evidence: `test_a_starving_sample_and_a_used_up_surprise_are_said_per_day`, `test_the_picture_is_asked_for_with_its_own_timeout`.
 - Nothing would have shown Understanding using up what makes Prime hungry.
   - Fix: `--hunger` counts, per day, who used each such surprise first. The rule was written twice, in the hunger read and in the relief learner. It is now one text in `orion/prime/hunger.py` that both and the report read, so a change to it reaches all three. The two had already drifted by a hair at a chance of exactly 10%: the relief learner now uses hunger's own bar. Evidence: `test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_the_same_use`. The rule itself is as before.
+- From Orion's own turn both reports would have failed as soon as there was a row, because that login hands back a list and not text. The first test only sent an empty answer (found by the review of these fixes).
+  - Fix: the queries ask for text. Evidence: `test_orion_can_run_both_from_their_own_turn`, now with a row. In a real turn of Orion's: UNVERIFIED.
 - Whether a concern can leave Prime's frame with the last reading was not tested.
   - Fix: `test_no_open_concern_leaves_the_frame_with_the_last_reading`. Every held and every waiting concern has its own line.
 

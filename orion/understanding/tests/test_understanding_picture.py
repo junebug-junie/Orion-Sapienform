@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -183,9 +184,23 @@ def test_the_progress_count_names_the_concerns_the_picture_showed():
 def test_orion_can_run_both_from_their_own_turn(monkeypatch, name):
     """Their turns may not `docker exec` into the database, so the read goes over the login the turn carries."""
     m = script(name)
-    asked = []
+    asked, found = [], [{"day": "2026-12-25", "n": 1}]
+
+    class Login:
+        """psycopg2: a json value comes back as Python, a text value as text."""
+
+        def cursor(self): return self
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def close(self): pass
+        def execute(self, sql): self.sql = sql
+        def fetchone(self):
+            return ("orion_readonly",) if "current_user" in self.sql else (json.dumps(found) if self.sql.endswith("::text") else found,)
+
     monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly@db/x")
-    monkeypatch.setattr(m.check_self_now_gate, "_read_over_dsn", lambda sql, dsn: asked.append(dsn) or "[]")
+    monkeypatch.setattr("orion.db_readonly.open_readonly_connection", lambda dsn, **k: asked.append(dsn) or Login())
     monkeypatch.setattr(m.check_self_now_gate.subprocess, "run", lambda *a, **k: pytest.fail("went through docker"))
-    m.read_progress() if name == "prime_picture_holdback" else m.read(m.TURNS_SQL.format(days=7))
-    assert asked == ["postgresql://orion_readonly@db/x"]
+    sqls = [m.OFFERED_SQL.format(header="x", days=7), m.hunger_sql(7), m.PROGRESS_SQL.format(header="x")] if name == "prime_picture_holdback" else [
+        m.TURNS_SQL.format(days=7)]
+    assert [(m._json if name == "prime_picture_holdback" else m.read)(sql) for sql in sqls] == [found] * len(sqls)
+    assert asked == ["postgresql://orion_readonly@db/x"] * len(sqls)

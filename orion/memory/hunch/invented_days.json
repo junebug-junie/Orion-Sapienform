@@ -1,0 +1,669 @@
+{
+ "note": "Invented text, written for this trial on 2026-12-25. No real chat, person or place.",
+ "stories": [
+  {
+   "id": "s01",
+   "thread": [
+    "The oven thermometer reads forty degrees low, so I have been burning everything.",
+    "I bought a second thermometer and it agrees with the oven dial, not the first one.",
+    "Threw out the old thermometer. Bread came out golden."
+   ],
+   "back": "Well, turns out I had been trusting the wrong witness the whole time.",
+   "echo": "The bathroom scale says I gained nine pounds overnight. The gym one says nothing changed."
+  },
+  {
+   "id": "s02",
+   "thread": [
+    "The neighbour's drain is sending water under our fence.",
+    "He says the water was always there. I started taking dated photos.",
+    "Showed him three weeks of photos and he agreed to split the cost of a new pipe."
+   ],
+   "back": "He actually came over with a cheque today, no argument at all.",
+   "echo": "The landlord swears the heating has been fine all month. I might start writing down the temperature each night."
+  },
+  {
+   "id": "s03",
+   "thread": [
+    "I signed up for the pottery class even though I am scared of being bad at it.",
+    "First bowl collapsed. The teacher clapped.",
+    "Third week and I kept one. It leaks."
+   ],
+   "back": "I put flowers in that wobbly thing anyway, dry ones.",
+   "echo": "Choir practice was awful, I cracked on the high note, and somehow I want to go back."
+  },
+  {
+   "id": "s04",
+   "thread": [
+    "The ferry timetable changed and nobody told the island.",
+    "People missed two boats before someone taped a note to the shelter.",
+    "I am writing a small page that shows the real times."
+   ],
+   "back": "Forty people used my little page this morning.",
+   "echo": "The library switched its opening hours and half the town is standing outside a locked door."
+  },
+  {
+   "id": "s05",
+   "thread": [
+    "My sourdough starter died while I was away.",
+    "A friend dried some of hers and posted it to me in an envelope.",
+    "The envelope starter is bubbling after two days."
+   ],
+   "back": "It doubled overnight, I could cry.",
+   "echo": "The rosemary froze to death, but the woman down the road says she grew hers from a cutting of mine."
+  },
+  {
+   "id": "s06",
+   "thread": [
+    "The choir director wants the solo decided by Friday.",
+    "Two people want it and both asked me to put in a word.",
+    "I told both of them I would stay out of it."
+   ],
+   "back": "They are both cross with me now, which I suppose is fair.",
+   "echo": "My two cousins each want me to back them about the cabin."
+  },
+  {
+   "id": "s07",
+   "thread": [
+    "I keep losing the shed key.",
+    "Hung it on a red float so it cannot hide.",
+    "Found the float in the pond."
+   ],
+   "back": "At least it was easy to spot, bobbing there.",
+   "echo": "I put a tracker on the cat's collar and the collar is now under the porch without the cat."
+  },
+  {
+   "id": "s08",
+   "thread": [
+    "The museum turned down my map drawings.",
+    "They said the drawings were lovely but had no story.",
+    "I added the names of the people who walked each path."
+   ],
+   "back": "They wrote back and want six of them for spring.",
+   "echo": "The magazine says my recipe piece is well written and they cannot tell why anyone should care."
+  },
+  {
+   "id": "s09",
+   "thread": [
+    "The bus driver waits for the old man with the cane every morning.",
+    "Today a new driver left without him.",
+    "I rang the depot and told them about the wait."
+   ],
+   "back": "The new one waited today, with the door open.",
+   "echo": "The bakery's new cashier did not know to set aside the end loaf for the lady who comes at closing."
+  },
+  {
+   "id": "s10",
+   "thread": [
+    "I am learning to whistle with two fingers.",
+    "Only air, for nine days.",
+    "A sound came out while I was not even trying, washing dishes."
+   ],
+   "back": "Did it again at the park and three dogs turned round.",
+   "echo": "I gave up on the crossword clue and it arrived by itself in the shower."
+  },
+  {
+   "id": "s11",
+   "thread": [
+    "The telescope mirror has a scratch right across it.",
+    "Everyone online says polish it. One old man says leave it alone.",
+    "I left it. Saturn looked perfect."
+   ],
+   "back": "I nearly ruined it for the sake of a mark nobody can see through the eyepiece.",
+   "echo": "There is a dent in the violin and the shop wants to refinish the whole body."
+  },
+  {
+   "id": "s12",
+   "thread": [
+    "The committee wants a new logo before the roof is fixed.",
+    "Rain came through onto the piano on Tuesday.",
+    "I moved that we spend nothing on design until the hall is dry."
+   ],
+   "back": "Vote went my way, seven to two. Buckets are still out.",
+   "echo": "They are choosing curtains for the clinic and the lift has been broken since May."
+  },
+  {
+   "id": "s13",
+   "thread": [
+    "My translation of the old letters stalls on one word.",
+    "It could mean harbour or it could mean shelter.",
+    "I left both, with a note."
+   ],
+   "back": "A reader wrote to say the note was her favourite part.",
+   "echo": "The doctor's handwriting says either daily or rarely, and the pharmacist guessed."
+  },
+  {
+   "id": "s14",
+   "thread": [
+    "The apple tree gave nothing this year.",
+    "A book says it rests every second year.",
+    "I pruned it lightly and stopped worrying."
+   ],
+   "back": "Blossom everywhere this morning, you should see it.",
+   "echo": "I have not written a line since August and I keep thinking something is broken in me."
+  },
+  {
+   "id": "s15",
+   "thread": [
+    "We are painting the hallway and cannot agree on green.",
+    "We put five squares on the wall and lived with them for a week.",
+    "The one neither of us liked at first won."
+   ],
+   "back": "I walk through it now and cannot picture any other colour.",
+   "echo": "Three names for the boat are on the fridge and we both hate the shortest one, though it keeps growing on me."
+  },
+  {
+   "id": "s16",
+   "thread": [
+    "The radio in the van only gets one station.",
+    "It plays accordion music from noon until six.",
+    "I know all the words now."
+   ],
+   "back": "I caught myself humming it at the dentist.",
+   "echo": "The only book in the hut was about drainage and I have read it twice with real pleasure."
+  },
+  {
+   "id": "s17",
+   "thread": [
+    "The kite string snapped at the beach.",
+    "It flew over the headland and was gone.",
+    "A fisherman brought it back, he had seen our phone number on the tail."
+   ],
+   "back": "She wants to write her number on everything she owns now.",
+   "echo": "I labelled the umbrella and a stranger rang me from the station."
+  },
+  {
+   "id": "s18",
+   "thread": [
+    "The school play lost its lead to the flu.",
+    "The girl who does the lights knew every line.",
+    "She went on with a script in her pocket and never opened it."
+   ],
+   "back": "They have asked her to audition properly next term.",
+   "echo": "Our goalkeeper broke a finger and the kit man turned out to have hands like glue."
+  },
+  {
+   "id": "s19",
+   "thread": [
+    "I agreed to look after nine chickens for a week.",
+    "One of them is plainly in charge and it is not me.",
+    "She let me collect the eggs on the fifth day."
+   ],
+   "back": "They came home and she ignored them completely and followed me to the gate.",
+   "echo": "The office parrot has decided when meetings end."
+  },
+  {
+   "id": "s20",
+   "thread": [
+    "The bridge near the mill was closed for a year.",
+    "We all learned the long way through the wood.",
+    "It opened today and I took the long way."
+   ],
+   "back": "I still have not used it, two weeks on.",
+   "echo": "They fixed the lift and I find I would rather have the stairs."
+  },
+  {
+   "id": "s21",
+   "thread": [
+    "I promised to give a talk on moss.",
+    "Nobody signed up, so I nearly cancelled.",
+    "Four people came and stayed three hours."
+   ],
+   "back": "One of the four sent me a photograph of her wall.",
+   "echo": "Only two turned up for the walk in the sleet, and we ended up sharing a flask and life stories."
+  },
+  {
+   "id": "s22",
+   "thread": [
+    "The clock in the kitchen runs eleven minutes fast.",
+    "We know it, so we subtract, and still we are early.",
+    "Someone corrected it and we all missed the train."
+   ],
+   "back": "We have put it back to wrong.",
+   "echo": "I cleaned the mechanic's bench as a favour and now he cannot find a single thing."
+  },
+  {
+   "id": "s23",
+   "thread": [
+    "My grandfather's recipe says a handful of flour.",
+    "My hand is far smaller than his was.",
+    "I borrowed the plumber's hand and it worked."
+   ],
+   "back": "The plumber wants a slice every time now, as his fee.",
+   "echo": "The knitting pattern says one arm's length of wool, whose arm, exactly."
+  },
+  {
+   "id": "s24",
+   "thread": [
+    "The printer jams only when I am in a hurry.",
+    "I timed it. It jams on damp paper, and I hurry on rainy days.",
+    "Keeping the paper in the airing cupboard now."
+   ],
+   "back": "Not one jam since, even on deadline day.",
+   "echo": "The dog barks whenever my aunt visits, and I just noticed she always comes on bin day."
+  },
+  {
+   "id": "s25",
+   "thread": [
+    "I told the team the launch could wait a week.",
+    "They were furious and then found the leak on Thursday.",
+    "Nobody has said I was right, but someone brought me a pastry."
+   ],
+   "back": "That pastry is the nicest thing anyone has said to me all year.",
+   "echo": "I asked them to hold the boat in harbour one more night and got nothing but sighs until the wind came."
+  },
+  {
+   "id": "s26",
+   "thread": [
+    "The glass in the greenhouse cracked in the cold.",
+    "I taped it and forgot about it.",
+    "The crack crept to the edge and the whole pane dropped."
+   ],
+   "back": "Replacing three panes now where one would have done.",
+   "echo": "There is a tiny drip under the sink, I put a cup under it, it is probably nothing."
+  },
+  {
+   "id": "s27",
+   "thread": [
+    "I found a box of undeveloped film at the market.",
+    "The lab got eleven pictures out of it.",
+    "All of them show the same dog, on different beaches."
+   ],
+   "back": "I have started asking around in case somebody knows that dog.",
+   "echo": "The secondhand coat had a list in the pocket: candles, string, say sorry."
+  },
+  {
+   "id": "s28",
+   "thread": [
+    "My sister is teaching me chess and I lose in ten moves.",
+    "She told me to stop attacking and just look at what she wants.",
+    "Lasted forty moves tonight."
+   ],
+   "back": "I beat her. She was so pleased she shouted.",
+   "echo": "I keep arguing with the toddler about shoes, and I never once asked why he hates them."
+  },
+  {
+   "id": "s29",
+   "thread": [
+    "The recipe club split over whether chilli has beans.",
+    "Half of them now meet on Wednesdays.",
+    "I go to both and tell neither."
+   ],
+   "back": "I got found out, there was bean on my sleeve.",
+   "echo": "The two gardening groups are not speaking and I have been lending the same ladder to each."
+  },
+  {
+   "id": "s30",
+   "thread": [
+    "I bought the cheapest boots for the hike.",
+    "The sole came off at the second gate.",
+    "Walked six miles with a sock and string."
+   ],
+   "back": "My feet have only just forgiven me.",
+   "echo": "I found a tent for eleven pounds and I feel very clever about it."
+  },
+  {
+   "id": "s31",
+   "thread": [
+    "The night shift has a rule that nobody says the word quiet.",
+    "The new nurse said it at two in the morning.",
+    "We had nine admissions before dawn."
+   ],
+   "back": "She has been forgiven, but she brings the biscuits now.",
+   "echo": "He told everyone on the boat what a lovely calm crossing it was."
+  },
+  {
+   "id": "s32",
+   "thread": [
+    "The town wants to cut down the old lime by the square.",
+    "I counted forty kinds of insects living on it.",
+    "Read the list aloud at the meeting and it took nine minutes."
+   ],
+   "back": "They have put a little fence round it instead.",
+   "echo": "They mean to drain the pond for parking, and I have been sitting there with a notebook each evening."
+  },
+  {
+   "id": "s33",
+   "thread": [
+    "I rebuilt the garden wall without mortar.",
+    "It took three tries because I kept forcing the stones.",
+    "Now I turn each one until it sits by itself."
+   ],
+   "back": "The frost took down next door's cement wall and mine did not move.",
+   "echo": "I kept pushing the paragraphs into order and it only worked when I let each one find its neighbour."
+  },
+  {
+   "id": "s34",
+   "thread": [
+    "The quiz team lost by one point on a question about otters.",
+    "I have read three books on otters since.",
+    "There was not one otter question tonight."
+   ],
+   "back": "We lost on cheese.",
+   "echo": "I practised the hill start for a month and the examiner took me round a flat estate."
+  },
+  {
+   "id": "s35",
+   "thread": [
+    "A package for the previous tenant keeps coming each month.",
+    "It is always seeds, never a note.",
+    "I planted some. They are blue poppies."
+   ],
+   "back": "I wrote to the sender with a photo of the flowers.",
+   "echo": "Postcards for somebody called the Captain arrive here, and I have begun to look forward to them."
+  },
+  {
+   "id": "s36",
+   "thread": [
+    "The piano tuner is blind and says our room is unhappy.",
+    "He moved the sofa a foot and the sound opened up.",
+    "I have been moving furniture ever since."
+   ],
+   "back": "Even talking is nicer in there now.",
+   "echo": "I turned the desk to face the window and the work I dreaded got easier."
+  },
+  {
+   "id": "s37",
+   "thread": [
+    "I have been saving my best tea for a special day.",
+    "Opened the tin and it tasted of dust.",
+    "I drink the good stuff on Mondays now."
+   ],
+   "back": "Used the wedding plates for toast this morning.",
+   "echo": "The fancy candle has been on the shelf for six years because no evening seems worthy of it."
+  },
+  {
+   "id": "s38",
+   "thread": [
+    "My phone fell in the river on the first day of the trip.",
+    "I had to ask people the way.",
+    "I met a beekeeper, two priests and a man who carves spoons."
+   ],
+   "back": "One of them has written me an actual letter.",
+   "echo": "The power was out all evening and we ended up on the steps with people we have only ever nodded to."
+  },
+  {
+   "id": "s39",
+   "thread": [
+    "I told the class that I did not know the answer.",
+    "The room went quiet, and then a boy said he might.",
+    "We worked it out together, and it took the whole hour."
+   ],
+   "back": "They keep asking for another one I cannot do.",
+   "echo": "The guide admitted we were lost, and it became the best part of the day."
+  },
+  {
+   "id": "s40",
+   "thread": [
+    "The coat I ordered came in a child's size.",
+    "I kept it because the refund form was so long.",
+    "My neighbour's girl wears it every day."
+   ],
+   "back": "She drew me a picture of herself in it.",
+   "echo": "The shop sent two kettles by mistake and will not take one back."
+  },
+  {
+   "id": "s41",
+   "thread": [
+    "We argued about the route for so long that the pass closed.",
+    "Both routes were fine an hour earlier.",
+    "Slept in the car, laughing by the end."
+   ],
+   "back": "Next time we flip a coin at breakfast.",
+   "echo": "We have been comparing mattresses since March and sleeping on the floor."
+  },
+  {
+   "id": "s42",
+   "thread": [
+    "The dentist found nothing, but the tooth still hurts.",
+    "A second one said it is my jaw, I clench at night.",
+    "I sleep with a guard and the pain has gone."
+   ],
+   "back": "I only notice how tight I was now that it has stopped.",
+   "echo": "They replaced the car battery twice, and it was a boot light staying on."
+  },
+  {
+   "id": "s43",
+   "thread": [
+    "The otter statue in the park lost its nose.",
+    "Someone made it a new one out of clay.",
+    "It gets a different nose each week now."
+   ],
+   "back": "This week it was a carrot, out of season.",
+   "echo": "Somebody knitted a scarf for the bronze admiral, and now he has gloves too."
+  },
+  {
+   "id": "s44",
+   "thread": [
+    "I agreed to be treasurer because nobody else would.",
+    "The books had not balanced since the spring fair.",
+    "Found it: one cheque entered twice."
+   ],
+   "back": "They gave me a round of applause and another year of the job.",
+   "echo": "I fixed the coffee machine once and now everyone brings me their broken things."
+  },
+  {
+   "id": "s45",
+   "thread": [
+    "The fog came in while we were rowing.",
+    "We stopped and listened for the bell buoy.",
+    "It took an hour, going from sound to sound."
+   ],
+   "back": "I dream about that bell sometimes, it is not a bad dream.",
+   "echo": "I could not see how the project ends, so I just did the next thing I was sure of."
+  },
+  {
+   "id": "s46",
+   "thread": [
+    "My speech for the retirement party was far too long.",
+    "I cut every joke that was really about me.",
+    "It was two minutes and he wept."
+   ],
+   "back": "He has asked for a copy to frame.",
+   "echo": "I took all the clever bits out of the letter and it finally says what I meant."
+  },
+  {
+   "id": "s47",
+   "thread": [
+    "The hedgehog in the garden limps.",
+    "The rescue said to leave it be and put out water.",
+    "I sat on my hands for six days."
+   ],
+   "back": "It came past with three small ones behind it.",
+   "echo": "My brother is having a bad time and says he does not want fixing, just someone about."
+  },
+  {
+   "id": "s48",
+   "thread": [
+    "I wrote a program to sort my photos and it sorted them by mood.",
+    "It put the funeral under happy.",
+    "Then I looked again and we are all smiling."
+   ],
+   "back": "I left that folder exactly as it was.",
+   "echo": "The survey says the village is lonely, and yet everybody I ask can name ten people."
+  },
+  {
+   "id": "s49",
+   "thread": [
+    "The lift music at work was replaced with birdsong.",
+    "A real robin now argues with the speaker.",
+    "We voted to keep the robin and switch off the speaker."
+   ],
+   "back": "He still sings at the spot where it was.",
+   "echo": "The plastic owl on the roof has a pigeon sitting on its head."
+  },
+  {
+   "id": "s50",
+   "thread": [
+    "I am trying to give up sugar in coffee.",
+    "Day three and I am unbearable.",
+    "Day twenty and somebody else's cup tasted like syrup."
+   ],
+   "back": "I cannot believe I used to drink it like that.",
+   "echo": "I turned my phone grey for a month and colour looks like shouting now."
+  },
+  {
+   "id": "s51",
+   "thread": [
+    "The old map shows a well under our kitchen.",
+    "We tapped the floor and one tile rings hollow.",
+    "Lifted it. There it is, forty feet of dark."
+   ],
+   "back": "We put glass over it and eat breakfast above it.",
+   "echo": "Behind the plaster there is a painted door that goes nowhere."
+  },
+  {
+   "id": "s52",
+   "thread": [
+    "The lost property office gave me someone else's grey umbrella.",
+    "It is far better than mine was.",
+    "I went back to own up and they had given mine to him."
+   ],
+   "back": "We swapped in the rain and got soaked doing it.",
+   "echo": "Two of us took the wrong suitcase and each of us had already done the other one's laundry."
+  },
+  {
+   "id": "s53",
+   "thread": [
+    "The ice rink lets beginners use a plastic penguin to hold.",
+    "I am forty and I used the penguin.",
+    "A child told me to let go of it."
+   ],
+   "back": "I did half a lap with nothing.",
+   "echo": "I still read my notes at every meeting though I have known it all by heart for weeks."
+  },
+  {
+   "id": "s54",
+   "thread": [
+    "The seed library wants a jar back for each one you borrow.",
+    "My beans were eaten by slugs, all of them.",
+    "I returned a jar of buttons with an apology."
+   ],
+   "back": "They have put the buttons on display.",
+   "echo": "I could not repay him the money, so I mended his fence, badly."
+  },
+  {
+   "id": "s55",
+   "thread": [
+    "I swapped night runs for morning ones.",
+    "The same heron stands at the weir each day.",
+    "Missed a day and felt I owed him an explanation."
+   ],
+   "back": "He was not there today and I waited until I was late.",
+   "echo": "The man at the bus stop always nods, and this week there has been nobody there."
+  },
+  {
+   "id": "s56",
+   "thread": [
+    "They asked me to judge the marrow contest.",
+    "Every marrow had somebody's whole summer in it.",
+    "I gave the prize to the smallest because its card made me laugh."
+   ],
+   "back": "I am not allowed back, and it was worth it.",
+   "echo": "I have to pick one of nine applicants and all of them wrote something true."
+  },
+  {
+   "id": "s57",
+   "thread": [
+    "The smoke alarm goes off whenever I fry onions.",
+    "I took the battery out for one evening.",
+    "Found the battery in a drawer a month later and went cold."
+   ],
+   "back": "It is back in, and I open a window and put up with the noise.",
+   "echo": "I muted the bank's messages because there were so many of them."
+  },
+  {
+   "id": "s58",
+   "thread": [
+    "We put the puzzle together and one piece was missing.",
+    "I cut one out of a cereal box and painted it.",
+    "The real one turned up in the dog's bed."
+   ],
+   "back": "We left the painted one in, it looks better there.",
+   "echo": "The understudy's odd little pause has stayed in the show now that the star is back."
+  },
+  {
+   "id": "s59",
+   "thread": [
+    "The violin case smells of the previous owner's pipe.",
+    "I aired it for a month and the smell came back with the rain.",
+    "I have started to like it."
+   ],
+   "back": "A man on the train smelled it and told me about his father.",
+   "echo": "The house creaks at four each morning and I would miss it if it stopped."
+  },
+  {
+   "id": "s60",
+   "thread": [
+    "I wanted to thank the woman who found my wallet.",
+    "She had left no name, only that it was in the blue postbox.",
+    "I put a card on the postbox."
+   ],
+   "back": "The card was gone today, with a small drawing in its place.",
+   "echo": "Someone has been clearing the snow off my step before I wake."
+  }
+ ],
+ "filler": [
+  "Morning. Coffee first, then words.",
+  "Back in ten, someone is at the door.",
+  "Can you check the spelling in that last bit?",
+  "It is raining sideways.",
+  "What is seventeen percent of 240?",
+  "Lunch was soup again.",
+  "Sorry, wrong window.",
+  "Good night, talk tomorrow.",
+  "Make that list shorter, please.",
+  "I am on the train, the signal is poor.",
+  "Which week does the month start on?",
+  "Never mind, I found it.",
+  "Can you turn that into a table?",
+  "Ha, fair enough.",
+  "I need a word that means almost but not quite.",
+  "The kettle is on.",
+  "Give me the short version.",
+  "My hands are cold.",
+  "Rename that file for me, would you?",
+  "Is it Thursday already?",
+  "Too many tabs open.",
+  "Read that back to me.",
+  "Let us stop there for today.",
+  "I will be late, start without me.",
+  "How do I say thank you in Finnish?",
+  "Pause that, I need to eat.",
+  "The bins go out tonight.",
+  "Let us try the other way round.",
+  "No, the one before that.",
+  "I like the second one.",
+  "Convert twelve inches for me.",
+  "Give me five minutes.",
+  "That is much clearer now.",
+  "What time is it in Lisbon?",
+  "New glasses. Everything has edges.",
+  "Check that sum again, please.",
+  "I am turning the heating up.",
+  "Put a comma there.",
+  "Tomorrow is busy, today is not.",
+  "All right, on we go."
+ ],
+ "none": [
+  "What is the boiling point of water at two thousand metres?",
+  "Please put these four numbers in order: 9, 2, 14, 7.",
+  "Which is longer, a furlong or a kilometre?",
+  "Write the date in the long form.",
+  "How many sides does a dodecagon have?",
+  "Is the word data singular or plural?",
+  "Give me three rhymes for silver, if there are any.",
+  "What does the abbreviation etc stand for?",
+  "Turn this sentence into the past tense: she runs home.",
+  "How do you type an accent on a capital letter?",
+  "What is the square root of 169?",
+  "Name the planets from the sun outwards.",
+  "How many days are there in a leap year?",
+  "Which side of a stamp do you lick?",
+  "Spell rhythm for me.",
+  "What is the capital of Mongolia?",
+  "Convert 72 Fahrenheit to Celsius.",
+  "What colour do blue and yellow make?",
+  "How many grams are in an ounce?",
+  "Which comes first, lightning or thunder?"
+ ]
+}

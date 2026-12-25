@@ -117,6 +117,16 @@ def test_linked_is_a_stored_link_and_never_a_name_and_hubs_are_left_out(db):
     page(go)
 
 
+def test_the_thread_a_reverie_started_from_is_named_first_so_the_agenda_can_tell_an_echo(db):
+    event(db, "reverie_question:1", "reverie_question", related=["thread:abc", "want:own"])
+
+    async def go(co, get):
+        await found(co, 1, ["reverie_question:1", A])
+        [one] = (await get()).findings
+        assert one.linked_refs[0] == "thread:abc" and "want:own" in one.linked_refs
+    page(go)
+
+
 def test_every_thing_gets_its_turn_when_the_links_are_cut():
     links = agenda_page.Links()
     for i in range(80):

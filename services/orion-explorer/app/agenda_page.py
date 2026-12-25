@@ -22,8 +22,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from app.readers import FED_BY_SQL, SIBLINGS, SKIP_KINDS, Readers, openable
 from orion.exploration.findings import source_keys
 from orion.exploration.trail import HUB_OVER
-from orion.refs import ref_kind
-from orion.schemas.agenda import (FINDINGS_PAGE_MAX, LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, AgendaFindingsPageV1, AgendaFindingV1,
+from orion.refs import canonical_ref, ref_kind
+from orion.schemas.agenda import (FINDINGS_PAGE_MAX, LABEL_CAP, LINKED_MAX, REASON_CAP, REQUEST_REF, SOURCE_KEYS_MAX, THREAD_REF, AgendaFindingsPageV1, AgendaFindingV1,
                                   CommissionedLookReportV1)
 from orion.schemas.exploration import ExplorationFindingV1
 
@@ -85,6 +85,13 @@ class Links:
         if ref and ref != thing and ref not in self.near[thing]:
             self.near[thing].append(ref)
 
+    def add_origin(self, thing: str, raw: Any) -> None:
+        """The agenda thread a reverie started from, which its own row names. It is no record to open, so ``add`` leaves it out,
+        but the agenda has to know it: such a finding is no second source for that thread. First, so that no cap drops it."""
+        ref = canonical_ref(raw)
+        if ref and ref.startswith(THREAD_REF) and ref not in self.near[thing]:
+            self.near[thing].insert(0, ref)
+
     def is_hub(self, ref: str) -> bool:
         return self.degree.get(ref, 0) > HUB_OVER
 
@@ -120,6 +127,7 @@ async def read_links(eyes: Readers, things: Iterable[str], looks: Iterable[tuple
     for r in await eyes.rows(OWN_REFS_SQL, refs=here, acts=_acts(here)):
         for raw in r["names"]:
             out.add(r["ref"], raw)
+            out.add_origin(r["ref"], raw)
         if r["run"]:
             runs[r["run"]].append(r["ref"])
     for r in await eyes.rows(SAME_RUN_SQL, runs=sorted(runs), no=sorted(SKIP_KINDS), n=SIBLINGS) if runs else ():

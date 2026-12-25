@@ -3943,6 +3943,7 @@ class BiometricsSubstrateWorker:
                     getattr(self, "_pe_history_cache", None) if magnitudes else None
                 ),
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
+                feeling=self._feeling_for_attention(tick_now) if world_first else None,
             )
             projection = broadcast_projection_from_frame(frame)
             if tick_abandoned():
@@ -3958,6 +3959,7 @@ class BiometricsSubstrateWorker:
                     sitting_id=next((r.removeprefix("retro_sitting:") for r in attended_refs
                                      if str(r).startswith("retro_sitting:")), None),
                 )
+                self._note_reaction_winner(attended_refs)
             try:
                 from orion.substrate.street_attention import STREET_NODE_ID
 
@@ -4144,6 +4146,8 @@ class BiometricsSubstrateWorker:
             candidates.append(self._world_hub_candidate(now))
         if bool(getattr(self._settings, "attention_world_play_enabled", False)):
             candidates.append(self._world_play_candidate(now))
+        if bool(getattr(self._settings, "attention_reactions_enabled", False)):
+            candidates.append(self._reaction_candidate(now))
         if not bool(getattr(self._settings, "attention_world_reading_enabled", False)):
             return candidates
 
@@ -4166,6 +4170,52 @@ class BiometricsSubstrateWorker:
                 self._world_reading_link_events_cache_at = now
         candidates.append(reading_candidate(events, now=now))
         return candidates
+
+    # Mind design step 5 and step 6 (orion/attention/reactions.py, orion/feeling/shift.py). Both off by default. Both read
+    # rows that other services wrote, at most once a minute. A failed read is kept for that minute too.
+    _MIND_JOIN_CACHE = timedelta(minutes=1)
+
+    def _mind_join_rows(self, name: str, now: datetime, read: Any) -> Any:
+        cache = self.__dict__.setdefault("_mind_join_cache", {})
+        at, rows = cache.get(name, (None, None))
+        if at is None or not timedelta(0) <= now - at < self._MIND_JOIN_CACHE:
+            try:
+                rows = read()
+            except Exception as exc:  # noqa: BLE001 -- unread, which is not the same as nothing there
+                logger.warning("substrate_%s_read_failed err=%s", name, type(exc).__name__)
+                rows = None
+            cache[name] = (now, rows)
+        return rows
+
+    def _reaction_candidate(self, now: datetime) -> Any:
+        from orion.attention.reactions import reaction_candidate
+
+        won = self.__dict__.setdefault("_reactions_won", deque(maxlen=200))
+        candidate = reaction_candidate(
+            self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now)), now=now, won=won)
+        self._last_reaction = (candidate.evidence or {}).get("reaction_ref")
+        return candidate
+
+    def _note_reaction_winner(self, attended_refs: list[Any]) -> None:
+        """A reaction wins once. A restart forgets this; the candidate's own 300 s window bounds what that can repeat."""
+        from orion.attention.reactions import REACTION_SOURCE_ID
+
+        ref = getattr(self, "_last_reaction", None)
+        if ref and REACTION_SOURCE_ID in attended_refs:
+            self._reactions_won.append(ref)
+            logger.info("substrate_reaction_won reaction=%s", ref)
+
+    def _feeling_for_attention(self, now: datetime) -> Any:
+        """None: the switch is off, and the contest never hears of it."""
+        if not bool(getattr(self._settings, "feeling_attention_enabled", False)):
+            return None
+        from orion.feeling.shift import FeelingNow, feeling_now
+
+        _, view = self._read_regulation_reading(now)
+        rows = self._mind_join_rows("arousal_spells", now, lambda: self._store.fetch_arousal_spell_rows(now=now))
+        if rows is None:
+            return FeelingNow(None, "the stored arousal spells could not be read")
+        return feeling_now(rows, live_level=view.level if view.known else None, now=now)
 
     # world:play (game company patch 4): the sitting table, the open sitting's watch and newest note, read
     # at most every 30 s (the field of play moves on minutes; a note goes stale after 180 s).

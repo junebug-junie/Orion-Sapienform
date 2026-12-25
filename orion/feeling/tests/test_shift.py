@@ -1,0 +1,112 @@
+"""One feeling from one sensor (orion/feeling/shift.py): when it is on, what it holds back, what it says, and that no run sees
+it twice."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from orion.feeling import shift as sh
+
+T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+MIN = timedelta(minutes=1)
+
+
+def row(level, at, event_id=None):
+    return {"event_id": event_id or f"arousal_transition:{level}:{at.isoformat()}", "occurred_at": at, "level": level}
+
+
+def history(n=25, level="strained", minutes=lambda i: 10 + i % 10, then_after=30):
+    """``n`` closed spells of ``level`` with idle between them, and where the next one may begin."""
+    rows, at = [], T0
+    for i in range(n):
+        rows += [row(level, at), row("idle", at + minutes(i) * MIN)]
+        at += (minutes(i) + then_after) * MIN
+    return rows, at
+
+
+def test_a_spell_is_a_feeling_only_past_its_usual_length_and_only_while_it_lasts():
+    rows, start = history()
+    rows.append(row("strained", start, "open"))
+    [shift] = [s for s in map(lambda x: sh.shift_of(x, sh.spells(rows))[0], sh.spells(rows)) if s and s.spell.event_id == "open"]
+    assert shift.usual_sec == 18 * 60 and shift.earlier_spells == 25  # nine in ten had ended by 18 minutes
+    now = lambda m, level="strained": sh.feeling_now(rows, live_level=level, now=start + m * MIN)
+    assert now(17).shift is None and now(17).why == "strained for no longer than usual"
+    assert now(18).shift == shift
+    # The stored rows alone never make a feeling: the reading must be fresh and agree.
+    assert now(60, None).shift is None and now(60, "idle").shift is None
+    rows.append(row("idle", start + 30 * MIN))
+    assert sh.feeling_now(rows, live_level="strained", now=start + 40 * MIN).shift is None
+
+
+def test_too_little_history_is_no_feeling_and_says_so():
+    rows, start = history(n=19)
+    found = sh.feeling_now([*rows, row("strained", start)], live_level="strained", now=start + 600 * MIN)
+    assert found.shift is None and found.why == "19 earlier strained spells in 30 days, 20 needed"
+
+
+def test_a_row_that_says_it_goes_on_starts_nothing_and_unknown_ends_a_spell():
+    rows = [row("strained", T0, "a"), row("strained", T0 + MIN, "arousal_transition:strained:at:1"), row("strained", T0 + 2 * MIN, "b"),
+            row("unknown", T0 + 3 * MIN), row("strained", T0 + 4 * MIN, "c")]
+    assert [(s.event_id, s.until) for s in sh.spells(rows)] == [("a", T0 + 3 * MIN), ("c", None)]
+
+
+def test_the_line_and_the_words_never_change_once_a_spell_has_begun():
+    rows, start = history()
+    rows.append(row("strained", start, "open"))
+    at_line = sh.shifts_by_event(rows, now=start + 18 * MIN)["open"]
+    more, _ = history(n=30, minutes=lambda i: 90)
+    later = rows + [row("idle", start + 40 * MIN)] + [{**r, "occurred_at": r["occurred_at"] + (start - T0) + 60 * MIN,
+                                                      "event_id": r["event_id"] + "x"} for r in more]
+    after = sh.shifts_by_event(later, now=start + timedelta(days=20))["open"]
+    assert sh.shift_words(at_line) == sh.shift_words(after) == (
+        "strained went on for more than 18 min; nine in ten of the 25 earlier strained spells in the 30 days before had ended by then")
+
+
+def test_each_crossing_is_new_to_exactly_one_window():
+    rows, start = history()
+    shift = sh.shifts_by_event([*rows, row("strained", start, "open")], now=start + timedelta(hours=9))["open"]
+    edges = [start + i * 6 * MIN for i in range(8)]
+    seen = [sh.crossed_between([shift], a, b) for a, b in zip(edges, edges[1:])]
+    assert [s is not None for s in seen] == [False, False, True, False, False, False, False]
+
+
+def _verdict(source, band, hunger=None):
+    from orion.attention.world_first import CandidateVerdict
+    return CandidateVerdict(SimpleNamespace(source_id=source, hunger=hunger, absent=False), True, "in", 0.95, band)
+
+
+@pytest.mark.parametrize("level, held", [("strained", True), ("engaged", True), ("idle", False)])
+def test_it_only_holds_back_what_is_merely_high_and_names_the_winner_without_it(level, held):
+    from orion.attention.world_first import WorldFirstRanking
+    from orion.prediction.alarm_nodes import ALARM_NODE_IDS
+
+    alarm = sorted(ALARM_NODE_IDS)[0]
+    rows, start = history(level=level) if level != "idle" else history(level="idle")
+    if level == "idle":
+        rows = [r | {"level": "engaged"} if i % 2 else r for i, r in enumerate(rows)]
+    feeling = sh.feeling_now([*rows, row(level, start, "open")], live_level=level, now=start + 500 * MIN)
+    assert feeling.shift is not None
+    ranking = WorldFirstRanking(eligible=[_verdict("node:body", "high"), _verdict("world:reading", "unusual"), _verdict("world:chat", "high"),
+                                          _verdict(alarm, "high"), _verdict("world:play", "high", hunger=0.4)])
+    trace = sh.apply_to_ranking(ranking, feeling)
+    left = [v.candidate.source_id for v in ranking.eligible]
+    assert trace["winner_without"] == "node:body" and trace["on"] is held
+    assert left == (["world:reading", "world:chat", alarm, "world:play"] if held else ["node:body", "world:reading", "world:chat", alarm, "world:play"])
+    if held:
+        [out] = ranking.ineligible
+        assert not out.eligible and out.reason == f"held back: {level} for longer than usual, and this is only high for itself"
+
+
+def test_the_arms_are_near_even_and_a_held_back_run_loses_only_the_shift():
+    arms = [sh.understanding_arm(f"chat_turn:{i}") for i in range(2000)]
+    assert 0.45 < arms.count("shown") / 2000 < 0.55 and arms[7] == sh.understanding_arm("chat_turn:7")
+    assert sh.without_shift({"a": {"shift": "x"}, "b": {"prompt": "y"}}) == {"b": {"prompt": "y"}}
+
+
+def test_nothing_here_scores_a_feeling_as_good_or_bad():
+    import inspect
+
+    source = inspect.getsource(sh).lower()
+    assert not any(word in source for word in ("valence", "core_affect", "orion.schemas.feeling", "orion.feeling.reducer"))

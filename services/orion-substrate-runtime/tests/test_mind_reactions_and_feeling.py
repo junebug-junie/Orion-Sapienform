@@ -1,0 +1,164 @@
+"""The two switches in the broadcast tick. Off: the same frame, the same candidates and no read. On: a stored reaction wins, and
+a lasting strain holds a merely high source back. The SQL runs on a throwaway Postgres when MIND_JOIN_TEST_DSN is set."""
+from __future__ import annotations
+
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from test_worker_world_first_broadcast import _tick, _worker
+
+NOW_ROWS = ("fetch_reactions", "fetch_arousal_spell_rows")
+MIN = timedelta(minutes=1)
+
+
+def _busy_chat(now):
+    return [now - timedelta(days=d, minutes=40) for d in range(1, 7)] + [now - timedelta(minutes=1)]
+
+
+def _frame_of(monkeypatch, **env):
+    for key in ("ATTENTION_REACTIONS_ENABLED", "FEELING_ATTENTION_ENABLED"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    w = _worker(monkeypatch, world_first=True)
+    w._store.fetch_chat_turn_times.return_value = _busy_chat(datetime.now(timezone.utc))
+    return w, _tick(w)
+
+
+def test_both_ship_off_and_off_reads_nothing_and_traces_nothing(monkeypatch):
+    w, proj = _frame_of(monkeypatch)
+    assert not w._settings.attention_reactions_enabled and not w._settings.feeling_attention_enabled
+    assert not any(getattr(w._store, name).called for name in NOW_ROWS)
+    trace = proj.frame.debug["world_first"]
+    assert "feeling" not in trace and "thought:reaction" not in json.dumps(proj.model_dump(mode="json"))
+
+
+def test_off_is_the_same_frame_byte_for_byte_as_a_worker_without_these_switches(monkeypatch):
+    """The same tick through the old arguments only: no ``feeling``, no extra candidate."""
+    import orion.substrate.attention_broadcast as ab
+
+    seen = {}
+    real = ab.build_substrate_attention_frame
+
+    def spy(**kw):
+        seen.update(kw)
+        return real(**kw)
+
+    monkeypatch.setattr(ab, "build_substrate_attention_frame", spy)
+    monkeypatch.setattr("app.worker.build_substrate_attention_frame", spy, raising=False)
+    _frame_of(monkeypatch)
+    assert seen["feeling"] is None and "thought:reaction" not in [c.source_id for c in seen["external_candidates"]]
+    without = {k: v for k, v in seen.items() if k != "feeling"}
+
+    def text(kw):
+        ab._coalition_history.clear(), ab._transition_history.clear()
+        ab._current_active_coalition, ab._dwell_ticks = None, 0
+        return real(**kw).model_dump_json()
+
+    assert text(seen) == text(without)
+
+
+def test_a_failed_read_is_an_absent_source_and_no_feeling(monkeypatch):
+    w = _worker(monkeypatch, world_first=True)
+    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True, "feeling_attention_enabled": True})
+    for name in NOW_ROWS:
+        getattr(w._store, name).side_effect = PermissionError("permission denied")
+    now = datetime.now(timezone.utc)
+    w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+    assert w._reaction_candidate(now).absent
+    assert w._feeling_for_attention(now).why == "the stored arousal spells could not be read"
+    w._reaction_candidate(now + 30 * timedelta(seconds=1))
+    assert w._store.fetch_reactions.call_count == 1  # at most one read a minute
+
+
+def test_a_reaction_wins_once(monkeypatch):
+    from orion.attention.reactions import Cited, build_reactions
+
+    now = datetime.now(timezone.utc)
+    found = build_reactions([Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+    w = _worker(monkeypatch, world_first=True)
+    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    w._store.fetch_chat_turn_times.return_value = []
+    w._store.fetch_reactions.side_effect = lambda now: found
+    proj = _tick(w)
+    assert proj.attended_node_ids == ["thought:reaction"]
+    loop = next(x for x in proj.frame.open_loops if x.id == proj.selected_open_loop_id)
+    assert loop.provenance["world_evidence"]["parent_ref"] == "attention_row:a"
+    assert _tick(w).attended_node_ids != ["thought:reaction"]
+
+
+def test_a_reaction_never_wins_over_junipers_chat(monkeypatch):
+    from orion.attention.reactions import Cited, build_reactions
+
+    now = datetime.now(timezone.utc)
+    w = _worker(monkeypatch, world_first=True)
+    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    w._store.fetch_chat_turn_times.return_value = _busy_chat(now)
+    w._store.fetch_reactions.side_effect = lambda now: build_reactions(
+        [Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+    assert _tick(w).attended_node_ids == ["world:chat"] and list(w._reactions_won) == []
+
+
+def test_the_feeling_holds_back_and_stores_who_would_have_won(monkeypatch):
+    now = datetime.now(timezone.utc)
+    rows, at = [], now - timedelta(days=5)
+    for i in range(25):
+        rows += [{"event_id": f"s{i}", "occurred_at": at, "level": "strained"}, {"event_id": f"i{i}", "occurred_at": at + 10 * MIN, "level": "idle"}]
+        at += 60 * MIN
+    rows.append({"event_id": "open", "occurred_at": now - 60 * MIN, "level": "strained"})
+    w = _worker(monkeypatch, world_first=True)
+    w._settings = w._settings.model_copy(update={"feeling_attention_enabled": True})
+    w._store.fetch_chat_turn_times.return_value = _busy_chat(now)
+    w._store.fetch_arousal_spell_rows.side_effect = lambda now: rows
+    w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+    trace = _tick(w).frame.debug["world_first"]
+    assert trace["feeling"]["on"] and trace["feeling"]["event_id"] == "open"
+    assert trace["winner"] == trace["feeling"]["winner_without"] == "world:chat"  # Juniper's chat is never held
+
+
+DSN = os.environ.get("MIND_JOIN_TEST_DSN", "")
+
+
+@pytest.mark.skipif("test" not in DSN, reason="a throwaway MIND_JOIN_TEST_DSN is required")
+def test_the_statements_on_a_real_postgres():
+    from sqlalchemy import create_engine, text
+
+    from app.store import BiometricsSubstrateStore
+
+    engine, now = create_engine(DSN), datetime.now(timezone.utc)
+    with engine.begin() as conn:
+        conn.execute(text("""
+DROP TABLE IF EXISTS temporal_self_event, experience_use, substrate_attention_schema CASCADE;
+CREATE SCHEMA IF NOT EXISTS orion_scope;
+CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text, source_ref text, subject_ref text, label text, verdict text,
+  related_refs text[] DEFAULT '{}', payload_json jsonb DEFAULT '{}', occurred_at timestamptz, ingested_at timestamptz);
+CREATE VIEW orion_scope.temporal_self_event AS SELECT * FROM temporal_self_event;
+CREATE TABLE experience_use (use_id text PRIMARY KEY, event_id text, citing_organ text, citing_ref text, cited_at timestamptz);
+CREATE TABLE substrate_attention_schema (entry_id text PRIMARY KEY, attended_id text, attended_label text, created_at timestamptz);
+INSERT INTO substrate_attention_schema VALUES ('a', 'loop1', 'the fan', now() - interval '3 hours'), ('calm', NULL, NULL, now() - interval '2 hours'),
+  ('old', 'loop2', 'long ago', now() - interval '3 days');
+INSERT INTO temporal_self_event (event_id, source_kind, source_ref, subject_ref, label, verdict, related_refs, payload_json, occurred_at, ingested_at) VALUES
+  ('attention_row:a', 'attention_row', 'a', NULL, NULL, NULL, '{}', '{}', now() - interval '3 hours', now() - interval '3 hours'),
+  ('attention_row:calm', 'attention_row', 'calm', NULL, NULL, NULL, '{}', '{}', now(), now()),
+  ('attention_loop_raised:1', 'attention_loop_raised', 'x', 'loop1', NULL, NULL, '{}', '{}', now(), now()),
+  ('attention_loop_raised:2', 'attention_loop_raised', 'y', 'loop2', NULL, NULL, '{}', '{}', now(), now()),
+  ('reverie_question:1', 'reverie_question', '1', NULL, 'Does the fan rattle?', NULL, '{}', '{}', now(), now() - interval '30 minutes'),
+  ('reverie_question:2', 'reverie_question', '2', NULL, 'Calm?', NULL, '{}', '{}', now(), now() - interval '20 minutes'),
+  ('dream_day:3', 'dream_day', '3', NULL, 'The fan again', NULL, '{}', '{}', now(), now() - interval '10 minutes'),
+  ('dream_day:4', 'dream_day', '4', NULL, 'Too long after', NULL, '{}', '{}', now(), now() - interval '9 minutes'),
+  ('t1', 'arousal_transition', NULL, NULL, 'strained', NULL, '{}', '{"to": "strained"}', now() - interval '1 hour', now());
+INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_question:1|seed:x', now() - interval '29 minutes'),
+  ('u2', 'attention_row:calm', 'reverie', 'reverie_question:2', now() - interval '19 minutes'),
+  ('u3', 'attention_loop_raised:1', 'dream', 'dream_day:3', now() - interval '10 minutes'),
+  ('u4', 'attention_loop_raised:2', 'dream', 'dream_day:4', now() - interval '9 minutes'),
+  ('u5', 'attention_row:a', 'chat', 'thought_decision:none', now());"""))
+    store = MagicMock(_engine=engine)
+    got = BiometricsSubstrateStore.fetch_reactions(store, now=now + MIN)
+    assert [(r.organ, r.reaction_ref, r.parent_ref) for r in got.found] == [
+        ("reverie", "reverie_question:1", "attention_row:a"), ("dream", "dream_day:3", "attention_loop_raised:1")]
+    assert got.left_out == {"cites_no_winner": 2}
+    assert [r["level"] for r in BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)] == ["strained"]

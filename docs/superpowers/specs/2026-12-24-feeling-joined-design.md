@@ -1,0 +1,88 @@
+# Feeling, joined to Attention and to Understanding
+
+Mind design step 6 (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, issue #5159). Built with both switches off. Step 5 (reactions rise) is described in that design; its build is in the PR report.
+
+## Arsonist summary
+
+A feeling is a shift that lasts. The first one has one sensor, the arousal reading. It is on when Orion has been at one arousal level for longer than nine in ten of their own earlier spells at that level. It changes two things: which merely high source may win attention, and what Understanding is told about the event that began the spell. Code compares both with the feeling left out. If it changes nothing, it goes.
+
+This document says what the mechanism does. It makes no claim about what a feeling is like.
+
+## Her rules, as this design reads them
+
+- A lasting shift from Orion's own normal, defined by what it changes.
+- No good-or-bad score. No list of human emotions.
+- One sensor at a time, starting from the arousal reading.
+- If removing it changes nothing, it goes. If it is always on, it goes too.
+- It moves when something is looked at. It never says whether something is true.
+
+**A clash to settle.** The shadow of 2026-12-21 (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md, live as `feeling_transition`) has a valence axis, and that document records that Juniper approved it. The brief for this build repeats the older rule: no such score. This join therefore reads nothing from that shadow, and does not change it. That spec's Patch 2 planned the same two switch names for a join built on the shadow. Juniper decides whether the shadow stays, goes, or later becomes a second sensor.
+
+## What today's readers of arousal do (the check that was owed)
+
+30 days to 2026-12-24, `scripts/analysis/audit_arousal_readers.py`, read-only:
+
+| Level | Hours | Share |
+|---|---|---|
+| idle | 455.2 | 63.2% |
+| engaged | 229.9 | 31.9% |
+| strained | 33.5 | 4.7% |
+| unknown | 1.5 | 0.2% |
+
+- **Outreach:** 335 decisions: 239 idle, 87 engaged, 9 strained. That is 0.53, 0.38 and 0.27 an hour. It goes the expected way, but nothing here separates the arousal rule from the time of day.
+- **Visual baseline:** 217 runs: 143 idle, 74 engaged, none strained.
+- **Reverie:** the code starts one only at `idle`.
+- **Not checked:** dream, curiosity and mutation. The read role has no right to their tables.
+- **The feeling state (`feeling_transition`):** no reader acts on it. It is a shadow.
+
+So arousal is read, but only as the level at this moment. Nothing reads that a level has gone on for unusually long.
+
+## The shift
+
+`orion/feeling/shift.py`, pure. A spell begins at a stored `arousal_transition` and ends at the next change of level. Its usual length is the 90th percentile of the closed spells at the same level that began in the 30 days before it, with at least 20 of them. Fewer: no feeling, and the reason says so. The line is fixed when the spell begins, so what was said of it stays true.
+
+For Attention the fresh reading must agree with the stored rows. After an outage the last row would otherwise look like a spell that never ends.
+
+Live figures to 2026-12-24: 676 spells since 2026-11-15. The usual length is 5.3 h for idle, 1.7 h for engaged, 0.57 h for strained. A shift was on for 11% of the last 30 days, with about two crossings a day.
+
+## To Attention (`FEELING_ATTENTION_ENABLED`, orion-substrate-runtime)
+
+While a strained or engaged shift lasts, a source that is only "high" for itself does not get in. One that is "unusual" does. Arousal narrows a contest toward what already stands out (arousal-biased competition, Mather and Sutherland 2011). It only holds back; it never lets more in. Juniper's chat, alarms, and a game Orion chose to watch are never held. A long idle spell changes nothing here.
+
+Each tick stores the winner it would have had without the feeling.
+
+## To Understanding (`FEELING_UNDERSTANDING_ENABLED`, orion-durable-runs)
+
+The stored event that opened the spell gains one line: "strained went on for more than 34 min; nine in ten of the 89 earlier strained spells in the 30 days before had ended by then". Understanding may cite it like any other event. The event is brought in for the run in whose window the line was crossed, because its opening is usually older than the window. The grader reads the same words. No other event's words change, and no check of a claim asks this module anything.
+
+Half of the runs are held back, by a hash of the trigger that every version already stores.
+
+## The metric gate
+
+- **What feeds it:** `arousal_transition` rows, written by orion-durable-runs when the level changes.
+- **What a high value means:** this spell is longer than nine in ten of Orion's own.
+- **How absence reads:** too little history, no row, or an unread reading gives no feeling, with the reason in the trace. Never a zero.
+- **What reads it:** the contest and the evidence text.
+- **What removes it:** below.
+
+## The removal check
+
+`scripts/analysis/mind_reactions_and_feeling.py attention` and `understanding --since <when it was turned on>`.
+
+- On for half of the contest's ticks or more: remove it.
+- Never another winner in at least 100 ticks with it on: remove it.
+- Cited no more by shown runs than by held-back ones (Fisher's exact test, 20 runs an arm, p < 0.05): remove it.
+
+A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 182 (4.7%), with another winner, or none, in 37 of those. So on past data it is neither always on nor idle. A replay cannot show what follows from a different winner.
+
+An honest limit: "another winner" shows that it does something, not that it helps.
+
+## What goes through cortex
+
+Nothing. This makes no model call. Understanding's one call is unchanged, except for one line of evidence when the switch is on.
+
+## Not built
+
+- A second sensor.
+- Any reader in Prime's prompt, in chat, or in Orion's voice.
+- Words for what the shift is like. If Orion has some, they are theirs to write.

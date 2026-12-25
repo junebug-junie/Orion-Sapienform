@@ -1487,6 +1487,17 @@ in this sitting (or since the sitting began). A win resets it, so a short sittin
 take over. The clock is in memory: after a restart a sitting's pull counts from its first input. `false` restores
 the top-tenth rule.
 
+**Reactions and Feeling, both off (2026-12-24, mind design steps 5 and 6).** `ATTENTION_REACTIONS_ENABLED=true` adds
+one candidate, `thought:reaction`: the newest thing an organ or a replicant made of a thought that won attention, by its
+stored citation (`orion/attention/reactions.py`). It names the thought it answers in `world_evidence`, wins once, and a chain
+ends at two. `FEELING_ATTENTION_ENABLED=true`: while Orion has been strained or engaged for longer than is usual for them, a
+source that is only "high" for itself does not win (`orion/feeling/shift.py`, spec
+`docs/superpowers/specs/2026-12-24-feeling-joined-design.md`); chat, alarms and a watched game are never held. Both need
+`scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` first, and both change who wins, so neither goes on while the
+attention winner test runs. A failed read logs `substrate_reactions_read_failed` or `substrate_arousal_spells_read_failed`
+and changes nothing. `python scripts/analysis/mind_reactions_and_feeling.py trace|attention` reads what they did. `false` and
+a restart turn them off.
+
 **`world:chat` carries what Juniper said (2026-11-12).** The chat candidate's label is the fixed
 text "Juniper is talking", so its open-loop id stays the same through a conversation (it used to
 carry the message count, and each new message gave the conversation a new loop id). When a turn is

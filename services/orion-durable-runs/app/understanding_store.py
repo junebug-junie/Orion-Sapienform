@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
+from orion.feeling.shift import (
+    AROUSAL_KIND, READ_BACK, SPELL_ROWS_SQL, Shift, crossed_between, shift_words, shifts_by_event, understanding_arm, without_shift,
+)
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
 )
@@ -61,7 +64,33 @@ async def _all(conn: Any, sql: str, params: Optional[Mapping[str, Any]] = None) 
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
 
 
+# FEELING_UNDERSTANDING_ENABLED (mind design step 6). AdmissionRuntime sets it once, when it builds its graphs. It is kept here
+# because the run, the grader and the routes all read their evidence through ``read_bodies``, and must read the same words.
+FEELING_ON = False
+
+
+def feeling_on() -> bool:
+    return FEELING_ON
+
+
+async def read_shifts(conn: Any, *, since: datetime, until: datetime) -> dict[str, Shift]:
+    """The arousal spells that went on for longer than is usual for Orion, by the event that opened each. ``since``: the
+    oldest opening event that matters."""
+    rows = await _all(conn, SPELL_ROWS_SQL, {"since": since - READ_BACK, "until": until})
+    return shifts_by_event(rows, now=until)
+
+
 async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    bodies = await _stored_bodies(conn, events)
+    opened = [e for e in events if str(e["source_kind"]) == AROUSAL_KIND]
+    if opened and feeling_on():
+        shifts = await read_shifts(conn, since=min(e["occurred_at"] for e in opened), until=datetime.now(timezone.utc))
+        ids = {str(e["event_id"]) for e in opened}
+        bodies |= {i: {"shift": shift_words(s)} for i, s in shifts.items() if i in ids}
+    return bodies
+
+
+async def _stored_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found = {}
     for kind, (_, sql) in BODY_SQL.items():
         params = body_params(kind, events)
@@ -117,6 +146,24 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
     return [Concern(c.concern_id, c.text) for c in state.concerns], held_now_refs(state), ref
 
 
+async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: datetime) -> dict[str, Any]:
+    """The run's half of the comparison, and the spell that became a feeling since the last picture, if one did. Its opening
+    event is usually older than the window, so it is read by id."""
+    shift = crossed_between((await read_shifts(conn, since=since - READ_BACK, until=as_of)).values(), since, as_of)
+    rows = await _all(conn, EVENTS_BY_ID_SQL, {"ids": [shift.spell.event_id]}) if shift else []
+    return {"arm": understanding_arm(trigger_ref), "event_id": shift.spell.event_id if shift else None, "rows": rows,
+            "bodies": {shift.spell.event_id: {"shift": shift_words(shift)}} if shift else {}}
+
+
+def with_feeling(felt: Mapping[str, Any], rows: list[dict[str, Any]], bodies: Mapping[str, Mapping[str, Any]],
+                 cited_bodies: Mapping[str, Mapping[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """(rows, bodies, cited bodies) for the run's arm. A held-back run gets what it would have had without this feeling."""
+    if felt["arm"] == "held_back":
+        return rows, without_shift(bodies), without_shift(cited_bodies)
+    here = {str(r["event_id"]) for r in rows}
+    return [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)], {**bodies, **felt["bodies"]}, dict(cited_bodies)
+
+
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
                      now: datetime) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint."""
@@ -133,7 +180,11 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
+        felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling_on() else None
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+
+    if felt is not None:
+        rows, bodies, cited_bodies = with_feeling(felt, rows, bodies, cited_bodies)
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
@@ -153,6 +204,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},
+            **({} if felt is None else {"feeling": {"arm": felt["arm"], "event_id": felt["event_id"],
+                                                    "seated": felt["event_id"] in {e.event_id for e in got.events}}}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

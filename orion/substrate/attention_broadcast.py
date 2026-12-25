@@ -216,6 +216,7 @@ def build_substrate_attention_frame(
     event_decay: bool = True,
     pe_history_by_node_id: Mapping[str, Sequence[tuple[datetime, float]]] | None = None,
     sustain: bool = True,
+    feeling: Any = None,
 ) -> AttentionFrameV1:
     """One workspace competition over the substrate graph.
 
@@ -240,6 +241,11 @@ def build_substrate_attention_frame(
     (``provenance["borda_salience"]``). A calm tick has NO winner
     (``selected_action`` is the "none" action, ``attended_node_ids`` empty).
     Every candidate's verdict is traced in ``frame.debug["world_first"]``.
+
+    ``feeling`` (``FEELING_ATTENTION_ENABLED``, world-first only; an
+    ``orion.feeling.shift.FeelingNow``): what it holds back, and who would have
+    won without it, is traced in ``frame.debug["world_first"]["feeling"]``.
+    None = no feeling is read and nothing is traced.
 
     ``world_first=False`` is the previous competition exactly: winner by
     Borda over ``dynamic_pressure``, and ``magnitude_by_node_id`` (attached
@@ -269,6 +275,7 @@ def build_substrate_attention_frame(
             limit=max_signals,
             pe_history_by_node_id=pe_history_by_node_id,
             sustain=sustain,
+            feeling=feeling,
         )
     else:
         signals = substrate_pressure_signals(nodes, min_salience=min_salience, limit=max_signals)
@@ -332,6 +339,7 @@ def world_first_signals(
     event_decay: bool = True,
     pe_history_by_node_id: Mapping[str, Sequence[tuple[datetime, float]]] | None = None,
     sustain: bool = True,
+    feeling: Any = None,
 ) -> tuple[list[AttentionSignalV1], dict[str, Any], dict[str, float]]:
     """World-first candidates -> eligible workspace signals, plus the trace.
 
@@ -420,6 +428,11 @@ def world_first_signals(
             continue
     candidates.extend(external_candidates)
     ranking = yield_reading_to_chat(rank_candidates(candidates))
+    felt = None
+    if feeling is not None:
+        from orion.feeling.shift import apply_to_ranking
+
+        felt = apply_to_ranking(ranking, feeling)
 
     signals: list[AttentionSignalV1] = []
     scores: dict[str, float] = {}
@@ -488,6 +501,8 @@ def world_first_signals(
         )
     trace = ranking.trace()
     trace["uncalibrated"] = sorted(uncalibrated)[:24]
+    if felt is not None:
+        trace["feeling"] = felt
     return signals[: max(1, limit)], trace, scores
 
 

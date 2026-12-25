@@ -190,7 +190,7 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     """The words of one stored event, and whether they can support a claim.
 
     ``body`` is the row the caller read by ``source_ref`` for a ``body`` kind: {prompt, response}, {statement, invalid_at},
-    {body} or {per_prior}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
+    {body} or {per_prior}; for an ``arousal_transition`` it may be {shift}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
     kind = str(event["source_kind"])
     rule = EVIDENCE_RULES[kind]
     payload = event_payload(event)
@@ -213,6 +213,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("fields_missing")  # a label does not make up for it: "room presence None -> home" can be a label too
     if rule.source == "label" and rule.fields:
         text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
+    if kind == "arousal_transition" and (shift := _clean((body or {}).get("shift"))):
+        text = f"{text} | {shift}"  # only when FEELING_UNDERSTANDING_ENABLED: orion/feeling/shift.py
     if rule.source == "body":
         words = _BODY_WORDS[kind](body or {})
         if not any(ch.isalpha() for ch in words):

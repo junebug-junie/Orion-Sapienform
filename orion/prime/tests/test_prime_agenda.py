@@ -570,3 +570,19 @@ def test_the_groups_say_which_findings_count_as_one_source():
     groups = [{s.finding_id for s in g} for g in ag.support_groups(thread(a, "a").supports)]
     assert sorted(map(sorted, groups)) == [["a", "b"], ["c"]]
     assert ag.support_count(thread(a, "a").supports) == len(groups)
+
+
+def test_what_a_reverie_on_a_thread_leads_to_is_no_new_support_for_that_thread():
+    a = admit(finding("a"))
+    mine = f"thread:{thread(a, 'a').thread_id}"
+    b = ag.admit(a, [finding("echo", linked_refs=[mine], found_at=T0 + H), finding("other", linked_refs=["thread:another"], found_at=T0 + H)],
+                 held=HELD, now=T0 + H)
+    t = thread(b, "a")
+    assert {s.finding_id: s.no_support for s in t.supports} == {"a": None, "echo": "not_independent", "other": None}
+    assert t.support_count == 2
+    # Graded late, it is still an echo.
+    late = finding("late", kind="deviation", linked_refs=[mine], names_prime_act=None, independent=None, found_at=T0 + 2 * H)
+    c = ag.admit(b, [late], held=HELD, now=T0 + 2 * H)
+    assert thread(c, "late").supports[-1].no_support == "grading_unknown"
+    c = ag.admit(c, [late.model_copy(update={"names_prime_act": False, "independent": True})], held=HELD, now=T0 + 3 * H)
+    assert thread(c, "late").supports[-1].no_support == "not_independent"

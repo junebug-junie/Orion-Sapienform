@@ -576,6 +576,8 @@ class AdmissionRuntime:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
         from app import understanding_store as store
 
+        store.FEELING_ON = bool(getattr(self.settings, "feeling_understanding_enabled", False))
+
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)

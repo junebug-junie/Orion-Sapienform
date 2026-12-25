@@ -36,7 +36,8 @@ TELL = {
 
 
 class Oracle:
-    def __init__(self, keep=None, tell=None, look=None):
+    def __init__(self, keep=None, tell=None, look=None, turns=None):
+        self.turns = turns or TURNS
         self.keep, self.tell_as, self.look = {**KEEP, **(keep or {})}, {**TELL, **(tell or {})}, look or {"checks": [], "joins": [], "moves": []}
 
     def __call__(self, prompt, options):
@@ -44,7 +45,7 @@ class Oracle:
         return Reply(answer if isinstance(answer, str) else json.dumps(answer), "oracle", 100)
 
     def _turn(self, text):
-        return next(i for i, t in TURNS.items() if (t.juniper and t.juniper in text) or (not t.juniper and t.orion in text))
+        return next(i for i, t in self.turns.items() if (t.juniper and t.juniper in text) or (not t.juniper and t.orion in text))
 
     def _keep(self, prompt):
         threads = {title: label for label, title in re.findall(r'^(t\d+) "(.+?)" \(', prompt, re.M)}

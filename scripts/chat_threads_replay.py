@@ -45,7 +45,10 @@ def model_used(ask: LeasedAsk) -> dict[str, Any]:
 
 def fixture(args: argparse.Namespace) -> int:
     from orion.memory.threads.checks import Person
-    from orion.memory.threads.score import fixture_turns, score_run, verdict
+    from orion.memory.threads import score, score_second
+
+    day = score_second if args.day == "second" else score
+    fixture_turns, score_run, verdict = day.fixture_turns, day.score_run, day.verdict
 
     folder = FOLDER / "fixture" / args.name
     people = [Person("Juniper", "she/her"), Person("Orion", "they/them")]
@@ -55,7 +58,7 @@ def fixture(args: argparse.Namespace) -> int:
             world = run_days(fixture_turns(), ask, people=people, embed=embed, run_id=f"{args.name}-{n}", say=lambda s, n=n: say(f"run {n}: {s}"))
             write_private(folder / f"run-{n}.json", world.dump())
             worlds.append(world)
-    result = {**verdict([score_run(w) for w in worlds]), "older_threads_found_by": "words and meaning", "meaning_server": embed.report(), "model": model_used(ask),
+    result = {"day": args.day, **verdict([score_run(w) for w in worlds]), "older_threads_found_by": "words and meaning", "meaning_server": embed.report(), "model": model_used(ask),
               "totals": [totals(w) for w in worlds]}
     write_private(folder / "result.json", json.dumps(result, indent=1, default=str))
     show(result)
@@ -138,6 +141,7 @@ def main() -> int:
             p.add_argument("--wait-hours", type=float, default=2.0)
     sub.choices["fixture"].add_argument("--runs", type=int, default=5)
     sub.choices["fixture"].add_argument("--name", default="first")
+    sub.choices["fixture"].add_argument("--day", choices=("first", "second"), default="first")
     sub.choices["pick-days"].add_argument("--count", type=int, default=10)
     sub.choices["real"].add_argument("--days", type=date.fromisoformat, nargs="*")
     sub.choices["real"].add_argument("--again", action="store_true")

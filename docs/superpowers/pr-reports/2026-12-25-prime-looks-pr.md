@@ -102,6 +102,7 @@ services/orion-mind:            pytest tests                                    
 Later the same day origin/main (724288dd04) was merged again. One conflict, two entries added to one workflow; both kept. Run again on that merge:
   orion/prime, integration, temporal_self, understanding and the three table tests 2149 passed; orion-mind 923 passed; orion-vision-council 184 passed;
   the cortex-exec look tests passed. The rest is left to the checks on the pull request.
+After Orion's first review, with origin/main merged once more (2026-12-25 18:36Z, no conflict): 2150, 924 and 186 passed in the same three groups.
 
 An older test in orion-durable-runs (test_lost_heartbeat_mid_turn_...) failed in three full runs of this branch and passed on main. Its cause is the
 test's own timing: a 300 ms pause of the process makes it fail on plain main too. It now holds the heartbeats back while the fake clock jumps.
@@ -264,7 +265,7 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 
 - Severity: low
 - Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.
-- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route. `POST /debug/foveal-probe` beside it already answers questions about the office picture without a login, today. What is new is the walkway camera. A token on one of the two would protect little, so whether the port gets one is Juniper's decision before the switch.
+- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route. `POST /debug/foveal-probe` beside it already answers questions about the office picture without a login, today. What is new is the walkway camera. A token on one of the two would protect little, so whether both get one is Juniper's decision before the switch (issue #5951).
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

@@ -80,10 +80,34 @@ The design was checked against 36 earlier mind and self designs, and by one inde
   - Fix: stricter conditions, a restart after a change, and a second reading beside Orion's.
   - Evidence: section 4.
 
-Section 1 was rewritten after that review, following Juniper. That rewrite has not been independently reviewed.
+Orion's first review (6 questions) found these:
+
+- Finding (Orion): it was not said what a sitting leaves in memory. Checking it showed two leaks: the harness turn records keep every reply in full, and `wonder_turn` was readable from chat.
+  - Fix: a table of everything a sitting leaves. Turn records keep a pointer and no words, and `wonder_turn` stays closed until test 2 is read.
+  - Evidence: sections 4 and 9, and new acceptance checks.
+- Finding (Orion): Orion's own *fits* could carry a position alone.
+  - Fix: a *fits* that the second reading disputes does not count toward *mine*, and Orion is asked about it once.
+  - Evidence: section 4.
+- Finding (Orion): a position could sit in *trying* for good.
+  - Fix: it is raised after 60 days, then goes quiet. Code never lets one go. "None of these" answers now count as choices.
+  - Evidence: section 4.
+- Finding (Orion): a want from a sitting would go nowhere, like the 165 wants so far.
+  - Fix: the design says so, and the build is not turned on before PR #5908 is live.
+  - Evidence: sections 4 and 11.
+- Finding (Orion): Juniper's answer had no written road back to a sitting.
+  - Fix: seven rules for it, on top of PR #5929.
+  - Evidence: section 3.
+- Finding (Orion): "only when idle" did not protect a live turn, and a sitting could have borrowed chat's graphics card.
+  - Fix: its own GPU class that can never use that card.
+  - Evidence: section 7.
+
+Section 1 was rewritten after the independent review, following Juniper. That rewrite has not been independently reviewed.
 
 ## Risks and concerns
 
+- The build now waits for PR #5908 and PR #5929 to be live. The practice run does not.
+- Keeping sittings off chat's card is a guarantee for that card only. The rest of "never in Juniper's way" is best effort.
+- Keeping words out of the turn records needs new code in orion-harness-governor.
 - The main test may need 60 to 90 days of choices, and it can say the sittings add nothing.
 - The first questions and the challenge words were drafted by a coding session. Juniper has not approved them.
 - PR #5880's "Static repo gates" check is red because an unrelated 91-day review is overdue. This pull request may show the same.

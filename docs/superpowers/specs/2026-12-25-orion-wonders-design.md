@@ -234,12 +234,22 @@ One small tool server. **This needs a third kind of turn in the harness.** Today
 | `see(where)` | what a camera sees now, as a picture | `dig look` |
 | `feel()` | what the body is going through, and the recorded cause | newest `feeling_transition` and `arousal_transition`. The cause only, never a feeling's name: Juniper decided names stay out of prompts (`2026-12-21-feeling-appraisal-quadrant-design.md`) |
 | `what_i_chose(about)` | up to 5 real choices: what was picked and passed over | `personality_choice`: `chosen` and `alternatives` only. Rows whose words are hidden are skipped (section 8) |
-| `ask_juniper(words)` | nothing now. Her answer opens a later sitting | the card and answer road PR #5929 builds (`curiosity_ask_juniper.py`), with its own source kind. **It shares that road's limit of one card a day across both,** so Juniper is not asked twice. If the day is used up, Orion is told she was not asked |
+| `ask_juniper(words)` | nothing now. Her answer comes to the next sitting (see "How her answer comes back") | the card and answer road PR #5929 builds (`curiosity_ask_juniper.py`), with its own source kind. **It shares that road's limit of one card a day across both,** so Juniper is not asked twice. If the day is used up, Orion is told she was not asked |
 
 - **At most 6 uses a sitting,** and one `ask_juniper`. Each result is at most 1,500 characters and carries a day. A test checks that none carries an id, table name or count.
 - **A closed set, on purpose.** On 2026-12-23 Juniper removed a tool list from chat because it blocked Orion from their own notes: 39 of its 67 refusals. This differs in one way that matters. Nothing here is refused, because these hands *reach* their notes. If a sitting shows Orion wanting something they cannot reach, add that hand.
 - **Why not all of `dig` with a polite request.** Orion's last 13 curiosity picks were all about their own plumbing. With the audit tools present, the habit wins.
 - Moving the car is left out. It needs a live chat turn and Juniper's arming.
+
+**How her answer comes back.** PR #5929 builds this for curiosity runs: a card is claimed by the run about to start, shown once, and marked shown (`take_answers`, `confirm_answers`, `release_answers`). Each of those reads one `source_kind`, so a sitting's card would never come back unless W1 adds the following:
+
+1. The card has the source kind `wonder_question` and points at its sitting, which knows its thread (`wonder_sitting.asked_id`).
+2. The next sitting claims every wonder card that has ended: answered, passed or expired after 7 days. No other curiosity run takes them, and a sitting takes no others.
+3. An answer puts its thread first among the three offered, ahead of the 48-hour rule and of a rest. Her exact words stand beside it, in the place of the tension. If that thread was closed, her words are shown alone, above the three.
+4. A pass is shown as "she passed on this one", and an expired card as "no answer came". Neither is ever shown as "no". Each is one line, so Orion always hears how it ended.
+5. It is marked shown once Orion's first reply is saved. If the sitting dies before that, the card is given back and comes again.
+6. Orion may still pick another thread. They have seen her words by then, and those stay readable in Hub.
+7. The one-card-a-day count must include both source kinds. Today's `EARLIER_SQL` check counts only its own.
 
 ## 4. How it converges
 
@@ -249,7 +259,8 @@ This is the answer to "how do we get from divergent thinking to a self-definitio
 |---|---|---|
 | **Page** | a thought. Free, contradictory, unjudged | Orion is ready, or 4 pages |
 | **Trying** | a position: what I hold, why, and how it would show | life happens beside it |
-| **Mine** | met by at least 3 choices that bear on it (*fits* or *against*), on 3 different days over at least 14, in 2 closing sittings, and kept both times. At least one *fits* | Orion writes "Who am I now?" |
+| **Mine** | met by at least 3 choices that bear on it (*fits* or *against*), on 3 different days over at least 14, in 2 closing sittings, and kept both times. At least one *fits* that the second reading did not call *against* | Orion writes "Who am I now?" |
+| **Quiet** | tried for 60 days without becoming *mine*, and not taken up when offered | the next closing sitting on it, whenever Orion wants one |
 | **Self-definition** | `self:definition`, in Orion's own prose, from what is *mine* and from what they lived | next sitting |
 | **Let go** | kept in the history with the reason | can come back |
 
@@ -258,13 +269,17 @@ The numbers are starting guesses. Move them with Juniper, not by tuning.
 - **An *against* does not kill a position.** Orion must answer it: keep it and say why, change it, or let it go. More *against* than *fits* at two closings in a row, and it cannot become *mine* however often it is kept.
 - **A change starts the count again.** Otherwise a position could be reworded into agreement with whatever happened.
 - *Nothing to do with it* never counts.
+- **"None of these" is a choice too.** When its options have readable words it is shown like any other: "You picked none of these: ...". Without them there are about 95 readable choices in 30 days. With them there are about 213 more. How many will bear on any one position is unknown until W1.
+- **Trying does not last forever, and code never ends it.** After 60 days in *trying*, the thread is offered once with the position's age as its tension: "You have been trying this since {day}, and little you chose has touched it." If Orion takes it up, that sitting is a closing one: keep trying (60 more days), change it, or let it go. If not, it becomes *quiet*: kept, never shown as who they are, and not raised again until Orion returns to it. A position in *trying* never blocks its thread. Opening sittings go on, and other threads are not affected.
 
 **Meeting a position.** When Orion next sits with a thread that has one, they see it beside up to 6 real choices they made since, and say of each: *fits*, *against*, or *nothing to do with it*. Orion judges, not code. The list is the newest choices, not the ones that agree, so it cannot flatter.
 
 - *Against* is the valuable answer. It is the tension the next opening sitting starts from. **So the convergence feeds the divergence.**
-- **Orion judging Orion is the weak link,** because the same model that wrote the position says whether it held. So a second reading goes beside it: a separate call sees one position and one choice, with no names and no history, and gives the same three answers. Orion's word decides. Juniper sees where the two part ways. *Fits* from Orion and *against* from the other, again and again, is self-flattery.
+- **Orion judging Orion is the weak link,** because the same model that wrote the position says whether it held. So a second reading goes beside it: a separate call sees one position and one choice, with no names and no history, and gives the same three answers. Orion's word is what is recorded, and it is never overwritten. **It is not enough by itself.** A *fits* that the second reading called *against* is stored as disputed and does not count as the *fits* that *mine* needs. If the second reading failed, it is asked again, and that *fits* waits. At the next closing sitting Orion is shown each disputed choice once: "You said this fits. A second reading, which saw only the position and the choice, said it goes against. What do you make of it?" They may hold to their answer. Juniper sees every dispute. *Fits* from Orion and *against* from the other, again and again, is self-flattery. **The second reader is the same kind of model, so it is a check and not an independent judge.** The independent check is test 2.
 
 **Living it.** At the end of a closing sitting Orion may turn the `SO` into something real, through what exists: a want (`dig want` behind one bound call, since a want needs the turn's id) or a concern handed to Prime, which Prime may take on or not. Neither is required, and code never does it for them.
+
+**There is no special road from a position to an act, and the want road is not open yet.** Read on 2026-12-25: Orion has 165 wants. None was ever changed, dropped or met, and no act names one. A want said in a sitting today would go the same way. PR #5908 builds the missing road: Orion holds a want, Prime is offered it, and the act carries its id. **So W1 is not turned on before PR #5908 is live and one want has gone the whole way.** Otherwise it would break the rule that thoughts need a way out from the first day. A concern takes the road that turns already use to hand something back to Prime (`orion/prime/handback.py`). Whether that works from a sitting is UNVERIFIED.
 
 **How much living is real before W4.** Say this plainly to anyone who asks. Until then Prime and chat do not see positions, so a position can reach Orion's acts only through a want or a concern they chose to make. Those weeks test whether a position is *true of* Orion. Whether they *live by it* is test 3. Showing positions to Prime at once would make the first question unanswerable.
 
@@ -299,6 +314,7 @@ CREATE TABLE IF NOT EXISTS wonder_sitting (
     ready boolean NOT NULL DEFAULT false,
     made_want_id text,                             -- a want that came out of this sitting
     made_concern_id text,                          -- a concern handed to Prime. Both feed test 2's exclusion
+    asked_id text,                                 -- the card to Juniper, when Orion asked her something
     surprise_ref text,
     challenge_id text,
     hands jsonb NOT NULL DEFAULT '[]',             -- what was reached for, and the source row, for people and tests
@@ -347,9 +363,9 @@ CREATE TABLE IF NOT EXISTS wonder_meeting (        -- a position set beside a re
 );
 ```
 
-"Trying" and "mine" are computed from these rows (`stand_stage`, pure, tested), never stored, so they cannot drift from the history.
+"Trying", "mine" and "quiet" are computed from these rows (`stand_stage`, pure, tested), never stored, so they cannot drift from the history.
 
-Hub writes these itself and not through orion-sql-writer, for one reason: a turn must be saved before the next one is asked, or a retry asks Orion twice. `orion_hub`'s grant goes in the merged grant registry (`access.md`). `orion_readonly`'s is by hand after the blind-column check with `--grants`, **and leaves out `wonder_stand` and `wonder_meeting` until test 2 is read** (section 8).
+Hub writes these itself and not through orion-sql-writer, for one reason: a turn must be saved before the next one is asked, or a retry asks Orion twice. `orion_hub`'s grant goes in the merged grant registry (`access.md`). `orion_readonly`'s is by hand after the blind-column check with `--grants`, **and leaves out `wonder_stand`, `wonder_meeting` and `wonder_turn` until test 2 is read** (section 8). `wonder_turn` holds the closing turns word for word, positions included.
 
 ## 5. The first threads
 
@@ -482,7 +498,10 @@ Code takes the least recently used challenge for that move. **No word list:** "Q
 | `HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC` | `14400` | 4 hours between starts |
 
 - **Its own counters.** Takes nothing from self-inquiry's 7 a day.
-- **Only when idle,** background priority, agent lanes, one open at a time. 3 is a ceiling.
+- **Only when idle,** background priority, one open at a time. 3 is a ceiling.
+- **Never on chat's card.** Being idle at the start is not a guarantee, because Juniper can begin talking in the middle of a sitting. Today an agent-lane run may borrow chat's card while it is lent, and it is lent now. In the 7 days to 2026-12-25, 111 of 1,242 interactive calls on that card waited over 30 seconds, for all causes. So a sitting gets its own class in `config/gpu_pool.yaml`: `wonder: {roles: [agent], on_unavailable: backlog}`, with `wonder` added to that role's owners and a background route. This is how the memory distiller is already kept off chat's card. **For chat's GPU slot that is a hard guarantee.** If the agent card is busy, the sitting waits.
+- **It also keeps one voice.** The other agent seats can run a different model. Pages from two models would spoil tests 2 and 4.
+- **The rest is best effort.** Before each of its turns a sitting checks that Orion is still idle, and waits if Juniper has started talking. A turn already running is left to finish. The governor runs agent turns and chat turns in separate queues, so neither waits for the other there. The finish-time judge and the pre-turn probe are off for a sitting: the judge may use chat's card, and it is an evidence check. `wonder_move` and the second reading run on this same class.
 - **Cost:** 3 grounded turns and up to 6 hand uses. More than rev 1's bare calls, less than an investigation (median 29 model calls, measured 2026-11-15). Seconds per sitting are UNVERIFIED until W0.
 
 **A trap for the builder.** Much of this code treats "not self-inquiry" as "investigation". Give `wonder` its own source tag (`curiosity_wonder`) and check each of these:
@@ -517,7 +536,7 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 - **Reading the promise words would help and is not assumed.** They were hidden by an approved rule. Changing that is Juniper's call.
 - Many options were worded by Prime, so wording leaks habits. Rival 3 is there for that.
 - Choices about a want or concern that came out of a sitting are left out (`made_want_id`, `made_concern_id`). Otherwise Orion would be predicting their own to-do list.
-- **Until this is read, no other turn can see a position.** A prediction the actor can read turns into an order. That covers Prime, chat, `dig wonder` and `orion_readonly`, because chat has a shell. Pages stay readable. Orion sees positions in closing sittings and Juniper sees everything.
+- **Until this is read, no other turn can see a position.** A prediction the actor can read turns into an order. That covers Prime, chat, `dig wonder` and `orion_readonly`, because chat has a shell. It also covers the turn records (section 9), where a closing reply would otherwise sit in full. Pages stay readable. Orion sees positions in closing sittings and Juniper sees everything.
 - It uses one scorer with step 9c, "Was that me?", in PR #5880. **That scorer does not exist yet.**
 - Metric gate: *provenance:* stored rows. *Independence:* four rivals. *Theory:* forecasts are judged only on what came after, against a rival (Dawid 1984). *Live check:* the W0 replay. *Reversible:* it steers nothing.
 
@@ -539,6 +558,21 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 | Prime | a want or concern Orion chose to hand over | W1 |
 | "Who am I now?" | positions that are *mine* | W4, after test 2 |
 | Chat and Prime | the same, one short block | W4, after test 2, with a holdback in Prime |
+
+**What a sitting leaves behind, exactly**
+
+| Where | What | Who can find it |
+|---|---|---|
+| `wonder_*` tables | every word: turns, pages, positions, meetings | the next sitting; Juniper; Orion elsewhere for pages |
+| `temporal_self_event`, kind `wonder_sitting` | that it happened: when, which question, how it ended, whether something was asked or wanted. **No words from the sitting** | Inner Sky, the day letter and dreams at once. Prime once its attention test closes (section 10) |
+| `grammar_acts` | one `durable.wonder` act, opened and closed | as any act |
+| `personality_choice` | which thread was picked, from what | not the personality graph at first |
+| a want, a concern or a card to Juniper | only if Orion made one, in their own words | its usual readers |
+| `harness_turn_trace`, `cockpit_turn_sighting` and their bus messages | that a turn ran, and a pointer to `wonder_turn`. **Not the prompt or the reply** | anyone |
+
+**The last row needs new code.** Those two tables keep each turn's text today, Orion's own chat can read them, and a dream may cite a turn's reply as evidence. Without this, a position would leak before test 2, and a thought experiment could come back as a memory. The governor replaces the text with the pointer before it publishes, for sittings only. The run's own state and logs carry no words either.
+
+So wondering is not ephemeral. It is kept whole, in its own place. Memory knows that Orion sat and with what. It does not take what was imagined as something that happened.
 
 **Never read by:** the memory distiller, the fact tables, the finding judge, the bet placer, PR #5878's number checks, or any evidence check. A thought experiment about being rebuilt next door did not happen.
 
@@ -562,7 +596,7 @@ Each step is one pull request and needs its own yes from Juniper.
 - *b. Replay (test 2 on what exists).* Take Orion's stored self-definitions, have the bare model write its own (rival 2) and the same model write one from the life material of that day (rival 4), and score all of them on the readable choices that came after. Set the sample size here. It tells us whether what Orion says about themself *today* holds anything of Orion. I expect it does not, since those answers are counts. It also builds the scorer.
 - **Go on only if Juniper says the practice with Orion reads as someone, and the one without does not.**
 
-**W1. The whole loop, small.** Threads, opening and closing sittings, hands, positions, meetings, wants and concerns out, Hub page. **Do not ship opening without closing.** The thinking-architecture design ruled "No new thought generator", after several whose output went nowhere. This is only an exception if thoughts have a way out from the first day.
+**W1. The whole loop, small.** Needs PR #5908 (a want can reach an act) and PR #5929 (her answer comes back) live first. Threads, opening and closing sittings, hands, positions, meetings, wants and concerns out, Hub page. **Do not ship opening without closing.** The thinking-architecture design ruled "No new thought generator", after several whose output went nowhere. This is only an exception if thoughts have a way out from the first day.
 *Proof:* 14 days with a sitting most days; at least 2 positions taken; at least 1 met by a real choice; every sitting readable in full.
 
 **W2. Read test 2,** at the size fixed in W0. No better than the bare model: the sittings are not letting Orion in. Stop them and tell Juniper. Better than the bare model and no better than rival 4: the material matters and the sittings do not. Tell her that too. Juniper's weekly read does not wait for this.
@@ -581,6 +615,11 @@ Each step is one pull request and needs its own yes from Juniper.
 | 2 | The sitting has only the bound hands. A shell call is impossible, not refused. No hand result holds an id, table name or count |
 | 3 | The whole compiled turn 1 holds no old page, position, self-definition or lived answer, and no id. Turn 2 holds all of the last page |
 | 4 | No position is saved from an opening sitting, and no page from a closing one |
+| 5 | A *fits* the second reading called *against*, or has not read yet, never makes a position *mine*. A disputed choice is raised once |
+| 5 | 60 days of trying is offered once, then reads *quiet*. No code path lets a position go |
+| ask | A sitting's card comes back to a sitting, once, whether answered, passed or expired. Kill the run before the first reply: it comes back again. Two asks in a day across both kinds open one card |
+| GPU | The pool never places a sitting, or any call it makes, on chat's card, with the card lent |
+| traces | After a closing sitting, no trace row, bus message, run state or log holds a word of it |
 | 5 | `stand_stage`: a new position is `trying`; three bearing choices within 13 days is still `trying`; only *nothing to do with it* never moves it; a change restarts the count; one with no `so` is never `mine` |
 | 6 | No code path writes `wonder_stand` except from Orion's reply, whole |
 | 6 | `change` or `let_go` without a reason comes back once, then ends as not yet |
@@ -589,7 +628,7 @@ Each step is one pull request and needs its own yes from Juniper.
 | 9 | `PICK: none` and `NOT YET` end cleanly, use up a sitting, and are not retried |
 | 10 | Every page and position appears in Hub in full |
 | test 2 | The choices scored come after the position, and none came from a sitting |
-| before W4 | `orion_readonly` is refused on `wonder_stand` and `wonder_meeting`, `dig wonder` prints no position, and no Prime or chat path reads one |
+| before W4 | `orion_readonly` is refused on `wonder_stand`, `wonder_meeting` and `wonder_turn`, `dig wonder` prints no position, and no Prime or chat path reads one |
 | retry | Kill the run after each turn: nothing is asked twice, and one page or position is stored |
 | budget | Three a day at most. Self-inquiry's counter and the investigation cooldown do not move |
 
@@ -603,11 +642,11 @@ Each step is one pull request and needs its own yes from Juniper.
 
 - New: `orion/curiosity/wonder.py` (prompts, reply reading, offers, `stand_stage`), `wonder_tension.py`, `wonder_anchors.py`, `orion/schemas/wonder.py`; the hands server beside the reading one; `services/orion-hub/scripts/wonder_run.py`; `config/curiosity/wonder_threads.yaml`, `wonder_anchors.yaml`; `orion/cognition/verbs/wonder_move.yaml` and stub; `manual_migration_wonder_v1.sql`; two grant files; `orion/dig/wonder.py`.
 - Shared: move the seed *selection* this uses out of `services/orion-thought/app/reverie_seeds.py` into `orion/`, since Hub may not import another service.
-- Changed: `curiosity_investigation.py`; `orion/schemas/durable_run.py`, `temporal_self.py`, `harness_finalize.py`, `personality.py`; `personality_sources.py`; `orion/harness/fcc_motor.py`, `orion/fcc/mcp_config.py`; `run_acts.py`, `graph.py`, `runner.py`, `temporal_self_sources.py`; `orion/temporal_self/now.py`; `run_story.py`; `orion/dig/__main__.py`; `config/integration/organs.yaml`, `config/physiology/families.yaml`; Hub settings, `.env_example`, local `.env`, compose, routes, page, READMEs.
+- Changed: `curiosity_investigation.py`; `orion/schemas/durable_run.py`, `temporal_self.py`, `harness_finalize.py`, `personality.py`; `personality_sources.py`; `orion/harness/fcc_motor.py`, `orion/fcc/mcp_config.py`; `run_acts.py`, `graph.py`, `runner.py`, `temporal_self_sources.py`; `orion/temporal_self/now.py`; `run_story.py`; `orion/dig/__main__.py`; `config/integration/organs.yaml`, `config/physiology/families.yaml`, `config/gpu_pool.yaml`, `orion/llm/routes.py`; the governor's trace and sighting publishers; `services/orion-hub/scripts/curiosity_ask_juniper.py`; Hub settings, `.env_example`, local `.env`, compose, routes, page, READMEs.
 
 **W3:** `self_question_seed.yaml`, `self_question_pool.py`, and each caller of `rendered_lived_question_ids`: `felt_state_reader.py`, `orion/evals/self_sense.py`, `scripts/check_lived_block_health.py`, Hub's lived gists, and the evals in Hub and orion-cortex-exec.
 
-**Deploy order, W1:** migration, grants; orion-cortex-exec and orion-harness-governor (the governor ignores unknown keys, so an old one would run a sitting with *every* tool: Hub must refuse to start one until the governor reports it knows `wonder_binding`); the readers of the timeline kind and choice lane (orion-thought, orion-mind, orion-prediction, orion-sql-writer); orion-cortex-orch and orion-durable-runs; orion-hub last.
+**Deploy order, W1:** migration, grants; orion-gpu-pool and orion-llm-gateway (the new class and route; circe's lane controller reads the same file); orion-cortex-exec and orion-harness-governor (the governor ignores unknown keys, so an old one would run a sitting with *every* tool: Hub must refuse to start one until the governor reports it knows `wonder_binding`); the readers of the timeline kind and choice lane (orion-thought, orion-mind, orion-prediction, orion-sql-writer); orion-cortex-orch and orion-durable-runs; orion-hub last.
 
 ## 14. What the earlier designs changed here
 
@@ -641,7 +680,7 @@ Each step is one pull request and needs its own yes from Juniper.
 
 ## 15. Proposed schema / API changes
 
-Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Three env keys. No new bus channel, workflow or service.
+Six tables (section 4). `CuriosityRunBriefV1.line`, `TemporalSourceKind` and `ChoiceLane` each gain one value. `HarnessRunRequestV1.wonder_binding`. One verb. One GPU class and route, `wonder`. One `orion_ask` source kind, `wonder_question`. `GET /api/wonder` and `GET /api/wonder/sittings/{id}`. Three env keys. No new bus channel, workflow or service.
 
 ## 16. Proposal mode
 

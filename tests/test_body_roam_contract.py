@@ -165,3 +165,10 @@ def test_the_waiver_is_written_where_the_old_rule_asks_for_it() -> None:
     assert "Waived 2026-12-25 (Juniper), for roam windows only." in text
     assert "I want them to roam around and don't have time to supervise everything." in text
     assert "still **not_fitted**" in text
+
+
+def test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge() -> None:
+    text = (ROOT / "docs" / "hardware" / "orion-body-wiring.md").read_text(encoding="utf-8")
+    line = next(row for row in text.splitlines() if "Waived 2026-12-25 (Juniper)" in row)
+    assert "takes effect only when she says yes to the deploy" in line and "orion-body-runtime" in line
+    assert "takes effect when she merges" not in line

@@ -4075,7 +4075,7 @@ channels:
     single_consumer: true
     stability: "experimental"
     since: "2026-12-25"
-    description: "One thing Juniper asks the car for from the Hub embodiment panel: open or close a roam window, stop now, one jog by her hand (the only message that names raw speeds), a label for a past move, or a car-mic talk clip. Hub publishes it only from a route her own browser can call. The answer is a PhysicalBodyOperatorReplyV1 with the same request_id. Pub/sub: a request sent while the runtime is down is lost and the panel shows no answer; nothing retries."
+    description: "One thing Juniper asks the car for from the Hub embodiment panel: open or close a roam window, stop now, one jog by her hand (the only message that names raw speeds), a label for a past move, or a car-mic talk clip. Hub publishes it only from a route her own browser can call. The answer is a PhysicalBodyOperatorReplyV1 with the same request_id. Pub/sub: a request sent while the runtime is down is lost and the panel shows no answer. Only stop is sent again: every 0.5 s with the same request_id until the car answers or 10 s pass."
 
   - name: "orion:physical_body:operator_reply"
     kind: "event"

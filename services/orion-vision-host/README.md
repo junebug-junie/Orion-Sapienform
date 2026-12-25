@@ -560,6 +560,14 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
   quality), `adaface_face_px` (short side of the face in frame pixels) and `adaface_face_prob`.
 - **It finds its own face,** down to 20 px and with no 0.95 cut, so it can exist where `face_embedding` does not. The face is
   straightened on five points first. No picture is saved for such a face.
+- **A second look for people far away (2026-12-24).** Where that finds no face and the body is 100 to 480 px, the top 40% of the crop is
+  enlarged 3 times and searched again. Such a face has its own model id (`5pt-flipsum-fullframe-headx3-v1`), so nothing mixes the
+  two by accident. `adaface_face_px` is still in frame pixels. Faces the first look finds keep exactly the numbers they had, and a crop
+  where both looks find nothing keeps the plain id. `/health` counts `enlarged_looks` and `enlarged_faces`.
+  - Measured on the first 43 full-size walkway crops (2026-12-24, one day, CPU): the first look found 15 faces, the second look ran
+    on 28 and found 4 more. Two of those four are a turned-away head, so an enlarged face needs its own bar.
+  - It costs about as much as the first look, only for a crop without a face. The enlarged picture takes less memory (70 MB) than the
+    network pass over 8 faces (104 MB), so the 400 MB the model asks for stays true. Time on the T10 is UNVERIFIED until the deploy.
 - **Model:** AdaFace IR-101 (WebFace12M), from a pinned revision of `huggingface.co/minchul/cvlface_adaface_ir101_webface12m`.
   **Terms: non-commercial research.** The Dockerfile downloads the weights and the network code to `/app/models/adaface`
   (`VISION_ADAFACE_DIR`). Both are sha256-checked there and again in `app/adaface_shadow.py`, which executes the network code. Never in git.
@@ -580,7 +588,8 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
 - **Counters start again with the process.** `counting_since` says when. `run_ms_mean_last_100` covers the last 100 passes only, so a slow week shows. A release
   that a restart wiped from `/health` still shows in the data: person crops with no model id between crops that have one.
 - **Cost on `/health`:** `models.adaface_shadow` has `runs`, `run_ms_mean_last_100`, `run_ms_max` and `spare_mb_at_load`. At most 8 crops per
-  picture (`crop_embedding_max_per_frame`). One finder pass per person crop, then one batch for all faces and one for their mirror images.
+  picture (`crop_embedding_max_per_frame`). One finder pass per person crop, a second one for a far-away body without a face, then one batch for all faces and one for their
+  mirror images (again for enlarged ones). `run_ms_*` includes the second look.
 - **Check after a deploy:** `models.adaface_shadow.state` is `loaded`, and `gpu_hard_floor_refusals_total` stays at 0.
 - **Deploy last:** migration (`manual_migration_vision_adaface_v1.sql`) -> orion-sql-writer -> orion-vision-window ->
   orion-vision-host. A new writer without the migration fails every crop insert. An older writer refuses crops that carry the new fields.

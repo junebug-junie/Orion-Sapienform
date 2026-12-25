@@ -273,6 +273,61 @@ def test_results_stay_with_their_crop_and_nan_loses_only_its_own() -> None:
     assert good.vector[1] == pytest.approx(1.0) and good.face_prob == pytest.approx(0.8)
 
 
+# --- the second look, for people far away -------------------------------------------------------
+
+
+class _Sizes(_Finder):
+    """Remembers what it was shown."""
+
+    def __init__(self, *per_crop):
+        super().__init__(*per_crop)
+        self.seen = []
+
+    def detect(self, image, landmarks):
+        self.seen.append(image.copy())
+        return super().detect(image, landmarks)
+
+
+def test_only_the_crop_without_a_face_gets_its_head_enlarged_and_px_stay_frame_pixels() -> None:
+    far = Image.new("RGB", (100, 250), (0, 0, 255))
+    far.paste((255, 0, 0), (0, 0, 100, 100))                                # the head part, exactly 0.4 of 250
+    near = Image.new("RGB", (200, 400))
+    finder = _Sizes([_face(10, 0.9, 40.0)], [], [_face(30, 0.8, 45.0)])
+    net = _net([_vec(3.0, 4.0)])
+    (plain, head), looks = ada.AdaFace(finder, net, "cpu").embed_people([near, far])
+    assert looks == 1 and [im.size for im in finder.seen] == [(200, 400), (100, 250), (300, 300)]
+    assert np.asarray(finder.seen[2])[..., 0].min() == 255                  # the head and nothing under it
+    assert head.model_id == "adaface_ir101_webface12m:5pt-flipsum-fullframe-headx3-v1:2ea535a43877"
+    assert head.face_px == pytest.approx(15.0) and head.norm == pytest.approx(10.0) and head.face_prob == pytest.approx(0.8)
+    assert plain.model_id == ada.MODEL_ID and plain.face_px == pytest.approx(40.0)
+    # The plain face went through the network alone, as it does without a second look.
+    assert [x.shape[0] for x in net.seen] == [1, 1, 1, 1]
+    (alone,) = ada.AdaFace(_Finder([_face(10, 0.9, 40.0)]), _net([_vec(3.0, 4.0)]), "cpu").embed_faces([near])
+    assert plain == alone
+
+
+@pytest.mark.parametrize("size, looks", [((40, 99), 0), ((40, 100), 1), ((160, 480), 1), ((160, 481), 0), ((481, 200), 0)])
+def test_only_a_body_that_can_hide_a_small_face_pays_for_a_second_look(size, looks) -> None:
+    hits, n = ada.AdaFace(_Finder([], []), None, "cpu").embed_people([Image.new("RGB", size)])
+    assert hits == [None] and n == looks
+
+
+def test_health_counts_the_enlarged_looks_and_the_faces_they_found() -> None:
+    model = ada.AdaFace(_Finder([_face(10, 0.9)], [], [], [_face(10, 0.9)], []), _net([_vec(1.0)]), "cpu")
+    sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: model)
+    hits = sh.face_fn("cpu")([Image.new("RGB", (100, 300))] * 3)
+    assert [h and h.model_id for h in hits] == [ada.MODEL_ID, ada.HEAD_MODEL_ID, None]
+    st = sh.status()
+    assert (st["vectors"], st["enlarged_looks"], st["enlarged_faces"], st["runs"]) == (2, 2, 1, 1)
+
+
+def test_an_enlarged_face_keeps_its_own_id_on_the_object_and_no_face_keeps_the_plain_one() -> None:
+    objs = _objs()
+    _run(objs, _Faces([HIT._replace(model_id=ada.HEAD_MODEL_ID, face_px=14.04), None]))
+    assert objs[0]["adaface_model_id"] == ada.HEAD_MODEL_ID and objs[0]["adaface_face_px"] == 14.0
+    assert objs[2]["adaface_model_id"] == ada.MODEL_ID and objs[2]["adaface_embedding"] is None
+
+
 def test_wrong_dimension_is_an_error_not_a_stored_vector() -> None:
     model = ada.AdaFace(_Finder([_face(10, 0.9)]), _net([[1.0] * 256]), "cpu")
     sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: model)

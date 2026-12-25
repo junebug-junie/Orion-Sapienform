@@ -109,7 +109,8 @@ def kind_report(rows: Sequence[Mapping[str, Any]], bodies: Mapping[str, Mapping[
             "unreadable_reasons": dict(Counter(e.reason for _, e in seen if not e.readable)),
             "occurred_at": shown[0]["occurred_at"].isoformat() if shown[0] else None,
             "text": shown[1].text if shown[1] else None,
-            "ok": source == "none" or bool(readable)})
+            # A finding is read only with UNDERSTANDING_FINDINGS_ENABLED, and this script does not pass its words.
+            "ok": source in ("none", "finding") or bool(readable)})
     return out
 
 
@@ -289,7 +290,8 @@ def read_standing(conn: Any, previous: Sequence[Any], as_of: datetime) -> dict[s
 
 def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, Any],
            ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None],
-           runs: Optional[list[Run]] = None) -> list[Run]:
+           runs: Optional[list[Run]] = None,
+           concerns_of: Callable[[Mapping[str, Any], datetime], tuple[list[Concern], list[str], bool]] = concerns_at) -> list[Run]:
     """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing.
 
     ``runs``: the caller's list, filled as the chain goes, so a chain that stops half way still leaves its runs."""
@@ -300,7 +302,7 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
     for turn in turns:
         as_of = turn["ingested_at"]
         start = since or as_of - FIRST_WINDOW
-        concerns, held, known = concerns_at(state, as_of)
+        concerns, held, known = concerns_of(state, as_of)
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in conn.execute(ARC_SUBJECTS_SQL, {"ids": arcs}).fetchall()} if arcs else {}
         rows = conn.execute(WINDOW_EVENTS_SQL, {"since": start, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)}).fetchall()

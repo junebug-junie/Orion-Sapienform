@@ -25,7 +25,7 @@ def ev(kind, label="", verdict=None, **payload):
 def test_understanding_kind_partition():
     assert ALLOWED_KINDS | EXCLUDED_KINDS == set(get_args(TemporalSourceKind))
     assert not ALLOWED_KINDS & EXCLUDED_KINDS
-    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (36, 18)
+    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (37, 18)
 
 
 @pytest.mark.parametrize("kind", sorted(ALLOWED_KINDS))
@@ -33,10 +33,18 @@ def test_blank_row_of_every_allowed_kind_is_unreadable(kind):
     assert evidence_text(ev(kind)).readable is False
 
 
-@pytest.mark.parametrize("kind", sorted(k for k, r in EVIDENCE_RULES.items() if r.source == "none"))
+@pytest.mark.parametrize("kind", sorted(k for k, r in EVIDENCE_RULES.items() if r.source in ("none", "finding")))
 def test_kinds_with_no_content_never_support_a_claim_even_with_a_label(kind):
     got = evidence_text(ev(kind, label="pressure"))
     assert (got.readable, got.reason) == (False, "no_content")
+
+
+def test_a_finding_supports_a_claim_only_with_the_words_of_what_it_is_about():
+    event = ev("exploration_finding", label="memory_episode:1 and want:2 are joined through referent:3")
+    assert evidence_text(event).reason == "no_content"  # the label is ids: UNDERSTANDING_FINDINGS_ENABLED is off
+    assert evidence_text(event, {"words": "", "why": "replaced: memory_episode:1"}).reason == "body_missing"
+    got = evidence_text(event, {"words": 'the memory "a" replaced the memory "b"', "why": None})
+    assert (got.readable, got.text) == (True, 'exploration finding: the memory "a" replaced the memory "b"')
 
 
 @pytest.mark.parametrize("event, words", [
@@ -153,7 +161,7 @@ def test_label_dependent_kinds_cover_the_nineteen_of_the_spec():
     spec = set("""arousal_transition dream_day experiment_result faculty_status_changed goal_episode office_session
         prediction_surprise prime_thought reading_turn replica_thought retro_look retro_play reverie_question street_event
         finding_bet body_change_review personality_choice intention_close project_step""".split())
-    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding"} and spec <= LABEL_DEPENDENT_KINDS
+    assert LABEL_DEPENDENT_KINDS - spec == {"day_letter", "exploration_finding", "expectation_result"} and spec <= LABEL_DEPENDENT_KINDS
 
 
 def test_contracts_refuse_empty_shells():

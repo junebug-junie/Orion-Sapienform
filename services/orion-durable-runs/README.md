@@ -627,8 +627,8 @@ other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
   fails; that week is not asked for again, and `/health` and the log say so.
 - **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
   revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
-- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
-  catch-up, the explorers, the daily letter and the day dream's roundup while the attention test in `config/attention_win_test.json` is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky, in the now, in Prime's
+  catch-up, to the explorers, and in the daily letter's roundup. Only curiosity's now leaves it out, while the "Who am I now?" trial (issue #5679) runs. Nothing ranks or aims at the number (`tests/test_integration_measure_shadow.py`).
 - **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
   (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
 - **A week with no row.** Look for `integration-measure-<end day>` in `durable_admission_runs`. `terminal` is `failed` or `cancelled`: that week
@@ -838,7 +838,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
   `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
   never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
-  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`.
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]` or `[rb:]` (`cited`: a passing mention counts, the threads list does not). `cited: 0` does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --
@@ -1386,7 +1386,10 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/day/{day_id}` (closed day, or 404), `/temporal-self/arcs?day_id=&kind=`,
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
-`grammar_acts` row, or 404; reference kind `act`),
+`grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
+`outcome_note` is one fixed sentence, because that test is blind; the view `orion_scope.grammar_acts` nulls
+`test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
+left in it; which rule both should follow is an open decision, not a fault in either),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
@@ -1422,18 +1425,16 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   No magnitude, so salience is NULL. No backfill. If an operator has one reading done again, that is a second
   sitting: the id ends in the time of the choice (`:t<epoch seconds>`).
   `personality_choice` keeps one row per seed and link, so a pick made both times stays with the first sitting: the second counts it as
-  not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. While the attention winner test is open, `now.HELD_FROM_READERS` keeps it out of
-  `organ=prime`, `dream`, `memory` and `reverie`, and it is also left out of `/temporal-self/catch-up`, the day letter's organ roundup
-  and the explorers, because all of those can reach Prime. It stays out of `organ=curiosity` while the "Who am I
-  now?" trial (issue #5679) runs; `tests/test_choice_sitting_hold.py` fails when that attention test closes,
-  and the trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
+  not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. `now.HELD_FROM_READERS` keeps it out of `organ=curiosity` only, while the "Who am I
+  now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
+  The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
-  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-c` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while the "Who am I now?" trial, issue #5679, runs, because curiosity's now is in its prompt; then it can go to `32`) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1454,6 +1455,13 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   with the percentile and count), and Juniper's own messages to Orion in Hub (`chat_history_log` source
   `hub_orion`, 30 days) with the last one quoted and its `chat_turn` experience id. Read-only: writes no
   `experience_shown` row. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. Live 2026-11-16: 82 ms.
+  `expectation_result` (a guess Orion made from their picture of what is going on, settled by orion-prediction) counts by its kind. It has no
+  surprise when an act or a forecast already carries it, so one miss is one surprise.
+- `GET /expecting/findings?since=<time>` -> `{"findings": [AgendaFindingV1]}` (`app/expecting_threads.py`, rules in
+  `orion/expecting/unexplained.py`): Orion's guesses that keep going wrong with no known cause, for Prime's agenda. Each three misses on the
+  same thing, in windows that do not overlap, come at once, dated when the third settled. A cause an experiment measured on that very
+  thing ends them. What only moves together with it is said as that. Empty when `UNDERSTANDING_EXPECTING_ENABLED=false`; 503 when the
+  guesses can not be read. Needs `scripts/sql/2026-12-25_grant_orion_durable_runs_causal_leads.sql` to name what moves together.
 - `GET /temporal-self/catch-up[?run_ref=<ref>]` -> `TemporalCatchupV1`: the finished episodes Prime has not been shown,
   oldest lived first, at most 12, with the gaps between them (seconds, sensing rows per kind, episodes already read) and
   how many more wait (`orion/temporal_self/catchup.py` sorts every source kind into episode, sensing or excluded; a test
@@ -1960,6 +1968,10 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    `config/attention_win_test.json` holds changes that came before recording began; the report, `--dry-run` and `/health` show them. A change first
    seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
+   **Or it was closed by hand.** `"open": false` in that file. On the next start this reader judges no win, flips no coin and makes no new offer; an
+   offer already drawn runs out its two hours. `state=closed`, there is no result, and Prime may change again. To start a new test, set a new id and
+   `"open": true`, and first decide which kinds Prime must not see during it. Closed on 2026-12-24 with test `2026-12-h`, so that Prime can
+   read Orion's picture (`docs/superpowers/specs/2026-12-24-expecting-loop-design.md`).
    **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
    most once a day, and whether the guard is recording. A test that a new test id cut short reads `replaced`. `attention_win_offer` stays closed to Orion.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
@@ -2550,19 +2562,62 @@ One run at a time writes what recent events mean for Orion, as claims that each 
 | `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a call of a turn is live, or a turn's own judge, or for 2 minutes after one (read from `gpu_pool_leases`; a turn is known by its `interactive` call, and its later `agent` calls count too); a judge that comes while a grade waits for its seat or runs waits for that one grade. A useless answer is asked again after 10, then 20 min, 3 answers per version and 40 a day in all. When Redis or the database is away before the judge is asked, the reason is `read_failed` and no try is used. |
 | `app/understanding_health.py` | 10 min | Counts from the stored rows and tells Hub, in the app only and once each: no picture for 24 h, one run that lost most of the picture, a kind of event that lost its words, three failed checks in a row. |
 
-The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`.
+The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expect_menu -> expect -> place_guesses -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`, once for the picture and once for the guesses.
 
 **Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
 
+**Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
+
+What the grader said of the claims that cite a finding. `orion_readonly`, Orion's own read role, can run it: no operator is needed. `named`: a cited finding holds a name made from an id. `only_findings`: the claim cites nothing else, so the verdict is about the finding's sentence alone. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the words of a finding again, so they can differ from what the writer read. A verdict says whether the claim goes further than the cited words, not whether the finding is right.
+
+```sql
+WITH cited AS (
+  SELECT c.claim_id, c.version_id, count(f.finding_id) = count(*) AS only_findings,
+         bool_or(EXISTS (SELECT 1 FROM unnest(f.things) t WHERE t ~ '^(prior|reading_concept):')) AS named
+  FROM understanding_claim c CROSS JOIN LATERAL jsonb_array_elements(c.citations_json) x
+  LEFT JOIN exploration_finding f ON x->>'event_id' = 'exploration_finding:' || f.finding_id
+  GROUP BY 1, 2 HAVING count(f.finding_id) > 0)
+SELECT named, only_findings, coalesce((
+    SELECT CASE WHEN bool_or(g.thrown_out) THEN 'thrown_out'
+                ELSE max(g.grade_summary->'claims'->cited.claim_id->>'verdict') FILTER (WHERE g.grade_status = 'graded') END
+    FROM understanding_version_grade g WHERE g.version_id = cited.version_id), 'not_checked') AS verdict, count(*) AS n
+FROM cited GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+```
+
+### Expecting
+
+After each new picture Orion says what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it came from. Design: `docs/superpowers/specs/2026-12-24-expecting-loop-design.md`. Switch: `UNDERSTANDING_EXPECTING_ENABLED` (ships on).
+
+- **A claim looks ahead.** It may say what it expects, by when (at most 72 hours) and what would end it (`expects`, `expect_by`, `ends_when`). Code keeps at most 8 claims. It takes out one that expects nothing and had no new evidence for 72 hours and no concern Prime still holds (`finished`), one whose time was up twice without an answer (`time_up`), and one whose guesses lost their record (`record_lost`).
+- **Guess** (`app/expecting_step.py`, verb `mind_expecting_v1`). orion-prediction gives a menu of up to 8 things it can check. The same model is asked with the picture and without it. At most 3 guesses are placed, each with its comparison. This part has a hold and a 10 minute deadline of its own. No seat, no menu or a bad reply ends the run as `completed` with the reason in its last event (`detail.expecting`), and it never delays the next picture.
+- **Correct.** When a claim's losses add up to -0.4, its guesses are shown to the next run, twice at most. Each gets one of `changed`, `dropped`, `wrong_link`, `disputed`, `bad_luck`, or `not_answered`, stored in `understanding_miss_answer`. `wrong_link` and `disputed` take the miss off the claim's record, once for each claim and kind of thing. What was stored decides, not what the model says. At a record of -3.0 only `changed` and `dropped` count.
+- **A big miss starts a run** (trigger `expectation_miss`, inside the same 6 an hour and 40 a day) when what happened had been given a chance at or under the line Feeling sets: 20 to 33 in 100, and 25 when Feeling cannot be read.
+- **Health:** `GET /understanding/health`, part `expecting`: how each usual rate holds, the score against the usual rate and against no picture, answers by kind, unknown results, and `bad_signs` in words.
+
+**Deploy.** The code's default is on, and a value in `.env` wins over it. An `.env` written while an earlier build was tried holds `UNDERSTANDING_EXPECTING_ENABLED=false`. Set it to `true` at the deploy, or the loop stays off and says nothing but `"on": false` in the health view. Remove `UNDERSTANDING_MISS_ANSWERS_ENABLED` from the same file: nothing reads it, and answers to misses follow the one switch. orion-prediction does not read either key, so remove its old line too. First apply `manual_migration_mind_expectation_v1.sql` and `manual_migration_understanding_v2_expecting.sql` (the pull does both), and deploy orion-prediction and orion-cortex-exec before this service. After the restart, a run's last event must show `detail.expecting.outcome`.
+
+The guesses and results are orion-prediction's tables (`mind_expectation`, `mind_expectation_result`); this service only reads them. Orion's read grant for the new columns and the answers is applied by hand: `scripts/sql/2026-12-25_grant_orion_readonly_understanding_expecting.sql`.
+
 **Blind:** an attention winner's id never appears in a trigger, a log or `/understanding/health`. `attention_win_offer` is closed to Orion while its test runs, and Orion reads all three. An away trigger is `away:<start of the 6 hours>`.
 
-**Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
+**Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade, the ids of the guesses made from it; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
 
 **Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
-**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all its loops. A run that is already on its way still finishes. The rows stay.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### Reply outcomes (mind design step 4, built off)
+
+`UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.
+
+- **Before turning it on**, in this order. The switch stays off until the first two are done:
+  1. Issue #5921 is closed and live: `understanding_version.stored_at` exists and `STOOD_SQL` uses it. Without it, a reply written while a run waited for the GPU is credited to a picture that was not finished.
+  2. `manual_migration_understanding_reply_v1.sql` is applied. The deploy of this service needs it too, also with the switch off (`scripts/check_service_role_ready.py`).
+  3. `scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`, for Orion's own read.
+- **Off:** the switch back to `false` and a restart. The rows stay.
+- No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
 ## Feeling shadow node (Patch 1)
 

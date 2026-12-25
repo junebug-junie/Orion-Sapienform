@@ -1031,15 +1031,15 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
-                from orion.prime.reads import expected_reads, open_test_id
+                from orion.prime.reads import expected_reads, open_test_id, test_is_open
 
                 try:
-                    test_id, expects = open_test_id(), expected_reads()
+                    test_id, expects, is_open = open_test_id(), expected_reads(), test_is_open()
                 except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
                     logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
                 else:
                     attention_wins = AttentionWinOffers(
-                        test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
+                        test_id=test_id, expects=expects, is_open=is_open, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _settings.orion_core_pages_enabled:
@@ -1114,7 +1114,8 @@ async def lifespan(app: FastAPI):
 
                 understanding = UnderstandingShadow(
                     pool=admission.pool, redis_getter=lambda: rpc_bus.redis, submit=admission.submit, judge=runner.verb_payload,
-                    notify=hub_notifier(_settings))
+                    notify=hub_notifier(_settings), expecting=_settings.understanding_expecting_enabled,
+                    replies=admission.understanding_replies)
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
         if _settings.hecate_project_sessions_enabled:
@@ -1377,6 +1378,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
+from app.expecting_threads import build_expecting_router
+app.include_router(build_expecting_router(lambda: _checkpointer_cm, lambda: _settings.understanding_expecting_enabled))
 
 
 @app.get("/health")
@@ -1408,7 +1411,7 @@ async def health() -> dict[str, Any]:
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
         # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
-        # Understanding Step 1a (shadow): are its three loops alive. The figures are at GET /understanding/health.
+        # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
@@ -2353,12 +2356,27 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so these
+# two fields read the same for each side of that blind test (issue #4858).
+REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
+
+
+def _blind_replica_act(row: dict) -> dict:
+    """The row with ``test_before`` and ``outcome_note`` covered when the act is the curiosity replica's.
+    By actor alone, never by what the fields hold: a rule that covered only some rows would itself tell them
+    apart. Every other actor's row is returned as stored."""
+    from orion.temporal_self.sources import REPLICA_ACTORS
+
+    if row.get("actor") not in REPLICA_ACTORS:
+        return row
+    return {**row, "test_before": None, "outcome_note": REPLICA_NOTE_HIDDEN}
 
 
 @app.get("/acts/{act_id}")
 async def act_by_id(act_id: str):
     """One act ledger row (grammar_acts) by id, or 404. Read-only. The resolver for reference kind
-    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``."""
+    ``act`` (orion/refs.py), shared by Prime (before it sends) and ``orion.dig act <id>``. On a
+    curiosity-replica act two fields are covered (``_blind_replica_act``)."""
     from orion.refs import KINDS
 
     if not KINDS["act"].id_re.fullmatch(act_id):
@@ -2369,7 +2387,7 @@ async def act_by_id(act_id: str):
         row = await (await conn.execute(ACT_BY_ID_SQL, {"a": act_id})).fetchone()
     if row is None:
         raise HTTPException(404, f"act {act_id} is not on the act ledger")
-    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in dict(row).items()}
+    return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 
 @app.get("/temporal-self/threads")

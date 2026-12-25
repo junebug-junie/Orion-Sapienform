@@ -454,11 +454,10 @@ def build_self_definition(row: dict[str, Any]) -> Optional[SelfDefinition]:
 
 
 def self_definition_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry. FalkorDB's default (non-compact) reply
-    renders a list property as ONE bracketed string -- confirmed live on run
-    282fbb9a08e4 (2026-09-08): eight citations came back as a single
-    `[a, b, ...]` string and the mirror counted one. Entries themselves
-    contain commas, so splitting the string is not an option; UNWIND is."""
+    """One row per evidence entry. Written when the reader got a list property
+    as ONE bracketed string (run 282fbb9a08e4, 2026-09-08: eight citations
+    counted as one). The reader has had real lists since issue #5896, so this
+    second read now agrees with the first."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (s:{LABEL_SELF_DEFINITION}) WHERE s.run_id = '{rid}' "
@@ -493,8 +492,8 @@ def read_self_definition(
     blank node raises BlankSelfDefinition.
 
     Evidence is read element-wise with a second query (see
-    `self_definition_evidence_cypher`); the stringified list from the first
-    query is the fallback when that second read fails."""
+    `self_definition_evidence_cypher`); the list from the first query is the
+    fallback when that second read fails."""
     try:
         rows = reader.query(self_definition_for_run_cypher(run_id))
     except (WorldviewUnavailable, ValueError):  # ValueError: no query was sent, so nothing was read
@@ -565,7 +564,7 @@ def build_lived_answer(row: dict[str, Any]) -> Optional[LivedAnswer]:
 
 
 def lived_answer_evidence_cypher(run_id: str, question_id: Optional[str] = None) -> str:
-    """One row per evidence entry. Same FalkorDB list-string issue as SelfDefinition.
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`.
     `question_id` narrows to one answer when a run wrote several."""
     rid = _check_run_id(run_id)
     where = f"a.run_id = '{rid}'"
@@ -1804,7 +1803,7 @@ def disposition_naming_for_run_cypher(run_id: str) -> str:
 
 
 def disposition_naming_evidence_cypher(run_id: str) -> str:
-    """One row per evidence entry (FalkorDB can return a list property as a string)."""
+    """One row per evidence entry. Same history as `self_definition_evidence_cypher`."""
     rid = _check_run_id(run_id)
     return (
         f"MATCH (n:{LABEL_DISPOSITION_NAMING}) WHERE n.run_id = '{rid}' "

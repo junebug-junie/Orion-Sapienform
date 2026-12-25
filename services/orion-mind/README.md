@@ -203,6 +203,9 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
 
 - **Read.** `GET /exploration/findings` on orion-explorer, at once after `orion:exploration:finding` and every minute, always from 72 h back.
   What Orion holds comes from orion-durable-runs `GET /working-context`. When that can not be read, Prime's own concerns and open questions count.
+- **Guesses that keep going wrong.** In the same minute, `GET /expecting/findings` on orion-durable-runs: three misses on one thing with no known
+  cause come as three findings of one thread, so Prime is asked once. When that can not be read, the log says `prime_misses_unread` and the
+  explorers' findings go on.
 - **An agenda that can not be read is never replaced.** Nothing is admitted, answered or saved, `GET /agenda` answers 503 with the reason, and
   the frame says so. A value that does not parse stays until someone repairs or removes the key.
 - **Wakes.** Hunger goes first, then a change, then a ripe thread. At most `AGENDA_DAILY_BUDGET` (8) in 24 h on a list of its own. Also held by the
@@ -377,6 +380,7 @@ for slack by design.
 | `PRIME_REFRACTORY_SEC` | `300` | least time between thoughts (at most 12 an hour while E9 is measured) |
 | `PRIME_HUNGER_NEEDS_ENABLED` | `true` | hunger needs wake Prime (off: changes only; the quiet floor is deleted) |
 | `PRIME_CATCHUP_ENABLED` | `true` | each thought shows up to 12 unread episodes in lived order and marks them read; off: no read, no close, no section, no block line |
+| `PRIME_PROJECT_ATTEMPTS_PER_DAY` | `2` | how many attempts ONE active project may use on a UTC day before Prime stops opening its concern again (issue #4524; `orion/prime/project_concerns.py`): an attempt is a step closed today, a finished `project_step` intention that wrote no step, or a project concern that got its answer, and the count is the largest of those three, never the sum; a concern Prime dropped or let fade waits out the rest of the day at any value; range 1-6, where 6 is the widest attempt count the step read can see |
 | `PRIME_SITTING_WAKE_ENABLED` | `true` | a game sitting wakes Prime when it passes 3 min and when it ends; at most 2 thoughts name one sitting; the frame shows one sitting line (`orion/prime/sitting.py`; reads `orion:retro:sitting` and `orion:retro:watch` on the bus Redis) |
 | `PRIME_ATTENTION_SCHEMA_LINE_ENABLED` | `true` | the frame shows YOUR ATTENTION SCHEMA: one line from the newest `substrate_attention_self_model` row (what is salient, top-down or bottom-up, its confidence or "unknown"); older than 10 min reads as absent (`orion/prime/attention_line.py`); false = no read, no section |
 | `PRIME_ATTENTION_SCHEMA_PG_DSN` | empty | read-only Postgres for that line; empty = the line says the read is not configured |

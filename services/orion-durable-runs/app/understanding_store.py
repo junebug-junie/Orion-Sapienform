@@ -1,26 +1,41 @@
 """Reads and the one write of ``mind.understanding`` (Understanding Step 1a, shadow; issue #5159, checklist #5743).
 
-This service is the only writer of the five ``understanding_*`` tables, and only ever inserts. It writes nothing else:
+This service is the only writer of the ``understanding_*`` tables, and only ever inserts. It writes nothing else:
 no ``temporal_self_event``, no ``experience_use``, no act. The event reads are the benchmark's own statements
 (orion/understanding/sql.py)."""
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
+from psycopg import OperationalError
+
+from app.expecting_store import feeling_line, insert_answers, read_waiting
+from orion.expecting.misses import Miss
+from orion.expecting.score import WAKE_LINE
+from orion.exploration.words import read_finding_words
+from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
 )
 from orion.understanding.evidence import ALLOWED_KINDS
 from orion.understanding.gather import gather
 from orion.understanding.prompt import Concern, build_prompt
-from orion.understanding.record import UnderstandingRecord, miss_id_for, version_id_for
+from orion.understanding.record import NO_NEW_EVENTS, UnderstandingRecord, miss_id_for, version_id_for
 from orion.understanding.sql import (
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
 from orion.understanding.verify import claim_id_for, standing_text
+
+logger = logging.getLogger("orion-durable-runs.understanding.store")
+
+# UNDERSTANDING_FINDINGS_ENABLED, set where the service builds its runs (AdmissionRuntime._understanding_deps). One value for the run, the grader
+# and the routes: were they to differ, the grader would call evidence gone that the run had read.
+findings_on = False
 
 PRIME_STATE_KEY = "orion:prime:state"
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -35,9 +50,20 @@ CLAIMS_SQL = "SELECT * FROM understanding_claim WHERE version_id = %(version_id)
 LATER_DROPS_SQL = """
 SELECT dropped_claims FROM understanding_miss WHERE created_at >= %(since)s AND dropped_claims <> '[]'::jsonb
 """
+# When a model was last shown the picture. created_at is the time the run read the world, and 0 ms means that no model was asked.
+LAST_ASKED_SQL = """
+SELECT greatest((SELECT max(created_at) FROM understanding_version WHERE elapsed_ms > 0),
+                (SELECT max(created_at) FROM understanding_miss WHERE outcome IN ('nothing_changed', 'no_valid_claims')
+                   AND detail IS DISTINCT FROM %(not_asked)s)) AS at
+"""
+
+# What the explorers found, for UNDERSTANDING_FINDINGS_ENABLED. Never the finding's label: it is only ids.
+FINDINGS_SQL = """
+SELECT finding_id, kind, things, evidence_refs, measure, measure_json FROM exploration_finding WHERE finding_id = ANY(%(ids)s)
+"""
 
 _CLAIM_COLUMNS = ("claim_id", "version_id", "claim_text", "citations_json", "concern_id", "open_thread_ref",
-                  "carried_from_claim_id", "released_concern_id", "concern_text", "created_at")
+                  "carried_from_claim_id", "released_concern_id", "concern_text", "expects", "expect_by", "ends_when", "created_at")
 
 
 def _insert(table: str, columns: Iterable[str], key: str) -> str:
@@ -46,11 +72,14 @@ def _insert(table: str, columns: Iterable[str], key: str) -> str:
             f"ON CONFLICT ({key}) DO NOTHING RETURNING {key}")
 
 
-VERSION_COLUMNS = tuple(f for f in UnderstandingVersionV1.model_fields if f not in ("schema_version", "claims", "grade_status"))
+VERSION_COLUMNS = tuple(f for f in UnderstandingVersionV1.model_fields 
+                        if f not in ("schema_version", "claims", "grade_status", "expectation_ids"))
 MISS_COLUMNS = tuple(UnderstandingMissV1.model_fields)
 INSERT_VERSION_SQL = _insert("understanding_version", VERSION_COLUMNS, "version_id")
 INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
+
+Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
 
 
 class ParentMoved(RuntimeError):
@@ -61,13 +90,46 @@ async def _all(conn: Any, sql: str, params: Optional[Mapping[str, Any]] = None) 
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
 
 
+async def read_findings(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """event_id -> {words, why} of the explorers' findings among the events. A finding with no words, or that can not be read, has a
+    ``why`` and supports nothing; the run goes on. A database that is away fails the run, as every other read here does."""
+    at = {str(e["source_ref"]): str(e["event_id"]) for e in events if e["source_kind"] == "exploration_finding" and e.get("source_ref")}
+    if not at:
+        return {}
+
+    away: list[OperationalError] = []
+
+    async def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        try:
+            async with conn.transaction():  # a read that fails must not end the caller's own transaction
+                return await _all(conn, sql, params)
+        except OperationalError as exc:
+            away.append(exc)
+            raise
+    try:
+        said = await read_finding_words(rows, await rows(FINDINGS_SQL, {"ids": sorted(at)}))
+    except Exception as exc:  # noqa: BLE001 -- no such table, or no right to read it
+        if isinstance(exc, OperationalError):
+            raise
+        logger.warning("understanding_findings_unread n=%d err=%s", len(at), type(exc).__name__)
+        return {event_id: {"words": "", "why": f"unread: {type(exc).__name__}"} for event_id in at.values()}
+    if away:    # read_words says "unread" and goes on. Here that would end every claim that rests on a finding
+        raise away[0]
+    # The reasons without their refs, so the line stays short. GET /exploration/chain/{id} on orion-explorer says them for each finding.
+    if silent := Counter(str(f.why).split(": ")[0] for f in said.values() if f.why):
+        logger.info("understanding_findings_without_words of=%d why=%s", len(said), dict(silent))
+    return {at[i]: {"words": f.text, "why": f.why} for i, f in said.items()}
+
+
 async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found = {}
     for kind, (_, sql) in BODY_SQL.items():
         params = body_params(kind, events)
         if params["refs"]:
             found[kind] = await _all(conn, sql, {k: v for k, v in params.items() if f"%({k})s" in sql})
-    return bodies_by_event(events, found)
+    bodies = bodies_by_event(events, found)
+    # Off: no read and no body, so evidence_text finds no words in a finding, as before.
+    return bodies | await read_findings(conn, events) if findings_on else bodies
 
 
 async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:
@@ -84,7 +146,7 @@ def claim_from_row(row: Mapping[str, Any]) -> UnderstandingClaimV1:
         citations=[UnderstandingCitationV1.model_validate(c) for c in row["citations_json"]],
         concern_id=row["concern_id"], open_thread_ref=row["open_thread_ref"],
         carried_from_claim_id=row["carried_from_claim_id"], released_concern_id=row["released_concern_id"],
-        concern_text=row["concern_text"])
+        concern_text=row["concern_text"], expects=row["expects"], expect_by=row["expect_by"], ends_when=row["ends_when"])
 
 
 async def read_claims(conn: Any, version_id: str) -> list[UnderstandingClaimV1]:
@@ -118,28 +180,46 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint."""
+                     now: datetime, expecting: bool = True, situation: Optional[Situation] = None) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
+    ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
+    from the guesses. None: nothing is read and the prompt has no such line."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
     as_of = now - WINDOW_SETTLE
     if brief.trigger_kind == "chat_turn":  # its message is always in the window. An away trigger's time is only a boundary of the day
         as_of = max(brief.trigger_at, as_of)
+    line = brief.wake_line or await feeling_line(redis_get)
+    misses: list[Miss] = []
+    lost: list[str] = []
     async with pool.connection() as conn:
         parent, previous = await read_picture(conn)
+        asked_at = (await _all(conn, LAST_ASKED_SQL, {"not_asked": NO_NEW_EVENTS}))[0]["at"]
         since = parent["created_at"] if parent else as_of - FIRST_WINDOW
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+    lines = await situation(since, as_of) if situation is not None else []
+
+    if expecting:
+        try:  # on a connection of its own: what cannot be read is not asked about, and the picture goes on
+            async with pool.connection() as conn:
+                misses, lost = await read_waiting(conn, previous, line=line, now=now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_misses_unread run=%s err=%s: %s", run_id, type(exc).__name__, str(exc)[:200])
+    due = [c for c in previous if c.expect_by is not None and c.expect_by <= as_of]
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
+        unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}
+        spared = {c.claim_text for c in previous if c.claim_id in unasked}
         return {
             "as_of": as_of.isoformat(), "since": since.isoformat(),
             "parent_version_id": parent["version_id"] if parent else None,
@@ -147,8 +227,14 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "previous": [c.model_dump(mode="json") for c in previous],
             "concerns": {c.concern_id: c.text for c in concerns},
             "events_shown": len(got.events),
+            # A claim that ran out of time, or a guess that went wrong, is a question of its own: no new event is needed to ask it.
+            "ask": bool(got.events or shown.due or shown.misses),
+            # Shown before with its time already up, so this is the second and last time.
+            "time_up": sorted(c.claim_id for c in due if asked_at is not None and asked_at >= c.expect_by),
+            "lost_texts": [t for t in lost if t not in spared], "wake_line": line,
             "shown": {"prompt": shown.prompt, "events": dict(shown.events), "concerns": dict(shown.concerns),
-                      "previous": {h: c.claim_id for h, c in shown.previous.items()}},
+                      "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
+                      "misses": {h: m.plain() for h, m in shown.misses.items()}},
             "label_lost_by_kind": got.label_lost_by_kind,
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
@@ -162,7 +248,7 @@ def _row(record: UnderstandingRecord, columns: Sequence[str]) -> dict[str, Any]:
     from psycopg.types.json import Jsonb
 
     plain, stored = record.model_dump(mode="json"), record.model_dump()
-    return {c: stored[c] if c in ("created_at", "expectation_ids") else Jsonb(plain[c]) if isinstance(plain[c], (dict, list))
+    return {c: stored[c] if c == "created_at" else Jsonb(plain[c]) if isinstance(plain[c], (dict, list))
             else plain[c] for c in columns}
 
 
@@ -176,8 +262,8 @@ async def stored_outcome(conn: Any, run_id: str) -> Optional[dict[str, Any]]:
     return {"outcome": miss[0]["outcome"], "miss_id": miss_id, "detail": miss[0]["detail"]} if miss else None
 
 
-async def persist(pool: Any, run_id: str, record: UnderstandingRecord) -> dict[str, Any]:
-    """The run's one version (with its claims) or one miss, in one transaction. A second call stores nothing and returns
+async def persist(pool: Any, run_id: str, record: UnderstandingRecord, answers: Sequence[UnderstandingMissAnswerV1] = ()) -> dict[str, Any]:
+    """The run's one version (with its claims) or one miss, with its answers to the guesses that went wrong, in one transaction. A second call stores nothing and returns
     what the first stored, even when the evidence reads differently by then."""
     from psycopg.types.json import Jsonb
 
@@ -199,6 +285,7 @@ async def persist(pool: Any, run_id: str, record: UnderstandingRecord) -> dict[s
                     row["citations_json"] = Jsonb([c.model_dump(mode="json") for c in claim.citations])
                     await conn.execute(INSERT_CLAIM_SQL, {**{c: row.get(c) for c in _CLAIM_COLUMNS},
                                                           "version_id": record.version_id, "created_at": record.created_at})
+            await insert_answers(conn, answers)
             return await stored_outcome(conn, run_id) or {}
 
 

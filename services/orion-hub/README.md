@@ -5425,6 +5425,17 @@ An "Is this <name>?" card with several pictures (2026-10-23) puts Not sure / <na
 
 Orion's questions about people (`source_kind=person_fact`) appear in "Orion is asking" as ordinary free-text cards. Camera links are corrected where they come from: rename the person on a camera card. Needs `services/orion-sql-db/manual_migration_person_record_v1.sql`; without it the routes return 503 `ask_schema_missing`. Tests: `tests/test_people_routes.py` (real Postgres), `tests/test_people_panel_browser_smoke.py` (Chromium, 360 px).
 
+### The sitting: was it who Orion thinks it was?
+
+`GET /sitting` (linked from this card; `templates/sitting.html`, `static/js/sitting.js`, routes in `scripts/sitting_routes.py`, contract `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`). Juniper checks past camera visits one card at a time: up to six pictures, the camera, Denver time, and "Is this X?". Yes / No / Can't tell, after No who it was, one-step undo, keys Y N T U. Every answer is saved as it is given, so a sitting can be left and resumed on another device.
+
+- `GET /api/sitting`: the unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
+- `POST /api/sitting/start`: resumes, or picks a new one (with `{sitting_id}` it gives that sitting, finished or not, and never picks): up to 70 visits a clue named (`vision_visit_belief`, at most 10 per person, cameras in turn) and up to 30 random visits today's body rule named. The page is not told which is which.
+- `POST /api/sitting/checks/{check_id}/answer` `{verdict: right|wrong|unsure, who?: {kind: known|other|stranger, person_id?, name?}}` and `.../undo`. "wrong" writes one `vision_name_correction`; a changed or undone answer withdraws it. A typed name that is not in the list makes a `person` row (needs `INSERT` on `person` for `orion_hub`) and is in the correction Orion reads, when the check that keeps private names off GitHub knows every word of it: capitals, and no remark. Anything else stays on her `vision_belief_check` row. A typed name is never logged.
+- `GET /api/sitting/{sitting_id}/result`: per camera, how it went, and whether `orion/vision/belief_gate.py` lets the clue speak there. 409 `sitting_not_finished` before the end: a running count would show what kind of card was just answered.
+
+Needs `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and the `orion_hub` grants on its tables. Without them the routes return 503 `ask_schema_missing` or `sitting_no_access` and the page says so in words. Answers teach the albums (`vision_person_exemplar`, sources `visit_right` and `visit_wrong`) at the next person-model pass of orion-sql-writer; undo takes them back. Tests: `tests/test_sitting_routes.py` (real Postgres), `static/js/sitting.test.js`, `tests/test_sitting_browser_smoke.py` (Firefox and WebKit).
+
 ## Orion is asking (open questions to Juniper)
 
 Walkway camera idea 3 (`docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`). The "Orion is asking" panel (`#visionAsksCard`, `static/js/vision-asks.js`; since 2026-10-06 the first card on the Hub home, no longer inside Vision) lists Orion's open questions and lets Juniper answer or dismiss them. Routes in `scripts/ask_routes.py`, on the Hub's asyncpg pool (`RECALL_PG_DSN`, `conjourney`):

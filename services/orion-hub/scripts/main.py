@@ -28,6 +28,7 @@ from scripts.session_thread_routes import router as session_thread_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
+from scripts.sitting_routes import router as sitting_router
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
 from scripts.wants_routes import router as wants_router
@@ -2538,6 +2539,7 @@ intention_desk = IntentionDesk(
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
+app.include_router(sitting_router)
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
 app.include_router(wants_router)

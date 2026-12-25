@@ -80,10 +80,12 @@ on:
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
       - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
       - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
@@ -115,9 +117,22 @@ on:
       - "orion/substrate/integration_*.py"
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "orion/schemas/expecting.py"
+      - "services/orion-prediction/app/main.py"   # tests/test_expecting_end_to_end_postgres.py runs both services
+      - "services/orion-prediction/app/mind_expectations.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_walkway_camera_v1.sql"
+      - "services/orion-sql-db/manual_migration_prediction_turn_self_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
+      - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "services/orion-sql-db/manual_migration_understanding_reply_v1.sql"   # tests/test_understanding_replies_postgres.py
+      - "scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql"
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
@@ -234,9 +249,22 @@ on:
       - "orion/substrate/integration_*.py"
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
+      - "orion/expecting/**"                    # the guesses made from it, and their settled rows
+      - "orion/schemas/expecting.py"
+      - "services/orion-prediction/app/main.py"   # tests/test_expecting_end_to_end_postgres.py runs both services
+      - "services/orion-prediction/app/mind_expectations.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_walkway_camera_v1.sql"
+      - "services/orion-sql-db/manual_migration_prediction_turn_self_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
+      - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"
+      - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
+      - "services/orion-sql-db/manual_migration_understanding_reply_v1.sql"   # tests/test_understanding_replies_postgres.py
+      - "scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql"
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
@@ -320,10 +348,12 @@ on:
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
       - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
+      - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
       - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py

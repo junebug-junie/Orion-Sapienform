@@ -201,6 +201,7 @@ from orion.prime.acts import (
 )
 from orion.dig import project as dig_project
 from orion.prime import attention_line as al
+from orion.prime.found import cut, with_found
 from orion.prime import day_dream as dd
 from orion.prime import decide
 from orion.prime import day_letter as dl
@@ -307,6 +308,7 @@ from orion.schemas.orion_day import (
 )
 from orion.schemas.intention import (
     INTENTION_DELIVER_PATH,
+    INTENTION_READS_FOUND,
     INTENTION_ORDER_PATH,
     INTENTION_TURN_TIMEOUT_SEC,
     ORDER_START_SEC,
@@ -532,6 +534,10 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     """Show a line in the next frame WITHOUT making it a change (a refusal Prime caused itself must
     not wake it again, or a refused move would loop)."""
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
+
+
+# An act's note is at most 500 characters, and what the run found comes after it, whole (orion/prime/found.py FOUND_CHARS).
+ACT_NOTE_WITH_FOUND = 500 + 700
 
 
 class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
@@ -1183,6 +1189,17 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             await self._look_at_stretch(now)
         return inputs, now
 
+    def _project_attempts_per_day(self) -> Any:
+        """How many attempts one project may use per UTC day (issue #4524).
+
+        Passed as read: the opener turns an unread or out-of-range value into its own default (1, the pace
+        before the key existed) and holds any value to the widest attempt count the step read can see. That
+        clamp is for a caller that hands over something raw; a bad value in the environment fails
+        ``Settings`` validation first and the service does not start, as with every other bounded key here.
+        """
+        return getattr(self.s, "PRIME_PROJECT_ATTEMPTS_PER_DAY",
+                       project_concerns.DEFAULT_ATTEMPTS_PER_DAY)
+
     async def _open_project_concerns(self, now: datetime) -> None:
         """One concern per active project that has none held or waiting. A failed read skips the tick."""
         try:
@@ -1191,7 +1208,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             logger.warning("prime_project_concerns_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
             return
         open_refs: set[str] = set()
-        attempted: set[str] = set()
+        attempts: dict[str, int] = {}
         used: set[str] = set()
         if self._intentions_on():
             finished = project_concerns.finished_ids(self.intentions)
@@ -1203,8 +1220,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             if ended:
                 logger.info("prime_project_concerns_reused_id_ended n=%d ids=%s", len(ended), ",".join(ended))
             open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
-            # intentions.done, source project_step, closed today. No new column.
-            attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
+            # intentions.done, source project_step, closed today: per-project counts. No new column.
+            attempts = project_concerns.project_attempts_today(self.intentions, rows or [], now)
         ideas: list[dict[str, Any]] = []
         ideas_unread = False
         try:
@@ -1216,8 +1233,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if ideas_unread:
             # A failed read is not an empty shelf. Seating a project still happens. The clock stays.
             self.state, added = project_concerns.open_missing_project_concerns(
-                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-                used_ids=used, choice=None)
+                self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+                attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=None)
             if added:
                 stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
                          if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
@@ -1244,8 +1261,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                            type(exc).__name__)
         if clock_unread:
             self.state, added = project_concerns.open_missing_project_concerns(
-                self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-                used_ids=used, choice=None)
+                self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+                attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=None)
             if added:
                 stops = [c.concern_id for c in (*self.state.concerns, *self.state.waiting)
                          if c.concern_id in added and PROJECT_STOP_RE.search(c.text)]
@@ -1267,8 +1284,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 n=clock.choice_n + 1, idea_n=len(ideas), born=born,
                 text=f"{len(ideas)} idea{'s' if len(ideas) != 1 else ''} on the shelf, and a project slot is free")
         self.state, added = project_concerns.open_missing_project_concerns(
-            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted,
-            used_ids=used, choice=offer)
+            self.state, rows or [], now, open_event_refs=open_refs, attempts_today=attempts,
+            attempts_per_day=self._project_attempts_per_day(), used_ids=used, choice=offer)
         if offer is not None and any(
                 (c.event_ref or "").startswith(project_choice.CHOICE_PREFIX)
                 for c in (*self.state.concerns, *self.state.waiting) if c.concern_id in added):
@@ -1854,7 +1871,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                     concern.concern_id, act.act_id, adapter.SOURCE, not_before.isoformat() if not_before else "-",
                     horizon.isoformat(), why[:160])
         when = f"not before {not_before.strftime('%Y-%m-%d %H:%MZ')}" if not_before else "now"
-        self._tell(f"I took on concern {concern.concern_id} (act {act.act_id}); it runs {when}")
+        self._tell(f'I took on concern {concern.concern_id} (act {act.act_id}), "{cut(concern.text, 200)}"; it runs {when}')
         op = it.find_open(self.intentions, concern.concern_id)
         if self._gate_on():
             await self._gate_taken_on(op, words, now)
@@ -1916,7 +1933,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             # The end is decided; only its act publish failed. Retry that alone (review M1).
             pc_ = op.pending_close
             await self._close_intention(op, now, outcome=pc_["outcome"], produced=bool(pc_["produced"]),
-                                        note=str(pc_["note"]), pinged=pc_.get("pinged"))
+                                        note=str(pc_["note"]), pinged=pc_.get("pinged"), found=pc_.get("found"))
             return
         if op.order_status not in ("submitted", "exists"):
             if it.past_horizon(op, now):
@@ -2141,10 +2158,12 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         """The concern's text, for the general take-on only. Read from Prime's state, not saved on the intention: the saved
         record holds no more words than it must. A concern Prime let go after its turn answered it is in the record of ended
         concerns, words and all, so an order whose answer was lost can still be sent again."""
-        if op.source != own_choice.SOURCE:
-            return None
+        return self._held_words(op.concern_id) if op.source == own_choice.SOURCE else None
+
+    def _held_words(self, concern_id: str) -> Optional[str]:
+        """What a concern says, held or ended."""
         return next((c.text for c in (*self.state.concerns, *reversed(self.state.concern_record))
-                     if c.concern_id == op.concern_id), None)
+                     if c.concern_id == concern_id), None)
 
     @staticmethod
     def _latest_deadline(op: it.PrimeIntentionOpenV1) -> Optional[datetime]:
@@ -2225,7 +2244,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
     async def _deliver_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         req = IntentionDeliverV1(concern_id=op.concern_id, run_id=op.run_id, correlation_id=op.correlation_id,
                                  route=op.route or "chat_thread", route_target=op.route_target)
-        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_DELIVER_PATH}",
+        data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_DELIVER_PATH}?reads={INTENTION_READS_FOUND}",
                                      req.model_dump(mode="json"))
         result: Optional[IntentionDeliverResultV1] = None
         if data is not None:
@@ -2271,7 +2290,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 if stored else f"the reply was not stored: {result.status} ({result.detail or 'no detail'})")
         pinged = bool(op.deliver_detail and "Juniper was told" in op.deliver_detail) if stored else None
         await self._close_intention(op, now, outcome="carried" if stored else "not_carried", produced=stored,
-                                    note=note, pinged=pinged)
+                                    note=note, pinged=pinged, found=result.found if stored else None)
 
     async def _close_chore_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
                                     result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
@@ -2313,7 +2332,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             produced = bool(result.step_produced)
             note = result.detail or ("project step closed with a commit" if produced
                                      else "project step closed with no lasting trace")
-            await self._close_intention(op, now, outcome="carried", produced=produced, note=note, pinged=False)
+            await self._close_intention(op, now, outcome="carried", produced=produced, note=note, pinged=False, found=result.found)
             return
         await self._close_intention(
             op, now, outcome="not_carried", produced=False,
@@ -2340,7 +2359,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         carried = result.status == "already_delivered" and result.stored
         await self._close_intention(
             op, now, outcome="carried" if carried else "not_carried",
-            produced=carried and project_choice.note_says_changed(note), note=note, pinged=False)
+            produced=carried and project_choice.note_says_changed(note), note=note, pinged=False, found=result.found if carried else None)
 
     async def _note_choice_opened(self, now: datetime) -> None:
         """A choosing turn was ordered, by Prime or by the backstop. A second one waits."""
@@ -2411,9 +2430,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         self.intentions = it.update_done(self.intentions, done.model_copy(update={"cancel_until": None}))
 
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
-                               produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False) -> None:
+                               produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False,
+                               found: Optional[str] = None) -> None:
         """Close the make act (kept open and retried next check if the publish fails), then record the end.
-        ``letter_told``: Hub already knows how this letter fix ended."""
+        ``letter_told``: Hub already knows how this letter fix ended. ``found``: what the run found, in Orion's words: on the
+        act's note, so Orion's event history has it, and in the line Prime sees."""
         if self._gate_on() and not produced and op.pending_close is None and op.run_status not in it.TERMINAL:
             await self._gate_ended(op, outcome, note.removeprefix(INTENTION_OUTCOME_LET_GO_PREFIX).strip(), now)
         is_letter = op.source in letter_chore.SOURCES
@@ -2422,10 +2443,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             note, ended = await self._end_letter(op, outcome, note)
             asked = True
         act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec)
-        if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=note[:500]):
+        if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=with_found(note[:500], found, ACT_NOTE_WITH_FOUND)):
             # Only the close is retried next check, never the lifecycle (review M1).
             self.intentions = it.update_open(self.intentions, op.model_copy(update={"pending_close": {
-                "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged}}))
+                "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged, "found": found}}))
             logger.info("prime_intention_close_failed concern=%s (tried again next check)", op.concern_id)
             return
         may_live = it.run_may_live(op, now)
@@ -2443,7 +2464,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                                note=f"carried by run {op.run_id}")
         logger.info("prime_intention_closed concern=%s act=%s outcome=%s produced=%s note=%r", op.concern_id,
                     op.act_id, outcome, produced, note)
-        self.state = note_outcome(self.state, f"what I took on (concern {op.concern_id}, act {op.act_id}): {note}",
+        words = self._held_words(op.concern_id)
+        about = f', "{cut(words, 200)}"' if words else ""
+        self.state = note_outcome(self.state, f"what I took on{about} (concern {op.concern_id}, act {op.act_id}): {with_found(note, found, 900)}",
                                   code="taken_on_moved", ref=f"prime_concern:{op.concern_id}", at=now, detail=outcome)
         if op.source == "project_choice":
             await self._note_choice_closed(op, now, note)

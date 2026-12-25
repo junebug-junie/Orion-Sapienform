@@ -5,6 +5,7 @@ import logging
 from typing import Any
 from orion.curiosity.self_inquiry import build_lived_answer, mint_text, newest_answer_per_question
 from orion.curiosity.worldview import CLOSED_STATUSES
+from orion.graph.compact_reply import read_rows
 from orion.schemas.reading_resonance import ResonanceNeighborV1
 from orion.world_pulse_read.resonance import PoolDoc
 
@@ -19,8 +20,7 @@ class Falkor:
 
     def rows(self, graph: str, cypher: str, **params: Any) -> list[dict[str, Any]]:
         prefix = "CYPHER " + " ".join(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in params.items()) + " " if params else ""
-        res = self.r.execute_command("GRAPH.RO_QUERY", graph, prefix + cypher)
-        return [dict(zip(res[0], row)) for row in res[1]]
+        return read_rows(self.r, graph, prefix + cypher)
 
 
 def worldview_pool(fk: Falkor) -> tuple[list[PoolDoc], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:

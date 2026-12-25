@@ -88,6 +88,11 @@ jobs:
       - name: The ticket sweep spares what it must, the ticket count is whole
         run: python -m pytest tests/test_park_stale_tickets.py tests/test_session_start_open_tickets.py -q -p no:cacheprovider
 
+      # A new random draw, or a new column on a table Orion reads whole, needs a decision (issues #5248, #5869). Either can
+      # land in any file, so this runs on every pull request.
+      - name: Randomized experiments and open columns are written down
+        run: python -m pytest tests/test_blind_registry.py -q -p no:cacheprovider
+
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
@@ -105,6 +110,10 @@ jobs:
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
+
+      # Issue #5896: a list in a plain FalkorDB reply can crash the server that holds every graph.
+      - name: No new plain FalkorDB read
+        run: python -m pytest tests/test_no_plain_falkor_reads.py orion/graph/tests/test_compact_reply.py -q -p no:cacheprovider
 
       - name: Nothing live reads the silent AdaFace vector
         run: python -m pytest tests/test_adaface_is_silent.py -q -p no:cacheprovider
@@ -209,6 +218,8 @@ jobs:
       # per shared runner IP and failed jobs before any test ran.
       - name: CI service images pulled from GHCR with credentials
         run: python -m pytest tests/test_ci_service_image_sources.py -q -p no:cacheprovider
+      - name: FalkorDB's version is pinned, and an upgrade copies the graphs first
+        run: python -m pytest services/orion-falkordb/tests -q -p no:cacheprovider
 
       # Python jobs use the shared pip-cache composite (2026-12-09). The gate
       # checks real requirement paths, refuses fat wheels (torch, spacy, …),
@@ -216,6 +227,20 @@ jobs:
       # actions/setup-python calls were cold-installing on every run.
       - name: CI Python jobs use the pip-cache composite
         run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
+
+      # A file a test leaves in the checkout can stop a whole deploy (2026-12-24). The Python setup action
+      # carries the check, so this makes sure every job that runs tests goes through it.
+      - name: Every test job checks that it left the checkout clean
+        run: python -m pytest tests/test_clean_checkout_check.py -q -p no:cacheprovider
+
+      # The rebuild planner skips a service's tests, which is only safe while no running service reads them.
+      - name: No running service reads its own tests unless the rebuild planner knows
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/scripts/test_rebuild_affected_services.py::test_the_tests_reader_check_sees_a_reader
+          tests/scripts/test_rebuild_affected_services.py::test_every_service_that_reads_its_tests_live_is_listed
+          tests/scripts/test_rebuild_affected_services.py::test_a_service_whose_only_change_is_a_test_is_not_rebuilt
+          tests/scripts/test_rebuild_affected_services.py::test_another_services_folder_copy_does_not_count_its_tests
 
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.

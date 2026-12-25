@@ -3,6 +3,7 @@
 - ``POST /api/prime/gate``: Prime's requests. Always HTTP 200 with ``stored`` or ``unavailable``, 422 for an invalid body.
 - ``GET /api/prime/gate/today``: today's two counts for Prime's frame.
 - ``GET /api/prime/gate/curiosity``: whether a curiosity run can start now, and what became of the ones Prime asked for.
+- ``GET /api/prime/gate/names``: what each run of the last week is, in words, and its page. The GPU page knows a run only by its id.
 - ``GET /prime/gate/<id>``: the record of one act, whole. ``GET /prime/gate``: the newest acts, and the emails Hub can not say arrived.
 - ``POST /api/prime/gate/<id>/stop``: "stop this". Only this changes anything: opening a page, or a mail program that opens links,
   does not. It needs the header and the JSON body only a Hub page sends, like the other control routes.
@@ -30,7 +31,7 @@ from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 
 logger = logging.getLogger("orion-hub.prime_gate")
 
-STATE_WORDS = {"waiting": "waiting", "starting": "started, or trying to start", "needs_juniper": "ended, and needs Juniper", "refused": "refused",
+STATE_WORDS = {"waiting": "waiting", "starting": "queued for the GPU, or trying to start", "needs_juniper": "ended, and needs Juniper", "refused": "refused",
                "done": "done", "did_not_work": "did not work", "lost": "lost", "stopped": "stopped",
                "undecided": "left undecided when its time ran out, which is not a no", "promise_left": "left what Orion holds, and was not kept",
                "not_confirmed": "ran to its end and may have worked: its reply was not confirmed as saved"}
@@ -68,13 +69,19 @@ def _page(title: str, body: str) -> HTMLResponse:
                         headers={"Cache-Control": "no-store"})
 
 
+def _now_words(row: dict[str, Any]) -> str:
+    if row["state"] == "starting" and row.get("gpu_at"):
+        return "working, on the GPU"
+    return STATE_WORDS.get(row["state"], row["state"])
+
+
 def record_page(rec: dict[str, Any]) -> HTMLResponse:
     rows: list[tuple[str, Any, bool]] = [
-        ("Now", STATE_WORDS.get(rec["state"], rec["state"]), False), ("Kind", str(rec["kind"]).replace("_", " "), False),
-        ("What it is about, in Orion's words", rec["concern_name"], True), ("Orion wrote to Juniper", rec["to_juniper"], True),
+        ("Now", _now_words(rec), False), ("Kind", str(rec["kind"]).replace("_", " "), False),
+        ("What it is about, in Orion's words", rec["concern_name"], True), ("What Orion found, in their words", rec.get("found"), True), ("Orion wrote to Juniper", rec["to_juniper"], True),
         ("Orion's reason", rec["why"], True), ("What the reply says it needs, in Orion's words", rec["ask"], True),
         ("Recorded reason", rec["reason"], True), ("The Docker door", rec["door_fact"], False),
-        ("Decided", _at(rec["decided_at"]), False), ("Accepted", _at(rec["started_at"]), False), ("Ended", _at(rec["ended_at"]), False),
+        ("Decided", _at(rec["decided_at"]), False), ("Accepted", _at(rec["started_at"]), False), ("Got the GPU", _at(rec["gpu_at"]) if rec.get("gpu_at") else None, False), ("Ended", _at(rec["ended_at"]), False),
         ("Stop asked", _at(rec["stop_asked_at"]) if rec["stop_asked_at"] else None, False), ("Run", rec["run_id"], False),
         ("Thought", rec["thought_id"], False), ("Record", rec["gate_id"], False)]
     if rec.get("asked"):
@@ -112,8 +119,9 @@ def list_page(acts: list[dict[str, Any]], bad: list[dict[str, Any]]) -> HTMLResp
     for a in acts:
         what = a["subject"] or a["concern_name"] or str(a["kind"]).replace("_", " ")
         reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped", "undecided", "promise_left", "not_confirmed") else ""
+        found = f"<br>Found: <q>{escape(a['found'])}</q>" if a.get("found") else ""
         out.append(f'<li><a href="/prime/gate/{escape(a["gate_id"], quote=True)}">{escape(str(what))}</a><br>{escape(_at(a["decided_at"]))}: '
-                   f"{escape(STATE_WORDS.get(a['state'], a['state']))}{reason}</li>")
+                   f"{escape(_now_words(a))}{reason}{found}</li>")
     return _page("Orion's acts", "".join(out) + ("</ul>" if acts else "<li>none yet</li></ul>"))
 
 
@@ -148,6 +156,11 @@ def build_prime_gate_router(provider: Callable[[], Any]) -> APIRouter:
     @router.get(PRIME_GATE_CURIOSITY_PATH, response_model=PrimeGateCuriosityV1)
     async def prime_gate_curiosity() -> PrimeGateCuriosityV1:
         return await read(ready().run_now.view())
+
+    @router.get("/api/prime/gate/names")
+    async def prime_gate_names(request: Request) -> dict[str, dict[str, str]]:
+        _client(request)
+        return await read(ready().names())
 
     @router.get("/prime/gate", response_class=HTMLResponse)
     async def prime_gate_list(request: Request) -> HTMLResponse:

@@ -101,6 +101,17 @@ By hand, any time after the migration: `scripts/sql/2026-12-24_grant_orion_reado
 
 ## Tests run
 
+After the fixes of 2026-12-25:
+
+```text
+orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
+orion-thought, whole suite: 741 passed, 32 skipped
+orion/understanding: 312 passed; the picture's own tests again after the last fix: 11 and 15 passed
+All 62 steps of orion-static-gates.yml: one failed, check_body_economy_contract.py. The hold-back report is now registered there.
+```
+
+As built, on 2026-12-24:
+
 ```text
 orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
 orion-mind, whole suite: 883 passed
@@ -179,6 +190,6 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
 
 ## PR link
 
-Not opened.
+This one. Juniper said yes on 2026-12-25 to one draft PR for each part that passed review.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

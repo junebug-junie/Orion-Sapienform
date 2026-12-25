@@ -22,6 +22,7 @@ NAMES_FOR = timedelta(minutes=60)
 CORRECTIONS_FOR = timedelta(hours=24)
 MAX_NAMES = 4
 MAX_CORRECTIONS = 3
+# Every camera of config/vision_frame_router.yaml that sees people (tests/test_face_names.py). A raw word never reaches the turn.
 PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the walkway", "doorbell": "at the door"}
 HOW = {"face": "from the face", "face_enlarged": "from a small face"}
 
@@ -44,7 +45,7 @@ class FaceNames(NamedTuple):
 
 
 def _place(stream: str) -> str:
-    return PLACES.get(stream, f"at the {stream} camera")
+    return PLACES.get(stream, "at another camera")
 
 
 def _clock(at: datetime, now: datetime, tz: Any) -> str:
@@ -58,7 +59,7 @@ def names_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Opt
     if not rows:
         return None
     return "People your cameras knew by their face: " + "; ".join(
-        f"{r['person_label']} {_place(r['stream_id'])}, last seen {_clock(r['ended_at'], now, tz)} ({HOW.get(r['top_clue'], r['top_clue'])})"
+        f"{r['person_label']} {_place(r['stream_id'])}, last seen {_clock(r['ended_at'], now, tz)} ({HOW.get(r['top_clue'], 'from a picture')})"
         for r in rows) + "."
 
 

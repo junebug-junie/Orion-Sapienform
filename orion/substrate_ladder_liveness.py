@@ -251,6 +251,17 @@ WITH visit AS (
     SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
 )
 SELECT count(*), count(*) FILTER (WHERE NOT done), max(ended_at) FILTER (WHERE NOT done) FROM judged"""),
+    # Every saved person picture is also searched for a face by the model the beliefs read. When that stops, "beliefs" above sees
+    # no visits and says nothing. Counted only while the newest picture lacks its look: a restart in between is over by then.
+    # 0 of 3,182 lacked it on 2026-12-24.
+    ("looks", """
+WITH crop AS (
+    SELECT c.observed_at, coalesce(c.adaface_model_id, 'failed:') NOT LIKE 'failed:%' AS looked FROM vision_crop_observation c
+    WHERE c.label = 'person' AND c.embedding IS NOT NULL
+      AND c.observed_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'
+)
+SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
+       max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
 )
 
 
@@ -276,7 +287,8 @@ class VisitWriterResult:
         return self.seen > 0 and not self.red
 
     def summary(self) -> str:
-        what = "arrivals have no session" if self.name == "rooms" else "visits with a readable face have no answer about who it was"
+        what = {"rooms": "arrivals have no session", "looks": "saved person pictures were not searched for a face"}.get(
+            self.name, "visits with a readable face have no answer about who it was")
         newest = f" (newest {_as_utc(self.newest_missing).isoformat()})" if self.newest_missing else ""
         return f"{self.key}: {self.missing} of {self.seen} {what} in the last 20 h{newest}"
 
@@ -813,7 +825,8 @@ class LadderReport:
         if self.red_visit_writers:
             lines.append("Somebody was on camera and Orion has no record of the visit:")
             lines += [f"- {v.summary()}" for v in self.red_visit_writers]
-            lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief.")
+            lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
+                         "the orion-vision-host status (adaface_shadow).")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:

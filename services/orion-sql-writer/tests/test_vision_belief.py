@@ -116,6 +116,7 @@ def conn():
         c.execute(text("TRUNCATE vision_visit_belief, vision_belief_check, vision_crop_observation, vision_person_exemplar, "
                        "vision_motion_story, vision_office_session CASCADE"))
         yield c
+        c.execute(text("DELETE FROM person WHERE person_id LIKE 'vb-%'"))
     engine.dispose()
 
 
@@ -129,9 +130,12 @@ def crop(conn, f: vb.Face, stream="walkway") -> str:
     return f.crop_id
 
 
-def label(conn, person: int) -> None:
+def label(conn, person: int, row: bool = True) -> None:
+    """Pictures Juniper named, and the person row a name of hers makes (app/person_record.py)."""
     from sqlalchemy import text
 
+    if row:
+        conn.execute(text("INSERT INTO person (person_id, display_name) VALUES (:i, :n) ON CONFLICT DO NOTHING"), {"i": f"vb-{person}", "n": f"P{person} "})
     for k in range(4):
         cid = crop(conn, look(person, 20 + k, crop=f"album{person}-{k}", at=T0 - timedelta(days=30, minutes=k)))
         conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
@@ -216,6 +220,60 @@ def test_a_checked_visit_is_settled_however_early_it_was_picked(conn):
     vb.run_beliefs(conn, T0 + timedelta(minutes=5), TZ)
     _check(conn, "s1#0", "right")
     assert vb.run_beliefs(conn, T0 + timedelta(hours=9), TZ) == {"beliefs_visits": 0}
+
+
+@needs_pg
+def test_a_name_that_is_no_person_row_is_never_told(conn, monkeypatch):
+    from orion.vision.belief_gate import Gate
+
+    monkeypatch.setattr(vb, "gate", lambda checks: {("face", "walkway"): Gate(20, 0, 8, True, "passed")})
+    label(conn, 1), label(conn, 2, row=False)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    story(conn, "s2", [crop(conn, look(2, 1))])
+    out = vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
+    assert {k: (b.person_label, b.shadow) for k, b in rows(conn).items()} == {"s1#0": ("p1", False), "s2#0": ("p2", True)}
+    assert out["beliefs_name_without_a_person_row"] == 1
+
+
+@needs_pg
+def test_the_lines_land_whole_in_the_brief_and_a_full_brief_cuts_later_lines_first(conn, monkeypatch):
+    """Real rows, the real reader, the real brief."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from sqlalchemy import text
+
+    from orion.schemas.situation import (ConversationPhaseContextV1, PerceptionContextV1, PlaceContextV1, ReverieContextV1,
+                                         ReverieSnippetV1, SituationBriefV1, TimeContextV1)
+    from orion.situational import context as situation
+    from orion.situational.face_names import fetch_face_names
+    from orion.vision.belief_gate import Gate
+
+    monkeypatch.setattr(vb, "gate", lambda checks: {("face", "walkway"): Gate(20, 0, 8, True, "passed")})
+    label(conn, 1), label(conn, 2), label(conn, 3, row=False)
+    for n in (1, 2, 3):
+        story(conn, f"s{n}", [crop(conn, look(n, 1))])
+    now = T0 + timedelta(minutes=2)
+    vb.run_beliefs(conn, now, TZ)
+    conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, was_told, seen_at, corrected_at) "
+                      "SELECT 'n', 'k', stream_id, person_label, 'p1', true, started_at, :now FROM vision_visit_belief WHERE belief_id = 's2#0'"), {"now": now})
+    named = fetch_face_names(SimpleNamespace(connect=lambda: nullcontext(conn)), now=now, tz=TZ)
+    conn.execute(text("DELETE FROM vision_name_correction"))
+    names = "People your cameras knew by their face: p1 on the walkway, last seen 1:00 pm (from the face)."
+    wrong = ("Names your cameras got wrong: at 1:00 pm on the walkway your cameras took somebody for p2. Juniper says it was p1. "
+             "What you remember from those moments may carry the wrong name.")
+    assert named == ((names, wrong), "names=1 corrections=1")          # p3 is no person row, p2 was wrong
+
+    brief = SituationBriefV1(
+        generated_at=now, time=TimeContextV1.model_construct(time_of_day_label="afternoon", weekday="Thursday", timezone="America/Denver"),
+        conversation_phase=ConversationPhaseContextV1.model_construct(phase_change="same", continuity_mode="ongoing"),
+        place=PlaceContextV1(), perception=PerceptionContextV1(face_names=" ".join(named.lines)),
+        reverie=ReverieContextV1(available=True, snippets=[ReverieSnippetV1(text="why " * 60)]))
+    line = f"- {names} {wrong}\n"
+    whole = situation._build_prompt_fragment(brief, 7200).compact_text
+    assert whole.count(line) == 1 and "…" not in whole
+    tight = situation._build_prompt_fragment(brief, whole.index(line) + len(line) + 60).compact_text
+    assert line in tight and tight.count("…") == 1 and tight.index("…") > tight.index(line)
 
 
 @needs_pg
@@ -429,7 +487,7 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
 
     conn.execute(text("TRUNCATE vision_presence_transition"))
     now = datetime.now(timezone.utc)
-    assert watch() == {"rooms": (0, 0), "beliefs": (0, 0)}
+    assert watch() == {"rooms": (0, 0), "beliefs": (0, 0), "looks": (0, 0)}
     came = {"transition_id": "t1", "presence_id": "cam0", "from_state": "absent", "to_state": "present", "occurred_at": now - timedelta(hours=3)}
     put = text("INSERT INTO vision_presence_transition (transition_id, presence_id, from_state, to_state, occurred_at) "
                "VALUES (:transition_id, :presence_id, :from_state, :to_state, :occurred_at)")
@@ -438,14 +496,22 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
     crop(conn, look(1, 1, crop="room", at=now - timedelta(hours=3)), stream="cam0")
     story(conn, "s1", [crop(conn, look(1, 2, crop="pass", at=now - timedelta(hours=2)))], start=now - timedelta(hours=2))
     story(conn, "s2", [], start=now - timedelta(hours=2))                                            # no face: nothing is owed
-    assert watch() == {"rooms": (1, 1), "beliefs": (1, 1)}
+    assert watch() == {"rooms": (1, 1), "beliefs": (1, 1), "looks": (0, 0)}
+
+    # The face model stops: no later visit has a face vector, so "beliefs" would stay quiet.
+    conn.execute(text("UPDATE vision_crop_observation SET embedding = ARRAY[1,0]"))
+    assert watch()["looks"] == (2, 0)
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = 'failed:x' WHERE crop_id = 'room'"))
+    assert watch()["looks"] == (2, 0), "it works again since"
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = NULL WHERE crop_id = 'pass'"))
+    assert watch()["looks"] == (2, 2)
 
     (span,) = build_spans([came], now=now)
     conn.execute(text("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) VALUES (:i, 'cam0', 'open', :t, :t)"),
                  {"i": span.session_id, "t": came["occurred_at"]})
-    assert watch() == {"rooms": (1, 0), "beliefs": (2, 2)}
+    assert watch() == {"rooms": (1, 0), "beliefs": (2, 2), "looks": (2, 2)}
     vb.run_beliefs(conn, now, TZ)
-    assert watch() == {"rooms": (1, 0), "beliefs": (2, 0)}, "one face is under the room's four: an 'unclear' row is still an answer"
+    assert watch() == {"rooms": (1, 0), "beliefs": (2, 0), "looks": (2, 2)}, "one face is under the room's four: an 'unclear' row is still an answer"
 
 
 @needs_pg
@@ -466,10 +532,10 @@ def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     story(conn, "s2", [crop(conn, look(2, 1))], start=T0 + timedelta(minutes=1))
     vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
     conn.execute(text("UPDATE vision_visit_belief SET shadow = false WHERE belief_id = 's2#0'"))
-    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, seen_at, picked_at, verdict, true_label) "
-                      "VALUES ('a', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), NULL, NULL), "
-                      "('b', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), 'unsure', NULL), "
-                      "('c', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), 'wrong', 'typed')"))
+    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, seen_at, picked_at, verdict, true_label) "
+                      "VALUES ('a', 's', 'belief', 'x', 'walkway', 'face', 'p1', false, now(), now(), NULL, NULL), "
+                      "('b', 's', 'belief', 'y', 'walkway', 'face', 'p1', false, now(), now(), 'unsure', NULL), "
+                      "('c', 's', 'belief', 's1#0', 'walkway', 'face', 'p1', false, now(), now(), 'wrong', 'typed')"))
     conn.execute(text("SET LOCAL ROLE orion_readonly"))
     got = {r.belief_id: r for r in conn.execute(text("SELECT * FROM orion_scope.vision_visit_belief"))}
     assert (got["s1#0"].answer_kind, got["s1#0"].person_label, got["s1#0"].was_told) == ("known", None, False)
@@ -478,11 +544,18 @@ def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     checks = {r.check_id: r for r in conn.execute(text("SELECT * FROM orion_scope.vision_belief_check"))}
     assert [checks[k].said_label for k in "abc"] == [None, None, "p1"] and "typed" not in str(list(checks.values()))
     assert [checks[k].seen_at is None for k in "abc"] == [True, False, False], "its time would tell which kind an open card is"
-    assert set(checks["a"]._fields) == {"check_id", "sitting_id", "stream_id", "said_label", "verdict", "seen_at", "answered_at"}
+    assert set(checks["a"]._fields) == {"check_id", "sitting_id", "stream_id", "said_label", "verdict", "seen_at", "answered_at",
+                                        "belief_id", "individual_id"}
+    assert {(c.belief_id, c.individual_id) for c in checks.values()} == {(None, None)}, "a sitting she is still in: they tell the kind of card"
     for closed in ("SELECT person_label FROM public.vision_visit_belief", "SELECT source FROM public.vision_belief_check"):
         with pytest.raises(ProgrammingError):
             with conn.begin_nested():
                 conn.execute(text(closed))
+    conn.execute(text("RESET ROLE"))
+    conn.execute(text("UPDATE vision_belief_check SET verdict = 'unsure' WHERE verdict IS NULL"))
+    conn.execute(text("SET LOCAL ROLE orion_readonly"))
+    assert conn.execute(text("SELECT b.visit_id FROM orion_scope.vision_belief_check k JOIN orion_scope.vision_visit_belief b USING (belief_id) "
+                             "WHERE k.check_id = 'c'")).scalar() == "s1", "from a correction (check_id) back to the visit"
     conn.execute(text("RESET ROLE"))
     conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, was_told, seen_at, corrected_at) "
                       "SELECT 'n', 'k', stream_id, person_label, true, started_at, now() FROM vision_visit_belief WHERE belief_id = 's2#0'"))

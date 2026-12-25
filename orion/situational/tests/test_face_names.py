@@ -48,3 +48,30 @@ def test_a_silent_camera_and_a_name_never_told_stay_out_of_the_query():
     assert "NOT b.shadow" in str(fn.NAMES_SQL) and "revoked_at IS NULL" in str(fn.NAMES_SQL)
     assert "vision_name_correction" in str(fn.NAMES_SQL)      # behaviour: test_vision_belief.py, on real Postgres
     assert "was_told" in str(fn.CORRECTIONS_SQL) and "withdrawn_at IS NULL" in str(fn.CORRECTIONS_SQL)
+
+
+def test_no_raw_word_reaches_the_turn():
+    from pathlib import Path
+
+    import yaml
+
+    row = {"person_label": "Ash", "stream_id": "porch_eye", "top_clue": "face_v9", "ended_at": NOW}
+    assert fn.names_line([row], NOW, TZ).endswith("Ash at another camera, last seen 7:00 pm (from a picture).")
+    streams = yaml.safe_load((Path(__file__).resolve().parents[3] / "config/vision_frame_router.yaml").read_text())["streams"]
+    assert set(streams) - {"orion-body"} <= set(fn.PLACES)      # orion-body is the camera on Orion's car
+
+
+def test_the_turn_reads_the_lines_on_every_path_of_the_room_read(monkeypatch):
+    """The room has nothing to say, and the lines still reach the perception context."""
+    import asyncio
+
+    from orion.schemas.situation import SituationDiagnosticsV1
+    from orion.situational import context as situation
+    from orion.situational.tests.test_camera_eyes import _brief_text, _cfg, _stub
+
+    _stub(monkeypatch, None)
+    monkeypatch.setattr(situation, "fetch_face_names", lambda *a, **k: fn.FaceNames(("Names line.", "Wrong line."), "names=1 corrections=1"))
+    diag = SituationDiagnosticsV1()
+    ctx = asyncio.run(situation._build_perception_context(_cfg(perception_enabled=True, street_stream_ids=["walkway"]), diag))
+    assert not ctx.available and "- Names line. Wrong line.\n" in _brief_text(ctx)
+    assert diag.provider_status["perception_face_names"] == "names=1 corrections=1"

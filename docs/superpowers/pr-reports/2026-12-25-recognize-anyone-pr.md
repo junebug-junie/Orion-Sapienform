@@ -33,7 +33,9 @@ Nothing Orion hears changes on the day this is deployed. Then, step by step:
 - It does not stop today's body rule from passing names along. The sitting measures how often that rule is wrong; stopping it is a separate decision.
 - It does not make a name reliable by itself. No wrong-name rate is known yet for live visits. The sitting is how we find out.
 - A name Juniper types because the person is not in her list stays on her answer. Orion hears "somebody else".
-- Names taken from saved copies of old pictures do not enter a sitting. See "Decisions for Juniper".
+- Names taken from saved copies of old pictures do not enter a sitting.
+- No name will be spoken soon. Outdoors about 5 visits in the first day had a readable face, and on labelled visits about a quarter of such faces got a name. At that rate the 60 checks take until about mid-February 2027. That is a guess from one day. The office camera cannot pass (2 visits in 14 days), and the laptop cannot while it mostly sees Juniper, because one person counts at most 10 times.
+- It does not write a told name or a correction into Orion's own record of their moments. See "Decisions for Juniper".
 - It does not correct "how could you tell" facts after a relink (issue #5788).
 
 ## Summary
@@ -87,7 +89,7 @@ No env keys. `config/vision_frame_router.yaml` gains a `moving_person` block for
 ## Tests run
 
 ```text
-CI's "visual confirmation" list on a throwaway Postgres: 573 passed
+CI's "visual confirmation" list on a throwaway Postgres: 575 passed
 Sitting routes on Postgres: 25 passed
 Sitting page in Firefox (keyboard) and WebKit (390 px, taps): 16 passed
 Walkway fast looks: 18 passed. Gate: 8 passed
@@ -114,6 +116,16 @@ UNVERIFIED: how long one full pass of deciding past visits takes on live data. I
 ```
 
 ## Review findings fixed
+
+Orion's first review (11 questions) changed these:
+
+- A name that is no person row is never told, because the check that keeps private names off GitHub reads that table. Evidence: `test_a_name_that_is_no_person_row_is_never_told`.
+- From a correction Orion can now get back to the visit: `belief_id` and `individual_id` are in `orion_scope.vision_belief_check` once the sitting is finished. Before that they would tell which kind a card is.
+- The liveness check turns red when saved person pictures are no longer searched by the new face model. Before, that made the check of the beliefs silent. Evidence: `test_the_ladder_watch_sees_a_visit_nobody_wrote_down`.
+- The sitting's first page says that some cards check today's body rule and do not help a camera pass.
+- A test runs real rows through the real reader into the real brief, also with a full brief. Evidence: `test_the_lines_land_whole_in_the_brief_and_a_full_brief_cuts_later_lines_first`.
+
+After the third review round, two columns that nothing filled (probability and camera share) were removed, and the two read views were added to the sky trail's list.
 
 Three review rounds by subagents (17, 10 and 5 findings). Two of the first are left on purpose, see below. The rest are fixed. The ones that mattered:
 
@@ -143,8 +155,10 @@ Three review rounds by subagents (17, 10 and 5 findings). Two of the first are l
 
 ## Decisions for Juniper
 
-1. **May names from saved copies count in a sitting?** Of the last 14 days, only about 11 visits have a live reading, so the first sitting would be about 11 cards of the 60 needed. Saved copies of 60 pixels or more agreed with live readings in 303 of 303 cases, but nearly all of one person at one camera. Recommendation: let them count at the laptop and the office, where faces are large, and keep them out at the door and the walkway. This also decides whether reading the unlabelled saved pictures is worth its own yes.
+1. **Should a told name and a correction become moments in Orion's own record?** Today both are only lines in a turn, so Orion cannot find later that they were told a name, or that it was wrong. Orion asked for this. Recommendation: yes, in its own pull request, because it changes what Orion remembers. Nothing is lost by waiting: no name can be told before a camera passed.
 2. **May a name she types go to Orion?** Today Orion hears "somebody else". Recommendation: yes, once a typed name also makes a person row, because the check that keeps private names off GitHub reads that table.
+
+Not a question any more: names from saved copies stay out of a sitting, as the code has it. An earlier version of this page recommended letting them in at the laptop and the office. Counting them showed it would add almost nothing there: 2 office visits in 14 days, and the laptop has read faces live since its second day. Nearly all saved faces are from the front door (28 visits), where small faces were never compared.
 
 ## Restart required
 
@@ -162,7 +176,8 @@ scripts/safe_docker_build.sh orion-vision-host up -d --build
 scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
 ```
 
-3. A trial of the labelled backfill (she said yes to it once a trial looks right). Then Orion's read grant, after the blind check.
+3. A trial of the labelled backfill (she said yes to it once a trial looks right). 
+4. Orion's read grant, after the blind check, on the same day and before Juniper starts the first sitting. No name can be told before a sitting is finished, so Orion can read every name they are ever told.
 
 ## Risks / concerns
 
@@ -171,7 +186,7 @@ scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
 - Mitigation: nothing is told before a camera passed her checks, a name she calls wrong is not told again, and Orion reads the correction.
 - Severity: medium
 - Concern: the walkway's fast looks take GPU time from the other cameras.
-- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Issue #5785 reads the office pace.
+- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Every fast look with a person in it also runs the new face model, so a burst costs both. Issue #5785 reads the office pace: `cam0` under 60 rows per 10 minutes in any hour (68 to 72 now) means `moving_person` is switched off. A burst is shorter than an hour, so the longest gap between two `cam0` rows during bursts is read too; today 99 of 100 gaps are under 13.6 s, and more than 1 in 100 over 20 s also switches it off.
 - Severity: low
 - Concern: AdaFace takes 261 ms on average on the camera host, over the 250 ms proposed earlier. The enlarged head adds a second look for some people.
 - Mitigation: the camera host's status counts the enlarged looks, and the office pace on issue #5785 shows whether it costs too much. She has not answered on the 250 ms.

@@ -13,7 +13,8 @@ strongest quarter (0.93 or more) is the wrong person 112 times in 330, and OSNet
 (evals/face_model_trial/outfit.py).
 
 Every belief is ``shadow`` until ``orion/vision/belief_gate.py`` says that clue has passed at that camera, counted from
-Juniper's own checks. The gate is asked again each pass, for visits decided in that pass.
+Juniper's own checks. The gate is asked again each pass, for visits decided in that pass. A name that is no person row stays
+silent too: the check that keeps private names off GitHub reads that table.
 
 A silent belief nobody checked is decided again when the albums have grown (``album_version``), for LOOKBACK days. So a new
 label, a backfill or an answer in the sitting also names visits from before it. A belief that was told or checked stays.
@@ -322,8 +323,17 @@ ON CONFLICT (belief_id) DO UPDATE SET crop_ids = EXCLUDED.crop_ids, faces = EXCL
 WHERE NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = vision_visit_belief.belief_id)"""
 
 
+def person_names(conn) -> FrozenSet[str]:
+    """Every name in the person table, casefolded. Without the table: none, so nothing is told."""
+    from sqlalchemy import text
+
+    if conn.execute(text("SELECT to_regclass('person') IS NULL")).scalar():
+        return frozenset()
+    return frozenset(belief_gate.person_key(r[1]) for r in conn.execute(text(belief_gate.PEOPLE_SQL)))
+
+
 def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]], may_speak: FrozenSet[Tuple[str, str]], now: datetime,
-                album: str = "") -> None:
+                album: str = "", people: FrozenSet[str] = frozenset()) -> None:
     """A belief Juniper was shown is never changed under her: the row she checked is the row that was decided."""
     from sqlalchemy import text
 
@@ -333,7 +343,8 @@ def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]]
         conn.execute(text(_UPSERT), {
             "id": ids[-1], "visit": v.visit_id, "kind": v.kind, "stream": v.stream, "crops": [f.crop_id for f in faces], "faces": len(faces),
             "answer": b.answer, "person": b.person, "clue": b.clue, "clues": json.dumps({**b.scores, "album": album}),
-            "model": MODEL_VERSION, "shadow": (b.clue, v.stream) not in may_speak or v.end < now - TOLD_WITHIN,
+            "model": MODEL_VERSION, "shadow": ((b.clue, v.stream) not in may_speak or v.end < now - TOLD_WITHIN
+                                               or (b.person is not None and belief_gate.person_key(b.person) not in people)),
             "start": faces[0].at if faces else v.start, "end": faces[-1].at if faces else v.end, "now": now})
     conn.execute(text("UPDATE vision_visit_belief SET revoked_at = :now WHERE visit_id = :v AND NOT (belief_id = ANY(:ids)) "
                       "AND revoked_at IS NULL"), {"now": now, "v": v.visit_id, "ids": ids})
@@ -353,14 +364,16 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
     album = load_album(conn, not_a_person_names(conn))
     checks = [dict(r._mapping) for r in conn.execute(text(CHECKS_SQL), {"model": MODEL_VERSION})]
     may_speak = frozenset(k for k, g in gate(under_kept_names(checks, kept_names(conn))).items() if g.passed)
+    people = person_names(conn)
     unnamed = unnamed_faces(conn, now, tz)
     said: Dict[str, int] = defaultdict(int)
     for v in sorted(visits, key=lambda x: x.start):
         others = [(d, vec) for visit_id, d, vec in unnamed if visit_id != v.visit_id]
         decided = [(faces, decide(faces, album, others, v.start.astimezone(tz).date())) for faces in visit_people(conn, v)]
-        write_visit(conn, v, decided, may_speak, now, version)
+        write_visit(conn, v, decided, may_speak, now, version, people)
         for faces, b in decided:
             said[b.answer] += 1
+            said["name_without_a_person_row"] += b.person is not None and belief_gate.person_key(b.person) not in people
             if b.answer in (NEW, FAMILIAR):
                 unnamed.append((v.visit_id, v.start.astimezone(tz).date(), unit(np.mean([f.vec for f in faces], axis=0))))
     return {"beliefs_visits": len(visits), "beliefs_people_in_album": sum(len(f) >= MIN_ALBUM_FACES for f in album.faces.values()),

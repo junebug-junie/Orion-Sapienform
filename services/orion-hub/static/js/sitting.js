@@ -147,6 +147,7 @@
         el(doc, "h1", "", "Who was it?"),
         el(doc, "p", "", "This checks if Orion recognizes people correctly. You see some pictures from one visit and the name Orion would have said. Say if it is right."),
         el(doc, "p", "", "Nothing Orion hears changes until a camera has passed. If Orion already used a wrong name, they are told that it was wrong."),
+        el(doc, "p", "", "Some cards check the way Orion does it today, by the body, and do not help a camera pass. Which ones is not shown, so that it cannot sway you. At the end you see how both ways did."),
         el(doc, "p", "", introText(state)),
         el(doc, "p", "quiet", "“Can't tell” is a good answer too. Every answer is saved at once, so you can stop at any time and go on later, on your phone as well."),
         errorLine(),

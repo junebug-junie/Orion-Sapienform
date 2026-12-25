@@ -20,8 +20,12 @@
 --   public.vision_name_correction     Juniper said a name was wrong. true_label NULL: somebody not in the people list.
 --                              was_told: the wrong name could reach Orion. withdrawn_at set: she took the answer back
 -- was_told says what happened, not that the camera is good today: a camera can fail Juniper's checks later.
--- Not shown in the checks: source, clue, belief_id, individual_id, model_version and was_told say what kind of card it is, and a
--- sitting only measures anything while Juniper cannot learn that before she answers. true_label can hold a name she typed, which
+--     belief_id, individual_id only once the whole sitting is finished: which of the two is filled tells what kind of card it is
+-- From a correction back to the moment: vision_name_correction.check_id -> vision_belief_check.belief_id ->
+-- vision_visit_belief.visit_id, which is a vision_motion_story.story_id ('story') or a vision_office_session.session_id ('room').
+-- A card from the body rule has individual_id instead (orion_scope.vision_individual).
+-- Not shown in the checks: source, clue, model_version and was_told say what kind of card it is, and a sitting only measures
+-- anything while Juniper cannot learn that before she answers. true_label can hold a name she typed, which
 -- is not in the people list. The picture ids are not shown in either.
 --
 -- Checked against BLIND_FORBIDDEN_COLUMNS (orion/dream/introspect_sql.py), orion/sky_trail/blind.py, ARM_COLUMNS_SQL and the two
@@ -41,8 +45,11 @@ CREATE VIEW orion_scope.vision_visit_belief AS
       AND n.stream_id = b.stream_id AND n.said_label = b.person_label AND n.seen_at = b.started_at) AS called_wrong) w;
 CREATE VIEW orion_scope.vision_belief_check AS
   SELECT k.check_id, k.sitting_id, k.stream_id, CASE WHEN k.verdict IN ('right', 'wrong') THEN k.said_label END AS said_label,
-         k.verdict, CASE WHEN k.verdict IS NOT NULL THEN k.seen_at END AS seen_at, k.answered_at
-    FROM public.vision_belief_check k;
+         k.verdict, CASE WHEN k.verdict IS NOT NULL THEN k.seen_at END AS seen_at, k.answered_at,
+         CASE WHEN f.finished THEN k.belief_id END AS belief_id, CASE WHEN f.finished THEN k.individual_id END AS individual_id
+    FROM public.vision_belief_check k
+    CROSS JOIN LATERAL (SELECT NOT EXISTS (SELECT 1 FROM public.vision_belief_check o
+      WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) AS finished) f;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.vision_visit_belief TO orion_readonly;
 GRANT SELECT ON orion_scope.vision_belief_check TO orion_readonly;

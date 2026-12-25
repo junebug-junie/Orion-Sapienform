@@ -1104,6 +1104,7 @@ def test_a_visit_with_no_row_behind_it_is_a_warning_and_no_visits_prove_nothing(
     assert rep.red and rep.red_keys() == ["visit_writer:rooms"] and rep.green_keys() == []
     assert rep.severity() == "warning" and "2 of 9 arrivals have no session" in rep.alert_message()
     assert rep.to_dict()["visit_writers"][0]["newest_missing"] == _SEEN.isoformat()
+    assert "2 of 9 saved person pictures were not searched" in ll.VisitWriterResult("looks", 9, 2, _SEEN).summary()
     ok = ll.LadderReport(visit_writers=[ll.VisitWriterResult("rooms", 9, 0)])
     assert not ok.red and ok.green_keys() == ["visit_writer:rooms"]
 
@@ -1120,5 +1121,5 @@ def test_cli_one_failed_visit_read_is_cannot_check_and_hides_nothing():
             return (3, 0, None)
 
     results, errors = cli.read_visit_writers(SimpleNamespace(cursor=lambda: Cur()))
-    assert [r.key for r in results] == ["visit_writer:rooms"] and results[0].green
+    assert [r.key for r in results] == ["visit_writer:rooms", "visit_writer:looks"] and results[0].green
     assert len(errors) == 1 and errors[0].startswith("visit_writer:beliefs: RuntimeError")

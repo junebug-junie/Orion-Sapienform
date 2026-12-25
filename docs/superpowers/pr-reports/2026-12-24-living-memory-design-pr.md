@@ -53,6 +53,7 @@ None. Documents only.
 - `docs/superpowers/specs/2026-12-24-living-memory-design.md`: the design
 - `docs/superpowers/specs/assets/2026-12-24-living-memory-storyboard.html`: the storyboard
 - `docs/superpowers/pr-reports/2026-12-24-living-memory-design-pr.md`: this report
+- `orion/sentience_striving_program/instruments.yaml`: one overdue review, not part of the design. Its 90-day limit passed on 2026-12-25 and failed the static gates on every open pull request. The claim was checked again before the date was changed.
 
 ## Schema / bus / API changes
 
@@ -66,6 +67,11 @@ None.
 
 ```text
 tests/test_no_personal_terms.py, with the new files staged: 7 passed
+orion/sentience_striving_program/tests: passed
+tests/test_attention_candidate_society_of_mind.py, tests/test_attention_field_selectors.py: passed
+scripts/check_sentience_instruments.py --static-only: exit 0
+Live frames, for the overdue review: 137,480 of 137,480 same-target pairs over 6 h had novelty equal to the pressure change.
+0 of 57,820 frames with a winner had one picked by that novelty, so the entry now says it does not steer attention.
 ```
 
 ## Evals run

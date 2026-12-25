@@ -52,6 +52,10 @@ def test_row_builder_keeps_every_field():
     run = _ok()
     row = ladder_watch_run_row(run)
     assert row["run_id"] == run.run_id and row["checked_at"] == T and row["live_actors"] == 31
+    red = ladder_watch_run_row(_ok(run_seq=8, run_counter="athena:t", watch_result="red", red_checks=["skew:x.py:hub"],
+                                   red_checks_total=1))
+    assert (red["run_seq"], red["run_counter"], red["red_checks"], red["red_checks_total"]) == (
+        8, "athena:t", ["skew:x.py:hub"], 1)
     assert row["owing"] == ["reverie", "dream"] and row["problems"] == [] and row["could_not_check"] == []
     assert set(row) == {c.name for c in LadderWatchRunSQL.__table__.columns} - {"stored_at"}
     assert set(row) == set(LadderWatchRunV1.model_fields) - {"schema_version"}
@@ -115,10 +119,11 @@ def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_coun
             s.commit()
         with engine.connect() as c:
             seqs = c.exec_driver_sql(
-                "SELECT run_seq, red_checks FROM orion_ladder_watch_run ORDER BY run_seq NULLS FIRST").fetchall()
+                "SELECT run_seq, run_counter, red_checks, red_checks_total FROM orion_ladder_watch_run "
+                "ORDER BY run_seq NULLS FIRST").fetchall()
             c.exec_driver_sql("DELETE FROM orion_ladder_watch_run WHERE run_seq = 8")
             c.commit()
-        assert seqs == [(None, []), (7, []), (8, ["skew:x.py:hub"])]
+        assert seqs == [(None, None, [], 0), (7, "athena:t", [], 0), (8, "athena:t", ["skew:x.py:hub"], 1)]
         with engine.connect() as c:
             rows = c.exec_driver_sql(
                 "SELECT organ_acts_verdict, live_actors, owing, waiting, could_not_check, stored_at IS NOT NULL "

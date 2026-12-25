@@ -179,7 +179,8 @@ FROM orion_ladder_watch_run ORDER BY checked_at DESC LIMIT 5;
 SELECT now() - max(checked_at) AS newest_row_age FROM orion_ladder_watch_run;
 
 -- Holes. lost > 0: that many rows were lost just before this number. hole with lost = 0: no run was counted.
--- counter_changed: a new counter, or a run that could not be counted (run_seq is NULL). lost cannot say then.
+-- counter_changed: a new counter. lost cannot say then: a first number N above 1 means N - 1 earlier runs.
+-- run_seq NULL: the run could not be counted. Rows from before the first number are left out.
 SELECT * FROM (
   SELECT checked_at, run_seq, run_counter, checked_at - lag(checked_at) OVER t AS hole,
          run_seq - lag(run_seq) OVER n - 1 AS lost,
@@ -187,6 +188,8 @@ SELECT * FROM (
   FROM orion_ladder_watch_run
   WINDOW t AS (ORDER BY checked_at), n AS (PARTITION BY run_counter ORDER BY run_seq)
 ) h WHERE hole > interval '15 minutes' OR lost <> 0 OR counter_changed
+   OR (run_seq IS NULL
+       AND checked_at > (SELECT min(checked_at) FROM orion_ladder_watch_run WHERE run_seq IS NOT NULL))
 ORDER BY checked_at;
 
 -- Did a lost row reach the bus? Buckets where the runs sent and the rows stored differ.

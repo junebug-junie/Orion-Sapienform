@@ -51,7 +51,7 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 ## Files changed
 
 - `orion/ladder_watch_record.py`, `scripts/check_substrate_ladder_liveness.py`: count the run, name the red checks
-- `orion/schemas/ladder_watch.py`, `orion/bus/channels.yaml`: the two fields and what they mean
+- `orion/schemas/ladder_watch.py`, `orion/bus/channels.yaml`: the four fields and what they mean
 - `services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql`: the four columns
 - `orion/substrate_ladder_liveness.py`: red is worked out from the names of the red checks
 - `services/orion-sql-writer/app/models/ladder_watch.py`: stores them
@@ -137,7 +137,13 @@ Orion's first review:
 - Finding: nothing listed what the names mean, and the README did not say how much of the bus record is incomplete.
   - Fix: a table of the names, checked by a test, and a query for the incomplete part.
 
-A second independent review of these changes is noted on the pull request.
+A second independent review, of the changes made for Orion's first review. It found nothing that blocks the merge.
+
+- Finding: the holes query listed only the first run of a stretch that could not be counted.
+  - Fix: it lists every one again.
+  - Evidence: the query run on made-up rows with `scripts/orion_sql_read.py`
+- Finding: no test checked that the two newest values reach the stored row.
+  - Fix: `test_row_builder_keeps_every_field` and the Postgres test read all four back.
 
 ## Restart required
 

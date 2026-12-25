@@ -179,7 +179,8 @@ def test_replica_reselection_keeps_strain_and_all_coverage_slots():
         assert len({p.prior_id for p in result.live_priors}) == 6
 
 
-def test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again(monkeypatch):
+@pytest.mark.parametrize("empty", [False, True])
+def test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again(monkeypatch, empty):
     """Each read of the whole graph is about 3 MB, and it ran once per finding (issue #5896)."""
     from orion.world_pulse_read import resonance_findings as module
     from orion.world_pulse_read.resonance import PoolDoc
@@ -193,7 +194,7 @@ def test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again(monke
 
     def pool(fk):
         reads.append(fk)
-        return [PoolDoc("self_prior", "p1", "graph", f"prior at read {len(reads)}")], {}, []
+        return [] if empty else [PoolDoc("self_prior", "p1", "graph", f"prior at read {len(reads)}")], {}, []
 
     class Conn:
         async def fetch(self, *args):
@@ -204,6 +205,22 @@ def test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again(monke
     monkeypatch.setattr(module, "worldview_pool", pool)
     monkeypatch.setattr(module, "atlas_hydrate", lambda fk, ref: (PoolDoc("atlas_concept", ref, "graph", "cache"), set()))
     first = asyncio.run(resonance_findings(Conn(), ["read-1"], until=NOW))
-    assert len(first) == 3 and len(reads) == 1
+    assert len(first) == (0 if empty else 3) and len(reads) == 1
     second = asyncio.run(resonance_findings(Conn(), ["read-1"], until=NOW))
-    assert len(reads) == 2 and "prior at read 2" in second[0].evidence_text
+    assert len(reads) == 2 and (empty or "prior at read 2" in second[0].evidence_text)
+
+
+def test_a_failed_graph_read_says_why_not_only_which_error(monkeypatch):
+    from orion.world_pulse_read import findings as module, resonance_findings as resonance
+
+    async def broken(*args, **kwargs):
+        raise ValueError("column evidence is a node:\n return its properties")
+
+    class Conn:
+        async def fetch(self, *args):
+            return []
+
+    monkeypatch.setattr(resonance, "resonance_findings", broken)
+    ref = module.ReadRefV1(seed_id="read-1", occurred_at=NOW, url="", request_id="", title="", learned="", article_summary="")
+    result = asyncio.run(module.findings_for_reads(Conn(), [ref], until=NOW))
+    assert result.resonance_unchecked == "ValueError: column evidence is a node: return its properties"

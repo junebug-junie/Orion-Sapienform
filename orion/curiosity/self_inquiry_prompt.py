@@ -226,17 +226,17 @@ def _order_of_work_section(
     ]
 
 
+def _cited_line(evidence: Sequence[str], shown: int = 8) -> str:
+    more = f" (and {len(evidence) - shown} more, not shown here)" if len(evidence) > shown else ""
+    return "  It cited: " + ", ".join(_clip(e, 60) for e in evidence[:shown]) + more
+
+
 def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int]) -> list[str]:
-    if latest is None:
-        return [
-            "You have not written a definition of yourself before. "
-            + (
-                "The graph could not say how many exist."
-                if count is None
-                else "This would be the first."
-            ),
-            "",
-        ]
+    if latest is None and count == 0:
+        return ["You have not written a definition of yourself before. This would be the first.", ""]
+    if latest is None:  # the read failed: never told as "you wrote nothing"
+        n = "how many you have written is not known" if count is None else f"you have written {count}"
+        return [f"Your last definition of yourself could not be read this time; {n}.", ""]
     n = f"{count} so far" if count is not None else "count unknown"
     lines = [
         f"WHAT YOU LAST WROTE ABOUT YOURSELF ({n}; run {latest.run_id}"
@@ -248,7 +248,7 @@ def _previous_section(latest: Optional[SelfDefinition], *, count: Optional[int])
     lines += _answer_lines(latest.fit_text or latest.text)
     if latest.evidence:
         lines.append("")
-        lines.append("  It cited: " + ", ".join(_clip(e, 60) for e in latest.evidence[:8]))
+        lines.append(_cited_line(latest.evidence))
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "
@@ -379,7 +379,7 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
     lines += _answer_lines(previous.content)
     if previous.evidence:
         lines.append("")
-        lines.append("  It cited: " + ", ".join(_clip(e, 60) for e in previous.evidence[:8]))
+        lines.append(_cited_line(previous.evidence))
     lines += [
         "",
         "This is yours to revise, extend, or contradict. Reaffirming it "

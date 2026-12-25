@@ -38,10 +38,10 @@ async def resolve_citations(conn, result, *, graph_url=None, chroma_url=None, wo
                         found = await asyncio.to_thread(atlas_hydrate, fk, c.ref_id)
                         text = found[0].excerpt if found else None
                     else:
-                        if not worldview:
+                        if "excerpts" not in worldview:  # absent = not read; an empty graph is still a read
                             docs, _, _ = await asyncio.to_thread(worldview_pool, fk)
-                            worldview.update({(d.ref_kind, d.ref_id): d.excerpt for d in docs})
-                        text = worldview.get((c.ref_kind, c.ref_id))
+                            worldview["excerpts"] = {(d.ref_kind, d.ref_id): d.excerpt for d in docs}
+                        text = worldview["excerpts"].get((c.ref_kind, c.ref_id))
                 elif c.ref_kind == "crystallization":
                     row = await conn.fetchrow("SELECT kind,summary,subject,status FROM memory_crystallizations "
                                               "WHERE crystallization_id::text=$1", c.ref_id)

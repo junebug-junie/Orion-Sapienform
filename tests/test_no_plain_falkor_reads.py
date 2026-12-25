@@ -20,7 +20,7 @@ ALLOWED = {
     "services/orion-mesh-guardian/app/service.py": (3, "counts and edge type names"),
     "scripts/analysis/check_resonance_current_answers.py": (1, "one string built in the query, no list in it"),
     "scripts/archive_self_atlas_graph.py": (2, "two counts"),
-    "scripts/worldview_prior_unique_rule.py": (12, "ids, text and counts; its one short list is the two names of a rule"),
+    "scripts/worldview_prior_unique_rule.py": (12, "ids, text and counts, on a throwaway server or by an operator"),
 }
 
 

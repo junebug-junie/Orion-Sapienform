@@ -25,9 +25,13 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 
 - The record of a FalkorDB restart carries the orion-notify token when one is set (Orion's question on PR #5915). Without it, those records would stop the day a token is set.
 
+- Orion's self-inquiry prompt says when citations are cut ("and 2 more, not shown here"). When their last definition could not be read, it says so. Until now it told them they had never written one.
+- When a reading connection cannot be checked, Orion sees the reason, not only the name of the error.
+- A pull that ends with FalkorDB on another version than the pinned one now fails and is recorded.
+
 ## What this does not do
 
-- It does not repair FalkorDB. Orion still types graph queries by hand, and those still print lists: about 150 of 2,240 shell commands in the last 7 days. The size of that risk is not measured. No check covers it.
+- It does not repair FalkorDB. Orion still types graph queries by hand, and those still print lists: about 150 of 2,240 shell commands in the last 7 days, counting repeats. Orion counted distinct commands: 166 of 1,468. The size of that risk is not measured. No check covers it.
 - It does not bring back the changes lost in the three crashes.
 - It is not verified on the running system. Nothing is deployed.
 - It does not explain what damaged the bus graph on 2026-12-24.
@@ -138,6 +142,13 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
   - Fix: it is read the way `pre_rebuild.sh` reads its values.
   - Evidence: `test_the_record_carries_the_notify_token_when_there_is_one`.
 
+- Findings (Orion, round 2), all fixed:
+  - An empty graph was read again for every finding. Evidence: `test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again`, both cases.
+  - The reason for a failed read was dropped. Evidence: `test_a_failed_graph_read_says_why_not_only_which_error`.
+  - Nothing compared the running version with the pin. Evidence: `test_running_another_version_than_the_pinned_one_fails`.
+  - Cut citations and an unreadable definition were not marked. Evidence: `test_self_inquiry_prompt_previous.py`.
+  - An operator command in `worldview_prior_unique_rule.py` printed a list. It no longer does.
+
 ## Restart required
 
 Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new reader. The last orion-durable-runs restart took about 17 minutes.
@@ -148,8 +159,8 @@ Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new r
   - Concern: Orion's own hand-typed queries can still set off the crash.
   - Mitigation: none in this change. These are `redis-cli` calls in Orion's shell, and no check sees them. A full fix is a FalkorDB image with the one-line repair, or a repair by FalkorDB itself.
 - Severity: low
-  - Concern: `read_latest_self_definition` and `read_latest_body_self_definition` return nothing both when the graph is down and when nothing was written. This is older than this change.
-  - Mitigation: none here. `read_self_definition` has a strict mode that tells them apart.
+  - Concern: `read_latest_body_self_definition` still returns nothing both when the graph is down and when nothing was written.
+  - Mitigation: the prompt now tells them apart by the count, which is empty when the graph is down.
 - Severity: low
   - Concern: the check does not notice when an allowed query starts to return a list.
   - Mitigation: nine files are left on the allowed list, each with a reason.

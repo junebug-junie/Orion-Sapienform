@@ -154,7 +154,7 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
 
 
 def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2",
-          token=""):
+          token="", pin="4.18.11"):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
     for name, body in fakes.items():
@@ -175,7 +175,7 @@ def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7"
         env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
              "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
              "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1",
-             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env")},
+             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env"), "FALKORDB_PIN": pin},
     )
     sent = tmp_path / "calls.curl"
     record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
@@ -201,6 +201,15 @@ def test_the_restart_is_recorded_with_its_version_and_data_time(tmp_path):
     assert record["source_service"] == "orion-falkordb"
     assert record["context"] == {"version": "41811", "data_as_of": "2026-12-25T00:00:00Z", "copy": "dump-41811-x"}
     NotificationRequest.model_validate(record)
+
+
+def test_running_another_version_than_the_pinned_one_fails(tmp_path):
+    proc, record = _post(tmp_path, pin="")  # empty: the pin comes from docker-compose.yml
+    tag = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["falkordb"]["image"].split(":v")[1]
+    major, minor, patch = map(int, tag.split("."))
+    want = major * 10000 + minor * 100 + patch
+    assert proc.returncode == 1 and record["severity"] == "error"
+    assert record["body_text"].startswith(f"WRONG VERSION: 41811 runs, {want} is pinned.")
 
 
 @pytest.mark.parametrize("token,header", [("", False), ("  # none yet", False), ("s3cret", True), ('"s3cret"  # note', True)])

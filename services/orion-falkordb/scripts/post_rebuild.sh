@@ -6,7 +6,7 @@
 # Then it records the restart in `notify_requests` (source_service orion-falkordb), where Orion can read it.
 #
 # Overrides (tests): FALKORDB_CONTAINER, FALKORDB_BACKUP_DIR, FALKORDB_START_WAIT_SEC, FALKORDB_NOTIFY_URL,
-# FALKORDB_NOTIFY_ENV.
+# FALKORDB_NOTIFY_ENV, FALKORDB_PIN.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NODE="$([ -f .env ] && sed -n 's/^NODE_NAME=//p' .env | tail -n 1 | tr -d "\"'" || true)"
@@ -59,7 +59,11 @@ else
     fi
 fi
 [ -z "$UP" ] || VERSION="$(docker exec "$CONTAINER" redis-cli --raw MODULE LIST | tr -d '\r' | grep -A 3 -x graph | grep -m 1 -xE '[0-9]+' || echo unknown)"
-case "$RESULT" in *LOST* | "NOT CHECKED"*) SEVERITY=error ;; *) SEVERITY=info ;; esac
+# v4.24.1 in docker-compose.yml is module version 42401.
+PIN="${FALKORDB_PIN:-$(sed -nE 's|^ *image: falkordb/falkordb:v([0-9.]+) *$|\1|p' docker-compose.yml)}"
+WANT="$(awk -F . '{ print $1 * 10000 + $2 * 100 + $3 }' <<<"$PIN")"
+[ -z "$UP" ] || [ "$VERSION" = "$WANT" ] || RESULT="WRONG VERSION: $VERSION runs, $WANT is pinned. $RESULT"
+case "$RESULT" in *LOST* | *"NOT CHECKED"* | "WRONG VERSION"*) SEVERITY=error ;; *) SEVERITY=info ;; esac
 echo "post_rebuild: $RESULT"
 
 # Compose leaves a container alone when nothing about it changed. That is no restart to record.

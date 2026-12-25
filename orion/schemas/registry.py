@@ -137,6 +137,12 @@ from orion.schemas.feeling import (
     FeelingFrameV1,
     FeelingTransitionV1,
 )
+from orion.schemas.expecting import (
+    ExpectationMenuItemV1,
+    MindExpectationResultV1,
+    MindExpectationV1,
+    UnderstandingMissAnswerV1,
+)
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
@@ -1829,6 +1835,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "FeelingFrameV1": FeelingFrameV1,
     "FeelingTransitionV1": FeelingTransitionV1,
     # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
+    "ExpectationMenuItemV1": ExpectationMenuItemV1,
+    "MindExpectationV1": MindExpectationV1,
+    "MindExpectationResultV1": MindExpectationResultV1,
+    "UnderstandingMissAnswerV1": UnderstandingMissAnswerV1,
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
     "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
@@ -2706,6 +2716,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
     # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
+    "ExpectationMenuItemV1": SchemaRegistration(model=ExpectationMenuItemV1, kind="mind.expectation.menu_item.v1"),
+    "MindExpectationV1": SchemaRegistration(model=MindExpectationV1, kind="mind.expectation.v1"),
+    "MindExpectationResultV1": SchemaRegistration(model=MindExpectationResultV1, kind="mind.expectation.result.v1"),
+    "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),

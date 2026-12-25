@@ -24,7 +24,7 @@ Nothing is held until Orion holds it, so on the first day nothing happens by its
 
 **New database rights in this pull request** (Juniper's merge is the yes for the service logins): orion-sql-writer writes touch marks, orion-durable-runs reads want events and marks and writes touches and offers, and orion-hub reads all three new tables. `orion_readonly` gets a read grant by hand after the migration.
 
-**This restarts the attention test.** Its id becomes 2026-12-i and the days so far are spent. Juniper chose this on 2026-12-24.
+**The attention test stays closed.** An earlier version of this branch restarted it. PR #5885 closed it with Juniper's yes, and this branch no longer touches its id.
 
 ## Summary
 

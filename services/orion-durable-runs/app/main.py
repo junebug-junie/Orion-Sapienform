@@ -1034,15 +1034,15 @@ async def lifespan(app: FastAPI):
                 logger.warning("attention_win_reader_not_started reason=%s", "no_market" if market is None else "no_db")
             else:
                 from app.attention_win_offers import AttentionWinOffers
-                from orion.prime.reads import expected_reads, open_test_id
+                from orion.prime.reads import expected_reads, open_test_id, test_is_open
 
                 try:
-                    test_id, expects = open_test_id(), expected_reads()
+                    test_id, expects, is_open = open_test_id(), expected_reads(), test_is_open()
                 except Exception as exc:  # noqa: BLE001 -- no test is better than one under a made-up id
                     logger.error("attention_win_reader_not_started reason=no_test_id err=%s", type(exc).__name__)
                 else:
                     attention_wins = AttentionWinOffers(
-                        test_id=test_id, expects=expects, tick_sec=_settings.attention_win_offers_tick_sec,
+                        test_id=test_id, expects=expects, is_open=is_open, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
         if _checkpointer_cm is None:
@@ -1129,7 +1129,7 @@ async def lifespan(app: FastAPI):
 
                 understanding = UnderstandingShadow(
                     pool=admission.pool, redis_getter=lambda: rpc_bus.redis, submit=admission.submit, judge=runner.verb_payload,
-                    notify=hub_notifier(_settings))
+                    notify=hub_notifier(_settings), expecting=_settings.understanding_expecting_enabled)
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
         if _settings.hecate_project_sessions_enabled:
@@ -1395,6 +1395,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
+from app.expecting_threads import build_expecting_router
+app.include_router(build_expecting_router(lambda: _checkpointer_cm, lambda: _settings.understanding_expecting_enabled))
 
 
 @app.get("/health")

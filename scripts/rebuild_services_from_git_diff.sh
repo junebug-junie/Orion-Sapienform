@@ -810,7 +810,8 @@ sync_gh_shim() {
 }
 
 # PERMISSION_HOOK: keep the hook that asks Juniper before a Claude deploy installed and current on this host
-# (scripts/install_deploy_permission_gate.py). Runs on every deploy run, so Juniper's own pull installs it
+# (scripts/install_deploy_permission_gate.py), and the one that refuses `gh pr ready` while a pull request needs
+# something this script cannot do (scripts/hooks/ready_to_pull.py). Runs on every deploy run, so Juniper's own pull installs it
 # on a host that never had it. Never fails the run. Kill switch: ORION_POST_PULL_PERMISSION_HOOK=0.
 sync_permission_hook() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
@@ -822,7 +823,7 @@ sync_permission_hook() {
         line="failed reason=helper_missing"
     elif [ ! -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
         line="skipped reason=no_claude_on_this_host"
-    elif python3 "$inst" --check </dev/null >/dev/null 2>&1; then
+    elif python3 "$inst" --check-all </dev/null >/dev/null 2>&1; then
         line="ok"
     elif out=$(python3 "$inst" </dev/null 2>&1); then
         line="installed"

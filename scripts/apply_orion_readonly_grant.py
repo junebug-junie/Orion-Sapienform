@@ -13,6 +13,12 @@ Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this
   - a view that exists already, because the file would replace it;
   - anything that reads a table with a known blind column, directly or through a view, whichever columns it takes
     (the list is orion/blind_registry.py). That is checked in the transaction, before COMMIT.
+A file that is not merged yet: --ask-juniper --pr <n>, and only so. Then the file must be the copy on that open pull
+request's pushed branch in this repo (not a fork), the prompt says it is not merged and names the pull request and the file's
+version, and the version is recorded. Every other refusal stays. Why: a service that reads a new view needs it before the
+merge, or the first git pull refuses the service (Juniper, 2026-12-25). When the file changes afterwards,
+scripts/check_ready_to_pull.py sees that the live view is another version.
+
 What it runs is the text it checked. Not seen: a blind column that is not on that list, and a view that returns a
 whole row under another name.
 
@@ -132,11 +138,11 @@ def _currently_readable(targets: list[str]) -> set[str] | None:
     return {line.strip() for line in out.stdout.splitlines() if line.strip()}
 
 
-def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str) -> str:
+def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str, where: str = "origin/main") -> str:
     if main_blob is None:
-        return f"{rel} is not on origin/main"
+        return f"{rel} is not on {where}"
     if main_blob != local_blob:
-        return f"{rel} does not match origin/main"
+        return f"{rel} does not match {where}"
     if not _grants_to_readonly(text):
         return f"{rel} does not grant to orion_readonly"
     return ""
@@ -370,7 +376,7 @@ def as_written_sql(text: str, whole_before: list[int] | None = None, record: str
     return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or [], definers_before), "orion_readonly could then read %. Her yes does not cover that", record) + "COMMIT;\n", ""
 
 
-def _was_put_to_her(rel: str, ask: str) -> bool:
+def _was_put_to_her(rel: str, ask: str, also: tuple[str, ...] = ()) -> bool:
     """The hook writes an "asked" row before she answers, and the command only runs on a yes. No row for this session,
     file and sentence means the command came by a way the hook did not read."""
     path = Path(os.environ.get("ORION_DEPLOY_PERMISSION_LOG") or Path.home() / ".orion" / "deploy_permission.jsonl")
@@ -385,7 +391,7 @@ def _was_put_to_her(rel: str, ask: str) -> bool:
         except ValueError:
             continue
         if (session and row.get("event") == "asked" and row.get("session_id") == session and ask in (row.get("claude_says") or [])
-                and any("beyond your standing yes" in w and Path(rel).name in w for w in row.get("what") or [])):
+                and any(all(part in w for part in ("beyond your standing yes", Path(rel).name, *also)) for w in row.get("what") or [])):
             return True
     return False
 
@@ -407,7 +413,7 @@ def _session_command() -> str | None:
     return None
 
 
-def _hook_reads(command: str, rel: str, ask: str) -> bool:
+def _hook_reads(command: str, rel: str, ask: str, also: tuple[str, ...] = ()) -> bool:
     """Does the hook find this file and sentence in the command? Then it asked before this very call, and the call only
     runs on a yes. An earlier question is no use: after a no, a way round the hook would find that one in the log."""
     spec = importlib.util.spec_from_file_location("deploy_hook", HERE / "scripts" / "hooks" / "deploy_permission_gate.py")
@@ -419,21 +425,23 @@ def _hook_reads(command: str, rel: str, ask: str) -> bool:
         found = hook.scan(command, hook.Ctx(os.getcwd()))
     except Exception:  # noqa: BLE001 - a command it cannot read is a command it did not ask about
         return False
-    return any("beyond your standing yes" in f.what and Path(rel).name in f.what and f.ask_text == ask for f in found)
+    return any(all(part in f.what for part in ("beyond your standing yes", Path(rel).name, *also)) and f.ask_text == ask for f in found)
 
 
-def _typed_yes(rel: str) -> bool:
-    print(f"{rel} goes beyond the standing yes for Orion's read grants. Only Juniper answers this. Type yes to run it: ", end="", file=sys.stderr, flush=True)
+def _typed_yes(rel: str, unmerged: str = "") -> bool:
+    print(f"{rel}{unmerged} goes beyond the standing yes for Orion's read grants. Only Juniper answers this. Type yes to run it: ", end="", file=sys.stderr, flush=True)
     return sys.stdin.readline().strip().lower() == "yes"
 
 
-def her_yes(rel: str) -> tuple[str, str]:
+def her_yes(rel: str, pr: str = "", blob: str = "") -> tuple[str, str]:
     """(why there is no yes from Juniper, how she gave it). In a Claude session only the hook can ask her. Elsewhere she
-    types it at a terminal. A cron job or another runner has neither, so it gets nothing."""
+    types it at a terminal. A cron job or another runner has neither, so it gets nothing.
+    pr, blob: the file is not merged. Then her question must have named that pull request and this version of the file."""
+    also = (f"NOT MERGED YET: this is version {blob[:12]} of the file, from pull request #{pr}",) if pr else ()
     command = _session_command()
     if command is None:
         if os.isatty(0):
-            return ("", "typed yes at a terminal") if _typed_yes(rel) else ("she did not type yes", "")
+            return ("", "typed yes at a terminal") if _typed_yes(rel, f" (NOT MERGED YET: version {blob[:12]}, pull request #{pr})" if pr else "") else ("she did not type yes", "")
         return "no Claude session and no terminal, so nobody could be asked", ""
     ask = os.environ.get("ORION_DEPLOY_ASK", "").strip()
     if not ask:
@@ -442,9 +450,9 @@ def her_yes(rel: str) -> tuple[str, str]:
                            capture_output=True, check=False)
     if check.returncode != 0:
         return "the hook that asks Juniper is missing or out of date, so nobody was asked", ""
-    if not _was_put_to_her(rel, ask):
+    if not _was_put_to_her(rel, ask, also):
         return "the hook wrote down no question to Juniper about this file from this session, so nobody was asked", ""
-    if not _hook_reads(command, rel, ask):
+    if not _hook_reads(command, rel, ask, also):
         return "the hook cannot see this file and sentence in the command that is running, so she was not asked about this run", ""
     return "", f"yes to the prompt: {ask}"
 
@@ -521,9 +529,9 @@ def fetch_argv(root: Path) -> list[str]:
             "refs/heads/main:refs/remotes/origin/main"]
 
 
-def _blob(root: Path, rel: str) -> str | None:
+def _blob(root: Path, rel: str, commit: str = "origin/main") -> str | None:
     out = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", f"origin/main:{rel}"],
+        ["git", "-C", str(root), "rev-parse", f"{commit}:{rel}"],
         capture_output=True, text=True, check=False,
     )
     if out.returncode != 0:
@@ -536,16 +544,41 @@ def _local_blob(path: Path) -> str:
     return out.stdout.strip()
 
 
+def _pr_head(root: Path, number: str) -> tuple[str, str]:
+    """(the pushed head of this open pull request, why it cannot be used). A fork's branch is anyone's text."""
+    try:
+        out = subprocess.run(["gh", "pr", "view", number, "--json", "headRefOid,isCrossRepository,state"], cwd=root,
+                             capture_output=True, text=True, check=False, timeout=30)
+        pr = json.loads(out.stdout) if out.returncode == 0 else {}
+    except (subprocess.SubprocessError, OSError, ValueError):
+        pr = {}
+    if not re.fullmatch(r"[0-9a-f]{40}", str(pr.get("headRefOid"))):
+        return "", f"GitHub did not give the head of pull request #{number}"
+    if pr.get("isCrossRepository") is not False:
+        return "", f"pull request #{number} comes from a fork"
+    if pr.get("state") != "OPEN":
+        return "", f"pull request #{number} is not open. If it is merged, run this without --pr"
+    got = subprocess.run(["git", "-C", str(root), "fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{number}/head"],
+                         capture_output=True, check=False)
+    return (pr["headRefOid"], "") if got.returncode == 0 else ("", f"could not fetch pull request #{number}")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(argv if argv is not None else sys.argv[1:])
     ask = "--ask-juniper" in args
     args = [a for a in args if a != "--ask-juniper"]
-    if len(args) != 1 or args[0].startswith("-"):
-        print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file> [--ask-juniper]", file=sys.stderr)
+    pr = ""
+    if "--pr" in args[:-1]:
+        at = args.index("--pr")
+        pr = args[at + 1]
+        del args[at:at + 2]
+    if len(args) != 1 or args[0].startswith("-") or pr and not (ask and re.fullmatch(r"[1-9]\d*", pr)):
+        print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file> [--ask-juniper [--pr <number>]]\n"
+              "--pr takes a file that is not merged yet, so it only works with Juniper's own yes (--ask-juniper).", file=sys.stderr)
         return 2
     how = ""
     if ask:
-        reason, how = her_yes(args[0])
+        reason, how = her_yes(args[0], pr, _local_blob(Path(args[0])) if pr and Path(args[0]).is_file() else "")
         if reason:
             print(f"refusing: {reason}", file=sys.stderr)
             return 1
@@ -565,9 +598,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     text = path.read_text()
     blob = _local_blob(path)
-    reason = refuse_reason(rel=rel, main_blob=_blob(ROOT, rel), local_blob=blob, text=text)
+    if pr:
+        head, reason = _pr_head(ROOT, pr)
+        reason = reason or refuse_reason(rel=rel, main_blob=_blob(ROOT, rel, head), local_blob=blob, text=text, where=f"pull request #{pr}")
+        how += f" (not merged yet, pull request #{pr})"
+    else:
+        reason = refuse_reason(rel=rel, main_blob=_blob(ROOT, rel), local_blob=blob, text=text)
+        if reason.endswith("origin/main"):
+            reason += ". Not merged yet? Juniper can still say yes to it: --ask-juniper --pr <number>"
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
+        return 1
+    if pr and how and _local_blob(path) != blob:
+        print("refusing: the file changed while this ran", file=sys.stderr)
         return 1
     targets = _revoke_targets(text)
     for name in targets:

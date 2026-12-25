@@ -1444,7 +1444,11 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
     home = tmp_path / "claude"
     env = {"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(home)}
     seen = []
-    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", None),
+
+    def same_checkout() -> None:      # each run here is another repo, and the second hook is registered by its path
+        settings = home / "settings.json"
+        settings.write_text(settings.read_text().replace(f"{tmp_path}/new/", f"{tmp_path}/again/"))
+    for run, setup in (("none", None), ("new", lambda: home.mkdir()), ("again", same_checkout),
                        ("old", lambda: (home / "hooks" / "deploy_permission_gate.py").write_text("old")),
                        ("broken", lambda: (home / "settings.json").write_text("{not json"))):
         if setup:

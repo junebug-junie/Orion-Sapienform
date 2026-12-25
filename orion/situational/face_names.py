@@ -22,6 +22,7 @@ NAMES_FOR = timedelta(minutes=60)
 CORRECTIONS_FOR = timedelta(hours=24)
 MAX_NAMES = 4
 MAX_CORRECTIONS = 3
+WRONG = "Names your cameras got wrong: "      # how the second line starts
 # Every camera of config/vision_frame_router.yaml that sees people (tests/test_face_names.py). A raw word never reaches the turn.
 PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the walkway", "doorbell": "at the door"}
 HOW = {"face": "from the face", "face_enlarged": "from a small face"}
@@ -75,7 +76,7 @@ def corrections_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) 
     said = [f"at {_clock(r['seen_at'], now, tz)} {_place(r['stream_id'])} your cameras took somebody for {r['said_label']}. Juniper says it was "
             + (r["true_label"] if r["true_label"] else "somebody else") for r in rows[:MAX_CORRECTIONS]]
     more = len(rows) - len(said)
-    return ("Names your cameras got wrong: " + "; ".join(said) + (f"; and {more} more" if more > 0 else "")
+    return (WRONG + "; ".join(said) + (f"; and {more} more" if more > 0 else "")
             + ". What you remember from those moments may carry the wrong name.")
 
 

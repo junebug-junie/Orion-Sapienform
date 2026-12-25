@@ -114,12 +114,15 @@ def test_a_cut_line_told_nobody():
     from orion.schemas.situation import FaceNameToldV1, SituationDiagnosticsV1
     from orion.situational import context as situation
 
-    def told(compact):
+    def told(compact, line="Ash was here."):
         one = FaceNameToldV1(belief_id="b", visit_id="v", visit_kind="room", person_label="Ash", stream_id="walkway", last_seen_at=NOW)
         diag = SituationDiagnosticsV1(provider_status={"perception_face_names": "names=1"}, face_names_told=[one])
-        situation._note_cut_face_names(SimpleNamespace(perception=SimpleNamespace(face_names="Ash was here."), diagnostics=diag),
+        situation._note_cut_face_names(SimpleNamespace(perception=SimpleNamespace(face_names=line), diagnostics=diag),
                                        SimpleNamespace(compact_text=compact))
         return diag.face_names_told, diag.provider_status["perception_face_names"]
 
     assert told("- Ash was here.\n")[0][0].belief_id == "b"
     assert told("- Ash was") == ([], "names=1 cut")
+    # only the corrections after it were cut: the name did arrive
+    assert told("- Ash was here. Names your cam", "Ash was here. Names your cameras got wrong: at 7:00 pm.") == (
+        told("- Ash was here.")[0], "names=1 cut")

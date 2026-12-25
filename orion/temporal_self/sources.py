@@ -1770,10 +1770,11 @@ def _name_moment(at: datetime, tz_name: str) -> str:
 
 
 def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
-    """A turn carried a camera's name for somebody to Orion: one moment per person and visit, at the first such turn.
+    """A turn carried a camera's name for somebody to Orion: one moment per person and visit, at the first such turn the
+    chronicle reads.
 
     Told, not known: the name is in the brief that turn stored (cockpit_turn_sighting, stage situation: the ids in
-    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record shows a model that took a step
+    raw.diagnostics.face_names_told and the name in raw.compact_text), and that turn's record shows a step after the tool's own start-up
     (harness_turn_trace). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
     Time: the brief. Available: when the turn's record was stored. It never becomes a second row and is never rewritten: a later
     correction is its own moment."""

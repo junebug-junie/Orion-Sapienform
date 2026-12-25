@@ -793,7 +793,8 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
                 waits_for_grant=True),
     # A camera's name for somebody that a turn carried to Orion (name_told in orion/temporal_self/sources.py says what proves it).
     # Found through the turn's first row: cockpit_turn_sighting is large and only that row has a time index (live 2026-12-25: 6 hours
-    # in 27 ms; the longest turn of 3 days took 2 h 18 min). Available when the turn's record was stored. The first telling only: a
+    # in 27 ms; the longest turn of 3 days took 2 h 18 min). Any kind of turn counts, not only chat. Two steps at least: the first is the
+    # command-line tool starting up, and a turn stopped there never got a word from the model (live, 5 of 5 in 14 days). Available when the turn's record was stored. One telling only: a
     # stored moment is never offered again. A belief that turned silent since then is left out. ts and created_at are naive UTC.
     # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
     SourceQuery("name_told", """
@@ -809,7 +810,7 @@ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.raw->'diagnosti
 WHERE c.stage = 'ingress' AND c.seq = 0
   AND c.ts >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours' AND c.ts < %(hi)s::timestamptz AT TIME ZONE 'UTC'
   AND t.created_at >= %(lo)s::timestamptz AT TIME ZONE 'UTC' AND t.created_at < %(hi)s::timestamptz AT TIME ZONE 'UTC'
-  AND t.run_artifact->>'step_count' ~ '^[1-9]'
+  AND t.run_artifact->>'step_count' ~ '^([2-9]|[1-9][0-9])'
   AND position(n.told->>'person_label' IN s.raw->>'compact_text') > 0
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.belief_id = n.told->>'belief_id'
                   AND b.person_label = n.told->>'person_label' AND b.shadow)
@@ -1043,6 +1044,11 @@ class SourceReader:
                         rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":
                         self._log_arm_guard_drops(rows)
+                    if q.kind == "name_correction":
+                        # A telling read in this same window is not stored yet: the query cannot link it.
+                        told = {(e.payload["visit_id"], e.payload["said_label"]): e.event_id
+                                for e in events if e is not None and e.source_kind == "name_told"}
+                        rows = [dict(r, told_event_id=r["told_event_id"] or told.get((r["visit_id"], r["said_label"]))) for r in rows]
                     if q.kind == "street_event" and q.optional_table == "vision_motion_story":
                         rows = await self._street_story_extras(conn, rows)
                     events.extend(ADAPTERS[q.kind](r, self._tz) for r in rows)

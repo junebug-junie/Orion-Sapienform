@@ -757,7 +757,7 @@ class SituationDiagnosticsV1(BaseModel):
     provider_errors: dict[str, str] = Field(default_factory=dict)
     relevance_reasons: list[str] = Field(default_factory=list)
     generated_with_partial_context: bool = False
-    # The names that are in this brief's own text; empty when a full brief cut the line. It rides to cockpit_turn_sighting (stage
+    # The names that are in this brief's own text; empty when a full brief cut their line. It rides to cockpit_turn_sighting (stage
     # situation, raw.diagnostics), where the temporal_self source name_told reads which names a turn carried.
     face_names_told: list[FaceNameToldV1] = Field(default_factory=list)
 

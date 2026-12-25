@@ -139,7 +139,7 @@ def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
     in_world(scenario)
 
 
-@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no model step", "old brief", "silent since"])
+@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "old brief", "silent since"])
 def test_a_name_that_never_reached_orion_is_no_moment(never):
     async def scenario(w):
         told, at = await w.belief(), T0 + 5 * MIN
@@ -149,8 +149,10 @@ def test_a_name_that_never_reached_orion_is_no_moment(never):
             await w.turn("t", at, [told], text="a full brief")
         elif never == "no record of the turn":
             await w.turn("t", at, [told], trace=False)
-        elif never == "no model step":
+        elif never == "no step":
             await w.turn("t", at, [told], steps=0)
+        elif never == "only the tool's start":
+            await w.turn("t", at, [told], steps=1)
         elif never == "old brief":               # stored before the list existed, or by the chat path that has none
             await w.turn("t", at, [told])
             await w.conn.execute("UPDATE cockpit_turn_sighting SET raw = raw #- '{diagnostics,face_names_told}'")
@@ -176,6 +178,34 @@ def test_a_correction_is_its_own_moment_and_the_first_stays_as_it_was():
         assert [rows[1]["p"][k] for k in ("correction_id", "belief_id", "visit_id", "visit_kind")] == ["c1", "b-v1", "v1", "story"]
         assert rows[1]["label"] == ("Juniper said a name Orion was told was wrong: at 10:40 am on February 20 on the walkway "
                                     "the cameras took somebody for Zelda. She said it was Link")
+
+    in_world(scenario)
+
+
+def test_a_telling_and_its_correction_read_together_are_still_linked():
+    async def scenario(w):
+        await w.turn("turn-1", T0 + MIN, [await w.belief()])               # both are there before the first window is read
+        await w.correct("c1", T0 + 4 * MIN, true="Link")
+        read = (await w.reader.read(T0, T0 + HOUR, ticks=False, kinds=KINDS))[1]
+        assert [e.source_kind for e in read] == KINDS and read[1].related_refs == [read[0].event_id]
+        assert read[1].label.startswith("Juniper said a name Orion was told was wrong")
+
+    in_world(scenario)
+
+
+def test_taking_back_a_correction_stored_without_its_link_brings_the_link():
+    """She corrected while the turn still ran: its record, and so the telling, came later."""
+    async def scenario(w):
+        told = await w.belief()
+        await w.correct("c1", T0 + MIN, true="Link")
+        await w.run(T0 + HOUR)
+        assert (await w.rows())[0]["related_refs"] == []
+        await w.turn("turn-1", w.at, [told])
+        await w.run(w.at + HOUR)
+        await w.take_back("c1", w.at + MIN)
+        await w.run(w.at + HOUR)
+        rows = {r["p"].get("correction_id") or "told": r for r in await w.rows()}
+        assert rows["c1"]["related_refs"] == [rows["told"]["event_id"]] and "Orion was told" in rows["c1"]["label"]
 
     in_world(scenario)
 

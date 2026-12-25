@@ -437,28 +437,35 @@ def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping
 
 MAX_STRETCHES = 100  # of one exchange; the most seen for one id in 28 days is 22
 SETTLE_SEC = 300.0  # a path is stored after 2 quiet minutes; after 5, one that a recorder restart lost is not waited for
+# A run's record is often written some seconds after its last step. In 30 days, 4,201 paths: the whole ones ended at most 12.5 s
+# before the first write, and the 4 that lost the run's closing steps ended 140 s or more before it.
+LATE_WRITE_SEC = 30.0
 
 
 def _runs_of(turns: list[str]) -> list[dict[str, Any]]:
-    """The runs that answered these chat turns: run, turn, and when the run was done: the last write to its record, which is written as it ends. A message that a durable run answered keeps its own id for the words and the storage, and
-    each attempt at the answer works under an id of its own. The two are one exchange."""
+    """The runs that answered these chat turns: run, turn, the first and the last write to the run's record, and how long
+    ago the last was, by the database's own clock. The record is written as the run ends, in up to four pieces.
+    A message that a durable run answered keeps its own id for the words and the storage, and each attempt at the answer
+    works under an id of its own. The two are one exchange."""
     return _rows(
         """
-        SELECT correlation_id AS run, chat_correlation_id AS turn, extract(epoch FROM updated_at AT TIME ZONE 'UTC') AS done
+        SELECT correlation_id AS run, chat_correlation_id AS turn, extract(epoch FROM created_at AT TIME ZONE 'UTC') AS first,
+               extract(epoch FROM updated_at AT TIME ZONE 'UTC') AS done, extract(epoch FROM now() - (updated_at AT TIME ZONE 'UTC')) AS ago
         FROM harness_turn_trace WHERE chat_correlation_id = ANY(:turns) ORDER BY created_at
         """, {"turns": turns}) if turns else []
 
 
-def _short(ended: Mapping[str, float], key: Any, done: Any) -> bool:
-    """The stored path of this id ends before its run did, or there is none."""
-    return ended.get(str(key), 0.0) < float(done) - 1
+def _short(run: Mapping[str, Any], ended: Mapping[str, float]) -> bool:
+    """The run's stored path stops well before its record was first written, or there is none. Not the last write: a late
+    piece of the record can come after the last step."""
+    return ended.get(str(run["run"]), 0.0) < float(run["first"]) - LATE_WRITE_SEC
 
 
-def _unsettled(runs: Iterable[Mapping[str, Any]], ended: Mapping[str, float], now: float) -> set[str]:
+def _unsettled(runs: Iterable[Mapping[str, Any]], ended: Mapping[str, float]) -> set[str]:
     """Turns whose stored path still ends before their run did. Their first few steps are stored long before the rest.
     A run that is "done" in the future is a clock fault, and nothing waits for it."""
-    return {str(r["turn"]) for r in runs if -60 < now - float(r["done"]) < SETTLE_SEC
-            and any(_short(ended, i, r["done"]) for i in (r["run"], r["turn"]))}
+    return {str(r["turn"]) for r in runs if -60 < float(r["ago"]) < SETTLE_SEC
+            and any(ended.get(str(i), 0.0) < float(r["done"]) - 1 for i in (r["run"], r["turn"]))}
 
 
 def _join_paths(paths: Iterable[Mapping[str, Any]], turn_of: Mapping[str, str]) -> dict[str, dict[str, Any]]:
@@ -519,8 +526,8 @@ def exchanges(
             FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
             """, {"ids": sorted(want) + [run for run, turn in turn_of.items() if turn in want]}) if want else []
         ended = {str(p["correlation_id"]): float(p["ended"]) for p in stored}
-        waits = _unsettled(runs, ended, time.time())
-        short = {str(r["turn"]) for r in runs if _short(ended, r["run"], r["done"])}
+        waits = _unsettled(runs, ended)
+        short = {str(r["turn"]) for r in runs if _short(r, ended)}
         for item in shape_exchanges([e for e in events if str(e["correlation_id"]) in want], _join_paths(stored, turn_of), part_of, chat):
             item["settled"] = item["corr"] not in waits
             item["run_short"] = item["corr"] in short  # settled or not: a run's path is not stored to its end
@@ -596,9 +603,10 @@ def replay(correlation_id: str) -> dict[str, Any]:
         """, {"ids": ids, "n": MAX_STRETCHES + 1})
     older_cut = len(segments) > MAX_STRETCHES  # the newest are kept: they hold the reply
     segments = segments[:MAX_STRETCHES][::-1]
-    ended: dict[str, float] = {}
-    for s in segments:
-        ended[str(s["correlation_id"])] = max(float(s["end"]), ended.get(str(s["correlation_id"]), 0.0))
+    # Asked on its own: a run whose stretches were all left out above is still stored to its end.
+    ended = {str(r["run"]): float(r["ended"]) for r in _rows(
+        "SELECT correlation_id AS run, extract(epoch FROM max(ended_at)) AS ended FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1",
+        {"ids": runs})} if runs else {}
     for s in segments:
         s["steps"] = _json(s.get("steps"), [])
     events = [{"t": sky._epoch(r["occurred_at"]), "kind": r["source_kind"], "label": _label(r), "ref": f"experience:{r['event_id']}"}
@@ -610,7 +618,7 @@ def replay(correlation_id: str) -> dict[str, Any]:
     if not segments and not events:
         raise HTTPException(404, "no row has this id")
     out: dict[str, Any] = {"correlation_id": corr, "runs": runs, "older_cut": older_cut,
-                           "runs_short": [str(r["run"]) for r in answered if _short(ended, r["run"], r["done"])], "order_note": ORDER_NOTE, "events": events, "why_no_path": None,
+                           "runs_short": [str(r["run"]) for r in answered if _short(r, ended)], "order_note": ORDER_NOTE, "events": events, "why_no_path": None,
                            "chat": None, "work": _work(segments)}
     if not segments:
         fresh = events and time.time() - (events[-1]["t"] or 0) < 300

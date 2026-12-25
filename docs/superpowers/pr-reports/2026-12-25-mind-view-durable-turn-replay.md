@@ -18,11 +18,11 @@ EPIC: Orion's persistent presence and mesh cognition, issue #5159. That epic bui
 
 ## What this changes
 
-Juniper can follow her own chat turns through the whole mind. The message and every run that answered it are one exchange in the list and in the replay, whichever id she opens, with their rows and cost added together. Live plays such a turn once, when all of it is stored.
+Juniper can follow her own chat turns through the whole mind. The message and every run that answered it are one exchange in the list and in the replay, whichever id she opens, with their rows and cost added together. Live plays such a turn whole, when all of it is stored.
 
 ## What this does not do
 
-It writes nothing, and changes nothing that Orion reads or does. While Orion is still answering, the work stands in the list as background: the link is stored when an attempt ends. If an answer needs a second attempt, Live may play only the first; the list shows both. Steps that the recorder did not keep stay missing. It is not live until Hub is rebuilt.
+It writes nothing, and changes nothing that Orion reads or does. While Orion is still answering, the work stands in the list as background: the link is stored when an attempt ends. So in a long turn, Live can play a stored part first as background and the whole turn later. That fits 1 of the 9 turns so far. If an answer needs a second attempt, Live may play only the first; the list shows both. Steps that the recorder did not keep stay missing. It is not live until Hub is rebuilt.
 
 ## Summary
 
@@ -35,12 +35,14 @@ It writes nothing, and changes nothing that Orion reads or does. While Orion is 
 Read-only, on live rows of 2026-12-25, steps found for Juniper's turns:
 
 ```text
-turn       before   after
-34503117   26       198
-6286e338   24       407
-8aea13c7   21       433
-757bb2a1   25       173
+turn       before   after   of these, stored and played
+34503117   26       198     197
+6286e338   24       407     224
+8aea13c7   21       433     221
+757bb2a1   25       173     173
 ```
+
+The recorder keeps at most 200 steps of one stretch. The rest of a long run is counted, and the replay marks where it is missing.
 
 Steps 1 to 6 and 10 of the turn light on all four. Before, only step 10 did.
 
@@ -80,7 +82,7 @@ With main of 2026-12-25 21:26 UTC merged:
 ```text
 tests: mind map, integration seam                                       98 passed
 Hub: mind routes, durable turn and proofs on Postgres 16, both pages    61 passed
-after Orion's first review: the same without the proofs                 50 passed
+after Orion's second review: the same Hub tests                         67 passed
 node --test mind-core.test.js                                           17 passed
 check_integration_seam.py, check_personal_terms.py                      OK
 ```
@@ -97,6 +99,18 @@ The Hub image was not built. Before main was merged, the page was opened from a 
 
 ## Review findings fixed
 
+Orion's second review, five questions, 2026-12-25:
+
+- Finding: a record written again after the run's last step would mark a whole path "not whole" for good.
+  - Fix: the flag compares with the first write, and allows 30 s. In 30 days of all kinds of run, 4,201 paths: the old rule marked 32, and 28 of those were whole. The new rule marks the other 4, which all lack the run's closing steps.
+  - Evidence: `test_a_path_is_called_not_whole_only_when_it_stops_well_before_the_record`.
+- Finding: a run whose stretches fell outside the newest 100 was called "not stored to its end".
+  - Fix: the end of each run's path is read on its own.
+  - Evidence: `test_a_very_long_path_keeps_its_newest_part_and_says_so`.
+- Finding: the wait compared database times with the clock of Hub's container, and the test took its time zone from the server.
+  - Fix: the database does the comparison. The test's session runs in another zone than UTC.
+  - Evidence: the whole Postgres test file.
+
 Orion's first review, eight questions, 2026-12-25:
 
 - Finding: when the recorder loses a run's path, the list and the replay looked whole.
@@ -106,7 +120,7 @@ Orion's first review, eight questions, 2026-12-25:
   - Fix: it keeps the newest 100 and says when the oldest part is left out. The most seen for one id is 22.
   - Evidence: `test_a_very_long_path_keeps_its_newest_part_and_says_so`.
 - Finding: the first write of a run's record was taken for its end.
-  - Fix: the last write counts. A time in the future holds nothing back.
+  - Fix: Live waits for the last write. A time in the future holds nothing back.
   - Evidence: `test_a_clock_fault_does_not_hold_a_turn_back`; the settle test writes the record early.
 
 A subagent reviewed the first commit:
@@ -126,6 +140,9 @@ Hub has to be rebuilt after the merge, with Juniper's yes. Nothing else.
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: no chat turn so far shows "not whole" (0 of 144 chat paths in 30 days), and none had a second attempt. Those paths are proven by tests only. A second attempt can happen: the run may try 3 times.
+- Mitigation: runs of other kinds do lose the end of their path, so the case is real.
 - Severity: low
 - Concern: a second attempt at an answer that ends after Live played the first is not played.
 - Mitigation: the list and the replay hold both.

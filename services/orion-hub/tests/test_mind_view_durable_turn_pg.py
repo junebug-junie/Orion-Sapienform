@@ -51,11 +51,18 @@ def client(monkeypatch):
                 {"c": corr, "a": ago, "b": ago - lasts, "n": len(steps), "k": json.dumps([{"holder": "orion-mind", "prompt_tokens": tokens}]),
                  "s": json.dumps([{"offset_ms": o, "organ": "orion-hub", "channel": c} for o, c in steps])})
 
+        def record(run_id, turn, first, last=None):
+            """The run's record: first and last written this many seconds ago."""
+            run("INSERT INTO harness_turn_trace VALUES (:r, :t, (now() - make_interval(secs => :a)) AT TIME ZONE 'UTC', (now() - make_interval(secs => :b)) AT TIME ZONE 'UTC')",
+                {"r": run_id, "t": turn, "a": first, "b": first if last is None else last})
+
         def row(kind, corr, ago):
             run("INSERT INTO temporal_self_event VALUES (:e, :k, :c, now() - make_interval(secs => :a), :k, NULL, '{}')",
                 {"e": uuid.uuid4().hex, "k": kind, "c": corr, "a": ago})
 
-        for sql in (f"CREATE SCHEMA {schema}", f"SET search_path TO {schema}", *DDL):
+        # Not UTC on purpose: the record's times have no zone and are UTC, whatever the reader's session says.
+        for sql in (f"CREATE SCHEMA {schema}", f"SET search_path TO {schema}",
+                    "SET TIME ZONE 'America/Denver'", *DDL):
             run(sql)
         path("turn", 1000, 2, [(0, "orion:thought:request")], 1)
         path("run-1", 999, 300, [(0, "orion:harness:run:step"), (300000, "orion:harness:run:step")], 10)
@@ -66,12 +73,13 @@ def client(monkeypatch):
         row("attention_row", "run-1", 990)
         row("attention_row", "other", 700)
         run("INSERT INTO chat_history_log VALUES ('turn', 'hello', 'hi', now())")
-        run("INSERT INTO harness_turn_trace VALUES ('run-1', 'turn', now() - interval '699 seconds', now() - interval '699 seconds'), ('run-2', 'turn', now() - interval '400 seconds', now() - interval '400 seconds'), ('other', NULL, now(), now())")
+        for args in (("run-1", "turn", 699), ("run-2", "turn", 400), ("other", None, 0)):
+            record(*args)
         monkeypatch.setattr(mr, "_rows", run)
         app = FastAPI()
         app.include_router(mr.router)
         client = TestClient(app)
-        client.path, client.row, client.run = path, row, run
+        client.path, client.row, client.run, client.record = path, row, run, record
         yield client
         conn.rollback()  # the schema was never committed
     engine.dispose()
@@ -102,7 +110,7 @@ def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
     """The turn's first steps are stored minutes before the run's. Live plays an exchange once, so it has to wait."""
     client.path("new", 300, 2, [(0, "orion:thought:request")], 0)
     client.row("attention_row", "new-run", 290)  # the chat_turn row reaches the now later
-    client.run("INSERT INTO harness_turn_trace VALUES ('new-run', 'new', (now() - interval '290 seconds') AT TIME ZONE 'UTC', (now() - interval '60 seconds') AT TIME ZONE 'UTC')")
+    client.record("new-run", "new", 290, 60)
     got = _listed(client, "new")
     assert (got["settled"], got["steps"], got["lane"]) == (False, 1, "chat")
     client.path("new-run", 295, 236, [(0, "orion:harness:run:step")], 0)
@@ -115,12 +123,26 @@ def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
 def test_a_path_that_the_recorder_lost_is_not_waited_for_for_ever(client):
     client.row("attention_row", "lost-run", 500)
     client.path("lost", 500, 2, [(0, "orion:thought:request")], 0)
-    client.run("INSERT INTO harness_turn_trace VALUES ('lost-run', 'lost', (now() - interval '310 seconds') AT TIME ZONE 'UTC', (now() - interval '310 seconds') AT TIME ZONE 'UTC')")
+    client.record("lost-run", "lost", 310)
     assert (_listed(client, "lost")["settled"], _listed(client, "lost")["run_short"]) == (True, True)  # no longer waited for, and it says so
     assert (_listed(client, "turn")["run_short"], _listed(client, "other")["run_short"]) == (False, False)
     got = client.get("/api/mind-view/replay/lost").json()
     assert (got["runs"], got["runs_short"]) == (["lost-run"], ["lost-run"])
     assert client.get("/api/mind-view/replay/turn").json()["runs_short"] == []
+
+
+@pytest.mark.parametrize("ends, first, last, short", [
+    (300, 300, 230, False),  # the record got a late piece after the last step (live: 4f795fec, 15 s)
+    (312, 300, 300, False),  # the record was written some seconds late (live: up to 12.5 s)
+    (440, 300, 300, True),   # the recorder stopped before the run did (live: 46648fd2, 141 s)
+])
+def test_a_path_is_called_not_whole_only_when_it_stops_well_before_the_record(client, ends, first, last, short):
+    client.path("late-run", ends + 100, 100, [(0, "orion:harness:run:step")], 0)
+    client.path("late", ends, 2, [(0, "orion:thought:request")], 0)
+    client.row("attention_row", "late-run", 350)
+    client.record("late-run", "late", first, last)
+    assert _listed(client, "late")["run_short"] is short
+    assert client.get("/api/mind-view/replay/late").json()["runs_short"] == (["late-run"] if short else [])
 
 
 def test_a_turn_that_is_still_being_answered_is_not_listed_from_its_first_steps(client):
@@ -142,6 +164,7 @@ def test_a_very_long_path_keeps_its_newest_part_and_says_so(client, monkeypatch)
     monkeypatch.setattr(mr, "MAX_STRETCHES", 2)
     got = client.get("/api/mind-view/replay/turn").json()
     assert got["older_cut"] is True and set(got["lit"]) == {"t6", "t10", "t8"}
+    assert got["runs_short"] == []  # run-1 is left out of this replay, and is stored to its end
 
 
 def test_an_exchange_of_one_id_is_as_it_was(client):

@@ -345,7 +345,9 @@ class Loop:
                     self.acts.append((said.payload["event_kind"], {**said.payload["act"], "heard_at": datetime.now(timezone.utc)}))
 
 
-async def until(what, why: str, sec: float = 5.0) -> None:
+async def until(what, why: str, sec: float = 30.0) -> None:
+    """Wait for ``what``. The limit is far above what it takes, so that a slow machine is not told as a fault: at 5 s, a process that
+    was frozen for 4 s at a time failed here before the services were up (PR #5927). What never comes still fails."""
     end = asyncio.get_running_loop().time() + sec
     while not await what():
         assert asyncio.get_running_loop().time() < end, why

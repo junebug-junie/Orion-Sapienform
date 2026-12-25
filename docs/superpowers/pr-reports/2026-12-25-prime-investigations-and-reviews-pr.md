@@ -62,7 +62,7 @@ Choices I made where the design was open, for Juniper to overrule:
 - An investigation's answer never counts as support for its thread.
 - A review counts in the day's calls and its band, not in the exploration share.
 - `explore.investigation` is tier 2 in `config/physiology/families.yaml`. The tier is hers to set.
-- Two fixed first-person lines were added to the day record in `orion/orion_day/whole_self.py`, in the style of the lines beside them: "I asked for one of my threads to be investigated." and "I asked my replicant to review a finding." They appear only when the thought's note or the work's own act shows that the run was accepted or later reported. Otherwise no line is added, and the thought counts as one that "changed something this record cannot show". Orion or Juniper may want other words.
+- Two fixed first-person lines were added to the day record in `orion/orion_day/whole_self.py`, in the style of the lines beside them: "I asked for one of my threads to be investigated." and "I asked my replicant to review a finding." They appear only when the thought's note or the work's own act shows that the run was accepted or later reported. Otherwise no line is added, and the thought counts as one that "changed something this record cannot show". Orion read both lines on 2026-12-25 and asked to keep them as written, and the refused line too.
 
 ### How to turn it on
 
@@ -143,6 +143,12 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
+After Orion's third review and main with PR #5932, with throwaway Postgres 16 servers:
+tests/test_prime_investigation_loop_postgres.py and the older closed loop, many times: see "Orion's third review"
+services/orion-durable-runs/tests/test_commission_run_postgres.py (a run killed in a model call goes on): 27 passed, ten times in a row
+orion/{prime,exploration,orion_day,curiosity,graph,world_pulse_read} and tests/test_no_plain_falkor_reads.py: 2672 passed, 49 skipped
+Not run again on this machine: the other suites below and the static gates. CI runs them.
+
 After main came in with PR #5916, PR #5920, PR #5914, PR #5906 and PR #5922, with a throwaway Postgres 16:
 services/orion-durable-runs: 2280 passed, 1 skipped
 services/orion-explorer: 177 passed. services/orion-mind: 898 passed
@@ -165,7 +171,7 @@ services/orion-cortex-exec, again, the verbs' file and every file that names a r
 services/orion-prediction, again: 844 passed, 30 skipped, 27 failed. Nearly all of the 27 stop on prophet or statsmodels, which this machine does not have.
   The same five files fail the same 27 tests on origin/main
 tests/test_prime_investigation_loop_postgres.py with the older closed loop: 1 failure in 67 runs on a loaded machine, and its text was not kept.
-  The next 66 runs passed. The cause is not known.
+  The next 66 runs passed. The likely cause is under "Orion's third review".
 every python step of .github/workflows/orion-static-gates.yml: 66 steps, 0 failed
 
 After main came in (PR #5885, PR #5904) and the fixes for Orion's first review, with a throwaway Postgres 16:
@@ -243,6 +249,31 @@ A review by a subagent of these changes found four more, all fixed: three guesse
 
 An independent review of these changes found, and this branch fixes: a borrower's call on the fast card would have been cut off after 60 seconds, so the class owns that card as `metacog` does; orion-prediction's list of fast-lane classes lacked the new one; and the README's queries counted too much or too little.
 
+## Orion's third review
+
+- Question 1, the end-to-end test that failed once: a test limit was too short. The test waited 5 seconds for cortex-exec to listen on the bus. A process that is frozen for some seconds misses that. This is before Prime asks for anything, so before the restart. The limit is now 30 seconds. What never comes still fails.
+
+| The restart test, how it was run | Passed | Failed |
+|---|---|---|
+| A new process each time, 12 at once on 6 cores (up to 4 times slower) | 248 | 0 |
+| A forked process each time, no freezes, or freezes of up to 0.4 s or 1.5 s | 591 | 0 |
+| The same, freezes of up to 4 s, limit 5 s (before) | 23 | 4 |
+| The same, freezes of up to 4 s, limit 30 s (now) | 83 | 0 |
+| The same, freezes of up to 1.5 s, limit 30 s (now) | 53 | 0 |
+
+  All four failures have the same text:
+
+  ```text
+  tests/test_prime_closed_loop_postgres.py: AssertionError: nobody listens on the bus
+  assert 2675137.435574855 < 2675136.095956558
+  ```
+
+  No run failed at the restart or after it. The text of the first failure is lost, so that it was this one is likely and not proven. CI keeps the full text of any failure in its log.
+
+  The table leaves out the failures of one batch after 18:18:20 UTC. That batch filled this machine's root disk (see "Risks"), and its later failures are the full disk's.
+- Question 2: this branch did edit `orion/sentience_striving_program/instruments.yaml` (bf51bca59f). The same edit then reached main on its own (bcc7075ffe), so it is no longer in the diff. The report had already lost the line in 613bb57b8f, which was not pushed.
+- Question 3: both day-letter lines and the refused line stay as they are.
+
 ## Meeting PR #5916 and PR #5920
 
 Both are in main now and are merged into this branch. Their switches are `EXPLORER_WORDS_ENABLED`, `UNDERSTANDING_FINDINGS_ENABLED` and `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, all `false`. No function reads one of them together with a switch of this branch. An investigation still reads its records in the short labels Prime's own page uses, also when `EXPLORER_WORDS_ENABLED` is on. The fuller words of PR #5916 are not used for it.
@@ -310,6 +341,9 @@ If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the
 - Severity: low
   - Concern: with a switch on and an old orion-llm-gateway, the calls would go to route `quick` at system priority. No check stops that.
   - Mitigation: the switches are the guard. Turn them on after all restarts.
+- Severity: low, and over
+  - Concern: repeating the end-to-end test filled the root disk of athena on 2026-12-25 from about 18:18:50 UTC, for some minutes at most. Throwaway Postgres servers kept too much write-ahead log. `/var/log/syslog` lost lines. No other loss was found in the journal, and live Postgres is on another disk.
+  - Mitigation: the servers and their data are gone, and the disk has as much room as before. The later repeats capped the log and stopped below 12 GB free.
 - Severity: low
   - Concern: the hand-written review cases may be easier than real findings (issue #5594).
   - Mitigation: none here.

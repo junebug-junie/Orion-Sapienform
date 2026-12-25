@@ -3860,15 +3860,17 @@ document.addEventListener("DOMContentLoaded", () => {
       chatMessageExpandModalDialog,
     );
     if (chatMessageExpandModalTitle) chatMessageExpandModalTitle.textContent = sender || 'Message';
-    chatMessageExpandSource = String(
-      mdSource || nodes.map((n) => n.textContent || '').join('\n') || '',
-    );
-    chatMessageExpandModalBody.innerHTML = '';
     // Clone so the live transcript nodes keep their own listeners and position.
     // A function builds a fresh node, for content whose own listeners must work here.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(
-      typeof node === 'function' ? node() : node.cloneNode(true),
+    // Copy text is read from the built nodes: a builder function has no textContent.
+    const built = nodes.map((node) => (
+      typeof node === 'function' ? node() : node.cloneNode(true)
     ));
+    chatMessageExpandSource = String(
+      mdSource || built.map((n) => n.textContent || '').join('\n') || '',
+    );
+    chatMessageExpandModalBody.innerHTML = '';
+    built.forEach((node) => chatMessageExpandModalBody.appendChild(node));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -8086,7 +8088,12 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.textContent = 'Harness';
     btn.title = (heading && heading.textContent) || 'FCC harness';
     btn.setAttribute('aria-label', 'Open FCC harness trace');
-    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [panel], ''));
+    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [() => {
+      const clone = panel.cloneNode(true);
+      return (typeof bindLiveClaudeTracePanel === 'function')
+        ? bindLiveClaudeTracePanel(clone)
+        : clone;
+    }], ''));
     actions.insertBefore(btn, actions.firstChild);
   }
 

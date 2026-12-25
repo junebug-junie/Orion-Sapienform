@@ -384,6 +384,7 @@ reaches Juniper, as one brief. Design: `docs/superpowers/specs/2026-11-11-consul
   collapsed line with its status (failures say why); a click opens the status and the turns. That line pins
   and folds the same way: a click on it, or in its open text, folds it.
   None of it enters Orion's context.
+- **Live harness steps.** While a turn runs, Hub streams each motor step into a card (`static/js/agent-claude-trace.js`). The card keeps a one-line summary. A click opens that step's full command, path, prompt, or result. An `Agent` or `Task` call keeps its child steps nested under it, including the subagent prompt, heartbeats (`parent_tool_use_id`), and `task_*` frames (`tool_use_id`). After the turn, the same card opens from the message's Harness button.
 - **Claude's turns** go to `orion-room-companion` on the room channels (room id `consult:<id>`).
   Claude reads a read-only `git archive` export of the deployed code (Read/Grep/Glob, no `.git`;
   `scripts/export_consult_source.py`, refreshed by the post-pull rebuild) and is the skeptic.

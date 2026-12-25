@@ -225,6 +225,7 @@ input[type=range]::-moz-range-thumb {
   padding: 0.2rem 0;
   border-top: 1px solid rgba(55, 65, 81, 0.45);
   word-break: break-word;
+  cursor: pointer;
 }
 
 .agent-live-trace__step:first-child {
@@ -233,6 +234,33 @@ input[type=range]::-moz-range-thumb {
 
 .agent-live-trace__step.is-final {
   color: rgb(167, 243, 208);
+}
+
+.agent-live-trace__step-detail {
+  display: none;
+  margin: 0.3rem 0 0.15rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: 0.4rem;
+  background: rgba(17, 24, 39, 0.9);
+  color: rgb(229, 231, 235);
+  font: inherit;
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+}
+
+.agent-live-trace__step.is-open > .agent-live-trace__step-detail {
+  display: block;
+}
+
+.agent-live-trace__children {
+  margin: 0.15rem 0 0.1rem 0.7rem;
+  padding-left: 0.45rem;
+  border-left: 1px solid rgba(99, 102, 241, 0.4);
+}
+
+.agent-live-trace__children .agent-live-trace__step:first-child {
+  border-top: none;
 }
 
 /* Preserve paragraph breaks and wrap nicely */

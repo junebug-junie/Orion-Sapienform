@@ -4,6 +4,7 @@
   const LIVE_ANCHOR_ID = 'conversation';
   const PREVIEW_MAX = 240;
   const CONTEXT_PRESSURE_NUDGE = 'Context nearly full — answer from what you have; no more tools.';
+  const PARENT_TOOLS = { Agent: true, Task: true };
 
   function resolveAnchor(doc) {
     const root = doc || (typeof document !== 'undefined' ? document : null);
@@ -22,6 +23,17 @@
     if (!raw) return '';
     const parts = raw.split(/[/\\]/);
     return parts[parts.length - 1] || raw;
+  }
+
+  function rawOf(step) {
+    if (!step || typeof step !== 'object') return {};
+    return step.raw && typeof step.raw === 'object' ? step.raw : step;
+  }
+
+  function contentOf(step) {
+    const raw = rawOf(step);
+    const msg = raw.message && typeof raw.message === 'object' ? raw.message : raw;
+    return Array.isArray(msg.content) ? msg.content : [];
   }
 
   function formatToolInput(name, input) {
@@ -44,14 +56,23 @@
       const cmd = args.command || args.cmd || args.script;
       return cmd ? `Bash ${clip(cmd, 120)}` : 'Bash';
     }
-    if (tool === 'Task') {
-      return args.description ? `Task ${clip(args.description, 100)}` : 'Task';
+    if (tool === 'Task' || tool === 'Agent') {
+      return args.description ? `${tool} ${clip(args.description, 100)}` : tool;
     }
     const firstKey = Object.keys(args)[0];
     if (firstKey) {
       return `${tool} ${clip(String(args[firstKey]), 100)}`;
     }
     return tool;
+  }
+
+  function toolResultBody(block) {
+    if (!block) return '';
+    if (typeof block.content === 'string') return block.content;
+    if (Array.isArray(block.content)) {
+      return block.content.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n');
+    }
+    return '';
   }
 
   function summarizeContentBlocks(content) {
@@ -69,11 +90,7 @@
         return;
       }
       if (blockType === 'tool_result') {
-        const body = typeof block.content === 'string'
-          ? block.content
-          : Array.isArray(block.content)
-            ? block.content.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n')
-            : '';
+        const body = toolResultBody(block);
         const size = body ? ` (${body.length} chars)` : '';
         parts.push(`tool result${size}${body ? `: ${clip(body, 120)}` : ''}`);
       }
@@ -95,7 +112,7 @@
 
   function summarizeStep(step) {
     if (!step || typeof step !== 'object') return 'step';
-    const raw = step.raw && typeof step.raw === 'object' ? step.raw : step;
+    const raw = rawOf(step);
     const type = String(step.type || raw.type || 'event').trim() || 'event';
 
     if (type === 'assistant') {
@@ -120,6 +137,10 @@
         const fill = raw.context_fill_pct != null ? ` (${raw.context_fill_pct}% fill)` : '';
         return `context pressure${fill}: ${clip(raw.message || CONTEXT_PRESSURE_NUDGE, 160)}`;
       }
+      if (raw.description) {
+        const label = subtype ? `system ${subtype}` : 'system';
+        return `${label}: ${clip(raw.description, 100)}`;
+      }
       return subtype ? `system ${subtype}` : 'system';
     }
 
@@ -130,6 +151,13 @@
     if (type === 'tool_result') {
       const body = typeof raw.content === 'string' ? raw.content : '';
       return body ? `tool result: ${clip(body, 160)}` : 'tool result';
+    }
+
+    if (type === 'tool_progress') {
+      const name = raw.tool_name || 'tool';
+      const desc = raw.description ? ` ${clip(raw.description, 100)}` : '';
+      const elapsed = raw.elapsed_time_seconds != null ? ` · ${raw.elapsed_time_seconds}s` : '';
+      return `${name}${desc}${elapsed}`;
     }
 
     if (type === 'result') {
@@ -149,6 +177,90 @@
     return type + contextRiskSuffix(step);
   }
 
+  function pretty(value) {
+    if (value == null) return '';
+    if (typeof value === 'string') return value;
+    try {
+      return JSON.stringify(value, null, 2);
+    } catch (err) {
+      return String(value);
+    }
+  }
+
+  function detailStep(step) {
+    if (!step || typeof step !== 'object') return '';
+    const raw = rawOf(step);
+    const type = String(step.type || raw.type || 'event').trim() || 'event';
+    const parts = [];
+
+    contentOf(step).forEach((block) => {
+      if (!block || typeof block !== 'object') return;
+      const blockType = String(block.type || '').trim();
+      if (blockType === 'text' && block.text) {
+        parts.push(String(block.text));
+        return;
+      }
+      if (blockType === 'tool_use') {
+        parts.push(String(block.name || 'tool'));
+        if (block.input != null) parts.push(pretty(block.input));
+        return;
+      }
+      if (blockType === 'tool_result') {
+        const body = toolResultBody(block);
+        parts.push(body || 'tool result');
+      }
+    });
+
+    if (!parts.length) {
+      if (type === 'tool_use') {
+        parts.push(String(raw.name || 'tool'));
+        if (raw.input != null) parts.push(pretty(raw.input));
+      } else if (type === 'tool_result') {
+        parts.push(typeof raw.content === 'string' ? raw.content : pretty(raw.content));
+      } else if (type === 'tool_progress') {
+        parts.push([raw.tool_name, raw.description, raw.elapsed_time_seconds != null ? `${raw.elapsed_time_seconds}s` : '']
+          .filter(Boolean).join(' · '));
+      } else if (type === 'result') {
+        parts.push(String(raw.result || ''));
+      } else if (typeof raw.message === 'string' && raw.message) {
+        parts.push(raw.message);
+      } else if (typeof raw.content === 'string' && raw.content) {
+        parts.push(raw.content);
+      } else if (raw.description) {
+        parts.push(String(raw.description));
+      } else {
+        parts.push(summarizeStep(step));
+      }
+    }
+
+    const suffix = contextRiskSuffix(step).trim();
+    if (suffix) parts.push(suffix);
+    return parts.filter(Boolean).join('\n\n');
+  }
+
+  function parentToolUseId(step) {
+    const raw = rawOf(step);
+    if (raw.parent_tool_use_id) return String(raw.parent_tool_use_id);
+    const subtype = String(raw.subtype || raw.system_subtype || '');
+    if (subtype.indexOf('task_') === 0 && raw.tool_use_id) return String(raw.tool_use_id);
+    return '';
+  }
+
+  function parentToolIds(step) {
+    const ids = [];
+    contentOf(step).forEach((block) => {
+      if (!block || typeof block !== 'object') return;
+      if (block.type === 'tool_use' && PARENT_TOOLS[block.name] && block.id) {
+        ids.push(String(block.id));
+      }
+    });
+    const raw = rawOf(step);
+    if (raw.type === 'tool_use' && PARENT_TOOLS[raw.name] && raw.id) {
+      ids.push(String(raw.id));
+    }
+    return ids;
+  }
+
   function ensurePanel(correlationId, doc) {
     const anchor = resolveAnchor(doc);
     if (!anchor) return null;
@@ -159,6 +271,9 @@
     panel.id = panelId;
     panel.className = 'agent-live-trace claude-live-trace is-streaming';
     panel.dataset.correlationId = String(correlationId);
+    panel.dataset.stepCount = '0';
+    panel._parentRows = {};
+    panel._orphans = {};
     const heading = (doc || document).createElement('div');
     heading.className = 'agent-live-trace__heading';
     heading.textContent = 'FCC harness (live)';
@@ -182,6 +297,70 @@
       : 'FCC harness';
   }
 
+  function childrenHost(row, doc) {
+    let host = row.querySelector('.agent-live-trace__children');
+    if (host) return host;
+    host = (doc || document).createElement('div');
+    host.className = 'agent-live-trace__children';
+    row.appendChild(host);
+    return host;
+  }
+
+  function adoptOrphans(panel, toolId, parentRow, doc) {
+    const waiting = (panel._orphans && panel._orphans[toolId]) || [];
+    if (!waiting.length) return;
+    const host = childrenHost(parentRow, doc);
+    waiting.forEach((row) => host.appendChild(row));
+    panel._orphans[toolId] = [];
+  }
+
+  function makeStepRow(step, index, doc) {
+    const root = doc || document;
+    const row = root.createElement('div');
+    const risk = step && step.context_obs && step.context_obs.risk;
+    row.className = risk === 'critical' || risk === 'warn'
+      ? 'agent-live-trace__step agent-live-trace__step--context-risk'
+      : 'agent-live-trace__step';
+    row.dataset.stepIndex = String(index);
+    const parentId = parentToolUseId(step);
+    if (parentId) row.dataset.parentToolUseId = parentId;
+
+    const line = root.createElement('div');
+    line.className = 'agent-live-trace__step-line';
+    line.textContent = `#${index} ${summarizeStep(step)}`;
+    row.appendChild(line);
+
+    const detail = root.createElement('pre');
+    detail.className = 'agent-live-trace__step-detail';
+    detail.textContent = detailStep(step);
+    row.appendChild(detail);
+    bindStepRow(row);
+    return row;
+  }
+
+  function bindStepRow(row) {
+    if (!row || row._traceBound) return;
+    row._traceBound = true;
+    const detail = row.querySelector('.agent-live-trace__step-detail');
+    if (detail) {
+      detail.addEventListener('click', (event) => {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      });
+    }
+    row.addEventListener('click', (event) => {
+      if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      if (row.classList && typeof row.classList.toggle === 'function') {
+        row.classList.toggle('is-open');
+      }
+    });
+  }
+
+  function bindLiveClaudeTracePanel(panel) {
+    if (!panel || typeof panel.querySelectorAll !== 'function') return panel;
+    panel.querySelectorAll('.agent-live-trace__step').forEach(bindStepRow);
+    return panel;
+  }
+
   function appendLiveClaudeStep(correlationId, step, doc) {
     if (!correlationId || !step || _finalizedTraces.has(correlationId)) return;
     const anchor = resolveAnchor(doc);
@@ -192,17 +371,28 @@
     const host = panel.querySelector('.agent-live-trace__steps');
     if (!host) return;
     const stepsPlace = global.OrionChatScroll.before(host);
-    const row = (doc || document).createElement('div');
-    const risk = step && step.context_obs && step.context_obs.risk;
-    row.className = risk === 'critical' || risk === 'warn'
-      ? 'agent-live-trace__step agent-live-trace__step--context-risk'
-      : 'agent-live-trace__step';
-    row.textContent = `#${host.children.length} ${summarizeStep(step)}`;
-    host.appendChild(row);
+    const index = Number(panel.dataset.stepCount || 0);
+    panel.dataset.stepCount = String(index + 1);
+    const row = makeStepRow(step, index, doc);
+    const parentId = parentToolUseId(step);
+    const parentRow = parentId && panel._parentRows ? panel._parentRows[parentId] : null;
+    if (parentRow) {
+      childrenHost(parentRow, doc).appendChild(row);
+    } else if (parentId) {
+      panel._orphans[parentId] = panel._orphans[parentId] || [];
+      panel._orphans[parentId].push(row);
+      host.appendChild(row);
+    } else {
+      host.appendChild(row);
+    }
+    parentToolIds(step).forEach((id) => {
+      panel._parentRows[id] = row;
+      adoptOrphans(panel, id, row, doc);
+    });
     stepsPlace.settle();
     const heading = panel.querySelector('.agent-live-trace__heading');
     if (heading) {
-      heading.textContent = formatHarnessHeading(host.children.length, true);
+      heading.textContent = formatHarnessHeading(Number(panel.dataset.stepCount || 0), true);
     }
     place.settle();
   }
@@ -236,5 +426,11 @@
 
   global.appendLiveClaudeStep = appendLiveClaudeStep;
   global.finalizeLiveClaudeTrace = finalizeLiveClaudeTrace;
-  global.OrionClaudeTrace = { appendLiveClaudeStep, finalizeLiveClaudeTrace, summarizeStep };
+  global.bindLiveClaudeTracePanel = bindLiveClaudeTracePanel;
+  global.OrionClaudeTrace = {
+    appendLiveClaudeStep,
+    finalizeLiveClaudeTrace,
+    summarizeStep,
+    bindLiveClaudeTracePanel,
+  };
 })(typeof window !== 'undefined' ? window : globalThis);

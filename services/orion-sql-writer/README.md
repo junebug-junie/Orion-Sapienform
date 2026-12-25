@@ -737,8 +737,10 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    somebody drift towards a line), each bar with whose days it rests on (`bars`), each person's own range per
    camera (`spread`), the unnamed groups it speaks against and why (`street`), and its cost on album
    days after it was tuned (`own_days_since`, per person, each day judged by the days before it: "ok", "costs too much"
-   or "too few days"). `street_guesses`, `street_judged` and `street_unread` are the live counts in a row that outlives the
-   container's log: guesses with none judged means blind, some judged and an empty `street` means nothing to say. A failure
+   or "too few days"). `street_groups`, `street_guesses`, `street_judged` and `street_unread` are like the live
+   counts, worked out again once a day in a row that outlives the container's log, without cameras that have a prior and
+   without the clue veto. All groups unread means blind; read but none judged means no guess had a bar; some judged and an
+   empty `street` means nothing to say. They are worked out with the switch off too, so they do not prove the live rule runs. A failure
    there gives `{"error": ..}` and the rest of the row is written. "costs too much" names who in `over_the_limit`. If it is
    the total, or several people, turn the switch off. If it is one person, look at their `bars` and `spread` first: the
    switch is all or nothing, and there is no off switch per person. Nothing alerts on it. The clue veto is still not applied there.

@@ -1530,6 +1530,22 @@ def test_the_rule_is_judged_on_album_days_after_it_was_tuned() -> None:
                             exempt_streams=frozenset({"walkway"}))["group_days"] == 0
 
 
+def test_the_cost_verdict_survives_thousands_of_days_and_names_the_newest_kind() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [(n, "walkway", f"2026-11-{i + 1:02d}", -0.05) for n in ("a", "b", "c") for i in range(20)]
+    long = [("a", "walkway", f"20{27 + i // 336}-{i // 28 % 12 + 1:02d}-{i % 28 + 1:02d}", v)
+            for i in range(350) for v in (-0.05, -0.05, -0.05, 0.0 if i % 3 == 0 else -0.05)]
+    out = uniform_own_days(old + long)
+    assert out["group_days"] == 1400 and out["verdict"] in ("ok", "costs too much")
+    # Street clothes first, on the walkway; later a uniform, seen at the doorbell (which sorts before it).
+    wearers = [(n, "doorbell", f"2026-11-{i + 1:02d}", 0.01) for n in ("v", "w") for i in range(20)]
+    turned = ([("t", "walkway", f"2026-12-{i + 1:02d}", -0.05) for i in range(20)] + [("t", "walkway", "2026-12-26", -0.05)]
+              + [("t", "doorbell", f"2027-{m:02d}-{i + 1:02d}", 0.01) for m in (1, 2) for i in range(25)])
+    assert uniform_own_days(old + wearers + turned)["by_person"]["t"]["why"] == "no_uniform"
+
+
 def test_one_badly_hurt_person_is_not_hidden_by_the_others() -> None:
     sys.path.insert(0, str(SERVICE / "evals"))
     from run_person_recognition_eval import uniform_own_days

@@ -91,7 +91,7 @@ After Orion's third review (own days count from 5): on 416 cards, 23 dropped wit
 ## Tests run
 
 ```text
-tests/test_vision_person_model.py with a throwaway Postgres: 120 passed, 0 skipped
+tests/test_vision_person_model.py with a throwaway Postgres: 121 passed, 0 skipped
 orion/vision/tests/test_uniform_read.py, tests/test_no_personal_terms.py, evals/test_uniform_veto_replay_eval.py: 14 passed
 Before the review fixes, 7 deliberate breaks of the rule: each turned at least one test red
 After Orion's review, 14 deliberate breaks of the new reporting: each turned a test red
@@ -104,7 +104,7 @@ PYTHONPATH=. python services/orion-sql-writer/evals/run_uniform_veto_replay_eval
 PYTHONPATH=. python services/orion-sql-writer/evals/run_person_recognition_eval.py --live ...   (read-only, no --write)  exit 1
   2 wrong accepts, the same with the rule off and on, again on 2026-12-25 with the last changes (405 groups). The check first failed on 2026-12-24 (1 wrong accept), before this change ran.
   The new cost measure, tried on album days since 2026-12-01: held against the right person on 5 of 273, "ok".
-Rerun the replay after Juniper's first sitting from feat/recognize-anyone, because her answers there join the albums this rule reads.
+Rerun the replay after Juniper's first labelling sitting (PR #5913, merged), because her answers there join the albums this rule reads.
 ```
 
 ## Docker/build/smoke checks
@@ -164,6 +164,13 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
 - Finding (Orion, round 3): the two lines are plain numbers, and new text vectors could move the scale under them unseen.
   - Fix: a test pins the committed vectors and says to measure the lines again.
   - Evidence: `test_new_text_vectors_mean_measuring_the_two_lines_again`
+
+- Finding (fourth code review): the cost verdict would have crashed for good after 1,030 judged days, about mid-March 2027.
+  - Fix: the chance is worked out in logs.
+  - Evidence: `test_the_cost_verdict_survives_thousands_of_days_and_names_the_newest_kind`
+- Finding (fourth code review): the row could name a person's old kind, and the README misread "none judged" as blind.
+  - Fix: the newest day decides; the README says what each count means, and that they do not prove the live rule runs.
+  - Evidence: the same test
 
 ## Restart required
 

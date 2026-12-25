@@ -134,7 +134,7 @@ def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_
     limit by more than luck explains."""
     rows: Dict[str, dict] = {}
     bars: Dict[Tuple[str, str, str], Optional[Tuple[str, float]]] = {}
-    for name, stream, day, v in sorted(days):
+    for name, stream, day, v in sorted(days, key=lambda d: (d[0], d[2], d[1])):     # oldest day first, on any camera
         if day < since or stream in exempt_streams:
             continue
         key = (name, stream, day)
@@ -152,7 +152,9 @@ def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_
         if n < UNIFORM_MIN_OWN_DAYS:
             return "too few days"
         p = UNIFORM_MAX_OWN_COST
-        luck = sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(lost, n + 1))
+        # In logs: the window never closes, and math.comb of 1,030 days no longer fits a float.
+        luck = sum(math.exp(math.lgamma(n + 1) - math.lgamma(k + 1) - math.lgamma(n - k + 1)
+                            + k * math.log(p) + (n - k) * math.log1p(-p)) for k in range(lost, n + 1))
         return "costs too much" if lost / n > p and luck < UNIFORM_COST_LUCK else "ok"
 
     for row in rows.values():
@@ -464,8 +466,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         could = {c for c, s in streams.items() if s not in veto_exempt_streams}
         named = {c: n for c, n in {**standing, **{c: n for c, (n, _w) in street_why.items()}}.items() if c in could}
         return {"on": uni_counts, "people": pm.uniform_kinds(uniform_all),
-                # The live counts of the same names, in a row that outlives the container's log: guesses and none
-                # judged means blind, judged and none listed under "street" means nothing to say.
+                # The live counts, worked out again here in a row that outlives the container's log. Every group unread
+                # means blind; judged and none listed under "street" means nothing to say. Not proof that live is on.
                 "street_groups": len(could), "street_unread": len(could - set(reads)), "street_guesses": len(named),
                 "street_judged": pm.uniform_judged(named.items(), reads, streams, uniform_all),
                 "street": [{"individual_id": c, "name": n, "why": w, "effect": "weakened" if c in standing else "dropped"}

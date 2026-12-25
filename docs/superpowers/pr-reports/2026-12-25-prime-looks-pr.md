@@ -35,6 +35,11 @@ Nothing yet: it ships switched off (`PRIME_LOOK_ENABLED=false`). Once it is on, 
 - No answer in time is `unknown`. No fresh picture and an empty or unclear reply are failures. Nothing is asked twice, also not after a restart.
 - Off, the prompt, the frame and the readings are the same to the byte, and no row, key or message is written.
 
+It also carries the report that shows whether this helps:
+
+- `scripts/report_integration_coverage.py` now prints who uses whose work: offered and used, for each pair of parts. It gives the same nine numbers PR #5902 published. `--by-kind` splits the cameras by kind.
+- The side trial PR #5902 proposed is dropped (Juniper, 2026-12-25). Prime's old readings can not be rebuilt: 0 of 41 came back well enough. Counts are in `docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/`.
+
 ## Outcome moved
 
 None until it is on. The spec then judges it after two weeks and at least 30 answered looks: how often Prime cites an answer (0.3% today for camera items), how often it differs from what Prime expected, and how often it is "can not tell".
@@ -114,10 +119,14 @@ Not run here: the two graphify storage tests (they are about the shared graphs),
 python orion/prime/evals/run_look_eval.py
   27 made-up replies: answered 10, cannot_tell 5, failed 12. All five checks ok.
 python orion/prime/evals/run_look_eval.py --live
-  NOT RUN: work was waiting on the GPU pool at every check, so it stopped before question 1. No question was asked.
+  Run once, 2026-12-25 09:45Z, 8 questions about objects in the empty office, real picture, real model, 15 s apart.
+  answered 5, cannot tell 1, failed 2. Seconds: fastest 6.2, middle 15.2, slowest 20.8.
+  All 6 replies that came had the form that is asked. The "cannot tell" was the question no picture could answer.
+  Both failures: the chat card had no room within 20 s. The model was never asked.
 ```
 
-UNVERIFIED: whether the live chat model answers well, or in the form that is asked. This eval must run on a quiet pool before the switch goes on.
+The live gate first waited for every GPU queue to be empty, which never happened. It now checks the chat card only, the one a look uses.
+UNVERIFIED: whether the five answers are right. Nobody has compared them with the picture. The walkway camera was not tried.
 
 ## Docker/build/smoke checks
 
@@ -172,12 +181,12 @@ for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub ori
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the live model has not been asked. If it does not start its replies with `ANSWER:` or `CANNOT TELL:`, every look fails.
-- Mitigation: run `orion/prime/evals/run_look_eval.py --live` once on a quiet GPU pool before turning it on.
+- Concern: a busy chat card ends a look. 2 of 8 live questions got no turn within 20 seconds, and a look is not tried again.
+- Mitigation: Prime is told it failed and why, and can ask again in a later thought. Waiting longer than 30 seconds would make the pool take the card back from work that borrowed it.
 
 - Severity: medium
-- Concern: the picture itself stays in the percept store for up to one hour, as for every closer look. The spec says no new copy of a picture is stored.
-- Mitigation: none in this change. Juniper's call before it goes on.
+- Concern: the picture itself stays in the percept store for up to one hour, as for every closer look. The spec now says so.
+- Mitigation: the store deletes it by its own time limit. No lasting copy is made.
 
 - Severity: low
 - Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.

@@ -113,12 +113,15 @@ async def offline() -> dict[str, bool]:
 
 
 def _not_quiet(pool) -> str | None:
-    """Stricter than a look itself: an eval has no reason to stand in any queue."""
+    """Stricter than a look itself: nothing may be using the chat model, or have borrowed its card. A call that waits there for 30 s makes the
+    pool call a borrowed hold back, and that work can be lost. Queues for other cards do not matter: a look never goes there."""
     from orion.prime.look import pool_refusal
     if why := pool_refusal(pool):
         return why
-    waiting = {k: v for k, v in pool["queue_depth"].items() if v}
-    return f"work is waiting on the GPU pool: {waiting}" if waiting else None
+    if not isinstance(pool.get("leases"), list):
+        return "the GPU pool did not say who is using the chat model"
+    using = sum(lease.get("role") == "chat" and lease.get("status") in ("granted", "recalling") for lease in pool["leases"])
+    return f"the chat model is in use ({using})" if using else None
 
 
 async def live(a: argparse.Namespace) -> int:
@@ -144,6 +147,8 @@ async def live(a: argparse.Namespace) -> int:
         looker = council.PrimeLooker(_settings(FOVEAL_FRAMES_DIR=a.frames, FOVEAL_PERCEPT_STORE_URL=a.percepts_from_docker,
                                                FOVEAL_PERCEPT_STORE_TOKEN=os.environ.get("FOVEAL_PERCEPT_STORE_TOKEN", "")))
         for i, question in enumerate(QUESTIONS[:max(1, min(a.questions, len(QUESTIONS)))]):
+            if i:
+                await asyncio.sleep(15)     # room for Orion's own work between two questions
             if why := _not_quiet(await fetch_pool_state(bus, source="prime-look-eval")):
                 print(f"stopped before question {i + 1}: {why}")
                 break

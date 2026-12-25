@@ -152,8 +152,9 @@ class LetterCutOff(HarnessStepFailed):
     attempt, never a stored letter (2026-12-21 was stored from "corridors and missed timeouts ...")."""
 
 
-# A try that ran out of room, in the words letter_failures keeps. A timed-out call or a refused GPU says nothing about length.
-_CUT_RE = re.compile(r"^LetterCut(?:Short|Off)\b|fcc_answer_half_lost|output cap cut|output token (?:limit|maximum)", re.IGNORECASE)
+# A try that ran out of room or of its own time, in the words letter_failures keeps. A stalled stream, a call that got no reply or
+# a refused GPU says nothing about length.
+_CUT_RE = re.compile(r"^LetterCutOff\b|^LetterCutShort\b.*(?:context_ceiling|fcc_timeout)|fcc_answer_half_lost|output cap cut|output token (?:limit|maximum)", re.IGNORECASE)
 
 
 def was_cut(failures: list[str] | None) -> bool:
@@ -205,9 +206,9 @@ def roundup_refs(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
 
 def reviews_cited(text: str, brief: OrionDayRunBriefV1) -> dict[str, int]:
     """How many reviewed pull requests the record held when the turn started, and how many of them the letter names by [pr:] or
-    [rb:]. Reported, not enforced. It cannot tell a letter that skipped the reviews from a record that was summarised away in
+    [rb:] (its threads list is not counted). Reported, not enforced. It cannot tell a letter that skipped the reviews from a record that was summarised away in
     the turn before the letter was written, and a pull request named in passing counts too."""
-    shown_refs, cited = set(brief.llm_view.included_refs), set(extract_refs(text))
+    shown_refs, cited = set(brief.llm_view.included_refs), set(re.findall(r"\b(?:pr:\d+|rb:\d+:\w+)", text or ""))
     shown = [r for r in brief.material.body_change_reviews if r.brief_id in shown_refs]
     return {"shown": len({r.pr_number for r in shown}),
             "cited": len({r.pr_number for r in shown if r.brief_id in cited or f"pr:{r.pr_number}" in cited})}

@@ -29,18 +29,19 @@ The daily letter as Orion's own end-of-day turn, written from the whole of their
 - It is not shown yet that a letter written this way is longer, whole, and tells the reviews. A replay of the 12-24 letter is waiting for a GPU seat.
 - It does not remove every limit. On circe one reply holds 16,384 tokens for thinking and letter together, and about 5000 words is the estimate of what fits.
 - It does not stop the day's record from being summarised away on circe before the letter is written. That happened on 12-24, and the new section can be lost the same way.
+- It does not always show the letter's writer every word of every review. On 12-24 about two thirds of the words fit (44 of 47 first sentences whole); on 12-22 and 12-23 more than nine tenths. All of them on a day like 12-24 needs about 32,000 characters, which is too close to circe's limit.
 - It does not rewrite any stored letter or send any email again.
 
 ## Summary
 
-- New section "Pull requests I reviewed today": totals first, then one line for each reviewed pull request, at most about 14,000 characters. Long review words are shortened evenly. Titles are shortened, and who made each change goes, before any review is left out.
+- New section "Pull requests I reviewed today": totals first, then one line for each reviewed pull request, at most about 24,000 characters. Long review words are shortened evenly. Titles are shortened, and who made each change goes, before any review is left out. If some still do not fit, the ones written first that day go.
 - "What we built" keeps the pull requests with no review shown above: 5,000 characters, or the room the reviews did not use, up to 14,000.
 - A writing instruction and a closing reminder are added only when at least one review is shown.
 - The asked length is 3000 to 5000 words.
 
 ## Outcome moved
 
-On the stored record of 2026-12-24 the writer is shown 47 of 47 reviews with words (was 9), and the total. The effect on the letter is UNVERIFIED.
+On the stored record of 2026-12-24 the writer is shown 47 of 47 reviews with words (was 9), 16,192 of their 24,448 characters, and the total. The effect on the letter is UNVERIFIED.
 
 ## Current architecture
 
@@ -76,18 +77,21 @@ None.
 ## Tests run
 
 ```text
-pytest orion/orion_day: 240 passed
-pytest services/orion-durable-runs/tests -k "orion_day or letter": 54 passed, 10 skipped
-pytest services/orion-hub/tests -k orion_day: 140 passed, 5 skipped
+pytest orion/orion_day: 242 passed
+pytest services/orion-durable-runs/tests -k "orion_day or letter": 57 passed, 10 skipped
+pytest services/orion-hub/tests -k "orion_day or python_310 or stopped_hub": 142 passed, 5 skipped
 ```
 
 ## Evals run
 
 ```text
 orion/orion_day/evals/run_orion_day_eval.py: 8 of 8 PASS (fixture day)
-Record of 12-24, old code against new: 176,957 to 182,499 characters (50,560 to 52,143 tokens of 65,000). Nothing is clipped;
-only "reviews" (+14,320) and "built" (14,010 to 5,230) change.
-Replay of the real 12-24 letter with the new prompt: NOT RUN YET. It has waited in the GPU pool's queue since 09:17Z 12-25.
+Record of 12-24, old code against new: 176,957 to 192,493 characters (50,560 to 54,998 tokens of 65,000). Nothing is clipped;
+only "reviews" (+24,314) and "built" (14,010 to 5,230) change.
+Room on circe, estimated at the 3.46 characters per token measured on the live 12-24 turn: the first call plus its whole reply
+is about 125,600 tokens for 12-24 and 127,700 for 12-23, the largest day since 12-10, of 131,072.
+Replay of the real 12-24 letter with the new prompt: NOT RUN YET. Queued 09:17Z 12-25, no seat came; queued again 14:54Z
+with the 24,000-character record.
 ```
 
 ## Docker/build/smoke checks
@@ -135,11 +139,39 @@ Orion's first review (thread 61e4ef653f96):
   - Fix: they are counted apart, as not in this record.
   - Evidence: `test_reviews_that_were_not_fetched_are_not_called_wordless`
 - Finding: a letter cut at the reply limit was asked for the same length again.
-  - Fix: after a cut, the next try asks for 1500 to 3000 words. A time-out on the call or a refusal does not shorten it.
+  - Fix: after a cut, a full context or a turn that ran out of time, the next try asks for 1500 to 3000 words. A stalled stream, a call with no reply or a refusal does not shorten it.
   - Evidence: `test_only_a_cut_letter_is_asked_for_shorter_the_next_time`
 - Finding: nothing would show that a letter skipped the reviews.
   - Fix: the run's finish event has `note_reviews`: how many were shown, how many are cited.
   - Evidence: `test_the_finish_event_counts_the_reviews_the_letter_cites`
+
+Orion's second review (same thread), and CI:
+
+- Finding: on 12-24 the reviews were cut to 133 characters each, a quarter of the words, and 8 of 47 first sentences were whole.
+  - Fix: 24,000 characters instead of 14,000. Now 66% of the words and 44 of 47 first sentences.
+  - Evidence: measured on the stored record of that day.
+- Finding: when reviews do not all fit, the highest-numbered pull requests were lost first.
+  - Fix: the reviews written first that day go. No day reaches this today: 60 pull requests are read at most, and 60 fit.
+  - Evidence: `test_when_reviews_do_not_all_fit_the_newest_are_kept`
+- Finding: the test for the source labels used a form that Orion does not write.
+  - Fix: a test goes from Orion's own form, with file paths, through the brief to the letter. The paths never reached the letter: the brief drops them before it is stored (878 of 878).
+  - Evidence: `test_the_paths_in_a_review_label_do_not_reach_the_letter`
+- Finding: `note_reviews` was described as what the writer was shown.
+  - Fix: the README and docstring say it is what the record held when the turn started, and what it cannot tell apart.
+- Finding (CI): a line in `whole_self.py` could not be read by Hub's Python 3.10 and would have stopped Hub from starting.
+  - Fix: rewritten.
+  - Evidence: `test_hub_and_the_shared_code_can_be_read_by_python_310`
+
+Code review of the last two commits (a separate agent):
+
+- Finding: a stalled stream was treated as a letter that was too long.
+  - Fix: only a full context, a turn out of time, or a cut answer shortens the next try.
+  - Evidence: `test_only_a_cut_letter_is_asked_for_shorter_the_next_time`, new cases
+- Finding: no test drove a whole run to `note_reviews`; references that share one bracket were not counted.
+  - Fix: both.
+  - Evidence: `test_the_finish_event_counts_the_reviews_the_letter_cites`
+- Finding: an old comment about the section sizes was false.
+  - Fix: removed.
 
 ## Restart required
 
@@ -158,6 +190,12 @@ The record is rendered in Hub and the prompt is built in orion-durable-runs, so 
 - Severity: medium
 - Concern: a longer letter comes closer to circe's reply limit and could be cut.
 - Mitigation: since PR #5883 a cut letter is tried again and never stored. The replay will show the size.
+- Severity: medium
+- Concern: `note_reviews` with `cited: 0` cannot tell a writer who skipped the reviews from a record that was summarised away before the letter was written. A pull request named in passing also counts as cited.
+- Mitigation: the governor logs each summarising (`fcc_context_compacted corr=...`); it is not on the turn's stored record. Saving it belongs with the change that keeps the record from being lost.
+- Severity: low
+- Concern: the larger section leaves about 3,000 tokens spare on circe on the largest day measured.
+- Mitigation: it is an estimate. The replay runs the 12-24 day at its real size.
 - Severity: medium
 - Concern: PR #5927 changes the same file, `orion/orion_day/whole_self.py`, and the two conflict.
 - Mitigation: whichever merges second resolves one file.

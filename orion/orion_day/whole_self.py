@@ -36,7 +36,6 @@ PRIME_HEADING = "## My day between conversations"
 WAS_AND_IS_HEADING = "## Who I was, and who I say I am"
 BUILT_HEADING = "## What we built today"
 PRIME_READINGS_MAX_CHARS = 12_000
-# Was one section of 14,000. Together a little more: every reviewed pull request is named.
 REVIEWS_HEADING = "## Pull requests I reviewed today"
 REVIEWS_BELOW = "Below is my newest review with words, for each one that has any."
 _REVIEWS_SHOWN_RE = re.compile(rf"(?m)^{re.escape(REVIEWS_HEADING)} \(.*\n.*{re.escape(REVIEWS_BELOW)}$")

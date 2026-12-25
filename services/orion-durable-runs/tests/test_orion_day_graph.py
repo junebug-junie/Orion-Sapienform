@@ -627,6 +627,9 @@ def test_a_release_error_after_the_letter_keeps_the_letter():
     (("fail", "API Error: Claude's response exceeded the 16384 output token maximum. To configure this"), True),
     (("fail", "the output cap cut the answer, and its first half did not come back after a compaction"), True),
     (f"it opens in the middle {LETTER}", True),
+    (("half a letter", {"harness_grounding_status": "fcc_context_ceiling_exceeded"}), True),
+    (("half a letter", {"harness_grounding_status": "fcc_timeout"}), True),
+    (("half a letter", {"harness_grounding_status": "fcc_stream_stalled"}), False),
     (RuntimeError("rpc timeout"), False),
     (("fail", "refused"), False),
 ])
@@ -654,6 +657,13 @@ def test_the_finish_event_counts_the_reviews_the_letter_cites():
     brief = brief.model_copy(update={
         "material": brief.material.model_copy(update={"body_change_reviews": reviews}),
         "llm_view": brief.llm_view.model_copy(update={"included_refs": [r.brief_id for r in reviews[:3]]})})
-    got = reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief)
-    assert got == {"shown": 3, "cited": 2}
-    assert finish_detail({"brief": {}, "note_reviews": got})["note_reviews"] == got
+    assert reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief) == {"shown": 3, "cited": 2}
+    assert reviews_cited("Two small ones [pr:2, pr:3]; not [pr:11].", brief) == {"shown": 3, "cited": 2}
+
+    async def scenario():
+        world, saver = World(), InMemorySaver()
+        world.brief, world.replies = brief, [LETTER.replace(NOTE, f"{NOTE} I read [pr:1] and [pr:3].")]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed"
+        assert finish_detail(snap.values)["note_reviews"] == {"shown": 3, "cited": 2}
+    asyncio.run(scenario())

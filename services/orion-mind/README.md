@@ -401,6 +401,30 @@ for slack by design.
 | `PRIME_REGULATE_ENABLED` | `true` | offer the regulate move; off = not offered, answers using it refused (open signals still graded) |
 | `PRIME_FAMILIES_PATH` | `/repo/config/physiology/families.yaml` | where Prime reads the receptors (read-only repo mount) |
 
+### Prime asks a camera a question (2026-12-25, ships off)
+
+`PRIME_LOOK_ENABLED` (default `false`). One more kind of move, `look`: `{camera, question, why, expect, concern_id}`. Design:
+`docs/superpowers/specs/2026-12-25-prime-looks-design.md`. Rules: `orion/prime/look.py`. Loop side: `app/prime_look_side.py`.
+
+- **The way.** The look is saved in Redis (`orion:prime:looks`, kept 48 h), its act is opened, and one background task sends it through cortex
+  (`skills.perception.prime_look.v1`) to orion-vision-council, which shows the newest picture to the chat model. The thought does not wait.
+- **What comes back** calls the loop. The act is closed. A real answer, "can not tell" too, goes to orion-durable-runs
+  (`POST /prime/look-answer`) and becomes one experience of the camera organ (kind `camera_answer`). The next thought that reaches the model is
+  shown it first, under WHAT YOU ASKED A CAMERA, with the time of the picture and an id it can cite.
+- **What does not come back.** No answer in time is `unknown`. No fresh picture, an empty answer or a full GPU pool is a failure. Prime is told, no
+  experience is made, and nothing is asked again. After a restart an open look ends as `unknown`.
+- **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past
+  the daily limit, a GPU pool that sheds work like this or does not answer, and a record of looks that can not be read. Prime is told why.
+- **Off:** the prompt, the frame and the readings are the same to the byte, and nothing is sent, read or written (`orion/prime/tests/test_prime_look.py`).
+- **To turn it on:** it changes what Prime reads, so it needs a new test id in `config/attention_win_test.json` and Juniper's yes. First deploy the
+  readers of the new kind (orion-thought, orion-hub, orion-prediction), then orion-durable-runs, orion-vision-council, orion-cortex-exec, and orion-mind last.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PRIME_LOOK_ENABLED` | `false` | the move is offered and carried out |
+| `PRIME_LOOK_DAILY_LIMIT` | `6` | looks in any 24 h |
+| `PRIME_LOOK_TIMEOUT_SEC` | `90` | how long an answer may take, 30 to 120 |
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

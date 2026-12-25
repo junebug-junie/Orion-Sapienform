@@ -1443,6 +1443,9 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+- `POST /prime/look-answer` <- `CameraAnswerV1` (`orion/schemas/prime_look.py`; `app/camera_answers.py`): what one still picture showed when Prime
+  asked a camera a question. One row of `temporal_self_event`, kind `camera_answer`, `source_table` `prime_look`, no salience. The first write
+  wins. A look that failed is never sent. No row while `PRIME_LOOK_ENABLED` is false in orion-mind.
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs

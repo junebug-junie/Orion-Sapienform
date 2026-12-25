@@ -292,9 +292,7 @@ def experience_of(look: PrimeLookV1) -> Optional[CameraAnswerV1]:
 
 def label(answer: CameraAnswerV1) -> str:
     """One line for any reader, under the now's 200 characters. What was seen goes before the question: the end is what gets cut."""
-    seen = clip(answer.answer, 95)
-    if answer.status == "cannot_tell":
-        seen = f"could not tell. {seen}"
+    seen = clip(answer.answer, 95) if answer.status == "answered" else f"could not tell. {clip(answer.answer, 79)}"
     return (f"{answer.camera} camera, one still picture at {answer.picture_at.astimezone(timezone.utc):%H:%M} UTC: {seen} "
             f"(asked: {clip(answer.question, 45)})")
 

@@ -31,7 +31,7 @@ INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_fo
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
           "woke_thread", "run_now", "decide"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
-                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper"}
+                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper", "looked"}
 
 
 def test_a_new_frame_input_must_be_placed():

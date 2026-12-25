@@ -22,6 +22,7 @@ from typing import Any, Optional, Sequence
 from uuid import uuid4
 
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.grammar.acts import act_closed_event
 from orion.gpu_pool.placement import fetch_pool_state
 from orion.prime import look as lk
 from orion.prime.look_verb import HOP_SEC, plan_request, result_of
@@ -38,7 +39,7 @@ HORIZON_EXTRA_SEC = 600.0   # the ledger must not close the act before the loop,
 
 
 class LookSide:
-    """Mixed into PrimeRuntime. Uses the loop's own parts: ``s``, ``bus``, ``clock``, ``source``, ``state``, ``_open``, ``_close``, ``_post``, ``_tell``,
+    """Mixed into PrimeRuntime. Uses the loop's own parts: ``s``, ``bus``, ``clock``, ``source``, ``state``, ``_open``, ``_publish``, ``_post``, ``_tell``,
     ``wake``."""
 
     def _init_look(self) -> None:
@@ -145,8 +146,8 @@ class LookSide:
             self.looks = before
             return "the look could not be written down, so it was not asked"
         act = self._look_act(look)
-        await self._open(act, lk.COMPONENT)
-        self._look_opened.add(look.look_id)
+        if await self._open(act, lk.COMPONENT):
+            self._look_opened.add(look.look_id)
         self._look_tasks[look.look_id] = asyncio.create_task(self._look_run(look, act.act_id), name=f"prime-look-{look.look_id}")
         if self._evidence_clock_on() and look.concern_id:
             self.state = touch_concern(self.state, look.concern_id, now)
@@ -182,8 +183,8 @@ class LookSide:
             return
         for look in [k for k in self.looks.looks if k.open]:
             result, task = self._look_results.pop(look.look_id, None), self._look_tasks.get(look.look_id)
-            if result is None and task is None:
-                result = lk.unknown(look.look_id, "orion-mind restarted before an answer came")
+            if result is None and (task is None or task.done()):
+                result = lk.unknown(look.look_id, "orion-mind stopped waiting before an answer came (a restart)")
             elif result is None and (now - look.asked_at).total_seconds() > self._look_timeout() + GRACE_SEC:
                 task.cancel()
                 result = lk.unknown(look.look_id, "nothing came back in time")
@@ -209,10 +210,14 @@ class LookSide:
 
     async def _look_close(self, look: lk.PrimeLookV1) -> None:
         act = self._look_act(look)
-        if look.look_id not in self._look_opened:       # another process saved it and may have stopped before the open; the ledger keeps the first
-            await self._open(act, lk.COMPONENT, at=look.asked_at)
+        if look.look_id not in self._look_opened:       # an earlier process may have stopped before the open; the ledger keeps the first
+            if not await self._open(act, lk.COMPONENT, at=look.asked_at):
+                return
             self._look_opened.add(look.look_id)
-        if await self._close(act, lk.COMPONENT, produced=look.status == "answered", note=lk.close_note(look), at=look.ended_at):
+        # A look that got no answer is not a wrong guess about the room: ``ran`` false, so the miss does not count as a surprise (#4125).
+        closed = act_closed_event(act, produced=look.status == "answered", ran=None if look.status in lk.REAL_ANSWERS else False,
+                                  source_service=self.identity.source_service, source_component=lk.COMPONENT, note=lk.close_note(look), at=look.ended_at)
+        if await self._publish(closed):
             await self._put_look(look.model_copy(update={"act_closed": True}))
 
     async def _look_store(self, look: lk.PrimeLookV1) -> None:

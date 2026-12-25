@@ -673,7 +673,7 @@ HOPS: dict[str, Hop] = {
 }
 
 # Names experiences give as their source that are no table: built from live state, so their words are in the payload.
-SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "regulation", "rest_mode", "self_monitor"})
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor"})
 # Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
 HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"

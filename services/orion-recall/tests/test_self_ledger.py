@@ -48,6 +48,7 @@ def test_a_matching_hop_is_cited_with_its_id(tmp_path: Path):
     assert found.chosen[0].ledger == "reminiscence"
     assert "rm:2026-11-21:what_it_was:aaa111" in found.rendered
     assert HEADER in found.rendered
+    assert "stored" in found.rendered
     assert "first week held a bus" in found.rendered
 
 

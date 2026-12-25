@@ -27,7 +27,7 @@ from orion.body_atlas import capacities, review_briefs
 logger = logging.getLogger("orion-recall.self_ledger")
 
 SOURCE = "self_ledger"
-HEADER = "[Self ledger lines that fit this turn -- ledger, record id, date written]"
+HEADER = "[Self ledger lines that fit this turn -- stored text, ledger, record id, date written]"
 LINE_MAX_CHARS = 240
 DEFAULT_MAX_LINES = 3
 MIN_TOKEN_CHARS = 4
@@ -121,8 +121,9 @@ def _load_cites(self_dir: Path, query_toks: set[str]) -> tuple[list[Cite], dict[
     out: list[Cite] = []
 
     def add(cite: Cite | None) -> None:
+        nonlocal out
         if cite is not None:
-            out.append(cite)
+            out = [*out, cite]
 
     names_path = self_dir / "organ_names.jsonl"
     recs, skip = names.load(names_path)
@@ -229,20 +230,20 @@ def recall_cites(query_text: str, *, self_dir: str | Path, max_lines: int = DEFA
 
 
 def render_line(cite: Cite) -> str:
-    return f"- ({cite.ledger} · {cite.record_id} · {cite.written}) {cite.text}"
+    return f"- (stored · {cite.ledger} · {cite.record_id} · {cite.written}) {cite.text}"
 
 
 def items_for(chosen: list[Cite]) -> list[dict[str, Any]]:
     """MemoryItemV1 kwargs. Ids land in recall_telemetry.selected_ids: the read log."""
     out = []
     for cite in chosen:
-        out.append({
+        out += [{
             "id": f"self:{cite.ledger}:{cite.record_id}",
             "source": SOURCE,
             "source_ref": cite.ledger,
             "score": round(cite.score, 4),
             "title": cite.record_id,
             "snippet": cite.text,
-            "tags": [SOURCE, cite.ledger],
-        })
+            "tags": [SOURCE, cite.ledger, "stored"],
+        }]
     return out

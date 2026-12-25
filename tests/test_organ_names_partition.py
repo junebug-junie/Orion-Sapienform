@@ -323,7 +323,7 @@ def test_the_recall_reader_is_the_one_juniper_opened():
 
     tree = ast.parse((_REPO / SELF_LEDGER_READER).read_text(encoding="utf-8"))
     writes = [ast.unparse(n) for n in ast.walk(tree) if isinstance(n, ast.Call)
-              and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("write_text", "write", "open")]
+              and getattr(n.func, "attr", getattr(n.func, "id", "")) in ("append", "write_text", "write", "write_bytes", "open")]
     assert writes == []
     listed = None
     for node in ast.walk(tree):

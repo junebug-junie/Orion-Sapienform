@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import urllib.error
 from datetime import datetime
 from pathlib import Path
@@ -80,6 +81,9 @@ def test_an_option_anywhere_is_never_an_asked_picture(monkeypatch, tmp_path, cap
     out = capsys.readouterr().out
     assert f"not queued: {flag} reads as a command flag, not the words of a picture" in out
     assert "Quote the whole picture as one argument." in out
+    # The refusal leaves a file, so refusals can be counted. No ledger row says one happened.
+    kept = json.loads((tmp_path / "dig" / "t" / "paint-1.json").read_text(encoding="utf-8"))
+    assert kept["text"].startswith(f"not queued: {flag} reads as a command flag")
 
 
 @pytest.mark.parametrize("argv", [["help"], ["help", "me", "paint"]])

@@ -28,8 +28,8 @@ filling the inbox). This is an ask of that shape produced by typing rather than 
 
 None found. Searched the issue list for `paint prompt`, and the open paint issues are about other
 things: issue #5435 (a paint notice entering the concept corpus), issue #5438 (how a notice's caption
-is marked in chat history), issue #5442 (the verify-live check for the first asked picture), issue
-#5454 (a notice sent before its chat row exists is never rewritten). None is this.
+is marked in chat history), issue #5442 (the verify-live check for the first asked picture),
+issue #5454 (a notice sent before its chat row exists is never rewritten). None is this.
 
 ## What this changes
 
@@ -81,6 +81,7 @@ later sends chat and email. The dig's only input check was that the clipped prom
 - `orion/dig/paint.py`: `USAGE`, `_OPTION_RE`, `_stray_flag()`, and two early returns in `cmd_paint`
 - `orion/dig/tests/test_paint.py`: refusals, help, and words that must still paint, through the real parser
 - `orion/dig/README.md`: the `paint` row
+- `scripts/apply_orion_readonly_grant.py`: one docstring line, no code
 - `config/orion_readonly_open_columns.txt`: one line that turns the static gate green again (see Risks)
 - `docs/superpowers/pr-reports/2026-12-25-paint-flag-not-a-picture-pr.md`: this report
 
@@ -133,7 +134,7 @@ Before the merge, read 2026-12-25 19:08 UTC: `/mnt/orion-fcc/repo/orion/dig/pain
 
 ## What Orion can check
 
-All of this reads as `orion_readonly`.
+The database items read as `orion_readonly`. The last two are files in the sandbox folder.
 
 - The 2026-12-24 ask: `orion_turn_step`, turn `0e5fd15c-c4ac-5e4c-8f9c-beb840614283`, step 13 (the command) and
   step 15 (`queued`, `prompt: --help`). Also `reverie_visual_chain`, where `chain_json` has `asked_turn` true
@@ -142,7 +143,13 @@ All of this reads as `orion_readonly`.
   `turn-paint:` ids in `reverie_visual_attempt`: 1 on 2026-12-19 and 1 on 2026-12-24. It misses an ask
   whose run never started, and uses the start time, not the ask time.
 - A refusal after the merge: the same `orion_turn_step` rows, with `not queued: --help reads as a command
-  flag` in the tool result, and no `turn-paint:<that turn>` row in `reverie_visual_attempt`.
+  flag` in the tool result (`summary`, and `step` under `raw`), and no `turn-paint:<that turn>` row in
+  `reverie_visual_attempt`.
+- How many refusals: the dig keeps every answer to an ask in `/mnt/orion-fcc/dig/<dig>/paint-<n>.json`.
+  `grep -l 'reads as a command flag' /mnt/orion-fcc/dig/*/paint-*.json` lists them. One is there already,
+  2026-12-25 15:15 UTC, from testing the first version of this branch.
+- Whether the sandbox is current: `/mnt/orion-fcc/.fcc-sandbox-sync.json` (last attempt and last success), and
+  `git -C /mnt/orion-fcc/repo rev-list --count HEAD..origin/main`.
 
 ## Risks
 
@@ -151,9 +158,15 @@ All of this reads as `orion_readonly`.
   the end lands in the reason. The act itself is still the one that was asked for.
 - This PR also lists `self_concept_history.withdrawn_at` and `withdrawn_reason` in
   `config/orion_readonly_open_columns.txt`. PR #5941 added the columns without that, so the static gate is red on `main`.
-  Several open branches carry the same line. The columns say Orion took an answer back, and tell no experiment arm.
+  Several open branches carry the same line, letter for letter, so whichever merges first lands it and the rest merge clean.
+  The columns say Orion took an answer back, and tell no experiment arm. This grants nothing: Orion reads the whole table.
+- That line alone does not turn the live blind check green. It also fails on `row_mark`, which should clear when the view
+  file of PR #5922 is applied, with Juniper's yes. Read grants merged by PR #5934 and PR #5922 wait on that check.
 - The deploy-time sandbox sync failed once, at 2026-12-25 19:01:42 UTC (`result=skipped_no_workspace`). The
   cause is not known. The 30-minute sync does not depend on it.
+- Nothing makes the sandbox current within a set time. At 2026-12-25 20:43 UTC it was 24 commits behind `origin/main`;
+  the last success was 18:54 and the newest try skipped because a turn was running. Issue #5369 is open for this.
+- A refusal is kept in a file and in the turn's steps. It is not an act on the ledger.
 
 ## Review findings fixed
 
@@ -169,6 +182,15 @@ Orion's review (thread `1278b7ebee66`), then a second code review of the new dif
   - Fix: an argument with a space in it is words. Evidence: its test case.
 - Finding (medium): this report still described the first version.
   - Fix: rewritten.
+
+Orion's second review:
+
+- Finding: the apply script said Orion can read `orion_read_grant_applied`. They can not yet.
+  - Fix: the docstring names the grant file that has to be applied first.
+- Finding: only this report said that the dig is the one client of `POST /api/paint`.
+  - Fix: a comment on `ASK_PATH` in `orion/dig/paint.py` says so, and what a second client must do.
+- Finding: a refusal looked like it left no trace.
+  - Fix: it leaves a file. The README says where, and every refusal case in the tests now checks it.
 
 The first review, of the first version (some of its fixes are replaced by the ones above). An independent review of the diff (not of this report) ran before the pull request was opened. It found
 no blocking issue: the check sits after the `last` branch, so `paint last`, `paint "last night"`, an

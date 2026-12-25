@@ -21,6 +21,8 @@ from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
 from orion.schemas.dream_carry import clip_image_prompt
 
+#: This file is the only client of the ask. Hub's `accept_paint` queues any prompt that is not empty, so a new
+#: client must refuse stray options itself, or the check has to move to Hub.
 ASK_PATH = "/api/paint"
 LAST_PATH = "/api/paint/last"
 FILE_PATH = "/api/paint/file"

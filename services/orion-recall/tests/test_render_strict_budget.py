@@ -23,7 +23,7 @@ def _long_snippet(prefix: str, *, repeats: int = 40) -> str:
     return f"{prefix} " + (chunk * repeats)
 
 
-def test_metacog_render_respects_token_and_char_budget_with_long_items() -> None:
+def test_strict_render_respects_token_and_char_budget_with_long_items() -> None:
     budget_tokens = 256
     budget_chars = 1280
     items = [
@@ -39,7 +39,7 @@ def test_metacog_render_respects_token_and_char_budget_with_long_items() -> None
     rendered, dropped = render_items(
         items,
         budget_tokens,
-        profile_name="journal.daily.metacog.grounded.v1",
+        profile_name="strict.budget.test",
         strict_prompt_budget=True,
         render_char_budget=budget_chars,
         max_snippet_chars=280,
@@ -51,7 +51,7 @@ def test_metacog_render_respects_token_and_char_budget_with_long_items() -> None
     assert dropped
 
 
-def test_metacog_render_snippets_keep_source_provenance() -> None:
+def test_strict_render_snippets_keep_source_provenance() -> None:
     items = [
         MemoryItemV1(
             id="a",
@@ -64,7 +64,7 @@ def test_metacog_render_snippets_keep_source_provenance() -> None:
     rendered, _ = render_items(
         items,
         256,
-        profile_name="journal.daily.metacog.grounded.v1",
+        profile_name="strict.budget.test",
         strict_prompt_budget=True,
         render_char_budget=1280,
         max_snippet_chars=280,

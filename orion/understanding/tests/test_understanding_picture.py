@@ -38,6 +38,12 @@ def test_the_picture_says_its_date_its_age_and_what_each_claim_rests_on():
     assert line == "- The fan still rattles, 0. (about abc; 2 events, the newest from 2 h ago)"
 
 
+def test_what_a_claim_expects_stands_behind_it_on_the_same_line():
+    text = picture_text(created_at=NOW, claims=[claim(), claim(1)], grade_status="not_checked_yet", verdicts={}, now=NOW,
+                        notes={"c1": "nothing it expected has been checked yet"})
+    assert text.splitlines()[1].endswith("2 h ago)") and text.splitlines()[2].endswith("2 h ago) | nothing it expected has been checked yet")
+
+
 def test_an_old_picture_is_shown_and_says_so():
     assert "3 days ago" in shown([claim()], age=timedelta(days=3)) and "more than a day old" in shown([claim()], age=timedelta(days=3))
     assert "more than a day old" not in shown([claim()], age=timedelta(hours=24))
@@ -82,6 +88,12 @@ def test_a_version_is_an_experience_of_counts_ordered_by_when_it_was_stored():
 
 def test_an_earlier_picture_is_never_evidence_for_a_later_one():
     assert "understanding_version" not in ALLOWED_KINDS
+
+
+def test_the_who_am_i_now_trial_does_not_see_a_kind_that_starts_in_the_middle_of_it():
+    from orion.temporal_self.now import HELD_FROM_READERS
+
+    assert "understanding_version" in HELD_FROM_READERS["curiosity"]
 
 
 # ------------------------------------------------------------------------------------------------ the two reports

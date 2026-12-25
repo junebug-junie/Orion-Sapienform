@@ -1,4 +1,4 @@
-"""Which daydream pictures a running turn opened, and which it asked to show Juniper (issue #5432).
+"""Which of Orion's pictures a running turn opened, and which it asked to show Juniper (issue #5432).
 
 ``execute_unified_turn`` registers a turn just before it calls the governor and ends it when that call
 returns. Between the two, Hub's ``daydream_pictures`` responder looks the turn up by its correlation id

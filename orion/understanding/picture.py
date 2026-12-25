@@ -64,26 +64,28 @@ def refused_share(records: Sequence[Mapping[str, Any]]) -> Optional[float]:
     return refused / whole if whole >= BREAKER_MIN_CLAIMS else None
 
 
-def _claim_line(claim: Mapping[str, Any], verdict: Optional[str], now: datetime) -> str:
+def _claim_line(claim: Mapping[str, Any], verdict: Optional[str], now: datetime, note: str = "") -> str:
     cited = claim["citations"]
     newest = max(datetime.fromisoformat(str(c["occurred_at"]).replace("Z", "+00:00")) for c in cited)
     about = f"about {claim['concern_id']}; " if claim.get("concern_id") else ""
     events = "1 event" if len(cited) == 1 else f"{len(cited)} events, the newest"
     doubt = f"; {_VERDICT[verdict]}" if verdict in _VERDICT else ""
-    return f"- {claim['claim_text']} ({about}{events} from {ago(newest, now)}{doubt})"
+    return f"- {claim['claim_text']} ({about}{events} from {ago(newest, now)}{doubt})" + (f" | {note}" if note else "")
 
 
 def picture_text(*, created_at: datetime, claims: Sequence[Mapping[str, Any]], grade_status: str,
-                 verdicts: Mapping[str, str], now: datetime) -> str:
+                 verdicts: Mapping[str, str], now: datetime, notes: Optional[Mapping[str, str]] = None) -> str:
     """``claims``: ``UnderstandingClaimV1`` as JSON, in stored order. ``verdicts``: claim id -> what the judge said; empty
-    unless the version is graded, so a thrown-out judge marks nothing."""
+    unless the version is graded, so a thrown-out judge marks nothing. ``notes``: claim id -> what it expects and how its guesses
+    went (orion/expecting/view.py)."""
     if not claims:
         raise ValueError("a picture with no claims is not shown: give the reason instead")
     head = (f"Your picture as of {created_at.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC, {ago(created_at, now)} "
             f"({_CHECKED[grade_status]}).")
     if now - created_at > STALE_AFTER:
         head += " It is more than a day old: what happened since is not in it."
-    lines = [_claim_line(c, verdicts.get(c["claim_id"]) if grade_status == "graded" else None, now) for c in shown_claims(claims)]
+    lines = [_claim_line(c, verdicts.get(c["claim_id"]) if grade_status == "graded" else None, now,
+                         (notes or {}).get(c["claim_id"], "")) for c in shown_claims(claims)]
     if len(claims) > CLAIMS_SHOWN:
         lines.append(f"({len(claims) - CLAIMS_SHOWN} more claims are not shown here)")
     return "\n".join([head, *lines])

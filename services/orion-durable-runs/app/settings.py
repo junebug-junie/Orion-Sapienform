@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while attention winner test 2026-12-c is open so Prime's frame stays identical;
-    # raise to 32 after readers deploy and test 2026-12-c closes (issue #5637).
+    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
+    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
@@ -424,15 +424,11 @@ class Settings(BaseSettings):
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
-    # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
-    # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
-    # While config/attention_win_test.json says a test is open, on does nothing here.
-    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
-    # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
-    understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
-    # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
-    # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
-    understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
+    # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md; app/expecting_step.py): after a new picture Orion guesses
+    # what is more or less likely than usual, orion-prediction checks it, and a guess that went wrong comes back to the claim it
+    # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
+    # and Prime's agenda gets no thread from it. The stored rows stay.
+    understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")
@@ -443,6 +439,15 @@ class Settings(BaseSettings):
         "http://orion-athena-notify:7140", alias="ORION_HECATE_SESSION_NOTIFY_URL")
     hecate_session_notify_api_token: str = Field(
         "", alias="ORION_HECATE_SESSION_NOTIFY_API_TOKEN")
+    # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
+    # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
+    # While config/attention_win_test.json says a test is open, on does nothing here.
+    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
+    understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
+    # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
+    # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
+    understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
     # The most a bid waits for its want text's embedding; past it, care 0 (reason embed_failed). Cached by text.
     physiology_personality_embed_timeout_sec: float = Field(
         1.0, gt=0.0, le=10.0, alias="PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC")

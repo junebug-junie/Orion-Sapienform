@@ -115,6 +115,30 @@ def test_prime_gets_the_picture_or_its_place_in_the_other_group(caplog):
 
 
 @postgres
+def test_the_picture_says_what_a_claim_expects_and_how_its_guesses_went(caplog):
+    """Expecting's lines (orion/expecting/view.py) and the picture's are one text, for Prime and for Intent."""
+    from test_expecting_postgres import in_timeline, went_wrong
+
+    async def scenario(pool):
+        await reaching(pool)
+        [c] = await rows(pool, "UPDATE understanding_claim SET expects = 'The fan is looked at.', expect_by = now() + interval '5 hours' RETURNING claim_id")
+        fresh = (await desk(pool).picture()).text
+        assert 'expects: "The fan is looked at.", by ' in fresh and fresh.endswith("nothing it expected has been checked yet")
+        await went_wrong(pool, "exp_a", c["claim_id"])
+        await in_timeline(pool, "exp_a", now_utc())
+        text = (await desk(pool).for_prime("prime_thought:a")).text
+        assert "expected 1 thing, none came true" in text and "last wrong about" in text and text == (await desk(pool).picture()).text
+        assert "[experience:" not in text, "a reader could not cite it: its own reads do not list it"
+        off = SimpleNamespace(**vars(ON), understanding_expecting_enabled=False)
+        assert "expect" not in (await desk(pool, off).picture()).text
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE mind_expectation RENAME TO gone")
+        kept = await desk(pool).picture()
+        assert kept.usable and CLAIM in kept.text and "expects" not in kept.text and "understanding_picture_without_record" in caplog.text
+    go(scenario)
+
+
+@postgres
 def test_no_picture_reaches_anyone_and_no_group_is_drawn_without_a_reason_to():
     async def scenario(pool):
         await make_tables(pool)

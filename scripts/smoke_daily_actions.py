@@ -55,8 +55,8 @@ def poll_notify(*, base_url: str, token: str | None, event_kind: str, correlatio
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="Smoke trigger for daily pulse/metacog actions")
-    p.add_argument("--action", choices=["pulse", "metacog"], required=True)
+    p = argparse.ArgumentParser(description="Smoke trigger for the daily pulse action")
+    p.add_argument("--action", choices=["pulse"], default="pulse")
     p.add_argument("--bus-url", default=os.getenv("ORION_BUS_URL", "redis://localhost:6379/0"))
     p.add_argument("--notify-base-url", default=os.getenv("NOTIFY_BASE_URL", "http://localhost:7140"))
     p.add_argument("--notify-api-token", default=os.getenv("NOTIFY_API_TOKEN"))
@@ -64,14 +64,9 @@ def main() -> int:
     p.add_argument("--timeout", type=int, default=60)
     args = p.parse_args()
 
-    if args.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-        event_kind = "orion.daily.pulse"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
-        event_kind = "orion.daily.metacog"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
+    event_kind = "orion.daily.pulse"
 
     corr = publish_trigger(bus_url=args.bus_url, channel=channel, kind=kind, date=args.date)
     print(json.dumps({"published": True, "action": args.action, "correlation_id": corr, "channel": channel}))

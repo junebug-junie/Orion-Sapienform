@@ -16,14 +16,16 @@ import json
 import logging
 import random
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from fastapi import APIRouter, HTTPException
 
+from app.expecting_store import ANSWERS_SQL, RESULTS_SQL, read_roots
 from app.understanding_shadow import GRADED_SQL, latest
 from app.understanding_store import _all
+from orion.expecting.view import picture_lines
 from orion.schemas.understanding import (
-    IntentHeadStartV1, PrimePictureAskV1, PrimePictureReadV1, UnderstandingPictureReadV1, UnderstandingVersionV1,
+    IntentHeadStartV1, PrimePictureAskV1, PrimePictureReadV1, UnderstandingClaimV1, UnderstandingPictureReadV1, UnderstandingVersionV1,
 )
 from orion.understanding.picture import BREAKER_RECORDS, PictureAbsent, picture_text, refused_share, shown_claims
 
@@ -78,6 +80,7 @@ class PictureDesk:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.pool, self.test_open, self.draw, self.now = pool, test_open, draw, now
         self.to_prime = bool(getattr(settings, "understanding_reaches_prime_enabled", False))
+        self.expecting = bool(getattr(settings, "understanding_expecting_enabled", True))
         self.holdback = float(getattr(settings, "understanding_prime_holdback_fraction", 0.3))
         self.refused_max = float(getattr(settings, "understanding_refused_share_max", 0.5))
 
@@ -105,15 +108,33 @@ class PictureDesk:
             if share is not None and share > self.refused_max:
                 logger.warning("understanding_picture_stopped refused_share=%.2f max=%.2f", share, self.refused_max)
                 return none("refused_share_high")
+            notes = await self._notes(shown_claims(found["claims"]), now)
             said = (graded[0]["grade_summary"].get("claims") or {}) if graded else {}
             return UnderstandingPictureReadV1(
                 usable=True, version_id=found["version_id"], age_sec=max(0.0, found["age_sec"]),
                 text=picture_text(created_at=found["created_at"], claims=found["claims"], grade_status=found["grade_status"],
-                                  verdicts={k: str(v.get("verdict")) for k, v in said.items()}, now=now),
+                                  verdicts={k: str(v.get("verdict")) for k, v in said.items()}, now=now, notes=notes),
             ), sorted({c["concern_id"] for c in shown_claims(found["claims"]) if c.get("concern_id")})
         except Exception as exc:  # noqa: BLE001 -- a reader goes on without it, and hears that it could not be read
             logger.warning("understanding_picture_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
             return none("read_failed")
+
+    async def _notes(self, claims: Sequence[Mapping[str, Any]], now: datetime) -> dict[str, str]:
+        """What each claim expects, and how the guesses made from it went (orion/expecting/view.py). Nothing while Expecting is off. On
+        a connection of its own: a record that cannot be read costs its words, never the picture."""
+        if not self.expecting:
+            return {}
+        try:
+            async with self.pool.connection() as conn:
+                roots = await read_roots(conn, [UnderstandingClaimV1.model_validate(c) for c in claims])
+                params = {"roots": sorted(set(roots.values()))}
+                results, answers = await _all(conn, RESULTS_SQL, params), await _all(conn, ANSWERS_SQL, params)
+            # No event id: a reader may cite only what its own reads list, and this text is not one of them.
+            lines = picture_lines(claims, [{**r, "event_id": None} for r in results], now=now, roots=roots, answers=answers)
+            return {line.claim_id: line.notes for line in lines}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_picture_without_record err=%s: %s", type(exc).__name__, str(exc)[:200])
+            return {}
 
     async def for_prime(self, thought_id: str) -> PrimePictureReadV1:
         if not self.to_prime:

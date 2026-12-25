@@ -79,6 +79,9 @@ A second agent reviewed the diff. All eight findings were real. Fixed:
 
 Found after the review, by running one test file alone: the switch was read from the service-wide settings, so nine existing Understanding tests failed unless another file had set the environment first. The runtime sets it once now, for the run, the grader and the routes together. The second agent did not see this last fix. The session that opened the pull request read it, and ran the whole suite again at that commit.
 
+- Finding (CI): a review note in `orion/sentience_striving_program/instruments.yaml` is 91 days old, which fails `Static repo gates` on every pull request.
+  - Fix: the same edit, byte for byte, as in PR #5911, PR #5898 and others, whose session read the note again against live frames. Any merge order works.
+
 ## Choices made
 
 - Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and never logged or stored by this change. A memory's own statement is shown on that route.

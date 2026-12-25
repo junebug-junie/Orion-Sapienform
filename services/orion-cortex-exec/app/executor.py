@@ -470,8 +470,13 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name == "curiosity_compactor_digest_v1":
         return 3000, requested, "curiosity_compactor_digest_budget"
 
-    # Orion's standing picture and its grader (orion/understanding): the budget the prompt was benchmarked with.
-    if step.verb_name in {"mind_understanding_v1", "understanding_grade_v1"}:
+    # Orion's standing picture (orion/understanding): up to 8 claims, each with what it expects and what ends it, and up to 6
+    # answers to guesses that went wrong. A reply that is cut off is lost whole.
+    if step.verb_name == "mind_understanding_v1":
+        return 2400, requested, "understanding_budget"
+
+    # Its grader, and the guesses made from it (orion/expecting): the budget they were benchmarked and replayed with.
+    if step.verb_name in {"understanding_grade_v1", "mind_expecting_v1"}:
         return 1600, requested, "understanding_budget"
 
     if step.verb_name == "chat_history_compactor_digest_v1":

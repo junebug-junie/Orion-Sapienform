@@ -243,6 +243,9 @@ def test_the_switch_is_in_every_place_that_sets_it():
     assert Settings.model_fields["understanding_shadow_enabled"].alias == "UNDERSTANDING_SHADOW_ENABLED"
     assert "\nUNDERSTANDING_SHADOW_ENABLED=true\n" in (service / ".env_example").read_text()
     assert "UNDERSTANDING_SHADOW_ENABLED=${UNDERSTANDING_SHADOW_ENABLED:-true}" in (service / "docker-compose.yml").read_text()
+    assert Settings.model_fields["understanding_expecting_enabled"].default is True
+    assert "\nUNDERSTANDING_EXPECTING_ENABLED=true\n" in (service / ".env_example").read_text()
+    assert "UNDERSTANDING_EXPECTING_ENABLED=${UNDERSTANDING_EXPECTING_ENABLED:-true}" in (service / "docker-compose.yml").read_text()
 
 
 def test_the_shadow_writes_only_its_own_five_tables():
@@ -253,6 +256,10 @@ def test_the_shadow_writes_only_its_own_five_tables():
     assert written == {"{table"}, "only the two _insert helpers build a write"
     tables = {t for p in own for t in re.findall(r"_insert\(\"(\w+)\"", p.read_text())}
     assert tables == {f"understanding_{t}" for t in ("version", "claim", "miss", "version_grade", "grader_check")}
+    # Expecting's own parts: they read the claims to guess from them, and write one table more (test_expecting_postgres.py).
+    expecting = {"expecting_store.py", "expecting_health.py"}
     readers = {p.name for p in APP.glob("*.py") if re.search(r"understanding_(version|claim|miss)\b", p.read_text())}
-    assert readers <= {p.name for p in own}, readers
+    assert readers <= {p.name for p in own} | expecting, readers
+    writes = {t for name in expecting for t in re.findall(r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+(\{?\w+)", (APP / name).read_text())}
+    assert writes == {"understanding_miss_answer"}
     assert "publish" not in "".join(p.read_text() for p in own if p.name != "understanding_grade.py")

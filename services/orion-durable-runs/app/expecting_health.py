@@ -1,0 +1,158 @@
+"""How Expecting is doing: the ``expecting`` part of ``GET /understanding/health``. Everything is counted from stored rows on each read.
+
+The figures are the design's own list, "How we will see what is wrong" (docs/superpowers/specs/2026-12-24-expecting-loop-design.md). None
+of them holds anything back: ``bad_signs`` says what to fix first. No claim, no topic and no guess is named here.
+
+A guess on a usual rate that rests on too few cases, or about something Orion can bring about, is left out of the scores."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
+
+from app.expecting_store import _all
+from orion.expecting.misses import records
+from orion.expecting.score import RECORD_LOST, THIN_USUAL_N, WORD_ODDS
+from orion.schemas.expecting import MissAnswer
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
+
+ENOUGH_RESULTS = 30
+USUAL_OFF_BY = 0.10
+EXPECTS_MIN = 0.5
+UNKNOWN_MAX = 0.10
+SHRUGGED_MAX = 0.9  # "bad luck" and "not answered" together
+ENOUGH_ANSWERS = 10
+
+GUESSES_SQL = """
+SELECT e.expectation_id, e.run_id, e.item_key, e.family, e.with_picture, e.root_claim_ids, e.word, e.usual, e.usual_n, e.stated, e.orion_can_cause,
+       e.placed_at, r.result, r.weight
+FROM mind_expectation e LEFT JOIN mind_expectation_result r USING (expectation_id) WHERE e.placed_at > %(since)s
+"""
+# Every guess of the claims that have one, over all time: a record has no window.
+RECORDS_SQL = """
+SELECT e.root_claim_ids, e.usual_n, r.weight FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
+WHERE e.with_picture AND cardinality(e.root_claim_ids) > 0
+"""
+CLAIMS_SQL = """
+SELECT count(*) AS claims, count(expects) AS with_expects FROM understanding_claim c
+JOIN understanding_version v USING (version_id) WHERE v.created_at > %(since)s AND v.elapsed_ms > 0
+"""
+STANDING_SQL = """
+SELECT DISTINCT claim_text FROM understanding_claim
+WHERE version_id = (SELECT version_id FROM understanding_version ORDER BY created_at DESC, version_id DESC LIMIT 1)
+"""
+TEXTS_SQL = "SELECT claim_id, claim_text FROM understanding_claim WHERE claim_id = ANY(%(ids)s)"
+ANSWERED_SQL = """
+SELECT answer, count(*) AS n, count(*) FILTER (WHERE answer = 'not_answered' AND shown_count = 2) AS closed_unanswered
+FROM understanding_miss_answer WHERE answered_at > %(since)s GROUP BY 1
+"""
+RUNS_SQL = """
+SELECT payload->'detail' AS detail FROM durable_resource_events
+WHERE event = 'run.completed' AND generated_at > %(since)s AND run_id LIKE %(like)s
+"""
+
+
+def _mean(values: Sequence[float]) -> Optional[float]:
+    return round(sum(values) / len(values), 4) if values else None
+
+
+def _share(part: int, whole: int) -> Optional[float]:
+    return round(part / whole, 3) if whole else None
+
+
+def _scores(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Mean weight for each result: above 0 is better than the usual rate. ``rows``: settled guesses, both sides."""
+    by_thing: dict[tuple[str, str], dict[bool, float]] = defaultdict(dict)
+    for r in rows:
+        by_thing[(r["run_id"], r["item_key"])][bool(r["with_picture"])] = float(r["weight"])
+    with_picture = [t[True] for t in by_thing.values() if True in t]
+    pairs = [t[True] - t[False] for t in by_thing.values() if len(t) == 2]
+    return {"results": len(with_picture), "against_usual": _mean(with_picture), "better_than_usual": sum(w > 0 for w in with_picture),
+            "pairs": len(pairs), "against_no_picture": _mean(pairs)}
+
+
+def _side(word: str) -> str:
+    return "more" if WORD_ODDS[word] > 1 else "less" if WORD_ODDS[word] < 1 else "as usual"
+
+
+def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any], answers: Sequence[Mapping[str, Any]],
+              runs: Sequence[Mapping[str, Any]], totals: Mapping[str, float], ended: Iterable[str]) -> dict[str, Any]:
+    """``totals``: root claim id -> its record. ``ended``: the roots whose words are not in the picture any more."""
+    shown = [g for g in guesses if g["with_picture"]]
+    known = [g for g in guesses if g["weight"] is not None]
+    fair = [g for g in known if g["usual_n"] >= THIN_USUAL_N]
+    usual: dict[str, dict[str, Any]] = {}
+    for kind in sorted({g["family"].split(":", 1)[0] for g in shown}):
+        rows = [g for g in shown if g["family"].split(":", 1)[0] == kind and g["weight"] is not None]
+        said, was = _mean([float(g["usual"]) for g in rows]), _mean([float(g["result"] == "happened") for g in rows])
+        usual[kind] = {"results": len(rows), "usual": said, "happened": was, "off_by": None if said is None else round(was - said, 3)}
+    settled = [g for g in shown if g["result"] is not None]
+    unknown = {side: {"unknown": sum(g["result"] == "unknown" for g in rows), "of": len(rows),
+                      "share": _share(sum(g["result"] == "unknown" for g in rows), len(rows))}
+               for side in ("more", "less") for rows in [[g for g in settled if _side(g["word"]) == side]]}
+    details = [d for r in runs if (d := (r["detail"] or {}).get("expecting"))]
+    total = Counter()
+    for d in details:
+        total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "contradicted", "contradicted_left", "placed", "compared")})
+    answered = {str(a["answer"]): int(a["n"]) for a in answers}
+    ended_totals = [totals[r] for r in ended if r in totals]
+    lines = [float(w) for r in runs if (w := (r["detail"] or {}).get("wake_line")) is not None]
+    out = {
+        "placed": len(shown), "open": len(shown) - len(settled), "settled": len(settled),
+        "runs": {"outcomes": dict(Counter(str(d.get("outcome")) for d in details)),
+                 "why_no_guess": dict(Counter(str(d["why"])[:80] for d in details if d.get("why") and d.get("outcome") != "placed").most_common(5)),
+                 **total},
+        "usual_rate_by_kind": usual,
+        "claims_that_expect": {"with_expects": int(claims["with_expects"]), "of": int(claims["claims"]),
+                               "share": _share(int(claims["with_expects"]), int(claims["claims"]))},
+        "score": _scores(g for g in fair if not g["orion_can_cause"]),
+        "score_orion_can_cause": _scores(g for g in fair if g["orion_can_cause"]),
+        "left_out_thin": sum(g["with_picture"] for g in known) - sum(g["with_picture"] for g in fair),
+        "word_against_its_reason": {"first_time": total["contradicted"], "after_asking_again": total["contradicted_left"]},
+        "misses": {"answers": {str(k): answered.get(str(k), 0) for k in get_args(MissAnswer)},
+                   "closed_unanswered": sum(int(a["closed_unanswered"]) for a in answers),
+                   "runs_started_by_a_miss": sum((r["detail"] or {}).get("trigger_kind") == "expectation_miss" for r in runs)},
+        "unknown": {**unknown, "all": _share(sum(g["result"] == "unknown" for g in settled), len(settled))},
+        "claims_ended": {"with_a_record": len(ended_totals), "below_zero": sum(t < 0 for t in ended_totals), "record_lost": sum(t <= RECORD_LOST for t in ended_totals)},
+        "wake_line": {"lowest": min(lines, default=None), "highest": max(lines, default=None)},
+    }
+    out["bad_signs"] = bad_signs(out)
+    return out
+
+
+def bad_signs(got: Mapping[str, Any]) -> list[str]:
+    """What the design says to fix first, in its own order."""
+    out = [f"{kind}: the usual rate is off by {100 * u['off_by']:+.0f} points over {u['results']} results. Fix the usual rate."
+           for kind, u in got["usual_rate_by_kind"].items() if u["results"] >= ENOUGH_RESULTS and abs(u["off_by"]) > USUAL_OFF_BY]
+    expects, score, answers = got["claims_that_expect"]["share"], got["score"], got["misses"]["answers"]
+    if expects is not None and expects < EXPECTS_MIN:
+        out.append("Under half of the claims say what they expect. Fix the picture prompt.")
+    if score["pairs"] >= ENOUGH_RESULTS and score["against_no_picture"] <= 0:
+        out.append("Guesses with the picture are not better than the same guesses without it. Look at what the claims say.")
+    if score["results"] >= ENOUGH_RESULTS and score["against_usual"] < 0:
+        out.append("Guesses do worse than the usual rate. Look at how the guess is asked, then at the four numbers.")
+    if got["word_against_its_reason"]["after_asking_again"]:
+        out.append("Some words still say the opposite of their reason after asking again. Look at how the guess is asked, then at the model.")
+    n = sum(answers.values())
+    if n >= ENOUGH_ANSWERS and (answers["bad_luck"] + answers["not_answered"]) / n >= SHRUGGED_MAX:
+        out.append("Nearly all misses end as bad luck or not answered. Fix the miss text.")
+    if got["settled"] >= ENOUGH_RESULTS and got["unknown"]["all"] > UNKNOWN_MAX:
+        out.append("Over 1 in 10 results are unknown. Fix the settler.")
+    return out
+
+
+async def expecting_report(pool: Any, *, days: int, now: datetime, on: bool) -> dict[str, Any]:
+    """Never raises: the picture's own health is shown without it, and the reason stands here."""
+    try:
+        since = {"since": now - timedelta(days=days)}
+        async with pool.connection() as conn:
+            guesses = await _all(conn, GUESSES_SQL, since)
+            [claims] = await _all(conn, CLAIMS_SQL, since)
+            answers = await _all(conn, ANSWERED_SQL, since)
+            runs = await _all(conn, RUNS_SQL, {**since, "like": UNDERSTANDING_RUN_PREFIX + "%"})
+            totals = records(await _all(conn, RECORDS_SQL))
+            standing = {r["claim_text"] for r in await _all(conn, STANDING_SQL)}
+            ended = [r["claim_id"] for r in await _all(conn, TEXTS_SQL, {"ids": sorted(totals)}) if r["claim_text"] not in standing]
+        return {"on": on, "days": days, **summarize(guesses=guesses, claims=claims, answers=answers, runs=runs, totals=totals, ended=ended)}
+    except Exception as exc:  # noqa: BLE001
+        return {"on": on, "days": days, "error": f"{type(exc).__name__}: {exc}"[:300]}

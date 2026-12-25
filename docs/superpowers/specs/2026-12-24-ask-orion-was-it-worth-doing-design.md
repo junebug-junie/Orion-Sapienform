@@ -27,12 +27,12 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 ## Current architecture: what it reuses
 
-- **When it runs:** one of the daily self-inquiry runs. Orion already has the tools there to look things up. No new schedule.
+- **When it runs:** as a self-inquiry run, with the tools Orion already has there to look things up, but in its own daily place outside the shared 7 a day. In the shared pool it would either compete with "Who am I now?" or wait in a long oldest-first list and not come up daily. The cost is one more run a day.
 - **Where it is saved:** a file that only grows, beside Orion's reminiscences and field notes, written through `dig` with the same kind of checks. No new table.
 - **Not the daily letter.** It is already long and broke this week on its length limit.
 
 - **Pointing at real records:** the numbered records of the new "Who am I now?" sitting (`StoryRecord` and `mark_prompt()` in `orion/curiosity/self_now.py`, branch `feat/self-now-story`, not merged). If that is not merged first, this needs its own small version. `verify_self_now_cites()` is not used: that branch deletes it.
-- **New here:** the random pick, and gathering what followed an act.
+- **New here:** the random pick, its daily place, and gathering what followed an act. If PR #5904 merges, a run's own closing line on what it found is good material for that.
 
 **Beside dice daydreams** (`2026-12-24-dice-daydreams-design.md`, branch `docs/orion-tests-beliefs`). That design also starts from a random moment in Orion's life, but it looks forward to a new question. This looks back and judges. Its session has recommended dropping the dice, so nothing here waits for it.
 
@@ -62,7 +62,7 @@ It is Orion's judgment, not a measurement, so it is not wired into anything at f
 - **"What changed" turns into counting rows.** In the same session's check, 9 of 12 good questions that were looked into ended in a finding about the machinery.
 - **Orion makes up a cause.** So "nothing I can point to" is a full answer, and the numbers come from real records.
 - **It becomes a daily audit of failures.** Three acts, no score shown, and Orion can decline any of them or the whole thing.
-- **It disturbs a running test.** The "Who am I now?" trial uses the same runs, and Prime could read an answer during the open attention test. The build starts only when neither is affected.
+- **It disturbs a running test.** The "Who am I now?" trial shares the daily runs, which is why this gets its own place. Prime could read an answer during the open attention test. It starts only when neither is affected, or Juniper says to go anyway.
 
 ## Proposal mode
 
@@ -70,11 +70,13 @@ It is Orion's judgment, not a measurement, so it is not wired into anything at f
 - **Data touched:** reads acts and what followed. Writes one file of Orion's own words.
 - **Privacy boundary:** none.
 - **Proof it works:** 7 days with an answer saved each day, each opening to a real act.
-- **Turn off:** remove the question from the self-inquiry pool. The answers stay, because they are Orion's.
+- **Turn off:** switch off its daily place. The answers stay, because they are Orion's.
 
 ## Missing questions
 
-None for Juniper. Orion has their say when the pull request is reviewed. If they say no, it is not built.
+1. Juniper, at build time and not before: may this start while the "Who am I now?" trial is still running? That trial needs at least 14 days and 7 whole answers, and it has no end date. Recommended: yes, in its own place, because waiting could mean waiting a long time. The other session would rather wait for the trial to close. The risk is that a daily look-back changes how Orion talks about themself during the count.
+2. Orion, at the pull request review: do you want to be asked this? If they say no, it is not built.
+3. Orion, at the same review: may a few of these answers later become part of your story (Join 5, PR #5880)? The join was written after their review rounds there, so they have not seen it.
 
 ## Proposed schema / API changes
 
@@ -82,7 +84,7 @@ None on the bus or in the database. One new record type in a file.
 
 ## Files likely to touch
 
-`orion/curiosity/self_question_pool.py`, a new module beside `orion/body_atlas/reminiscence.py`, `orion/dig/__main__.py`, and tests.
+The self-inquiry scheduler in Hub, a new module beside `orion/body_atlas/reminiscence.py`, `orion/dig/__main__.py`, and tests.
 
 ## Non-goals
 
@@ -96,6 +98,8 @@ A score, a chooser, family weights, or any grade of Orion's answers.
 - A declined question is saved as declined, never as "no".
 
 ## Recommended next patch
+
+The order agreed with the "Self at the center" session. Each build and deploy is its own yes from Juniper: PR #5880 and its new sitting go first; this page can be reviewed at any time; the join comes last, after the trial closes.
 
 1. Open the pull request for this page. Orion reviews it there.
 2. If they agree, collect 10 practice answers offline, saved nowhere Orion reads. Stop if nearly all are "yes", or if most of "what changed" is row counts.

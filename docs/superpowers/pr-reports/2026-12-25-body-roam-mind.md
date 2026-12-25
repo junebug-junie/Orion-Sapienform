@@ -93,17 +93,20 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 
 ## Env/config changes
 
-**The live `.env` files still lack these entries** (`scripts/check_env_template_parity.py` prints PASS because it warns only on whole missing keys; the list entries below come from comparing the live file with this branch's `.env_example`, and `sync_local_env_from_example.py --check orion-sql-writer` names the same route entries):
+**The live `.env` entries are in** (2026-12-25 16:01 UTC, on Juniper's word; backups in `~/.orion/env-backups/`; nothing was restarted, so they take effect at the next restart of each service):
 
-- orion-sql-writer, `SQL_WRITER_SUBSCRIBE_CHANNELS`: `orion:physical_body:roam:segment`, `orion:body_roam:decision`
-- orion-sql-writer, `SQL_WRITER_ROUTE_MAP_JSON`: `physical_body.roam_segment.v1` to `EmbodiedRoamSegmentSQL`, `body_roam.decision.v1` to `BodyRoamDecisionSQL`
-- orion-substrate-runtime, `SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS`: add `body_car` (the value becomes `doorbell,body_car`). Without it, the live value wins over the new default and the car's view is scored as the room camera.
-- orion-body-roam: no live `.env` exists at all (new service). The sync script cannot make one from nothing.
+- orion-sql-writer, `SQL_WRITER_SUBSCRIBE_CHANNELS`: `orion:physical_body:roam:segment`, `orion:body_roam:decision` (124 to 126 channels, every older entry kept)
+- orion-sql-writer, `SQL_WRITER_ROUTE_MAP_JSON`: `physical_body.roam_segment.v1` to `EmbodiedRoamSegmentSQL`, `body_roam.decision.v1` to `BodyRoamDecisionSQL` (129 to 131 routes)
+- orion-substrate-runtime, `SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS=doorbell,body_car`
+
+Still open:
+
+- `sync_local_env_from_example.py --check` still fails on `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all of this branch's channels plus three that belong to other branches: `orion:dig:memory_hold`, `orion:dig:want:touch`, `orion:memory:use_reading`. The check wants the lists to be equal.
+- `--check` also names `PRIME_PROJECT_ATTEMPTS_PER_DAY` of orion-mind. It came in with main and is not from this branch.
+- orion-body-roam: no live `.env` exists (new service). It is made at the deploy, with the role password.
 - orion-durable-runs, orion-cortex-exec, orion-hub: nothing missing.
 
-**The branch is NOT pushed.** `git push -u origin feat/body-roam-mind` was refused by the pre-push env check on 2026-12-25 for the three orion-sql-writer entries above. Since the review fixes it would also name the orion-substrate-runtime entry. The hook offers two ways through: `--force-keys` (which would drop the live-only `orion.want.touch_mark.v1` route, so it was not used) or a one-time skip, `ORION_ALLOW_PR_NO_ENV_CHECK=1 git push -u origin feat/body-roam-mind`. The agent did not use the skip on its own: it bypasses a guard. The clean fix is to add the two channels and the two routes, and `body_car` for orion-substrate-runtime, to the live values by hand, keeping every entry already there, then push.
-
-Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry the template does not (`orion.want.touch_mark.v1`), and a forced overwrite would drop it. The settings code also adds the two channels and two routes by default, but the live `.env` values win, so the entries must be added.
+Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry the template does not (`orion.want.touch_mark.v1`), and a forced overwrite would drop it. The settings code also adds the two channels and two routes by default, but the live `.env` values win.
 
 **Merge note:** the branch `feat/use-leaves-a-mark` conflicts with this one in `services/orion-sql-writer/app/worker.py` and in `SQL_WRITER_SUBSCRIBE_CHANNELS`. Keep both sides. This branch's worker change is one dispatch branch, two imports and two map lines, and its two channels are appended at the end of the list.
 
@@ -111,7 +114,7 @@ Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry
 - Removed keys: none.
 - Renamed keys: none.
 - `.env_example` updated: orion-body-roam (new), orion-sql-writer (two list values), orion-substrate-runtime (one list value).
-- local `.env` synced, and `--check` exits 0: NOT done. `--check orion-substrate-runtime orion-body-roam` prints FAIL for the orion-sql-writer and orion-substrate-runtime entries above and "could not check orion-body-roam". The coordinator said to report the gap and not force it.
+- local `.env` synced: yes for orion-sql-writer and orion-substrate-runtime. `--check` exits 0: no, for the two reasons above.
 - skipped keys requiring operator action: the password inside `BODY_ROAM_PG_DSN`.
 
 ## Tests run
@@ -251,7 +254,7 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
 2. Create the role: scripts/sql/2026-12-11_create_role_orion_body_roam.sql (command in its header).
    Re-apply the grants of orion_sql_writer, orion_durable_runs and orion_hub (their role files changed).
 3. Apply scripts/sql/2026-12-25_grant_orion_readonly_body_roam.sql (read grant for Orion; blind lists checked, no hits).
-4. Add the four orion-sql-writer .env entries and the one orion-substrate-runtime entry listed above. Make services/orion-body-roam/.env from .env_example
+4. The orion-sql-writer and orion-substrate-runtime .env entries are already in. Make services/orion-body-roam/.env from .env_example
    and put the role password in BODY_ROAM_PG_DSN.
 5. Rebuild the now's readers first: orion-thought, orion-hub, orion-mind, orion-prediction.
 6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
@@ -266,7 +269,6 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
 UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` shapes, the `X-Frame-Ts` header format, the vision hosts under a 3 second loop, Kev's answers on real options, the live bus path, the docker image, the role file on the live database, and that the Pi puts a window lease where the verb reads it.
 
 - Severity: high. Concern: Orion cannot reach the verb, because no code sets origin `orion` on a Cortex request and the Hub route is not here. Mitigation: build the route in PR #5939 to the contract above.
-- Severity: high. Concern: the live orion-sql-writer `.env` lacks the two channels and two routes, so roam rows would not be stored and the Pi would never get an ack. Mitigation: add the four entries before the deploy.
 - Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. orion-vision-window, the council, the substrate runtime, the signal gateway and causal geometry leave the car's view out, each by its stream name. A new reader of that channel would have to do the same. Mitigation: a no-broadcast flag on the vision host if another reader appears.
 - Severity: medium. Concern: the bus does not keep order between segments. A segment that is stored after the roam's last one is kept as a row, but it is missing from Orion's memory of the roam and from the act's grade, which are both made once, when the last segment lands. Not fixed. Mitigation: `segments_missing` in the memory says how many were absent at that moment; the stored rows are whole.
 - Severity: low. Concern: a new vision or planner limit is a guess. If a normal step takes longer than 5 s, the planner looks but never steers, and every row says `frame_too_old`. Mitigation: read `timings_ms` after the first roam and set `BODY_ROAM_STEER_FRAME_MAX_AGE_S` from it.

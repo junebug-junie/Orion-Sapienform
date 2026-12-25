@@ -29,7 +29,7 @@ ITEM_WORDS_MAX = 120
 # The ids the prediction service and the causal geometry use for the very thing a family is about. No entry: nothing measured can match.
 SAME_THING: dict[str, frozenset[str]] = {
     "juniper_message": frozenset({"world:juniper_messages"}),
-    "office_session": frozenset({"vision_events:person_presence@cam0", "world:vision:cam0:person_presence"}),
+    "office_session": frozenset({"vision_events:person_presence@cam0", "vision_events:person_presence@cam0~visit300s", "world:vision:cam0:person_presence"}),
 }
 FAMILY_WORDS = {
     "juniper_message": "when Juniper writes", "juniper_answered": "whether Juniper answers", "promise": "keeping a promise",

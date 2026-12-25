@@ -384,7 +384,8 @@ jobs:
   unit:
     name: durable-runs — graph resume + contracts
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # A full run takes 10 to 14.5 minutes. At 15, runs with every step green were cut off at the end.
+    timeout-minutes: 25
     # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
     permissions:
       contents: read

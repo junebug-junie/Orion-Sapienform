@@ -54,6 +54,7 @@ The reply reader (`orion/expecting/prompt.py`) and two counters in orion-durable
 - `services/orion-durable-runs/app/expecting_step.py`: the new count in the run's last event
 - `services/orion-durable-runs/app/expecting_health.py`: the new count, and which claims are counted
 - `orion/expecting/tests/test_prompt.py`, `services/orion-durable-runs/tests/test_expecting_postgres.py`, `services/orion-durable-runs/tests/test_expecting_end_to_end_postgres.py`: tests
+- `.github/workflows/orion-durable-runs-tests.yml`: the durable-runs test job may take 25 minutes, up from 15
 
 ## Schema / bus / API changes
 
@@ -74,7 +75,8 @@ On a throwaway Postgres 16, services/orion-durable-runs:
   tests/test_expecting_postgres.py test_expecting_health.py test_expecting_threads_postgres.py test_expecting_end_to_end_postgres.py: 36 passed
 ```
 
-The whole orion-durable-runs folder was not run here. CI runs its own set.
+The whole orion-durable-runs folder was not run here. CI ran it on `649edf8017`: 2396 passed, 1 skipped.
+That CI job passed every step, then was cut off at its 15 minute limit while closing down, so GitHub shows it as cancelled. Recent full runs take 9.5 to 14.4 minutes. The limit is now 25.
 
 ## Evals run
 

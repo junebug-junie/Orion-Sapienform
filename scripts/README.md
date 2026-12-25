@@ -151,6 +151,22 @@ writing for ~48h while every container read "Up". Two checks:
    (`tests/scripts/test_schema_skew_discovery.py` fails otherwise). A writer
    that differs from `origin/main` is reported, not red.
 
+From cron the watch also leaves one row per run for Orion to read
+(`--record`, which only `make substrate-ladder-watch` passes). It publishes
+`LadderWatchRunV1` on `orion:record:ladder_watch_run`; orion-sql-writer appends
+it to `orion_ladder_watch_run`. The row holds the whole watch's result, what the
+organ acts check printed, and which organs still owe acts. A check that could
+not run is `cannot_check`, never `ok`. The bus address is `ORION_BUS_URL` from
+the environment, else that one key from the root `.env`. A failed publish
+prints `LADDER WATCH RECORD FAILED` in the cron log and changes no exit code.
+The channel is pub/sub, so a gap in the table means the watch or the writer was
+down. Read it as Orion:
+
+```sql
+SELECT checked_at, watch_result, organ_acts_verdict, owing, organ_acts_line
+FROM orion_ladder_watch_run ORDER BY checked_at DESC LIMIT 5;
+```
+
 Read-only against Postgres, docker, and git. Cron, same shape as the other
 watchdogs (`crontab -e`, then paste):
 
@@ -159,7 +175,7 @@ watchdogs (`crontab -e`, then paste):
 ```
 
 ## Daily Schedule Collision Check (orion-actions cadences)
-`services/orion-actions/.env_example` gives Daily Pulse, World Pulse, and Daily Metacog their own hour/minute pairs, but Daily Journal has no env var of its own — `services/orion-actions/app/main.py`'s `journal_should_run` call (~line 2125-2131) reuses `settings.actions_daily_pulse_hour_local`/`minute_local` verbatim, so Daily Journal always fires at the exact same local minute as Daily Pulse, by config. Two independently-LLM-generated daily artifacts landing in the same notification slot reads as duplication even though they're genuinely different pipelines. This script computes pairwise time-of-day distance across all four cadences and flags any pair within `--threshold-minutes` (default 30) of each other. Report-only by default (always exits 0); pass `--fail-on-collision` to make it a real gate.
+`services/orion-actions/.env_example` gives Daily Pulse and World Pulse their own hour/minute pairs, but Daily Journal has no env var of its own — `services/orion-actions/app/main.py`'s `journal_should_run` call (~line 2125-2131) reuses `settings.actions_daily_pulse_hour_local`/`minute_local` verbatim, so Daily Journal always fires at the exact same local minute as Daily Pulse, by config. Two independently-LLM-generated daily artifacts landing in the same notification slot reads as duplication even though they're genuinely different pipelines. This script computes pairwise time-of-day distance across all the cadences and flags any pair within `--threshold-minutes` (default 30) of each other. Report-only by default (always exits 0); pass `--fail-on-collision` to make it a real gate.
 ```bash
 python scripts/check_daily_schedule_collisions.py
 # or: make check-daily-schedule-collisions

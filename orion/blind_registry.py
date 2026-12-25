@@ -83,7 +83,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
                                     "features_at_close.excluded_reason", "features_at_close.next_tick_salience",
                                     "features_at_close.observed_delta", "features_at_close.overlap",
                                     "features_at_close.terminal"),
-         "substrate_signal_control_cells": ("arm",)},
+         "substrate_signal_control_cells": ("arm",),
+         # Only an act that ran writes a row here, under its episode id.
+         "gpu_pool_orion_shed": ("dispatch_id",), "action_outcomes": ("action_id",)},
         {},
         "Shed GPU load, or hold back (issue #4039). A held-back act teaches nothing, so its surprise is 0 and its posterior is "
         "the old one; the next act's forecast then tells what the act before it was. Only acts that ran leave a loop outcome "

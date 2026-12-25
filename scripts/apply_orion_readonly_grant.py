@@ -324,6 +324,8 @@ def as_written_sql(text: str, whole_before: list[int] | None = None, record: str
     bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
     if re.search(r"\bWITH\s+HOLD\b|\bSET\s+CONSTRAINTS\b", body, re.I):
         return "", "it puts work off until after the last check (WITH HOLD, or SET CONSTRAINTS)"
+    if re.search(r"\bSECURITY\s+DEFINER\b", body, re.I):
+        return "", "it makes a function that reads with its owner's rights (SECURITY DEFINER), and the last check cannot see what it returns"
     if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
         return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
     return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that", record) + "COMMIT;\n", ""
@@ -407,6 +409,9 @@ def her_yes(rel: str) -> tuple[str, str]:
         return "the hook cannot see this file and sentence in the command that is running, so she was not asked about this run", ""
     return "", f"yes to the prompt: {ask}"
 
+
+#: The file was applied, and Orion may now read something blind. psql exits 1, 2 or 3 when it fails, so not one of those.
+OPEN_AFTER_COMMIT = 4
 
 GATE_LINE = re.compile(r"^(?P<at>\S+) .*?\bBLIND_GATE (?P<rest>\S.*)$")
 GATE_MAX_AGE_S = 2.5 * 3600
@@ -557,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
         _log_applied(rel, blob, how)
         if ask and (shown := _open_after(whole)) != "":
             print(f"APPLIED, AND ORION MAY NOW READ SOMETHING BLIND: {shown}. Tell Juniper now.", file=sys.stderr)
-            return 3
+            return OPEN_AFTER_COMMIT
     return proc.returncode
 
 

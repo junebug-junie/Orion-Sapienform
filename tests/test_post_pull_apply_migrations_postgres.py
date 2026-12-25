@@ -795,15 +795,17 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
                       r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
                       "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
             capfd.readouterr()
-            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind
+            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), blind
             assert "Her yes does not cover that" in capfd.readouterr().err, blind
         assert not reads("pp_probe_a") and not reads("temporal_self_event")
         for late in ("DECLARE c CURSOR WITH HOLD FOR SELECT public.pp_open();", "DO $$ BEGIN SET CONSTRAINTS ALL DEFERRED; END $$;"):
             assert apply(f"BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; {late}\nCOMMIT;\n", "--ask-juniper") == 1 and "after the last check" in capfd.readouterr().err, late
+        lends = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS $$ SELECT arm FROM public.pp_probe_a $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"
+        assert apply(lends, "--ask-juniper") == 1 and "SECURITY DEFINER" in capfd.readouterr().err
         # Work that got past all of that is found right after the commit.
         with monkeypatch.context() as m:
             m.setattr(door, "_undo_when", lambda *a: "")
-            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == 3
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == door.OPEN_AFTER_COMMIT == 4
             assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
         _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
         log.write_text("".join(log.read_text().splitlines(keepends=True)[:-1]))

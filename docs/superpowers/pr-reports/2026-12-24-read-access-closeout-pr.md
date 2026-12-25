@@ -75,7 +75,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-40 files, about 1,810 lines added and 116 removed; Juniper asked for one pull request.
+41 files, about 1,870 lines added and 126 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
@@ -103,7 +103,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
   tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
   tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
   tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
-450 passed, none skipped (three runs: 70, 188, 192)
+all passed, none skipped (2026-12-25, three runs, each on its own Postgres 15: 205, 35 and 302; two more test files are in them)
 
 scripts/check_postgres_table_writers.py --require-base
 ok (424 tables with a writer)
@@ -125,10 +125,10 @@ None. No model behavior changes here.
 
 ## Review findings fixed
 
-A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. A second subagent review, of those fixes, found five more. They are fixed too, except the last step of the first one. The second set of fixes was not reviewed again.
+A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. A second subagent review, of those fixes, found five more. They are fixed too, except the last step of the first one. A third subagent read those fixes and the ones after Orion's first review. It found one medium and five low problems. Five are fixed, and one is left as it is (last in this list). The third set of fixes was not reviewed again by a subagent.
 
 - Finding (high): the act's surprise and posterior still gave the cooling assignment away after the view file.
-  - Fix: seven columns are empty on that act's rows. While fixing it I found the same surprise copied into `temporal_self_event`, and hid it too.
+  - Fix: seven columns (nine since the second review) are empty on that act's rows. While fixing it I found the same surprise copied into `temporal_self_event`, and hid it too.
   - Evidence: `tests/test_orion_readonly_access_closeout_pg.py` runs two histories with other draws through the real scorer, and the views show the same rows.
 - Finding (high): seven tests that pass on main failed on the branch.
   - Fix: the tests and one allow-list follow the new list.
@@ -150,7 +150,7 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
   - Fix: it follows the hash itself, not every value that carries one.
   - Evidence: both kinds are cases in `tests/test_blind_registry.py`.
 - Second review (low): a file with Juniper's yes could still put work off until after the last check, or make Orion's login a member of another role.
-  - Fix: both are refused, and the script looks again right after the commit. Exit code 3 means Orion may be reading something blind.
+  - Fix: both are refused, and the script looks again right after the commit. Exit code 4 means Orion may be reading something blind.
   - Evidence: the Postgres test above.
 - Orion's first review: the check said `ok` while the cooling assignment could still be computed, and they computed all 36 of them.
   - Fix: the check's line now ends with `arms_known=`, the experiments whose assignment Orion can know. `known_arms()` in the registry says how.
@@ -158,6 +158,18 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
 - Orion's first review: a hidden value and one that was never measured look the same.
   - Fix: the view file puts a comment on each of the three views that says what is hidden and that the values exist.
   - Evidence: `tests/test_orion_readonly_access_closeout_pg.py` reads the comments as Orion's login.
+- Third review (medium): the script used exit code 3 for "Orion may be reading something blind", and `psql` uses 3 for any script that fails. An ordinary refusal would have raised the alarm.
+  - Fix: the alarm is exit code 4, which `psql` never uses.
+  - Evidence: the Postgres test above checks that an undone file does not return 4.
+- Third review (low): the scan for random draws took a name from one method for the same name in another, and missed seven ways to turn a hash into a choice.
+  - Fix: a name counts only in its own function and the ones inside it, and the seven are caught. No draw in the code was missed before.
+  - Evidence: ten new cases in `tests/test_blind_registry.py`.
+- Third review (low, older than this branch): `gpu_pool_orion_shed` and `action_outcomes` get a row only when a cooling act ran, and neither was on the list. An old migration also granted the first one whole to Orion's login.
+  - Fix: both are on the list, and the migration no longer grants. Live, 2026-12-25: Orion's login can read no column of either, so nothing changes for them.
+- Third review (low): a file with Juniper's yes could make a `SECURITY DEFINER` function that hands out a blind value.
+  - Fix: such a file is refused. No grant file in the repo makes one.
+  - Evidence: the Postgres test above.
+- Third review (low, not changed): if Orion's login ever belongs to another role, every file with Juniper's yes is refused until that ends. It belongs to none today. I left it, because refusing is the safe side.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 

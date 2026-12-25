@@ -293,9 +293,15 @@ those two member sets is 0.524.
 
 Each source moment carries its own `id_space`. Carried vs member-hash cannot be told from
 the `organ:` + 10 hex shape alone (`member_hash` equals `organ_id` when nothing was
-carried). A moment is `carried` only when its organ ids are the carried ids for that
-atlas; otherwise `member_hash`. The lens-level `id_space` is that value for a one-moment
-lens, or `mixed` when a time join spans both.
+carried). A moment is `carried` when the organ-id ledger had started by that moment's
+`taken_at`, and each multi-part organ id on the snapshot is an id the ledger had already
+assigned by that time. The check uses the ledger **as of that moment**, not today's latest
+ids. Matching today's ledger would mis-label 2026-12-18: "chat-history recall" was then
+`organ:d31dd0433c`, which the ledger held from 2026-11-25; today's ledger carries
+`organ:11040dada2` for the later member set. Both 12-18 and 12-25 are `carried`. A date
+cut alone is also wrong: 2026-11-15 and 2026-11-16 still churned some ids. Otherwise the
+moment is `member_hash`. The lens-level `id_space` is that value for a one-moment lens, or
+`mixed` when a time join spans both.
 
 The default scrubber starts at the first snapshot on or after 2026-11-15. Earlier
 snapshots stay readable as `member_hash`. A time join of two `member_hash` moments, or of

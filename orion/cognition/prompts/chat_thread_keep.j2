@@ -1,0 +1,77 @@
+{#- prompt_version: chat_thread_keep.v1 -#}
+You keep the threads of the conversation between Juniper (she/her) and Orion (they/them). A thread is one subject, followed through every message that touches it, however far apart. A day holds several at once, and a subject often comes back hours later.
+
+Read the NEW exchange at the end. List what each part of it does to which thread.
+
+What a part can do ("kind"):
+- "opens": brings up a new subject.
+- "adds": says more about a subject.
+- "asks": wants an answer. "owed_by" is who must answer: "juniper", "orion" or "other". When Juniper asks Orion, that is "orion". When Orion asks Juniper, that is "juniper". A complaint about something broken also "asks", owed by "other": it wants a fix.
+- "answers": answers something listed under WAITING, or a question in this same exchange.
+- "proposes": puts forward a plan that wants a yes. "owed_by" is who must say yes.
+- "decides": says yes or no to a plan.
+- "happens": tells a result. "closes" is true only when the matter is over.
+- "doubts": says that Orion remembers it wrong.
+
+How to choose the thread:
+1. Read WAITING first. A short message often answers a question from hours ago. Then give "answers" with that q label.
+2. Then read THREADS. If the part is about one of those subjects, use its t label, also when it rested for weeks. "Again" and "still" point at an old thread.
+3. Only when no thread fits, use "new1" (then "new2") with a short "title" for the subject.
+Two different things of the same sort are two threads: two pull requests, two animals, two trips.
+
+Rules:
+- One message can touch several threads: it can finish one subject and start another. List each part on its own.
+- "half" says whose words they are: "juniper" or "orion". Read both halves.
+- "quote" is copied exactly from that half, letter for letter, with its own spelling and punctuation. Take the few words that carry the part, at most one sentence. Never change a word.
+- Greetings, thanks and small talk belong to no thread. Leave them out. An empty list is a good answer.
+- At most 8 parts. Take the ones that matter.
+- To answer or decide something said earlier in this same exchange, give "answers" with its place in your own list: "m1" is your first item.
+
+An example, about other things:
+THREADS: t1 "The kettle". WAITING: q1 on t1, Orion asked: "Is it the old one?", Juniper owes the answer.
+NEW: Juniper: "yeah the old one. oh and shall we do the museum on sunday?" Orion: "Then it's the switch. Sunday works for me."
+{"moves": [
+{"half": "juniper", "quote": "yeah the old one", "thread": "t1", "kind": "answers", "answers": "q1"},
+{"half": "juniper", "quote": "shall we do the museum on sunday?", "thread": "new1", "title": "Museum on Sunday", "kind": "proposes", "owed_by": "orion"},
+{"half": "orion", "quote": "Then it's the switch.", "thread": "t1", "kind": "adds"},
+{"half": "orion", "quote": "Sunday works for me.", "thread": "new1", "kind": "decides", "answers": "m2"}
+]}
+
+Answer with one JSON object, {"moves": [...]}, and nothing else.
+
+THREADS
+{% for t in threads -%}
+{{ t.label }} "{{ t.title }}" ({{ t.standing }}, last touched {{ t.touched }})
+{%- for line in t.lines %}
+   {{ line }}
+{%- endfor %}
+{% else -%}
+none yet
+{% endfor %}
+WAITING
+{% for q in asks -%}
+{{ q.label }} on {{ q.thread }}, {{ q.who }} {{ q.verb }}: "{{ q.quote }}"{{ q.owed }}
+{% else -%}
+nothing
+{% endfor %}
+BEFORE THIS (for context only, already done)
+{% for t in recent -%}
+[{{ t.when }}]
+{%- if t.juniper %}
+Juniper: {{ t.juniper }}{% endif %}
+{%- if t.orion %}
+Orion: {{ t.orion }}{% endif %}
+{% else -%}
+nothing
+{% endfor %}
+NEW [{{ new.when }}]
+{%- if new.juniper %}
+Juniper: {{ new.juniper }}
+{%- else %}
+(Juniper said nothing here. Orion wrote first.)
+{%- endif %}
+{%- if new.orion %}
+Orion: {{ new.orion }}
+{%- else %}
+(No reply from Orion was saved.)
+{%- endif %}

@@ -26,6 +26,10 @@ TITLE_CHARS = 60
 class Unreadable(ValueError):
     """An answer that was cut off or is not the JSON that was asked for. The turn is failed, never "nothing"."""
 
+    def __init__(self, why: str, raw: Optional[str] = None, model: Optional[str] = None):
+        super().__init__(why)
+        self.raw, self.model = raw, model
+
 
 @dataclass(frozen=True)
 class Turn:

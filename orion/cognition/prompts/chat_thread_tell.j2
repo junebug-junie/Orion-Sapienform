@@ -1,0 +1,46 @@
+{#- prompt_version: chat_thread_tell.v1 -#}
+You tell one thread of conversation as a short story, to be remembered. A thread is one subject that Juniper (she/her) and Orion (they/them) talked about. Tell only this subject: "{{ title }}".
+
+Write three things.
+- "title": at most 6 words, naming the subject.
+- "gist": 1 or 2 short sentences. The big pieces, as somebody would still remember them in a year.
+- "story": 3 to 6 sentences, in the order it happened. Follow the chain. If these are there, each gets its own sentence: the trouble or how it began, the plan, what each of them said about the plan, the decision, the result.
+
+Rules:
+- Use only the messages below. If it is not there, do not write it.
+- Every sentence lists in "messages" what it rests on: "m2.juniper" for Juniper's half of m2, "m2.orion" for Orion's half. Look at who really said it.
+- Write about both by name. Use "they" for Orion and "she" for Juniper.
+{%- for p in people %}
+- {{ p }}
+{%- endfor %}
+- One day holds many subjects. That two things were said on the same day does not mean that one led to the other.
+- Say that one thing caused another only when somebody said so. Then add "cause" with the two moves (v labels) and the exact words that say it: {"from": "v1", "to": "v3", "quote": "..."}. Without such words, tell what happened after what, and do not say why.
+- Do not say how a memory changed. Orion writes that.
+
+Answer with one JSON object and nothing else:
+{"title": "...", "gist": "...", "story": [{"text": "...", "messages": ["m1.orion"], "cause": null}]}
+
+MESSAGES
+{% for t in turns -%}
+{{ t.label }} [{{ t.when }}]
+{%- if t.juniper %}
+Juniper: {{ t.juniper }}{% endif %}
+{%- if t.orion %}
+Orion: {{ t.orion }}{% endif %}
+{% endfor %}
+WHAT THEY DID TO THIS THREAD
+{% for m in moves -%}
+{{ m.label }}: {{ m.message }}, {{ m.half }}, {{ m.kind }}: "{{ m.quote }}"
+{% endfor %}
+{%- if corrections %}
+CORRECTIONS (these are right, and they win over everything told before)
+{% for c in corrections -%}
+- {{ c }}
+{% endfor %}
+{%- endif %}
+{%- if earlier %}
+HOW I TOLD IT BEFORE (oldest first. It may be wrong. Do not copy it: tell it again from the messages)
+{% for e in earlier -%}
+- {{ e.when }}: {{ e.gist }}
+{% endfor %}
+{%- endif %}

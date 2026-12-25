@@ -58,9 +58,12 @@ Findings of 7 days with a sentence: 120 of 310 connections, 14 of 14 gaps, 6 of 
 
 Run on a throwaway Postgres 16, importing this worktree:
 
-- orion-explorer service: 159 passed. The planted eval passes.
-- The shared rules, the explorer role, Understanding and its benchmark: 522 passed, 1 skipped (needs its own database variable).
-- orion-durable-runs, the whole suite: 2,178 passed, 3 skipped.
+- orion-explorer service: 164 passed. The planted eval passes.
+- The shared rules, the explorer role, Understanding and its benchmark: 526 passed, 1 skipped (needs its own database variable).
+- orion-durable-runs, the whole suite: 2,179 passed, 3 skipped.
+- The logged start of a pick's prompt, in orion-cortex-exec: 3 passed.
+
+These ran on 2026-12-25, after main was merged in. The static gates ran then too: 63 steps, 0 failed.
 
 The table-writer gate failed on this branch until 2026-12-25: the new reads were registered by file and it wants each statement by name. Fixed in the registry; an earlier version of this report said it passed.
 

@@ -69,6 +69,8 @@ docker run --rm --cpus 4 -v "$PWD":/repo:ro -v <dojo out>:/dojo -w /repo --entry
 
 Weights stay in `--out` and are never committed. `--publish <dojo>/models/transition.npz` also writes the numpy export (atomic replace). orion-prediction scores that file in its world-model shadow (see its README, "World-model shadow"): it stores the chance on every Zelda action bet and grades it against the served counts. It never chooses a move. `--keep 0.15` samples rows deterministically, so a multi-million-row dojo run trains in minutes.
 
+**Fast weights: tried offline, failed (2026-12-25).** `evals/fast_weight_replay.py` let the last layer keep learning after every move. In rooms it had never seen, the live counts (`action_beta_backoff`) still predicted better. Result and reasons: `docs/superpowers/specs/2026-12-25-zelda-fast-weights-design.md`.
+
 ## Status: untrained inference-capable scaffolding
 
 **This service does a real forward pass through real, randomly-initialized

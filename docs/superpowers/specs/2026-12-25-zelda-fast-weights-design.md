@@ -1,6 +1,6 @@
 # Zelda fast weights: can Orion's body keep learning in places it has never been?
 
-Date: 2026-12-25. Status: offline experiment, approved by Juniper 2026-12-25. Nothing live changes.
+Date: 2026-12-25. Status: **run, failed**. Offline experiment, approved by Juniper 2026-12-25. Nothing live changed.
 The pass marks below were committed before any model was scored.
 
 ## Arsonist summary
@@ -125,4 +125,69 @@ None.
 
 ## Recommended next patch
 
-Decided by the result. See "Results" once it is filled in.
+Give A a place name in dungeons (see "Results"). It is a small change to how the Hub names places, and it
+needs Juniper's yes because it changes the chances Orion is shown. Do not build fast weights for the body.
+
+## Results (run 2026-12-25)
+
+**FAIL. The counts we already run beat fast weights in new overworld rooms. In new dungeons they were ahead
+too, but the rooms are too few to be sure of the gap. Carrying fast weights into the next dungeon did not help.**
+
+Mean squared error on the first 10 tries in each new room, rooms weighted equally. Lower is better.
+
+| Arm | New overworld rooms (49 rooms, 80 runs) | New dungeons (11 rooms, 10 runs each) |
+|---|---|---|
+| **Counts, as served (the one to beat)** | **0.148** | **0.149** |
+| Counts with a place name in dungeons | 0.148 (the same thing there) | **0.112** |
+| Frozen network | 0.173 | 0.197 |
+| Frozen network, one running correction | 0.174 | 0.197 |
+| **Fast weights** | **0.177** | **0.195** |
+| Fast weights, shuffled results | 0.200 | 0.204 |
+
+- **Overworld:** fast weights are worse than the counts by 0.029 (95% range 0.016 to 0.044). They beat shuffled
+  results, so they do learn something real, but do not beat the frozen network.
+- **Dungeons:** fast weights beat none of the five arms. Behind the served counts by 0.047, 95% range from 0.207
+  behind to 0.052 ahead. Three retrained networks also failed (fast weights 0.178 to 0.192).
+- **Carry:** 0.258 carried against 0.257 fresh, in 8 second-quest rooms. No sign that learning in one dungeon
+  helped in the next.
+- **Live replay (exploratory, 3,971 bets, 40 sessions):** per bet, fast 0.025 against served 0.032. Per session,
+  fast 0.079 against served 0.075, and the 95% range of the difference includes zero. The per-bet lead comes
+  from a few long, easy sessions. This arm learned from stored outputs, not the network's own last layer.
+
+### Why the counts win (looked at afterwards, so exploratory)
+
+**They remember where Orion has been. The network cannot.** Its 22 inputs do not say which door this is, or
+whether the room beyond has been visited.
+
+- Take that memory from the counts and their overworld error rises from 0.148 to 0.188. Fast weights are then
+  level with them.
+- Give the counts' own chance to the fast layer as an extra input and it improves from 0.177 to 0.161. It
+  still loses to the counts alone.
+
+So the missing piece is what the learner can see, more than how fast it learns.
+
+### What it does show
+
+**A's missing dungeon place costs it.** Naming the place cut its dungeon error from 0.149 to 0.112 (improvement
+0.037, 95% range 0.012 to 0.067). This arm was planned, but this comparison was not one of the pass marks.
+Live, one name must not mix two dungeons: Retro reads every dungeon number as "unknown".
+
+### Limits
+
+- The first-quest dungeon gave only 3 rooms, where almost every move works. The rest were behind locked doors.
+  One second-quest room has 4 tries and moves the dungeon averages a lot.
+- One network size, one kind of update, last layer only. Another design could do better.
+- Only "move to another room" was scored.
+- Practice moves, not Orion's choices.
+- It says nothing direct about Prime. It does show the bar: plain counts are hard to beat when data is scarce.
+
+### To run it again
+
+```bash
+# dungeon practice, in the retro image; add --second-quest for the other dungeons
+python services/orion-retro/evals/zelda_dojo.py --core /opt/retro/core.so --rom /catalog/the-legend-of-zelda-prg1.nes \
+    --opening level1 --minutes 15 --seed 1001 --out <dungeon>/q1/r1
+# the comparison; needs torch and numpy
+python services/orion-world-model/evals/fast_weight_replay.py --overworld <dojo> --dungeon <dungeon> \
+    --published <dojo>/models/transition.npz --out <out>
+```

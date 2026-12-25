@@ -597,3 +597,28 @@ def test_routes_are_registered_and_the_cache_starts_with_the_hub():
     for line in ("app.include_router(embodiment_panel_router)", "app.include_router(body_roam_router)",
                  "await roam_panel_cache.start(bus)", "await roam_panel_cache.stop()"):
         assert line in main, line
+
+
+def test_the_button_sits_next_to_rest_mode_and_the_page_loads_the_panel():
+    import re
+
+    html = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
+    bar = html.split('id="operatorToolsBar"', 1)[1].split('id="runtimeDebugPanel"', 1)[0]
+    buttons = re.findall(r'<button[^>]*?id="([A-Za-z]+)"', bar, flags=re.S)
+    assert buttons[buttons.index("restModeOpenBtn") + 1] == "embodimentOpenBtn", buttons
+    assert ">Embodiment <span id=\"embodimentPill\"" in bar
+    ids = re.findall(r'\bid="(embodiment[A-Za-z]+)"', html)
+    assert sorted(ids) == sorted(set(ids)), "an embodiment id is used twice"
+    assert set(ids) == {"embodimentOpenBtn", "embodimentPill", "embodimentModalRoot", "embodimentModalBackdrop",
+                        "embodimentModalDialog", "embodimentModalTitle", "embodimentModalClose", "embodimentPanelBody"}
+    tag = '<script src="/static/js/embodiment-panel.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>'
+    assert html.count(tag) == 1
+    assert html.index(tag) < html.index('/static/js/app.js?v={{HUB_UI_ASSET_VERSION}}'), "app.js loads last"
+    panel_js = (HUB / "static" / "js" / "embodiment-panel.js").read_text(encoding="utf-8")
+    # Everything the script looks up by id is in the page, and it adds only its own style tag.
+    for wanted in re.findall(r"byId\('([A-Za-z]+)'\)", panel_js):
+        assert wanted == "embodimentPanelStyle" or html.count(f'id="{wanted}"') == 1, wanted
+    app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "new CustomEvent('orion-hub-chat-message'" in app_js and "CHAT_EVENT = 'orion-hub-chat-message'" in panel_js
+    assert "startTalking: () => startRecording()" in app_js and "stopTalking: () => stopRecording()" in app_js
+    assert "new WebSocket" not in panel_js, "the panel uses the Hub chat's socket, never its own"

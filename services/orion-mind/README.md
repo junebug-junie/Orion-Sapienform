@@ -411,6 +411,9 @@ for slack by design.
 - **What comes back** calls the loop. The act is closed. A real answer, "can not tell" too, goes to orion-durable-runs
   (`POST /prime/look-answer`) and becomes one experience of the camera organ (kind `camera_answer`). The next thought that reaches the model is
   shown it first, under WHAT YOU ASKED A CAMERA, with the time of the picture and an id it can cite.
+- **Read once.** An answer counts as read when the thought that showed it came to its end. A thought cut short by Juniper's turn leaves it for the next.
+- **Kept once.** What was seen is in the experience, and for 48 h in the Redis record. The act's note names the experience, and the trace of the
+  cortex run leaves the words out. "Can not tell" closes its act without a grade (`void:`), so an honest answer never counts against the camera.
 - **What does not come back.** No answer in time is `unknown`. No fresh picture, an empty answer or a full GPU pool is a failure. Prime is told, no
   experience is made, and nothing is asked again. After a restart an open look ends as `unknown`.
 - **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past

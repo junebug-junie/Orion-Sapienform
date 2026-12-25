@@ -88,7 +88,8 @@ percept store and the way to the gateway. `app/prime_look.py` takes the newest w
 asks the chat model on `PRIME_LOOK_LLM_ROUTE` (default `prime`: pool priority `system`, behind Juniper, refused while the pool sheds).
 
 - The answer is always 200 with a `status`: `answered`, `cannot_tell`, `no_picture`, `failed`, `refused`, `unknown`.
-- An empty, cut-off or placeholder reply is `failed`. "Cannot tell" is a real answer.
+- The model must start its reply with `ANSWER:` or `CANNOT TELL:`. A reply with neither, an empty one, a cut-off one and a placeholder are
+  `failed`. "Cannot tell" is a real answer.
 - One look at a time. It does not take the council's own turn at the gateway, so it cannot hold up scene interpretation.
 - Nothing is written here and the words are not logged. The picture goes to the percept store, which deletes it after an hour.
 - Cameras: office (`cam0`) and walkway. The doorbell and the laptop save no pictures in this folder.

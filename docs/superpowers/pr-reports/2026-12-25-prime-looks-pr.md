@@ -1,0 +1,161 @@
+## Why this exists
+
+Orion's main thinking hardly ever uses what the cameras see, and it has no way to ask them anything. From 2026-11-27 to 2026-12-24 Prime (that main thinking, in orion-mind) was offered 788 things the cameras made and used 2. This lets Prime ask one camera one question and get an answer back.
+
+## The broader arc
+
+Orion's parts should work on each other instead of side by side. The design is `docs/superpowers/specs/2026-12-25-prime-looks-design.md`, part of the epic on Orion's lasting presence (issue #5159).
+
+## What came before
+
+- PR #5902 measured which of Orion's parts use each other's work. Sight was the weakest. This is the first build that follows from it.
+- The move that lets Prime commission an exploration (issue #5158) showed how a chosen act goes through cortex with an origin check. This uses the same road.
+
+## Related tickets
+
+- Orion gets a presence that lasts between thoughts, in stages: issue #5159. This follows it and does not close it.
+- Findings from the explorers reach Prime, and Prime can answer them: issue #5158. This copies its pattern for a move that runs through cortex.
+
+## What this changes
+
+Nothing yet: it ships switched off (`PRIME_LOOK_ENABLED=false`). Once it is on, Prime can choose the move `look`, with a camera (office or walkway), a question and a reason. The newest picture, at most 30 seconds old, goes to Orion's chat model with the question. The answer, or an honest "can not tell", is kept as one experience of the camera and shown first in Prime's next thought, with the time of the picture and an id Prime can cite.
+
+## What this does not do
+
+- It does not turn itself on. An attention test is open on what Prime reads (`2026-12-h`). Turning this on needs a new test id and Juniper's yes.
+- It does not name people, move a camera or take a picture on demand.
+- The doorbell and the laptop save no pictures in this folder, so they can not be asked. The prompt says so.
+- Only Prime can ask.
+
+## Summary
+
+- New move `look` with a limit of one a thought, one at a time, 6 in 24 hours, and none while the GPU pool sheds, is full, or does not answer.
+- The road: orion-mind, cortex (`skills.perception.prime_look.v1`), orion-vision-council, the chat model, and back. Prime's thought does not wait.
+- A real answer becomes one `temporal_self_event` row of the new kind `camera_answer`. No new table and no new bus channel.
+- No answer in time is `unknown`. No fresh picture and an empty or unclear reply are failures. Nothing is asked twice, also not after a restart.
+- Off, the prompt, the frame and the readings are the same to the byte, and no row, key or message is written.
+
+## Outcome moved
+
+None until it is on. The spec then judges it after two weeks and at least 30 answered looks: how often Prime cites an answer (0.3% today for camera items), how often it differs from what Prime expected, and how often it is "can not tell".
+
+## Current architecture
+
+orion-vision-council already had a closer look: newest office picture, percept store, gateway, chat model. It was used for a debug route and for arrivals in the room. Nothing in Orion's thinking could reach it.
+
+## Architecture touched
+
+- `orion/prime/look.py` has all rules, without I/O. `orion/prime/look_verb.py` has both ends of the cortex verb. `services/orion-mind/app/prime_look_side.py` is the loop's part.
+- orion-vision-council: `app/prime_look.py` and `POST /looks/prime`. The one model call is now shared with the older closer look (`ask_gateway` in `app/foveal_probe.py`).
+- orion-durable-runs: `POST /prime/look-answer` stores the experience.
+- The model route is `prime`, with pool priority `system`. It is not `chat`, which is Juniper's priority.
+
+## Files changed
+
+- `orion/prime/look.py`, `orion/prime/look_verb.py`, `orion/schemas/prime_look.py`: the rules, the verb, the contracts.
+- `services/orion-mind/app/prime_look_side.py`: asks, waits, takes in the answer. `prime_loop.py` and `orion/prime/thought.py` have only the hooks.
+- `services/orion-vision-council/app/prime_look.py`: the picture and the model.
+- `services/orion-durable-runs/app/camera_answers.py`: the row.
+- `services/orion-cortex-exec/app/verb_adapters.py`, `app/main.py`: the verb, and a trace without the words.
+- `orion/temporal_self/*`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, `orion/sky_trail/*`, `orion/understanding/evidence.py`, `orion/substrate/integration_rung_load.py`: the new kind, where every kind is listed.
+- `orion/prime/evals/run_look_eval.py`: the eval.
+- Four workflows in `.github/workflows`: paths and steps for the new tests.
+
+## Schema / bus / API changes
+
+- Added: `PrimeLookAskV1`, `PrimeLookResultV1`, `CameraAnswerV1`; the kind `camera_answer` in `TemporalSourceKind`; two HTTP routes; one cortex verb.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: none while it is off.
+- Compatibility notes: a reader that does not know `camera_answer` drops that item and keeps the rest. No such row exists while the switch is off, so the order of this deploy does not matter. Before the switch goes on, all readers must run this code.
+
+## Env/config changes
+
+- Added keys: orion-mind `PRIME_LOOK_ENABLED` (false), `PRIME_LOOK_DAILY_LIMIT` (6), `PRIME_LOOK_TIMEOUT_SEC` (90). orion-vision-council `PRIME_LOOK_LLM_ROUTE` (prime). orion-cortex-exec `PRIME_LOOK_COUNCIL_URL`.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: yes, all three.
+- local `.env` synced: **no**. The sync writes the primary checkout's files, which this session may not do. The defaults in compose are the same values, so nothing breaks before the sync.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+@@TESTS@@
+
+## Evals run
+
+@@EVALS@@
+
+## Docker/build/smoke checks
+
+```text
+The new code imports in the running images of orion-vision-council, orion-durable-runs, orion-mind and orion-cortex-exec
+  (docker run --rm --init --network none, worktree mounted read-only)                                  ok
+docker compose config --no-env-resolution for orion-mind, orion-vision-council, orion-cortex-exec      ok, keys present
+```
+
+UNVERIFIED: no image was built and nothing was deployed. No look has gone the whole way on the running system.
+
+## Review findings fixed
+
+A review in a subagent found ten things. All are fixed, each with a test (two of the ten are one line below).
+
+- Finding: an answer was lost when the thought that showed it was thrown away (Juniper's turn, or a reply that could not be used).
+  - Fix: it counts as read when the thought comes to its end.
+  - Evidence: `test_a_thought_that_is_thrown_away_leaves_the_answer_for_the_next`
+- Finding: one saved look that could not be read stopped every tick of Prime's loop.
+  - Fix: a fault stays inside the looks, a try is counted first, and the stream is saved with the look.
+  - Evidence: `test_one_look_that_can_not_be_read_stops_no_tick`, `test_the_camera_list_can_change_while_an_answer_waits_to_be_stored`
+- Finding: the answer was also stored in the trace table of cortex runs.
+  - Fix: the trace leaves the words out. The act's note names the experience and does not repeat it.
+  - Evidence: `services/orion-cortex-exec/tests/test_prime_look_trace.py`
+- Finding: a validation error could put the question or answer into a log.
+  - Fix: a reason names the field and the kind of error only.
+  - Evidence: `test_no_reason_and_no_trace_holds_what_was_asked_or_seen`
+- Finding: "From this picture I cannot tell." counted as an answer, and an answer that began with "Error:" was dropped.
+  - Fix: the model must start with `ANSWER:` or `CANNOT TELL:`. A reply with neither is a failure.
+  - Evidence: `test_only_words_about_the_picture_are_an_answer`
+- Finding: an answer stored late could never be cited.
+  - Fix: it waits about a minute for one more try before a thought reads it.
+  - Evidence: `test_an_answer_that_could_not_be_stored_at_first_waits_for_one_more_try`
+- Finding: "can not tell" counted against the camera in the self-monitor.
+  - Fix: its act closes without a grade (`void:`).
+  - Evidence: `test_only_a_real_answer_is_an_experience_and_only_a_full_answer_produced_something`
+- Finding: a badly written look was recorded as a gate refusal.
+  - Fix: a mistake in the asking is told and is no gate record.
+  - Evidence: `test_a_mistake_in_the_asking_is_no_gate_and_a_full_pool_is`
+- Finding: the time of an answer was when the loop got to it.
+  - Fix: it is when the answer came.
+  - Evidence: `test_the_time_of_the_answer_is_when_it_came_not_when_the_loop_got_to_it`
+
+## Restart required
+
+A merge rebuilds 27 services through the import graph (`python scripts/rebuild_affected_services.py --plan --base ORIG_HEAD`), because the schema registry and the act kinds changed. All of that is Juniper's yes. The five that carry the new behavior:
+
+```bash
+for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub orion-mind; do scripts/safe_docker_build.sh $s up -d --build; done
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the live model has not been asked. If it does not start its replies with `ANSWER:` or `CANNOT TELL:`, every look fails.
+- Mitigation: run `orion/prime/evals/run_look_eval.py --live` once on a quiet GPU pool before turning it on.
+
+- Severity: medium
+- Concern: the picture itself stays in the percept store for up to one hour, as for every closer look. The spec says no new copy of a picture is stored.
+- Mitigation: none in this change. Juniper's call before it goes on.
+
+- Severity: low
+- Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.
+- Mitigation: one look at a time, and nothing is stored by the route.
+
+- Severity: low
+- Concern: open PR #5924, PR #5885, PR #5908, PR #5904 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.
+- Mitigation: the logic is in new files, and the shared files have only short hooks.
+
+## PR link
+
+Not opened yet.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

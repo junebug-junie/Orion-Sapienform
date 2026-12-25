@@ -1798,6 +1798,17 @@ def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> Non
         raise ValueError(f"verbatim_flag_missing:{verb_name}")
 
 
+# Verbs whose template holds nothing but ``metadata.commission_prompt`` (issue #5159, step 7b). Without it the model would be asked with the guardrail line
+# alone, and what it says could be read as an answer.
+METADATA_PROMPT_VERBS = frozenset({"investigate_thread", "review_finding"})
+
+
+def require_metadata_prompt(verb_name: Any, prompt: Any) -> None:
+    """Fail the hop before any gateway call when the caller's prompt did not arrive."""
+    if str(verb_name or "") in METADATA_PROMPT_VERBS and not str(prompt or "").strip():
+        raise ValueError(f"commission_prompt_missing:{verb_name}")
+
+
 def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
     """Caller already built the model messages. Do not wrap them in the verb template.
 
@@ -4565,6 +4576,7 @@ async def call_step_services(
                         len(memory_digest),
                     )
                 require_caller_messages_verbatim(step.verb_name, ctx)
+                require_metadata_prompt(step.verb_name, prompt)
                 if _caller_messages_verbatim(ctx):
                     messages_payload = _verbatim_caller_messages(ctx.get("messages"))
                 else:

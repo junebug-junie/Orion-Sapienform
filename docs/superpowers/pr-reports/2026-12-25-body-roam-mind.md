@@ -27,7 +27,7 @@ The body car arc: give Orion a real body they can move and learn from. The desig
 - When a roam ends, Orion gets one memory of it: how long, how much the motors ran, how often it got stuck, places new and known, things seen, how it ended.
 - Orion can start, stop or re-aim a roam with one verb, but only inside a window Juniper opened, and only once the Hub route in PR #5939 exists.
 - After each roam a small table is fitted: camera shift per second at each speed. The world model can be trained on roam data and refuses to save weights that do not beat a plain count.
-- Juniper can correct a label she gave a move. The newer label now wins.
+- Juniper can correct a label she gave a move. The label she gave last now wins, by the time she gave it, in whatever order the labels arrive.
 
 ## What this does not do
 
@@ -83,8 +83,13 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 - Added: tables `embodied_roam_segment`, `body_roam_decision`, `body_place`, `body_roam_motion_model`; Temporal Self kind `embodied_roam`; verb `skills.body.roam.v1`; act actor `body.roam`; magnitude rule `roam_magnitude`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: a newer `human_label` on the same move replaces the older one, with its `label_by`. Each label is also kept on its timeline entry.
+- Added field: `labelled_at` on `PhysicalBodyOutcomeV1` (when a label was given), the same text as on the car side (PR #5943).
+- Behavior changed: the `human_label` given last replaces an earlier one, with its `label_by`. Each label has its own timeline entry on the move. A label with no `labelled_at` (an older Pi) counts from the move's own time.
+- Behavior changed: the substrate runtime, the vision council and the causal geometry reader leave out the car's own view (stream `body_car`). The definition of `body_mind_coupling` says so and is re-locked.
+- Behavior changed: `skills.body.roam.v1` op stop no longer reads the Hub first. New `why_code`: `roam_not_heard`.
 - Compatibility notes: `embodied_roam` is additive on a forbid model. The now's readers must run the new code before orion-durable-runs emits the first event. Hub route contract for the verb, for PR #5939: `POST /api/body/roam` in `services/orion-hub/scripts/body_roam_routes.py`, body `{turn_id, op: start|stop|set_intent, intent?, why?, max_seconds?}`, extra keys refused; it finds the live turn, allows only Juniper's turn or a turn with origin `orion`, sends the verb with `metadata.utterance_origin` set to `juniper` or `orion`, and returns the verb's `skill_result`.
+- Compatibility of `labelled_at`: the outcome readers forbid unknown fields, so orion-sql-writer and orion-hub must run this build before the Pi sends its first timed label. The car side leaves the field out of every message that has no label time, so unlabelled moves are not affected. The note at the top of `orion/schemas/physical_body_roam.py` that `PhysicalBodyOutcomeV1` is not changed is now out of date; that shared file was not edited here.
+- Planner outcome words added inside the existing free-text `outcome` field: `intent_changed`, `frame_too_old`, `steer_unconfirmed`. The Hub panel (PR #5939) has no sentence for them yet and shows the raw word.
 
 ## Env/config changes
 
@@ -92,23 +97,49 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 
 - orion-sql-writer, `SQL_WRITER_SUBSCRIBE_CHANNELS`: `orion:physical_body:roam:segment`, `orion:body_roam:decision`
 - orion-sql-writer, `SQL_WRITER_ROUTE_MAP_JSON`: `physical_body.roam_segment.v1` to `EmbodiedRoamSegmentSQL`, `body_roam.decision.v1` to `BodyRoamDecisionSQL`
+- orion-substrate-runtime, `SUBSTRATE_PERCEPTION_LOG_ONLY_STREAM_IDS`: add `body_car` (the value becomes `doorbell,body_car`). Without it, the live value wins over the new default and the car's view is scored as the room camera.
 - orion-body-roam: no live `.env` exists at all (new service). The sync script cannot make one from nothing.
 - orion-durable-runs, orion-cortex-exec, orion-hub: nothing missing.
 
-**The branch is NOT pushed.** `git push -u origin feat/body-roam-mind` was refused by the pre-push env check on 2026-12-25 for exactly the three orion-sql-writer entries above. The hook offers two ways through: `--force-keys` (which would drop the live-only `orion.want.touch_mark.v1` route, so it was not used) or a one-time skip, `ORION_ALLOW_PR_NO_ENV_CHECK=1 git push -u origin feat/body-roam-mind`. The agent did not use the skip on its own: it bypasses a guard. The clean fix is to add the two channels and the two routes to the live value by hand, keeping every entry already there, then push.
+**The branch is NOT pushed.** `git push -u origin feat/body-roam-mind` was refused by the pre-push env check on 2026-12-25 for the three orion-sql-writer entries above. Since the review fixes it would also name the orion-substrate-runtime entry. The hook offers two ways through: `--force-keys` (which would drop the live-only `orion.want.touch_mark.v1` route, so it was not used) or a one-time skip, `ORION_ALLOW_PR_NO_ENV_CHECK=1 git push -u origin feat/body-roam-mind`. The agent did not use the skip on its own: it bypasses a guard. The clean fix is to add the two channels and the two routes, and `body_car` for orion-substrate-runtime, to the live values by hand, keeping every entry already there, then push.
 
 Do not use `--force-keys` on orion-sql-writer: the live route map holds an entry the template does not (`orion.want.touch_mark.v1`), and a forced overwrite would drop it. The settings code also adds the two channels and two routes by default, but the live `.env` values win, so the entries must be added.
 
 **Merge note:** the branch `feat/use-leaves-a-mark` conflicts with this one in `services/orion-sql-writer/app/worker.py` and in `SQL_WRITER_SUBSCRIBE_CHANNELS`. Keep both sides. This branch's worker change is one dispatch branch, two imports and two map lines, and its two channels are appended at the end of the list.
 
-- Added keys: all of `services/orion-body-roam/.env_example` (`BODY_ROAM_PG_DSN`, `BODY_ROAM_PLANNER_ENABLED=true`, `BODY_ROAM_LEARN_ON_ROAM_END=true`, `BODY_ROAM_PLAN_PERIOD_S`, `BODY_ROAM_STEER_TTL_S`, `BODY_ROAM_STATUS_MAX_AGE_S`, `BODY_ROAM_LEARN_DELAY_S`, `BODY_ROAM_PI_URL`, `BODY_ROAM_PI_TIMEOUT_S`, `BODY_ROAM_FRAME_MAX_AGE_MS`, `BODY_ROAM_PERCEPT_STORE_URL`, `BODY_ROAM_PERCEPT_STORE_TOKEN`, `BODY_ROAM_VISION_HOST_URL`, `BODY_ROAM_CAPTION_HOST_URL`, `BODY_ROAM_VISION_TIMEOUT_S`, `BODY_ROAM_CAPTION_TIMEOUT_S`, `BODY_ROAM_CAPTION_PROMPT`, `BODY_ROAM_DETECT_PROMPTS`, `BODY_ROAM_VISION_STREAM_ID`, `BODY_ROAM_KEV_URL`, `BODY_ROAM_KEV_MODEL`, `BODY_ROAM_KEV_TIMEOUT_S`, `BODY_ROAM_PLACE_DISTANCE_THRESHOLD`, `BODY_ROAM_BLOCKED_FREE`, `BODY_ROAM_SLOW_FREE`, `BODY_ROAM_FAST_FREE`, `BODY_ROAM_PORT`).
+- Added keys: all of `services/orion-body-roam/.env_example` (`BODY_ROAM_PG_DSN`, `BODY_ROAM_PLANNER_ENABLED=true`, `BODY_ROAM_LEARN_ON_ROAM_END=true`, `BODY_ROAM_PLAN_PERIOD_S`, `BODY_ROAM_STEER_TTL_S`, `BODY_ROAM_STATUS_MAX_AGE_S`, `BODY_ROAM_LEARN_DELAY_S`, `BODY_ROAM_PI_URL`, `BODY_ROAM_PI_TIMEOUT_S`, `BODY_ROAM_FRAME_MAX_AGE_MS`, `BODY_ROAM_STEER_FRAME_MAX_AGE_S`, `BODY_ROAM_PERCEPT_STORE_URL`, `BODY_ROAM_PERCEPT_STORE_TOKEN`, `BODY_ROAM_VISION_HOST_URL`, `BODY_ROAM_CAPTION_HOST_URL`, `BODY_ROAM_VISION_TIMEOUT_S`, `BODY_ROAM_CAPTION_TIMEOUT_S`, `BODY_ROAM_CAPTION_PROMPT`, `BODY_ROAM_DETECT_PROMPTS`, `BODY_ROAM_VISION_STREAM_ID`, `BODY_ROAM_KEV_URL`, `BODY_ROAM_KEV_MODEL`, `BODY_ROAM_KEV_TIMEOUT_S`, `BODY_ROAM_PLACE_DISTANCE_THRESHOLD`, `BODY_ROAM_BLOCKED_FREE`, `BODY_ROAM_SLOW_FREE`, `BODY_ROAM_FAST_FREE`, `BODY_ROAM_PORT`).
 - Removed keys: none.
 - Renamed keys: none.
-- `.env_example` updated: orion-body-roam (new), orion-sql-writer (two list values).
-- local `.env` synced, and `--check` exits 0: NOT done. `--check orion-sql-writer` exits 0 but prints the two missing route entries and "could not check orion-body-roam". The coordinator said to report the gap and not force it.
+- `.env_example` updated: orion-body-roam (new), orion-sql-writer (two list values), orion-substrate-runtime (one list value).
+- local `.env` synced, and `--check` exits 0: NOT done. `--check orion-substrate-runtime orion-body-roam` prints FAIL for the orion-sql-writer and orion-substrate-runtime entries above and "could not check orion-body-roam". The coordinator said to report the gap and not force it.
 - skipped keys requiring operator action: the password inside `BODY_ROAM_PG_DSN`.
 
 ## Tests run
+
+After the review fixes (2026-12-25):
+
+```text
+services/orion-body-roam/tests, on a throwaway Postgres                57 passed
+sql-writer: physical_body_persist, body_roam_persist, and the two
+  act integration files on a throwaway Postgres                       76 passed
+services/orion-sql-writer/tests, whole, no database                   1625 passed, 556 skipped
+durable-runs test_temporal_self_embodied_roam_source_postgres.py      2 passed
+services/orion-vision-council/tests, whole                            161 passed
+services/orion-world-model/tests (torch from a scratch folder)        81 passed
+cortex-exec test_skill_verbs + direct dispatch                        73 passed
+orion/embodiment, orion/dig/tests, orion/vision, contract and
+  one-caller pins, coupling definitions                               1226 passed, 3 skipped
+orion/temporal_self, sky_trail, grammar, understanding                1095 passed
+orion/substrate: integration rung load and measure, causal geometry
+  channels and links, whole-body producer; orion/metrics              88 passed
+orion/substrate/tests, whole                                          NOT FINISHED: stopped at 900 s. CI runs it.
+services/orion-substrate-runtime/tests (one file left out: it
+  cannot be imported on this host)                                    671 passed, 15 failed, 9 errors
+  The same 15 and 9 fail on the commit before the review fixes, where 669 passed.
+static gates: every run step but the Hub npm one                      65 of 65 green
+```
+
+Before the review:
 
 ```text
 orion/embodiment/roam/tests + test_embodied_roam_source.py            50 passed
@@ -153,9 +184,35 @@ docker build of services/orion-body-roam: NOT run. UNVERIFIED.
 
 ## Review findings fixed
 
-- Finding: the code review skill has not been run on this branch (the orchestrator runs it).
-  - Fix: none yet.
-  - Evidence: none.
+Each fix below has a test that was seen to fail with the fix taken out.
+
+- Finding: the frame's age was checked only at the start, so a slow caption, a slow Kev or a hung place save still steered from an old frame.
+  - Fix: the age is checked again just before the steer, against `BODY_ROAM_STEER_FRAME_MAX_AGE_S` (5 s, UNVERIFIED value). Too old: `reflex_only`, `frame_too_old`, no steer, and the age as `frame_age` in `timings_ms`. The age is that of the older of the picture and the floor reading, both on the Pi's clock. No stage is waited for longer than that limit. A place save gets 1 s, one save runs at a time, and its statement stops after 2 s. A bus publish gets 2 s: a steer the bus did not confirm is stored as `steer_unconfirmed` and not claimed.
+  - Evidence: `test_a_frame_that_grew_old_while_a_model_worked_is_not_steered_from`, `test_a_picture_older_than_the_floor_reading_counts_as_old`, `test_a_place_save_that_hangs_does_not_hold_the_steer`, `test_a_stage_that_never_answers_ends_as_that_stages_failure`, `test_a_steer_the_bus_does_not_confirm_is_not_claimed`, `test_a_save_that_hangs_does_not_collect_threads`.
+- Finding: the planner read the intent when the row was written, so a new intent mid-step was stored beside a choice made for the old one.
+  - Fix: the step keeps the intent it began with. When it changed before the steer: `reflex_only`, `intent_changed`, no steer.
+  - Evidence: `test_an_intent_changed_during_the_step_sends_no_steer_and_the_row_keeps_the_old_intent`.
+- Finding: the substrate runtime would score the car's view as the room camera.
+  - Fix: `body_car` joins the log-only streams (default, compose, `.env_example`). That list also named the street cameras, so a driving car would have made a dark street read as calm: `body_car` is taken out there. The live `.env` still needs the entry, see above.
+  - Evidence: `test_the_body_cars_view_feeds_no_node_by_default`, `test_a_car_frame_does_not_make_the_street_visible`.
+- Finding: the vision council spent model calls on the car's windows and could write events for them, and causal geometry counted any such event as something in the world.
+  - Fix: the council drops `body_car` windows before the model. The causal geometry query leaves the stream out.
+  - Evidence: `test_only_house_cameras_reach_the_model`, `test_the_body_cars_view_is_not_a_world_channel`.
+- Finding: `embodied_roam` was in no list of the weekly integration measure, so the first stored roam would have made the week "could not measure".
+  - Fix: placed in `ADDED_LATER` (`orion/substrate/integration_rung_load.py`). The frozen parts and their hash do not change. This report said a new hash was needed; that was wrong.
+  - Evidence: `test_every_kind_orion_can_have_is_placed`, `test_a_stored_roam_does_not_stop_the_weekly_measure`.
+- Finding: the Pi writes -1 for "no fresh frame" and "shift not measured", and both were read as 0.
+  - Fix: both are "not known" now. The act grade, the speed table and the mean free floor leave them out of the sum and of the seconds. The trainer skips such samples. A roam with under 3 s of measured shift closes void (`shift_not_measured`), never as a 0.
+  - Evidence: `test_minus_one_is_not_known_and_never_zero`, `test_the_speed_table_leaves_unmeasured_shift_out_of_the_sum_and_the_seconds`, `test_a_shift_the_pi_did_not_measure_is_not_a_shift_of_zero`, `test_the_free_floor_mean_leaves_out_samples_with_no_fresh_frame`, `test_a_sample_with_no_measured_shift_or_no_fresh_frame_is_no_training_row`.
+- Finding: every label of a move carries the move's own time, so a late replay of an older label could win. The comment said it could not.
+  - Fix: labels are compared by `labelled_at`, one timeline entry each, and the comment is corrected.
+  - Evidence: `test_the_label_given_last_wins_whatever_order_the_labels_arrive_in` (all 24 orders, each replayed), `test_a_label_from_an_older_pi_with_no_time_works_and_loses_to_a_timed_one`.
+- Finding: Orion's stop was refused when the Hub could not read the body.
+  - Fix: a stop does not ask the Hub. It takes the roam's id from the car's own status stream. The contract refuses a stop with no roam id, and the Pi would book such a message as Juniper's stop, so with a silent car nothing is sent and the answer says the car may still be roaming (`roam_not_heard`).
+  - Evidence: `test_stop_goes_out_whatever_the_hub_knows`, `test_a_stop_with_a_silent_car_does_not_say_no_roam_is_running`.
+- Finding: the place store tried the database once, at start.
+  - Fix: tried again after 5 s, then twice as long each time, up to 5 minutes. When it answers, stored places are read and the ones made meanwhile are saved.
+  - Evidence: `tests/test_place_store_retry.py`.
 
 ## Restart required
 
@@ -166,10 +223,12 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
 2. Create the role: scripts/sql/2026-12-11_create_role_orion_body_roam.sql (command in its header).
    Re-apply the grants of orion_sql_writer, orion_durable_runs and orion_hub (their role files changed).
 3. Apply scripts/sql/2026-12-25_grant_orion_readonly_body_roam.sql (read grant for Orion; blind lists checked, no hits).
-4. Add the four orion-sql-writer .env entries listed above. Make services/orion-body-roam/.env from .env_example
+4. Add the four orion-sql-writer .env entries and the one orion-substrate-runtime entry listed above. Make services/orion-body-roam/.env from .env_example
    and put the role password in BODY_ROAM_PG_DSN.
 5. Rebuild the now's readers first: orion-thought, orion-hub, orion-mind, orion-prediction.
-6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs.
+6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
+   orion-vision-council and orion-field-digester, so the car's view is left out before the first roam.
+   orion-sql-writer and orion-hub must be on this build before the Pi sends a timed label.
 7. Start orion-body-roam on athena.
 8. The car side (PR #5943) and the Hub route (PR #5939) deploy on their own.
 ```
@@ -180,11 +239,12 @@ UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` sh
 
 - Severity: high. Concern: Orion cannot reach the verb, because no code sets origin `orion` on a Cortex request and the Hub route is not here. Mitigation: build the route in PR #5939 to the contract above.
 - Severity: high. Concern: the live orion-sql-writer `.env` lacks the two channels and two routes, so roam rows would not be stored and the Pi would never get an ack. Mitigation: add the four entries before the deploy.
-- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`, where the window, council and substrate readers may take the car's view for the office camera. Tasks are tagged `stream_id=body_car`, but what those readers do with it is unknown. Mitigation: add a filter on that stream id in those readers, or a no-broadcast flag on the vision host, before the first long roam.
-- Severity: medium. Concern: `orion/substrate/integration_rung.py` refuses a kind nobody decided about, and its list is frozen by a hash. `embodied_roam` is not on it, so the weekly integration measure may fail once a roam is stored. Mitigation: a dated revision of that design adding `embodied_roam` to the left-out list ("too rare") with the new hash, before the first roam.
+- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. The substrate runtime, the council and causal geometry leave the car's view out. orion-vision-window does not: it still makes windows, scene inventories and person sightings for stream `body_car`. Mitigation: skip that stream at the window's intake, or add a no-broadcast flag on the vision host, before the first long roam.
+- Severity: medium. Concern: the bus does not keep order between segments. A segment that is stored after the roam's last one is kept as a row, but it is missing from Orion's memory of the roam and from the act's grade, which are both made once, when the last segment lands. Not fixed. Mitigation: `segments_missing` in the memory says how many were absent at that moment; the stored rows are whole.
+- Severity: low. Concern: a new vision or planner limit is a guess. If a normal step takes longer than 5 s, the planner looks but never steers, and every row says `frame_too_old`. Mitigation: read `timings_ms` after the first roam and set `BODY_ROAM_STEER_FRAME_MAX_AGE_S` from it.
 - Severity: medium. Concern: every threshold is hand-set (place distance 0.25, blocked 0.15, slow 0.35, fast 0.8, moved at 2 px of shift per driven second), and camera shift is unlabelled (issue #4744, issue #4970). Mitigation: after the first ten roams, read the fitted table and the decision rows and set them from data.
-- Severity: medium. Concern: a roam whose last segment never arrives leaves no experience, and its act closes as "no row" only at the horizon. A segment stored after the last one is not in the event. Mitigation: have the Pi send the last segment from its outbox on restart; add a reader pass for roams with no end after an hour.
-- Severity: low. Concern: a label re-sent with the same time and a different word replaces the first, so an old replay with that exact time could flip it back. Mitigation: have the car side stamp each label with its own time.
+- Severity: medium. Concern: a roam whose last segment never arrives leaves no experience, and its act closes as "no row" only at the horizon. Mitigation: have the Pi send the last segment from its outbox on restart; add a reader pass for roams with no end after an hour.
+- Severity: low. Concern: labels from an older Pi carry no time. Between two of those on one move, going back to the earlier word looks like a replay and is ignored. Mitigation: the car side in PR #5943 stamps each label.
 - Severity: low. Concern: `psycopg2` is not in the world-model image, and the trained car weights are served by nothing. Mitigation: run the trainer with `--segments-json`, and wire the weights only after the gate has passed on real roams.
 - Severity: low. Concern: no physical stop latch on a car that now drives itself (issue #4449). Mitigation: Juniper's hardware decision.
 

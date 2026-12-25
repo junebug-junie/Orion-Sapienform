@@ -81,6 +81,7 @@ later sends chat and email. The dig's only input check was that the clipped prom
 - `orion/dig/paint.py`: `USAGE`, `_OPTION_RE`, `_stray_flag()`, and two early returns in `cmd_paint`
 - `orion/dig/tests/test_paint.py`: refusals, help, and words that must still paint, through the real parser
 - `orion/dig/README.md`: the `paint` row
+- `config/orion_readonly_open_columns.txt`: one line that turns the static gate green again (see Risks)
 - `docs/superpowers/pr-reports/2026-12-25-paint-flag-not-a-picture-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -148,6 +149,9 @@ All of this reads as `orion_readonly`.
 - Grouped short options such as `-hv` still paint. The dig has none, and refusing them would refuse `-ish`.
 - `want ... --because`, `body move ... --why` and similar keep every word after that flag, so a `--dig` typed at
   the end lands in the reason. The act itself is still the one that was asked for.
+- This PR also lists `self_concept_history.withdrawn_at` and `withdrawn_reason` in
+  `config/orion_readonly_open_columns.txt`. PR #5941 added the columns without that, so the static gate is red on `main`.
+  Several open branches carry the same line. The columns say Orion took an answer back, and tell no experiment arm.
 - The deploy-time sandbox sync failed once, at 2026-12-25 19:01:42 UTC (`result=skipped_no_workspace`). The
   cause is not known. The 30-minute sync does not depend on it.
 

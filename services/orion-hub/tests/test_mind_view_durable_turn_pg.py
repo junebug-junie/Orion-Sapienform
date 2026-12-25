@@ -1,0 +1,97 @@
+"""A chat turn that a durable run answered is one exchange in the Mind view, through the REAL SQL of the routes.
+
+Seen live 2026-12-25: the words and the storage are under the message's id, and the work is under the run's id
+(harness_turn_trace.chat_correlation_id names the message). The replay read only the first and showed step 10 alone.
+
+Runs only when ``ORION_TEST_PG_URI`` points at a throwaway database. It works in a schema of its own and drops it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+HUB_ROOT = Path(__file__).resolve().parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from scripts import mind_view_routes as mr  # noqa: E402
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+DDL = (
+    "CREATE TABLE temporal_self_event (event_id text, source_kind text, correlation_id text, occurred_at timestamptz, label text, verdict text, payload_json jsonb)",
+    "CREATE TABLE bus_tract (correlation_id text, segment_started_at timestamptz, ended_at timestamptz, steps jsonb, step_count int, truncated bool, closed_by text, calls jsonb, gpu jsonb)",
+    "CREATE TABLE chat_history_log (correlation_id text, prompt text, response text, created_at timestamptz)",
+    "CREATE TABLE harness_turn_trace (correlation_id text, chat_correlation_id text, created_at timestamp)",
+)
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    if not PG:
+        pytest.skip("ORION_TEST_PG_URI not set (throwaway Postgres only)")
+    from sqlalchemy import create_engine, text
+
+    engine, schema = create_engine(PG), "mind_durable_" + uuid.uuid4().hex[:8]
+    with engine.connect() as conn:
+        def run(sql, params=None, *_a):
+            got = conn.execute(text(sql), params or {})
+            return [dict(r) for r in got.mappings()] if got.returns_rows else []
+
+        def path(corr, ago, lasts, steps, tokens):
+            run("INSERT INTO bus_tract VALUES (:c, now() - make_interval(secs => :a), now() - make_interval(secs => :b), CAST(:s AS jsonb), :n, false, 'idle', CAST(:k AS jsonb), '[]')",
+                {"c": corr, "a": ago, "b": ago - lasts, "n": len(steps), "k": json.dumps([{"holder": "orion-mind", "prompt_tokens": tokens}]),
+                 "s": json.dumps([{"offset_ms": o, "organ": "orion-hub", "channel": c} for o, c in steps])})
+
+        def row(kind, corr, ago):
+            run("INSERT INTO temporal_self_event VALUES (:e, :k, :c, now() - make_interval(secs => :a), :k, NULL, '{}')",
+                {"e": uuid.uuid4().hex, "k": kind, "c": corr, "a": ago})
+
+        for sql in (f"CREATE SCHEMA {schema}", f"SET search_path TO {schema}", *DDL):
+            run(sql)
+        path("turn", 1000, 2, [(0, "orion:thought:request")], 1)
+        path("run-1", 999, 300, [(0, "orion:harness:run:step"), (300000, "orion:harness:run:step")], 10)
+        path("run-2", 600, 200, [(0, "orion:harness:run:step"), (200000, "orion:harness:run:result")], 100)
+        path("turn", 401, 9, [(9000, "orion:harness:verdict:artifact")], 0)
+        path("other", 700, 5, [(0, "orion:harness:run:step")], 5)
+        row("chat_turn", "turn", 400)
+        row("attention_row", "run-1", 990)
+        row("attention_row", "other", 700)
+        run("INSERT INTO chat_history_log VALUES ('turn', 'hello', 'hi', now())")
+        run("INSERT INTO harness_turn_trace VALUES ('run-1', 'turn', now() - interval '1 minute'), ('run-2', 'turn', now()), ('other', NULL, now())")
+        monkeypatch.setattr(mr, "_rows", run)
+        app = FastAPI()
+        app.include_router(mr.router)
+        yield TestClient(app)
+        conn.rollback()  # the schema was never committed
+    engine.dispose()
+
+
+@pytest.mark.parametrize("asked", ["turn", "run-1", "run-2"])
+def test_a_replay_holds_the_turn_and_every_run_that_answered_it(client, asked):
+    got = client.get(f"/api/mind-view/replay/{asked}").json()
+    assert (got["correlation_id"], got["runs"], got["chat"]["prompt"]) == ("turn", ["run-1", "run-2"], "hello")
+    assert set(got["lit"]) == {"t3", "t6", "t8", "t10"} and got["counts"]["stored"] == 6
+    assert got["work"]["tokens"] == 111 and [e["kind"] for e in got["events"]] == ["attention_row", "chat_turn"]
+    assert [b.get("hole") or b["target"] for b in got["beats"]] == ["t3", "t6", "pause", "t6", "t10", "t8"]
+
+
+def test_the_list_shows_one_exchange_with_the_steps_of_all_its_ids(client):
+    got = {e["corr"]: e for e in client.get("/api/mind-view/exchanges").json()["exchanges"]}
+    assert set(got) == {"turn", "other"}
+    assert (got["turn"]["lane"], got["turn"]["steps"], got["turn"]["rows"], round(got["turn"]["seconds"])) == ("chat", 6, 2, 608)
+    assert (got["other"]["lane"], got["other"]["steps"]) == ("background", 1)
+    assert [e["steps"] for e in client.get("/api/mind-view/exchanges?lane=chat").json()["exchanges"]] == [6]
+
+
+def test_an_exchange_of_one_id_is_as_it_was(client):
+    got = client.get("/api/mind-view/replay/other").json()
+    assert (got["correlation_id"], got["runs"], got["counts"]["stored"]) == ("other", [], 1)

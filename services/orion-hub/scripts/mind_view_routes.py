@@ -434,6 +434,28 @@ def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping
     return sorted(by_id.values(), key=lambda i: -i["t"])
 
 
+def _runs_of(turns: list[str]) -> dict[str, str]:
+    """run id -> chat turn. A message that a durable run answered keeps its own id for the words and the storage, and
+    each attempt at the answer works under an id of its own. The two are one exchange."""
+    return {str(r["run"]): str(r["turn"]) for r in _rows(
+        """
+        SELECT correlation_id AS run, chat_correlation_id AS turn FROM harness_turn_trace
+        WHERE chat_correlation_id = ANY(:turns) ORDER BY created_at
+        """, {"turns": turns})} if turns else {}
+
+
+def _join_paths(paths: Iterable[Mapping[str, Any]], turn_of: Mapping[str, str]) -> dict[str, dict[str, Any]]:
+    """The stored paths of an exchange as one: a turn's own and those of the runs that answered it."""
+    out: dict[str, dict[str, Any]] = {}
+    for p in paths:
+        corr = str(p["correlation_id"])
+        corr, had = turn_of.get(corr, corr), out.get(turn_of.get(corr, corr))
+        out[corr] = {"steps": int(p["steps"]) + (had["steps"] if had else 0), "cut": bool(p["cut"]) or bool(had and had["cut"]),
+                     "began": min(float(p["began"]), had["began"]) if had else float(p["began"]),
+                     "ended": max(float(p["ended"]), had["ended"]) if had else float(p["ended"])}
+    return out
+
+
 @router.get("/exchanges")
 def exchanges(
     lane: str = Query(default="all", pattern="^(all|chat|background)$"),
@@ -448,9 +470,10 @@ def exchanges(
     began = time.monotonic()
     ids = _rows(
         """
-        SELECT correlation_id AS corr, extract(epoch FROM max(occurred_at)) AS last FROM temporal_self_event
-        WHERE occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
-          AND correlation_id IS NOT NULL AND source_kind = ANY(:kinds)
+        SELECT coalesce(h.chat_correlation_id, e.correlation_id) AS corr, extract(epoch FROM max(e.occurred_at)) AS last
+        FROM temporal_self_event e LEFT JOIN harness_turn_trace h ON h.correlation_id = e.correlation_id
+        WHERE e.occurred_at > now() - make_interval(hours => :hours) AND e.occurred_at <= now()
+          AND e.correlation_id IS NOT NULL AND e.source_kind = ANY(:kinds)
         GROUP BY 1 ORDER BY 2 DESC LIMIT :cap
         """, {"hours": hours, "kinds": kinds, "cap": SCAN_MAX_IDS + 1})
     out: list[dict[str, Any]] = []
@@ -460,21 +483,22 @@ def exchanges(
     while seen < min(len(ids), SCAN_MAX_IDS) and followable < limit and time.monotonic() - began < SCAN_SEC:
         chunk = [str(r["corr"]) for r in ids[seen:min(seen + SCAN_CHUNK, SCAN_MAX_IDS)]]
         seen += len(chunk)
+        turn_of = _runs_of(chunk)
         # Every row of those ids, so an exchange keeps its true lane and trouble.
-        events = _rows(
+        events = [{**e, "correlation_id": turn_of.get(str(e["correlation_id"]), e["correlation_id"])} for e in _rows(
             """
             SELECT correlation_id, source_kind, occurred_at, label, verdict, payload_json FROM temporal_self_event
             WHERE correlation_id = ANY(:ids) AND occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
             ORDER BY occurred_at DESC
-            """, {"hours": hours, "ids": chunk})
+            """, {"hours": hours, "ids": [*chunk, *turn_of]})]
         want = {i["corr"] for i in shape_exchanges(events, {}, part_of)
                 if (lane == "all" or i["lane"] == lane) and (not trouble or i["trouble"])}
-        paths = {str(r["correlation_id"]): r for r in _rows(
+        paths = _join_paths(_rows(
             """
             SELECT correlation_id, sum(step_count) AS steps, bool_or(truncated) AS cut,
                    extract(epoch FROM min(segment_started_at)) AS began, extract(epoch FROM max(ended_at)) AS ended
             FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
-            """, {"ids": sorted(want)})} if want else {}
+            """, {"ids": sorted(want) + [run for run, turn in turn_of.items() if turn in want]}), turn_of) if want else {}
         for item in shape_exchanges([e for e in events if str(e["correlation_id"]) in want], paths, part_of):
             if followable == limit:
                 dropped = True
@@ -529,27 +553,33 @@ def replay(correlation_id: str) -> dict[str, Any]:
         if not found:
             raise HTTPException(404, "no such row")
         if not found[0]["correlation_id"]:
-            return {"correlation_id": None, "events": [], "beats": [], "chat": None, "work": None, "order_note": ORDER_NOTE,
+            return {"correlation_id": None, "runs": [], "events": [], "beats": [], "chat": None, "work": None, "order_note": ORDER_NOTE,
                     "label": _label(found[0]), "why_no_path": f"no id: this {found[0]['source_kind']} row carries none",
                     "near": _near(found[0]["occurred_at"])}
         corr = str(found[0]["correlation_id"])
+    turn = _rows("SELECT chat_correlation_id AS turn FROM harness_turn_trace WHERE correlation_id = :c "
+                 "AND chat_correlation_id IS NOT NULL", {"c": corr})
+    if turn:  # the id of a run that answered a chat message: the exchange is the message
+        corr = str(turn[0]["turn"])
+    runs = list(_runs_of([corr]))
+    ids = [corr, *runs]
     segments = _rows(
         """
         SELECT extract(epoch FROM segment_started_at) AS start, extract(epoch FROM ended_at) AS "end", steps, step_count,
                truncated, closed_by, calls, gpu
-        FROM bus_tract WHERE correlation_id = :c ORDER BY segment_started_at LIMIT 100
-        """, {"c": corr})
+        FROM bus_tract WHERE correlation_id = ANY(:ids) ORDER BY segment_started_at LIMIT 100
+        """, {"ids": ids})
     for s in segments:
         s["steps"] = _json(s.get("steps"), [])
     events = [{"t": sky._epoch(r["occurred_at"]), "kind": r["source_kind"], "label": _label(r), "ref": f"experience:{r['event_id']}"}
               for r in _rows(
         """
         SELECT event_id, source_kind, occurred_at, label, verdict, payload_json FROM temporal_self_event
-        WHERE correlation_id = :c ORDER BY occurred_at LIMIT 40
-        """, {"c": corr})]
+        WHERE correlation_id = ANY(:ids) ORDER BY occurred_at LIMIT 40
+        """, {"ids": ids})]
     if not segments and not events:
         raise HTTPException(404, "no row has this id")
-    out: dict[str, Any] = {"correlation_id": corr, "order_note": ORDER_NOTE, "events": events, "why_no_path": None,
+    out: dict[str, Any] = {"correlation_id": corr, "runs": runs, "order_note": ORDER_NOTE, "events": events, "why_no_path": None,
                            "chat": None, "work": _work(segments)}
     if not segments:
         fresh = events and time.time() - (events[-1]["t"] or 0) < 300

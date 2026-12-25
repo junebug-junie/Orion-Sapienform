@@ -267,6 +267,7 @@ function onBeat(i) {
 function replayPanel() {
   const d = replay.d, out = [];
   out.push(el('p', 'mono muted', replay.id), el('p', null, (replay.lane === 'chat' ? 'A chat turn' : 'Background work') + ' at ' + when(d.began) + ', over ' + core.span(d.ended - d.began) + '.'));
+  if (d.runs.length) out.push(el('p', 'muted', 'The answer was worked out under ' + (d.runs.length > 1 ? d.runs.length + ' other ids' : 'another id') + '. Its steps, rows and cost are included.'), el('p', 'mono muted', d.runs.join(' ')));
   if (d.counts.missing) out.push(el('div', 'flag red', d.counts.missing + ' steps of this path happened and were not stored. The red bands show where.'));
   out.push(el('p', 'muted', core.countText(d.counts) + ' ' + core.DARK));
   if (d.chat) { out.push(el('h3', null, 'The words')); if (d.chat.prompt) out.push(el('div', 'words', d.chat.prompt)); if (d.chat.response) out.push(el('div', 'words', d.chat.response)); }

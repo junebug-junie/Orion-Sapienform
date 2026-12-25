@@ -87,16 +87,18 @@ Both entries were kept each time.
 pytest orion/prime/tests/test_prime_look.py orion/prime/tests/test_prime_reads.py      130 passed
 services/orion-mind:            pytest tests/test_prime_look_loop.py                    36 passed
 services/orion-vision-council:  pytest tests                                           182 passed
-services/orion-durable-runs:    pytest tests (real Postgres)                          2178 passed, 1 skipped
+services/orion-durable-runs:    pytest tests (real Postgres)                          2214 passed, 1 skipped
 services/orion-cortex-exec:     pytest tests/test_skill_verbs.py -k prime_look           1 passed
 services/orion-cortex-exec:     pytest tests/test_prime_look_trace.py                    1 passed
-services/orion-mind:            pytest tests                                            908 passed, 1 failed
-    The failing test wants the real bus address, which the runner had blanked. Without that setting its file passes (4 passed).
+services/orion-mind:            pytest tests                                            913 passed, 2 failed
+    The two failures come from this runner, which switches the bus off. Without that setting their files pass (15 passed).
 
 Breaking the code on purpose: 13 of 13 breaks of the review fixes make a test fail, and so does putting the words back in the trace.
 Off means off: the prompt, frame and readings (12319 texts) have the same hash as before this change.
 
-Every workflow whose paths this change touches was run here step by step, on throwaway Postgres and FalkorDB.
+Every workflow whose paths this change touches was run here step by step, on throwaway Postgres and FalkorDB. The static gates and the
+workflows for Prime, durable runs, temporal self, understanding, dig, vision council, cortex-exec, self-monitor, self-state, explorer, letters,
+held turns and the integration test ran again after the last merge. The others ran on this branch with main at 919d93ef83.
 All pass, but for these:
   orion-prediction tests   853 passed, 4 failed. The same 4 fail on plain origin/main here (forecast maths packages).
   orion-prediction evals   3 of 6 fail or stop: causal calibration, heat per watt, cabinet replay (same missing or unpinned packages).

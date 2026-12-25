@@ -20,7 +20,7 @@ No broader arc found for the deploy rule. I searched `docs/superpowers/specs/` f
 
 - A pull that changes the channel list now rebuilds and restarts the graph writer. New reply channels are folded from their first message after that.
 - The cleanup script refuses to run when an entry it would delete is damaged. Before, it crashed FalkorDB.
-- Mesh-guardian now raises an alert when the graph holds a damaged entry. On 2026-12-24 nothing did, and Juniper found the blank page herself.
+- Mesh-guardian now raises an alert when the graph holds a damaged entry. An ordinary entry without properties does not alert. On 2026-12-24 nothing did, and Juniper found the blank page herself.
 
 ## What this does not do
 
@@ -73,7 +73,7 @@ tests/scripts/test_rebuild_affected_services.py            115 passed
 tests/scripts/test_rebuild_services_from_git_diff.py       101 passed
 services/orion-bus-mirror/tests                            112 passed, 32 skipped (async plugin missing here; run before the review fixes)
 services/.../test_stale_channel_node_cleanup.py              9 passed (after the review fixes)
-services/orion-mesh-guardian tests + evals  137 passed, 27 skipped (async tests, run in CI)
+services/orion-mesh-guardian tests + evals  165 passed (async tests included)
 With the old service_rebuild_paths.yaml: the 2 catalog tests fail.
 ```
 
@@ -88,6 +88,11 @@ Planner, channels.yaml only, on athena: orion-bus-mirror
 Cleanup dry run, damaged graph: DAMAGED edge 118016 ... REFUSED -- nothing deleted
 Cleanup dry run, live graph: stale candidates: 0
 Damaged-edge query: damaged graph 1, live graph 0
+The guardian's check on a copy of the live data, on 4.18.11 and on 4.24.1:
+  damaged graph: alert. orion_recall (32,999 ordinary empty edges): no alert. live bus graph: no alert
+Damaged edge, DETACH DELETE of its node: crashes 4.18.11 and 4.24.1
+Ordinary empty edge, SET and DELETE: fine on both
+Every other graph in the copy: no damaged edge
 ```
 
 The rebuild after a real pull is UNVERIFIED until a pull changes the channel list.
@@ -107,6 +112,12 @@ The rebuild after a real pull is UNVERIFIED until a pull changes the channel lis
   - Fix: it checks the query's shape, and the damaged node sits in the second batch.
   - Evidence: 8 passed.
 
+- Finding (Orion, round 3): an edge without properties is ordinary in other graphs, so "empty" is not "damaged".
+  - Fix: the alert fires only when reading the edge's properties fails, which is what broke the Inner Sky.
+  - Evidence: the copy runs above, and a test.
+- Finding (Orion, round 3): the alert named only FalkorDB 4.18, and PR #5915 moves to 4.24.1.
+  - Fix: both texts name both versions. The refusal stays, because the script's delete still crashes 4.24.1.
+
 ## Restart required
 
 The pull after the merge rebuilds `orion-bus-mirror` and `orion-mesh-guardian`, because this changes files in their folders. It needs Juniper's yes.
@@ -119,6 +130,12 @@ The pull after the merge rebuilds `orion-bus-mirror` and `orion-mesh-guardian`, 
 - Severity: low
 - Concern: `orion-bus-observer` runs an image from 2026-10-07 with the channel list of that day, so its count of undeclared channels can be too high. It belongs to the bus core stack, which a pull must not restart, so it is not listed as a reader.
 - Mitigation: none here. It catches up at its next planned rebuild.
+- Severity: low
+- Concern: no guardian card closes by itself after a repair. A lasting problem makes a new card every 6 hours.
+- Mitigation: none here. The hourly log line says `damaged_edges: 0` after a repair.
+- Severity: low
+- Concern: a guardian restart sets the failed-scan count back to 0, which delays that alert by up to 3 minutes.
+- Mitigation: none needed. The guardian does not restart itself, and a FalkorDB that keeps restarting has its own alert.
 - Issues opened: issue #5896. Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

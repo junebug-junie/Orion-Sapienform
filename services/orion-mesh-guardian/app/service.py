@@ -527,6 +527,10 @@ class MeshGuardianService:
             )
             _header, rows, _stats = result
             by_type = {str(name): int(n) for name, n in rows}
+            if by_type and not await self._reading_empty_edges_fails(graph):
+                # An ordinary edge without properties is harmless; orion_recall holds 33,000 of them.
+                self._damage_scan_failures = 0
+                return [], {"damaged_edges": 0, "empty_edges": sum(by_type.values())}
         except Exception as exc:
             self._damage_scan_failures += 1
             error = type(exc).__name__
@@ -534,6 +538,21 @@ class MeshGuardianService:
             return damage_unwatched_alert(graph, self._damage_scan_failures, error), f"error:{error}"
         self._damage_scan_failures = 0
         return damaged_edge_alert(graph, by_type), {"damaged_edges": sum(by_type.values())}
+
+    async def _reading_empty_edges_fails(self, graph: str) -> bool:
+        """What tells damage from an ordinary empty edge: reading any property of a damaged one fails
+        the query, where an ordinary one gives null."""
+        import redis.exceptions
+
+        try:
+            await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY", graph, "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN count(e.count)"
+            )
+        except redis.exceptions.ResponseError as exc:
+            if "undefined attribute" not in str(exc):
+                raise
+            return True
+        return False
 
     async def _check_falkordb(self, now: float) -> tuple[list[StabilityAlert], object]:
         self._connect_falkordb()

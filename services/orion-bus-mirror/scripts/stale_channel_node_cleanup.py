@@ -31,10 +31,12 @@ Safe by construction: never deletes a node whose name already survives
 normalization unchanged (real catalog entries, or currently-relevant
 wildcard nodes themselves are always no-ops under normalize_channel_name).
 
-Refuses to delete while any edge on a candidate node has no properties. FalkorDB
-crashes on DELETE (and on SET) of such an edge: on 2026-12-24 this script took
-the whole server down that way and every graph lost about two minutes of
-writes. The only repair seen to work is to rebuild the graph without that edge
+Refuses to delete while any edge on a candidate node has no properties. The
+DETACH DELETE below crashes FalkorDB on a damaged edge, on 4.18.11 and on 4.24.1
+(tested on copies, 2026-12-25), so an upgrade does not make this safe. On
+2026-12-24 this script took the whole server down that way and every graph lost
+about two minutes of writes. An ordinary edge without properties deletes fine,
+but the mirror never writes one, so this refuses on those too. The only repair seen to work is to rebuild the graph without that edge
 and swap the names.
 
 Usage (dry run is the default -- nothing is deleted without --execute):
@@ -120,7 +122,7 @@ def _fetch_channel_rows(client: RedisGraphQueryClient, *, page_size: int = 5000)
 def _fetch_damaged_edges(client: RedisGraphQueryClient, channel_names: list[str], *, batch_size: int) -> list[dict]:
     """Edges with no properties on the nodes about to be deleted, in either
     direction, since DETACH DELETE removes both. The mirror always writes some
-    properties, so an empty edge is damaged. Reading keys() is safe; reading a
+    properties, so an empty edge here is suspect. Reading keys() is safe; reading a
     property of one fails the query, and deleting it crashes FalkorDB."""
     out: list[dict] = []
     for i in range(0, len(channel_names), batch_size):

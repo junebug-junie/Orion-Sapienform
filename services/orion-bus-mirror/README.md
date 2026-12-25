@@ -94,7 +94,8 @@ changes `channels.yaml` rebuilds this service (`scripts/service_rebuild_paths.ya
 `orion_data_readers`). This only affects
 *new* writes. `scripts/stale_channel_node_cleanup.py` deletes the per-request nodes left from
 before a channel was in the catalog (dry run by default). It refuses while an edge on one of
-those nodes has no properties: deleting such an edge crashed FalkorDB on 2026-12-24.
+those nodes has no properties: deleting such an edge crashed FalkorDB on 2026-12-24, and the same
+delete still crashes 4.24.1.
 
 **What this deliberately does NOT build** (honesty over completeness):
 - **No `CONSUMES` edge.** A passive wiretap only ever observes publishes — it cannot

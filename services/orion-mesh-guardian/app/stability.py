@@ -341,8 +341,8 @@ def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[Stabil
 
 
 def damaged_edge_alert(graph: str, by_type: dict[str, int]) -> list[StabilityAlert]:
-    """An edge with no properties. The bus mirror always writes some, so it is damage: any read
-    of its properties fails the whole query (2026-12-24: Inner Sky lost every service)."""
+    """An edge with no properties whose properties cannot be read: any read of them fails the whole
+    query (2026-12-24: Inner Sky lost every service). The caller has ruled out ordinary empty edges."""
     damaged_edges = sum(by_type.values())
     if damaged_edges <= 0:
         return []
@@ -354,9 +354,9 @@ def damaged_edge_alert(graph: str, by_type: dict[str, int]) -> list[StabilityAle
             kind="graph_damaged_edge",
             severity="error",
             message=(
-                f"Graph {graph} has {damaged_edges} edge(s) with no properties ({kinds}). Reads that touch one "
-                f"fail, and the Inner Sky shows no services. Do not delete or edit the edge: that "
-                f"crashes FalkorDB 4.18. Rebuild the graph without it and swap the names."
+                f"Graph {graph} has {damaged_edges} damaged edge(s) ({kinds}). Reads that touch one "
+                f"fail, and the Inner Sky shows no services. Do not delete the edge or its nodes: that can "
+                f"crash FalkorDB, on 4.18.11 and on 4.24.1. Rebuild the graph without it and swap the names."
             ),
             context={"damaged_edges": damaged_edges, "by_type": by_type},
         )

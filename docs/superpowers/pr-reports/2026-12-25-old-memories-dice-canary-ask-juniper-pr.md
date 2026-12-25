@@ -1,6 +1,6 @@
 ## Why this exists
 
-In quiet stretches Orion writes questions to follow up. Most were about counts and machinery, and some that only Juniper could answer ended as "unknown" after a search of tables. This gives the turns to the questions that were good, and lets Orion ask her.
+In quiet stretches Orion writes questions to follow up. Most were about counts and machinery, and some that only Juniper could answer ended as "unknown" after a search of tables. This adds a new kind of question that starts from real moments, stops one memory from being used again and again, and lets Orion ask her.
 
 ## The broader arc
 
@@ -8,7 +8,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## What came before
 
-- PR #5840 made Orion's lost bets come back as questions to look into. This changes which questions get the few daily turns.
+- PR #5840 made Orion's lost bets come back as questions to look into. Those keep their turn here.
 - PR #5842 keeps the words of a topic raised in chat. Here a chat moment can be one of the cards.
 - PR #5871 keeps Juniper's chat words out of what Orion writes on GitHub. This change keeps her answers in the database and out of every log line.
 
@@ -18,7 +18,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## What this changes
 
-- Old memories get the daily turns first. One newest memory is no longer used again and again.
+- One newest memory is no longer used again and again: it rests for 3 days.
 - For 14 days, one turn a day comes from three real moments dealt by code. Orion picks one, or none. Then it stops by itself.
 - A run that began from one of these questions may leave one question for Juniper. She sees it in Hub under "Orion wants to know", with why it matters and what Orion found. She can answer or pass.
 - Orion sees her exact words once, at the start of a later run. A pass is shown as a pass, and no answer as no answer.
@@ -26,6 +26,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## What this does not do
 
+- It does not put old memories first. An earlier version did, because one reader found the other kinds never worth following. Juniper read 10 past questions, mixed and unlabeled, and disagreed on 5, so that part was taken out. All kinds still take turns.
 - No more daydreams, runs or model calls than today. The one dice call a day thinks first, so it takes about 40 seconds. At most one card a day.
 - It does not prove the dice are good. About 14 questions will show only a big difference. Juniper judges them after 14 days.
 - It does not reach anyone but Juniper.
@@ -34,7 +35,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## Summary
 
-- `turn_order`: while a question can still be sent today, old memories, then the others. The dice are dealt before that when their one daily turn is due.
+- The dice are dealt before the usual turn-taking when their one daily turn is due. The picker itself is as before, and an old memory that was the newest half of a question rests 3 days.
 - `reverie_dice.py`: the deck, the hand, the 14-day end and the 30-day rest of a moment.
 - `TurnOutcome` gains `known_by`, `ask_juniper`, `ask_why`, `ask_found`, for runs from a daydream only.
 - `curiosity_ask_juniper.py` in Hub: one card, the answer back, and a question that could not be asked is kept with the reason.
@@ -42,7 +43,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 
 ## Outcome moved
 
-A replay of the last 30 days of real quiet stretches (213 of them, times and ids only) through the new rules: 82 sent, of them 68 old memories and 14 dice over 13.2 days. Never more than 3 sent or 1 dice in 24 hours. No newest memory used twice within 3 days. Before, 39 of the 70 sent were other kinds. The replay assumes every daydream gives a usable question, so it checks the rules and not the yield.
+A replay of the last 30 days of real quiet stretches (213 of them, times and ids only) through the new rules: 82 sent, of them 14 dice over 13.2 days, and 9 to 13 from each of the other six kinds. Never more than 3 sent or 1 dice in 24 hours. No newest memory used twice within 3 days. Before, one memory was used 10 times. The replay assumes every daydream gives a usable question, so it checks the rules and not the yield.
 
 ## Current architecture
 
@@ -79,7 +80,7 @@ The reverie worker (orion-thought), the prompt it uses (rendered in orion-cortex
 ## Tests run
 
 ```text
-services/orion-thought: pytest tests evals            744 passed, 32 skipped
+services/orion-thought: pytest tests evals            742 passed, 32 skipped
 services/orion-hub: pytest tests -k "ask or curiosity or focus"   1120 passed, 34 skipped
 orion/curiosity orion/reverie, no-personal-terms, role SQL        676 passed
 node --test static/js/vision-asks.test.js             44 passed
@@ -90,8 +91,8 @@ Postgres tests ran on a throwaway server, the reverie reads as a role with only 
 
 ```text
 python evals/reverie_turns_replay.py <last 30 days>
-dice on:  213 stretches, sent 68 far_memory + 14 dice, most in 24 h: 3 (dice 1), repeats within 3 days: 0
-dice off: 213 stretches, sent 82 far_memory, most in 24 h: 3, repeats within 3 days: 0
+dice on:  213 stretches, 82 sent: 14 dice, 9 to 13 of each other kind, most in 24 h: 3 (dice 1), repeats within 3 days: 0
+dice off: 213 stretches, 82 sent: 12 to 15 of each kind, most in 24 h: 3, repeats within 3 days: 0
 Trial hands, one model on both seats (qwen3.8-flash-next), questions read by hand, nothing blind:
   agent seat, no thinking, nudge optional    mostly look-ups for a missing detail
   agent seat, no thinking, nudge as angle    moods and claims the card did not show

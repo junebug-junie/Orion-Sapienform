@@ -5,7 +5,7 @@ Code deals; no model chooses the cards. A hand is one reverie seed of kind ``dic
 different kind, each with a nudge from config/reverie/dice.v1.yaml. Orion picks one and leaves a question, or none.
 
 * One turn a day (``dice_due``): no hand while one was dealt or sent in the last 24 h, or while one still waits
-  for the focus slot. A hand that leaves no question is that day's turn; old memories take the rest.
+  for the focus slot. A hand that leaves no question is that day's turn; the other kinds take turns for the rest.
 * It ends by itself: no hand is dealt from CANARY_DAYS after the first one. ORION_REVERIE_DICE_ENABLED=false
   stops it sooner. Nothing else changes with it.
 * A moment dealt in the last MOMENT_REST_DAYS is not dealt again.

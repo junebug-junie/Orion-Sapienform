@@ -1,4 +1,4 @@
-"""Old memories first, one dice hand a day for 14 days
+"""The kinds take turns, one dice hand a day for 14 days
 (docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md, parts 1 and 2)."""
 
 from __future__ import annotations
@@ -24,20 +24,10 @@ REPO = Path(__file__).resolve().parents[3]
 # --- turn order ---------------------------------------------------------------------------------------
 
 
-def test_old_memories_go_first_while_there_is_room():
-    last = {"far_memory": NOW, "absence": NOW - timedelta(days=9)}
-    order = seeds.turn_order(last, room=True)
-    assert order[0] == "far_memory" and "dice" not in order
-
-
-def test_without_room_the_kinds_take_turns_as_before():
+def test_the_kinds_take_turns_and_the_dice_are_not_one_of_them():
     last = {k: NOW - timedelta(hours=i) for i, k in enumerate(REVERIE_SEED_KINDS)}
-    assert seeds.turn_order(last, room=False) == seeds.kinds_by_least_recent(last)
-
-
-def test_an_old_memory_that_led_nowhere_lets_the_others_go_first_once():
-    order = seeds.turn_order({}, room=True, old_memory_failed=True)
-    assert order[-1] == "far_memory" and order[0] != "far_memory"
+    order = seeds.kinds_by_least_recent(last)
+    assert order == [k for k in reversed(REVERIE_SEED_KINDS) if k != "dice"]
 
 
 def test_a_newest_memory_rests_after_it_was_used():
@@ -180,20 +170,19 @@ def _thread(kind):
 
 @pytest.mark.parametrize("kw, want", [
     (dict(), "dice"),
-    (dict(enabled=False), "far_memory"),
-    (dict(state=_state(first_at=NOW - timedelta(hours=3), last_at=NOW - timedelta(hours=3))), "far_memory"),
-    (dict(state=_state(first_at=NOW - timedelta(days=15), last_at=NOW - timedelta(days=2))), "far_memory"),
+    (dict(enabled=False), "absence"),
+    (dict(state=_state(first_at=NOW - timedelta(hours=3), last_at=NOW - timedelta(hours=3))), "absence"),
+    (dict(state=_state(first_at=NOW - timedelta(days=15), last_at=NOW - timedelta(days=2))), "absence"),
     (dict(sent=3), "absence"),
 ])
 def test_who_is_asked(monkeypatch, kw, want):
     assert _poll(monkeypatch, **kw) == [(want, False)]
 
 
-def test_other_threads_wait_for_the_turns_to_be_used_and_dice_threads_never_continue(monkeypatch):
+def test_threads_go_on_oldest_first_and_dice_threads_never_continue(monkeypatch):
     book = ThreadBook(continuations=[_thread("dice"), _thread("absence"), _thread("far_memory")])
-    assert _poll(monkeypatch, book=book, enabled=False) == [("far_memory", True)]
-    assert _poll(monkeypatch, book=book, enabled=False, sent=3) == [("absence", True)]
-    assert _poll(monkeypatch, book=ThreadBook(continuations=[_thread("dice")]), enabled=False) == [("far_memory", False)]
+    assert _poll(monkeypatch, book=book, enabled=False) == [("absence", True)]
+    assert _poll(monkeypatch, book=ThreadBook(continuations=[_thread("dice")]), enabled=False) == [("absence", False)]
     assert _poll(monkeypatch, book=book) == [("dice", False)]
 
 
@@ -201,7 +190,7 @@ def test_other_threads_wait_for_the_turns_to_be_used_and_dice_threads_never_cont
 def test_dice_that_are_due_but_have_no_hand_change_nothing(monkeypatch, no_hand):
     book = ThreadBook(continuations=[_thread("far_memory")])
     assert _poll(monkeypatch, book=book, no_hand=no_hand) == [("far_memory", True)]
-    assert _poll(monkeypatch, no_hand=no_hand) == [("far_memory", False)]
+    assert _poll(monkeypatch, no_hand=no_hand) == [("absence", False)]
     assert _poll(monkeypatch, book=book, no_hand=no_hand, kinds=("dice",)) == [("far_memory", True)]
 
 

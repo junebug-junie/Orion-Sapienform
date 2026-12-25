@@ -1,6 +1,6 @@
-# Better questions for Orion to follow: old memories first, a dice canary, and asking Juniper
+# Better questions for Orion to follow: a dice canary, no repeats, and asking Juniper
 
-Status: PROPOSAL. Juniper agreed to the plan on 2026-12-25 and asked for this page before any code. Orion reviews it in the pull request. Nothing here is built.
+Status: PROPOSAL. Juniper agreed to the plan on 2026-12-25 and asked for this page before any code. Orion reviews it in the pull request. Built on PR #5929 the same day. **Changed after Juniper read 10 past questions:** old memories no longer go first (see "What Juniper's reading changed").
 
 Part of issue #3291. It replaces the test in `2026-12-24-dice-daydreams-design.md` (branch `docs/orion-tests-beliefs`).
 
@@ -10,7 +10,7 @@ In quiet stretches, Orion writes a question from something that happened. Up to 
 
 Four changes:
 
-1. **Old memories go first.** They gave nearly all the good questions.
+1. **Old memories stop repeating.** One newest memory is not used again for 3 days. All kinds still take turns.
 2. **Dice get one turn a day, for 14 days.** This is a canary. It stops by itself.
 3. **Orion can ask Juniper.** When only she knows the answer, the question goes to her as a card in Hub. Today Orion searches tables and writes "unknown".
 4. **Her answer comes back.** Orion sees it at the start of their next curiosity run.
@@ -19,7 +19,7 @@ No new service, no new model, and no more daydreams or runs than today.
 
 ## Why
 
-A session read all 163 questions code had accepted between 2026-11-24 and 2026-12-24. The kinds were hidden while it read. "Good" means worth following. One reader did this, so treat it as a rough guide.
+A session read all 163 questions code had accepted between 2026-11-24 and 2026-12-24. The kinds were hidden while it read. "Good" means worth following. One reader did this, so treat it as a rough guide. Juniper later disagreed with it (next section but one).
 
 | How the question started | Good | Read |
 |---|---|---|
@@ -34,6 +34,12 @@ What happened to the 19 good ones: 6 were never sent, because the day's 3 turns 
 The curiosity judge called 9 of those 12 findings "operational". That judge is weak evidence: `2026-12-17-orion-evolving-self-design.md` found it passes parts lists as philosophical. The plainer sign is that some questions only Juniper could answer ended as "unknown", after a search of tables.
 
 **Dice.** In a practice roll Orion got three cards and picked one, 17 times. About 4 questions were good, close to the rate for old memories. About half were hard to understand, and 13 were really questions for Juniper. She had no card for those. The practice tested questions only. It never tested what comes of following one. That is what the canary is for.
+
+## What Juniper's reading changed
+
+Before going live she read 10 of the 163, mixed and without labels: 6 from old memories and 4 from other kinds. She marked 9 as worth following. The one she turned down came from an old memory. The table above had only 4 of the 10 as good, so they disagreed on 5, over the limit of 4 set below.
+
+So the table is not a reason to put old memories ahead of the other kinds, and that part was taken out. Ten questions do not show which kind is best. They show only that "the other kinds are never worth it" was wrong.
 
 ## Current architecture
 
@@ -57,20 +63,17 @@ The curiosity judge called 9 of those 12 findings "operational". That judge is w
 In any 24 hours:
 
 - **1 turn for the dice**, while the canary runs.
-- **2 turns for old memories.** All 3 when the canary is over or off.
-- **Other kinds get a turn only when an old memory has nothing to give,** or Orion says it leads nowhere. In practice that will be seldom.
+- **The other turns go around,** as today: the kind used longest ago goes first.
 
-A thread that continues an old memory or a dice question counts as that kind. Threads of other kinds wait until the old-memory turns are used.
+A thread that a run wants to continue starts the next daydream, as today. Only a dice thread does not, because the canary needs new hands.
 
-Once the turns are used, daydreams go on as today. Each kind takes its turn, and the questions are kept but not sent.
-
-**Old memories must stop repeating.** A newest memory used in the last 3 days is skipped, and the next newest is used. Without this, giving old memories more turns would mostly give more copies of one question.
+**Old memories must stop repeating.** A newest memory used in the last 3 days is skipped, and the next newest is used. Before this, one memory was used 10 times.
 
 ### 2. The dice canary
 
 Code deals three real moments, each from a different kind: a person, a chat, a song or a picture Orion made, a game, or one of Orion's daily letters. Street, news and dreams stay out, because nothing good came from them in practice. Each card has a twist, such as "who would disagree?".
 
-Orion picks one and writes a question, or picks none. If none, that day's dice turn goes back to old memories.
+Orion picks one and writes a question, or picks none. If none, the day's other turns go on as usual.
 
 Three things change from the practice roll:
 
@@ -108,7 +111,7 @@ This order came from the session that owns the "Who am I now?" work. It is untes
 
 Hub turns `ask_juniper` into one `orion_ask` row: `source_kind="curiosity_question"`, `source_ref="curiosity_run:<run id>"`.
 
-- **At most one a day,** dice and old memories together, and only one open at a time. A second one is kept on the run and shown as "not asked: one is already open".
+- **At most one a day,** whatever kind it began from, and only one open at a time. A second one is kept on the run and shown as "not asked: one is already open".
 - **It stands out.** It sits above the camera cards, with its own heading, "Orion wants to know". It shows the question, why it matters to Orion, and what they already found. Juniper gets about 14 to 20 other cards on most days, so this would be lost among them.
 - **She can type an answer, or pass.** Answers can be up to 2,000 characters here. Other cards stay at 500.
 - **It goes away after 7 days** with no nagging.
@@ -127,22 +130,22 @@ The row is read, not the bus event, because nothing replays that event if it is 
 
 ## How we decide on the dice
 
-After 14 days Juniper gets every dice question and every old-memory question from those days, mixed, without labels, each with what came of it. She marks the ones she is glad Orion followed. This list goes to her in private. It holds private moments, so it never goes in the repo.
+After 14 days Juniper gets every question from those days, mixed, without labels, each with what came of it. She marks the ones she is glad Orion followed. This list goes to her in private. It holds private moments, so it never goes in the repo.
 
 | Result | What happens |
 |---|---|
-| Dice get less than half the "glad" rate of old memories | dice go, and their code goes |
+| Dice get less than half the "glad" rate of the other questions | dice go, and their code goes |
 | More than 4 dice questions make no sense to her | dice go |
 | Otherwise | she chooses: keep them, or stop |
 
 **What this cannot show.** There will be about 14 dice questions, and fewer that were looked into. Only a big difference will show. "About the same" will not mean "proven equal".
 
-**Before going live:** Juniper reads 10 of the past 163 questions, mixed, and marks the good ones. If she disagrees with the reading above on 4 or more, "old memories first" is looked at again.
+**Before going live:** Juniper reads 10 of the past 163 questions, mixed, and marks the good ones. If she disagrees with the reading above on 4 or more, "old memories first" is looked at again. (Done 2026-12-25: 5 of 10, and it was taken out.)
 
 ## Missing questions
 
 1. **Is one card a day right?** This page says at most one. Juniper can change it.
-2. **Orion:** do you want to be able to ask her this way? And are the other kinds worth keeping a turn for? In the pull request.
+2. **Orion:** do you want to be able to ask her this way? In the pull request.
 3. **Attention test 2026-12-h.** Prime reads about curiosity, so what it sees will change. The test's owner must agree to record this in `config/attention_win_test.json` under `known_changes`. If it would mean a restart of the test, Juniper decides first.
 
 ## Proposed schema / API changes
@@ -175,26 +178,24 @@ PR #5904 also changes `orion/curiosity/focus.py`. Whichever merges second takes 
 
 - **It becomes a chore for Juniper.** One a day, easy to pass, gone in a week.
 - **Orion asks instead of looking.** The run must look first, and the card shows what they found.
-- **Old memories run dry or repeat.** The 3-day rule is the guard. The share of repeats is checked after a week.
-- **Something in "other kinds" mattered.** A missed routine could be real news. The camera cards still cover people at the door.
-- **The dice take a turn from old memories.** One a day, for 14 days.
+- **The dice take a turn from the other kinds.** One a day, for 14 days.
 
 ## Acceptance checks
 
-1. A replay of the last 30 days gives old memories the first turns, and never uses one newest memory twice in 3 days.
+1. A replay of the last 30 days gives every kind turns, and never uses one newest memory twice in 3 days.
 2. With the canary on, no 24 hours has more than 1 dice question sent, or more than 3 sent in all.
 3. On day 15 no card is dealt, with no one touching a setting.
 4. A dice hand always has three kinds, and a moment never comes back within 30 days.
 5. One real question goes the whole way: asked, shown in Hub, answered, and shown to Orion once in their next run.
 6. A second ask in one day opens no card. A pass is never stored or shown as "no".
 7. A run given a daydream question is no longer told it came from a conversation.
-8. With both switches off, everything runs as today, apart from old memories going first and the fixed line.
+8. With both switches off, everything runs as today, apart from the 3-day rest and the fixed line.
 
 ## Recommended next patch
 
 One draft pull request, in this order, so any part can stop without the others:
 
-1. Old memories first, no repeats, and the fixed line.
+1. No repeats, and the fixed line.
 2. The card and the answer coming back.
 3. The dice, only if the 10 trial hands on the agent lane read well.
 

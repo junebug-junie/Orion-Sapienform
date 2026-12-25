@@ -1,7 +1,7 @@
 """Who would have had the turns: past quiet stretches replayed through the real picker rules
 (docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md, acceptance checks 1 to 3).
 
-Times and ids only, no words. For each past reverie time it asks turn_order, dice_due and pick_anchor what would
+Times and ids only, no words. For each past reverie time it asks kinds_by_least_recent, dice_due and pick_anchor what would
 come first, and assumes that kind has material and its question is sent while there is room. So it checks the
 RULES, not how many questions Orion would really write.
 
@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.reverie_dice import dice_due
-from app.reverie_seeds import FAR_MEMORY_ANCHOR_REST_DAYS, LivedDoc, pick_anchor, turn_order
+from app.reverie_seeds import FAR_MEMORY_ANCHOR_REST_DAYS, LivedDoc, kinds_by_least_recent, pick_anchor
 
 DAY = timedelta(hours=24)
 
@@ -32,7 +32,7 @@ def replay(times: list[datetime], memories: list[tuple[str, datetime]], *, dice:
         hands = [at for at, kind, _, _ in rows if kind == "dice"]
         state = {"first_at": hands[0] if hands else None, "last_at": hands[-1] if hands else None,
                  "last_sent_at": hands[-1] if hands else None, "waiting": 0}
-        order = turn_order(last_used, room=room)
+        order = kinds_by_least_recent(last_used)
         if room and dice_due(state, enabled=dice, now=now):
             order = ["dice", *order]
         anchor = None

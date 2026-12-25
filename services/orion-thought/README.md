@@ -110,8 +110,8 @@ every ORION_REVERIE_INTERVAL_SEC (60 s):
                AND no attention winner for ORION_REVERIE_QUIET_MIN_CALM_SEC (600 s)
                AND no reverie_question row since the stretch began (one per quiet stretch)
                AND fewer than ORION_REVERIE_MAX_PER_DAY rows in 24 h (8)
-  seed         while a question can still be sent today: the dice if their one daily turn is due, then
-               far_memory, then the others (least recently used first). After that all kinds take turns.
+  seed         the dice, if their one daily turn is due and a question can still be sent today; otherwise the
+               least recently used kind with material:
                  absence     a named person's walkway routine scored `missed`; clean (no person seen) vs
                              unrecognised (a person seen, not matched) -- never "did not come"
                  lost_bet    a self-bet calibration gap: faculty x p-bin, n >= 20, |gap| >= 0.15, > 2 SE

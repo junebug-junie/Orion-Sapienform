@@ -1513,10 +1513,7 @@ def load_reverie_seed_state(lapse_days: float) -> dict[str, Any]:
     # than one used 2 weeks ago.
     for r in _rows("SELECT seed_kind, max(created_at) AS at FROM reverie_question GROUP BY 1"):
         last_used.setdefault(str(r["seed_kind"]), r["at"])
-    newest = _rows("SELECT seed_kind, question IS NOT NULL AND refused_reason IS NULL AND none_reason IS NULL AS usable "
-                   "FROM reverie_question ORDER BY created_at DESC LIMIT 1")
-    failed = bool(newest) and newest[0]["seed_kind"] == "far_memory" and not newest[0]["usable"]
-    return {"last_used": last_used, "spent_refs": spent, "threads": threads, "old_memory_failed": failed}
+    return {"last_used": last_used, "spent_refs": spent, "threads": threads}
 
 
 def load_far_memory_anchors(days: float) -> set[str]:

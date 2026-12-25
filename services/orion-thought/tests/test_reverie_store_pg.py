@@ -1,4 +1,4 @@
-"""The four new reads of a reverie, in real Postgres, as a role with only orion_thought's own grants.
+"""The new reads of a reverie, in real Postgres, as a role with only orion_thought's own grants.
 
 A table the service may not read is invisible to every other test: the first version of the dice could never have
 dealt on the live system, because three of its five tables were not granted (review, 2026-12-25).
@@ -109,12 +109,7 @@ def test_the_dice_history_and_the_moments_they_used(db):
     assert store.load_dice_moments()[1] == {"retro_line:new", "chat_turn:c"}
 
 
-def test_which_newest_memories_rest_and_whether_the_last_one_led_nowhere(db):
+def test_which_newest_memories_rest(db):
     _question(db, "m1", "far_memory", days=5, refs=["episode_memory:old", "episode_memory:x"])
     _question(db, "m2", "far_memory", days=1, refs=["episode_memory:new", "episode_memory:y"])
     assert store.load_far_memory_anchors(3) == {"episode_memory:new"}
-    assert store.load_reverie_seed_state(14)["old_memory_failed"] is False
-    _question(db, "m3", "far_memory", refs=["episode_memory:z"], question=None, none="leads nowhere")
-    assert store.load_reverie_seed_state(14)["old_memory_failed"] is True
-    _question(db, "a1", "absence", days=-0.01)
-    assert store.load_reverie_seed_state(14)["old_memory_failed"] is False

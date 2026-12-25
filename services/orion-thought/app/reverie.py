@@ -84,7 +84,7 @@ from .reverie_seeds import (
     contradiction_seeds,
     far_memory_seed,
     is_near_duplicate,
-    turn_order,
+    kinds_by_least_recent,
     lost_bet_seeds,
     quiet_gate,
     rehearse_seeds,
@@ -619,8 +619,8 @@ async def _const(value: Any) -> Any:
 async def pick_seed_lazily(
     order: Sequence[str], readers: Mapping[str, SeedReader], spent_refs: set[str],
 ) -> ReverieSeedV1 | None:
-    """The first seed of the first kind in ``order`` (reverie_seeds.turn_order) with material. A kind's reader runs only when every
-    kind before it came back empty (far memory reads the whole Chroma index). A reader that fails is a
+    """The first seed of the first kind in ``order`` with material. A kind's reader runs only when every kind
+    before it came back empty (far memory reads the whole Chroma index). A reader that fails is a
     kind with no material this time, logged."""
     for kind in order:
         reader = readers.get(kind)
@@ -783,9 +783,9 @@ async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
 
 
 async def _pick_new_seed(
-    deps: ReverieDeps, key: str, *, remember_empty: bool = True, room: bool = False,
+    deps: ReverieDeps, key: str, *, remember_empty: bool = True,
 ) -> tuple[ReverieSeedV1, str] | None:
-    """The picker's seed (the first kind in turn_order with material) and its thread_id, or None (logged).
+    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged).
 
     ``remember_empty=False`` when the reader set is artificially narrowed (focus backlog pause): an
     empty pool must not poison the stretch as ``no_material`` for when focus unpauses.
@@ -798,9 +798,7 @@ async def _pick_new_seed(
     except Exception as exc:  # noqa: BLE001
         _count_skip("seed_state_unreadable", err=type(exc).__name__)
         return None
-    order = turn_order(state.get("last_used") or {}, room=room,
-                       old_memory_failed=bool(state.get("old_memory_failed")))
-    seed = await pick_seed_lazily(order, deps.seed_readers, set(state.get("spent_refs") or ()))
+    seed = await pick_seed_lazily(kinds_by_least_recent(state.get("last_used") or {}), deps.seed_readers, set(state.get("spent_refs") or ()))
     if seed is None:
         if remember_empty:
             _remember(_STRETCH_NO_MATERIAL, key, True)
@@ -820,8 +818,8 @@ async def _room_for_focus(deps: ReverieDeps) -> bool:
 
 
 async def _dice_turn(deps: ReverieDeps, now: datetime) -> bool:
-    """Is a hand of cards due? An unreadable history deals nothing."""
-    if not settings.reverie_dice_enabled:
+    """Is a hand of cards due, and can its question still be sent today? An unreadable history deals nothing."""
+    if not settings.reverie_dice_enabled or not await _room_for_focus(deps):
         return False
     try:
         return dice_due(await deps.dice_state(), enabled=True, now=now)
@@ -872,12 +870,10 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
         pick_deps = replace(deps, seed_readers=pool_readers)
 
-    # Who goes first while a question can still be sent today: the dice when their one turn is due, then old
-    # memories. Threads of other kinds wait until the day's turns are used; a dice thread never goes on by itself,
-    # because the canary needs new hands (each run may still continue its own line).
-    room = await _room_for_focus(deps)
-    dice = room and not focus_paused and await _dice_turn(deps, gate_now)
-    may_continue = {"far_memory"} if room else set(REVERIE_SEED_KINDS) - {"dice"}
+    # The dice have one turn a day while a question can still be sent. Everything else takes turns. A dice thread
+    # never goes on by itself, because the canary needs new hands (each run may still continue its own line).
+    dice = not focus_paused and await _dice_turn(deps, gate_now)
+    may_continue = set(REVERIE_SEED_KINDS) - {"dice"}
     if focus_paused:  # only focus-kind threads yield to the backlog pause
         may_continue = set(SELF_QUESTION_SEED_KINDS)
     # The hand is dealt before a thread is set aside: with no hand (too few moments, a failed read) this poll goes
@@ -896,7 +892,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
             logger.warning("reverie_last_continuation_unreadable err=%s", type(exc).__name__)
             alternate = True
         if alternate:
-            picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused, room=room)
+            picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
             if picked is not None:
                 logger.info("reverie_thread_deferred thread=%s reason=alternate", thread.thread_id)
                 thread = None
@@ -915,7 +911,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         thread_id = thread.thread_id
         logger.info("reverie_thread_continue thread=%s after_q=%s", thread_id, thread.dug_question_id)
     elif seed is None:
-        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused, room=room)
+        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
         if picked is None:
             if focus_paused:
                 _count_skip("backlog_waiting", waiting=waiting_count)

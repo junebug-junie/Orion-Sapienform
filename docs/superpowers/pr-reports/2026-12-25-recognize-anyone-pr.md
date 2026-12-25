@@ -130,6 +130,12 @@ A review of the typed-name change found these, each reproduced through the real 
 - Finding: "Zoe" typed for a row "Zoë" that no list shows left her out of the list.
   - Fix: the name is stored as that row has it. Evidence: `test_a_typed_name_makes_a_person_and_reaches_orion`.
 
+Orion's third review (5 questions) changed these:
+
+- Once a sitting is finished, Orion's view of the checks also shows `source`, `clue` and `model_version`, so they can count for themselves whether a camera passed. Before the end all three are empty. Evidence: `test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed` runs the gate's own query as Orion's login.
+- Between making the tables and the first pass of the new writer, the watch says "cannot check" instead of red, for six hours. After that it is red, so a writer that never works still reaches Juniper. Evidence: `test_cli_an_empty_belief_table_is_cannot_check_at_first_and_red_when_rows_are_owed`, `test_the_ladder_watch_sees_a_visit_nobody_wrote_down`.
+- The watch asks for `adaface_norm` instead of the face vector. The two are always stored together, and Orion may read the first, so they can run the same check.
+
 Orion's second review (5 questions) changed these:
 
 - The face-search check is also red when more than 1 in 20 pictures (and at least 5) were not searched. Before, it only looked at the newest one. Evidence: `test_the_ladder_watch_sees_a_visit_nobody_wrote_down`.
@@ -171,6 +177,7 @@ Three review rounds by subagents (17, 10 and 5 findings). Two of the first are l
 
 - A name that was told and is decided again as somebody else within 30 minutes is not corrected to Orion.
 - Names told in the last hour stay when a camera fails the gate later.
+- A correction keeps the name, not the id of the person. Nothing can rename a person today. If that is ever built, the correction needs the id, or the People list loses the link.
 
 ## Decided by Juniper on 2026-12-25
 
@@ -181,7 +188,7 @@ Not a question any more: names from saved copies stay out of a sitting, as the c
 
 ## Restart required
 
-Each step needs Juniper's yes. Order:
+Each step needs Juniper's yes. Better after PR #5934 is live: from then on a red row in Orion's watch table names the check that is red. Without it Juniper's card still says which one, but Orion's row only says "red". Order:
 
 1. In this order: the tables (`services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`), Orion's read grant after the blind check (`scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`, it makes the two views), then the new grants in `scripts/sql/2026-12-11_create_role_*.sql`. Hub's own login reads the two views too, and Hub refuses to deploy until it can.
 2. Rebuild from the primary checkout on main:

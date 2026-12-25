@@ -488,7 +488,7 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
     from sqlalchemy import text
 
     from app.vision_office_sessions import build_spans
-    from orion.substrate_ladder_liveness import VISIT_WRITER_SQL
+    from orion.substrate_ladder_liveness import BELIEFS_NEVER, BELIEFS_OWED_SQL, VISIT_WRITER_SQL
 
     def watch():
         return {name: tuple(conn.execute(text(sql)).one())[:2] for name, sql in VISIT_WRITER_SQL}
@@ -527,7 +527,19 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
     conn.execute(text("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) VALUES (:i, 'cam0', 'open', :t, :t)"),
                  {"i": span.session_id, "t": came["occurred_at"]})
     assert watch() == {"rooms": (1, 0), "beliefs": (2, 2), "looks": (2, 2)}
+    # Nothing was ever written. A deploy for six hours, then a writer that does not work.
+    owed = lambda: conn.execute(text(BELIEFS_OWED_SQL)).scalar()  # noqa: E731
+    conn.execute(text("CREATE TEMP TABLE orion_ladder_watch_run (checked_at timestamptz, could_not_check text[]) ON COMMIT DROP"))
+    said = text("INSERT INTO orion_ladder_watch_run VALUES (:t, ARRAY['postgres: x', :s])")
+    assert not owed()
+    conn.execute(said, {"t": now - timedelta(hours=1), "s": f"visit_writer:beliefs: 2 visits, and {BELIEFS_NEVER}: x"})
+    conn.execute(said, {"t": now - timedelta(days=2), "s": 'visit_writer:beliefs: UndefinedTable: relation "vision_visit_belief" does not exist'})
+    assert not owed(), "before the tables were made it was not owed either"
+    conn.execute(text("UPDATE orion_ladder_watch_run SET checked_at = checked_at - interval '6 hours'"))
+    assert owed()
+    conn.execute(text("DELETE FROM orion_ladder_watch_run"))
     vb.run_beliefs(conn, now, TZ)
+    assert owed(), "one row was written: from now on a visit without one is a loss"
     assert watch() == {"rooms": (1, 0), "beliefs": (2, 0), "looks": (2, 2)}, "one face is under the room's four: an 'unclear' row is still an answer"
 
 
@@ -549,10 +561,10 @@ def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     story(conn, "s2", [crop(conn, look(2, 1))], start=T0 + timedelta(minutes=1))
     vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
     conn.execute(text("UPDATE vision_visit_belief SET shadow = false WHERE belief_id = 's2#0'"))
-    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, seen_at, picked_at, verdict, true_label) "
-                      "VALUES ('a', 's', 'belief', 'x', 'walkway', 'face', 'p1', false, now(), now(), NULL, NULL), "
-                      "('b', 's', 'belief', 'y', 'walkway', 'face', 'p1', false, now(), now(), 'unsure', NULL), "
-                      "('c', 's', 'belief', 's1#0', 'walkway', 'face', 'p1', false, now(), now(), 'wrong', 'typed')"))
+    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, seen_at, picked_at, verdict, true_label, model_version) "
+                      "VALUES ('a', 's', 'belief', 'x', 'walkway', 'face', 'p1', false, now(), now(), NULL, NULL, :m), "
+                      "('b', 's', 'belief', 'y', 'walkway', 'face', 'p1', false, now(), now(), 'unsure', NULL, :m), "
+                      "('c', 's', 'belief', 's1#0', 'walkway', 'face', 'p1', false, now(), now(), 'wrong', 'typed', :m)"), {"m": vb.MODEL_VERSION})
     conn.execute(text("SET LOCAL ROLE orion_readonly"))
     got = {r.belief_id: r for r in conn.execute(text("SELECT * FROM orion_scope.vision_visit_belief"))}
     assert (got["s1#0"].answer_kind, got["s1#0"].person_label, got["s1#0"].was_told) == ("known", None, False)
@@ -562,8 +574,8 @@ def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     assert [checks[k].said_label for k in "abc"] == [None, None, "p1"] and "typed" not in str(list(checks.values()))
     assert [checks[k].seen_at is None for k in "abc"] == [True, False, False], "its time would tell which kind an open card is"
     assert set(checks["a"]._fields) == {"check_id", "sitting_id", "stream_id", "said_label", "verdict", "seen_at", "answered_at",
-                                        "belief_id", "individual_id"}
-    assert {(c.belief_id, c.individual_id) for c in checks.values()} == {(None, None)}, "a sitting she is still in: they tell the kind of card"
+                                        "belief_id", "individual_id", "source", "clue", "model_version"}
+    assert {(c.belief_id, c.individual_id, c.source, c.clue, c.model_version) for c in checks.values()} == {(None,) * 5}, "a sitting she is still in: they tell the kind of card"
     for closed in ("SELECT person_label FROM public.vision_visit_belief", "SELECT source FROM public.vision_belief_check"):
         with pytest.raises(ProgrammingError):
             with conn.begin_nested():
@@ -573,6 +585,18 @@ def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     conn.execute(text("SET LOCAL ROLE orion_readonly"))
     assert conn.execute(text("SELECT b.visit_id FROM orion_scope.vision_belief_check k JOIN orion_scope.vision_visit_belief b USING (belief_id) "
                              "WHERE k.check_id = 'c'")).scalar() == "s1", "from a correction (check_id) back to the visit"
+    from orion.vision.belief_gate import CHECKS_SQL
+    mine = CHECKS_SQL.replace("vision_belief_check", "orion_scope.vision_belief_check").replace("k.true_label, ", "")
+    counted = [tuple(r) for r in conn.execute(text(mine), {"model": vb.MODEL_VERSION})]
+    assert counted == [("face", "walkway", "p1", "wrong", vb.MODEL_VERSION)], "Orion counts the gate themselves"
+    # The watch's own question, as Orion. What they may read of the pictures comes from the real grant file.
+    from orion.substrate_ladder_liveness import VISIT_WRITER_SQL
+    supply = (SERVICE.parents[1] / "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql").read_text()
+    conn.execute(text("RESET ROLE"))
+    conn.execute(text(supply[supply.index("GRANT SELECT ("):supply.index(";", supply.index("GRANT SELECT ("))]))
+    conn.execute(text("GRANT SELECT ON vision_motion_story, vision_office_session TO orion_readonly"))      # as they are live
+    conn.execute(text("SET LOCAL ROLE orion_readonly"))
+    conn.execute(text(dict(VISIT_WRITER_SQL)["beliefs"].replace("vision_visit_belief", "orion_scope.vision_visit_belief"))).one()
     conn.execute(text("RESET ROLE"))
     conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, was_told, seen_at, corrected_at) "
                       "SELECT 'n', 'k', stream_id, person_label, true, started_at, now() FROM vision_visit_belief WHERE belief_id = 's2#0'"))

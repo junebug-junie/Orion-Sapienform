@@ -23,6 +23,7 @@ class LadderWatchRunSQL(Base):
     __tablename__ = "orion_ladder_watch_run"
 
     run_id = Column(String, primary_key=True)
+    run_seq = Column(Integer, nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=False)
     watch_result = Column(String, nullable=False)
     organ_acts_verdict = Column(String, nullable=False)
@@ -44,6 +45,7 @@ def ladder_watch_run_row(run) -> dict:
     as_json = run.model_dump(mode="json")
     row = dict(
         run_id=run.run_id,
+        run_seq=run.run_seq,
         checked_at=run.checked_at,
         watch_result=run.watch_result,
         organ_acts_verdict=run.organ_acts_verdict,

@@ -5,11 +5,13 @@ Used only by ``scripts/check_substrate_ladder_liveness.py --record`` (the cron p
 out on the bus and orion-sql-writer stores it (``orion_ladder_watch_run``).
 
 The channel is pub/sub. A run published while orion-sql-writer is down is lost; the next run is
-10 minutes later. A gap in the table means the watch or the writer was down, never that all was well.
+10 minutes later. A gap in the table never means that all was well. ``run_seq`` says which it was: a
+skipped number is a run whose row was lost, and no skipped number means the watch did not run.
 """
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import os
 import socket
 import uuid
@@ -31,6 +33,26 @@ PRODUCER_NAME = "check_substrate_ladder_liveness"
 PRODUCER_VERSION = "ladder-watch-record/1"
 PUBLISH_TIMEOUT_SEC = 10.0
 BUS_URL_KEY = "ORION_BUS_URL"
+RUN_SEQ_FILE = "run_seq"
+
+
+def next_run_seq(state_dir: str) -> int:
+    """Count this run on the host. Raises when the counter cannot be used.
+
+    A missing file starts at 1. A file that is not a number raises: starting over would hide the loss.
+    """
+    os.makedirs(state_dir, exist_ok=True)
+    with open(Path(state_dir) / RUN_SEQ_FILE, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        fh.seek(0)
+        text = fh.read().strip()
+        seq = (int(text) if text else 0) + 1
+        if seq < 1:
+            raise ValueError(f"run counter holds {text!r}")
+        fh.seek(0)
+        fh.truncate()
+        fh.write(f"{seq}\n")
+    return seq
 
 
 def _clip(text: str, limit: int = MAX_ITEM_CHARS) -> str:
@@ -46,7 +68,9 @@ def _items(values) -> list[str]:
     return out
 
 
-def build_watch_run(report: ll.LadderReport, checked_at: datetime) -> LadderWatchRunV1:
+def build_watch_run(
+    report: ll.LadderReport, checked_at: datetime, run_seq: Optional[int] = None
+) -> LadderWatchRunV1:
     """Pure. A check that did not run is cannot_check, and then the watch is never green."""
     could_not = _items(report.cannot_check)
     result = "red" if report.red else ("cannot_check" if report.cannot_check else "green")
@@ -57,6 +81,7 @@ def build_watch_run(report: ll.LadderReport, checked_at: datetime) -> LadderWatc
             f"{ll.ORGAN_ACTS_KEY}: the check did not run",
         )
         return LadderWatchRunV1(
+            run_seq=run_seq,
             checked_at=checked_at,
             watch_result="cannot_check" if result == "green" else result,
             organ_acts_verdict="cannot_check",
@@ -64,6 +89,7 @@ def build_watch_run(report: ll.LadderReport, checked_at: datetime) -> LadderWatc
             could_not_check=could_not or [_clip(why)],
         )
     return LadderWatchRunV1(
+        run_seq=run_seq,
         checked_at=checked_at,
         watch_result=result,
         organ_acts_verdict="problem" if acts.red else "ok",
@@ -130,16 +156,23 @@ def record(
     report: ll.LadderReport,
     checked_at: datetime,
     repo: str,
+    state_dir: str,
     *,
     publish: Callable[[LadderWatchRunV1, str], None] = publish_watch_run,
 ) -> tuple[bool, str]:
-    """Build and publish one row. Never raises: (published, what to print)."""
+    """Count, build and publish one row. Never raises: (published, what to print)."""
+    # Counted first, so a run that fails below still leaves its number missing from the table.
     try:
-        row = build_watch_run(report, checked_at)
+        seq: Optional[int] = next_run_seq(state_dir)
+        said = f"run_seq={seq}"
+    except Exception as exc:  # noqa: BLE001 - an uncounted row is better than no row
+        seq, said = None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
+    try:
+        row = build_watch_run(report, checked_at, seq)
         bus_url = read_bus_url(repo)
         if not bus_url:
-            return False, f"{BUS_URL_KEY} is not set and {Path(repo) / '.env'} does not hold it"
+            return False, f"{said} {BUS_URL_KEY} is not set and {Path(repo) / '.env'} does not hold it"
         publish(row, bus_url)
     except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
-        return False, f"{exc.__class__.__name__}: {str(exc).strip() or 'no detail'}"
-    return True, f"run_id={row.run_id} organ_acts={row.organ_acts_verdict} watch={row.watch_result}"
+        return False, f"{said} {exc.__class__.__name__}: {str(exc).strip() or 'no detail'}"
+    return True, f"{said} run_id={row.run_id} organ_acts={row.organ_acts_verdict} watch={row.watch_result}"

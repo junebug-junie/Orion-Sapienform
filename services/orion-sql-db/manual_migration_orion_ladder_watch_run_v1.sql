@@ -9,6 +9,9 @@
 
 CREATE TABLE IF NOT EXISTS orion_ladder_watch_run (
     run_id              text PRIMARY KEY,
+    -- Counted on the host, one per cron run. A skipped number is a run whose row was lost. No skipped
+    -- number across a hole in time means the watch did not run. NULL: the counter could not be used.
+    run_seq             integer,
     checked_at          timestamptz NOT NULL,
     -- The whole watch: its last line.
     watch_result        text NOT NULL,

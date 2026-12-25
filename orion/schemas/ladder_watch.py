@@ -31,6 +31,10 @@ OrganActsVerdict = Literal["ok", "problem", "cannot_check"]
 class LadderWatchRunV1(BaseModel):
     schema_version: Literal["ladder.watch.run.v1"] = "ladder.watch.run.v1"
     run_id: str = Field(default_factory=lambda: str(uuid4()))
+    # Counted on the host, one per cron run, before the row is sent. It says why a row is missing:
+    # a skipped number is a run whose row was lost; no skipped number across a hole in time means
+    # the watch did not run. None when the counter could not be used; back to 1 when it was lost.
+    run_seq: Optional[int] = Field(default=None, ge=1)
     checked_at: datetime
     # The whole watch's last line: GREEN, RED or CANNOT CHECK.
     watch_result: WatchResult

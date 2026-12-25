@@ -12,7 +12,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '10s';
 GRANT SELECT (
-    run_id, checked_at, watch_result, organ_acts_verdict, organ_acts_line, live_actors,
+    run_id, run_seq, checked_at, watch_result, organ_acts_verdict, organ_acts_line, live_actors,
     problems, waiting, first_seen, owing, could_not_check, stored_at
 ) ON public.orion_ladder_watch_run TO orion_readonly;
 COMMIT;

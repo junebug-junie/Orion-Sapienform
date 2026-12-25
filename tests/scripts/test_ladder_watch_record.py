@@ -127,7 +127,7 @@ def test_bus_url_comes_from_the_environment_then_only_that_key_of_the_root_env(t
 def test_record_publishes_the_row_and_never_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_BUS_URL", "redis://bus:6379/0")
     sent = []
-    ok, detail = rec.record(ll.LadderReport(organ_acts=_acts()), T, str(tmp_path), publish=lambda row, url: sent.append((row, url)))
+    ok, detail = rec.record(ll.LadderReport(organ_acts=_acts()), T, str(tmp_path), str(tmp_path / "state"), publish=lambda row, url: sent.append((row, url)))
     assert ok and sent[0][1] == "redis://bus:6379/0" and sent[0][0].run_id in detail and "organ_acts=ok" in detail
     env = rec.build_envelope(sent[0][0])
     assert env.kind == LADDER_WATCH_RUN_KIND and str(env.correlation_id) == sent[0][0].run_id
@@ -136,9 +136,9 @@ def test_record_publishes_the_row_and_never_raises(tmp_path, monkeypatch):
     def boom(row, url):
         raise TimeoutError("bus did not answer")
 
-    assert rec.record(ll.LadderReport(), T, str(tmp_path), publish=boom) == (False, "TimeoutError: bus did not answer")
+    assert rec.record(ll.LadderReport(), T, str(tmp_path), str(tmp_path / "state"), publish=boom) == (False, "run_seq=2 TimeoutError: bus did not answer")
     monkeypatch.delenv("ORION_BUS_URL")
-    ok, detail = rec.record(ll.LadderReport(), T, str(tmp_path), publish=boom)
+    ok, detail = rec.record(ll.LadderReport(), T, str(tmp_path), str(tmp_path / "state"), publish=boom)
     assert not ok and "ORION_BUS_URL is not set" in detail
 
 
@@ -146,14 +146,33 @@ def test_only_the_record_flag_publishes_and_a_failed_publish_is_loud(monkeypatch
     cli = _cli()
     calls = []
     monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
-    monkeypatch.setattr(rec, "record", lambda report, at, repo: calls.append(at) or (False, "TimeoutError: bus"))
+    monkeypatch.setattr(rec, "record", lambda report, at, repo, state_dir: calls.append(at) or (False, "TimeoutError: bus"))
     assert cli.main([]) == cli.EXIT_OK and calls == []  # a hand run writes no row
     assert cli.main(["--record"]) == cli.EXIT_OK  # the watch's own result stands
     assert len(calls) == 1 and calls[0].tzinfo is not None
     assert "LADDER WATCH RECORD FAILED: TimeoutError: bus" in capsys.readouterr().err
-    monkeypatch.setattr(rec, "record", lambda report, at, repo: (True, "run_id=r1"))
+    monkeypatch.setattr(rec, "record", lambda report, at, repo, state_dir: (True, "run_id=r1"))
     cli.main(["--record"])
     assert "watch run recorded run_id=r1" in capsys.readouterr().err
+
+
+def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_BUS_URL", "redis://bus:6379/0")
+    stored = []
+
+    def run(publish=lambda row, url: stored.append(row.run_seq)):
+        return rec.record(ll.LadderReport(organ_acts=_acts()), T, str(tmp_path), str(tmp_path / "state"), publish=publish)
+
+    def down(row, url):
+        raise ConnectionError("bus down")
+
+    run(), run(down), run()
+    assert stored == [1, 3]  # run 2 happened and its row was lost
+    counter = tmp_path / "state" / rec.RUN_SEQ_FILE
+    counter.write_text("not a number")
+    ok, detail = run()  # the row still goes out, and says it could not be counted
+    assert ok and stored[-1] is None and "run_seq=none (counter failed: ValueError" in detail
+    assert counter.read_text() == "not a number"  # never restarted quietly
 
 
 def test_the_card_goes_out_before_the_row(monkeypatch):
@@ -163,7 +182,7 @@ def test_the_card_goes_out_before_the_row(monkeypatch):
     monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
     monkeypatch.setattr(cli, "notify", lambda *a, **k: order.append("card") or cli.Escalation())
     monkeypatch.setattr(cli, "report_escalation", lambda esc, *, red: False)
-    monkeypatch.setattr(rec, "record", lambda report, at, repo: order.append("row") or (True, "run_id=r1"))
+    monkeypatch.setattr(rec, "record", lambda report, at, repo, state_dir: order.append("row") or (True, "run_id=r1"))
     cli.main(["--notify", "--record"])
     assert order == ["card", "row"]
 

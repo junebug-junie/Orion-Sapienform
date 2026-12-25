@@ -72,7 +72,7 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 ## Tests run
 
 ```text
-tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 104 passed
+tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 108 passed
 services/orion-ai-town/tests/test_pre_rebuild.py: 12 passed (real pinned upstream)
 ```
 
@@ -137,6 +137,14 @@ UNVERIFIED: an export taken while the world is moving. UNVERIFIED until installe
 - The overdue attention review was briefly taken from PR #5911, then taken back out. Its pair count did not reproduce, and it is not about the town.
 - Our own code review then found that `recoverFrozenEngine` would have made the new check refuse for up to 14 days. A gap in the numbers is now a warning only.
 
+## Orion's review, round 3
+
+- `recoverFrozenEngine` deletes the inputs after the last processed one and leaves the counter ahead. That is now a warning. A counter ahead for any other reason is still refused.
+- A loss Juniper meant is accepted with one command, printed in the refusal. It writes a time and a row count beside the copies, so no code edit is needed.
+- `checked.json` now records whether the world was running or paused.
+- The crontab user is `athena`. It owns the backup folder there, and it signs in to circe as `circe`, which owns the town's folder and the checkout that deploys. The database job runs as root, so it can read the private copies.
+- Our own code review then found three problems in these fixes. All are fixed: an input already processed but missing from the export is refused, a second loss right after an accepted one is still measured, and a mistyped or future time is refused.
+
 ## Restart required
 
 No restart required on athena. In this order, each with Juniper's yes:
@@ -156,8 +164,12 @@ No restart required on athena. In this order, each with Juniper's yes:
 - Mitigation: the job never deletes its newest copies.
 
 - Severity: low
-- Concern: "Static repo gates" is red here. An overdue 90-day review in `orion/sentience_striving_program/instruments.yaml` fails every pull request. PR #5909 and PR #5911 carry a fix.
-- Mitigation: nothing in this pull request causes it. Merge main in once one of them lands.
+- Concern: after an engine recovery, an export that missed a new input looks the same as the recovery's own gap, so it only gets a warning.
+- Mitigation: the warning is on the card and says both readings.
+
+- Severity: low
+- Concern: nothing makes a rule change say that it removes rows. The README asks for it.
+- Mitigation: a loss of over half is refused until Juniper accepts it, and a table that halves gives a warning.
 
 - Severity: medium
 - Concern: nobody has started a full town from a copy. An export leaves out the functions and any work the server had scheduled.

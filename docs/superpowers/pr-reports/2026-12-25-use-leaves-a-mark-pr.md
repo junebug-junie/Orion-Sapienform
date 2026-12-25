@@ -111,6 +111,12 @@ Not built. All three Dockerfiles copy the whole orion/ folder (read, not run). U
 
 ## Review findings fixed
 
+- Finding: GitHub's checks were red on three jobs: no Hub catalog entry for `fading`, `hold`, `letgo`, and the note-order shuffle was not in the register of random draws.
+  - Fix: two catalog entries; the shuffle is registered as no experiment (Orion is given nothing from it).
+  - Evidence: `test_orion_abilities_catalog.py` 10 passed, `tests/test_blind_registry.py` passes.
+- Finding: main itself failed `test_blind_registry.py` after PR #5941 (two unlisted columns on `self_concept_history`).
+  - Fix: the same one-line entry other open pull requests carry.
+
 An independent review found no way the served order changes with the switch off, and nine other things:
 
 - Finding: a refused or unstored reading was asked again without end, outside the daily limit, and could hold up newer replies.

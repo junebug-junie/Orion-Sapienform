@@ -107,6 +107,9 @@ None. No service change.
 - Finding: Orion round 1 on PR #5952, 11 questions (partition gate, cache, fixture shape, id-space, voyage order, facts, wired flags, cache writer).
   - Fix: Spec edited on this branch. Answers posted on the thread and the pull request.
   - Evidence: `docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md` sections 2–7 and acceptance checks 9–14.
+- Finding: Orion round 2, 5 questions (post-cutover id change, snapshot names, withdrawal columns, CI fix on this branch, cache clock).
+  - Fix: Spec now uses per-moment `id_space`, labeled Jaccard matches, stripped snapshot names, and a 36-hour not-current banner. Answers posted on the thread and the pull request.
+  - Evidence: spec sections 6–7; PR comments on #5952.
 
 ## Restart required
 

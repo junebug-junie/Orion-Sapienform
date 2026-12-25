@@ -132,7 +132,7 @@ body.embed .label { font-size: 10px; }
   <div><i style="background:#d6e6ff"></i>Outer stars: services. Each flash and spark is one message it sent. Dim = silent over an hour.</div>
   <div><i style="background:#9cc8ff"></i>Blue pulse: one real hop, a message from one service followed by another's.</div>
   <div><i style="background:#fff1c4"></i>Center: Orion's now, the shared stream every part reads.</div>
-  <div><i style="background:#ff3b4e"></i>Red / <i style="background:#ffa62b;margin-left:2px"></i>amber: an outcome that broke / went wrong; a link far slower than its own usual; a service that just went silent. A guard that didn't fire is not trouble.</div>
+  <div><i style="background:#ff3b4e"></i>Red / <i style="background:#ffa62b;margin-left:2px"></i>amber: an outcome that broke / went wrong; red: a service that just went silent; amber: a link far slower than its own usual. Click one for the reason. A guard that didn't fire is not trouble.</div>
   <div><i style="background:#5cf2c4"></i>Comets: one experience each, flying inward.</div>
   <div><i style="background:#ffc44d"></i>Gold arc: one part used another part's experience.</div>
 </div>
@@ -202,7 +202,7 @@ body.embed .label { font-size: 10px; }
   window.addEventListener('unhandledrejection', function (e) { showErr(String(e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
-<script src="/static/js/inner-sky-core.js?v=3"></script>
-<script type="module" src="/static/js/inner-sky.js?v=3"></script>
+<script src="/static/js/inner-sky-core.js?v=4"></script>
+<script type="module" src="/static/js/inner-sky.js?v=4"></script>
 </body>
 </html>

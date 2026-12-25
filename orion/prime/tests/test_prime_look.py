@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from orion.exploration.commission_look import PRIME_TRIGGER
+from orion.grammar.promise_acts import is_void_note
 from orion.prime import look as lk
 from orion.prime import look_verb as lv
 from orion.prime.reads import prime_reads
@@ -153,20 +154,25 @@ def test_the_model_is_told_not_to_say_who_and_not_to_guess():
 
 
 @pytest.mark.parametrize("text, finish, status", [
-    ("A red box stands on the shelf.", "stop", "answered"), ("No.", "stop", "answered"), ("None", "stop", "answered"), ("0", None, "answered"),
-    ("<think>hm</think>Two boxes.", "stop", "answered"),
-    ("CANNOT TELL: the shelf is outside the picture.", "stop", "cannot_tell"), ("**Cannot tell** - too dark", "stop", "cannot_tell"),
-    ("I can't tell.", "stop", "cannot_tell"),
+    ("ANSWER: A red box stands on the shelf.", "stop", "answered"), ("ANSWER: No.", "stop", "answered"), ("answer: None", "stop", "answered"),
+    ("ANSWER: 0", None, "answered"), ("**ANSWER:** two", "stop", "answered"), ("<think>hm</think>ANSWER: Two boxes.", "stop", "answered"),
+    ("ANSWER: Error: is written on the screen in red.", "stop", "answered"), ("ANSWER: I can not tell the two mugs apart, but there are two.", "stop", "answered"),
+    ("CANNOT TELL: the shelf is outside the picture.", "stop", "cannot_tell"), ("**Can not tell:** too dark", "stop", "cannot_tell"),
+    ("CANNOT TELL", "stop", "cannot_tell"), ("ANSWER: CANNOT TELL: too dark", "stop", "cannot_tell"),
     ("", "stop", "failed"), (None, "stop", "failed"), ("  \n", "stop", "failed"), ("...", "stop", "failed"), ("<think>hm", "stop", "failed"),
-    ("<answer>", "stop", "failed"), ("[your answer]", "stop", "failed"), ("{}", "stop", "failed"), ("N/A", "stop", "failed"),
-    ("placeholder", "stop", "failed"), ("[Error: upstream 502]", "stop", "failed"), ("A red box stands on the", "length", "failed")])
+    ("ANSWER:", "stop", "failed"), ("ANSWER: ...", "stop", "failed"), ("ANSWER: <answer>", "stop", "failed"), ("ANSWER: [your answer]", "stop", "failed"),
+    ("ANSWER: N/A", "stop", "failed"), ("[Error: upstream 502]", "stop", "failed"), ("ANSWER: A red box stands on the", "length", "failed"),
+    # It does not say which of the two it is, so nobody guesses.
+    ("From this picture I cannot tell.", "stop", "failed"), ("Unable to tell; it is too dark.", "stop", "failed"),
+    ("Can not tell apart the two mugs, but there are two.", "stop", "failed"), ("A red box stands on the shelf.", "stop", "failed")])
 def test_only_words_about_the_picture_are_an_answer(text, finish, status):
     said = lk.read_reply(text, finish_reason=finish)
     assert said.status == status and said.words.strip()
+    assert status != "failed" or "box" not in said.words and "502" not in said.words      # a reason goes to logs
 
 
 def test_a_long_answer_is_cut_at_a_word_and_says_so():
-    said = lk.read_reply("box " * 400)
+    said = lk.read_reply("ANSWER: " + "box " * 400)
     assert len(said.words) <= 800 and said.words.endswith("box…")
 
 
@@ -181,8 +187,8 @@ def test_only_a_real_answer_is_an_experience_and_only_a_full_answer_produced_som
     for status in ("no_picture", "failed", "refused", "unknown"):
         bad = lk.ended(k, PrimeLookResultV1(look_id=k.look_id, status=status, reason="why"), T0)
         assert lk.experience_of(bad) is None and lk.close_note(bad).startswith("failed:")
-    assert lk.close_note(answered(k)) == "answered: A red box stands on the shelf. (expected: yes)"
-    assert not lk.close_note(answered(k, "too dark", "cannot_tell")).startswith("failed")
+    assert lk.close_note(answered(k)) == f"answered: see {k.event_id} (expected: yes)"       # what was seen is kept once, in the experience
+    assert is_void_note(lk.close_note(answered(k, "too dark", "cannot_tell")))        # no grade: nobody could see how it was
 
 
 @pytest.mark.parametrize("status", ["answered", "cannot_tell"])
@@ -199,7 +205,7 @@ def test_the_act_is_primes_and_names_the_camera():
 
 
 def test_the_frame_shows_what_came_back_first_and_says_when_the_picture_was_taken():
-    k = answered(look(expect="yes"))
+    k = answered(look(expect="yes")).model_copy(update={"stored": True})
     later = T0 + timedelta(minutes=9)
     lines = lk.frame_lines(state(k), later, citable=[k.event_id])
     [line] = lines
@@ -218,6 +224,8 @@ def test_a_failure_and_an_open_look_are_told_and_a_read_or_old_one_is_not():
     assert lk.frame_lines(state(failed), T0 + timedelta(hours=13), citable=()) == []
     kept = answered(look("a")).model_copy(update={"stored": True})
     assert lk.pins(state(failed, kept), T0) == [kept.event_id]
+    fresh = answered(look("a"))         # not stored yet: one more try before a thought reads it without an id
+    assert lk.unread(state(fresh), T0) == [] and lk.unread(state(fresh.model_copy(update={"store_tries": 2})), T0)
 
 
 def test_an_answer_is_offered_again_a_few_times_with_time_between():
@@ -286,6 +294,25 @@ def test_an_answer_about_another_look_or_a_half_one_is_not_taken():
     assert lv.result_of(reply, look_id=ASK.look_id).status == "unknown"
     for odd in (None, "x", {}, {"result": None}, {"result": {"steps": [None, {"result": {lv.SKILL: "x"}}]}}):
         assert lv.result_of(odd, look_id=ASK.look_id).status == "unknown"
+
+
+def test_no_reason_and_no_trace_holds_what_was_asked_or_seen():
+    from orion.schemas.cortex.schemas import StepExecutionResult
+
+    seen = {"look_id": ASK.look_id, "status": "answered", "answer": "SECRET WORDS", "picture_at": None}
+    said, result = fwd(lambda *a: seen)
+    assert result.status == "failed" and "SECRET" not in str(said)
+    long = {**ASK.model_dump(mode="json"), "question": "PRIVATE " * 60}
+    said, _ = fwd(lambda *a: None, args={"look": long})
+    assert "PRIVATE" not in str(said) and "question: string_too_long" in said["reason"]
+    said, _ = fwd(lambda *a: {**seen, "picture_at": T0.isoformat()})
+    step = StepExecutionResult(status="success", verb_name=lv.SKILL, step_name="s", order=0, latency_ms=1, node="n",
+                               result={lv.SKILL: {"ok": True, "metadata": {"skill_name": lv.SKILL, "skill_result": said}}, "other": 1})
+    other = step.model_copy(update={"result": {"skills.x.v1": {"metadata": {"skill_result": said}}}})
+    [cut, same] = lv.without_words([step, other])
+    assert "SECRET" not in cut.model_dump_json() and '"answered"' in cut.model_dump_json() and same is other
+    assert "SECRET" in step.model_dump_json()       # the reply to orion-mind still has them
+    assert lv.without_words(None) == [] and lv.without_words([step.model_copy(update={"result": {lv.SKILL: "x"}})])
 
 
 def test_what_orion_mind_sends_runs_the_verb_and_nothing_else():

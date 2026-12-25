@@ -45,7 +45,7 @@ class LookSide:
     def _init_look(self) -> None:
         self.looks: Optional[lk.PrimeLooksStateV1] = None       # None: not read yet, so nothing can be asked
         self._look_tasks: dict[str, asyncio.Task] = {}
-        self._look_results: dict[str, PrimeLookResultV1] = {}
+        self._look_results: dict[str, tuple[PrimeLookResultV1, datetime]] = {}      # and when it came
         self._look_opened: set[str] = set()                     # whose act this process opened
         self._look_shown: list[str] = []                        # in the frame of the thought under way
 
@@ -98,10 +98,11 @@ class LookSide:
         self._look_shown = [k.look_id for k in lk.unread(self.looks, now)]
         return lk.frame_lines(self.looks, now, citable=shown_experience_ids(inputs) or ()) or None
 
-    async def _look_read(self, reached: bool) -> None:
-        """The model saw them. A try that never reached it shows them again."""
+    async def _look_read(self) -> None:
+        """The thought that showed them came to its end. One that never reached the model, was cut short by Juniper's turn or gave no usable reply
+        does not come here, and the next one is shown them again."""
         shown, self._look_shown = self._look_shown, []
-        if not shown or not reached or self.looks is None:
+        if not shown or self.looks is None:
             return
         now = self.clock()
         self.looks = lk.PrimeLooksStateV1(looks=[k.model_copy(update={"read_at": now}) if k.look_id in shown else k for k in self.looks.looks])
@@ -162,7 +163,7 @@ class LookSide:
             result = lk.unknown(look.look_id, f"nothing came back in {self._look_timeout():g} seconds")
         except Exception as exc:  # noqa: BLE001 -- no answer is not a yes, and it is not asked again
             result = lk.unknown(look.look_id, f"{type(exc).__name__}: {' '.join(str(exc).split())[:160]}")
-        self._look_results[look.look_id] = result
+        self._look_results[look.look_id] = (result, self.clock())
         self.wake()
 
     async def _look_ask_cortex(self, look: lk.PrimeLookV1, act_id: str) -> PrimeLookResultV1:
@@ -179,17 +180,23 @@ class LookSide:
 
     # --- what came back ------------------------------------------------------------------------------------------------------------------
     async def _look_upkeep(self, now: datetime) -> None:
-        if not await self._load_looks():
-            return
+        """A fault in here stops looks, never the rest of the tick."""
+        try:
+            if await self._load_looks():
+                await self._look_take_in(now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_look_upkeep_failed err=%s", type(exc).__name__, exc_info=True)
+
+    async def _look_take_in(self, now: datetime) -> None:
         for look in [k for k in self.looks.looks if k.open]:
-            result, task = self._look_results.pop(look.look_id, None), self._look_tasks.get(look.look_id)
+            (result, came), task = self._look_results.pop(look.look_id, (None, now)), self._look_tasks.get(look.look_id)
             if result is None and (task is None or task.done()):
                 result = lk.unknown(look.look_id, "orion-mind stopped waiting before an answer came (a restart)")
             elif result is None and (now - look.asked_at).total_seconds() > self._look_timeout() + GRACE_SEC:
                 task.cancel()
                 result = lk.unknown(look.look_id, "nothing came back in time")
             if result is not None:
-                await self._look_end(lk.ended(look, result, now), now)
+                await self._look_end(lk.ended(look, result, came), now)
         for look_id in list(self._look_results):        # it came after its look had ended
             self._look_results.pop(look_id)
             logger.warning("prime_look_late look=%s (dropped)", look_id)
@@ -221,15 +228,17 @@ class LookSide:
             await self._put_look(look.model_copy(update={"act_closed": True}))
 
     async def _look_store(self, look: lk.PrimeLookV1) -> None:
+        look = look.model_copy(update={"store_tries": look.store_tries + 1})        # counted first: one that can not be built must not come back for ever
+        await self._put_look(look)
         answer = lk.experience_of(look)
         if answer is None:
             return
         data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{ANSWER_PATH}", answer.model_dump(mode="json"))
         stored = isinstance(data, dict) and data.get("event_id") == look.event_id
         if not stored:
-            logger.warning("prime_look_unstored look=%s try=%d err=%s", look.look_id, look.store_tries + 1, err or "not an answer about this look")
-        current = self.looks.get(look.look_id) or look
-        await self._put_look(current.model_copy(update={"stored": stored, "store_tries": look.store_tries + 1}))
+            logger.warning("prime_look_unstored look=%s try=%d err=%s", look.look_id, look.store_tries, err or "not an answer about this look")
+        if stored:
+            await self._put_look(look.model_copy(update={"stored": True}))
 
 
 __all__ = ["LookSide"]

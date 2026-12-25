@@ -74,6 +74,7 @@ class PrimeLookV1(BaseModel):
     model_config = ConfigDict(extra="ignore")
     look_id: str
     camera: str
+    stream_id: str                  # kept with the look: the camera list can change while an answer waits to be stored
     question: str
     why: str
     expect: Optional[str] = None
@@ -183,7 +184,8 @@ def pool_refusal(pool: Any) -> Optional[str]:
 
 def new_look(move: LookMoveV1, *, thought_id: str, thought_act_id: Optional[str], now: datetime, concern_id: Optional[str]) -> PrimeLookV1:
     """A look that passed ``move_problem``."""
-    return PrimeLookV1(look_id=look_id_of(thought_id), camera=_words(move.camera).lower(), question=_words(move.question),
+    camera = _words(move.camera).lower()
+    return PrimeLookV1(look_id=look_id_of(thought_id), camera=camera, stream_id=CAMERAS[camera], question=_words(move.question),
                        why=clip(_words(move.why), WHY_CAP), expect=clip(_words(move.expect), EXPECT_CAP) or None, concern_id=concern_id,
                        thought_id=thought_id, thought_act_id=thought_act_id, asked_at=now)
 
@@ -211,13 +213,21 @@ def look_act(look: PrimeLookV1, *, horizon_sec: float) -> ActV1:
                      goal_ref=f"prime_concern:{look.concern_id}" if look.concern_id else None)
 
 
+# Nobody could see how it was, so it is no wrong guess either: ``void:`` keeps it out of every grade (orion/grammar/promise_acts.py). How often it
+# happens is counted from the experiences.
+CANNOT_TELL_NOTE = "void:cannot_tell the picture did not show enough (censored, not graded)"
+
+
 def close_note(look: PrimeLookV1) -> str:
-    """``failed:`` first when it was not a picture's fault, so the self-monitor counts it as broken and not as a wrong guess."""
-    said = look.answer or look.reason or "no reason was given"
-    expected = f" (expected: {look.expect})" if look.expect else ""
-    head = {"answered": "answered", "cannot_tell": "could not tell", "no_picture": "failed: no fresh picture", "failed": "failed",
-            "refused": "failed: refused", "unknown": "failed: unknown, no answer in time"}[look.status or "unknown"]
-    return f"{head}: {said}{expected}"[:500]
+    """``failed:`` first when it was not a picture's fault, so the self-monitor counts it as broken and not as a wrong guess. What was seen is not
+    in it: that is kept once, as the experience the note names."""
+    if look.status == "answered":
+        return f"answered: see {look.event_id}" + (f" (expected: {look.expect})" if look.expect else "")
+    if look.status == "cannot_tell":
+        return f"{CANNOT_TELL_NOTE}: see {look.event_id}"
+    head = {"no_picture": "failed: no fresh picture", "refused": "failed: refused", "unknown": "failed: unknown, no answer in time"}.get(
+        look.status or "unknown", "failed")
+    return f"{head}: {look.reason or 'no reason was given'}"[:500]
 
 
 def ended(look: PrimeLookV1, result: PrimeLookResultV1, now: datetime) -> PrimeLookV1:
@@ -241,15 +251,18 @@ def model_prompt(question: str, *, camera: str, picture_at: datetime) -> str:
     """The question goes last and marked, so its words can not pass for rules."""
     return f"""This is one still picture from the {camera} camera. It was taken at {picture_at.astimezone(timezone.utc):%Y-%m-%d %H:%M:%S} UTC.
 
-Answer the question below from what can be seen in this picture, in one to three short plain sentences.
+Answer the question below from what can be seen in this picture. Start your reply with one of these two, and nothing before it:
+ANSWER: and then the answer, in one to three short plain sentences.
+CANNOT TELL: and then, in one sentence, why this picture does not show enough to answer.
 - Say only what the picture shows. Do not guess about what is outside it, what happened before it, or what comes next.
 - Do not say or guess who a person is, even when the question asks. Say "a person".
-- When the picture does not show enough to answer, write CANNOT TELL: and then, in one sentence, why.
 
 Question: {question}"""
 
 
-_CANNOT = re.compile(r"^\W*(?:i\s+)?(?:can\s?not|can['’]t)\s+tell\b[\s.:,;*_-]*", re.IGNORECASE)
+# The reply says itself which of the two it is. A list of ways to say "I do not know" would never be whole, and every one it missed would count
+# as an answer.
+_START = re.compile(r"^[\s*_#>\"'`]*(answer|can\s?not\s+tell)[*_\s]*(?::[*_\s]*|$)", re.IGNORECASE)
 # What a model writes when it writes nothing. "None", "no" and "0" are not here: they answer "how many".
 _NOTHING = frozenset({"n/a", "na", "null", "nil", "undefined", "answer", "the answer", "your answer", "no response", "no answer", "text",
                       "string", "placeholder", "todo", "tbd", "lorem ipsum"})
@@ -261,20 +274,25 @@ class Said(NamedTuple):
 
 
 def read_reply(text: Any, *, finish_reason: Optional[str] = None) -> Said:
-    from orion.cognition.cortex_payload_extract import looks_like_error_text, strip_inline_think
+    """What the reply is. The words of a reply that is no answer are not repeated: a reason goes to logs."""
+    from orion.cognition.cortex_payload_extract import strip_inline_think
 
     words = " ".join(strip_inline_think(text if isinstance(text, str) else "").split())
     if finish_reason == "length":
         return Said("failed", "the model's answer was cut off")
     if not re.search(r"\w", words):
         return Said("failed", "the model said nothing")
-    if looks_like_error_text(words):
-        return Said("failed", f"the model did not answer: {words[:200]}")
+    said = None
+    while m := _START.match(words):         # "ANSWER: CANNOT TELL: ..." is the second
+        said, words = m.group(1).lower(), words[m.end():].strip()
+    if said is None:
+        return Said("failed", "the model did not say whether it was an answer (a reply starts with ANSWER: or CANNOT TELL:)")
+    if said != "answer":
+        return Said("cannot_tell", clip(words if re.search(r"\w", words) else "the picture does not show enough to answer", ANSWER_CAP))
+    if not re.search(r"\w", words):
+        return Said("failed", "the model started an answer and gave none")
     if words.lower().strip(" .!\"'*_`") in _NOTHING or re.fullmatch(r"<[^<>]*>|\[[^\[\]]*\]|\{[^{}]*\}", words):
-        return Said("failed", f"the model wrote a placeholder: {words[:60]!r}")
-    if m := _CANNOT.match(words):
-        why = words[m.end():].strip()
-        return Said("cannot_tell", clip(why if re.search(r"\w", why) else "the picture does not show enough to answer", ANSWER_CAP))
+        return Said("failed", "the model wrote a placeholder")
     return Said("answered", clip(words, ANSWER_CAP))
 
 
@@ -285,7 +303,7 @@ def experience_of(look: PrimeLookV1) -> Optional[CameraAnswerV1]:
     """None for a look that has no real answer: a failure is not an experience."""
     if look.status not in REAL_ANSWERS or not look.answer or look.picture_at is None or look.ended_at is None:
         return None
-    return CameraAnswerV1(look_id=look.look_id, camera=look.camera, stream_id=CAMERAS[look.camera], question=look.question, expected=look.expect,
+    return CameraAnswerV1(look_id=look.look_id, camera=look.camera, stream_id=look.stream_id, question=look.question, expected=look.expect,
                           status=look.status, answer=look.answer, picture_at=look.picture_at, asked_at=look.asked_at, answered_at=look.ended_at,
                           thought_id=look.thought_id, concern_id=look.concern_id)
 
@@ -336,8 +354,12 @@ def _ago(then: datetime, now: datetime) -> str:
 
 
 def unread(state: PrimeLooksStateV1, now: datetime) -> list[PrimeLookV1]:
-    """Looks that came back and no thought has read, oldest first."""
-    return sorted((k for k in state.looks if not k.open and k.read_at is None and k.ended_at and now - k.ended_at < SHOWN_FOR),
+    """Looks that came back and no thought has read, oldest first. An answer that is not stored yet waits for one more try, about a minute, so that
+    the thought that reads it can cite it."""
+    def waits(k: PrimeLookV1) -> bool:
+        return k.status in REAL_ANSWERS and not k.stored and k.store_tries < 2
+
+    return sorted((k for k in state.looks if not k.open and not waits(k) and k.read_at is None and k.ended_at and now - k.ended_at < SHOWN_FOR),
                   key=lambda k: k.ended_at)
 
 

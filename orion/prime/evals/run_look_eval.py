@@ -1,6 +1,6 @@
 """Eval: does a look give back what a camera's picture shows, and never call silence an answer? (docs/superpowers/specs/2026-12-25-prime-looks-design.md)
 
-Offline (the default, no network): 23 made-up model replies go the whole way a look goes, from orion-vision-council's look to the experience and
+Offline (the default, no network): 27 made-up model replies go the whole way a look goes, from orion-vision-council's look to the experience and
 the lines Prime reads. Checks (exit 1 on any that fails):
 
 * read_right        -- each reply ends as what the fixture says: answered, cannot_tell or failed
@@ -95,7 +95,7 @@ async def offline() -> dict[str, bool]:
                 if end.status != bus.reply["want"]:
                     checks["read_right"] = False
                     print(f"  reply {i}: {end.status}, wanted {bus.reply['want']}")
-                exp, [line] = lk.experience_of(end), lk.frame_lines(lk.PrimeLooksStateV1(looks=[end]), now, citable=[end.event_id])
+                exp, [line] = lk.experience_of(end), lk.frame_lines(lk.PrimeLooksStateV1(looks=[end.model_copy(update={"stored": True})]), now, citable=[end.event_id])
                 if (exp is None) != (end.status == "failed") or (end.status == "failed" and (end.answer or "It failed" not in line)):
                     checks["no_empty_answer"] = False
                 if exp is not None:

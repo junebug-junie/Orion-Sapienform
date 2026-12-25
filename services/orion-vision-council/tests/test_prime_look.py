@@ -19,7 +19,7 @@ WHOLE = b"\xff\xd8" + b"red box on a shelf" + b"\xff\xd9"
 
 
 class Bus:
-    def __init__(self, text="A red box stands on the shelf.", *, finish="stop", wait=0.0, raises=None):
+    def __init__(self, text="ANSWER: A red box stands on the shelf.", *, finish="stop", wait=0.0, raises=None):
         self.text, self.finish, self.wait, self.raises, self.sent = text, finish, wait, raises, []
         self.codec = SimpleNamespace(decode=lambda data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=data)))
 
@@ -92,8 +92,8 @@ def test_a_folder_that_is_gone_is_said(world):
 
 
 @pytest.mark.parametrize("bus, status", [
-    (Bus("CANNOT TELL: too dark."), "cannot_tell"), (Bus(""), "failed"), (Bus("  "), "failed"), (Bus("<answer>"), "failed"), (Bus("N/A"), "failed"),
-    (Bus("A red box st", finish="length"), "failed"), (Bus("[Error: no seat on the pool]"), "failed"), (Bus(raises=TimeoutError()), "unknown"),
+    (Bus("CANNOT TELL: too dark."), "cannot_tell"), (Bus(""), "failed"), (Bus("  "), "failed"), (Bus("ANSWER: <answer>"), "failed"), (Bus("A red box."), "failed"),
+    (Bus("ANSWER: A red box st", finish="length"), "failed"), (Bus("[Error: no seat on the pool]"), "failed"), (Bus(raises=TimeoutError()), "unknown"),
     (Bus(raises=RuntimeError("bus down")), "failed")])
 def test_what_is_no_answer_is_never_called_one(world, bus, status):
     world.picture()

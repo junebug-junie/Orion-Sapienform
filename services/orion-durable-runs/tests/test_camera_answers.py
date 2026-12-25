@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("langgraph")
+
+sys.path[:0] = [str(Path(__file__).resolve().parent)]      # with_db, run alone too
 
 from fastapi import HTTPException  # noqa: E402
 

@@ -235,7 +235,7 @@ from orion.prime.handback import (
 )
 from orion.prime import slots
 from orion.prime import presence as pres
-from orion.prime.look import OBJECT_PREFIX as LOOK_OBJECT_PREFIX, LookMoveV1
+from orion.prime.look import OBJECT_PREFIX as LOOK_OBJECT_PREFIX, LookMoveV1, move_problem as look_problem
 from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeReadingV1, build_reading, test_in_view
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
@@ -2534,7 +2534,6 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
-        await self._look_read(reply.kind == "model")
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
@@ -3085,12 +3084,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             if letter_refusal is not None:
                 await self._remember_letter_lived("refused", letter_refusal, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
+        await self._look_read()
         if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
             # Asked again: an answer of this same thought can have closed the thread it is about.
             why = self._agenda_move_check(processes_shown, thought_id)(applied.move)
             if why:
                 applied.move, applied.move_refusal = None, why
         if isinstance(applied.move, LookMoveV1):
+            applied.move_malformed = look_problem(applied.move) is not None     # a mistake in the asking is told; it is no gate
             why = await self._look_check(applied.move)
             if why:
                 applied.move, applied.move_refusal = None, why

@@ -49,7 +49,7 @@ def result_of(reply: Any, *, look_id: str) -> PrimeLookResultV1:
         try:
             result = PrimeLookResultV1.model_validate(said.get("look"))
         except ValidationError as exc:
-            return unknown(look_id, f"the answer could not be read: {' '.join(str(exc).split())[:200]}")
+            return unknown(look_id, f"the answer could not be read: {_why(exc)}")
         return result if result.look_id == look_id else unknown(look_id, "the answer was about another look")
     return unknown(look_id, str(reply.get("error") or "cortex-exec's answer does not say what became of it"))
 
@@ -59,6 +59,28 @@ def result_of(reply: Any, *, look_id: str) -> PrimeLookResultV1:
 
 def _timed_out(exc: BaseException) -> bool:
     return isinstance(exc, TimeoutError) or (isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError))
+
+
+def _why(exc: Exception) -> str:
+    """Which field was wrong and how, never what stood in it: a reason goes to logs."""
+    if isinstance(exc, ValidationError):
+        return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'the whole'}: {e['type']}" for e in exc.errors(include_input=False, include_url=False))[:200]
+    return f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
+
+
+def without_words(steps: Any) -> Any:
+    """The same steps for the trace of the run (orion:cognition:trace, a table and Hub's cache), without what the camera showed. The answer is kept in
+    one place, as an experience. Steps of any other verb come back as they are."""
+    out = []
+    for step in steps or []:
+        mine = (getattr(step, "result", None) or {}).get(SKILL) if isinstance(getattr(step, "result", None), dict) else None
+        said = ((mine or {}).get("metadata") or {}).get("skill_result") if isinstance(mine, dict) else None
+        if isinstance(said, dict) and isinstance(said.get("look"), dict) and said["look"].get("answer"):
+            look = {**said["look"], "answer": "(left out of the trace)"}
+            mine = {**mine, "metadata": {**mine["metadata"], "skill_result": {**said, "look": look}}}
+            step = step.model_copy(update={"result": {**step.result, SKILL: mine}})
+        out.append(step)
+    return out
 
 
 def forward(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]], council_url: str,
@@ -85,7 +107,7 @@ def forward(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]], cou
             raise ValueError("it takes one look and nothing else")
         ask = PrimeLookAskV1.model_validate(args["look"])
     except (ValidationError, ValueError) as exc:
-        return refused(f"bad_arguments: {' '.join(str(exc).split())[:200]}", "That is not a question a camera can take.")
+        return refused(f"bad_arguments: {_why(exc)}", "That is not a question a camera can take.")
     within = ask.answer_within_sec
     passed_on = ask.model_copy(update={"answer_within_sec": max(1.0, within - HOP_SEC)})
     try:
@@ -97,9 +119,9 @@ def forward(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]], cou
                                    reason=f"orion-vision-council answered {exc.code}")
     except Exception as exc:  # noqa: BLE001 -- a verb answers; it never leaves its caller with a traceback
         result = (unknown(ask.look_id, "orion-vision-council did not answer in time") if _timed_out(exc) else PrimeLookResultV1(
-            look_id=ask.look_id, status="failed", reason=f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"))
+            look_id=ask.look_id, status="failed", reason=_why(exc)))
     # The words stay out of the summary: it goes to logs.
     return said(result, f"The look at the {ask.camera} camera ended: {result.status}.")
 
 
-__all__ = ["HOP_SEC", "SKILL", "forward", "plan_request", "result_of"]
+__all__ = ["HOP_SEC", "SKILL", "forward", "plan_request", "result_of", "without_words"]

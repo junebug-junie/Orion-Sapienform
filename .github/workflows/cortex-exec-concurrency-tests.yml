@@ -21,6 +21,7 @@ on:
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"   # skills.perception.prime_look.v1
+      - "services/orion-cortex-exec/tests/test_prime_look_trace.py"
       - "orion/prime/look_verb.py"
       - "orion/schemas/prime_look.py"
       - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
@@ -41,6 +42,7 @@ on:
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
       - "services/orion-cortex-exec/tests/test_skill_verbs.py"   # skills.perception.prime_look.v1
+      - "services/orion-cortex-exec/tests/test_prime_look_trace.py"
       - "orion/prime/look_verb.py"
       - "orion/schemas/prime_look.py"
       - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
@@ -78,4 +80,4 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_integration_measure_kickoff.py
       - name: The verb that carries Prime's question to a camera answers Prime only
         working-directory: services/orion-cortex-exec
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k prime_look
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py tests/test_prime_look_trace.py -k prime_look

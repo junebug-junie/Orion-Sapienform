@@ -316,7 +316,7 @@ def test_cannot_tell_is_an_experience_that_produced_nothing(mind):
     m.settle()
     m.tick(20)
     assert m.answers[0]["status"] == "cannot_tell" and m.acts[-1][1]["outcome"]["value"] == 0
-    assert m.acts[-1][1]["outcome"]["note"].startswith("could not tell") and "It could not tell from this picture" in m.think_again()
+    assert m.acts[-1][1]["outcome"]["note"].startswith("void:cannot_tell") and "It could not tell from this picture" in m.think_again()
 
 
 def test_an_answer_that_comes_after_its_look_ended_is_dropped(mind):
@@ -382,6 +382,89 @@ def test_a_try_that_never_reached_the_model_leaves_the_answer_for_the_next(mind)
     assert m.looks[0].read_at is None
     m.rt.llm.request_json = plain
     assert "A red box stands on the shelf." in m.think_again() and m.looks[0].read_at is not None
+
+
+@pytest.mark.parametrize("cut_short", ["juniper", "unusable"])
+def test_a_thought_that_is_thrown_away_leaves_the_answer_for_the_next(mind, cut_short):
+    m = mind()
+    m.tick()
+    m.settle()
+    m.tick(20)
+    if cut_short == "juniper":
+        turn = m.rt.turns.turn()
+        m.rt.llm.on_call = turn.__enter__
+        m.think_again()
+        m.rt.llm.on_call = None
+        turn.__exit__(None, None, None)
+        assert "preempted" in m.thought_note
+    else:
+        m.think_again({"foo": 1, "move": 5})
+        assert "failed" in m.thought_note
+    assert "A red box stands on the shelf." in m.rt.llm.calls[-1]["user_prompt"] and m.looks[0].read_at is None
+    assert "A red box stands on the shelf." in m.think_again() and m.looks[0].read_at is not None
+
+
+def test_one_look_that_can_not_be_read_stops_no_tick(mind, monkeypatch):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+
+    def broken(look):
+        raise KeyError("a camera that is gone")
+    monkeypatch.setattr(side.lk, "experience_of", broken)
+    m.tick(20)
+    calls = len(m.rt.llm.calls)
+    m.think_again()                                                     # the rest of the tick goes on
+    assert len(m.rt.llm.calls) == calls + 1 and m.looks[0].status == "answered"
+    for _ in range(6):
+        m.tick(7300)
+    assert m.looks == [] or m.looks[0].store_tries == len(lk.STORE_AFTER_SEC)      # and it does not come back for ever
+
+
+def test_the_camera_list_can_change_while_an_answer_waits_to_be_stored(mind, monkeypatch):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    m.tick(20)
+    monkeypatch.setattr(lk, "CAMERAS", {"walkway": "walkway"})
+    m.stores = True
+    m.tick(60)
+    assert m.answers[-1]["stream_id"] == "cam0" and m.looks[0].stored
+
+
+def test_the_time_of_the_answer_is_when_it_came_not_when_the_loop_got_to_it(mind):
+    m = mind()
+    m.tick()
+    m.settle()
+    m.tick(45)                          # the loop was busy for 45 seconds
+    assert m.looks[0].ended_at == T0 and m.answers[0]["answered_at"].startswith("2026-10-30T12:00:00")
+
+
+def test_an_answer_that_could_not_be_stored_at_first_waits_for_one_more_try(mind):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    m.tick(20)
+    assert "A red box" not in m.think_again(seconds=20)
+    m.stores = True
+    m.tick(60)
+    frame = m.think_again()
+    assert f"[experience:{m.looks[0].event_id}]" in frame and "A red box stands on the shelf." in frame
+
+
+@pytest.mark.parametrize("move, malformed", [({**LOOK, "camera": "doorbell"}, True), ({**LOOK, "why": None}, True), (LOOK, False)])
+def test_a_mistake_in_the_asking_is_no_gate_and_a_full_pool_is(mind, monkeypatch, move, malformed):
+    m = mind(answer={**ASKS, "move": move}, pool=None)
+    told = []
+    plain = m.rt._gate_answer
+
+    async def gate(*a, **kw):
+        told.append(kw.get("refused_move"))
+        return await plain(*a, **kw)
+    monkeypatch.setattr(m.rt, "_gate_answer", gate)
+    m.rt.s.PRIME_GATE_ENABLED = True
+    m.tick()
+    assert "move refused" in m.thought_note and [x is None for x in told] == [malformed]
 
 
 def test_the_frame_itself_needs_no_look():

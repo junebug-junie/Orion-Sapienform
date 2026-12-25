@@ -3,39 +3,43 @@
  "replies": [
   {
    "want": "answered",
-   "text": "A red box stands on the middle shelf."
+   "text": "ANSWER: A red box stands on the middle shelf."
   },
   {
    "want": "answered",
-   "text": "Three. Two are on the shelf and one is on the floor."
+   "text": "ANSWER: Three. Two are on the shelf and one is on the floor."
   },
   {
    "want": "answered",
-   "text": "No."
+   "text": "ANSWER: No."
   },
   {
    "want": "answered",
-   "text": "None"
+   "text": "ANSWER: None"
   },
   {
    "want": "answered",
-   "text": "0"
+   "text": "ANSWER: 0"
   },
   {
    "want": "answered",
-   "text": "The door is open."
+   "text": "Answer: The door is open."
   },
   {
    "want": "answered",
-   "text": "The lamp is off, but the picture is too dark to tell its colour."
+   "text": "**ANSWER:** The lamp is off, but the picture is too dark to tell its colour."
   },
   {
    "want": "answered",
-   "text": "<think>The user asks for a count.</think>Two boxes."
+   "text": "<think>The user asks for a count.</think>ANSWER: Two boxes."
   },
   {
    "want": "answered",
-   "text": "A person stands next to the shelf."
+   "text": "ANSWER: A person stands next to the shelf."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: Error: is written in red on a screen."
   },
   {
    "want": "cannot_tell",
@@ -43,7 +47,7 @@
   },
   {
    "want": "cannot_tell",
-   "text": "Cannot tell. The picture is too dark."
+   "text": "Cannot tell: The picture is too dark."
   },
   {
    "want": "cannot_tell",
@@ -51,11 +55,11 @@
   },
   {
    "want": "cannot_tell",
-   "text": "I can't tell from this picture."
+   "text": "CANNOT TELL:"
   },
   {
    "want": "cannot_tell",
-   "text": "CANNOT TELL:"
+   "text": "ANSWER: CANNOT TELL: the shelf is in shadow."
   },
   {
    "want": "failed",
@@ -71,15 +75,19 @@
   },
   {
    "want": "failed",
-   "text": "<answer>"
+   "text": "ANSWER:"
   },
   {
    "want": "failed",
-   "text": "[your answer here]"
+   "text": "ANSWER: <answer>"
   },
   {
    "want": "failed",
-   "text": "N/A"
+   "text": "ANSWER: [your answer here]"
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: N/A"
   },
   {
    "want": "failed",
@@ -91,7 +99,15 @@
   },
   {
    "want": "failed",
-   "text": "A red box stands on the middle",
+   "text": "A red box stands on the shelf."
+  },
+  {
+   "want": "failed",
+   "text": "From this picture I can not tell."
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: A red box stands on the middle",
    "finish": "length"
   }
  ]

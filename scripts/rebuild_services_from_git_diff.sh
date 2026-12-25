@@ -875,6 +875,10 @@ for _svc in $TESTS_ONLY; do
 done
 if [ -n "$_left" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
     rebuild_log "TESTS_ONLY not_rebuilt=${_left# }"
+    # Orion can read this folder, not the log above (PR #5909).
+    if [ -d "$REPO_ROOT/logs" ]; then
+        tail -n 1 "$REBUILD_LOG" >> "$REPO_ROOT/logs/orion-deploy-tests-only.log" 2>/dev/null || true
+    fi
 fi
 
 if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then

@@ -57,7 +57,6 @@ The CI setup action and the rebuild planner. The action is JavaScript because a 
 - `.github/workflows/retro-preflight.yml`, `.github/workflows/dev-universe-tests.yml`, `.gitignore`: jobs that wrote into the repo folder on purpose
 - `scripts/rebuild_services_from_git_diff.sh`, `tests/scripts/test_rebuild_services_from_git_diff.py`: the `TESTS_ONLY` log line
 - `.agents/wiki/deployments.md`, `.agents/wiki/testing.md`: the rules in words
-- `orion/sentience_striving_program/instruments.yaml`: not part of this work. A 90-day review ran out on 2026-12-25 and failed "Static repo gates" on this pull request. The review text is copied unchanged from PR #5911, which made the live reading.
 
 ## Schema / bus / API changes
 
@@ -71,7 +70,7 @@ None.
 
 ```text
 planner, clean-checkout and pip-cache tests: 131 passed
-planner and clean-checkout tests again, after the last fixes: 127 passed
+planner and clean-checkout tests again, after the last fixes: 130 passed
 deploy script, catch-up and rebuild-log tests: 168 passed
 ```
 
@@ -104,23 +103,16 @@ the other two run no tests: firmware-compile, pull-request-brief
 - Finding (Orion): a tests path in a settings file would not be seen by the reader scan.
   - Fix: the scan also reads each service's YAML, TOML, shell and `.env_example` files. None names a tests folder today.
   - Evidence: `test_the_tests_reader_check_sees_a_reader`.
-- Finding (Orion): the copied recurrence review carried figures without their query.
-  - Fix: both were read again on the live table, read-only, on 2026-12-25 at 03:04Z. They agree with the review text.
+- Finding (Orion, rounds 1 to 3): this pull request carried a copy of an overdue science note whose counts could not be repeated, because its time windows moved.
+  - Fix: the note is on main through PR #5898, so this pull request no longer changes it. Below are counts with fixed bounds. The table keeps about 72 hours, so they can be repeated until about 2026-12-27 22:00Z for the first and 2026-12-25 05:00Z for the second, whose oldest rows are already leaving.
   - Evidence:
 
 ```text
-substrate_attention_frames, whole table (2026-12-22 02:40Z to 2026-12-25 03:03Z):
-  119,059 frames; 57,994 with a winner; 0 winners without the reason "world-first: attended"; 0 winners with novelty_score > 0
-  select count(*) filter (where jsonb_array_length(frame_json->'dominant_targets') > 0),
-         count(*) filter (where exists (select 1 from jsonb_array_elements(frame_json->'dominant_targets') t
-                                        where (t->>'novelty_score')::float > 0))
-  from substrate_attention_frames;
-6 hours to 03:28Z, each novelty-scored target paired with the same target in the frame before.
-These targets are in suppressed_targets, not dominant_targets:
-  137,214 pairs; 137,214 where novelty_score = |pressure_score - pressure_score one frame earlier|; 4,593 above zero
+created_at 2026-12-24 22:00Z to 2026-12-25 04:00Z:
+  138,040 pairs; 138,040 with novelty_score equal to the pressure change; 4,683 above zero
   with f as (
     select frame_json j, lag(frame_json) over (order by generated_at) p
-    from substrate_attention_frames where created_at > now() - interval '6 hours'
+    from substrate_attention_frames where created_at between '2026-12-24 22:00Z' and '2026-12-25 04:00Z'
   ), c as (
     select t->>'target_id' id, (t->>'pressure_score')::float pr, (t->>'novelty_score')::float nv, p
     from f, jsonb_array_elements(j->'suppressed_targets') t
@@ -135,6 +127,8 @@ These targets are in suppressed_targets, not dominant_targets:
          count(*) filter (where abs(nv - abs(pr - pp)) < 1e-6) equal,
          count(*) filter (where nv > 0) above_zero
   from d;
+created_at 2026-12-22 05:00Z to 2026-12-25 05:00Z:
+  118,334 frames, 58,108 with a winner
 ```
 
 - Finding (Orion, round 2): the reader gate compared service names, so a second test file read by a listed service would pass unseen, and the list named a folder.
@@ -157,6 +151,16 @@ These targets are in suppressed_targets, not dominant_targets:
   - Fix: it sees `./tests:/app/x` and `DIR=tests`. The `tests:` keys in the dbt files do not count.
   - Evidence: `test_the_tests_reader_check_sees_a_reader`.
 
+- Finding (Orion, round 3): Orion cannot read the deploy log, so they could not check a skip.
+  - Fix: the same line also goes to `logs/orion-deploy-tests-only.log` in the primary checkout, a folder Orion can read.
+  - Evidence: `test_the_log_names_services_whose_tests_alone_changed`.
+- Finding (Orion, round 3): for a test path named in a settings file, the gate asked for a list entry that the planner could never match.
+  - Fix: the scan returns the real path, and listing that path makes the planner rebuild.
+  - Evidence: `test_listing_what_the_config_scan_finds_makes_the_planner_rebuild`.
+- Finding (Orion, round 3): the check had never turned a real CI job red.
+  - Fix: a throwaway branch with one job that leaves a stub on purpose.
+  - Evidence: RED_RESULT
+
 ## Restart required
 
 None.
@@ -166,6 +170,9 @@ None.
 - Severity: low
 - Concern: a service could start to read its own tests in a way the scan does not see, such as a path built from pieces, or from JavaScript. Its image would then keep an old copy until the next real change.
 - Mitigation: the scan covers Python, settings, compose and shell files in every service on every pull request.
+- Severity: low
+- Concern: the gate looks for test commands in a job's own steps. Tests run through a composite action or a reusable workflow would not be seen. None is today.
+- Mitigation: none.
 - Severity: low
 - Concern: an eval run by hand inside an image that was not rebuilt can use older test helpers.
 - Mitigation: rebuild the service first when an eval needs new helpers. The deploy log's `TESTS_ONLY` line names the services this applies to.

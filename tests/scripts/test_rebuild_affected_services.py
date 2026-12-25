@@ -154,7 +154,7 @@ def test_another_services_folder_copy_does_not_count_its_tests(tmp_path: Path) -
 def _tests_paths(source: str) -> set[str]:
     """Every tests path the code names in a string or a `/` chain, or imports. Docstrings and comments do not count.
 
-    A path it cannot follow to a file comes back as `tests`, which no list entry equals."""
+    A path it cannot follow to a file comes back as its last known folder, so that folder has to be listed."""
     tree = ast.parse(source)
     done = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
     found = set()
@@ -162,7 +162,8 @@ def _tests_paths(source: str) -> set[str]:
     def add(text: str) -> None:
         parts = [p for p in text.split("/") if p]
         if "tests" in parts:
-            found.add("/".join(parts[parts.index("tests"):]))
+            parts = parts[parts.index("tests"):]
+            found.add("/".join(parts[:parts.index("?")] if "?" in parts else parts))
 
     for node in ast.walk(tree):   # outermost first, so a chain is read whole before its parts
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in done:
@@ -181,18 +182,21 @@ def _tests_paths(source: str) -> set[str]:
     return found
 
 
-def _config_names_tests(text: str) -> bool:
-    """A settings, compose or shell line that names a tests folder. Comments do not count."""
-    return any(re.search(r"(?:^|[\s\"'=:/])tests/|[=/]tests(?=[:\s\"']|$)", re.sub(r"(?:^|\s)#.*", "", line)) for line in text.splitlines())
+def _config_tests_paths(text: str) -> set[str]:
+    """The tests paths a settings, compose or shell file names. Comments do not count."""
+    lines = [re.sub(r"(?:^|\s)#.*", "", line) for line in text.splitlines()]
+    found = re.findall(r"(?:(?<![^\s\"'=:/])(?=tests/)|(?<=[=/])(?=tests(?:[:\s\"']|$)))(tests[^\s\"':,;$]*)", "\n".join(lines))
+    return {p.rstrip("/") for p in found}
 
 
 def test_the_tests_reader_check_sees_a_reader() -> None:
-    assert _config_names_tests("FIXTURES=tests/fixtures/x.json") and _config_names_tests("  path: app/tests/x.json")
-    assert _config_names_tests("  - ./tests:/app/x") and _config_names_tests("DIR=tests")
-    assert not _config_names_tests('test-paths: ["tests"]\n  tests: [not_null]')
-    assert not _config_names_tests("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
+    assert _config_tests_paths("FIXTURES=tests/fixtures/x.json") == {"tests/fixtures/x.json"}
+    assert _config_tests_paths('  path: "app/tests/x.json"') == {"tests/x.json"}
+    assert _config_tests_paths("  - ./tests:/app/x") == _config_tests_paths("DIR=tests") == {"tests"}
+    assert not _config_tests_paths('test-paths: ["tests"]\n  tests: [not_null]')
+    assert not _config_tests_paths("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
     assert _tests_paths('p = root / "tests" / "x.json"') == {"tests/x.json"}
-    assert _tests_paths('p = Path(f).parents[2] / "tests" / name') == {"tests/?"}
+    assert _tests_paths('p = Path(f).parents[2] / "tests" / name') == {"tests"}
     assert _tests_paths('p = open("tests/fixtures/x.json")') == {"tests/fixtures/x.json"}
     assert _tests_paths('p = Path(root, "tests", "x.json")') == {"tests"}
     assert _tests_paths("from tests.pool import x") == {"tests/pool"}
@@ -212,13 +216,28 @@ def test_every_service_that_reads_its_tests_live_is_listed() -> None:
         if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        named = _tests_paths(text) if kind == ".py" else {f"tests ({rel})"} if _config_names_tests(text) else set()
+        named = _tests_paths(text) if kind == ".py" else _config_tests_paths(text)
         readers |= {f"services/{rel.parts[1]}/{p}" for p in named}
     assert readers == set(listed)
-    assert all((ROOT / p).is_file() for p in listed)
+    assert all((ROOT / p).exists() for p in listed)
     assert _resolve(listed, ROOT, host="athena")["services"] == ["orion-world-pulse"]
     other = "services/orion-world-pulse/tests/fixtures/sample_rss.xml"
     assert _resolve([other], ROOT, host="athena")["services"] == []
+
+
+@pytest.mark.parametrize("line", ["FIXTURES=tests/data/x.json", "DIR=tests/data", "DIR=/app/tests"])
+def test_listing_what_the_config_scan_finds_makes_the_planner_rebuild(tmp_path: Path, monkeypatch, line: str) -> None:
+    mod, root = _module(), tmp_path / "repo"
+    (root / "services" / "a").mkdir(parents=True)
+    (root / "services" / "a" / "docker-compose.yml").write_text("services:\n  a:\n    image: x\n")
+    changed = ["services/a/tests/data/x.json"]
+    mapping = tmp_path / "paths.yaml"
+    monkeypatch.setattr(mod, "_MAPPING_PATH", mapping)
+    mapping.write_text("service_tests_read_live: []\n")
+    assert mod.resolve_affected_services(changed, root).services == []
+    [found] = _config_tests_paths(line)
+    mapping.write_text(f"service_tests_read_live: [services/a/{found}]\n")
+    assert mod.resolve_affected_services(changed, root).services == ["a"]
 
 
 def test_orion_tests_select_nothing() -> None:

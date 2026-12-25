@@ -1491,9 +1491,11 @@ def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run
 
 @pytest.mark.parametrize("plan", ["", "orion-a,build"])
 def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: str) -> None:
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
     completed, _ = _run(tmp_path, plan=plan, init_git=True, env_extra={"FAKE_TESTS_ONLY": "orion-b orion-c"})
     assert completed.returncode == 0, completed.stderr
     [line] = [ln for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln]
+    assert (tmp_path / "repo" / "logs" / "orion-deploy-tests-only.log").read_text().splitlines() == [line]
     assert line.endswith(" TESTS_ONLY not_rebuilt=orion-b orion-c")
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
 

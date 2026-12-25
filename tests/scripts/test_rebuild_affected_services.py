@@ -67,10 +67,15 @@ def test_orion_curiosity_import_closure() -> None:
     assert "orion-harness-governor" in payload["services"]
 
 
-def test_orion_bus_contract_broadcast() -> None:
-    payload = _resolve(["orion/bus/channels.yaml"], ROOT)
-    assert payload["services"] == []
-    assert "orion/bus/channels.yaml" in payload["skipped"]
+def test_channel_catalog_rebuilds_only_the_graph_writer() -> None:
+    """2026-12-24: the bus mirror ran an 8-day-old catalog, so a new reply channel was never folded."""
+    payload = _resolve(["orion/bus/channels.yaml"], ROOT, host="athena")
+    assert payload["services"] == ["orion-bus-mirror"], payload["reasons"]
+    assert "orion/bus/channels.yaml" not in payload["skipped"]
+    # The mirror runs only on athena.
+    other = _resolve(["orion/bus/channels.yaml"], ROOT, host="circe")
+    assert other["services"] == []
+    assert other["host_filtered_out"] == ["orion-bus-mirror"]
 
 
 def test_any_orion_package_fans_out_through_the_import_graph() -> None:
@@ -468,7 +473,7 @@ def test_exclude_services_respected(mini_repo: Path) -> None:
 
 
 def test_actual_pull_scope() -> None:
-    """Atlas graph pull: direct service touches only (no bus blast, no graph fan-out)."""
+    """Atlas graph pull: direct touches plus the catalog's one reader (no bus blast, no graph fan-out)."""
     paths = [
         "orion/bus/channels.yaml",
         "orion/graph/analytics.py",
@@ -478,7 +483,7 @@ def test_actual_pull_scope() -> None:
         "services/orion-ai-town/scripts/generate_descriptions.py",
     ]
     payload = _resolve(paths, ROOT)
-    assert payload["services"] == ["orion-embodiment", "orion-hub", "orion-social-memory"]
+    assert payload["services"] == ["orion-bus-mirror", "orion-embodiment", "orion-hub", "orion-social-memory"]
 
 
 def test_circe_host_allowlist_rebuilds_ai_town() -> None:

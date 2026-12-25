@@ -860,7 +860,7 @@ def resolve_affected_services(
         try:
             import yaml  # type: ignore  # noqa: F401
         except ImportError as exc:
-            # Without the mapping every skip/fleet-wide rule vanishes and a
+            # Without the mapping every skip/reader rule vanishes and a
             # channels.yaml edit would rebuild the whole COPY-orion fleet.
             raise RuntimeError(f"PyYAML is required to read {_MAPPING_PATH.name}") from exc
     mapping = _load_yaml(_MAPPING_PATH)
@@ -868,7 +868,6 @@ def resolve_affected_services(
     orion_copy_services = set(services_copying_orion(str(root)))
     contract_raw = mapping.get("contract_paths")
     contract_prefixes = list(["orion/bus/", "orion/schemas/"] if contract_raw is None else contract_raw)
-    fleet_wide_paths: dict[str, str] = mapping.get("fleet_wide_paths") or {}
     hops_raw = mapping.get("orion_import_hops")
     import_hops = 1 if hops_raw is None else int(hops_raw)
     data_readers: dict[str, list[str]] = mapping.get("orion_data_readers") or {}
@@ -929,10 +928,6 @@ def resolve_affected_services(
 
         if path in skip_exact:
             note("repo metadata (no runtime rebuild)", skip=True)
-            continue
-
-        if path in fleet_wide_paths:
-            note(f"read by every bus service; not auto-rebuilt ({fleet_wide_paths[path]})", skip=True)
             continue
 
         matched_skip = False

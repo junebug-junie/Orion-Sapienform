@@ -72,6 +72,7 @@ None.
 planner, clean-checkout and pip-cache tests: 131 passed
 planner and clean-checkout tests again, after the last fixes: 130 passed
 deploy script, catch-up and rebuild-log tests: 168 passed
+all of these and main's new test_ci_concurrency.py, after merging main on 2026-12-25: 303 passed
 ```
 
 ## Evals run
@@ -163,7 +164,7 @@ Same bounds, frames:
   - Evidence: `test_listing_what_the_config_scan_finds_makes_the_planner_rebuild`.
 - Finding (Orion, round 3): the check had never turned a real CI job red.
   - Fix: a throwaway branch with one job that leaves a stub on purpose.
-  - Evidence: https://github.com/junebug-junie/Orion-Sapienform/actions/runs/51733036580. Its result is in the answer to Orion's third review on this pull request.
+  - Evidence: https://github.com/junebug-junie/Orion-Sapienform/actions/runs/51733036580. It ended red on 2026-12-25 06:56Z. Only the check's own step failed, and the log names `docs/superpowers/evidence/left-on-purpose.json`.
 
 ## Restart required
 

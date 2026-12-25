@@ -31,6 +31,7 @@ from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
+from orion.schemas.introspect import PICTURE_ORIGINS
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -161,9 +162,9 @@ MAX_SHOWN_PICTURES = 4
 
 
 def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
-    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+    """The hashes of the pictures Orion put on this message, which it carried to Juniper (``client_meta.attachments``).
 
-    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    Only an origin in ``PICTURE_ORIGINS`` with a 64-hex sha counts, in order, once each, at most
     ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
     caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
     does not say that her browser drew it, or that she looked.
@@ -171,7 +172,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
     raw = _json(row.get("attachments"))
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or item.get("origin") != "daydream":
+        if not isinstance(item, dict) or item.get("origin") not in PICTURE_ORIGINS:
             continue
         sha = item.get("sha256")
         sha = sha.strip().lower() if isinstance(sha, str) else ""
@@ -197,7 +198,7 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
 
-    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the pictures Orion put on this message for her. ``attach``
     is the other fact, whether *Orion* was shown the picture on that turn. A row with no
     ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
     written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no

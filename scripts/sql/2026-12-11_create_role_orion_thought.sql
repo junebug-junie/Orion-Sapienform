@@ -71,8 +71,10 @@ $$;
 SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 
 GRANT CONNECT ON DATABASE conjourney TO orion_thought;
+GRANT USAGE ON SCHEMA orion_scope TO orion_thought;
 GRANT USAGE ON SCHEMA public TO orion_thought;
 
+GRANT SELECT ON orion_scope.temporal_self_event TO orion_thought;
 GRANT SELECT ON public.chat_history_log TO orion_thought;
 GRANT SELECT ON public.chat_turn_path TO orion_thought;
 GRANT SELECT ON public.curiosity_finding_register TO orion_thought;
@@ -106,7 +108,7 @@ GRANT SELECT, UPDATE ON public.visual_baseline_checkpoint TO orion_thought;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.chat_turn_path, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_self_questions, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.grammar_acts, public.harness_turn_trace, public.memory_crystallization_history, public.memory_crystallizations, public.person, public.person_fact, public.prediction_turn_self_bet, public.reverie_question, public.reverie_thread, public.reverie_visual_artifact, public.reverie_visual_attempt, public.reverie_visual_chain, public.self_concept_history, public.self_signal_outcome_association, public.substrate_attention_broadcast_log, public.substrate_attention_schema, public.substrate_durable_run_state, public.vision_individual, public.vision_percept_expectation, public.vision_scene_inventory, public.visual_baseline_checkpoint FROM orion_thought;
---   REVOKE USAGE ON SCHEMA public FROM orion_thought;
+--   REVOKE ALL ON orion_scope.temporal_self_event, public.chat_history_log, public.chat_turn_path, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_self_questions, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.grammar_acts, public.harness_turn_trace, public.memory_crystallization_history, public.memory_crystallizations, public.person, public.person_fact, public.prediction_turn_self_bet, public.reverie_question, public.reverie_thread, public.reverie_visual_artifact, public.reverie_visual_attempt, public.reverie_visual_chain, public.self_concept_history, public.self_signal_outcome_association, public.substrate_attention_broadcast_log, public.substrate_attention_schema, public.substrate_durable_run_state, public.vision_individual, public.vision_percept_expectation, public.vision_scene_inventory, public.visual_baseline_checkpoint FROM orion_thought;
+--   REVOKE USAGE ON SCHEMA orion_scope, public FROM orion_thought;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_thought;
 --   DROP ROLE orion_thought;

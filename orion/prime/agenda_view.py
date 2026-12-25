@@ -35,6 +35,7 @@ NOT_COUNTED = {
     "set_aside": "it was set aside",
     "accepted": "it was accepted as normal",
     "expired": "it ran out of time",
+    "own_echo": "it came out of this same thread",
 }
 ANSWERED = {"keep": "keep it", "set_aside": "set it aside", "join": "join it with another thread", "split": "split it off",
             "accept": "accept it as normal", "narrow": "look at less", "widen": "look wider", "stop": "stop looking"}

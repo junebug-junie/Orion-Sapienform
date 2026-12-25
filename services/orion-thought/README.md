@@ -116,6 +116,8 @@ every ORION_REVERIE_INTERVAL_SEC (60 s):
                  lost_bet    a self-bet calibration gap: faculty x p-bin, n >= 20, |gap| >= 0.15, > 2 SE
                  far_memory  newest lived memory + one from centered-cosine ranks ORION_REVERIE_FAR_MEMORY_BAND
                              (5:25) of orion_lived_memory, live records only (recall's serving gate)
+                 agenda_thread  an open thread of Prime's agenda, in the words of its stored events; only with
+                             ORION_REVERIE_AGENDA_THREADS_ENABLED=true (ships off, needs the 2026-12-24 grant file)
                a ref used in the last ORION_REVERIE_THREAD_LAPSE_DAYS (14) is spent
   question     one reverie_question call on the agent lane; sees the seed and Orion's now only
   check        refs must be the seed's; no near-duplicate (word-set Jaccard >= 0.6) of the pending focus,

@@ -128,6 +128,9 @@ class ThoughtSettings(BaseSettings):
     # Default off: the thought image has no git and no sandbox bind until a follow-up compose patch.
     reverie_body_change_enabled: bool = Field(False, alias="ORION_REVERIE_BODY_CHANGE_ENABLED")
     reverie_contradiction_enabled: bool = Field(True, alias="ORION_REVERIE_CONTRADICTION_ENABLED")
+    # Mind design step 5: a reverie may also start from an open thread of Prime's agenda (Redis orion:prime:agenda). OFF:
+    # the kind has no reader and is never picked. Needs SELECT on temporal_self_event (grant file of 2026-12-24).
+    reverie_agenda_threads_enabled: bool = Field(False, alias="ORION_REVERIE_AGENDA_THREADS_ENABLED")
     regulation_reader_max_age_sec: float = Field(
         360.0, gt=0.0, alias="ORION_REGULATION_READER_MAX_AGE_SEC"
     )

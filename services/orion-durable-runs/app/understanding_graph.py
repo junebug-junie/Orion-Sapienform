@@ -27,6 +27,7 @@ from app.admitted_graph import (
 )
 from app.expecting_step import ExpectingDeps, expecting_detail, expecting_nodes, expecting_now
 from orion.expecting.misses import Miss
+from orion.feeling.shift import with_words
 from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
@@ -166,6 +167,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         else:
             unread = parsed.unread
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
+            if got.get("told"):  # judged with the words it was shown, whatever the switch says by now
+                bodies = with_words(bodies, got["told"])
             lost = set(got.get("lost_texts") or ())
             if deps.lost_texts is not None:
                 # The words of a claim that lost its record earlier cannot come back as a new claim. A standing claim leaves only
@@ -185,8 +188,13 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
             await deps.note_use(state["run_id"], [str(e) for e in shown.events.values()], record)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
+        felt = got.get("feeling")  # only with AROUSAL_SPELL_UNDERSTANDING_ENABLED
+        if felt is not None:
+            logger.info("understanding_feeling run=%s arm=%s seated=%d displaced=%s", state["run_id"], felt["arm"], len(felt["seated"]),
+                        ",".join(d["source_kind"] for d in felt.get("displaced") or ()) or "none")
         return {**released, "status": "running", "result": {
-            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers))}}
+            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers)),
+            **({"feeling": felt} if felt is not None else {})}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""

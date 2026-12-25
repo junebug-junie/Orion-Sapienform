@@ -210,8 +210,9 @@ class Arms:
     def learn(self, r, h):
         y = r['y']
         self.fast.learn(h, y)
-        self.past[r['skill']].append(y)                        # a real result, from a random past move
-        self.shuffled.learn(h, self.rng.choice(self.past[r['skill']]))
+        past = self.past[r['skill']]                           # a real result, from a random EARLIER move
+        if past: self.shuffled.learn(h, self.rng.choice(past))
+        past.append(y)
         if r['skill'] != 'traverse': return
         moved = y[MOVED]
         self.served.learn(r['ctx'], r['place'], moved)
@@ -282,6 +283,12 @@ def verdict(scored, min_rooms=8):
                success_rate=round(float(np.mean([s['y'] for s in first])), 3) if first else None,
                error_first_tries=errors(scored), error_all_tries=errors(scored, 10**9), gain_first_tries=g,
                hybrid_vs_placed=gain(scored, 'placed', 'hybrid'))
+    # Not a pass mark: the same gains without rooms seen fewer than FIRST times in all.
+    seen = defaultdict(int)
+    for s in scored: seen[s['room']] += 1
+    thin = {r for r, n in seen.items() if n < FIRST}
+    out['thin_rooms'] = len(thin)
+    out['gain_without_thin_rooms'] = {r: gain([s for s in scored if s['room'] not in thin], r) for r in RIVALS}
     out['verdict'] = 'NOT ENOUGH' if rooms < min_rooms else 'PASS' if all(v['better'] for v in g.values()) else 'FAIL'
     return out
 

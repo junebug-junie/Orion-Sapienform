@@ -78,7 +78,7 @@ class Harness:
             for now, to, back, on in ((r, to_r, UP, DOWN), (c, to_c, LEFT, RIGHT)):
                 for _ in range(abs(to - now)): self.press(on if to > now else back, 12)
             r, c = to_r, to_c
-            self.press(A, 12)
+            self.press(A, 10)   # the wait the one-letter name always had: old seeds still reproduce
 
     def boot(self, name='A'):
         """Power-on -> register one name -> start slot 1. Reads the menu cursor ($16).

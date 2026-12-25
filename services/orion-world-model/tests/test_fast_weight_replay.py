@@ -1,4 +1,5 @@
 """Fast weights replay: the counts arm is the served one, no arm peeks, and learning really happens."""
+import ast
 import importlib.util
 from pathlib import Path
 import random
@@ -19,6 +20,34 @@ def served_by_definition(history, ctx, place):
     s, f = total([h for h in history if h[0] == ctx]); p = (4 * p + s) / (4 + s + f)
     here = [y for _, q, y in history if q == place and place is not None]
     return (4 * p + sum(here)) / (4 + len(here))
+
+
+def live_backoff_p():
+    """orion-prediction's own backoff_p, read from its source (its module needs that service's packages)."""
+    tree = ast.parse((ROOT / 'services/orion-prediction/app/action_bets.py').read_text())
+    keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in ('_sf', 'backoff_p'))
+            or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', '') == 'K')]
+    assert len(keep) == 3
+    env = {}
+    exec(compile(ast.Module([ast.parse('from __future__ import annotations').body[0], *keep], []), 'action_bets', 'exec'), env)
+    return env['backoff_p']
+
+
+def test_counts_match_the_live_backoff():
+    live, rng, c = live_backoff_p(), random.Random(2), fw.Counts()
+    as_dict = lambda v: dict(successes=v[0], failures=v[1])
+    for _ in range(400):
+        ctx, place, y = rng.choice('ab'), rng.choice([None, 1, 2, 3]), rng.random() < .6
+        here = [sum(v[i] for v in c.place.get(place, {}).values()) for i in (0, 1)]
+        want = live(as_dict(c.skill), as_dict(c.sit[ctx]), as_dict(here), has_place=place is not None)
+        assert abs(c.predict(ctx, place) - want) < 1e-9
+        c.learn(ctx, place, y)
+
+
+def test_shuffled_never_learns_from_the_move_it_just_made():
+    a = arms(); r = rows()[0]; before = a.shuffled.w.copy()
+    a.learn(r, a.slow.hidden([r['x']])[0])
+    assert (a.shuffled.w == before).all() and (a.fast.w != before).any()
 
 
 def test_counts_match_the_served_definition():

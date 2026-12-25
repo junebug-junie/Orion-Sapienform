@@ -290,8 +290,12 @@ def read_standing(conn: Any, previous: Sequence[Any], as_of: datetime) -> dict[s
 def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, Any],
            ask: Optional[Callable[[str, str], dict[str, Any]]], say: Callable[[str], None],
            runs: Optional[list[Run]] = None,
-           concerns_of: Callable[[Mapping[str, Any], datetime], tuple[list[Concern], list[str], bool]] = concerns_at) -> list[Run]:
+           concerns_of: Callable[[Mapping[str, Any], datetime], tuple[list[Concern], list[str], bool]] = concerns_at,
+           beside: Optional[Callable[..., None]] = None) -> list[Run]:
     """``ask``: (prompt, correlation id) -> call_gateway's reply. None builds the prompts and asks nothing.
+
+    ``beside``: called after each moment with (run, what build_prompt was given, what the reply was checked with), to ask the same
+    moment in another way. It changes nothing in the chain.
 
     ``runs``: the caller's list, filled as the chain goes, so a chain that stops half way still leaves its runs."""
     registry = load_organs()
@@ -308,15 +312,17 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
         corr = f"understanding-bench-{uuid.uuid4()}"
         got = gather(rows, read_bodies(conn, rows), since=start, as_of=as_of, run_ref=corr, registry=registry, held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
-                             standing=read_standing(conn, previous, as_of))
+        asked = {"events": got.events, "as_of": as_of, "concerns": concerns, "previous": previous, "standing": read_standing(conn, previous, as_of)}
+        shown = build_prompt(**asked)
         run = Run(trigger=str(turn["event_id"]), as_of=as_of.isoformat(), outcome="not_asked", correlation_id=corr,
                   prompt_chars=len(shown.prompt), gathered_by_kind=got.gathered_by_kind, concerns=len(concerns),
                   concerns_known=known, previous=len(previous), left=len(previous), prompt=shown.prompt)
         runs.append(run)
         if ask is not None:
-            verified = _ask_and_verify(conn, run, shown, ask, version_id=corr, previous=previous, as_of=as_of,
-                                       concern_ids={c.concern_id for c in concerns})
+            checks = {"version_id": corr, "previous": previous, "as_of": as_of, "concern_ids": {c.concern_id for c in concerns}}
+            verified = _ask_and_verify(conn, run, shown, ask, **checks)
+            if beside is not None:
+                beside(run, asked, checks)
             if verified is not None and verified.outcome == "version":
                 previous, since = verified.claims, as_of
             elif verified is not None and verified.dropped:

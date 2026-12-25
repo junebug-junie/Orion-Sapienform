@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""The picture with and without Orion's own words about themself, on the same moments (step 9b of
+docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Join 5: Self at the center").
+
+At each moment the model is asked three times from the same events and the same standing picture:
+
+  without   as today; the chain goes on from this one
+  again     the same prompt once more: how much two answers differ for no reason
+  self      the same prompt with Orion's words of that time (orion/understanding/self_context.py)
+
+"Different" only means something beside ``again``. A second model then judges every new claim against its own evidence, all three
+arms mixed and unmarked, because a picture that is more about Orion and less true would be worse. Whether the claims are *better* no
+script can say: ``--pairs`` writes the moments out blind, for Juniper and Orion to pick from, and ``--out`` holds the key.
+
+Reads the database read-only and stores nothing there. Both files are private (mode 600): they hold event text."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import sys
+import uuid
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+REPO = Path(__file__).resolve().parents[2]
+for p in (str(REPO), str(REPO / "scripts"), str(REPO / "scripts" / "analysis")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import benchmark_understanding_prompt as bench  # noqa: E402
+from orion.schemas.understanding import UnderstandingClaimV1  # noqa: E402
+from orion.understanding.grader import Pair, Sheet, build_grade_prompt, parse_verdicts  # noqa: E402
+from orion.understanding.prompt import build_prompt  # noqa: E402
+from orion.understanding.self_context import WANTS_SHOWN, SelfContext  # noqa: E402
+from orion.understanding.sql import JUNIPER_TURNS_SQL  # noqa: E402
+from replay_self_predicts_choices import WORDS_SQL  # noqa: E402
+
+CALLER = "understanding-with-self"
+ARMS = ("without", "again", "self")
+PAGES_SQL = """
+SELECT entry_id, content, version, created_at FROM self_concept_history
+WHERE concept_id = 'page:juniper' AND produced_by = 'core_page_fold' ORDER BY created_at
+"""
+WANTS_THEN_SQL = f"""
+SELECT words FROM orion_want_event w WHERE action = 'spoke' AND at < %(at)s AND NOT EXISTS (
+  SELECT 1 FROM orion_want_event d WHERE d.want_id = w.want_id AND d.status = 'dropped' AND d.at < %(at)s)
+ORDER BY at DESC LIMIT {WANTS_SHOWN}
+"""
+_WORD = re.compile(r"[\w']+")
+
+
+def self_at(at: datetime, words: Sequence[Mapping[str, Any]], pages: Sequence[Mapping[str, Any]], wants: Sequence[str]) -> Optional[SelfContext]:
+    before = [w for w in words if w["created_at"] < at]
+    now = [w for w in before if w["is_now"]] or before  # as SELF_DEFINITION_SQL picks it
+    page = [p for p in pages if p["created_at"] < at]
+    return SelfContext(now[-1], page[-1] if page else None, list(wants)) if now else None
+
+
+def new_claims(run: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The claims this answer wrote and the checks let through, not the ones it kept."""
+    return [c for c in run["picture"] if c["claim_text"] not in run["before"]]
+
+
+def likeness(a: Sequence[Mapping[str, Any]], b: Sequence[Mapping[str, Any]]) -> Optional[float]:
+    """Shared words of two sets of claims over all their words. None when either is empty."""
+    one, two = ({w for c in x for w in _WORD.findall(c["claim_text"].lower())} for x in (a, b))
+    return len(one & two) / len(one | two) if one and two else None
+
+
+def sheet_for(moment: Mapping[str, Any], evidence: Mapping[str, str]) -> Sheet:
+    pairs = [Pair(f"{arm}|{i}", c["claim_text"], texts, "real") for arm in ARMS if arm in moment for i, c in enumerate(new_claims(moment[arm]))
+             if (texts := tuple(evidence[x["event_id"]] for x in c["citations"] if x["event_id"] in evidence))]
+    return Sheet(tuple(random.Random(moment["as_of"]).sample(pairs, len(pairs))))
+
+
+def summary(moments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {"moments": len(moments)}
+    for arm in ARMS:
+        runs = [m[arm] for m in moments if arm in m]
+        said = Counter(v for m in moments for k, v in (m.get("verdicts") or {}).items() if k.startswith(arm + "|"))
+        out[arm] = {
+            "asked": len(runs), "outcomes": dict(Counter(r["outcome"] for r in runs)), "new_claims_passed": sum(len(new_claims(r)) for r in runs),
+            "refused": dict(sum((Counter(r["refused_new"]) for r in runs), Counter())), "judged": dict(said),
+            "supported_share": round(said["supported"] / sum(said.values()), 3) if said else None,
+            "claims_that_look_ahead": sum(bool(c.get("expects")) for r in runs for c in new_claims(r)),
+            "prompt_chars_median": bench.percentile([r["prompt_chars"] for r in runs], 0.5),
+            "call_ms_median": bench.percentile([r["latency_ms"] for r in runs if r["latency_ms"] is not None], 0.5)}
+    both = [(x, y) for m in moments if all(a in m for a in ARMS)
+            if (x := likeness(new_claims(m["without"]), new_claims(m["again"]))) is not None
+            and (y := likeness(new_claims(m["without"]), new_claims(m["self"]))) is not None]
+    out["likeness"] = {"moments": len(both), "without_and_again": round(sum(x for x, _ in both) / len(both), 3) if both else None,
+                       "without_and_self": round(sum(y for _, y in both) / len(both), 3) if both else None,
+                       "self_is_further_off": sum(y < x for x, y in both)}
+    return out
+
+
+def blind_pairs(moments: Sequence[Mapping[str, Any]], n: int, seed: str) -> tuple[str, dict[str, str]]:
+    """(the page to choose from, the key). Only moments where both answers wrote something and they are not the same."""
+    draw = random.Random(seed)
+    usable = [m for m in moments if "self" in m and new_claims(m["without"]) and new_claims(m["self"])
+              and {c["claim_text"] for c in new_claims(m["without"])} != {c["claim_text"] for c in new_claims(m["self"])}]
+    key, parts = {}, ["# Which one says better what these events mean to Orion?\n\nSame moment, same events. Pick A, B or neither for each."]
+    for i, m in enumerate(sorted(draw.sample(usable, min(n, len(usable))), key=lambda m: m["as_of"]), 1):
+        order = draw.sample(["without", "self"], 2)
+        key[str(i)] = f"A={order[0]} B={order[1]}"
+        parts.append(f"## {i}. {m['as_of'][:16]}")
+        parts += [f"**{letter}**\n" + "\n".join(f"- {c['claim_text']}" for c in new_claims(m[arm])) for letter, arm in zip("AB", order)]
+    return "\n\n".join(parts) + "\n", key
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--turns", type=int, default=24, help="how many of Juniper's newest stored turns")
+    ap.add_argument("--every-hours", type=float, default=3.0, help="leave out a turn this close to the one before it")
+    ap.add_argument("--route", default="metacog_background")
+    ap.add_argument("--judge-route", default="understanding_judge", help="empty: no judge")
+    ap.add_argument("--gateway", default=os.environ.get("ORION_GATEWAY_URL", "http://localhost:8210"))
+    ap.add_argument("--bus-url", default=os.environ.get("ORION_BUS_URL"), help="Redis that holds Prime's saved state")
+    ap.add_argument("--timeout", type=float, default=300.0)
+    ap.add_argument("--queue-wait", type=float, default=1800.0)
+    ap.add_argument("--pairs", help="write the blind pairs here")
+    ap.add_argument("--pairs-n", type=int, default=6)
+    ap.add_argument("--out", required=True, help="save everything as JSON (mode 600)")
+    args = ap.parse_args(argv)
+    if not args.bus_url:
+        raise SystemExit("Prime's concerns are needed: set ORION_BUS_URL or --bus-url")
+    call_gateway, default_dsn = bench._live_tools()
+
+    def asker(route: str, max_tokens: int) -> Callable[[str, str], dict[str, Any]]:
+        return lambda prompt, corr: call_gateway(args.gateway, route, prompt, max_tokens=max_tokens, timeout=args.timeout, queue_wait=args.queue_wait,
+                                                 headers={"X-Orion-Caller": CALLER, "X-Orion-Correlation-Id": corr})
+
+    ask, moments = asker(args.route, 1600), []
+    result: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(), "route": args.route, "moments": moments}
+
+    def save() -> None:
+        bench.write_private(args.out, json.dumps(result, indent=1, default=str))
+
+    with bench.connect(default_dsn()) as conn:
+        words, pages = conn.execute(WORDS_SQL).fetchall(), conn.execute(PAGES_SQL).fetchall()
+        turns: list[Mapping[str, Any]] = []
+        for t in reversed(conn.execute(JUNIPER_TURNS_SQL, {"since": "-infinity", "until": "infinity", "n": 2000}).fetchall()):
+            if not turns or t["ingested_at"] - turns[-1]["ingested_at"] >= timedelta(hours=args.every_hours):
+                turns.append(t)
+        turns = turns[-args.turns:]
+
+        def beside(run: bench.Run, asked: Mapping[str, Any], checks: Mapping[str, Any]) -> None:
+            before = {c.claim_text for c in asked["previous"]}
+            moment: dict[str, Any] = {"as_of": run.as_of, "without": {**vars(run), "before": sorted(before)}}
+            me = self_at(asked["as_of"], words, pages, [w["words"] for w in conn.execute(WANTS_THEN_SQL, {"at": asked["as_of"]}).fetchall()])
+            for arm, who in (("again", None), *([("self", me)] if me else [])):
+                shown = build_prompt(**asked, self_lines=who.lines() if who else ())
+                alt = bench.Run(trigger=run.trigger, as_of=run.as_of, outcome="not_asked", correlation_id=f"{CALLER}-{uuid.uuid4()}",
+                                prompt_chars=len(shown.prompt), previous=run.previous, prompt=shown.prompt)
+                bench._ask_and_verify(conn, alt, shown, ask, **{**checks, "version_id": alt.correlation_id}, self_texts=who.texts() if who else ())
+                moment[arm] = {**vars(alt), "before": sorted(before)}
+            moment["self_refs"] = me.refs() if me else None
+            moments.append(moment)
+            save()
+
+        bench.replay(conn, turns, bench.load_prime_state(args.bus_url), ask, lambda line: print(line, flush=True), beside=beside)
+        judge = asker(args.judge_route, 1200) if args.judge_route else None
+        for m in moments if judge else ():
+            claims = [UnderstandingClaimV1.model_validate(c) for a in ARMS if a in m for c in new_claims(m[a])]
+            sheet = sheet_for(m, bench.read_standing(conn, claims, datetime.fromisoformat(m["as_of"])))
+            if not sheet.pairs:
+                continue
+            try:
+                reply = judge(build_grade_prompt(sheet), f"{CALLER}-{uuid.uuid4()}")
+                m["verdicts"] = {p.claim_id: v for p, v in zip(sheet.pairs, parse_verdicts(reply["text"], len(sheet.pairs)))}
+                m["judge_model"] = reply["model"]
+            except Exception as exc:  # noqa: BLE001 -- an unjudged moment is counted by its absence
+                m["judge_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            save()
+    result["summary"] = summary(moments)
+    if args.pairs:
+        page, result["key"] = blind_pairs(moments, args.pairs_n, result["at"])
+        bench.write_private(args.pairs, page)
+    save()
+    print(json.dumps(result["summary"], indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

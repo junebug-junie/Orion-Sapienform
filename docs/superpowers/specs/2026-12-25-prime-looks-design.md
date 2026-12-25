@@ -22,7 +22,7 @@ Most of what Prime is offered is a list like "saw chair, desk, door". Nobody ask
 - **No guess at who.** The look does not name people. Naming stays with person recognition.
 - **Small.** One look a thought, a limit a day, and none while the GPU pool sheds or the lane is full. No retry. No answer in time is "unknown", never a success.
 - **Pictures are not kept.** No new copy of a picture is stored. Question and answer are.
-- **Switched off.** An attention test is open on what Prime reads (`config/attention_win_test.json`, 2026-12-h). A new move would spoil it. With the switch off, Prime's prompt is the same to the byte and no row is written. Turning it on needs a new test id and Juniper's yes.
+- **Switched off.** An attention test is open on what Prime reads (`config/attention_win_test.json`, 2026-12-h). A new move would spoil it. With the switch off, Prime's prompt is the same to the byte and no row is written. Turning it on needs a new test id and Juniper's yes. (While this was built, main closed that test: `"open": false`. Juniper's yes is still needed.)
 
 ## How we will know it worked
 

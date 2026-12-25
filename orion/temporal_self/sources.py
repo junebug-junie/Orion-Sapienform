@@ -1618,6 +1618,10 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # --- Orion's now, patch 7a (integration design A1, #3429): the last three organs emit. Experience only.
 
 INTENTION_REF_PREFIX = "intention:"
+# orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
+INTENTION_FOUND = " | found: "
+# The same file's NO_LINE: the run wrote no finding, and this is only how its reply begins.
+INTENTION_NO_LINE = "(no FOUND line; the reply begins:) "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1626,8 +1630,8 @@ LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
 def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One intention closing: Prime's CLOSED ``make intention:<concern_id>`` act (grammar_acts, orion/schemas/
     intention.py). Time: opened_at .. closed_at (available at closed_at). Verdict: produced (outcome 1, the reply
-    was stored on its route) | not_produced. Label: the act's own outcome note ("carried: ..." or why Hub
-    refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
+    was stored on its route) | not_produced. Label: what the run found, in Orion's words, when its reply was
+    kept with that; else the act's own outcome note ("carried: ..." or why Hub refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
     ``surprise_nats``: the act close's own (no magnitude rule: salience NULL)."""
     if row.get("closed_at") is None:
         return None
@@ -1638,7 +1642,12 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     outcome = _finite(row.get("outcome_value"))
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
-    note = clip(row.get("outcome_note") or "")
+    said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
+    if found.startswith(INTENTION_NO_LINE):
+        said = f"{word}; the reply begins: {found.removeprefix(INTENTION_NO_LINE)}"
+    elif found.strip():
+        said = f"{word}: {found}"
+    note = clip(said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"
@@ -2135,6 +2144,39 @@ def finding_bet(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
         tz_name=tz_name, subject_ref=None, correlation_id=row.get("correlation_id") or f"finding:{run_id}",
         related_refs=[f"curiosity_run:{run_id}"], label=clip(label), verdict=word, payload=payload,
     )
+
+
+def expectation_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One settled guess Orion made with their standing picture (mind_expectation joined to mind_expectation_result, orion-prediction).
+    Time: settled_at, when the answer was known. The same guess made without the picture is a comparison, never an experience.
+
+    surprise_nats is None when the guess was about an act or a forecast, or when an overlapping one already told the same surprise
+    (``surprise_told``, temporal_self_sources.py): it has its own event already, and one surprise feeds Prime's hunger once (docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5). None when unknown too."""
+    if not row.get("with_picture") or row.get("result") not in ("happened", "did_not_happen", "unknown"):
+        return None
+    stated, usual = _finite(row.get("stated")), _finite(row.get("usual"))
+    if stated is None or usual is None:
+        return None
+    elsewhere = bool(row.get("act_id")) or row.get("usual_kind") == "forecast" or bool(row.get("surprise_told"))
+    surprise = None if elsewhere else _finite(row.get("surprise_nats"))
+    payload: dict[str, Any] = {
+        "stated_p": stated, "usual_p": usual, "usual_n": row.get("usual_n"), "word": row.get("word"), "weight": _finite(row.get("weight")),
+        "family": row.get("family"), "act_id": row.get("act_id"), "seen_ref": row.get("seen_ref"), "version_id": row.get("version_id"),
+        "opened_at": _iso(row.get("opened_at")), "deadline": _iso(row.get("deadline")), "orion_can_cause": bool(row.get("orion_can_cause"))}
+    if surprise is not None:
+        payload |= {"surprise_nats": surprise, "surprise_kind": "surprisal"}
+    # What came of it goes first: every reader cuts a label at its end, and a promise in Orion's own words can be long.
+    came = {"happened": "it happened", "did_not_happen": "it did not happen",
+            "unknown": f"nobody could see ({clip(row.get('unknown_reason') or 'no reason stored', 80)})"}[row["result"]]
+    refs = [f"act:{row['act_id']}"] if row.get("act_id") else []
+    refs += [f"understanding_claim:{c}" for c in row.get("claim_ids") or ()]
+    if row.get("seen_ref") and row["seen_ref"] not in refs:
+        refs.append(str(row["seen_ref"]))
+    return _event(
+        kind="expectation_result", table="mind_expectation_result", ref=row.get("expectation_id"), at=row.get("settled_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("run_id"), related_refs=refs,
+        label=clip(f"{came}, I said {stated:.0%} (usually {usual:.0%}): {row.get('item_text')}"), verdict=row["result"], payload=payload)
+
 
 # --------------------------------------------------------------------------- code-review body-change briefs
 #
@@ -2653,6 +2695,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "integration_measure": integration_measure,
     "choice_sitting": choice_sitting,
     "camera_answer": camera_answer,
+    "expectation_result": expectation_result,
 }
 
 
@@ -2669,13 +2712,15 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure", "choice_sitting", "camera_answer"})
+                                   "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                   "camera_answer"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure", "personality_choice", "prime_look"})
+                                    "integration_measure", "personality_choice", "mind_expectation_result",
+                                    "prime_look"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

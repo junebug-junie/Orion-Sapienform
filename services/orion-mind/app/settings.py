@@ -272,9 +272,9 @@ class Settings(BaseSettings):
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
     # Prime can ask a camera one question and gets the answer in a later thought (docs/superpowers/specs/2026-12-25-prime-looks-design.md;
-    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and the attention test in
-    # config/attention_win_test.json is open on that. Turning it on needs a new test id and Juniper's yes. false = no move, no section in the
-    # frame, nothing sent, read or written.
+    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and turning it on is
+    # Juniper's yes (with a new test id if a test in config/attention_win_test.json is open then). false = no move, no section in the frame,
+    # nothing sent, read or written.
     PRIME_LOOK_ENABLED: bool = Field(default=False, alias="PRIME_LOOK_ENABLED")
     # Looks in any 24 h. One a thought and one at a time come on top of it.
     PRIME_LOOK_DAILY_LIMIT: int = Field(default=6, ge=0, le=48, alias="PRIME_LOOK_DAILY_LIMIT")

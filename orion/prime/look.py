@@ -9,7 +9,7 @@ Two promises these rules keep:
 * What comes back says when the picture was taken, and that it is one still picture. An old picture is never shown to the model as now.
 * An empty, cut-off or placeholder reply is a failure. "I can not tell from this picture" is an answer.
 
-PRIME_LOOK_ENABLED ships false: a new move changes what Prime reads, and an attention test is open on that (config/attention_win_test.json).
+PRIME_LOOK_ENABLED ships false: a new move changes what Prime reads, and turning it on is Juniper's yes.
 """
 
 from __future__ import annotations

@@ -69,7 +69,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                       "camera_switch", "integration_measure", "choice_sitting", "camera_answer"}
+                                       "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
+                                       "camera_answer"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -152,6 +153,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":
             return feeling_row
+        if kind == "expectation_result":
+            return {"expectation_id": "exp_1", "with_picture": True, "item_text": "a kite is seen", "stated": 0.7, "usual": 0.5,
+                    "result": "happened", "settled_at": T}
         if kind == "integration_measure":  # a whole row: its adapter refuses a half-filled one
             from datetime import date
 

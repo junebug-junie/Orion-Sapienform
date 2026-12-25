@@ -22,7 +22,7 @@ Nothing yet: it ships switched off (`PRIME_LOOK_ENABLED=false`). Once it is on, 
 
 ## What this does not do
 
-- It does not turn itself on. An attention test is open on what Prime reads (`2026-12-h`). Turning this on needs a new test id and Juniper's yes.
+- It does not turn itself on. A new move changes what Prime reads, so turning it on is Juniper's yes. The attention test that was open when this was designed (`2026-12-h`) is now closed on main.
 - It does not name people, move a camera or take a picture on demand.
 - The doorbell and the laptop save no pictures in this folder, so they can not be asked. The prompt says so.
 - Only Prime can ask.
@@ -81,7 +81,8 @@ orion-vision-council already had a closer look: newest office picture, percept s
 ## Tests run
 
 ```text
-Run on athena at the head of this branch, with origin/main (919d93ef83) merged in. The merge had no conflicts.
+Run on athena at the head of this branch, with origin/main (f05697fc1c) merged in. That merge had conflicts in six files, all of them two entries added to the same list.
+Both entries were kept each time.
 
 pytest orion/prime/tests/test_prime_look.py orion/prime/tests/test_prime_reads.py      130 passed
 services/orion-mind:            pytest tests/test_prime_look_loop.py                    36 passed
@@ -181,7 +182,7 @@ for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub ori
 - Mitigation: one look at a time, and nothing is stored by the route.
 
 - Severity: low
-- Concern: open PR #5924, PR #5885, PR #5908, PR #5904 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.
+- Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.
 - Mitigation: the logic is in new files, and the shared files have only short hooks.
 
 ## PR link

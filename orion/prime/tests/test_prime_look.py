@@ -42,7 +42,7 @@ def state(*looks):
 
 # --- off: byte for byte what Prime got before ------------------------------------------------------------------------------------------
 
-# Made with this same function on main at d2fb50379f, before the move existed: every prompt there is, two frames, what Prime is told about a move
+# Made with this same function on main at d2fb50379f and again at f05697fc1c, before the move existed: every prompt there is, two frames, what Prime is told about a move
 # it does not have, and what the attention test records that Prime reads. If you changed one of those on purpose, print ``before()`` and put the
 # new value here.
 BEFORE = "a70da7a3169c19c2e833889d23946ad187ebf2493ad685eba1ea57a1879b6a6f"

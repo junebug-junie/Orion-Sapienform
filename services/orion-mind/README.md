@@ -203,6 +203,9 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
 
 - **Read.** `GET /exploration/findings` on orion-explorer, at once after `orion:exploration:finding` and every minute, always from 72 h back.
   What Orion holds comes from orion-durable-runs `GET /working-context`. When that can not be read, Prime's own concerns and open questions count.
+- **Guesses that keep going wrong.** In the same minute, `GET /expecting/findings` on orion-durable-runs: three misses on one thing with no known
+  cause come as three findings of one thread, so Prime is asked once. When that can not be read, the log says `prime_misses_unread` and the
+  explorers' findings go on.
 - **An agenda that can not be read is never replaced.** Nothing is admitted, answered or saved, `GET /agenda` answers 503 with the reason, and
   the frame says so. A value that does not parse stays until someone repairs or removes the key.
 - **Wakes.** Hunger goes first, then a change, then a ripe thread. At most `AGENDA_DAILY_BUDGET` (8) in 24 h on a list of its own. Also held by the
@@ -419,7 +422,7 @@ for slack by design.
 - **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past
   the daily limit, a GPU pool that sheds work like this or does not answer, and a record of looks that can not be read. Prime is told why.
 - **Off:** the prompt, the frame and the readings are the same to the byte, and nothing is sent, read or written (`orion/prime/tests/test_prime_look.py`).
-- **To turn it on:** it changes what Prime reads, so it needs a new test id in `config/attention_win_test.json` and Juniper's yes. First deploy the
+- **To turn it on:** it changes what Prime reads, so it needs Juniper's yes, and a new test id if a test in `config/attention_win_test.json` is open then. First deploy the
   readers of the new kind (orion-thought, orion-hub, orion-prediction), then orion-durable-runs, orion-vision-council, orion-cortex-exec, and orion-mind last.
 
 | Variable | Default | What it does |

@@ -129,6 +129,9 @@ from orion.schemas.agenda import (
 )
 from orion.schemas.exploration import (ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1, ExplorationWorkV1,
                                        LinkCandidateV1, WorkChainV1)
+from orion.schemas.exploration_commission import (CommissionReceiptV1, CommissionReportsV1, CommissionReportV1, CommissionRequestV1, EvidencePageV1,
+                                                  ExplorationCommissionBriefV1, InvestigationAnswerV1, InvestigationEndV1, InvestigationOpenV1,
+                                                  InvestigationPageV1, InvestigationStepV1, ReviewAnswerV1)
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.feeling import (
@@ -1843,6 +1846,19 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # HTTP only: POST /exploration/pick on orion-durable-runs, asked by orion-explorer (issue #5619).
     "ExplorationPickRequestV1": ExplorationPickRequestV1,
     "ExplorationPickAnswerV1": ExplorationPickAnswerV1,
+    # Work Prime commissions (issue #5159, step 7b): HTTP between orion-cortex-exec, orion-durable-runs and orion-explorer; no bus channel.
+    "CommissionRequestV1": CommissionRequestV1,
+    "CommissionReceiptV1": CommissionReceiptV1,
+    "CommissionReportV1": CommissionReportV1,
+    "CommissionReportsV1": CommissionReportsV1,
+    "ExplorationCommissionBriefV1": ExplorationCommissionBriefV1,
+    "InvestigationOpenV1": InvestigationOpenV1,
+    "InvestigationPageV1": InvestigationPageV1,
+    "InvestigationStepV1": InvestigationStepV1,
+    "InvestigationEndV1": InvestigationEndV1,
+    "InvestigationAnswerV1": InvestigationAnswerV1,
+    "EvidencePageV1": EvidencePageV1,
+    "ReviewAnswerV1": ReviewAnswerV1,
     "WorkChainV1": WorkChainV1,
     "ExplorationFindingV1": ExplorationFindingV1,
     "LinkCandidateV1": LinkCandidateV1,
@@ -2698,6 +2714,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
+    "ExplorationCommissionBriefV1": SchemaRegistration(model=ExplorationCommissionBriefV1, kind="exploration.commission.brief.v1"),
 }
 
 

@@ -624,6 +624,19 @@ families:
     lanes: [fast]
     placement: one_of
     hunger_from: want_opened
+  explore.investigation:
+    # One call of an investigation, or of a replicant's review, that Prime asked for (issue #5159, step 7b;
+    # services/orion-durable-runs/app/commission_calls.py). Off by default. TIER 2 IS THE SPEC'S PROPOSAL: a new family's tier is
+    # Juniper's call. Its bids BIND: only funded runs the call, any other answer makes the run wait and bid again. It closes no act of
+    # its own (Prime's act that asked for it closes with its answer), so hunger counts from the want's own open: the end of the last one
+    # that gave an answer. 21600 s: 4 a day.
+    # verbs: investigate_thread, review_finding
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [fast, agent, agent-gpu2]
+    placement: one_of
+    hunger_from: want_opened
   attention.win:
     # What just won Orion's attention, offered to Prime (attention winner design 2026-12-15, patch 3;
     # services/orion-durable-runs/app/attention_win_offers.py). The want holds no slot; Prime's thought pays for itself.

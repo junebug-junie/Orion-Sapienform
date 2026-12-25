@@ -74,6 +74,10 @@ from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
+from app.commission_graph import build_commission_graph, finish_detail as commission_finish_detail
+from app.commissions import CommissionReads, Commissions, build_deps as build_commission_deps, is_on as commission_is_on
+from app.prime_presence import pick_refusal_now
+from orion.schemas.exploration_commission import EXPLORATION_COMMISSION_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
     DEFAULT_CHILD_MIN_WINDOW_SEC as DREAM_CARRY_DEFAULT_CHILD_MIN_WINDOW_SEC,
@@ -173,7 +177,9 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # About a CPU-hour in a child process, no hold. A restart in it starts it again.
               INTEGRATION_MEASURE_WORKFLOW: {"measure"},
               # Understanding's one model call; it lets the hold go before it stores anything.
-              UNDERSTANDING_WORKFLOW: {"synthesize"}}
+              UNDERSTANDING_WORKFLOW: {"synthesize"},
+              # An investigation or a review Prime asked for: one thing per pass, no hold. A restart in it does that one again.
+              EXPLORATION_COMMISSION_WORKFLOW: {"work"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
@@ -306,6 +312,8 @@ class AdmissionRuntime:
         # terminal. Logged to want_ledger, never obeyed: admission below is unchanged.
         # Patch D: curiosity investigate's bid BINDS (``_economy_gate`` in ``register``).
         self.bids = make_bidder(settings, market_getter)
+        self._commission_market = market_getter or (lambda: None)
+        self.commission_deps, self._commission_reads = self._commission_deps(settings, runner)
         if settings.lease_heartbeat_sec * 2 > self.holds.hold_ttl_sec:
             # Two missed beats must still land inside the pool's TTL, or a slow bus expires a
             # healthy run's hold mid-turn.
@@ -394,6 +402,8 @@ class AdmissionRuntime:
             # Understanding Step 1a (shadow): Orion's standing picture between turns.
             UNDERSTANDING_WORKFLOW: build_understanding_graph(
                 self._understanding_deps(runner), admission_deps, runner._checkpointer),
+            # An investigation or a review Prime asked for (issue #5159, step 7b). Off by default.
+            EXPLORATION_COMMISSION_WORKFLOW: build_commission_graph(admission_deps, runner._checkpointer, deps=self.commission_deps),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -562,7 +572,25 @@ class AdmissionRuntime:
             return integration_measure_finish_detail(state)
         if workflow == UNDERSTANDING_WORKFLOW:
             return understanding_finish_detail(state)
+        if workflow == EXPLORATION_COMMISSION_WORKFLOW:
+            return commission_finish_detail(state)
         return finish_detail(state)
+
+    def _commission_deps(self, settings, runner):
+        """Late-bound: the bus, the pool and the market are read per call."""
+        deps, reads = build_commission_deps(
+            settings, pool=lambda: self.pool, dsn=lambda: self.pool.conninfo, market=lambda: self._commission_market(),
+            call=lambda *args, **kwargs: runner.verb_payload(*args, **kwargs), prime_no=lambda: pick_refusal_now(lambda: runner._bus.redis),
+            now=lambda: self.now())
+        return deps, reads
+
+    def commissions(self) -> Commissions:
+        """What main's two routes use (app/commissions.py)."""
+        async def state_of(run_id: str) -> dict:
+            return dict((await self._graph_for(EXPLORATION_COMMISSION_WORKFLOW).aget_state(self.config(run_id))).values or {})
+
+        return Commissions(is_on=lambda ask: commission_is_on(self.settings, ask), share=self.settings.exploration_call_share,
+                           reads=self._commission_reads, submit=self.submit, state_of=state_of, now=lambda: self.now())
 
     def _integration_measure_deps(self, settings) -> IntegrationMeasureDeps:
         """The pool and its DSN are read when a run needs them: tests build this runtime with stand-in pools."""
@@ -795,6 +823,8 @@ class AdmissionRuntime:
             if request.brief.window_end > last_window_end(self.now()):
                 # Its id would be spent on a window that is not over, or whose last rows are still arriving.
                 raise ValueError(f"integration.measure is refused: the window that ends {request.brief.window_end} is not settled yet")
+        if request.workflow == EXPLORATION_COMMISSION_WORKFLOW and not commission_is_on(self.settings, request.brief.request.ask):
+            raise ValueError("exploration.commission is switched off (EXPLORATION_INVESTIGATIONS_ENABLED, EXPLORATION_REVIEWS_ENABLED)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()

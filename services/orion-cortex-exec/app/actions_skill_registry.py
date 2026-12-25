@@ -11,6 +11,7 @@ from orion.cognition.skill_markers import (
     BODY_MOVE_SKILL_MARKER,
     HOST_MUTATING_SKILL_MARKERS,
     COMMISSION_LOOK_SKILL_MARKER,
+    COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
     MESH_REST_SKILL_MARKER,
     STATE_CHANGING_SKILL_MARKERS,
@@ -73,7 +74,7 @@ def _family_for_skill(skill_id: str) -> str:
     # Its own family: the default below is the capability bridge's default family.
     if MESH_REST_SKILL_MARKER in sid:
         return "mesh_rest"
-    if COMMISSION_LOOK_SKILL_MARKER in sid:
+    if COMMISSION_LOOK_SKILL_MARKER in sid or COMMISSION_WORK_SKILL_MARKER in sid:
         return "exploration_request"
     if INTEGRATION_MEASURE_SKILL_MARKER in sid:
         return "integration_measure"

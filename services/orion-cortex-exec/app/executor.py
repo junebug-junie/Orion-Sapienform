@@ -474,6 +474,10 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name in {"mind_understanding_v1", "understanding_grade_v1"}:
         return 1600, requested, "understanding_budget"
 
+    # Work Prime commissions (orion/exploration/investigation.py, orion/curiosity/replica/review.py): one small JSON object.
+    if step.verb_name in {"investigate_thread", "review_finding"}:
+        return 1200, requested, "commission_budget"
+
     if step.verb_name == "chat_history_compactor_digest_v1":
         return int(settings.llm_chat_general_max_tokens), requested, "settings.llm_chat_general_max_tokens_chat_history_compactor_digest"
 
@@ -5323,6 +5327,9 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "topic_foundry_extract",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
+        # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.
+        "investigate_thread",
+        "review_finding",
     }
 )
 

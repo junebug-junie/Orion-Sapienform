@@ -37,7 +37,7 @@ def test_the_refusal_names_the_class_and_the_wait():
     rule = lane_rule("metacog_background")
     assert rule.why_full(None) is None
     assert rule.why_full({"work_class": "agent", "status": "queued", "wait_s": 744.4}) == "lane_full: a agent request has waited 744 s"
-    assert rule.why_full({"work_class": "chat", "status": "cancelled", "wait_s": 301.0}) == "lane_full: a chat request gave up after 301 s"
+    assert rule.why_full({"work_class": "chat", "status": "released", "wait_s": 301.0}) == "lane_full: a chat request gave up after 301 s"
 
 
 DSN = os.environ.get("ORION_EXPLORER_TEST_DSN", "").strip()
@@ -46,8 +46,9 @@ DSN = os.environ.get("ORION_EXPLORER_TEST_DSN", "").strip()
 @pytest.mark.skipif(not DSN or "test" not in DSN.rsplit("/", 1)[-1], reason="no throwaway database")
 @pytest.mark.parametrize("status,waited,ended_ago,granted,full", [
     ("queued", 599, None, False, False), ("queued", 601, None, False, True),
-    ("cancelled", 249, 60, False, False), ("cancelled", 251, 60, False, True), ("unavailable", 300, 590, False, True),
-    ("unavailable", 300, 610, False, False), ("cancelled", 300, 60, True, False), ("released", 900, 60, True, False),
+    # The pool stores a request its caller cancelled as released, never granted.
+    ("released", 249, 60, False, False), ("released", 251, 60, False, True), ("unavailable", 300, 590, False, True),
+    ("unavailable", 300, 610, False, False), ("released", 900, 60, True, False), ("dead_letter", 900, 60, False, False),
 ])
 def test_what_makes_a_lane_full(status, waited, ended_ago, granted, full):
     import psycopg

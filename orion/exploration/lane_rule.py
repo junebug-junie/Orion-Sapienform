@@ -4,7 +4,7 @@ The rule is in docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-igniti
 request has no role yet, so it waits on every role of its class. A call that may use a set of roles is refused while either holds:
 
 a. a request that waits now, and shares a role with that set, has waited ``lane_full_wait_s`` or longer;
-b. in the last 10 minutes such a request ended ``cancelled`` or ``unavailable`` after ``lane_gave_up_wait_s`` or longer. Many callers give up near 300 s, so
+b. in the last 10 minutes such a request gave up in the queue (its caller cancelled it, or its deadline came) after ``lane_gave_up_wait_s`` or longer. Many callers give up near 300 s, so
    (a) alone would never see them.
 
 Both numbers are in config/rhythm/clocks.yaml. The pool's own live table ``gpu_pool_leases`` is read, never the event log. A read that fails is
@@ -30,8 +30,10 @@ SELECT work_class, status, wait_s FROM (
                                                  - coalesce(queued_since, created_at))::float8 AS wait_s
     FROM gpu_pool_leases
    WHERE work_class = ANY(%(classes)s)
-     AND (status = 'queued' OR (status IN ('cancelled', 'unavailable') AND granted_at IS NULL
-                                AND updated_at > now() - make_interval(secs => %(window)s)))) w
+     AND (status = 'queued'
+          -- The pool stores a cancelled request as released, with no grant since it last queued.
+          OR (status IN ('released', 'unavailable') AND (granted_at IS NULL OR granted_at < queued_since)
+              AND updated_at > now() - make_interval(secs => %(window)s)))) w
  WHERE wait_s >= CASE WHEN status = 'queued' THEN %(full)s ELSE %(gave_up)s END
  ORDER BY (status = 'queued') DESC, wait_s DESC LIMIT 1
 """

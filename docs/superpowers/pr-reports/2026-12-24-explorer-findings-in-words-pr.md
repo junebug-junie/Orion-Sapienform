@@ -22,7 +22,7 @@ Epic issue #5159, the mind built around Prime: explorers look, Understanding say
 
 Nothing while both switches are off. That is how it ships.
 
-- **`EXPLORER_WORDS_ENABLED`** (orion-explorer). On, the model that picks a next step reads the words of the stored record. A refusal says which kinds had no words and why. `GET /exploration/chain/{id}` adds one sentence for each finding, with each id beside its words.
+- **`EXPLORER_WORDS_ENABLED`** (orion-explorer). On, the model that picks a next step reads the words of the stored record. A refusal says which kinds had no words and why. `GET /exploration/chain/{id}` adds one sentence for each finding, with each id beside its words. What a chat turn or a memory says is withheld there.
 - **`UNDERSTANDING_FINDINGS_ENABLED`** (orion-durable-runs). On, a claim in Understanding may cite a finding, said in the words of what it is about.
 
 ## What this does not do
@@ -96,11 +96,24 @@ Six questions. Changed because of them:
 - A read that failed or was too slow writes the log line `explorer_pick_unasked`. It never counted as "no words", and now a test shows it.
 - A test reads an energy hour as `orion_readonly` with only its column grant.
 
-Not changed, and for Juniper before `EXPLORER_WORDS_ENABLED` goes on: the pick prompt is kept for about 24 hours in the bus recording on athena (`orion-bus-mirror`), as every other model call's prompt is.
+Not changed, and for Juniper before `EXPLORER_WORDS_ENABLED` goes on: the pick prompt is kept for about a day in the bus recording on athena (`orion-bus-mirror`), as every other model call's prompt is.
+
+## Orion's second review (2026-12-25)
+
+Four questions. The first review answer was wrong or thin on each of these points:
+
+- **How long a prompt is kept.** "About 24 hours" was too short. The recording is pruned about every 1.5 to 1.8 hours, not every hour, so a row lives 24 to about 26.5 hours. The oldest row seen was 25 h 33 min old. The bus-mirror README said that service was stopped. It runs, and the README says so now.
+- **Prompt heads in a log.** cortex-exec logs the first characters of each prompt. For a pick that is only the fixed instructions, because the records come later in the template. That was an accident of the order. A test pins it now, on the real plan and the real call.
+- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words of one in a row. It is withheld on that route now. Sentences there fall from 480 to 183 for the findings of 30 days. Seven of 905 other texts repeat a chat too, and those stay. The pick and Understanding still read memories.
+- **Slow reads.** `/health` lumped every question that was not asked into one count. `model_picks.unasked_by_cause` splits it, and `read_too_slow` is one cause.
+
+Also: a year in a name stays, since 468 of 12,861 stored names hold one ("1951 refugee convention"), and a test says so. The durable-runs README has the query that shows the grader's verdict on each claim that cites a finding, and a test runs that query.
+
+One test was empty: the chat check on the chain route compared against a finding that did not exist. It is rewritten, and it fails when the withholding is switched off.
 
 ## Choices made
 
-- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about 24 hours, see above. A memory's own statement is shown on that route.
+- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about a day, see above. A memory's own statement is withheld on that route too.
 - A path must have words at both ends and for at least one thing between. The rest are counted.
 - A missing table or grant costs only the findings. A database that is away fails the run, as every other read there does, so the picture is not emptied by an outage.
 
@@ -115,17 +128,17 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 
 ## Risks
 
-- **Medium:** with the explorer switch on, one question reads up to 11 statements where it read one. They are bounded, but the usual time is not measured live.
+- **Medium:** with the explorer switch on, one question reads up to 11 statements where it read one. They share 5 s. Over 986 rebuilt choices of 2 days, read one at a time as `orion_readonly`: median 0.003 s, 99th percentile 0.23 s, longest 0.72 s. Not measured inside the live explorer.
 - **Low:** `evidence.py` now has a source called `finding`. A new reader of the rules has to treat it as unreadable without words.
 
 ## Not proven until it runs live
 
 - A model picking better with these words than without.
 - A live claim that cites a finding, and the grader's view of it.
-- That no copy of a pick prompt outlives the 24 hours of the bus recording. The check: one live pick, then a search for its words in the bus recording, Postgres and the service logs, on that day and again two days later.
+- That no copy of a pick prompt outlives the bus recording. No pick has reached a model yet, so this rests on the code and on other calls' prompts. The check: one live pick, then a search for its words in the bus recording, Postgres and the service logs, on that day and again two days later.
 
 ## Shared files touched
 
-`config/integration/postgres_table_writers.yaml`, `orion/understanding/evidence.py`, `scripts/analysis/benchmark_understanding_prompt.py`, `services/orion-durable-runs/{app/settings.py,app/admission_runtime.py,.env_example,docker-compose.yml,README.md}`, `.github/workflows/orion-durable-runs-tests.yml`, `.github/workflows/orion-explorer-tests.yml`.
+`config/integration/postgres_table_writers.yaml`, `orion/understanding/evidence.py`, `scripts/analysis/benchmark_understanding_prompt.py`, `services/orion-durable-runs/{app/settings.py,app/admission_runtime.py,.env_example,docker-compose.yml,README.md}`, `.github/workflows/orion-durable-runs-tests.yml`, `.github/workflows/orion-explorer-tests.yml`, `.github/workflows/cortex-exec-concurrency-tests.yml`, `services/orion-cortex-exec/tests/test_explore_pick_log_head.py` (new), `services/orion-bus-mirror/README.md`, `scripts/backup/README.md`.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -67,7 +67,9 @@ The writer left the id out because `upsert_node` treated `node_id` as already se
 - **orion-hub**, from 18:20:38Z: 10 failed loads. Its concept atlas and substrate pages use this copy.
 - No other service logged a failed load.
 
-**Attention test 2026-12-h:** no wins are lost from it, because it has not started counting. Its state is `proving` with 0 counted. It replaced test 2026-12-g after 21:40Z, so its whole life is inside the gap. About 15 contest rows an hour are missing, roughly 135 by 03:20Z. The win table itself is closed to Orion's read login on purpose, so I did not read it.
+**Attention test 2026-12-h:** this fault is enough to explain its 0. It replaced test 2026-12-g after 21:40Z on 2026-12-24, so its whole life is inside the gap. It reads its wins from the rows that were not written. It was closed by hand on 2026-12-25 22:12Z, and `config/attention_win_test.json` has it closed, so no test measures this repair. New attention rows do. Tests 2026-12-c and 2026-12-d ended before the gap.
+
+**Rows that do not say so:** `substrate_attention_self_model` got a row on every tick of the outage. By 23:53Z on 2026-12-25 that was 205 rows from the last good copy (18:20Z to 22:44Z) and 1,099 from the starved one (since 22:44Z). To find them: a self-model row with no broadcast row in the 3 minutes before it. In the day before the gap every self-model row had one. Marking the row itself is issue #5128. `substrate_attention_frames` is written by another service from the field, not from this graph copy.
 
 ## Why the loader was strict, and what is kept
 
@@ -100,6 +102,16 @@ Refusal reasons name fields and ids, never values, because a label can come from
 - **A "|" inside a node id.** The rule that a phantom edge must not hold the true edge's key could keep the wrong copy, if it was read first and a node id contained "|". No live node id contains one (0 of 30,795). The copy that explains more of the key now wins. Two of the four new cases failed before the change.
 - **The writer side.** An existing test covers it with a made-up receipt. Two new tests use the real loader: a failed load writes no history row, and a load with one refused node does.
 - **Small damage raises no card.** On purpose for now, see issue #5964.
+
+## Orion's review, round 2
+
+- **A label could reach the log and the card.** An id was recognised by its characters, and 5,572 live labels are made of the same ones. Now it must start the way the ids in this graph start. Anything else is hidden, and the object id still names the row. A label that itself starts like an id, such as "person-", would still be shown. The list of damaged edges and the list of doubled identities go through the same check.
+- **An edge whose key does not name its ends.** 1,370 edges have the key `projection|<assertion id>`. One of them, 49282, is read twice, and the first copy read was kept. Now the copy with the lower object ids is kept, whatever the order. For 49282 that is the true one.
+- **Short bad pages in the middle of a scan.** The code was right, and nothing tested it. Three tests now do.
+- **The self-model log line** says `graph_read_ok`.
+- Six new test cases failed before the change: four on the loader and two on the log line.
+- Tests after the change: 1,708 passed and 57 skipped in the substrate and ladder suites. In four substrate-runtime files, 78 passed and 2 failed. Those two also failed before this change.
+- The live graph was read once more, read-only, at 23:53Z: 30,813 nodes, 121,870 edges, 15 damaged rows of about 1,527 allowed (1 refused node, 9 doubled edges, 5 edges with a wrong end, 0 keys on two relations).
 
 ## Review findings fixed
 

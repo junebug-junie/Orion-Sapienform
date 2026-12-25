@@ -4764,11 +4764,13 @@ class BiometricsSubstrateWorker:
         self._pending_attention_schema = to_attention_schema(self_model)
         logger.info(
             "substrate_attention_self_model_tick_completed attention_reason=%s "
-            "confidence=%s prediction_error_confidence=%s predicted_shift=%s",
+            "confidence=%s prediction_error_confidence=%s predicted_shift=%s graph_read_ok=%s",
             self_model.attention_reason,
             self_model.confidence,
             self_model.prediction_error_confidence,
             self_model.predicted_shift,
+            # The row cannot say it came from an old graph copy (issue #5128).
+            getattr(getattr(state, "scan_receipt", None), "complete", None),
         )
 
     def _system_one_appraisal_tick(self, *, broadcast: Any) -> None:

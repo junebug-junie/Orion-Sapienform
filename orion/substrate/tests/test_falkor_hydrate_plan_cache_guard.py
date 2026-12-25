@@ -94,6 +94,53 @@ def test_partly_bad_page_is_not_retried():
     assert all(not q.endswith(SUFFIX) for q, _ in client.calls)
 
 
+def _bad_middle_page(cypher, params, rows):
+    """Page two of three, all rows shifted. Pages of 2 stand for a low server cap."""
+    if _is_node_scan(cypher) and params["after_id"] == 1:
+        return [dict(row, decay_floor=row["node_id"]) for row in rows]
+    return rows
+
+
+def test_a_short_bad_page_in_the_middle_is_still_retried_with_the_other_text():
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            rows = super().graph_query(cypher, params)
+            return rows if cypher.endswith(SUFFIX) else _bad_middle_page(cypher, params, rows)
+
+    store = build(Client())
+    assert store.last_hydrate_ok and store.last_scan_receipt.node_count == 7
+    assert store.hydrate_integrity_anomalies == {}
+    assert store.hydrate_plan_cache_recovered_total == 1
+
+
+def test_a_short_middle_page_bad_in_both_texts_is_counted_against_the_budget():
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            return _bad_middle_page(cypher, params, super().graph_query(cypher, params))
+
+    store = build(Client(edges=0))
+    assert store.last_hydrate_ok and store.last_scan_receipt.node_count == 5
+    assert store.hydrate_integrity_anomalies == {"refused_node": 2}
+
+
+def test_short_pages_bad_in_both_texts_all_through_the_scan_are_a_failed_load():
+    """No page is long enough to be called broken by itself. The budget stops it."""
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            rows = super().graph_query(cypher, params)
+            if self.poisoned and _is_node_scan(cypher) and params["after_id"] > -1:
+                return [dict(row, decay_floor=row["node_id"]) for row in rows]
+            return rows
+
+    client = Client(nodes=200, edges=0, cap=10)
+    client.poisoned = False
+    store = build(client)
+    cache, client.poisoned = store._cache, True
+    store._hydrate_from_durable()
+    assert not store.last_hydrate_ok and store._cache is cache
+    assert "190 of 200 nodes refused" in store.last_scan_receipt.reason
+
+
 def test_clean_scan_never_sends_variant():
     client = CappedClient()
     store = build(client)

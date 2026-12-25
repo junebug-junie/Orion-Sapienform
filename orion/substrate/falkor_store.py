@@ -115,12 +115,15 @@ def _decode_native_node(row: dict[str, Any]) -> Any:
     return node
 
 
-_ID_SHAPED = re.compile(r"[\w.:|@/+-]{1,200}")
+# How the ids in this graph start (all of them, live 2026-12-25). The characters alone are
+# no test: 5,572 labels are made of the same ones, such as any single word.
+_ID_SHAPED = re.compile(r"(?:sub|edge|ev|evidence|assertion|referent|entity|person|node)[-:\d][\w.:|@/+-]{0,190}")
 
 
 def _shown(value: Any) -> str:
     """An id for a log line or an alert card. A broken read can put any column here,
-    and a label can be chat text, so only a value shaped like an id is printed."""
+    and a label can be chat text, so only a value that starts like an id is printed.
+    Nothing is lost by hiding one: the object id is always named beside it."""
     if value is None or (isinstance(value, str) and _ID_SHAPED.fullmatch(value)):
         return repr(value)
     return f"<{type(value).__name__}, not an id>"
@@ -598,7 +601,8 @@ class FalkorSubstrateStore:
         budget (issue #5919). Without it the first decode error is raised.
         A page where every row is bad in both texts still raises: that is a
         broken read, not broken rows. The one exception is a short page after
-        the first, because the last page can hold a single bad row. The whole
+        the first, because the last page can hold a single bad row; its rows are
+        yielded as refused, and the caller's budget bounds them. The whole
         page decodes before the cursor check, so a page with both faults
         raises the decode error."""
         # Sort and limit on the bare id first, then project the page. RETURN
@@ -649,7 +653,9 @@ class FalkorSubstrateStore:
                                           f"{_row_ref(sample, fields[0])} reason={first_reason}")
                 decoded, errors = decode_page(rows)
                 if tolerate_refused and not broken_read(rows, errors) and len(errors) == len(rows):
-                    # Bad rows alone on the last page, not a poisoned plan.
+                    # A few bad rows on a page of their own, not a poisoned plan. Most often the
+                    # last page. A short page in the middle is counted the same way, and the
+                    # budget for refused rows stops a scan that is full of them.
                     retried, bypassed = False, not bypassed
                 else:
                     id_field = fields[0]
@@ -719,10 +725,10 @@ class FalkorSubstrateStore:
         anomalies: dict[str, int] = {}
         anomaly_samples: list[str] = []
 
-        def note_anomaly(kind: str, ref: str) -> None:
+        def note_anomaly(kind: str, *ids: str) -> None:
             anomalies[kind] = anomalies.get(kind, 0) + 1
             if len(anomaly_samples) < self._INTEGRITY_SAMPLE_SIZE:
-                anomaly_samples.append(f"{kind}:{ref}")
+                anomaly_samples.append(f"{kind}:{'->'.join(_shown(i) for i in ids)}")
 
         refused: list[str] = []
         skipped_sample: list[str] = []
@@ -781,7 +787,7 @@ class FalkorSubstrateStore:
                     # adjacency entry pointing at an unrelated node of another
                     # kind. Also an edge written after the node pass read its
                     # endpoint. Skip the edge, never the whole graph.
-                    note_anomaly("bad_endpoint_edge", f"{edge.edge_id}->{endpoint.node_id}")
+                    note_anomaly("bad_endpoint_edge", edge.edge_id, endpoint.node_id)
                     return
             identity = str(row.get("identity_key") or self._edge_identity(edge))
             # An identity key is the edge's own source|predicate|target, or that with
@@ -792,10 +798,23 @@ class FalkorSubstrateStore:
                 own = self._edge_identity(candidate)
                 return len(own) if identity == own or identity.endswith(f"|{own}") else 0
 
+            ends = tuple(row.get(key) for key in ("object_id", "source_object_id", "target_object_id"))
+
             def displaces(held: SubstrateEdgeV1) -> bool:
                 """Both carry this key; the held edge has the wrong ends, this one the right ones.
                 Two edges with different keys are different relations: keep the first."""
-                if edge_keys[held.edge_id] != identity or fit(edge) <= fit(held):
+                if edge_keys[held.edge_id] != identity:
+                    return False
+                mine, other = fit(edge), fit(held)
+                if not mine and not other:
+                    # "projection|<assertion id>" does not name the ends, so the key cannot
+                    # settle it. One edge read twice then keeps the ends with the lower object
+                    # ids: a rule, so that the relation does not change with the read order.
+                    # It is a guess at the true copy (right for edge 49282, the live case).
+                    held_ends = edge_ends[held.edge_id]
+                    if None in ends or None in held_ends or ends[0] != held_ends[0] or ends >= held_ends:
+                        return False
+                elif mine <= other:
                     return False
                 fresh._edges.pop(held.edge_id, None)
                 if fresh.get_edge_id_by_identity(identity) == held.edge_id:
@@ -816,7 +835,7 @@ class FalkorSubstrateStore:
                     # phantom copy of edge 115456 held the key when the real
                     # relation was written again). An identity must never
                     # resolve to the wrong edge, so only one is kept.
-                    note_anomaly("incompatible_edge_identity", f"{edge.edge_id}<>{previous_id}")
+                    note_anomaly("incompatible_edge_identity", edge.edge_id, previous_id)
                     if not displaces(previous):
                         return
                     previous_id = None
@@ -824,6 +843,7 @@ class FalkorSubstrateStore:
                     progress["edge_identity_aliases"] += 1
             edge_ids.add(edge.edge_id)
             edge_keys[edge.edge_id] = identity
+            edge_ends[edge.edge_id] = ends
             fresh.upsert_edge(identity_key=identity, edge=edge)
             if previous_id is not None and previous_id < edge.edge_id:
                 # Preserve all parallel edges, with a stable representative for
@@ -831,6 +851,7 @@ class FalkorSubstrateStore:
                 fresh.upsert_edge(identity_key=identity, edge=previous)
 
         edge_keys: dict[str, str] = {}
+        edge_ends: dict[str, tuple[Any, ...]] = {}
         # Skipped nodes by node_id, and by object id for those that have no node_id.
         skipped_nodes: set[str] = set()
         skipped_objects: set[int] = set()
@@ -1015,7 +1036,8 @@ class FalkorSubstrateStore:
                 "falkor_substrate_hydrate_duplicate_identities graph=%s identities=%d extra_nodes=%d sample=%s",
                 self._cfg.graph_name, len(duplicate_identities),
                 sum(count - 1 for count in duplicate_identities.values()),
-                "; ".join(f"{key} x{count}" for key, count in sample),
+                # The kept node, not the key: a concept's key holds its label.
+                "; ".join(f"{_shown(fresh.get_node_id_by_identity(key))} x{count}" for key, count in sample),
             )
         self.hydrate_integrity_anomalies = dict(anomalies)
         if refused:
@@ -1757,12 +1779,12 @@ class FalkorSubstrateStore:
             for row in nodes:
                 node = decode_node(row)
                 if node is None:
-                    raise ValueError(f"undecodable node {row.get('node_id')}")
+                    raise ValueError(f"undecodable node {_shown(row.get('node_id'))}")
                 self._cache.upsert_node(identity_key=row.get("identity_key") or None, node=node)
             for row in edges:
                 edge = decode_edge(row)
                 if edge is None:
-                    raise ValueError(f"undecodable edge {row.get('edge_id')}")
+                    raise ValueError(f"undecodable edge {_shown(row.get('edge_id'))}")
                 self._cache.upsert_edge(identity_key=str(row.get("identity_key") or ""), edge=edge)
         return len(nodes), len(edges)
 

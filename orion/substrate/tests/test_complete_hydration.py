@@ -306,6 +306,38 @@ def test_a_node_id_with_a_pipe_does_not_make_the_wrong_edge_look_right(prefix, t
     assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
 
 
+@pytest.mark.parametrize("true_first", [True, False])
+def test_when_the_key_does_not_name_the_ends_the_choice_does_not_follow_the_read_order(true_first):
+    """Live 2026-12-25: edge 49282 has the key "projection|<assertion id>" and is read twice,
+    with ends 9153 -> 5939 (true: its assertion names them) and 9153 -> 10464."""
+    client = CappedClient(edges=0, cap=1000)
+    true = dict(_keyed_edge(1, "node2", "node3"), object_id=49282, identity_key="projection|assertion-a8ea31f9",
+                source_object_id=9153, target_object_id=5939)
+    phantom = dict(true, target_id="node5", target_object_id=10464)
+    client._hydrate_edge_rows = [true, phantom] if true_first else [phantom, true]
+    store = build(client)
+    (edge,) = store.snapshot().edges.values()
+    assert edge.target.node_id == "node3"
+    assert store.get_edge_id_by_identity("projection|assertion-a8ea31f9") == "edge1"
+    assert store.last_scan_receipt.integrity_anomalies == {"duplicate_edge_id": 1}
+
+
+@pytest.mark.parametrize("word", ["Juniper", "some-topic-words", "a:b"])
+def test_a_label_in_an_id_field_never_reaches_the_log_or_the_card(word, caplog):
+    """5,572 live labels are made of the characters an id is made of."""
+    client = CappedClient(cap=1000)
+    client._hydrate_node_rows[3].update(node_id=word, anchor_scope="invalid")
+    client._hydrate_edge_rows[4].update(edge_id=word, target_id="node-that-is-gone")
+    store = build(client)
+    assert store.last_hydrate_ok
+    _spoil(client._hydrate_node_rows, anchor_scope="invalid", node_id=word)
+    store._write_generation += 1
+    store.snapshot()
+    assert not store.last_hydrate_ok
+    assert word not in store.last_scan_receipt.reason + caplog.text
+    assert "object_id=3" in caplog.text
+
+
 def test_an_identity_on_two_relations_keeps_one_and_counts_it():
     client = CappedClient()
     client._hydrate_edge_rows[1].update(identity_key="edge:0", predicate="supports")

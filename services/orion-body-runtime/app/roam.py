@@ -89,6 +89,15 @@ ESCAPES_MAX = 3             # this many escapes ...
 ESCAPE_WINDOW_S = 60.0      # ... inside this long ends the roam "stuck"
 LEARN_AFTER_S = 1.0         # a speed that shows no shift this long is too slow to move the car
 LEARN_STEP = 15             # ... so its pace floor rises by this much, up to the window's ceiling
+LEARN_KEEP_TICKS = 4        # a raised floor is kept only after the camera saw the car move at it this many ticks running
+UNMEASURED_END_S = 3.0      # motors on and the camera shift not measured this long: nothing can say "stuck", so the roam ends
+LISTEN_LOST_S = 3.0         # a request listener off the bus this long: STOP could not arrive, so the roam ends
+# A roam that ended one of these ways was stopped by Juniper's hand. Orion does not start the next one:
+# she does (a roam start of hers, or a new window).
+HOLDS_ORION = frozenset({"rc_takeover", "stopped_by_juniper"})
+# Requests that can put the car in motion. One that was waiting when a stop arrived is refused, not run.
+STARTS_MOTION = frozenset({"start", "jog", "open_window"})
+STOPPED_FIRST = "stop_arrived_first"
 
 PHASE_CODE = {"cruising": 0, "avoiding": 1, "escaping": 2, "holding": 3}
 TERMINAL_STATUSES = frozenset({"rejected", "completed", "interrupted_manual_takeover", "stopped_by_safety",
@@ -317,6 +326,9 @@ class Inbox:
     - stop and close_window are never dropped;
     - a steer replaces the steer that was waiting (the newest wins);
     - everything else waits in a queue of 16; more than that is dropped and counted.
+
+    A stop also cancels what was waiting to start motion (start, jog, open_window): those arrived before
+    it, so they must not run after it. The loop answers each of them refused.
     """
 
     MAX_WAITING = 16
@@ -327,6 +339,7 @@ class Inbox:
         self._urgent: deque[tuple[str, object]] = deque()
         self._normal: deque[tuple[str, object]] = deque()
         self._steer: Optional[tuple[str, object]] = None
+        self._cancelled: deque[tuple[str, object]] = deque(maxlen=self.MAX_WAITING)
         self.dropped = 0
         self.steers_replaced = 0
 
@@ -336,6 +349,10 @@ class Inbox:
             if op in ("stop", "close_window"):
                 if len(self._urgent) < self.MAX_URGENT:
                     self._urgent.append((kind, raw))
+                keep: deque[tuple[str, object]] = deque()
+                for item in self._normal:
+                    (self._cancelled if _peek_op(item[1]) in STARTS_MOTION else keep).append(item)
+                self._normal = keep
             elif kind == "roam" and op == "steer":
                 if self._steer is not None:
                     self.steers_replaced += 1
@@ -354,6 +371,13 @@ class Inbox:
             self._urgent.clear()
             self._normal.clear()
             self._steer = None
+        return out
+
+    def take_cancelled(self) -> list[tuple[str, object]]:
+        """Requests to start motion that a later stop cancelled. They are answered refused, never run."""
+        with self._lock:
+            out = list(self._cancelled)
+            self._cancelled.clear()
         return out
 
 
@@ -455,6 +479,11 @@ class Run:
     escapes: int = 0
     segments_stored: int = 0
     lines_sent: int = 0
+    # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
+    # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
+    trial: dict[str, int] = field(default_factory=dict)
+    moving_ticks: int = 0
+    unmeasured_since: Optional[float] = None
 
 
 @dataclass
@@ -481,6 +510,7 @@ class RoamDriver:
         self.requests_bad = 0
         self._last_status = -1e9
         self._had_window = False
+        self._deaf_since: Optional[float] = None
         self._talk: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------- small facts
@@ -493,7 +523,18 @@ class RoamDriver:
         return ls if ls is not None and ls.status == "live" and ls.is_window else None
 
     def paces(self, ceiling: int) -> Paces:
-        return paces_from(self.floors, ceiling)
+        trial = self.run.trial if self.run is not None else {}
+        return paces_from({p: max(self.floors.get(p, 0), trial.get(p, 0)) for p in ROAM_PACE_ORDER}, ceiling)
+
+    def _listening(self, now: float) -> bool:
+        """False when a request listener (they carry STOP and close_window) has been off the bus for
+        LISTEN_LOST_S. Publishing can still work then, so _bus_ok alone does not see it."""
+        if all(getattr(li, "connected", True) for li in self.rt.roam_listeners):
+            self._deaf_since = None
+            return True
+        if self._deaf_since is None:
+            self._deaf_since = now
+        return now - self._deaf_since < LISTEN_LOST_S
 
     def _bus_ok(self, now: float) -> bool:
         return bool(self.rt.pub.enabled) and now - self.rt._last_bus_ok <= BUS_LOST_S
@@ -571,12 +612,19 @@ class RoamDriver:
         """Called by Runtime.end_session for every lease end. A roam does not outlive its window."""
         self.end(_LEASE_END_TO_ROAM_END.get(reason, "window_closed"), detail=f"lease:{reason}")
         self._want_nav(False)
+        rt = self.rt
+        if rt.pending is not None and rt.lease is not None and rt.lease.is_window and reason in ("expired", WINDOW_CLOSED):
+            # A jog (up to 5 s) or a single move does not outlive the window either.
+            rt._finish("failed", "window_expired" if reason == "expired" else "window_closed")
 
     def stop_now(self) -> Answer:
         """STOP from the panel: motors to zero now, the roam ends, the window stays open."""
         rt = self.rt
         roam = self.run.roam_id if self.run is not None else None
         self.end("stopped_by_juniper")
+        ls = self.window()
+        if ls is not None:
+            ls.orion_hold = "stopped_by_juniper"   # also with no roam running: STOP is STOP
         command = None
         if rt.pending is not None:
             command = rt.pending.req.action_id
@@ -585,6 +633,20 @@ class RoamDriver:
             rt._send(format_stop())
         log(f"operator stop roam_ended={roam} command_stopped={command}")
         return True, None, {"roam_ended": roam, "command_stopped": command}
+
+    def _force_stop(self, detail: str) -> None:
+        """A stop or close_window that could not be read as a valid request (an older Pi image and a new
+        field, say). The car stops anyway: the roam ends, a jog or move in flight ends, a stop line goes out."""
+        rt = self.rt
+        self.end("stopped_by_juniper", detail=detail)
+        ls = self.window()
+        if ls is not None:
+            ls.orion_hold = "stopped_by_juniper"
+        if rt.pending is not None:
+            rt._finish("failed", "stopped_by_operator")
+        elif rt.tracker.link_open:
+            rt._send(format_stop())
+        log(f"forced stop ({detail})")
 
     def jog(self, who: object, left: int, right: int, duration_ms: int) -> Answer:
         """One move by Juniper's hand, through the same gate as every command. It becomes a normal
@@ -595,6 +657,10 @@ class RoamDriver:
             return False, "no_window", {}
         if self.run is not None:
             return False, "roam_running", {}
+        ceiling = int(self.window().speed_ceiling or 0)
+        if max(abs(int(left)), abs(int(right))) > ceiling:
+            # The window's ceiling holds for her hand too: nothing above it is sent while it is open.
+            return False, "above_speed_ceiling", {"speed_ceiling": ceiling}
         action_id = f"jog-{uuid.uuid4().hex}"
         req = MotionRequest(source="attended_operator", action_id=action_id, left=int(left), right=int(right),
                             ttl_ms=min(int(duration_ms), MAX_TTL_MS), correlation_id=str(uuid.uuid4()),
@@ -673,6 +739,9 @@ class RoamDriver:
             return False, "window_expired", {}
         if self.run is not None:
             return False, "roam_running", {"roam_id": self.run.roam_id}
+        if started_by == "orion" and ls.orion_hold:
+            # Juniper stopped the last roam by hand (the remote or STOP). The next start is hers.
+            return False, f"held_after_{ls.orion_hold}", {}
         if rt.pending is not None:
             return False, "busy", {}
         if not (tr.link_open and tr.link_ready and tr.hello is not None):
@@ -686,10 +755,13 @@ class RoamDriver:
             return False, "rc_active", {}
         if t.fault:
             return False, "uno_fault", {}
-        if not self._bus_ok(now):
+        if not self._bus_ok(now) or not all(getattr(li, "connected", True) for li in rt.roam_listeners):
             return False, "bus_down", {}
         if self._fresh_nav() is None:
             return False, "camera_not_fresh", {}
+        self._deaf_since = None
+        if started_by != "orion":
+            ls.orion_hold = None
         length = float(min(int(max_seconds or DEFAULT_ROAM_S), ROAM_MAX_SECONDS))
         wall = rt.wall()
         roam_id = f"roam-{uuid.uuid4().hex[:16]}"
@@ -709,7 +781,8 @@ class RoamDriver:
 
     def stop(self, roam_id: Optional[str], by: str) -> Answer:
         r = self.run
-        if r is None or (roam_id is not None and r.roam_id != roam_id):
+        # Juniper's stop ends whatever roam runs, whichever roam id her panel still shows.
+        if r is None or (by != "juniper" and roam_id is not None and r.roam_id != roam_id):
             return False, "no_such_roam", {}
         self.end("stopped_by_orion" if by == "orion" else "stopped_by_juniper")
         return True, None, {"roam_id": r.roam_id}
@@ -727,6 +800,9 @@ class RoamDriver:
             rt.tracker.active = None
         if rt.tracker.link_open:
             rt._send(format_stop())
+        ls = rt.lease
+        if reason in HOLDS_ORION and ls is not None and ls.is_window and ls.status == "live":
+            ls.orion_hold = reason
         self._account(r, now)
         r.seg.events.append([self._t_ms(r, now), "ended", detail or reason])
         r.left = r.right = 0
@@ -734,7 +810,10 @@ class RoamDriver:
         self.ended = Ended(r, reason, now)
         log(f"roam ended roam_id={r.roam_id} reason={reason} detail={detail or '-'} lines={r.lines_sent} "
             f"segments={r.segments_stored} stuck={r.stuck_count} escapes={r.escapes}")
-        self.publish_status()
+        try:
+            self.publish_status()
+        except Exception as exc:  # noqa: BLE001 - the stop line is out and the roam is over; a status line is not worth a raise
+            log(f"roam ended status NOT published roam_id={r.roam_id}: {exc!r}")
         return True
 
     # ------------------------------------------------------------- serial facts
@@ -779,6 +858,13 @@ class RoamDriver:
             except Exception as exc:  # noqa: BLE001 - one bad bus message must not leave step()
                 self.requests_bad += 1
                 log(f"roam request dropped: handling raised {type(exc).__name__}: {exc} (bad so far {self.requests_bad})")
+                if _peek_op(raw) in ("stop", "close_window"):
+                    self._force_stop("stop_request_raised")   # a stop that could not be handled still stops
+        for kind, raw in self.inbox.take_cancelled():
+            try:
+                self._refuse_cancelled(kind, raw)
+            except Exception as exc:  # noqa: BLE001
+                log(f"cancelled request not answered: {type(exc).__name__}: {exc}")
         r = self.run
         if r is not None:
             self._tick_run(r)
@@ -806,11 +892,19 @@ class RoamDriver:
         if age is None or age > LINK_SILENT_S:
             self.end("link_lost", detail="telemetry_silent")
             return
+        if now >= ls.expires_mono:
+            # Runtime._session_housekeeping ends the window first. This is the second lock on the same door.
+            rt.end_session("expired")
+            self.end("window_expired")   # nothing to end when end_session did it
+            return
         if now >= r.ends_mono:
             self.end("time_up")
             return
         if not self._bus_ok(now):
             self.end("bus_lost")
+            return
+        if not self._listening(now):
+            self.end("bus_lost", detail="request_listener_down")
             return
         if r.unacked and now - min(r.unacked.values()) > ACK_LOST_S:
             self.end("fault", detail="no_ack_from_uno")
@@ -837,6 +931,7 @@ class RoamDriver:
                     bias=r.steer.bias if r.steer else 0.0, pace=r.steer.pace if r.steer else "cruise",
                     last_left=r.left, last_right=r.right)
         ceiling = int(ls.speed_ceiling or ROAM_DEFAULT_CEILING)
+        self._prove_learning(r, peak)
         r.reflex, drive = reflex(r.reflex, seen, self.paces(ceiling))
         self._account(r, now)
         for word, detail in drive.events:
@@ -848,11 +943,20 @@ class RoamDriver:
                 r.escapes += 1
                 r.seg.escapes += 1
         if drive.learned is not None:
-            self._learn(*drive.learned, ceiling)
+            self._learn(r, *drive.learned, ceiling)
         changed = changed or drive.phase != r.phase
         r.phase = drive.phase
         if drive.end is not None:
             self.end(drive.end)
+            return
+        # The stuck rule needs a measured camera shift. Motors on and none measured (blur, a weak
+        # match) for UNMEASURED_END_S: nothing can tell a moving car from one pushing a wall.
+        if peak is not None or not (r.left or r.right):
+            r.unmeasured_since = None
+        elif r.unmeasured_since is None:
+            r.unmeasured_since = now
+        elif now - r.unmeasured_since >= UNMEASURED_END_S:
+            self.end("camera_blind", detail="shift_unmeasured")
             return
         self._drive(r, drive.left, drive.right, now)
         if self.run is not r:
@@ -899,21 +1003,44 @@ class RoamDriver:
         rt._send(format_motor_v2(r.uno_session, seq, f"r{seq}"[-16:], left, right, MOTOR_TTL_MS,
                                  max_speed=rt.speed_cap()))
 
-    def _learn(self, pace: str, speed: int, ceiling: int) -> None:
-        """A speed proved too slow to move the car. That pace and every slower pace now start at
-        least at the new speed. Kept in the SQLite store, so the next roam starts from it."""
+    def _learn(self, r: Run, pace: str, speed: int, ceiling: int) -> None:
+        """A speed showed no camera shift. That pace and every slower pace are tried at least at the
+        new speed for the rest of this roam. Nothing is stored yet: a car held off the floor, or
+        pinned against a thing, shows no shift at any speed (_prove_learning stores it)."""
         speed = min(int(speed), int(ceiling))
         for name in ROAM_PACE_ORDER:
-            if max(ROAM_PACE_SPEEDS[name], self.floors.get(name, 0)) < speed:
-                self.floors[name] = speed
-                self.rt.store.save_roam_floor(name, speed)
+            if max(ROAM_PACE_SPEEDS[name], self.floors.get(name, 0), r.trial.get(name, 0)) < speed:
+                r.trial[name] = speed
             if name == pace:
                 break
-        log(f"roam learned pace={pace} floor={speed} floors={self.floors}")
+        r.moving_ticks = 0
+        log(f"roam trying pace={pace} floor={speed} trial={r.trial} stored={self.floors}")
+
+    def _prove_learning(self, r: Run, shift_px: Optional[float]) -> None:
+        """Store a raised floor once the camera saw the car move at it for LEARN_KEEP_TICKS ticks running.
+        Kept in the SQLite store, so the next roam starts from it. A roam that ends first stores nothing."""
+        if not r.trial or shift_px is None:
+            return   # a shift that was not measured is no evidence either way
+        told = max(abs(r.left), abs(r.right))
+        if shift_px < STALL_SHIFT_PX or told < min(r.trial.values()):
+            r.moving_ticks = 0
+            return
+        r.moving_ticks += 1
+        if r.moving_ticks < LEARN_KEEP_TICKS:
+            return
+        r.moving_ticks = 0
+        for name in [p for p, v in r.trial.items() if v <= told]:
+            speed = r.trial.pop(name)
+            if speed > max(ROAM_PACE_SPEEDS[name], self.floors.get(name, 0)):
+                self.floors[name] = speed
+                self.rt.store.save_roam_floor(name, speed)
+        log(f"roam learned: the car moves at {told}; floors stored={self.floors}")
 
     def forget_learning(self) -> Answer:
         n = self.rt.store.clear_roam_floors()
         self.floors = {}
+        if self.run is not None:
+            self.run.trial.clear()
         log(f"roam learning forgotten ({n} pace floors cleared)")
         return True, None, {"cleared": n}
 
@@ -996,6 +1123,19 @@ class RoamDriver:
         return rep
 
     # ---------------------------------------------------------------- requests
+    def _refuse_cancelled(self, kind: str, raw: object) -> None:
+        """Answer a request to start motion that was still waiting when a stop arrived."""
+        payload, corr = decode_action_request(raw)
+        rid = payload.get("request_id") if payload else None
+        if not (isinstance(rid, str) and rid.strip() and len(rid) <= 200):
+            return
+        log(f"{kind} request refused request_id={rid} reason={STOPPED_FIRST}")
+        if kind == "operator":
+            if payload.get("op") in get_args(OperatorOp):
+                self._reply(rid, False, STOPPED_FIRST, op=payload["op"])
+        else:
+            self.publish_status(correlation_id=corr, request_id=rid, accepted=False, refuse_reason=STOPPED_FIRST)
+
     def _stale(self, requested_at) -> bool:
         asked = requested_at if requested_at.tzinfo else requested_at.replace(tzinfo=timezone.utc)
         return abs(self.rt.wall() - asked.timestamp()) > REQUEST_MAX_AGE_S
@@ -1011,6 +1151,8 @@ class RoamDriver:
             req = PhysicalBodyOperatorRequestV1.model_validate(payload)
         except ValidationError as exc:
             rid, op = payload.get("request_id"), payload.get("op")
+            if op in ("stop", "close_window"):
+                self._force_stop("stop_request_invalid")
             first = exc.errors()[0] if exc.errors() else {}
             what = f"{'.'.join(str(p) for p in first.get('loc', ()))}: {first.get('type', 'invalid')}"
             if isinstance(rid, str) and rid.strip() and len(rid) <= 200 and op in get_args(OperatorOp):
@@ -1050,6 +1192,8 @@ class RoamDriver:
             req = PhysicalBodyRoamRequestV1.model_validate(payload)
         except ValidationError as exc:
             rid = payload.get("request_id")
+            if payload.get("op") == "stop":
+                self._force_stop("stop_request_invalid")
             first = exc.errors()[0] if exc.errors() else {}
             log(f"roam request invalid ({'.'.join(str(p) for p in first.get('loc', ()))}: "
                 f"{first.get('type', 'invalid')})")

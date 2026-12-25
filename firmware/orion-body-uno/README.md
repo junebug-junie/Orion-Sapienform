@@ -8,7 +8,7 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
 
 | Path | Role |
 |---|---|
-| `orion_body_uno_v2/` | **Target:** protocol v2 with session + seq + cmd_id, hardware watchdog, E_STOP sense (compiled off until fitted). Core rules in `orion_body_proto.h`. **v2.1** (2026-12-25) raises the speed cap from 120 to 255. Nothing else changed. |
+| `orion_body_uno_v2/` | **Target:** protocol v2 with session + seq + cmd_id, hardware watchdog, E_STOP sense (compiled off until fitted). Core rules in `orion_body_proto.h`. **v2.1** (2026-12-25) raises the Pi's speed cap from 120 to 255 and full RC stick from 120 to 180. Nothing else changed. |
 | `orion_body_uno_rc_pi_v1.ino` | v1.2 (on the car until reflashed). No session or seq. The runtime refuses motion on it. |
 | `orion_body_uno_rc_observe.ino` | Historical Phase 0 snapshot (RC only; telemetry out; no Pi RX) |
 
@@ -30,7 +30,7 @@ Rules, in the order the firmware applies them:
 2. `hello` must come first for that session.
 3. E_STOP latched → refused.
 4. `seq` must be strictly greater than the last accepted seq in this session (replay and duplicate refused).
-5. Speeds in `[-255, 255]` (v2.1; v2.0 was `[-120, 120]`), TTL in `[100, 1000]` ms, else `range` (no silent clamp). The speed is the raw `analogWrite` value. The remote sticks map to the same range, so full stick is 255 too.
+5. Speeds in `[-255, 255]` (v2.1; v2.0 was `[-120, 120]`), TTL in `[100, 1000]` ms, else `range` (no silent clamp). The speed is the raw `analogWrite` value. The remote sticks have their own scale: full stick is 180 (`RC_MAX_SPEED`), not 255.
 6. Arbitration per loop: E_STOP → drive off (STBY low). After an E_STOP release, nothing drives until the RC sticks return to centre once. RC sticks outside the deadzone always win and clear the Pi command. Otherwise a live Pi TTL drives. Otherwise stop.
 7. Hardware watchdog (500 ms). A hung loop resets the Uno into stop with a new session. The boot line reports the reset cause (`reset=wdt` etc.) only if the bootloader passes it on. Newer optiboot leaves it in r2, but optiboot 4.4 (common on clones) clears it, and then every reset reads `reset=other`. Which bootloader this ELEGOO board has is **UNVERIFIED**. Safety does not depend on it: every reset still comes up stopped with a new session.
 
@@ -51,7 +51,7 @@ The Pi learns the cap from the `fw=` word in the hello reply. No new token was a
 
 The numbers live in `services/orion-body-runtime/app/serial_protocol.py` (`speed_cap_for`).
 
-The RC sticks did not change: they still top out at 120 (`RC_MAX_SPEED`). v2.1 raises only what the Pi may ask for.
+The RC sticks have their own number, `RC_MAX_SPEED` in `orion_body_proto.h`, separate from the Pi's cap (`MAX_SPEED`). v2.0 gave 120 at full stick, and Juniper reported that full stick "barely moved" the car (2026-12-25). v2.1 gives 180. **180 is UNVERIFIED on the car**: it compiles and the host tests pass, but nobody has flashed it and driven with the remote yet. The deadzone did not change (35 of 255 before scaling, so the smallest stick output is now about 25 instead of about 16).
 
 ## Flash
 

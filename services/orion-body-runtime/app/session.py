@@ -153,6 +153,9 @@ class Lease:
     demo_n: int = 0
     # A roam window only: no speed above this is sent while it is open. In memory only.
     speed_ceiling: Optional[int] = None
+    # A roam window only: set when Juniper stopped a roam by hand ("rc_takeover" or "stopped_by_juniper").
+    # While it is set a roam start by Orion is refused; a start of hers clears it. In memory only.
+    orion_hold: Optional[str] = None
 
     @property
     def is_window(self) -> bool:

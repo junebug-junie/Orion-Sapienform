@@ -95,6 +95,18 @@ def test_a_dark_frame_says_the_floor_is_not_seen():
     assert nav_of(half)["floor_seen"] is False
 
 
+def test_one_flat_surface_from_edge_to_edge_says_the_floor_is_not_seen():
+    """A covered lens, or the nose against a plain wall: every pixel matches the strip. Without this rule
+    that reads "floor to the horizon" and the car drives at the full pace."""
+    for colour in (FLOOR, WALL, (128, 128, 128)):
+        out = nav_of(scene(0, floor=colour, noise=6))
+        assert out["floor_seen"] is False, colour
+        assert out["free"] == [0.0] * 9, "never reported as clear"
+    assert nav_of(scene(0, floor=FLOOR, noise=0))["floor_seen"] is False
+    # A floor with a wall above it is not flat: it is still seen.
+    assert nav_of(scene(200))["floor_seen"] is True
+
+
 def test_a_grey_floor_and_a_grey_wall_of_another_brightness_are_told_apart():
     out = nav_of(scene(360, floor=(90, 90, 90), wall=(215, 215, 215)))
     assert all(0.45 <= f <= 0.55 for f in out["free"]), out["free"]

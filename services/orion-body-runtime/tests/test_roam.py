@@ -562,7 +562,7 @@ def test_inbox_lanes():
         return json.dumps({"payload": {"op": op}}).encode()
 
     for _ in range(Inbox.MAX_WAITING + 5):
-        box.put("operator", env("jog"))
+        box.put("operator", env("label"))
     box.put("roam", env("steer"))
     box.put("roam", env("steer"))
     box.put("roam", env("stop"))
@@ -572,7 +572,210 @@ def test_inbox_lanes():
     assert [json.loads(raw)["payload"]["op"] for _k, raw in got[:2]] == ["stop", "close_window"], "stops first"
     assert len(got) == 2 + Inbox.MAX_WAITING + 1 and box.dropped == 6 and box.steers_replaced == 1
     assert json.loads(got[-1][1])["payload"]["op"] == "steer", "one steer, last"
-    assert box.take() == []
+    assert box.take() == [] and box.take_cancelled() == []
+
+
+def test_inbox_a_stop_cancels_what_was_waiting_to_start_motion():
+    box = Inbox()
+
+    def env(op):
+        return json.dumps({"payload": {"op": op}}).encode()
+
+    for op in ("start", "label", "jog", "open_window", "set_intent"):
+        box.put("roam" if op in ("start", "set_intent") else "operator", env(op))
+    box.put("operator", env("stop"))
+    box.put("roam", env("start"))                 # sent after the stop: it runs
+    ops = [json.loads(raw)["payload"]["op"] for _k, raw in box.take()]
+    assert ops == ["stop", "label", "set_intent", "start"]
+    assert [json.loads(raw)["payload"]["op"] for _k, raw in box.take_cancelled()] == ["start", "jog", "open_window"]
+    assert box.take_cancelled() == []
+
+
+def test_a_stop_pressed_after_a_start_wins_when_both_wait_for_the_loop(rig):
+    """The loop takes stops first. A start that arrived before the stop must not then run after it."""
+    lease_id = rig.open_window()
+    rig.run(0.2)
+    box = rig.rt.roam.inbox
+    box.put("roam", rig.roam_wire("start", lease_id=lease_id, intent="go", why="test", request_id="rr-early"))
+    box.put("operator", rig.operator_wire("jog", left=150, right=150, duration_ms=500, request_id="op-early"))
+    box.put("operator", rig.operator_wire("stop"))
+    rig.run(1.0)
+    assert rig.rt.roam.run is None and rig.rt.pending is None and rig.motor_lines() == []
+    refused = [s for s in rig.statuses() if s["request_id"] == "rr-early"]
+    assert len(refused) == 1 and refused[0]["accepted"] is False and refused[0]["refuse_reason"] == "stop_arrived_first"
+    jog = [r for r in rig.replies() if r["request_id"] == "op-early"]
+    assert len(jog) == 1 and jog[0]["ok"] is False and jog[0]["reason"] == "stop_arrived_first"
+    # A start she sends after the stop runs.
+    box.put("operator", rig.operator_wire("stop"))
+    box.put("roam", rig.roam_wire("start", lease_id=lease_id, intent="go", why="test"))
+    rig.run(0.6)
+    assert rig.rt.roam.run is not None and rig.motor_lines()
+
+
+def _odd(wire: bytes) -> bytes:
+    """The same request from a newer Hub: one field this Pi does not know (the shapes forbid extras)."""
+    env = json.loads(wire)
+    env["payload"]["a_field_from_the_future"] = 1
+    return json.dumps(env).encode()
+
+
+@pytest.mark.parametrize("kind", ["operator_stop", "operator_close", "roam_stop"])
+def test_a_stop_this_pi_cannot_read_still_stops_the_car(rig, kind):
+    roam_id = rig.start_roam()
+    rig.run(1.0)
+    box = rig.rt.roam.inbox
+    if kind == "operator_stop":
+        box.put("operator", _odd(rig.operator_wire("stop")))
+    elif kind == "operator_close":
+        box.put("operator", _odd(rig.operator_wire("close_window")))
+    else:
+        box.put("roam", _odd(rig.roam_wire("stop", roam_id=roam_id)))
+    rig.run(0.1)
+    assert rig.rt.roam.run is None and rig.tr.raw_written[-1] == "stop"
+    segs = assert_ended(rig, "stopped_by_juniper")
+    assert segs[-1]["events"][-1][2] == "stop_request_invalid"
+
+
+def test_a_stop_whose_handling_raises_still_stops_the_car(rig):
+    rig.start_roam()
+    rig.run(1.0)
+
+    def boom(raw):
+        raise RuntimeError("handler broke")
+
+    rig.rt.roam.handle_operator = boom
+    rig.rt.roam.inbox.put("operator", rig.operator_wire("stop"))
+    rig.run(0.1)
+    segs = assert_ended(rig, "stopped_by_juniper")
+    assert segs[-1]["events"][-1][2] == "stop_request_raised"
+
+
+def test_junipers_roam_stop_ends_the_roam_whatever_id_her_panel_shows(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    st = rig.roam_req("stop", chooser="orion", roam_id="roam-someotherone")
+    assert st["accepted"] is False and st["refuse_reason"] == "no_such_roam" and rig.rt.roam.run is not None
+    st = rig.roam_req("stop", roam_id="roam-someotherone")
+    assert st["accepted"] and rig.rt.roam.run is None and rig.rt.roam.ended.run.roam_id == roam_id
+    assert_ended(rig, "stopped_by_juniper")
+
+
+def test_motors_on_with_no_measured_shift_ends_the_roam(rig):
+    """The stuck rule reads the camera shift. When the shift cannot be measured (blur, a weak match) the
+    rule is blind, so a car pushing a wall would push until time_up. It ends after 3 s instead."""
+    rig.fake.nav_shift = None
+    rig.start_roam()
+    rig.run(2.5)
+    assert rig.rt.roam.run is not None and rig.motor_lines()
+    rig.fake.nav_shift = 3.0                      # one measured frame starts the clock again
+    rig.run(0.5)
+    rig.fake.nav_shift = None
+    rig.run(2.5)
+    assert rig.rt.roam.run is not None
+    rig.run(1.5)
+    segs = assert_ended(rig, "camera_blind")
+    assert segs[-1]["events"][-1][2] == "shift_unmeasured"
+
+
+# ------------------------------------------------------------------ her hand holds Orion
+def orion_start(rig, lease_id):
+    return rig.roam_req("start", chooser="orion", lease_id=lease_id, intent="see the hall", why="I want to")
+
+
+def test_after_the_remote_or_stop_orion_does_not_start_the_next_roam(rig):
+    """No E_STOP is fitted: the remote and STOP are the stops Juniper has. A roam she stopped by hand is
+    not followed by one Orion starts. The next start is hers."""
+    lease_id = rig.open_window()
+    rig.run(0.2)
+    assert orion_start(rig, lease_id)["accepted"]
+    rig.run(1.0)
+    rig.tr.set_rc(0, 60)
+    rig.run(0.1)
+    rig.tr.set_rc(0, 0)
+    rig.run(4.0)                                  # well past the 3 s rc_active gap
+    assert rig.rt.roam.ended.reason == "rc_takeover" and rig.rt.lease.orion_hold == "rc_takeover"
+    n = len(rig.motor_lines())
+    st = orion_start(rig, lease_id)
+    assert st["accepted"] is False and st["refuse_reason"] == "held_after_rc_takeover"
+    rig.run(1.0)
+    assert len(rig.motor_lines()) == n and rig.rt.roam.run is None
+    # Her start clears it. A roam Orion stops themself holds nothing.
+    st = rig.roam_req("start", lease_id=lease_id, intent="go on", why="it is fine")
+    assert st["accepted"] and rig.rt.lease.orion_hold is None
+    rig.run(0.6)
+    assert rig.roam_req("stop", chooser="orion", roam_id=st["roam_id"])["accepted"]
+    assert rig.rt.roam.ended.reason == "stopped_by_orion"
+    rig.run(0.3)
+    again = orion_start(rig, lease_id)
+    assert again["accepted"], again
+    # STOP from the panel holds too.
+    rig.run(0.6)
+    assert rig.operator("stop")["ok"]
+    st = orion_start(rig, lease_id)
+    assert st["accepted"] is False and st["refuse_reason"] == "held_after_stopped_by_juniper"
+    # A new window starts clean.
+    assert rig.operator("close_window")["ok"]
+    lease_2 = rig.open_window()
+    rig.run(0.2)
+    assert orion_start(rig, lease_2)["accepted"]
+
+
+# ------------------------------------------------------------------ the listeners that carry STOP
+class FakeListener:
+    def __init__(self):
+        self.connected = True
+
+
+def test_a_roam_ends_when_the_listener_that_carries_stop_is_off_the_bus(rig):
+    from app.bus import RequestListener
+
+    assert RequestListener("redis://nowhere", lambda raw: None).connected is False, "not until it subscribed"
+    ear = FakeListener()
+    rig.rt.roam_listeners = [FakeListener(), ear]
+    lease_id = rig.open_window()
+    rig.run(0.2)
+    ear.connected = False
+    st = rig.roam_req("start", lease_id=lease_id, intent="x", why="y")
+    assert st["accepted"] is False and st["refuse_reason"] == "bus_down"
+    ear.connected = True
+    rig.start_roam(lease_id)
+    rig.run(1.0)
+    ear.connected = False                         # a short gap (a Redis reconnect) is ridden out
+    rig.run(1.5)
+    ear.connected = True
+    rig.run(3.0)
+    assert rig.rt.roam.run is not None
+    ear.connected = False                         # publishing still works: _bus_ok alone would not see this
+    rig.run(2.5)
+    assert rig.rt.roam.run is not None
+    rig.run(1.0)
+    segs = assert_ended(rig, "bus_lost")
+    assert segs[-1]["events"][-1][2] == "request_listener_down"
+
+
+def test_the_roam_tick_checks_the_window_clock_itself(rig):
+    """The runtime's housekeeping ends an expired window. If that check is ever skipped, the roam loop
+    still ends the window and the roam at the window's time."""
+    lease_id = rig.open_window(minutes=1)
+    rig.start_roam(lease_id, max_seconds=3600)
+    rig.rt._session_housekeeping = lambda: None
+    rig.run(61.0)
+    assert rig.rt.lease.status == "ended" and rig.rt.lease.ended_reason == "expired"
+    assert_ended(rig, "window_expired")
+
+
+def test_an_end_whose_status_line_cannot_be_built_still_stops_the_car(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    drv = rig.rt.roam
+
+    def boom(**_kw):
+        raise ValueError("status could not be built")
+
+    drv.publish_status = boom
+    assert drv.end("fault", detail="test") is True
+    assert drv.run is None and rig.rt.tracker.active is None and rig.tr.raw_written[-1] == "stop"
+    assert rig.segments()[-1]["roam_ended_reason"] == "fault"
 
 
 def test_requests_that_cannot_be_read_do_not_leave_the_loop(rig):
@@ -603,7 +806,7 @@ def test_a_v20_uno_never_gets_a_speed_above_120(sim_exe):
         lease_id = r.open_window()                   # no ceiling named: the firmware cap
         assert r.rt.lease.speed_ceiling == 120
         jog = r.operator("jog", left=150, right=150, duration_ms=400)
-        assert jog["ok"] is False and jog["reason"] == "gate:range" and r.motor_lines() == []
+        assert jog["ok"] is False and jog["reason"] == "above_speed_ceiling" and r.motor_lines() == []
         assert r.ask(lease_id, effort="medium")[0] == "admission:above_speed_ceiling"
         assert r.operator("jog", left=120, right=-120, duration_ms=400)["ok"] is True
         r.run(1.2)
@@ -615,17 +818,23 @@ def test_a_v20_uno_never_gets_a_speed_above_120(sim_exe):
         r.kill()
 
 
-def test_the_rc_sticks_keep_their_old_scale_on_v21(rig):
-    """v2.1 raises what the Pi may ask for. The sticks still top out at 120, as Juniper's hands know them."""
+def test_full_rc_stick_is_180_on_v21_its_own_number_below_the_pi_cap(rig):
+    """v2.0 gave 120 at full stick and Juniper said the car barely moved. v2.1 gives 180 (RC_MAX_SPEED),
+    a constant of its own: the Pi's cap (MAX_SPEED, 255) is not the stick scale."""
     rig.boot()
-    rig.tr.set_rc(0, 120)
+    rig.tr.set_rc(0, 180)
     rig.run(0.2)
     t = rig.rt.tracker.telemetry
-    assert (t.mode, t.left, t.right) == ("rc", 120, 120)
-    rig.tr.set_rc(120, 120)                      # full throttle and full steer: the mix is cut at 120
+    assert (t.mode, t.left, t.right) == ("rc", 180, 180)
+    rig.tr.set_rc(180, 180)                      # full throttle and full steer: the mix is cut at 180
     rig.run(0.2)
     t = rig.rt.tracker.telemetry
-    assert (t.mode, t.left, t.right) == ("rc", 120, 0)
+    assert (t.mode, t.left, t.right) == ("rc", 180, 0)
+    rig.tr.set_rc(0, 255)                        # more than full stick can give: still cut at 180
+    rig.run(0.2)
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("rc", 180, 180)
+    assert rig.rt.speed_cap() == 255, "the Pi's cap is a different number"
 
 
 # ------------------------------------------------------------------ segments
@@ -706,12 +915,19 @@ def test_the_pi_learns_the_speed_that_moves_the_car_and_keeps_it(sim_exe):
         r.fake.nav_shift = 0.0                      # open floor, motors on, the view does not move
         r.start_roam()
         r.run(1.8)
-        assert r.rt.roam.floors == {"slow": 165, "cruise": 165}, "150 did not move it: one step up"
+        assert r.rt.roam.run.trial == {"slow": 165, "cruise": 165}, "150 did not move it: one step up"
         assert speeds(r)[-1] == (165, 165)
         r.run(1.6)
         assert speeds(r)[-1] == (180, 180), "still no shift a second later: one more step"
+        assert r.rt.roam.floors == {} and store.roam_floors() == {}, "nothing is stored before the car moved"
+        r.fake.nav_shift = 2.5                      # a hand passes the camera: two ticks of shift prove nothing
+        r.run(0.5)
+        r.fake.nav_shift = 0.0
+        r.run(0.3)
+        assert r.rt.roam.floors == {} and store.roam_floors() == {}
         r.fake.nav_shift = 2.5                      # 180 moves the car: learning stops here
         r.run(4.0)
+        assert r.rt.roam.run.trial == {}
         assert r.rt.roam.floors == {"slow": 180, "cruise": 180} and speeds(r)[-1] == (180, 180)
         assert store.roam_floors() == {"slow": 180, "cruise": 180}, "kept in the Pi store"
         r.operator("stop")
@@ -734,9 +950,29 @@ def test_learning_stops_at_the_window_ceiling_then_the_car_is_stuck(rig):
     rig.start_roam(lease_id)
     rig.run(6.0)
     assert max(max(abs(l), abs(v)) for l, v in speeds(rig)) == 170, "never above the ceiling"
-    assert rig.rt.roam.floors == {"slow": 170, "cruise": 170}
+    assert rig.rt.roam.run.trial == {"slow": 170, "cruise": 170}
     words = [e[1] for e in rig.rt.roam.run.seg.events]
     assert "stuck" in words and "escape" in words
+
+
+def test_a_car_held_off_the_floor_teaches_nothing(sim_exe):
+    """Wheels turning in the air, or a car pinned against a thing: the view never moves at any speed. The
+    floors rise for that roam only. Nothing is stored, so the next roam starts from the table again."""
+    store = BodyStore(":memory:")
+    r = Rig(sim_exe, store=store)
+    try:
+        r.fake.nav_shift = 0.0
+        r.start_roam()
+        r.run(30.0)
+        assert r.rt.roam.ended is not None and r.rt.roam.ended.reason == "stuck"
+        learned = [e for seg in r.segments() for e in seg["events"] if e[1] == "learned"]
+        assert learned, "the floors did rise while it ran"
+        assert r.rt.roam.floors == {} and store.roam_floors() == {}
+        p = r.rt.roam.paces(200)
+        assert (p.speed("slow"), p.speed("cruise"), p.speed("fast")) == (110, 150, 200)
+        assert RoamDriver(r.rt).floors == {}
+    finally:
+        r.kill()
 
 
 # ------------------------------------------------------------------ jog and label
@@ -791,6 +1027,35 @@ def test_jog_refusals(rig):
     busy = rig.operator("jog", left=150, right=150, duration_ms=500)
     assert busy["ok"] is False and busy["reason"] == "gate:rc_owns_motors" and busy["action_id"]
     assert rig.motor_lines() == []
+
+
+def test_a_jog_above_the_window_ceiling_is_refused(rig):
+    rig.open_window(speed_ceiling=150)
+    rep = rig.operator("jog", left=200, right=-100, duration_ms=500)
+    assert rep["ok"] is False and rep["reason"] == "above_speed_ceiling" and rep["detail"] == {"speed_ceiling": 150}
+    rep = rig.operator("jog", left=100, right=-151, duration_ms=500)
+    assert rep["ok"] is False and rep["reason"] == "above_speed_ceiling"
+    rig.run(1.0)
+    assert rig.motor_lines() == []
+    assert rig.operator("jog", left=150, right=-150, duration_ms=500)["ok"]
+    rig.run(0.3)
+    assert speeds(rig) == [(150, -150)]
+
+
+def test_a_jog_does_not_outlive_the_window(rig):
+    rig.open_window(minutes=1)
+    rig.run(57.0)
+    action_id = rig.operator("jog", left=200, right=200, duration_ms=5000)["action_id"]
+    rig.run(2.0)
+    assert rig.rt.tracker.telemetry.mode == "pi" and rig.rt.lease.status == "live"
+    rig.run(1.5)                                   # the window's minute is over, 1.5 s before the jog would end
+    assert rig.rt.lease.ended_reason == "expired" and rig.rt.pending is None
+    assert rig.tr.raw_written[-1] == "stop" and rig.rt.tracker.telemetry.mode == "stop"
+    n = len(rig.motor_lines())
+    rig.run(3.0)
+    assert len(rig.motor_lines()) == n, "no line after the window"
+    final = rig.outcomes(action_id)[-1]
+    assert final["status"] == "failed" and final["reason"] == "window_expired"
 
 
 def test_stop_ends_a_jog_now(rig):

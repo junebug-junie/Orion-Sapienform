@@ -134,6 +134,9 @@ class AckListener:
         self.channel = channel
         self.log = log
         self.received = 0
+        # True while this thread holds a live subscription. The roam driver reads it: a roam does not
+        # run while the listener that carries STOP is off the bus.
+        self.connected = False
 
     @property
     def enabled(self) -> bool:
@@ -161,6 +164,7 @@ class AckListener:
                 ps = r.pubsub(ignore_subscribe_messages=True)
                 ps.subscribe(self.channel)
                 self.log(f"{self.name} subscribed {self.channel}")
+                self.connected = True
                 backoff = 1.0
                 while not stop.is_set():
                     msg = ps.get_message(timeout=1.0)
@@ -175,10 +179,12 @@ class AckListener:
                     except Exception as exc:  # noqa: BLE001 - one bad message must not end the listener
                         self.log(f"{self.name} handler error (listener continues): {exc!r}")
             except Exception as exc:  # noqa: BLE001 - reconnect with backoff
+                self.connected = False
                 self.log(f"{self.name} down: {exc!r}; retry in {backoff:.0f}s")
                 stop.wait(backoff)
                 backoff = min(backoff * 2, 30.0)
             finally:
+                self.connected = False
                 if ps is not None:
                     try:
                         ps.close()

@@ -28,7 +28,8 @@
 //   * Speeds and TTL are range-checked; out of range is refused, never clamped.
 //     v2.1: the speed cap is the full analogWrite range (255). v2.0 capped at
 //     120, and full stick at 120 barely moved the car (2026-12-25). The Pi
-//     reads the cap from the fw version in the hello reply.
+//     reads the cap from the fw version in the hello reply. The RC sticks
+//     have their own scale, RC_MAX_SPEED (180).
 //   * Commands expire at their TTL; expiry -> stop.
 //   * RC sticks outside the deadzone always win and clear any Pi command.
 //   * E_STOP latched (fitted sense only) -> STBY low, Pi command cleared,
@@ -49,9 +50,12 @@ static const int PROTO_VERSION = 2;
 static const char FW_VERSION[] = "v2.1";
 // Raw analogWrite value. v2.0 was 120. The Pi runtime keeps 120 for a v2.0 Uno.
 static const int MAX_SPEED = 255;
-// The RC sticks keep the v2.0 scale. v2.1 raises what the Pi may ask for,
-// not how the transmitter feels in Juniper's hands.
-static const int RC_MAX_SPEED = 120;
+// Full RC stick, as a raw analogWrite value. Its own number, not MAX_SPEED:
+// what the Pi may ask for and what the remote gives are set apart.
+// v2.0 was 120, and Juniper reported that full stick "barely moved" the car
+// (2026-12-25), so v2.1 gives 180. UNVERIFIED on the car until it is flashed
+// and driven.
+static const int RC_MAX_SPEED = 180;
 static const long MIN_TTL_MS = 100;
 static const long MAX_TTL_MS = 1000;
 static const int CMD_ID_MAX = 16;

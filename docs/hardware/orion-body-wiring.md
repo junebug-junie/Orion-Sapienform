@@ -16,7 +16,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
 | Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
 | Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
-| Firmware **on car now** | `orion_body_uno_v2` **v2.0** (proto 2). Live evidence: the Uno's hello reports `fw=v2.0`, stored as the `embodied_body_event` `session_opened` row of 2026-12-09 01:27Z (`detail.fw = v2.0`; read it with `python -P -m orion.dig body car`). The declared Atlas build is `firmware_expected: v2.1` since free roam (`orion/body_atlas/physical_body_declared.py`); the runtime names any mismatch on the uno leaf and on `session_opened`. **v2.1 (Pi speed cap 255, RC unchanged at 120) is in the repo and compiles; it is not flashed.** Until it is, the uno leaf says `firmware v2.0 differs from expected v2.1` and the runtime sends no speed above 120. Flash step: `firmware/orion-body-uno/README.md`. History: v1.2 (`orion_body_uno_rc_pi_v1`, boot banner + idle telemetry only) was flashed 2026-12-06 (`docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). Observe sketch kept as historical. |
+| Firmware **on car now** | `orion_body_uno_v2` **v2.0** (proto 2). Live evidence: the Uno's hello reports `fw=v2.0`, stored as the `embodied_body_event` `session_opened` row of 2026-12-09 01:27Z (`detail.fw = v2.0`; read it with `python -P -m orion.dig body car`). The declared Atlas build is `firmware_expected: v2.1` since free roam (`orion/body_atlas/physical_body_declared.py`); the runtime names any mismatch on the uno leaf and on `session_opened`. **v2.1 (Pi speed cap 255, full RC stick 180, was 120) is in the repo and compiles; it is not flashed.** Until it is, the uno leaf says `firmware v2.0 differs from expected v2.1` and the runtime sends no speed above 120. Flash step: `firmware/orion-body-uno/README.md`. History: v1.2 (`orion_body_uno_rc_pi_v1`, boot banner + idle telemetry only) was flashed 2026-12-06 (`docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). Observe sketch kept as historical. |
 | Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
 | Motor driver | TB6612 (pins in firmware below) |
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
@@ -37,7 +37,7 @@ Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_
 - `PIN_Motor_STBY = 3`
 - `RC_STEER_PIN = 11`
 - `RC_THROTTLE_PIN = 10`
-- RC stick scale 120 (`MAX_SPEED = 120` in v2.0; `RC_MAX_SPEED = 120` in v2.1), deadzone `35`. The Pi's cap is 120 on v2.0 and 255 on v2.1.
+- RC stick scale: 120 on v2.0 (`MAX_SPEED = 120`), 180 on v2.1 (`RC_MAX_SPEED = 180`, its own constant; UNVERIFIED on the car until v2.1 is flashed and driven), deadzone `35`. The Pi's cap is 120 on v2.0 and 255 on v2.1.
 - Tank mix: `left = throttle + steering`, `right = throttle - steering`
 - Telemetry (~loop rate; two `pulseIn(..., 25000)` + `delay(20)` ≈ **~21 Hz / ~47–70+ ms**):
 
@@ -100,7 +100,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 
 - Device: `/dev/ttyUSB0`
 - Groups required on `hermes`: `dialout` (serial), `video` (C920)
-- Observed stick motion ranges (sample window): steer/left/right about `[-120, 120]`, throttle about `[-67, 120]`
+- Observed stick motion ranges (sample window, firmware v2.0): steer/left/right about `[-120, 120]`, throttle about `[-67, 120]`. On v2.1 full stick is 180 (UNVERIFIED on the car).
 - ModemManager ignore udev installed: `/etc/udev/rules.d/99-orion-body-ch340.rules` from repo `docs/hardware/udev/` (install was manual on Hermes; **no CI checks host↔repo rule drift yet**)
 
 **Canonical host client:** `services/orion-body-runtime` (`app/serial_protocol.py` + `app/cli.py`), tested in CI.  

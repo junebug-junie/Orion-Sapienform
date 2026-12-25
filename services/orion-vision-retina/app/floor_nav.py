@@ -19,10 +19,12 @@ Free floor is appearance-based obstacle detection (Ulrich and Nourbakhsh, 2000,
    0.0 is blocked at the bumper, 1.0 is free to the horizon.
 
 What this cannot see (the spec says so too): a drop that looks like floor,
-glass, a wall the same colour as the floor, anything in a dark room. When the
-car's nose is already against a thing, that thing fills the strip and reads
-as floor. The roam driver's stuck rule (motors on, view still) is the
-backstop for that.
+glass, a wall the same colour as the floor, anything in a dark room. A frame
+that is too dark, or one flat surface from edge to edge (a covered lens, the
+nose against a plain wall), says floor_seen false: the car holds. When the
+car's nose is against a thing with some pattern on it, that thing fills the
+strip and reads as floor. The roam driver's stuck rule (motors on, view
+still) is the backstop for that.
 
 The view shift is FFT phase correlation between this frame and the one
 before (the same maths as app/motion_witness.py), once on the whole frame and
@@ -63,6 +65,11 @@ SAT_MIN = 0.12
 VAL_MIN = 0.10
 # A frame, or a strip, darker than this on average cannot tell floor from not floor.
 DARK_MEAN = 0.08
+# A frame whose grey levels spread less than this (standard deviation, 0..1 scale) shows one flat
+# surface and nothing else: the lens is covered, or the nose is against a wall. Every pixel would
+# match the strip and read "floor to the horizon". Camera noise on a flat surface is about 0.015
+# (the test scenes use that); a floor with a wall above it is above 0.1. UNVERIFIED on the car.
+UNIFORM_STD = 0.03
 MODELS_KEPT = 6                 # recent floor models ...
 MODEL_EVERY_S = 0.5             # ... one kept every half second: about 3 s of memory
 ROW_FLOOR_SHARE = 0.6           # a sector row is free when this share of its pixels is floor
@@ -213,7 +220,8 @@ class FloorNav:
         rgb = small_rgb(frame)
         hue, sat, val = hue_sat_val(rgb)
         gray = rgb.mean(axis=2, dtype=np.float64)
-        floor_seen = bool(val.mean() >= DARK_MEAN and _strip(val).mean() >= DARK_MEAN)
+        floor_seen = bool(val.mean() >= DARK_MEAN and _strip(val).mean() >= DARK_MEAN
+                          and float(gray.std()) >= UNIFORM_STD)
         if floor_seen:
             now_model = model_from_strip(hue, sat, val)
             free = free_runs(floor_mask(hue, sat, val, [now_model, *self._models]))

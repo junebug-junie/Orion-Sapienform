@@ -116,7 +116,7 @@ Orion drives the car by themselves, from the camera, while a **roam window** is 
 
 A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`hold`, `slow`, `cruise`, `fast`) and how long it holds. The newest steer wins; an expired one is dropped. A steer never carries a speed, and the reflex still stops for a wall.
 
-**Paces.** `slow` 110, `cruise` 150, `fast` 200 (`ROAM_PACE_SPEEDS` in the shared table), each cut to the window ceiling. **Learning:** when a pace speed shows no view shift for 1 s on open floor, the Pi raises that pace's floor by 15 (up to the ceiling) and keeps it in SQLite (`meta` rows `roam_floor:<pace>`), so the next roam starts from it. `roam forget` clears it. Each raise is a `learned` event on the segment.
+**Paces.** `slow` 110, `cruise` 150, `fast` 200 (`ROAM_PACE_SPEEDS` in the shared table), each cut to the window ceiling. **Learning:** when a pace speed shows no view shift for 1 s on open floor, the Pi raises that pace's floor by 15 (up to the ceiling) for the rest of that roam. The raised floor is stored in SQLite (`meta` rows `roam_floor:<pace>`) only after the camera saw the car move at it for four ticks running, so the next roam starts from it. A car held off the floor, or pinned against a thing, shows no shift at any speed: its floors rise for that roam, the roam ends `stuck`, and nothing is stored. `roam forget` clears what is stored. Each raise is a `learned` event on the segment.
 
 **How a roam ends.** Always with a `stop` line, a last segment and a status with `phase=ended`. It never resumes by itself.
 
@@ -127,15 +127,17 @@ A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`
 | `window_closed` / `window_expired` | the window was closed / ran out |
 | `time_up` | the roam's own `max_seconds` (default 600) |
 | `stuck` | three escapes inside 60 s |
-| `camera_blind` | no usable frame for 5 s |
-| `bus_lost` | nothing reached the bus for 10 s (a STOP could not arrive) |
+| `camera_blind` | no usable frame for 5 s, or motors on with no measured view shift for 3 s (the stuck rule cannot see then) |
+| `bus_lost` | nothing reached the bus for 10 s, or a request listener was off the bus for 3 s (a STOP could not arrive) |
 | `link_lost` / `uno_session_changed` / `estop` | the serial link, a Uno reset, the e-stop |
 | `fault` | a Uno fault bit, a refused or unanswered motor line, a loop error |
 | `runtime_restart` | the daemon is stopping |
 
+**Her hand holds.** No E_STOP is fitted, so the remote and STOP are the stops Juniper has. After a roam ends `rc_takeover` or `stopped_by_juniper` (and after any STOP from the panel), a roam start by Orion is refused `held_after_<reason>`. A roam start of hers, or a new window, clears it. Orion's single moves are not held. A stop also cancels a start, jog or open_window that was still waiting for the loop when it arrived (`stop_arrived_first`). A stop or close_window the Pi cannot read as a valid request (a field from a newer Hub) still stops the car. Her roam stop ends the running roam whichever roam id it names.
+
 **What is stored.** One `PhysicalBodyRoamSegmentV1` per 30 s of roam (and one at the end), through the same outbox and durable ack as outcomes (event id `pbr-<segment_id>`). It holds a trace of about four samples a second (`[t_ms, left, right, ahead_pct, shift_x10, phase]`; -1 means no fresh frame or shift not measured), the events and the steer decision ids. `PhysicalBodyRoamStatusV1` goes out about once a second while a window is open, and at once on a phase change. Status lines are never stored and never enter the outbox.
 
-**Operator ops** (`orion:physical_body:operator:request`, answered on `:operator:reply`): `open_window`, `close_window`, `stop` (always writes a stop line; never dropped from the inbox), `jog` (one move at any speed up to the firmware cap, 100 ms to 5 s, stored as an `attended_operator` outcome with `via:roam_window`; long jogs re-send the line, with no stop between), `label` (re-sends the stored terminal outcome with her label; sql-writer fills `human_label` only when it is empty), `talk` (records the mic for N seconds and sends the clip to Hub like `app.cli talk`; needs `ORION_BODY_TALK_ENABLED`; the reply means the clip was sent, not that Orion answered).
+**Operator ops** (`orion:physical_body:operator:request`, answered on `:operator:reply`): `open_window`, `close_window`, `stop` (always writes a stop line; never dropped from the inbox), `jog` (one move at any speed up to the window's speed ceiling, 100 ms to 5 s; it ends with the window, stored as an `attended_operator` outcome with `via:roam_window`; long jogs re-send the line, with no stop between), `label` (re-sends the stored terminal outcome with her label; sql-writer fills `human_label` only when it is empty), `talk` (records the mic for N seconds and sends the clip to Hub like `app.cli talk`; needs `ORION_BODY_TALK_ENABLED`; the reply means the clip was sent, not that Orion answered).
 
 **At the Pi** (inside the container, e.g. `docker exec orion-orion-body-runtime python -m app.cli roam-status`):
 

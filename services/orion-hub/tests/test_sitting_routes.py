@@ -260,6 +260,7 @@ def test_a_visit_still_going_on_or_named_from_saved_copies_is_not_picked() -> No
 @needs_pg
 def test_a_body_card_is_never_from_a_day_without_a_named_one() -> None:
     async def body(pool, client):
+        await _people(pool)
         await _named_group(pool, "g-bo", "Bo")
         for hour in (1, 5, 9, 27):              # Denver: 10 PM on the 19th, 2 AM and 6 AM on the 20th, midnight of the 21st
             await _sighting(pool, "g-bo", at=T0 + timedelta(hours=hour))
@@ -321,7 +322,10 @@ def test_todays_rule_gives_only_visits_a_body_look_named(monkeypatch) -> None:
     monkeypatch.setattr(sr, "BODY_JOIN_DAYS", timedelta(days=36500))         # no named visit here to take the days from
 
     async def body(pool, client):
+        await _people(pool)
         await _named_group(pool, "g-ana", "Ana")
+        await _named_group(pool, "g-zelda", "Zelda Quux")                               # no person row: a "no" would tell Orion the name
+        await _sighting(pool, "g-zelda", at=T0 + timedelta(hours=1))
         await _named_group(pool, "g-dog", "Rex", kind="dog")
         await _named_group(pool, "g-none", None)
         hour = timedelta(hours=1)
@@ -524,6 +528,7 @@ def test_the_result_counts_this_sitting_and_asks_the_real_gate_about_all_of_them
                     "'wrong', $2)", f"older{i}", T0)
         for i in range(24):
             await _belief(pool, f"Q{i}", stream="walkway" if i < 21 else "cam0", at=T0 + timedelta(minutes=i))
+        await _people(pool)
         await _named_group(pool, "g-bo", "Bo")
         await _sighting(pool, "g-bo", at=T0 + timedelta(minutes=10))
         s = await _start(client)

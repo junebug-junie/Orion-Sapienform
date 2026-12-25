@@ -16,7 +16,9 @@ static/js/sitting.js, linked from "People Orion knows".
 person. A camera is judged by its own 20 checks, so cameras that can reach 20 are filled to 20 first; an even split over four
 would leave every one of them short. Plus up to 30 plain random visits named by today's rule: a body look alone at or above 0.90 put the visit in a group that
 already had a name, on the same days as the visits above: an older date would tell her which kind a card is. How we know it was the body: the visit's first picture had no usable face, and the lane for "somebody who was
-here a moment ago" cannot open a new visit. Visits from before she named the group, and pictures she already judged, are left out.
+here a moment ago" cannot open a new visit. Visits from before she named the group, and pictures she already judged, are left out. So is a
+name with no row in ``person``: a "no" would carry it into the correction Orion reads, and the check that keeps private names off
+GitHub knows only that table.
 
 **Blind.** The page never learns which of the two a card is. Card order is the random check_id.
 
@@ -86,6 +88,7 @@ JOIN vision_crop_observation c ON c.individual_id = s.individual_id AND c.stream
                               AND c.observed_at BETWEEN s.started_at AND s.ended_at
 WHERE i.kind = ANY($1::text[]) AND btrim(i.label) <> '' AND s.started_at > i.labeled_at AND s.started_at BETWEEN $2 AND $3
   AND NOT s.stationary AND NOT s.zone_no_embed
+  AND EXISTS (SELECT 1 FROM person p WHERE lower(btrim(p.display_name)) = lower(btrim(i.label)))
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.source = 'body_join' AND k.individual_id = s.individual_id
                   AND k.crop_ids && ARRAY(SELECT x.crop_id FROM vision_crop_observation x WHERE x.individual_id = s.individual_id
                                           AND x.observed_at BETWEEN s.started_at AND s.ended_at))

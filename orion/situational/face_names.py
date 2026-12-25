@@ -41,7 +41,7 @@ CORRECTIONS_SQL = text(
 
 class FaceNames(NamedTuple):
     lines: tuple = ()
-    status: str = "quiet"     # "quiet" | "unread" | "names=1 corrections=2"
+    status: str = "quiet"     # "quiet" | "unread" | "names=1 corrections=2", rows read; context.py adds " cut" when a full brief cut the line
 
 
 def _place(stream: str) -> str:

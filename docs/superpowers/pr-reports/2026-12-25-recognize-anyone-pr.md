@@ -34,7 +34,7 @@ Nothing Orion hears changes on the day this is deployed. Then, step by step:
 - It does not make a name reliable by itself. No wrong-name rate is known yet for live visits. The sitting is how we find out.
 - A name Juniper types because the person is not in her list stays on her answer. Orion hears "somebody else".
 - Names taken from saved copies of old pictures do not enter a sitting.
-- No name will be spoken soon. Outdoors about 5 visits in the first day had a readable face, and on labelled visits about a quarter of such faces got a name. At that rate the 60 checks take until about mid-February 2027. That is a guess from one day. The office camera cannot pass (2 visits in 14 days), and the laptop cannot while it mostly sees Juniper, because one person counts at most 10 times.
+- No name will be spoken soon. Outdoors about 5 visits in the first day had a readable face, and on labelled visits about a quarter of such faces got a name. At that rate the 60 checks take until about mid-February 2027. That is a guess from one day, for one clue: the plain face look. The enlarged small face needs its own 60 checks from zero, and nothing says yet how many it gets. The office camera cannot pass (2 visits in 14 days), and the laptop cannot while it mostly sees Juniper, because one person counts at most 10 times.
 - It does not write a told name or a correction into Orion's own record of their moments. See "Decisions for Juniper".
 - It does not correct "how could you tell" facts after a relink (issue #5788).
 
@@ -119,6 +119,12 @@ UNVERIFIED: how long one full pass of deciding past visits takes on live data. I
 
 ## Review findings fixed
 
+Orion's second review (5 questions) changed these:
+
+- The face-search check is also red when more than 1 in 20 pictures (and at least 5) were not searched. Before, it only looked at the newest one. Evidence: `test_the_ladder_watch_sees_a_visit_nobody_wrote_down`.
+- When a full brief cuts the names line, the status says `cut`. The count alone is rows read, not names that arrived. Evidence: `test_the_lines_land_whole_in_the_brief_and_a_full_brief_cuts_later_lines_first`.
+- A body-rule card whose name has no person row is never picked, so a "no" cannot carry such a name into the correction Orion reads. Evidence: `test_todays_rule_gives_only_visits_a_body_look_named`.
+
 Orion's first review (11 questions) changed these:
 
 - A name that is no person row is never told, because the check that keeps private names off GitHub reads that table. Evidence: `test_a_name_that_is_no_person_row_is_never_told`.
@@ -189,7 +195,7 @@ No name can be told before a sitting is finished, and the sitting comes with Hub
 - Mitigation: nothing is told before a camera passed her checks, a name she calls wrong is not told again, and Orion reads the correction.
 - Severity: medium
 - Concern: the walkway's fast looks take GPU time from the other cameras.
-- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Every fast look with a person in it also runs the new face model, so a burst costs both. Issue #5785 reads the office pace: `cam0` under 60 rows per 10 minutes in any hour (66 to 72 now) means `moving_person` is switched off. A burst is shorter than an hour, so the longest gap between two `cam0` rows during bursts is read too; today 99 of 100 gaps are under 13.6 s, and more than 1 in 100 over 20 s also switches it off.
+- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Every fast look with a person in it also runs the new face model, so a burst costs both. Issue #5785 reads the office pace: `cam0` under 60 rows per 10 minutes in any hour (66 to 72 now) means `moving_person` is switched off. A burst is shorter than an hour, so the longest gap between two `cam0` rows during bursts is read too; today 99 of 100 gaps are under 13.6 s, and more than 1 in 100 over 20 s also switches it off. Nothing switches it off by itself: somebody reads the numbers, and the change needs Juniper's yes, because it restarts the router. How the office pace behaves during a burst is not measured yet: the replay counted fast minutes at the walkway only.
 - Severity: low
 - Concern: AdaFace takes 261 ms on average on the camera host, over the 250 ms proposed earlier. The enlarged head adds a second look for some people.
 - Mitigation: the camera host's status counts the enlarged looks, and the office pace on issue #5785 shows whether it costs too much. She has not answered on the 250 ms.

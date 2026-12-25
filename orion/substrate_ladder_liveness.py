@@ -252,15 +252,17 @@ WITH visit AS (
 )
 SELECT count(*), count(*) FILTER (WHERE NOT done), max(ended_at) FILTER (WHERE NOT done) FROM judged"""),
     # Every saved person picture is also searched for a face by the model the beliefs read. When that stops, "beliefs" above sees
-    # no visits and says nothing. Counted only while the newest picture lacks its look: a restart in between is over by then.
-    # 0 of 3,182 lacked it on 2026-12-24.
+    # no visits and says nothing. Counted while the newest picture lacks its look, or when more than 1 in 20 of the
+    # window do (and at least 5): a search that fails now and then. A restart in between is under that. A burst of failures stays
+    # red until it leaves the window. 0 of 3,182 lacked it on 2026-12-24, 0 of 3,862 on 2026-12-25.
     ("looks", """
 WITH crop AS (
     SELECT c.observed_at, coalesce(c.adaface_model_id, 'failed:') NOT LIKE 'failed:%' AS looked FROM vision_crop_observation c
     WHERE c.label = 'person' AND c.embedding IS NOT NULL
       AND c.observed_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'
 )
-SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
+SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND count(*) FILTER (WHERE NOT looked) < greatest(5, count(*) / 20.0)
+                      THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
        max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
 )
 

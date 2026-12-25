@@ -940,6 +940,7 @@ async def build_situation_for_ctx(
         diagnostics=diagnostics,
     )
     fragment = _build_prompt_fragment(brief, cfg.prompt_max_chars)
+    _note_cut_face_names(brief, fragment)
 
     # The identity ask is a ONE-SHOT claim, so it must not be cached (review
     # finding, 2026-08-29). The cooldown is claimed exactly once in Redis, but
@@ -967,6 +968,13 @@ async def build_situation_for_ctx(
         else:
             _SITUATION_CACHE[cache_key] = (now, brief, fragment)
     return brief.model_dump(mode="json"), fragment.model_dump(mode="json")
+
+
+def _note_cut_face_names(brief: SituationBriefV1, fragment: SituationPromptFragmentV1) -> None:
+    """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived."""
+    line = brief.perception.face_names
+    if line and line not in fragment.compact_text:
+        brief.diagnostics.provider_status["perception_face_names"] += " cut"
 
 
 def _presence_from_ctx(ctx: dict[str, Any], cfg: SituationSettings, now: datetime) -> PresenceContextV1:

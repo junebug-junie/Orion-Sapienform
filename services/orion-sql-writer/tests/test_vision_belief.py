@@ -272,6 +272,13 @@ def test_the_lines_land_whole_in_the_brief_and_a_full_brief_cuts_later_lines_fir
     line = f"- {names} {wrong}\n"
     whole = situation._build_prompt_fragment(brief, 7200).compact_text
     assert whole.count(line) == 1 and "…" not in whole
+    def status(cap):
+        brief.diagnostics.provider_status["perception_face_names"] = named.status
+        situation._note_cut_face_names(brief, situation._build_prompt_fragment(brief, cap))
+        return brief.diagnostics.provider_status["perception_face_names"]
+
+    assert status(7200) == "names=1 corrections=1"
+    assert status(whole.index(line) + 40) == "names=1 corrections=1 cut", "rows read are not names that arrived"
     tight = situation._build_prompt_fragment(brief, whole.index(line) + len(line) + 60).compact_text
     assert line in tight and tight.count("…") == 1 and tight.index("…") > tight.index(line)
 
@@ -503,6 +510,15 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
     assert watch()["looks"] == (2, 0)
     conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = 'failed:x' WHERE crop_id = 'room'"))
     assert watch()["looks"] == (2, 0), "it works again since"
+    # One in five fails and the newest one is fine: red, where a single miss is not.
+    for k in range(25):
+        crop(conn, look(1, 1, crop=f"some{k}", at=now - timedelta(hours=4, minutes=k)))
+    conn.execute(text("UPDATE vision_crop_observation SET embedding = ARRAY[1,0]"))
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = 'failed:x' WHERE crop_id IN ('some0', 'some5', 'some10')"))
+    assert watch()["looks"] == (27, 0), "four of 27, 'room' with them: too few to say"
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = 'failed:x' WHERE crop_id IN ('some15', 'some20')"))
+    assert watch()["looks"] == (27, 6)
+    conn.execute(text("DELETE FROM vision_crop_observation WHERE crop_id LIKE 'some%'"))
     conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = NULL WHERE crop_id = 'pass'"))
     assert watch()["looks"] == (2, 2)
 

@@ -265,9 +265,12 @@ def _add_context(arc: TemporalSelfArcV1, event_id: str) -> None:
 # A finding is ordered by when its agenda item was first stored: it can wait on the list for as long as Prime is off.
 # A version of the standing picture is dated when its run read the events, and stored after its wait for a model seat.
 # An integration measure is ordered by when its row was stored: a run that finished while the database was away stores later.
+# A told name is ordered by when its turn's own record was stored: only that shows a model read the brief. A name correction that was
+# taken back moves to that time.
 AVAILABLE_AT_KINDS = frozenset({"street_event", "office_session", "memory_episode", "retro_play",
                                 "embodied_action", "embodied_body_event", "embodied_roam",
                                 "body_change_review", "exploration_finding", "integration_measure", "choice_sitting",
+                                "name_told", "name_correction",
                                 "understanding_version"})
 
 

@@ -79,6 +79,8 @@ on:
       - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
+      - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
@@ -358,6 +360,8 @@ on:
       - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
+      - "orion/situational/**"   # the brief keeps which names it said (tests/test_name_moments_postgres.py)
+      - "services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"   # the same test applies it
       - "orion/working_context/**"   # links and the working context (issue #5155)
       - "orion/schemas/working_context.py"
       - "orion/refs.py"

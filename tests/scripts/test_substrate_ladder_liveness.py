@@ -1123,3 +1123,22 @@ def test_cli_one_failed_visit_read_is_cannot_check_and_hides_nothing():
     results, errors = cli.read_visit_writers(SimpleNamespace(cursor=lambda: Cur()))
     assert [r.key for r in results] == ["visit_writer:rooms", "visit_writer:looks"] and results[0].green
     assert len(errors) == 1 and errors[0].startswith("visit_writer:beliefs: RuntimeError")
+
+
+@pytest.mark.parametrize("owed", [False, True])
+def test_cli_an_empty_belief_table_is_cannot_check_at_first_and_red_when_rows_are_owed(owed):
+    """Between the migration and the first pass of the new writer every visit lacks its row. When rows are owed: test_vision_belief.py."""
+    cli = _load_cli()
+
+    class Cur(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            self.sql = sql
+
+        def fetchone(self):
+            return (owed,) if self.sql == ll.BELIEFS_OWED_SQL else (3, 3, _SEEN) if "vision_visit_belief" in self.sql else (3, 0, None)
+
+    results, errors = cli.read_visit_writers(SimpleNamespace(cursor=lambda: Cur()))
+    rep = ll.LadderReport(visit_writers=results, cannot_check=errors)
+    assert rep.red_keys() == (["visit_writer:beliefs"] if owed else [])
+    assert "visit_writer:beliefs" not in rep.green_keys() and len(errors) == (0 if owed else 1)
+    assert owed or ll.BELIEFS_NEVER in errors[0]

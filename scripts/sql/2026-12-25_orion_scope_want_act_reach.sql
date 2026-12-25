@@ -73,6 +73,9 @@
 --   want_at can not put the want before the act. On the market arm it is when the bid was decided, and many producers bid
 --   while they open the act. On 2026-12-25 14:09Z, of 4,759 correlation_id pairs 3,884 lie within one second and in 2,597
 --   the act is stamped first (never by over a minute). On object_ref no act is stamped before its bid.
+--   The two want_ keys are not that close: at 21:16Z the act came first in 603 of 1,128 want_event_ref rows, 256 of them by
+--   over a minute, and in 3 of 457 want_object_ref rows. A run bid on more than once shares one act, so want_object_ref can
+--   give several wants the same act (5 bids of 2026-10-30 do). Count acts with count(DISTINCT act_id), not by wants.
 --   reach_key NULL means no act names the want by these six keys. It does not mean nothing happened. Known gaps, not a
 --   full list, all with producer_has_matched false: prime and curiosity.replica wants share no id at all with their acts
 --   (issue #5628), so 3,850 prime wants read as unreached beside 1,091 prime infer acts; hub.world_pulse_read wants do not

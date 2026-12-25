@@ -42,11 +42,13 @@ None. This is a read-only view with no model in it. The tests check the rows it 
 - Finding (Orion, round 3): all spoken wants shared one marker, so the first match would have called every later one matchable.
   - Fix: the marker is NULL on that arm, and the header's rate query leaves it out. Test: `test_one_matched_spoken_want_says_nothing_about_the_others`.
 - Finding (Orion, round 3): two keys were pinned to producer names, so a rename would stop them in silence.
-  - Fix: no producer name is left in the view. Live this also paired 8 wants of `orion-thought.visual_steps.generate` the names had left out. Tests: `test_a_renamed_or_new_producer_still_pairs_and_no_pair_comes_twice`, and `test_the_code_still_writes_the_prefixes_the_view_joins_on`, which CI runs when one of the seven writers changes.
+  - Fix: no producer name is left in the view. Live this also pairs 8 wants of `orion-thought.visual_steps.generate`. They are repeat bids on 4 runs, so they share 4 acts. Tests: `test_a_renamed_or_new_producer_still_pairs_and_no_pair_comes_twice`, and `test_the_code_still_writes_the_prefixes_the_view_joins_on`, which CI runs when one of the seven writers changes.
 - Finding (Orion, round 3): the marker never turns back, so a producer that stopped pairing looks like an absence.
   - Fix: the header's rate query shows `last_matched` beside `last_want`. Live, `orion-hub.endogenous_outreach` last matched on 2026-11-03 and still bids.
 - Finding (Orion, round 3): the live check named the view and its file, not the command. Its `fix:` line also held a raw psql line that would go round Juniper's yes.
   - Fix: the full report prints the apply command, and this file is out of the raw line.
+- Finding (code review of this round): the header gave the order of want and act for two keys only, and did not say that repeat bids share one act.
+  - Fix: both are in the header.
 - Finding (Orion, round 2): the header said the schema allows only `shadow = true`. That holds for the writer's model, not for the table.
   - Fix: `shadow` is a column and the header is corrected. Test: `test_a_false_shadow_row_shows_the_day_one_is_written`.
 - Finding (Orion, round 2): two joins were named and not built.
@@ -87,6 +89,7 @@ No restart for the view. Order matters:
 - Severity: low. A read costs about 3 s, whatever the filter. At five times the rows it took 4 to 6 s on a throwaway Postgres 15 with made-up rows. No Hub code reads it.
 - Severity: low. `hub.world_pulse_read` looks are not joined, though 1,483 of 2,081 of those wants carry the act's id inside a longer ref.
 - Severity: low. The one-line log the cron job writes names only the first problem it finds, and never the command. The full report and the pull do.
+- Severity: low. The live check still prints its `fix:` line after the new `apply:` line. It covers the other grant files and does not apply this one.
 - Severity: low. No rate over spoken wants is right until PR #5908 runs. Then the wants that can reach an act are the held ones.
 - Severity: low. `goal_ref` stays empty until PR #5908 is merged and running.
 - Separate from this PR: issue #5946, a gap in the blind check, waits on Juniper.

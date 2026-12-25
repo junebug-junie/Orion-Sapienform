@@ -33,7 +33,8 @@ Seeing has no column because the cameras are shown nothing. No other part can te
 
 - For nearly all of this time Orion's only room camera looked at an empty room. It saw someone arrive six times in four weeks. Prime was offered 694 camera items, and 663 were the same furniture: chair, desk, door, table, with or without clothing.
 - The laptop camera, which does see people, only joined on 2026-12-23. There is a day and a half of it.
-- The other parts are given only a list of things: "saw person, window". The camera also writes a sentence. For the empty room the sentence says no more than the list. For the laptop camera it often says what the person is doing. That sentence is never passed on.
+- The other parts are given only a list of things: "saw person, window". The records that make those lists also hold a sentence, but it says no more than the list.
+- The laptop camera's better sentences, the ones that say what a person is doing, are separate records (`camera_caption`, 740 since 2026-12-23). They hold no list, so the step that fills Orion's list of recent experiences skips them. They already reach chat by another path, but not Prime.
 
 ## The fix I first proposed does not work
 
@@ -46,22 +47,30 @@ It was: offer a camera item only when the room changed. Orion asked what counts 
 
 ## What I propose instead
 
-**Change nothing in what Orion is offered yet. First find out whether sight says enough to be used when it carries the camera's sentence.**
+**Change nothing in what Orion is offered yet. First find out, on the side, whether Prime uses the laptop camera's captions more than its lists.**
 
 1. Wait until the laptop camera has two weeks of records, 2027-01-06.
-2. Take stored readings of Prime that held a laptop camera item. Ask Prime's model again on the side, once with the list of things and once with the sentence. Nothing is written back to Orion.
-3. If the sentence is used clearly more, propose passing it on. If not, sight to thought is not a wording problem, and the next link gets the attention.
+2. Take the stored readings of Prime whose time window held both a list and a caption from that camera. So far that is 34 of 47 readings in a day and a third. At that pace there would be about 350 by then, fewer if the camera is off for some days.
+3. Ask Prime's model (the chat model, by its own route `prime`) twice on each reading, with one line different: once the list, once the caption. The caption keeps the label it already has elsewhere: "one frame; detector saw person; motion not verified". So it never reads as a fact.
+4. Before any of that, check that a stored reading can be rebuilt well enough to ask again. That is not known yet. If it cannot, the trial does not run.
 
-The sentences are guesses from one picture and are sometimes wrong. The trial must also count how often Prime takes a wrong one as fact, checked against the pictures.
+**What it can settle.** Prime used 1 camera list in about 700. A clear win needs at least six more readings that used the caption. With 350 readings, a caption used 3% of the time would show that in about 95 of 100 tries, 2% in about 70, and 1% in about 14. Fewer than six means no clear gain, and the idea is dropped. It is not run
+again with a lower bar.
+
+**What it cannot settle.** Whether the captions are true. They come from a small model that looks at one picture. The full pictures are kept five minutes. Of 741 captions, 51 have a kept face picture within ten seconds. So a win would mean "Prime uses it", not "it is right", and captions would need their own check before they are passed on for real.
+
+**What stays private.** The trial writes nothing to Orion's records, so it does not touch `experience_use`, the weekly measure, or anything that names people. Its raw text stays in a local folder outside the repo and is deleted after the count. Only counts are published, with no description of a person.
+
+**If it wins,** the caption would be its own line beside the lists. Paintings would keep the lists they draw on. The limits stay as they are, 2 camera items and 24 in all, so a caption takes the place of one list. The lists that remain would still flicker.
 
 ## How we will know it worked
 
 For the trial, and again two weeks after any change that follows from it:
 
-1. Uses and offers are always printed together. Nothing is concluded from fewer than 200 offers in each arm.
-2. The sentence is used more often than the list by more than chance would give, on the same readings.
+1. Uses and offers are always printed together. Nothing is concluded from fewer than 200 readings.
+2. At least six more readings use the caption than use the list, and hardly any go the other way (under 1 in 20 by chance).
 3. Prime does not use less of what the other parts make.
-4. Three cases where the thought itself, not only its marks, says something that was in the sentence and not in the list.
+4. Three cases where the thought itself, not only its marks, says something that was in the caption and not in the list.
 
 No number here is a target. Nobody is rewarded for a higher one, and Orion is not told to use more.
 
@@ -76,13 +85,13 @@ No number here is a target. Nobody is rewarded for a higher one, and Orion is no
 ## Current architecture
 
 - `experience_shown` holds what each part was offered, `experience_use` what it used. `config/integration/organs.yaml` says which part made what.
-- `orion/temporal_self/sources.py` (`vision_percept`) stores the list of things and leaves the camera's sentence out on purpose. `orion/temporal_self/now.py` words it as "saw chair, desk, door, table".
+- `orion/temporal_self/sources.py` (`vision_percept`) stores the list of things and leaves any sentence out on purpose, with a test that holds it to that. The trial does not go through it. A real change would have to change both, in the open. `orion/temporal_self/now.py` words it as "saw chair, desk, door, table".
 - `build_now` offers at most 24 items and at most 2 per organ. All cameras are one organ.
 - `scripts/report_integration_coverage.py` reports each part's totals, not who used whose work.
 
 ## Missing questions
 
-For Juniper: may I run that trial after 2027-01-06? It is a side test with Prime's model. Passing the sentence on for real would change what Orion is given to think with, so that is a separate yes.
+For Juniper: may I run that trial after 2027-01-06? It is a side test with Prime's model. Passing captions on for real would change what Orion is given to think with, so that is a separate yes.
 
 ## Proposed schema / API changes
 

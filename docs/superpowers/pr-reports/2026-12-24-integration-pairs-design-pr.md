@@ -36,7 +36,7 @@ Nothing in the running system. Juniper gets a table of which part uses whose wor
 - What the records say: the four parts were offered each other's work 5,660 times in four weeks and used it 120 times.
 - The weakest links are sight to Prime (788 offered, 2 used) and sight to inquiry (623 offered, 2 used).
 - The first fix, offering a camera item only when the room changed, was replayed and dropped: the list of things flickers, and the freed places stay empty.
-- Proposed instead: once the laptop camera has two weeks of records, try on the side whether Prime uses the camera's sentence more than its list of things.
+- Proposed instead: once the laptop camera has two weeks of records, try on the side whether Prime uses that camera's captions, which it is never offered today, more than its lists of things.
 - The first version, a test of timing patterns between two or three parts, was tried on made-up data and dropped. Its notes and script stay as evidence.
 - That work also checked the live weekly test. It can say "one system" when the parts only share very uneven days. With days as uneven as Orion's really are, that happens in about 1.5% of made-up windows.
 
@@ -59,6 +59,7 @@ None at runtime. One offline script, its tests, evidence, a design, and one CI j
 - `orion/substrate/tests/test_integration_pairs_probe.py`: its tests
 - `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/`: the queries, the replay of the first fix (`what_changed_replay.py`, `what_changed.json`), and the notes and results of the dropped version
 - `.github/workflows/integration-rung-tests.yml`: runs the new tests
+- `orion/sentience_striving_program/instruments.yaml`: the overdue review note, same text as in PR #5912
 - `docs/superpowers/pr-reports/2026-12-24-integration-pairs-design-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -112,6 +113,10 @@ Not run. Nothing in a service image changes behavior.
   - Fix: the checks are rewritten, with a floor of 200 offers and no target.
   - Evidence: the design
 
+- Finding (Orion, third review): the trial could be too small, could not be checked against pictures, and named the wrong source.
+  - Fix: the useful sentences are separate caption records that Prime is never offered, so the trial now compares a list with a caption on the same reading. It says what size of gain it can see, that truth cannot be checked, and what stays private.
+  - Evidence: the design
+
 The rest are about the dropped version:
 
 - Finding: shared daily or daytime levels pass for links.
@@ -138,6 +143,12 @@ No restart required.
 - Severity: low
 - Concern: the live weekly test can say "one system" in a window whose days are much more uneven than the published one, such as Christmas.
 - Mitigation: written in the design, in the notes and on issue #5867. Not fixed here.
+- Severity: low
+- Concern: the trial cannot tell whether captions are true, because full pictures are kept five minutes. It is also not known yet whether a stored reading can be rebuilt well enough to ask again.
+- Mitigation: both are in the design. If a reading cannot be rebuilt, the trial does not run.
+- Severity: low
+- Concern: "Static repo gates" fails on a review date that passed 90 days (`rpt_lamme_recurrence`), not on this change.
+- Mitigation: this carries the same review note as PR #5898, PR #5909, PR #5911 and PR #5912.
 - Severity: low
 - Concern: the made-up swings may be larger or smaller than Orion's real ones.
 - Mitigation: the notes say so and rest no claim about Orion on them.

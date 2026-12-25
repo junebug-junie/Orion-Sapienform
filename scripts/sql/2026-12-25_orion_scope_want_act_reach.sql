@@ -10,6 +10,8 @@
 -- exists scripts/check_service_role_ready.py refuses every orion-hub deploy. The next pull that rebuilds orion-hub then
 -- gives orion_hub its SELECT by itself (scripts/apply_service_grants.py). There is no orion_hub line here: with one, the
 -- script above refuses the file.
+-- Do not re-run scripts/sql/2026-12-11_create_role_orion_hub.sql before this view exists: it is one transaction, so its line
+-- for the missing view undoes every grant in that run (rights Hub already has stay). Apply this file, then run it again.
 -- Merged and not applied is loud: this file is in GRANT_FILES of the full live check that cron runs (grant_missing), the
 -- pull lists it as waiting (READONLY_GRANTS), and Hub does not deploy.
 -- Idempotent: CREATE OR REPLACE and repeated GRANTs are no-ops.
@@ -26,32 +28,47 @@
 --                 correlation_id  grammar_acts.correlation_id = want_id
 --                 object_ref      grammar_acts.object_ref = 'durable_run:' || want_id
 --                 goal_ref        grammar_acts.goal_ref    = 'want:' || want_id
+--                 want_object_ref grammar_acts.object_ref  = the want's own object_ref, for thought.painting's self-start wants
+--                 want_event_ref  grammar_acts.object_ref  = the want's own event_ref (orion_ask:...), for vision.ask wants
+--                 The last two refs are only inside want_ledger's JSON, which stays out of the output. They are used for those
+--                 producers only, because there the ref names one run or one ask. Elsewhere it names a thing many wants share
+--                 (juniper, a game sitting, a journal trigger), and equality would pair acts with wants that are not theirs.
+--   shadow        want_ledger's own mark, NULL on the spoken arm. See "What deferred means"
+--   producer_has_matched   true when a want of this producer, no later than this one, is matched to an act. It is the guard for
+--                 a rate. FALSE with reach_key NULL is "this view can not tell", never "nothing came of it"
 --
 -- Read it with DISTINCT. A spoken want has one row per event, and its status now is that of its newest event: after a drop
 -- the older 'active' row is still here, so take the newest want_at per want_id (today each of the 168 wants has one event).
 -- public.want_ledger is one row per decision, not per want, so a want bid on twice and
 -- reaching two acts returns four rows. To count wants: SELECT count(DISTINCT want_id) ... reach_key IS NOT NULL.
--- reach_key is NULL on unmatched wants by design: that is the row that answers "did anything come of it".
+-- reach_key is NULL on unmatched wants by design: with producer_has_matched true, that is the row that answers "did an act
+-- carry this want". For a rate, divide by the wants that can be matched, never by all of them:
+--   SELECT producer, count(DISTINCT want_id) FILTER (WHERE reach_key IS NOT NULL) AS reached,
+--          count(DISTINCT want_id) FILTER (WHERE producer_has_matched) AS can_match, count(DISTINCT want_id) AS wants
+--     FROM orion_scope.want_act_reach GROUP BY 1 ORDER BY 1;
+-- producer_has_matched is read from the rows, not from a list, so it turns true by itself when a producer starts to share an
+-- id (issue #5628), and only from that want on: older wants stay false. Two limits. It is per producer, so it can not see one
+-- kind of want inside a producer that never matches. And it does not turn back when a producer stops sharing its id.
 --
 -- What a reach is, and is not. A reach is: an act exists and carries this want's id. It says nothing about order or cause.
 --   want_at can not put the want before the act. On the market arm it is when the bid was decided, and many producers bid
 --   while they open the act. On 2026-12-25 14:09Z, of 4,759 correlation_id pairs 3,884 lie within one second and in 2,597
 --   the act is stamped first (never by over a minute). On object_ref no act is stamped before its bid.
---   reach_key NULL means no act names the want by these three keys. It does not mean nothing happened. Known gaps, not a
---   full list: vision.ask acts match on the want's event_ref and thought.painting acts on its object_ref (2026-12-20
---   watcher design, appendix B); prime and curiosity.replica wants share no id at all with their acts (issue #5628), so
---   3,850 prime wants read as unreached beside 1,091 prime infer acts; hub.world_pulse_read wants do not match their look
---   acts; and orion-cortex-orch.dispatch bids once per model call, which is no act of its own.
+--   reach_key NULL means no act names the want by these five keys. It does not mean nothing happened. Known gaps, not a
+--   full list, all with producer_has_matched false: prime and curiosity.replica wants share no id at all with their acts
+--   (issue #5628), so 3,850 prime wants read as unreached beside 1,091 prime infer acts; hub.world_pulse_read wants do not
+--   match their look acts (1,483 of 2,081 orion-hub.reading_events wants carry the act's id inside their event_ref; not joined); and orion-cortex-orch.dispatch bids once per model call, which is no act of its own.
 --
--- What deferred means. Every row of want_ledger says shadow = true, because the schema allows no other value (issue #4248),
--- so the column can not tell an obeyed answer from an ignored one and is left out. The producer tells: a name that ends in
+-- What deferred means. shadow should say whether an answer was only an opinion, and today it can not: the writer's model
+-- (WantDecisionV1.shadow, Literal[True]) sends only true, for obeyed bids too (issue #4248). The table itself has no CHECK, so
+-- the column is carried here and a false will show the day one is written. Until then the producer tells: a name that ends in
 -- .binding obeys the answer (BINDING_PRODUCERS in orion/physiology/binding.py), and so do orion-mind.prime and
 -- orion-mind.curiosity_replica (orion/mindloop/runtime.py). For most others the market only gave an opinion, and the act
 -- went by the producer's own gate. For the ones that obey, a deferral can still be a wait and not a no: capacity_reserved
 -- with a positive net goes on to the GPU pool's own queue, except for producers that run only on funded (retro_watch,
 -- cooling_act, prediction.experiment, exploration_pick). On 2026-12-25 14:22Z, 3,179 deferred wants had an act. 495 were
 -- from producers that obey, 482 of them with a capacity_reserved bid. The other 2,684 were opinions nobody had to follow.
--- So read outcome together with reason, net and producer.
+-- So read outcome together with reason, net and producer. (Those counts are over the first three keys.)
 --
 -- Not joined: orion_want_event.turn_corr. It is the turn in which the want was said. 45 of 168 wants have an act with that
 -- correlation id (49 acts, 48 of them that turn's own say), so it shows where a want came from, not what came of it.
@@ -61,11 +78,15 @@
 -- object_ref or goal_ref, so the OR form cannot use one. Measured as orion_readonly on the live database on
 -- 2026-12-25, over the same two relations this view reads:
 --   the OR join         153,570 ms   (inside the role's 5-minute statement_timeout, but useless as a read)
---   this UNION ALL        992 ms
+--   this UNION ALL        992 ms, as first written: three keys, no producer_has_matched
+--   the same at 16:32Z    about 2.3 s with all five keys and producer_has_matched
+-- Every read costs that much, a read of one want too: producer_has_matched needs all of a producer's wants, so a filter can
+-- not go below it. It is a read for a question, not for a chat turn. No Hub code reads it today.
 --
--- What the join shows, as orion_readonly over the live tables at 2026-12-25 14:09Z (counts drift):
---   want_ledger        53,138 wants, 8,613 name an act: 4,522 by correlation_id (4,759 pairs), 4,091 by object_ref (4,116).
---   orion_want_event      168 wants, 0 name an act by any of the three keys. The two tables share no want_id, so the wants
+-- What the join shows, as orion_readonly over the live tables at 2026-12-25 16:32Z (counts drift):
+--   want_ledger        53,201 wants. 27,397 can be matched and 9,607 name an act: 4,524 by correlation_id, 4,110 by object_ref,
+--                      525 by want_event_ref (527 acts) and 448 by want_object_ref (448 acts).
+--   orion_want_event      169 wants, 0 name an act by any of the keys, so none can be matched yet. The two tables share no want_id, so the wants
 --                      Orion says in words sit in a different id space from the wants the act ledger reaches.
 --   goal_ref           'prime_concern:' on 41 acts, no value on 16,079, 'want:' on 0. PR #5908 (open) is what will write
 --                      'want:'. Until it runs, zero goal_ref rows says nothing about Orion's wants.
@@ -123,7 +144,10 @@ SELECT w.want_id,
        a.closed_at,
        a.outcome_value,
        a.outcome_source,
-       a.reach_key
+       a.reach_key,
+       w.shadow,
+       COALESCE(w.want_at >= min(w.want_at) FILTER (WHERE a.act_id IS NOT NULL)
+                                OVER (PARTITION BY w.want_source, w.producer), false) AS producer_has_matched
 FROM (
         SELECT l.want_id,
                'want_ledger'::text             AS want_source,
@@ -137,7 +161,8 @@ FROM (
                NULL::text                      AS words,
                l.decision_id,
                NULL::text                      AS want_event_id,
-               NULL::text                      AS want_action
+               NULL::text                      AS want_action,
+               l.shadow
         FROM public.want_ledger l
         UNION ALL
         SELECT e.want_id,
@@ -152,7 +177,8 @@ FROM (
                e.words,
                NULL::text,
                e.event_id,
-               e.action
+               e.action,
+               NULL::boolean
         FROM public.orion_want_event e
      ) w
 LEFT JOIN (
@@ -176,6 +202,23 @@ LEFT JOIN (
                'goal_ref'::text                AS reach_key
         FROM orion_scope.grammar_acts g
         WHERE starts_with(g.goal_ref, 'want:')
+        UNION ALL
+        SELECT g.act_id, g.actor, g.verb, g.object_ref, g.correlation_id, g.goal_ref,
+               g.opened_at, g.closed_at, g.outcome_value, g.outcome_source,
+               r.want_id,
+               r.reach_key
+        FROM (
+                SELECT DISTINCT l.want_id, l.decision #>> '{want,object_ref}' AS ref, 'want_object_ref'::text AS reach_key
+                FROM public.want_ledger l
+                WHERE l.producer = 'orion-thought.painting_self_start'
+                  AND starts_with(l.decision #>> '{want,object_ref}', 'durable_run:')
+                UNION ALL
+                SELECT DISTINCT l.want_id, l.decision #>> '{want,event_ref}', 'want_event_ref'::text
+                FROM public.want_ledger l
+                WHERE l.producer IN ('orion-sql-writer.ask_events', 'orion-sql-writer.ask_events.binding')
+                  AND starts_with(l.decision #>> '{want,event_ref}', 'orion_ask:')
+             ) r
+        JOIN orion_scope.grammar_acts g ON g.object_ref = r.ref
      ) a ON a.want_id = w.want_id;
 
 GRANT SELECT ON orion_scope.want_act_reach TO orion_readonly;

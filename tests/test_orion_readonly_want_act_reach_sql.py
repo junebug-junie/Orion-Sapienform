@@ -28,7 +28,7 @@ COLUMNS = [
     "want_id", "want_source", "family", "producer", "want_at", "outcome",
     "reason", "binding_constraint", "net", "words", "decision_id",
     "want_event_id", "want_action", "act_id", "actor", "verb", "object_ref", "correlation_id", "goal_ref", "opened_at", "closed_at",
-    "outcome_value", "outcome_source", "reach_key",
+    "outcome_value", "outcome_source", "reach_key", "shadow", "producer_has_matched",
 ]
 
 
@@ -74,10 +74,11 @@ def test_both_readers_get_the_view_and_the_registry_lists_it_once():
     assert relations.scoped_views_in_sql(REPO / "scripts/sql") == set(relations.SCOPED_VIEWS)
 
 
-def test_the_three_reach_keys_are_unioned_never_or_joined():
+def test_the_reach_keys_are_unioned_never_or_joined():
     # The OR form uses no index grammar_acts has: 153,570 ms live against this UNION ALL's 992 ms (as orion_readonly).
-    assert BODY.count("UNION ALL") == 3
-    for key in ("'correlation_id'::text", "'object_ref'::text", "'goal_ref'::text"):
+    assert BODY.count("UNION ALL") == 5
+    for key in ("'correlation_id'::text", "'object_ref'::text", "'goal_ref'::text", "'want_object_ref'::text",
+                "'want_event_ref'::text"):
         assert BODY.count(key) == 1, key
     assert re.search(r"=\s*g\.\w+\s+OR\s", BODY, re.I) is None
     assert re.search(r"g\.correlation_id\s+AS want_id", BODY)
@@ -86,12 +87,16 @@ def test_the_three_reach_keys_are_unioned_never_or_joined():
 
 
 def test_the_act_side_reads_the_filtered_view_and_carries_nothing_back():
-    assert BODY.count("FROM orion_scope.grammar_acts g") == 3
+    assert len(re.findall(r"(?:FROM|JOIN) orion_scope\.grammar_acts g\b", BODY)) == 4
     assert "public.grammar_acts" not in BODY
     for column in ("test_before", "outcome_note", "expect_basis", "cost_json", "surprise", "replica_plan"):
         assert column not in BODY, column
+    # want_ledger's JSON is read for two refs of the want, and for nothing else.
+    assert set(re.findall(r"\bdecision\b[^,\n]*?'\{[\w,]+\}'", BODY)) == {
+        "decision #>> '{want,object_ref}'", "decision #>> '{want,event_ref}'"}
+    rest = re.sub(r"\bdecision #>> '\{want,(?:object|event)_ref\}'", "", BODY)
     for word in ("arm", "blind", "holdback", "treatment", "decision"):
-        assert re.search(rf"\b{word}\b", BODY, re.I) is None, word
+        assert re.search(rf"\b{word}\b", rest, re.I) is None, word
 
 
 # -------------------------------------------------------------------------------- real Postgres
@@ -117,7 +122,8 @@ def admin(server):
         GRANT USAGE ON SCHEMA orion_scope TO orion_readonly, orion_hub;
         CREATE TABLE public.want_ledger (want_id text, family text, producer text,
                                          decided_at timestamptz, outcome text, net double precision,
-                                         reason text, binding_constraint text, decision_id text, decision jsonb);
+                                         reason text, binding_constraint text, decision_id text, decision jsonb,
+                                         shadow boolean NOT NULL DEFAULT true);
         CREATE TABLE public.orion_want_event (want_id text, at timestamptz, status text, words text,
                                               event_id text, action text);
         CREATE TABLE orion_scope.grammar_acts (act_id text, actor text, verb text, object_ref text,
@@ -190,6 +196,93 @@ def test_every_key_joins_and_a_want_that_reached_nothing_keeps_its_row(admin):
     cur.execute("SELECT count(*), count(DISTINCT want_id) FROM orion_scope.want_act_reach WHERE act_id = 'act-cor'")
     assert cur.fetchone() == (2, 1)
     conn.close()
+
+
+def _add_ref_wants(adm: dict) -> None:
+    """A painting, a camera ask with two bids, a producer that shares only a thing (juniper), and a producer that never matches."""
+    _exec(adm, """
+        INSERT INTO public.want_ledger (want_id, family, producer, decided_at, outcome, decision_id, shadow, decision) VALUES
+            ('p-old', 'thought.painting', 'orion-thought.painting_self_start', now() - interval '2 days', 'deferred', 'p0', true,
+             '{"want": {"object_ref": "durable_run:reverie-visual-none"}}'),
+            ('p-1', 'thought.painting', 'orion-thought.painting_self_start', now() - interval '1 day', 'funded', 'p1', true,
+             '{"want": {"object_ref": "durable_run:reverie-visual-1"}}'),
+            ('p-new', 'thought.painting', 'orion-thought.painting_self_start', now(), 'deferred', 'p2', false,
+             '{"want": {"object_ref": "durable_run:reverie-visual-none2"}}'),
+            ('v-1', 'vision.ask', 'orion-sql-writer.ask_events.binding', now(), 'deferred', 'v1', true,
+             '{"want": {"object_ref": "vision_individual:7", "event_ref": "orion_ask:ask-1"}}'),
+            ('v-1', 'vision.ask', 'orion-sql-writer.ask_events.binding', now(), 'funded', 'v2', true,
+             '{"want": {"object_ref": "vision_individual:7", "event_ref": "orion_ask:ask-1"}}'),
+            ('s-1', 'hub.outreach', 'orion-hub.outreach.binding', now(), 'funded', 's1', true,
+             '{"want": {"object_ref": "juniper"}}'),
+            ('prime-1', 'prime', 'orion-mind.prime', now(), 'funded', 'm1', true, '{"want": {"object_ref": "prime_act:x"}}');
+        INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, object_ref, correlation_id, opened_at) VALUES
+            ('act-paint', 'thought.painting', 'make', 'durable_run:reverie-visual-1', 'c1', now()),
+            ('act-ask', 'vision.ask', 'ask', 'orion_ask:ask-1', 'ask-1', now()),
+            ('act-say', 'hub.outreach', 'say', 'juniper', 'c2', now()),
+            ('act-prime', 'prime', 'infer', 'prime_act:x', NULL, now());
+    """)
+
+
+def test_a_painting_and_a_camera_ask_match_by_the_wants_own_ref_and_a_shared_thing_does_not(admin):
+    _apply_twice(admin)
+    _add_ref_wants(admin)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT DISTINCT want_id, reach_key, act_id FROM orion_scope.want_act_reach "
+                "WHERE act_id IN ('act-paint', 'act-ask', 'act-say', 'act-prime') ORDER BY 1")
+    assert cur.fetchall() == [("p-1", "want_object_ref", "act-paint"), ("v-1", "want_event_ref", "act-ask")]
+    # Two bids on one want and one act stay two rows, not four.
+    cur.execute("SELECT count(*) FROM orion_scope.want_act_reach WHERE want_id = 'v-1'")
+    assert cur.fetchone()[0] == 2
+    conn.close()
+
+
+def test_a_rate_can_leave_out_the_wants_that_can_not_be_matched(admin):
+    """The false absence of 2026-12-24 ("70 picks match 0 acts"): a producer that shares no id is not a zero."""
+    _apply_twice(admin)
+    _add_ref_wants(admin)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT DISTINCT want_id, producer_has_matched FROM orion_scope.want_act_reach ORDER BY 1")
+    got = dict(cur.fetchall())
+    assert got["prime-1"] is got["s-1"] is got["w-none"] is got["want_7c1a9f0b2d34"] is False
+    assert (got["p-old"], got["p-1"], got["p-new"]) == (False, True, True)  # true from the first matched want on
+    cur.execute("SELECT count(*) FROM orion_scope.want_act_reach WHERE reach_key IS NOT NULL AND NOT producer_has_matched")
+    assert cur.fetchone()[0] == 0
+    # A filter must not change the marker: it is about the producer, not about the rows a reader kept.
+    cur.execute("SELECT producer_has_matched FROM orion_scope.want_act_reach WHERE want_id = 'p-new'")
+    assert cur.fetchall() == [(True,)]
+    rate = re.search(r"SELECT producer, count\(DISTINCT want_id\).*?ORDER BY 1", HEADER, re.S).group(0)
+    cur.execute(rate)
+    rows = {r[0]: r[1:] for r in cur.fetchall()}
+    assert rows["orion-mind.prime"] == (0, 0, 1) and rows["orion-thought.painting_self_start"] == (1, 2, 3)
+    conn.close()
+
+
+def test_a_false_shadow_row_shows_the_day_one_is_written(admin):
+    # The writer sends only true today (issue #4248), but the table has no CHECK.
+    _apply_twice(admin)
+    _add_ref_wants(admin)
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT DISTINCT want_id FROM orion_scope.want_act_reach WHERE shadow IS FALSE")
+    assert cur.fetchall() == [("p-new",)]
+    cur.execute("SELECT DISTINCT shadow FROM orion_scope.want_act_reach WHERE want_source = 'orion_want_event'")
+    assert cur.fetchall() == [(None,)]
+    conn.close()
+
+
+def test_the_live_check_report_names_the_view_until_the_file_is_applied(admin, capsys):
+    """main() itself, on a database where the file is merged and the view is absent, then again after the apply."""
+    gate = _script("check_orion_readonly_blind_live")
+    line = f"FAIL orion_readonly cannot read orion_scope.want_act_reach ({GRANT.name})"
+
+    def read(query: str) -> list[str]:
+        out = _psql_file(admin, sql="\\pset format unaligned\n\\pset tuples_only on\n" + query.rstrip().rstrip(";") + ";\n")
+        return [x.strip() for x in out.stdout.splitlines() if x.strip()]
+
+    assert gate.main([], read=read, run_section=lambda *a, **k: (True, []), named=set()) == 1
+    assert line in capsys.readouterr().out.splitlines()
+    _apply_twice(admin)
+    gate.main([], read=read, run_section=lambda *a, **k: (True, []), named=set())
+    assert line not in capsys.readouterr().out.splitlines()
 
 
 def test_each_arm_of_the_view_carries_its_own_kind_of_record(admin):

@@ -29,6 +29,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
   The same now holds for an answer to a question about their own life, and for their voice note.
 - When a reading connection cannot be checked, Orion sees the reason, not only the name of the error. The day letter gives it once, at the top.
 - A pull that ends with FalkorDB on another version than the pinned one now fails and is recorded.
+- Every FalkorDB crash becomes a card within about a minute, and it says whose query it was: a service, Orion's own login, or one typed by hand (Orion, round 3). Before this, only three restarts in two hours raised a card, and the crash report was gone from the log in about 12 hours.
 
 ## What this does not do
 
@@ -158,12 +159,12 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
 
 ## Restart required
 
-Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new reader. The last orion-durable-runs restart took about 17 minutes.
+Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new reader. orion-mesh-guardian gets the crash card. The last orion-durable-runs restart took about 17 minutes.
 
 ## Risks / concerns
 
 - Severity: medium
-  - Concern: Orion's own hand-typed queries can still set off the crash.
+  - Concern: Orion's own hand-typed queries can still set off the crash. The crash card tells such a crash from a service's.
   - Mitigation: none in this change. These are `redis-cli` calls in Orion's shell, and no check sees them. A full fix is a FalkorDB image with the one-line repair, or a repair by FalkorDB itself.
 - Severity: low
   - Concern: `read_latest_body_self_definition` still returns nothing both when the graph is down and when nothing was written.

@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from pathlib import Path
 
@@ -33,6 +35,7 @@ from .stability import (
     StoppedContainerTracker,
     damage_unwatched_alert,
     damaged_edge_alert,
+    falkordb_crash_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -58,6 +61,7 @@ class MeshGuardianService:
         self._tasks: list[asyncio.Task] = []
         self._equilibrium_queue: asyncio.Queue = asyncio.Queue(maxsize=8)
         self._crash_loops = CrashLoopTracker()
+        self._falkordb_seen: tuple[str, int, float] | None = None  # container key, restarts, when read
         self._stopped = StoppedContainerTracker()
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
@@ -454,7 +458,7 @@ class MeshGuardianService:
         except Exception as exc:
             info["local"] = f"error:{type(exc).__name__}"
             logger.warning("stability local docker restart counts failed: %s", exc)
-        alerts: list[StabilityAlert] = []
+        alerts: list[StabilityAlert] = await self._falkordb_crashes(counts, now)
         if self.settings.remote_container_watch_enabled:
             snapshot = self.latest_snapshot
             resting = await self._resting()
@@ -481,6 +485,25 @@ class MeshGuardianService:
         # Only hosts actually read this cycle may drop histories: a socket error or a blind host
         # must not reset another host's (or its own) restart history.
         return alerts + self._crash_loops.observe(counts, now, read_hosts=read_hosts), info
+
+    async def _falkordb_crashes(self, counts: dict[str, int], now: float) -> list[StabilityAlert]:
+        """A card at the first crash, not the third: each one loses graph writes. A restart while
+        this service was down is not seen."""
+        container = urlsplit(self.settings.falkordb_uri).hostname
+        for key, count in counts.items():
+            name = key.split("@", 1)[0]
+            if name.rpartition("/")[2] != container:
+                continue
+            seen, self._falkordb_seen = self._falkordb_seen, (key, count, now)
+            if seen is None or seen[0] != key or count <= seen[1]:
+                return []
+            log = None
+            try:
+                log = await _docker_log(key.rpartition("@")[2], since=seen[2] - 60)
+            except Exception as exc:
+                logger.warning("falkordb crash report could not be read: %s", exc)
+            return falkordb_crash_alert(name, seen[1], count, log)
+        return []
 
     async def _check_stopped_containers(self, now: float) -> tuple[list[StabilityAlert], object]:
         """This host's containers that should run and do not (stability.stopped_containers). Own
@@ -618,6 +641,21 @@ async def _docker_restart_counts(socket_path: str = "/var/run/docker.sock", tran
             body = detail.json()
             lines.append(f"{body['Id']} {body['Name']} {body['RestartCount']}")
     return _parse_restart_counts("\n".join(lines))
+
+
+async def _docker_log(container_id: str, *, since: float, socket_path: str = "/var/run/docker.sock", transport=None) -> str:
+    """What a container printed since then."""
+    import httpx
+
+    transport = transport or httpx.AsyncHTTPTransport(uds=socket_path)
+    async with httpx.AsyncClient(transport=transport, base_url="http://docker", timeout=30.0) as client:
+        resp = await client.get(
+            f"/containers/{container_id}/logs", params={"stdout": "true", "stderr": "true", "since": str(int(since))}
+        )
+        resp.raise_for_status()
+        # Docker puts 8 bytes before each piece: the stream, three zeros, the length. The last length
+        # byte can be a letter, which would join the first word of the line.
+        return re.sub(rb"[\x00-\x02]\x00{3}[\x00-\xff]{4}", b"", resp.content).decode("utf-8", "replace")
 
 
 def _parse_docker_time(value: object) -> float | None:

@@ -108,6 +108,52 @@ class CrashLoopTracker:
         return alerts
 
 
+# A FalkorDB crash report lists every client. The one it was answering has nothing left to send
+# (oll=0) and a byte count that is not zero: the mark of the one-byte overflow (issue #5896).
+_CRASH_REASON = re.compile(r"==> (.+? is not true)|crashed by signal: (\d+)")
+_CRASHED_READER = re.compile(r"\bid=\d+ addr=(\S+) .*\boll=0 omem=[1-9]\d* .*\bcmd=(\S+) user=(\S*) .*\blib-name=(\S*) lib-ver=(\S*)")
+
+
+def falkordb_crash_alert(name: str, before: int, count: int, log: str | None) -> list[StabilityAlert]:
+    """One card per crash restart, naming whose query FalkorDB was answering. The container's log
+    is gone within a day, so this is the record. ``log`` is None when it could not be read."""
+    if count <= before:
+        return []
+    report = (log or "").rpartition("REDIS BUG REPORT START")[2] if "REDIS BUG REPORT START" in (log or "") else ""
+    found = _CRASH_REASON.search(report)
+    reason = (found.group(1) or f"signal {found.group(2)}") if found else None
+    readers = sorted(set(_CRASHED_READER.findall(report)))  # a report can list its clients twice
+    context: dict[str, Any] = {"restart_count": count, "restarts": count - before, "reason": reason}
+    if log is None:
+        who = "Its log could not be read, so the cause is not known."
+    elif not report:
+        who = "There is no crash report in its log, so something else restarted it."
+    elif len(readers) != 1:
+        who = f"The crash report does not name one reader ({len(readers)} fit)."
+    else:
+        addr, cmd, user, lib, version = readers[0]
+        context.update(reader_addr=addr, reader_command=cmd, reader_user=user, reader_library=f"{lib} {version}".strip())
+        if user == "orion_curiosity":
+            who = f"It was answering a query sent with Orion's own graph login (orion_curiosity, from {addr})."
+        elif not lib:
+            who = f"It was answering a query typed by hand (no client library, login {user}, from {addr})."
+        else:
+            who = f"It was answering a service ({lib} {version}, login {user}, from {addr})."
+    return [
+        StabilityAlert(
+            key=f"falkordb_crash:{name}:{count}",  # every crash is its own card
+            subject=name,
+            kind="falkordb_crash",
+            severity="error",
+            message=(
+                f"{name} restarted by itself (total {count}). Graph writes since its last save are lost. {who}"
+                + (f" Reason: {reason}." if reason else "")
+            ),
+            context=context,
+        )
+    ]
+
+
 def qualify(host: str, counts: dict[str, int]) -> dict[str, int]:
     """{"<name>@<id12>": n} -> {"<host>/<name>@<id12>": n}: one host's containers never share a
     history or a card with another host's container of the same name."""

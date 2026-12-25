@@ -46,7 +46,7 @@ A design decision is ready to discuss. No runtime outcome moved.
 
 ## Architecture touched
 
-None. Documents only.
+None. Documents and one test.
 
 ## Files changed
 
@@ -81,11 +81,18 @@ None. There is no behavior to evaluate yet.
 
 ## Docker/build/smoke checks
 
-The storyboard was opened in headless Chromium at 1240 px and 390 px, light and dark: no script errors, no sideways scroll. Not checked in Firefox or Safari.
+The storyboard was opened in headless Chromium at 1240 px and 390 px, light and dark: no script errors, no sideways scroll. It also opens without errors in Firefox. Not checked in Safari.
 
 ## Review findings fixed
 
-No separate code review was run, because there is no code. Found while checking the rendered page:
+A separate review read the one added test. The documents were checked by hand and by Orion.
+
+- Finding: the test only tried a novelty jump while a real winner was present, so a jump winning a calm tick would have passed.
+  - Fix: the same jump is now also tried when nothing qualifies, and nobody must win.
+  - Evidence: `test_a_real_novelty_jump_never_picks_the_winner` fails when the code is changed to let the jump win a calm tick
+
+Found while checking the rendered page:
+
 
 - Finding: an imagined day added a cause to a real memory, against the design's own rule.
   - Fix: it is now kept as Orion's view.

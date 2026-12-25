@@ -138,18 +138,20 @@ def test_host_and_capability_novelty_is_observed_not_attended() -> None:
 def test_a_real_novelty_jump_never_picks_the_winner() -> None:
     """instruments.yaml rpt_lamme_recurrence says this novelty is recorded and does not choose.
     Checked by id, not by reason text: only a candidate can be attended, however big the jump."""
-    def at(load: float, tick: str, previous=None):
+    def at(load: float, tick: str, body: float, previous=None):
         field = _field(tick)
         field.node_vectors["node:athena"] = {"cortex_exec_step_load": load}
         return build_attention_frame(
             field=field, policy=POLICY, prediction_error_baselines={}, previous_frame=previous,
-            now=NOW, world_first_candidates=[_node(EVENT_BODY, 0.95)],
+            now=NOW, world_first_candidates=[_node(EVENT_BODY, body)],
         )
 
-    second = at(1.0, "t2", previous=at(0.0, "t1"))
-    seen = {t.target_id: t for t in second.suppressed_targets}
-    assert seen["node:athena"].novelty_score > 0.0  # the jump was measured
-    assert [t.target_id for t in second.dominant_targets] == [EVENT_BODY]
+    # A real winner is present, then a calm tick where nothing qualifies: the jump wins neither.
+    for body, winners in ((0.95, [EVENT_BODY]), (0.2, [])):
+        second = at(1.0, "t2", body, previous=at(0.0, "t1", body))
+        seen = {t.target_id: t for t in second.suppressed_targets}
+        assert seen["node:athena"].novelty_score > 0.0  # the jump was measured
+        assert [t.target_id for t in second.dominant_targets] == winners
 
 
 def test_goal_provenance_names_an_attended_world_winner() -> None:

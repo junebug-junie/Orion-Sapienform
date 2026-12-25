@@ -19,6 +19,24 @@ def test_recall_code_is_the_services_own():
     assert lm.__file__.endswith("services/orion-recall/app/lived_memory.py") and lm.DENSE_TOP_K == 16
 
 
+def test_a_question_about_the_past_is_always_searched_as_in_live_recall():
+    ask = "Do you remember when I painted the boat?"
+    assert search.recall_queries(ask, "NONE") and "boat" in search.recall_queries(ask, "NONE")[0]
+    assert search.recall_queries("The kettle is on.", "NONE") == []
+    assert search.recall_queries(ask, "blue boat paint") == ["blue boat paint"]
+
+
+def test_a_tie_on_meaning_goes_to_the_better_exact_word_hit(monkeypatch):
+    lm = search.load_recall()
+    monkeypatch.setattr(lm, "MAX_RERANK", 1)
+    monkeypatch.setattr(lm, "MAX_RERANK_STEP2", 1)
+    monkeypatch.setattr(lm, "DENSE_TOP_K", 0)
+    pool = []
+    search.recall_rank(DOCS, {**PROBE, "text": "Blue boat, painted hedge."}, VECS, lambda _t: np.zeros(3),
+                       lambda q, d: pool.extend(d) or [0.0] * len(d), [], 3)
+    assert pool == ["We painted the boat blue."]
+
+
 def test_cosine_rank_orders_and_breaks_ties_by_id():
     assert [i for i, _ in search.cosine_rank(["b", "a", "c"], VECS, np.array([0, 0, 1.0]))] == ["c", "a", "b"]
 

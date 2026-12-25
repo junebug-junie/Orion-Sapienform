@@ -2,7 +2,7 @@
 
 Recall's own functions and constants are imported from services/orion-recall, not copied, so a change
 to recall changes this baseline too. Left out, because raw messages have none of it: link-following
-over referents, time windows, and the short-message gate. The quality bar is off (0), which can only
+over referents, known names, time windows, and the short-message gate. The quality bar is off (0), which can only
 help the baseline.
 """
 from __future__ import annotations
@@ -27,6 +27,17 @@ def load_recall() -> Any:
         pkg.__path__ = [str(REPO / "services" / "orion-recall" / "app")]
         sys.modules[_ALIAS] = pkg
     return importlib.import_module(f"{_ALIAS}.lived_memory")
+
+
+def recall_queries(message: str, reply: str) -> list[str]:
+    """The rewrite model's reply as searches. When it says NONE to a question about the past, live recall
+    builds one search itself, so this does too."""
+    lm = load_recall()
+    rw = importlib.import_module(f"{_ALIAS}.lived_rewrite")
+    queries = rw.parse_queries(reply)
+    if not queries and lm.asks_about_past(message):
+        queries = lm.fallback_queries(message)
+    return queries
 
 
 def cosine_rank(ids: Sequence[str], doc_vecs: np.ndarray, query_vec: np.ndarray) -> list[tuple[str, float]]:
@@ -57,11 +68,13 @@ def recall_rank(docs: Sequence[dict[str, Any]], probe: dict[str, Any], doc_vecs:
         dense.append(cosine_rank(ids, doc_vecs, embed(query))[: lm.REWRITE_DENSE_TOP_K])
         words.append(lexical(query, lm.REWRITE_LEXICAL_TOP_K))
     fused = lm.rrf(dense + words)
-    best = {}
-    for did, sim in (pair for lst in dense for pair in lst):
-        best[did] = max(best.get(did, 0.0), sim)
+    best: dict[str, float] = {}
+    exact: dict[str, float] = {}
+    for found, lists in ((best, dense), (exact, words)):
+        for did, value in (pair for lst in lists for pair in lst):
+            found[did] = max(found.get(did, 0.0), value)
     own = {d for d, _ in dense[0]} | {d for d, _ in words[0]}
-    base = sorted(own, key=lambda d: (-best.get(d, 0.0), d))[: lm.MAX_RERANK]
+    base = sorted(own, key=lambda d: (-best.get(d, 0.0), -exact.get(d, 0.0)))[: lm.MAX_RERANK]
     extra = sorted((d for d in fused if d not in set(base)), key=lambda d: (-fused[d], d))
     pool = (base + extra)[: lm.MAX_RERANK_STEP2]
     if not pool:

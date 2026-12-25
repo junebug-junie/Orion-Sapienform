@@ -28,16 +28,17 @@ def pooled_pairs(ranks: Sequence[Mapping[str, Any]], seed: int = SEED) -> list[t
     return pairs
 
 
-def known_pairs(docs: Sequence[Mapping[str, Any]], probes: Sequence[Mapping[str, Any]],
+def known_pairs(probes: Sequence[Mapping[str, Any]], ranks: Sequence[Mapping[str, Any]],
                 seed: int = SEED) -> list[tuple[str, str, bool]]:
-    """Invented pairs with a known answer: for each probe one true message and one from another thread."""
+    """Invented pairs with a known answer: for each probe one true message, and one that some search put in
+    its first K although it is from another thread. A random wrong message would be far too easy to reject."""
     rng = random.Random(seed)
+    found = {r["probe"]: sorted({d for ids in r["arms"].values() for d in ids[:K]}) for r in ranks}
     out = []
     for p in probes:
-        if not p["gold"]:
-            continue
-        other = [d["id"] for d in docs if d["id"] not in p["gold"]]
-        out += [(p["id"], rng.choice(p["gold"]), True), (p["id"], rng.choice(other), False)]
+        wrong = [d for d in found.get(p["id"], []) if d not in p["gold"]]
+        if p["gold"] and wrong:
+            out += [(p["id"], rng.choice(p["gold"]), True), (p["id"], rng.choice(wrong), False)]
     rng.shuffle(out)
     return out
 
@@ -57,13 +58,13 @@ def parse(reply: Mapping[str, Any]) -> bool | None:
     return {"YES": True, "NO": False}.get(words[0].strip(".,!*")) if words else None
 
 
-def balanced_accuracy(truth: Sequence[bool], said: Sequence[bool | None]) -> float:
-    """Mean of the hit rate on YES pairs and on NO pairs; no answer counts as wrong."""
+def accuracy(truth: Sequence[bool], said: Sequence[bool | None]) -> dict[str, float]:
+    """The hit rate on YES pairs, on NO pairs, and their mean. No answer counts as wrong."""
     rates = []
     for want in (True, False):
         got = [s is want for t, s in zip(truth, said, strict=True) if t is want]
         rates.append(sum(got) / len(got) if got else 0.0)
-    return sum(rates) / 2
+    return {"yes_right": rates[0], "no_right": rates[1], "balanced_accuracy": sum(rates) / 2}
 
 
 def judged_scores(ranks: Sequence[Mapping[str, Any]], labels: Mapping[tuple[str, str], bool | None],

@@ -16,6 +16,7 @@ RIVALS = {"look": ("recall", "embed_bge", "embed_qwen"),
           "say": ("recall", "embed_bge", "embed_qwen", "say_blind")}
 MIN_JUDGE_ACCURACY = 0.80
 MIN_CLUSTERS = 20
+MAX_DROPPED = 0.05         # share of real probes the judge may leave unanswered
 
 
 def hit(ranked: Sequence[str], gold: Sequence[str], k: int = K) -> float:
@@ -84,9 +85,34 @@ def verdict(invented: dict[str, Any] | None, real: dict[str, Any] | None, *, por
         return {"verdict": "RUN_REAL", "why": f"passed on invented days: {', '.join(passed)}"}
     if judge_accuracy is None or judge_accuracy < MIN_JUDGE_ACCURACY:
         return {"verdict": "VOID", "why": "the local judge is not good enough on known answers"}
+    if real["unjudged"]:
+        return {"verdict": "VOID", "why": f"judging is not finished: {real['unjudged']} pairs left, run judge again"}
+    if real["dropped"] > MAX_DROPPED * (real["dropped"] + real["probes"]):
+        return {"verdict": "VOID", "why": "the judge left too many real pairs unanswered"}
     if real["clusters"] < MIN_CLUSTERS:
         return {"verdict": "VOID", "why": "too few independent days"}
     both = [a for a in passed if real["wins"][a]]
     if not both:
         return {"verdict": "STOP", "why": "the win on invented days did not hold on real chats"}
     return {"verdict": "BEATS_SEARCH", "why": f"won on both parts: {', '.join(both)}"}
+
+
+def power(gain: float, *, stories: int = 60, per_story: int = 2, base: float = 0.5, trials: int = 300,
+          seed: int = 1) -> float:
+    """How often a true gain wins on the invented days, against ONE rival, by simulation.
+
+    Assumes: the rival is right ``base`` of the time; two probes of one story share 30% of their luck; the
+    hunch and the rival share half of theirs on each probe; Holm's worst case (p doubled).
+    """
+    from statistics import NormalDist
+
+    rng, cut = np.random.default_rng(seed), NormalDist().inv_cdf
+    story = np.repeat(np.arange(stories), per_story)
+    wins = 0
+    for _ in range(trials):
+        luck = np.sqrt(0.3) * rng.normal(size=stories)[story] + np.sqrt(0.7) * rng.normal(size=len(story))
+        rival, hunch = (np.sqrt(0.5) * luck + np.sqrt(0.5) * rng.normal(size=len(story)) < cut(level)
+                        for level in (base, base + gain))
+        test = cluster_test(hunch.astype(float) - rival, story.astype(str), rounds=2000)
+        wins += 2 * test["p"] < ALPHA and test["effect"] >= MIN_EFFECT["invented"] - 1e-9
+    return wins / trials

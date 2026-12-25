@@ -5,6 +5,7 @@ Design: docs/superpowers/specs/2026-12-25-memorilla-hunch-trial-design.md. Run s
 docs/runbooks/memorilla-hunch-trial.md. Prints counts, ids and scores only, never message text.
 
     estimate      memory and disk, worked out from the configs (no torch)
+    power         how large a gain the invented days can see, by simulation
     dry-run       the whole path on a CPU with tiny random models (needs the clone; proves code, not quality)
     build         write the invented days
     export-real   athena: read Juniper's old messages into private files outside the repo
@@ -70,7 +71,8 @@ def scored_real(home: Path) -> dict[str, Any] | None:
     scores, kept = judge.judged_scores(ranks, labels)
     if not kept:
         return None
-    return {**score.compare(scores, kept, "real"), "dropped": len(ranks) - len(kept)}
+    return {**score.compare(scores, kept, "real"), "dropped": len(ranks) - len(kept),
+            "unjudged": sum(pair not in labels for pair in judge.pooled_pairs(ranks))}
 
 
 def rewrites_complete(home: Path, part: str) -> bool:
@@ -103,6 +105,11 @@ def cmd_estimate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_power(args: argparse.Namespace) -> int:
+    say({f"true gain of {g:.0%}": score.power(g) for g in (0.0, 0.10, 0.15, 0.20)})
+    return 0
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     docs, probes = days.build_invented()
     f = files(args.home, "invented")
@@ -119,12 +126,23 @@ def cmd_export_real(args: argparse.Namespace) -> int:
     got = subprocess.run(argv(check(days.real_sql())), capture_output=True, text=True, timeout=120, check=False)
     if got.returncode != 0:
         raise SystemExit(f"database read failed with exit {got.returncode}")   # never echo output: it is chat
-    docs, probes = days.real_from_rows([json.loads(line) for line in got.stdout.splitlines() if line.strip()])
+    docs, probes = days.real_from_rows([json.loads(line) for line in got.stdout.split("\n") if line.strip()])
     f = files(args.home, "real")
     days.write_private(f["docs"], docs)
     days.write_private(f["probes"], probes)
     say({"docs": len(docs), "probes": len(probes), "days": len({p["cluster"] for p in probes})})
     return 0
+
+
+def ask(lane: Any, body: dict[str, Any]) -> dict[str, Any]:
+    """One model call. A failure is reported by its status only: a server may repeat the request, which is chat."""
+    from orion.evals.leased_llm import LaneCallError
+
+    try:
+        return lane.chat(body)
+    except LaneCallError as exc:
+        status = exc.status
+    raise SystemExit(f"a model call failed (HTTP status {status}); finished work is saved, run the step again")
 
 
 def cmd_rewrites(args: argparse.Namespace) -> int:
@@ -141,14 +159,17 @@ def cmd_rewrites(args: argparse.Namespace) -> int:
         with operator_lane_sync(REWRITE_LANE, holder=HOLDER) as lane:
             try:
                 for p in todo:
+                    if p.get("long"):           # live recall does not rewrite a very long message
+                        done.append({"probe": p["id"], "queries": []})
+                        continue
                     prompt = rw.build_prompt(p["text"], [rw.ContextTurn(**t) for t in p["context"]])
-                    reply = lane.chat({"messages": [{"role": "user", "content": prompt}], "temperature": 0.0,
+                    reply = ask(lane, {"messages": [{"role": "user", "content": prompt}], "temperature": 0.0,
                                        "max_tokens": rw.MAX_TOKENS,
                                        "chat_template_kwargs": {"enable_thinking": False}})
                     text = reply["choices"][0]["message"]["content"]
                     if not str(text or "").strip():
                         raise SystemExit("the rewrite model gave an empty reply; stopping, so it is not read as NONE")
-                    done.append({"probe": p["id"], "queries": rw.parse_queries(text)})
+                    done.append({"probe": p["id"], "queries": search.recall_queries(p["text"], str(text))})
             finally:
                 days.write_private(f["rewrites"], done)
     say({"rewritten": len(done), "with_queries": sum(bool(r["queries"]) for r in done)})
@@ -217,15 +238,14 @@ def cmd_judge(args: argparse.Namespace) -> int:
 
     known, real = files(args.home, "invented"), files(args.home, "real")
     idocs, iprobes = days.read_jsonl(known["docs"]), days.read_jsonl(known["probes"])
-    pairs = judge.known_pairs(idocs, iprobes)
+    pairs = judge.known_pairs(iprobes, days.read_jsonl(known["ranks"]))
     with operator_lane_sync(JUDGE_LANE, holder=HOLDER) as lane:
         text = {x["id"]: x["text"] for x in idocs + iprobes}
-        said = [judge.parse(lane.chat(judge.body(text[p], text[d]))) for p, d, _ in pairs]
-        accuracy = judge.balanced_accuracy([t for *_, t in pairs], said)
-        report = {"balanced_accuracy": accuracy, "pairs": len(pairs), "no_answer": sum(s is None for s in said)}
+        said = [judge.parse(ask(lane, judge.body(text[p], text[d]))) for p, d, _ in pairs]
+        report = {**judge.accuracy([t for *_, t in pairs], said), "pairs": len(pairs), "no_answer": sum(s is None for s in said)}
         save(args.home / "judge-check.json", report)
         say(report)
-        if accuracy < score.MIN_JUDGE_ACCURACY:
+        if report["balanced_accuracy"] < score.MIN_JUDGE_ACCURACY:
             say("the judge is not good enough on known answers: real proposals were not judged")
             return 1
         text = {x["id"]: x["text"] for x in days.read_jsonl(real["docs"]) + days.read_jsonl(real["probes"])}
@@ -235,7 +255,7 @@ def cmd_judge(args: argparse.Namespace) -> int:
         try:
             for p, d in judge.pooled_pairs(days.read_jsonl(real["ranks"])):
                 if (p, d) not in have:
-                    labels.append({"probe": p, "doc": d, "yes": judge.parse(lane.chat(judge.body(text[p], text[d])))})
+                    labels.append({"probe": p, "doc": d, "yes": judge.parse(ask(lane, judge.body(text[p], text[d])))})
         finally:
             days.write_private(real["labels"], labels)
     say({"judged": len(labels), "yes": sum(x["yes"] is True for x in labels),
@@ -268,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--home", type=Path, default=HOME, help="private folder, outside the repo")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("estimate", cmd_estimate), ("build", cmd_build), ("export-real", cmd_export_real),
+    for name, fn in (("estimate", cmd_estimate), ("power", cmd_power), ("build", cmd_build), ("export-real", cmd_export_real),
                      ("judge", cmd_judge), ("verdict", cmd_verdict)):
         sub.add_parser(name).set_defaults(fn=fn)
     p = sub.add_parser("rewrites")

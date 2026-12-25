@@ -49,7 +49,8 @@ def test_real_chats_stay_closed_until_the_invented_days_are_won(tmp_path, monkey
 
 def _export(home, monkeypatch, code=0):
     rows = [json.dumps({"id": f"r{i}", "at": f"2031-02-{1 + i // 2:02d}T09:00:00", "session": "x",
-                        "text": f"PRIVATE words {i}", "reply": "PRIVATE"}) for i in range(50)]
+                        "use": True,
+                        "text": f"PRIVATE words {i}{chr(0x2028)}", "reply": "PRIVATE"}, ensure_ascii=False) for i in range(50)]
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, code, "\n".join(rows), "PRIVATE"))
     return cli.main(["--home", str(home), "export-real"])
 
@@ -99,7 +100,7 @@ def test_whole_life_from_invented_win_to_real_verdict(tmp_path, monkeypatch, rig
     probes = days.read_jsonl(f["probes"])
     days.write_private(f["rewrites"], [{"probe": p["id"], "queries": []} for p in probes])
     days.write_private(f["ranks"], [{"probe": p["id"], "kind": "real", "cluster": p["cluster"],
-                                     "arms": {a: ["r0"] if a == "look" else [] for a in ARMS}} for p in probes])
+                                     "arms": {a: ["r0"] if a == "look" and p["id"] != "r1" else [] for a in ARMS}} for p in probes])
     lane = _Lane(right)
     inv = cli.files(tmp_path, "invented")
     text = {x["id"]: x["text"] for x in days.read_jsonl(inv["docs"]) + days.read_jsonl(inv["probes"])}
@@ -112,9 +113,24 @@ def test_whole_life_from_invented_win_to_real_verdict(tmp_path, monkeypatch, rig
     got = _verdict(tmp_path)
     if right:
         assert got["verdict"] == want and got["real"]["probes"] == len(probes) == 49
-        assert got["real"]["means"]["look"] == pytest.approx(1 / score.K)
+        assert got["real"]["means"]["look"] == pytest.approx(48 / 49 / score.K)
     else:
         assert not f["labels"].exists()        # a judge that fails on known answers never sees real chats
+
+
+def test_a_failed_model_call_never_repeats_the_message(tmp_path, monkeypatch, capsys):
+    import orion.evals.leased_llm as leased
+
+    class Lane(_Lane):
+        def chat(self, body):
+            raise leased.LaneCallError("http 500 " + body["messages"][0]["content"], 500)
+
+    cli.main(["--home", str(tmp_path), "build"])
+    monkeypatch.setattr(leased, "operator_lane_sync", lambda *a, **k: Lane())
+    with pytest.raises(SystemExit) as failed:
+        cli.main(["--home", str(tmp_path), "rewrites", "--part", "invented"])
+    assert str(failed.value).startswith("a model call failed (HTTP status 500)")
+    assert failed.value.__context__ is None and "Juniper" not in capsys.readouterr().out
 
 
 def test_rewrites_resume_and_an_empty_reply_is_not_none(tmp_path, monkeypatch):

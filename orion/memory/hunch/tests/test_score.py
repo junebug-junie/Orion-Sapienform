@@ -51,9 +51,10 @@ def test_a_sure_but_small_gain_is_not_a_win():
     assert score.compare(scores, clusters, "invented")["wins"]["look"] is False
 
 
-WIN = {"wins": {"look": True, "say": False}, "clusters": 60}
-LOSS = {"wins": {"look": False, "say": False}, "clusters": 60}
-OTHER = {"wins": {"look": False, "say": True}, "clusters": 60}
+DONE = {"clusters": 60, "probes": 300, "dropped": 0, "unjudged": 0}
+WIN = {"wins": {"look": True, "say": False}, **DONE}
+LOSS = {"wins": {"look": False, "say": False}, **DONE}
+OTHER = {"wins": {"look": False, "say": True}, **DONE}
 
 
 @pytest.mark.parametrize("invented,real,port,rewrites,accuracy,want", [
@@ -68,6 +69,9 @@ OTHER = {"wins": {"look": False, "say": True}, "clusters": 60}
     (WIN, WIN, True, True, 0.7, "VOID"),
     (WIN, WIN, True, True, None, "VOID"),
     ({**WIN, "clusters": 5}, None, True, True, None, "VOID"),
+    (WIN, {**WIN, "unjudged": 1}, True, True, 0.9, "VOID"),                     # judging stopped half way
+    (WIN, {**WIN, "probes": 280, "dropped": 20}, True, True, 0.9, "VOID"),      # 6.7% unanswered
+    (WIN, {**WIN, "probes": 290, "dropped": 10}, True, True, 0.9, "BEATS_SEARCH"),
 ])
 def test_verdict(invented, real, port, rewrites, accuracy, want):
     got = score.verdict(invented, real, port_ok=port, rewrites_complete=rewrites, judge_accuracy=accuracy)
@@ -91,14 +95,22 @@ def test_parse_reads_an_error_reply_as_no_answer():
 
 
 def test_judge_that_always_says_yes_scores_half():
-    assert judge.balanced_accuracy([True, False] * 10, [True] * 20) == 0.5
-    assert judge.balanced_accuracy([True, False], [True, None]) == 0.5
+    assert judge.accuracy([True, False] * 10, [True] * 20) == {"yes_right": 1, "no_right": 0, "balanced_accuracy": 0.5}
+    assert judge.accuracy([True, False], [True, None])["no_right"] == 0
 
 
-def test_known_pairs_hold_the_right_answers():
-    docs = [{"id": i} for i in "abcd"]
-    pairs = judge.known_pairs(docs, [{"id": "p", "gold": ["a", "b"]}, {"id": "q", "gold": []}])
-    assert len(pairs) == 2 and all((d in "ab") is yes for _, d, yes in pairs)
+def test_the_wrong_answers_the_judge_is_tried_on_are_ones_a_search_really_proposed():
+    ranks = [{"probe": "p", "arms": {"look": ["a", "c", "b", "too low"], "recall": []}},
+             {"probe": "q", "arms": {"look": ["a"]}}, {"probe": "all right", "arms": {"look": ["a"]}}]
+    probes = [{"id": "p", "gold": ["a", "b"]}, {"id": "q", "gold": []}, {"id": "all right", "gold": ["a"]}]
+    pairs = judge.known_pairs(probes, ranks)
+    assert ("p", "c", False) in pairs and len(pairs) == 2
+    assert next(d for _, d, yes in pairs if yes) in ("a", "b")
+
+
+def test_power_rises_with_the_gain_and_is_low_with_none():
+    none, big = score.power(0.0, trials=60), score.power(0.25, trials=60)
+    assert none <= 0.1 and big >= 0.9
 
 
 def test_judged_scores_drop_a_probe_with_an_unanswered_pair_for_every_arm():

@@ -53,19 +53,20 @@ Each row includes 2.8 GiB for the driver and work space, which is a guess. The b
 
 `look` must beat the first three. `say` must beat all four, or the 8B model was only guessing.
 
-Three parts of live recall are left out, because raw messages have nothing for them to use: links between memories, time windows, and the short-message rule. Its quality bar is off, which can only help it.
+Four parts of live recall are left out, because raw messages have nothing for them to use: links between memories, known names, time windows, and the short-message rule. Its quality bar is off, which can only help it.
 
 ### What they are tested on
 
 1. **Invented days, in the repo.** 60 invented threads of three messages, with 40 bits of small talk, mixed over four weeks. Then 140 new messages: 60 go back to a thread without naming it, 60 describe a different situation of the same shape, and 20 should bring back nothing. The first 120 are scored: is a message from the right thread in the first three?
-2. **Real old chats, on Juniper's hosts only.** 697 of her messages have 40 characters or more (counted 2026-12-25). The newest 300 are the new messages, and each sees only what came before it. There is no answer key, so a local model judges every proposal, without knowing which search made it. The score is how many of the three places hold a true reminder.
+2. **Real old chats, on Juniper's hosts only.** 697 of her messages have 40 characters or more (counted 2026-12-25). The newest 300 are the new messages. Each sees only what is more than six hours older than it. Without that rule the test would mostly reward finding what she said a few minutes ago, which Orion can already see. There is no answer key, so a local model judges every proposal, without knowing which search made it. The score is how many of the three places hold a true reminder.
 
 Real chats are not read until the invented days are won. The code enforces this.
 
 ### Is the test itself sound?
 
 - **Port check.** On the authors' own public test, our embeddings must match theirs (middle cosine at least 0.99), and their memory must help the 8B model choose the right answer more often than no memory does. If not, the trial is void, because a loss could be our bug.
-- **Judge check.** The judge must score at least 80% on 240 invented pairs with known answers. If not, it is never shown real chats.
+- **Judge check.** The judge must score at least 80% on up to 240 invented pairs with known answers. The wrong pairs are ones a search really proposed, so they are hard to reject. If it scores less, it is never shown real chats.
+- **Finished judging.** If any real pair is still unjudged, or more than 5% of the new messages are left without a clear answer, the result is void.
 - **Rewrites.** The run refuses to start without them, because recall would be weaker than it really is.
 
 ### The win rule, fixed before any run
@@ -75,7 +76,7 @@ Real chats are not read until the invented days are won. The code enforces this.
 - **Both parts,** won by the same hunch.
 - **Nothing is tuned.** Three proposals, the way `look` is read, the wording for `say` and the `pv4` checkpoint are all fixed now.
 
-**How much this can see.** By simulation, against one rival that is right half the time: a true gain of 20 points wins 97% of the time, 15 points 77%, and 10 points only 37%. With no gain it wins 2% of the time. Beating several rivals is harder still. So a loss means "not clearly better", not "no better".
+**How much this can see.** By simulation, against one rival that is right half the time: a true gain of 20 points wins 97% of the time, 15 points 79%, and 10 points only 45%. With no gain it wins 1% of the time. The `power` command repeats this, and its code lists what it assumes. Beating several rivals is harder still. So a loss means "not clearly better", not "no better".
 
 ### When to stop
 
@@ -132,6 +133,7 @@ No Memorilla code or weights are in the repo. The port imports a separate clone 
 - **An outside model wrote the invented days.** They are tidier than real talk. That is why a win there only opens the second part.
 - **The 20 messages that should bring back nothing are not scored.** Every search always proposes something. Knowing when to stay quiet needs a cut-off, which belongs to the next step.
 - **The judge sees only what some search proposed.** It can compare searches. It cannot say how many true reminders all of them missed.
+- **Some "wrong" pairs in the judge check may be fair reminders** that the answer key does not know. That makes the check harder to pass, so it can void a sound trial.
 - **The judge is a model.** Its mistakes should fall on all searches alike, since it cannot see which one proposed what. That is an assumption.
 
 ## Acceptance checks

@@ -1,7 +1,8 @@
 """The test material: messages to search (docs) and new messages that may bring one back (probes).
 
 A doc is ``{id, at, text}``. A probe is ``{id, kind, at, text, gold, cluster, context}``. A probe
-only ever sees docs from before it (``visible``).
+only ever sees docs from more than six hours before it (``visible``): the conversation it sits in is
+already in front of Orion, and finding that again is not a reminder.
 """
 from __future__ import annotations
 
@@ -17,8 +18,11 @@ INVENTED = Path(__file__).with_name("invented_days.json")
 START = datetime(2031, 3, 1, 9, 0, tzinfo=timezone.utc)
 SEED = 20261225
 DAYS = 28
-# Real rows: the same source and prefix the lived-memory replay eval uses for Juniper's own messages.
+# Real rows to search and to ask with: the source and prefix the lived-memory replay eval uses for Juniper's
+# own messages, and at least 40 characters. The other rows of those sessions are exported for context only.
 REAL_WHERE = "source = 'hub_orion' and prompt not like 'Orion — %' and length(trim(prompt)) >= 40"
+CURRENT = timedelta(hours=6)      # recall's own idea of "this conversation" (lived_rewrite.CONTEXT_WINDOW)
+LONG_MESSAGE = 1500               # past this, live recall does not rewrite (REWRITE_MAX_MESSAGE_CHARS)
 REAL_PROBES = 300
 MAX_DOC_CHARS = 1200
 CONTEXT_TURNS = 3
@@ -54,34 +58,38 @@ def build_invented(seed: int = SEED) -> tuple[list[dict[str, Any]], list[dict[st
 
 
 def visible(docs: list[dict[str, Any]], probe: dict[str, Any]) -> list[dict[str, Any]]:
-    """Docs said strictly before the probe, never the probe itself."""
-    at = datetime.fromisoformat(probe["at"])
-    return [d for d in docs if datetime.fromisoformat(d["at"]) < at and d["id"] != probe["id"]]
+    """Docs from before the probe's own conversation. Never the probe, never the last six hours."""
+    cut = datetime.fromisoformat(probe["at"]) - CURRENT
+    return [d for d in docs if datetime.fromisoformat(d["at"]) < cut]
 
 
 def real_sql() -> str:
     """One read-only statement: one JSON object a line. Run through scripts/orion_sql_read.py's own door."""
     return ("select json_build_object('id', id, 'at', created_at, 'session', session_id, 'text', prompt, "
-            f"'reply', left(response, 300)) from chat_history_log where {REAL_WHERE} order by created_at, id")
+            f"'reply', left(response, 300), 'use', ({REAL_WHERE})) from chat_history_log "
+            "where length(trim(coalesce(prompt, ''))) > 0 and session_id in "
+            "(select session_id from chat_history_log where source = 'hub_orion') order by created_at, id")
 
 
 def real_from_rows(rows: list[dict[str, Any]], n_probes: int = REAL_PROBES,
                    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Every row is a doc; the newest ``n_probes`` are also probes, each clustered by its day."""
+    """Rows marked ``use`` are docs, and the newest ``n_probes`` of them are probes, each clustered by its day.
+    Every row can be context, as in live recall: the last three turns of the session within six hours."""
     clean = []
     for row in rows:
         at = datetime.fromisoformat(str(row["at"]))
         at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
         clean.append({**row, "id": str(row["id"]), "at": at.isoformat(), "text": " ".join(str(row["text"]).split())})
-    docs = [{"id": r["id"], "at": r["at"], "text": r["text"][:MAX_DOC_CHARS]} for r in clean]
+    used = [i for i, r in enumerate(clean) if r["use"]]
+    docs = [{"id": clean[i]["id"], "at": clean[i]["at"], "text": clean[i]["text"][:MAX_DOC_CHARS]} for i in used]
     probes = []
-    for i in range(max(1, len(clean) - n_probes), len(clean)):
+    for i in used[1:][-n_probes:]:
         row = clean[i]
         now = datetime.fromisoformat(row["at"])
-        near = [r for r in clean[max(0, i - 20):i]
-                if r.get("session") == row.get("session") and now - datetime.fromisoformat(r["at"]) <= timedelta(hours=6)]
+        near = [r for r in clean[:i] if r["session"] == row["session"] and r["text"] != row["text"]
+                and now - datetime.fromisoformat(r["at"]) <= CURRENT]
         probes.append({"id": row["id"], "kind": "real", "at": row["at"], "text": row["text"][:MAX_DOC_CHARS],
-                       "gold": [], "cluster": row["at"][:10],
+                       "gold": [], "cluster": row["at"][:10], "long": len(row["text"]) > LONG_MESSAGE,
                        "context": [{"user": r["text"][:300], "orion": str(r.get("reply") or "")}
                                    for r in near[-CONTEXT_TURNS:]]})
     return docs, probes

@@ -10,8 +10,9 @@ on:
       - "orion/memory/hunch/**"
       - "scripts/memorilla_hunch_trial.py"
       - "scripts/orion_sql_read.py"
-      - "services/orion-recall/app/lived_memory.py"
-      - "services/orion-recall/app/lived_rewrite.py"
+      - "orion/memory/lived_memory.py"
+      - "orion/evals/leased_llm.py"
+      - "services/orion-recall/app/lived_*.py"
       - ".github/workflows/memorilla-hunch-trial-tests.yml"
 
 permissions:

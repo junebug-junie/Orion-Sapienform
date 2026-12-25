@@ -895,6 +895,21 @@ def uniform_days(album: Dict[str, Dict[int, List[Crop]]], not_people: AbstractSe
     return out
 
 
+def uniform_kinds(days: Sequence[UniformDay]) -> Dict[str, dict]:
+    """name -> {"median", "days", "wears"} for everybody with enough album days, on any camera. ``wears``: True a
+    uniform, False street clothes, None between the two lines (nothing is claimed)."""
+    by: Dict[str, List[float]] = {}
+    for name, _stream, _day, v in days:
+        by.setdefault(name, []).append(v)
+    out = {}
+    for name, vs in sorted(by.items()):
+        if len(vs) >= UNIFORM_MIN_DAYS:
+            m = float(np.median(vs))
+            out[name] = {"median": round(m, 4), "days": len(vs),
+                         "wears": True if m > UNIFORM_WEARER_AT else False if m <= STREET_WEARER_AT else None}
+    return out
+
+
 def uniform_against(person: str, stream: str, read: Optional[float], days: Sequence[UniformDay]) -> Optional[str]:
     """Why this cluster's clothes speak against this person, or None.
 
@@ -905,11 +920,7 @@ def uniform_against(person: str, stream: str, read: Optional[float], days: Seque
     is never held against them. None whenever there is too little to compare."""
     if read is None or not stream:
         return None
-    by: Dict[str, List[float]] = {}
-    for name, _stream, _day, v in days:
-        by.setdefault(name, []).append(v)
-    medians = {n: float(np.median(v)) for n, v in by.items() if len(v) >= UNIFORM_MIN_DAYS}
-    wears = {n: m > UNIFORM_WEARER_AT for n, m in medians.items() if m > UNIFORM_WEARER_AT or m <= STREET_WEARER_AT}
+    wears = {n: k["wears"] for n, k in uniform_kinds(days).items() if k["wears"] is not None}
     me = person.strip().casefold()
     if me not in wears:
         return None

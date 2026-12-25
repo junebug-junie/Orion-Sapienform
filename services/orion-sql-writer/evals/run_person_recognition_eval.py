@@ -43,6 +43,12 @@ the veto struck, and how many guesses it turned from wrong to right or right
 to wrong. The gate needs 0 wrong accepts in BOTH arms, and the veto-on arm
 must not name the right person less often than the veto-off arm.
 
+Uniform veto (2026-12-24, docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md):
+``uniform_veto`` is the age-veto arm with the live uniform rule added. It holds the outcomes, each
+person's median reading and kind (so a drift shows before it changes the rule), the unnamed groups whose
+question it drops or weakens and why, and ``own_days_since``: how often the rule speaks against the
+right person on album days after it was tuned. Reported, not part of the gate. The clue veto is not applied.
+
 Self-check: each held-out group's scores are computed a second time by the plain rule.
 So is what every bar is made of (``BarCheck``). A difference over 1e-9 fails the gate
 (``scorer.self_check`` in the row names the groups and bars). Smaller ones are reported.
@@ -80,6 +86,11 @@ from app import vision_person_model as pm  # noqa: E402
 # never the result. A held-out cluster rarely removes this many of a crop's nearest.
 NEIGHBOURS = 32
 SELF_CHECK_TOLERANCE = 1e-9
+# The uniform rule was tuned on answers up to 2026-12-24. Its cost is judged on album days from here on: at
+# least this many, and at most this share of them held against the right person. (Answered cards cannot judge
+# it: a question the rule drops is never asked, so it is never answered.)
+UNIFORM_JUDGED_FROM = "2026-12-25"
+UNIFORM_MIN_OWN_DAYS, UNIFORM_MAX_OWN_COST = 50, 0.05
 
 
 def auc(pos: Sequence[float], neg: Sequence[float]) -> Optional[float]:
@@ -110,6 +121,20 @@ def _apart(a: Sequence[float], b: Sequence[float]) -> float:
     if len(a) != len(b):
         return math.inf
     return max((abs(x - y) for x, y in zip(sorted(a), sorted(b))), default=0.0)
+
+
+def uniform_own_days(days: Sequence[pm.UniformDay], since: str = UNIFORM_JUDGED_FROM,
+                     exempt_streams: AbstractSet[str] = frozenset()) -> dict:
+    """Album days from ``since`` on that the uniform rule would hold against the right person."""
+    mine = [d for d in days if d[2] >= since and d[1] not in exempt_streams]
+    against: Dict[str, int] = {}
+    for name, stream, _day, v in mine:
+        if pm.uniform_against(name, stream, v, days):
+            against[name] = against.get(name, 0) + 1
+    n, lost = len(mine), sum(against.values())
+    verdict = ("too few days" if n < UNIFORM_MIN_OWN_DAYS else
+               "ok" if lost / n <= UNIFORM_MAX_OWN_COST else "costs too much")
+    return {"since": since, "days": n, "held_against_right_person": lost, "by_person": against, "verdict": verdict}
 
 
 class BarCheck:
@@ -219,6 +244,18 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         return {c: b for c, b in pm.cluster_age_bands(cl).items()
                 if pm.cluster_stream(cl[c]) not in veto_exempt_streams}
 
+    # Uniform veto arm: every album group's days once, so a held-out album is a filter and not a new read.
+    uniform_by_group = {(p, cid): pm.uniform_days({p: {1: [c for c in pol.get(1, []) if c.cluster == cid]}}, not_people)
+                        for p, pol in album.items() for cid in {c.cluster for c in pol.get(1, [])}}
+    uniform_all = [d for ds in uniform_by_group.values() for d in ds]
+    uni_counts = dict(counts)
+    uni = {"held_against_right_guess": 0, "held_against_wrong_guess": 0, "dropped": 0, "weakened": 0}
+
+    def uniform_reads(cl: Dict[str, List[pm.Crop]]) -> Dict[str, float]:
+        reads = {c: pm.uniform_mean(cs) for c, cs in cl.items()
+                 if pm.cluster_stream(cs) not in veto_exempt_streams}
+        return {c: r for c, r in reads.items() if r is not None}
+
     def outcome_of(guess: List[dict], truth: str) -> str:
         if not guess:
             return "reject"
@@ -257,6 +294,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         if truth not in held:
             counts["no_album"] += 1
             on_counts["no_album"] += 1
+            uni_counts["no_album"] += 1
             per_cluster[cid] = {"truth": truth, "outcome": "no_album"}
             continue
         bars = pm.fit_all(held, cfg, street, face_street, not_people, scorer)
@@ -279,6 +317,21 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         if o_on == "unsure":
             on_counts["unsure_right_person"] += g_on[0]["person_label"] == truth
         on_counts[o_on] += 1
+        # Uniform veto on top of that, as live: same held-out album, bars and age bands.
+        held_days = [d for (p, c), ds in uniform_by_group.items() if c != cid
+                     for d in ds if not (p == truth and d[2] in days)]
+        why: Dict[str, Tuple[str, str]] = {}
+        g_uni = pm.attribute({cid: newest}, held, bars, {}, cfg, person_bands=person_bands, cluster_bands=cbands,
+                             uniforms=(uniform_reads({cid: newest}), held_days), uniform_trace=why,
+                             scorer=scorer) if g_on else g_on
+        o_uni = outcome_of(g_uni, truth)
+        if o_uni == "unsure":
+            uni_counts["unsure_right_person"] += g_uni[0]["person_label"] == truth
+        uni_counts[o_uni] += 1
+        if why:
+            uni["held_against_right_guess" if why[cid][0] == truth else "held_against_wrong_guess"] += 1
+            uni["weakened" if g_uni else "dropped"] += 1
+            per_cluster[cid]["uniform_veto"] = {"name": why[cid][0], "why": why[cid][1], "outcome": o_uni}
         veto["clusters_with_band"] += bool(cbands)
         if trace:
             veto["clusters_struck"] += 1
@@ -326,6 +379,15 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
                  "street_clusters_with_band": len(street_bands),
                  # acceptance check: the veto must not cost right top guesses overall
                  "unsure_right_not_lower": on_counts["unsure_right_person"] >= counts["unsure_right_person"]})
+    street_why: Dict[str, Tuple[str, str]] = {}
+    street_uni = pm.attribute(street, album, full_bars, {}, cfg, person_bands=person_bands,
+                              cluster_bands=street_bands, uniforms=(uniform_reads(street), uniform_all),
+                              uniform_trace=street_why, scorer=scorer)
+    standing = {g["individual_id"] for g in street_uni}
+    uni.update({"on": uni_counts, "people": pm.uniform_kinds(uniform_all),
+                "street": [{"individual_id": c, "name": n, "why": w, "effect": "weakened" if c in standing else "dropped"}
+                           for c, (n, w) in sorted(street_why.items())],
+                "own_days_since": uniform_own_days(uniform_all, exempt_streams=veto_exempt_streams)})
     return {
         "model_version": pm.MODEL_VERSION, "alpha": cfg.alpha, "top_k": cfg.top_k,
         "fallback_channel": cfg.fallback_channel, "people": len(album), "clusters": len(clusters),
@@ -338,7 +400,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         "separation": separation, "per_cluster": per_cluster,
         "street_accepts": sum(street_accepts.values()), "street_accepts_by_person": street_accepts,
         "street_unsure": sum(1 for g in street_guess if g["band"] == "unsure"),
-        "age_veto": veto,
+        "age_veto": veto, "uniform_veto": uni,
         "scorer": {**scorer.counts, "self_check": {**check, "max_difference": _finite(check["max_difference"]),
                                                    "bars": bar_check.report(), "ok": check_ok}},
         "gate_passed": (check_ok and counts["wrong_accept"] == 0 and on_counts["wrong_accept"] == 0

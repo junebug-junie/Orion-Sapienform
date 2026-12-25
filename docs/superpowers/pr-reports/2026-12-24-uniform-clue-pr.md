@@ -25,7 +25,8 @@ The design "Your clues as evidence in who-is-this guesses" (`docs/superpowers/sp
 ## What this does not do
 
 - It never names anybody, and it cannot tell one uniform from another. A delivery person can still be taken for the mail carrier.
-- It removes about 1 in 12 of the wrong questions. Most wrong questions stay.
+- It removes about 1 in 12 of the wrong questions Juniper has answered. Most wrong questions stay.
+- It is not free: it will also drop about 2 in 100 right questions.
 - It does nothing on the office camera, or where too few people are known.
 - It is not verified on the running system. It needs a deploy.
 
@@ -34,12 +35,21 @@ The design "Your clues as evidence in who-is-this guesses" (`docs/superpowers/sp
 - `orion/vision/uniform_read.py`: a stored body vector read against "work uniform" and "street clothes". Text vectors are committed, no model is loaded.
 - `vision_person_model.uniform_against`: compares a group with the album days of other people of the same kind on that camera.
 - A question is dropped. A "probably X" becomes a question.
+- The nightly check now reports the rule beside its own counts (`metrics.uniform_veto`): results with it on, each person's median, which unnamed groups it speaks against and why, and its cost on new album days.
 - `VISION_PERSON_UNIFORM_VETO_ENABLED=true`; false is the old behavior.
 - A replay with a strict pass mark, and the measured results in the design page.
 
 ## Outcome moved
 
 Replay on 404 answered cards (118 yes, 286 no): 23 dropped, all "no", 0 "yes" lost. By luck: 0.0003. The stroller and dog rule drops 0 of the same 404 today.
+The 404 are the answered "Is this X?" cards. "Are these the same person?" cards are not in it.
+
+| Dropped, all "no" | Every album day | Only days before the card |
+|---|---|---|
+| Asked about a uniform wearer, group in street clothes | 11 (10 about one person, 1 about another) | 11 (9 and 2) |
+| Asked about somebody in street clothes, group in a uniform | 12 (six people, 1 to 3 each) | 12 (six people, 1 to 4 each) |
+
+Second measure, harder: the nightly check guesses each of 372 groups Juniper named as if unnamed. The rule drops 14 guesses: 11 wrong and 3 right.
 
 ## Current architecture
 
@@ -55,12 +65,13 @@ Replay on 404 answered cards (118 yes, 286 no): 23 dropped, all "no", 0 "yes" lo
 - `services/orion-sql-writer/app/vision_person_model.py`: the rule and its place in the cycle
 - `services/orion-sql-writer/app/settings.py`, `app/vision_individuals_loop.py`, `.env_example`, `README.md`: the switch and docs
 - `services/orion-sql-writer/evals/run_uniform_veto_replay_eval.py` and its test: the replay
+- `services/orion-sql-writer/evals/run_person_recognition_eval.py`: the nightly check reports the rule
 - `docs/superpowers/specs/2026-11-24-walkway-clue-evidence-design.md`: results
 - Tests beside each
 
 ## Schema / bus / API changes
 
-- Added: log line `person_uniform_veto`; cycle counts `person_uniform_vetoes`, `person_uniform_veto_dropped`, `person_uniform_veto_error`
+- Added: log line `person_uniform_veto`; cycle counts `person_uniform_vetoes`, `person_uniform_veto_dropped`, `person_uniform_veto_error`; key `uniform_veto` in the `metrics` of a `vision_person_model_eval` row
 - Removed: none
 - Renamed: none
 - Behavior changed: some unsure guesses are not written, and some accepts become unsure
@@ -78,17 +89,20 @@ Replay on 404 answered cards (118 yes, 286 no): 23 dropped, all "no", 0 "yes" lo
 ## Tests run
 
 ```text
-tests/test_vision_person_model.py with a throwaway Postgres: 103 passed, 0 skipped
+tests/test_vision_person_model.py with a throwaway Postgres: 107 passed, 0 skipped
 orion/vision/tests/test_uniform_read.py, test_age_band.py, tests/test_no_personal_terms.py: 15 passed
 evals/test_uniform_veto_replay_eval.py: 2 passed
 Before the review fixes, 7 deliberate breaks of the rule: each turned at least one test red
+After Orion's review, 5 deliberate breaks of the nightly report: each turned a test red
 ```
 
 ## Evals run
 
 ```text
 PYTHONPATH=. python services/orion-sql-writer/evals/run_uniform_veto_replay_eval.py   (live database, read-only)  exit 0
-Rerun after Juniper's first sitting from feat/recognize-anyone, because her answers there join the albums this rule reads.
+PYTHONPATH=. python services/orion-sql-writer/evals/run_person_recognition_eval.py --live ...   (read-only, no --write)  exit 1
+  2 wrong accepts, the same with the rule off and on. This check already failed in the last nightly log, before this change.
+Rerun the replay after Juniper's first sitting from feat/recognize-anyone, because her answers there join the albums this rule reads.
 ```
 
 ## Docker/build/smoke checks
@@ -113,7 +127,11 @@ No service image was built. Cost on live data: 0.15 s to read and 0.7 s to decid
   - Fix: it uses `load_album`, and needs 10 drops, at most 2% of yes answers lost, and a result luck does not explain.
   - Evidence: `evals/test_uniform_veto_replay_eval.py`
 - Finding: the nightly check does not apply this rule.
-  - Not fixed: stated in the README. The rule cannot make a wrong name, so that check's pass mark is not weakened.
+  - Fix: after Orion's review it reports the rule beside its own counts. Its pass mark is unchanged.
+  - Evidence: `test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped`
+- Finding (Orion): the planned check on later answers could not work. A dropped question is never asked, so never answered.
+  - Fix: the nightly check counts how often the rule speaks against the right person on album days from 2026-12-25 on.
+  - Evidence: `test_the_rule_is_judged_on_album_days_after_it_was_tuned`
 
 ## Restart required
 
@@ -125,7 +143,11 @@ docker compose --env-file .env --env-file services/orion-sql-writer/.env -f serv
 
 - Severity: low
 - Concern: the rule was tuned on the same answers it was tested on, and most "no uniform" drops are about one person.
-- Mitigation: rerun with `--since 2026-12-25`. The switch turns it off.
+- Mitigation: the nightly row says "ok", "costs too much" or "too few days". The switch turns it off.
+- Concern: nothing alerts when that row says "costs too much". Somebody has to read it.
+- Concern: groups whose question was dropped are named less often, so the nightly cost may read a little low.
+- Concern: a dropped question leaves no row of its own at the moment it is dropped. The nightly row lists the groups once a day.
+- Concern: the album is 10 weeks old. No change of season has been tested.
 
 ## PR link
 

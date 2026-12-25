@@ -154,7 +154,13 @@ Read the same way as the age band: each stored SigLIP body vector against "a wor
 - **The rule was changed after seeing replays,** so expect live to be somewhat worse. A rough script without
   the final guards dropped 32 (31 "no", 1 "yes"). The first version of the shipped code asked for three other
   uniform wearers. Only two exist besides the person asked about, so that half never spoke. Now two are enough, and what is normal in a
-  person's own album is never held against them. The honest check is `--since 2026-12-25`, once there are 10 or more drops.
+  person's own album is never held against them.
+- **Held-out groups say it costs a little** (2026-12-25, nightly check with the rule on, 372 groups Juniper named, each guessed
+  as if unnamed): it drops 14 guesses, 11 wrong and 3 right. So it loses about 2 in 100 right questions, not 0.
+- **New answers cannot check it.** A question it drops is never asked. So the nightly check counts how often it speaks
+  against the right person on album days from 2026-12-25 on: 50 days or more, at most 5%.
+- **Other ways to build it give the same replay** (Orion's review): every reference person with 20 days on the camera drops 22 (19 with only
+  earlier days), a kind per camera 22 (23), only the last 60, 90 or 180 days 23. All drop only "no". The album is 10 weeks old, so no season is tested.
 - **A person near the line goes silent.** Above -0.02 is a uniform wearer, -0.03 or lower is not. One wearer reads -0.017, so
   without the gap a few odd days would have turned the rule around on them.
 - **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 35 for one

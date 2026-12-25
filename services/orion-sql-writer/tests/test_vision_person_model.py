@@ -1392,6 +1392,70 @@ def test_eval_scores_both_arms_in_one_pass() -> None:
                                 and v["unsure_right_not_lower"])
 
 
+def _eval_with_reads(monkeypatch, street_read: float):
+    """B wears a uniform (0.02), A, C and D do not (-0.05); every picture of the street reads ``street_read``."""
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from dataclasses import replace
+
+    import run_person_recognition_eval as ev
+
+    album = {n: {1: [replace(c, stream="walkway") for c in _person(n.lower(), i, 24, seed=i)]}
+             for i, n in enumerate("ABCD")}
+    street = {}                      # five strangers like nobody, and three who look like A
+    for c in [c for cs in _street(5).values() for c in cs] + _person("like-a", 0, 3, seed=50):
+        street.setdefault(c.cluster, []).append(replace(c, stream="walkway"))
+    whose = {c.crop_id: n for n, pol in album.items() for c in pol[1]}
+    monkeypatch.setattr(pm, "uniform_mean", lambda cs: {"B": 0.02, None: street_read}.get(
+        whose.get(list(cs)[0].crop_id), -0.05))
+    return ev, album, street
+
+
+def test_eval_reports_the_uniform_arm_the_kinds_and_who_was_dropped(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    m = ev.evaluate(album, CFG, street)
+    u = m["uniform_veto"]
+    assert set(u["on"]) == set(m["age_veto"]["on"]) and sum(
+        u["on"][k] for k in ("correct_accept", "wrong_accept", "unsure", "reject", "no_album")) == m["clusters"]
+    assert u["people"]["a"]["wears"] is False and u["people"]["b"]["wears"] is True
+    assert u["people"]["b"]["median"] == 0.02
+    # A uniform on the street speaks against everybody guessed there who does not wear one.
+    guesses = {g["individual_id"]: g["person_label"] for g in pm.attribute(
+        street, album, pm.fit_all(album, CFG, street, street, frozenset()), {}, CFG)}
+    assert {s["individual_id"] for s in u["street"]} == {c for c, n in guesses.items() if n != "B"} != set()
+    assert all(s["why"] == "in_uniform" and s["effect"] in ("dropped", "weakened") for s in u["street"])
+
+
+def test_eval_uniform_arm_is_silent_on_a_camera_with_a_prior(monkeypatch) -> None:
+    ev, album, street = _eval_with_reads(monkeypatch, 0.03)
+    u = ev.evaluate(album, CFG, street, veto_exempt_streams=frozenset({"walkway"}))["uniform_veto"]
+    assert u["street"] == [] and u["own_days_since"]["days"] == 0
+    assert u["held_against_right_guess"] == u["held_against_wrong_guess"] == 0
+
+
+def test_the_rule_is_judged_on_album_days_after_it_was_tuned() -> None:
+    sys.path.insert(0, str(SERVICE / "evals"))
+    from run_person_recognition_eval import uniform_own_days
+
+    old = [(n, "walkway", f"2026-11-{d:02d}", -0.05) for n in ("a", "b", "c") for d in range(1, 31)]
+    def new(k, v):
+        return [("a", "walkway", f"2027-01-{d % 28 + 1:02d}", v if d < k else -0.05) for d in range(50)]
+    assert uniform_own_days(old)["verdict"] == "too few days"          # nothing after the tuning
+    ok = uniform_own_days(old + new(0, 0.0))
+    assert (ok["days"], ok["held_against_right_person"], ok["verdict"]) == (50, 0, "ok")
+    # e has too few days for a bar of their own, and reads like a uniform on 4 of them: 4 of 69 is over 5%.
+    odd = [("e", "walkway", f"2027-01-{d + 1:02d}", 0.05 if d < 4 else -0.05) for d in range(19)]
+    bad = uniform_own_days(old + new(0, 0.0) + odd)
+    assert (bad["days"], bad["by_person"], bad["verdict"]) == (69, {"e": 4}, "costs too much")
+    # The same days on a camera with a prior are not judged: the rule never speaks there.
+    assert uniform_own_days(old + new(0, 0.0) + odd, exempt_streams=frozenset({"walkway"}))["days"] == 0
+
+
+def test_uniform_kinds_claims_nothing_between_the_lines() -> None:
+    days = [(n, "walkway", f"d{i}", v) for n, v in (("up", 0.0), ("mid", -0.025), ("down", -0.05)) for i in range(5)]
+    assert {n: k["wears"] for n, k in pm.uniform_kinds(days + [("few", "walkway", "d", 0.0)]).items()} == {
+        "up": True, "mid": None, "down": False}
+
+
 @needs_pg
 def test_write_attributions_age_veto_resets_and_clears_on_revoke(pg) -> None:
     import json as _json

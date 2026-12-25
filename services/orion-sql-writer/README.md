@@ -730,7 +730,11 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    and on a camera with a prior. The person's own days can only loosen the bar. Nothing new is stored: log
    `person_uniform_veto individual_id=.. name=.. why=..`, cycle stats `person_uniform_vetoes`,
    `person_uniform_veto_dropped`, `person_uniform_veto_error`. Replay: `evals/run_uniform_veto_replay_eval.py`.
-   The nightly `run_person_recognition_eval.py` applies neither the clue nor the uniform veto.
+   The nightly `run_person_recognition_eval.py` keeps its counts and gate without this rule, and reports the rule
+   beside them in `metrics.uniform_veto`: outcomes with it on (`on`), each person's median and kind (`people`, to see
+   somebody drift towards a line), the unnamed groups it speaks against and why (`street`), and its cost on album
+   days after it was tuned (`own_days_since`: "ok", "costs too much" or "too few days"). "costs too much" means turn
+   the switch off. Nothing alerts on it. The clue veto is still not applied there.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,
    `source_ref=<individual_id>|<name>`) about the strongest unsure guesses of

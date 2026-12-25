@@ -13,7 +13,8 @@ the live cycle does. Two ways of choosing what it may learn from:
 
 Gate, for BOTH ways: at least ``MIN_VETOED`` dropped, at most ``MAX_YES_COST`` of her "yes" answers lost, and
 dropping that many at random would lose so few "yes" answers with a chance under ``MAX_CHANCE``.
-The rule was tuned on answers up to 2026-12-24, so ``--since 2026-12-25`` is the honest check once there are some.
+The rule was tuned on these answers. Later answers cannot check it: once it is on, a question it drops is never
+asked. Its cost on new days is in the nightly ``run_person_recognition_eval.py`` (``uniform_veto.own_days_since``).
 
 READ ONLY. Names are printed to the terminal only.
 

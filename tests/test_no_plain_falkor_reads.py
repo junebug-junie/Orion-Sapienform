@@ -1,7 +1,7 @@
 """No new code may ask FalkorDB for a plain reply: a list in one can crash the server (issue #5896).
 
 Checks calls in Python that name ``GRAPH.QUERY`` or ``GRAPH.RO_QUERY`` as an argument. It does not see a command
-kept in a variable, a shell script, or the queries Orion types by hand.
+kept in a variable, a shell script, the queries Orion types by hand, or an allowed query that starts to return a list.
 """
 import ast
 from collections import Counter
@@ -19,9 +19,6 @@ ALLOWED = {
     "services/orion-graphiti-adapter/app/falkordb.py": (1, "a write that returns nothing"),
     "services/orion-mesh-guardian/app/service.py": (3, "counts and edge type names"),
     "scripts/analysis/check_resonance_current_answers.py": (1, "one string built in the query, no list in it"),
-    "scripts/analysis/eval_curiosity_register_judge.py": (1, "ids and text"),
-    "scripts/analysis/reflection_register_sources.py": (1, "ids and text"),
-    "scripts/analysis/score_curiosity_findings.py": (1, "ids and text"),
     "scripts/archive_self_atlas_graph.py": (2, "two counts"),
     "scripts/worldview_prior_unique_rule.py": (12, "ids, text and counts; its one short list is the two names of a rule"),
 }

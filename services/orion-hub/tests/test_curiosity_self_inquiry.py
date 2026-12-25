@@ -821,7 +821,9 @@ def test_evidence_is_read_element_wise_because_falkordb_stringifies_lists() -> N
     assert d.evidence == ["README.md#Project Overview: raised toward personhood", "dreams (18 rows, 2026-07-31->09-08)"]
 
 
-def test_evidence_falls_back_to_the_stringified_list_when_unwind_fails() -> None:
+@pytest.mark.parametrize("raw, kept", [(["a, b", "c"], ["a, b", "c"]), ("[a, b]", ["[a, b]"])])
+def test_evidence_falls_back_to_the_first_read_when_unwind_fails(raw, kept) -> None:
+    """The reader sends a real list; a run may still have written one string."""
     from orion.curiosity.self_inquiry import read_self_definition
     from orion.curiosity.worldview import WorldviewUnavailable
 
@@ -830,11 +832,11 @@ def test_evidence_falls_back_to_the_stringified_list_when_unwind_fails() -> None
             if "UNWIND s.evidence" in cypher:
                 raise WorldviewUnavailable("boom")
             if "(s:SelfDefinition) WHERE" in cypher:
-                return [{"run_id": RUN, "text": "I am", "evidence": "[a, b]", "revises": "", "written_at": 1}]
+                return [{"run_id": RUN, "text": "I am", "evidence": raw, "revises": "", "written_at": 1}]
             return []
 
     d = read_self_definition(_R(), RUN)
-    assert d is not None and d.evidence == ["[a, b]"], "still substantive: the citations are all there, in one string"
+    assert d is not None and d.evidence == kept
 
 
 def test_generate_uses_stashed_appraisal_for_self_inquiry_source() -> None:

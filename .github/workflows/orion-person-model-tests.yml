@@ -9,6 +9,7 @@ on:
   pull_request:
     paths:
       - "orion/person_model/**"
+      - "orion/graph/compact_reply.py"
       - "orion/schemas/person_model.py"
       - "orion/schemas/registry.py"
       - "config/person_model/**"
@@ -29,6 +30,7 @@ on:
     branches: [main]
     paths:
       - "orion/person_model/**"
+      - "orion/graph/compact_reply.py"
       - "orion/schemas/person_model.py"
       - "config/person_model/**"
       - "services/orion-harness-governor/Dockerfile"

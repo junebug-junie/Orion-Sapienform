@@ -9,7 +9,7 @@ lands past the end, on the reply beside it, and the whole server stops (issue #5
 dropped. This module is for a caller that holds a bare connection. `tests/test_no_plain_falkor_reads.py`
 stops a new plain read.
 
-Single values stay as the plain format sent them: a double is ``'1.5'`` and a boolean is ``'true'``,
+Single values stay as the plain format sent them (points and durations aside): a double is ``'1.5'`` and a boolean is ``'true'``,
 so a caller that moves here sees a change only in its lists and maps, which are now real ones.
 """
 
@@ -19,8 +19,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 # Value types on the wire, from FalkorDB's src/resultset/formatters/resultset_formatter.h.
+_NULL, _STRING, _INTEGER, _BOOLEAN, _DOUBLE = 1, 2, 3, 4, 5
 _ARRAY, _EDGE, _NODE, _PATH, _MAP = 6, 7, 8, 9, 10
-_POINT, _VECTOR, _DATETIME, _DATE, _TIME = 11, 12, 13, 14, 15
+_POINT, _VECTOR, _DATETIME, _DATE, _TIME, _DURATION = 11, 12, 13, 14, 15, 16
 _WHOLE_ENTITIES = {_EDGE: "an edge", _NODE: "a node", _PATH: "a path"}
 _EPOCH = datetime(1970, 1, 1)
 
@@ -48,8 +49,8 @@ def _value(cell: Any, column: str) -> Any:
     if kind in _WHOLE_ENTITIES:
         # Its labels and keys come as numbers that need more queries to name.
         raise ValueError(f"column {column} is {_WHOLE_ENTITIES[kind]}: return its properties by name instead")
-    if raw is None:
-        return None
+    if raw is None or kind in (_NULL, _STRING, _INTEGER, _BOOLEAN, _DOUBLE):
+        return raw
     if kind == _ARRAY:
         return [_value(item, column) for item in raw]
     if kind == _MAP:
@@ -61,7 +62,9 @@ def _value(cell: Any, column: str) -> Any:
     if kind in (_DATETIME, _DATE, _TIME):
         moment = _EPOCH + timedelta(seconds=int(raw))
         return (moment if kind == _DATETIME else moment.date() if kind == _DATE else moment.time()).isoformat()
-    return raw
+    if kind == _DURATION:
+        return f"PT{raw}S"  # plain says 'P1DT2H': the same length, other units
+    raise ValueError(f"column {column}: unknown FalkorDB value type {kind}")
 
 
 def compact_reply(columns: list[str], rows: list[list[Any]]) -> list[Any]:
@@ -71,15 +74,15 @@ def compact_reply(columns: list[str], rows: list[list[Any]]) -> list[Any]:
 
 def _encode(value: Any) -> list[Any]:
     if value is None:
-        return [1, None]
+        return [_NULL, None]
     if isinstance(value, bool):
-        return [4, "true" if value else "false"]
+        return [_BOOLEAN, "true" if value else "false"]
     if isinstance(value, int):
-        return [3, value]
+        return [_INTEGER, value]
     if isinstance(value, float):
-        return [5, f"{value:.15g}"]
+        return [_DOUBLE, f"{value:.15g}"]
     if isinstance(value, (list, tuple)):
         return [_ARRAY, [_encode(item) for item in value]]
     if isinstance(value, dict):
         return [_MAP, [part for key, item in value.items() for part in (key, _encode(item))]]
-    return [2, str(value)]
+    return [_STRING, str(value)]

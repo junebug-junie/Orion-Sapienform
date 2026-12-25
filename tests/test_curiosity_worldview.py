@@ -846,9 +846,7 @@ def test_one_run_is_not_a_thread() -> None:
 
 
 def test_several_priors_from_one_run_collapse_to_that_one_run() -> None:
-    """One row per (run, claim) because FalkorDB hands `collect()` back as a
-    flat STRING under decode_responses -- `'[claim one, claim two]'` -- and
-    claims contain commas, so there is nothing safe to split on."""
+    """The query returns one row per (run, claim), and claims contain commas."""
     from orion.curiosity.worldview import build_recent_runs
 
     rows = [

@@ -12,7 +12,8 @@ caller still delivers Orion's prose alongside that flag.
 
 EVIDENCE IS UNWOUND, NOT READ AS A LIST. When this was written the reader got a
 list property as one bracketed string, and entries contain commas, so it could
-not be split (see `self_inquiry.self_definition_evidence_cypher`). Checked live 2026-09-28 against this deployment: `toJSON` does not escape inner quotes or
+not be split (see `self_inquiry.self_definition_evidence_cypher`). Checked live
+2026-09-28 against this deployment: `toJSON` does not escape inner quotes or
 newlines and `reduce` errors on a string-valued property, while `UNWIND` yields
 one row per list entry and one row for a plain string. A bare UNWIND yields no
 rows for null or [], which would hide a newer evidence-less report behind an

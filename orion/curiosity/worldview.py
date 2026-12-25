@@ -121,6 +121,13 @@ def _as_float(value: Any) -> Optional[float]:
         return None
 
 
+def flat_text(value: Any) -> str:
+    """One line for a property that may hold a list: Orion writes this graph by hand."""
+    if isinstance(value, (list, tuple)):
+        value = "; ".join(str(item) for item in value if item)
+    return str(value or "").strip()
+
+
 def _as_int(value: Any, default: int = 0) -> int:
     try:
         return int(float(value)) if value is not None else default
@@ -977,7 +984,7 @@ def build_prior(row: dict[str, Any]) -> Optional[Prior]:
         confidence=_as_float(row.get("confidence")),
         status=str(row.get("status") or STATUS_OPEN).strip() or STATUS_OPEN,
         times_tested=_as_int(row.get("times_tested"), 0),
-        formed_from=str(row.get("formed_from") or "").strip(),
+        formed_from=flat_text(row.get("formed_from")),
         last_tested_at=str(row.get("last_tested_at") or "").strip(),
     )
 

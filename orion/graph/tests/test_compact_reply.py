@@ -41,6 +41,12 @@ def test_dates_read_as_the_plain_format_wrote_them():
     assert rows_from_reply(reply) == [{"at": "2026-12-25T01:02:03", "day": "2026-12-25", "hour": "01:02:03"}]
 
 
+def test_a_duration_reads_as_text_and_an_unknown_type_is_refused():
+    assert rows_from_reply([[[1, "d"]], [[[16, 93600]]], []]) == [{"d": "PT93600S"}]
+    with pytest.raises(ValueError, match="column d: unknown FalkorDB value type 99"):
+        rows_from_reply([[[1, "d"]], [[[99, 1]]], []])
+
+
 @pytest.mark.parametrize("reply", [None, [], ["only-stats"], "not a list", 7])
 def test_a_reply_with_no_rows_part_is_empty(reply):
     assert rows_from_reply(reply) == []

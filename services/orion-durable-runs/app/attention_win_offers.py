@@ -120,10 +120,11 @@ def want_id(win_id: str) -> str:
 class AttentionWinOffers:
     """``pool_getter``/``market_getter`` return the process's database pool and Market (or None)."""
 
-    def __init__(self, *, test_id: str, expects: Sequence[str], tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any],
+    def __init__(self, *, test_id: str, expects: Sequence[str], tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any], is_open: bool = True,
                  clock: Optional[Callable[[], datetime]] = None, draw: Callable[[], str] = wo.draw_arm) -> None:
         self._test_id, self._tick_sec = test_id, float(tick_sec)
         self._expects = set(expects)  # what Prime reads in this test (config/attention_win_test.json)
+        self._open = is_open  # False: closed by hand before it ended. No win is judged and no coin is flipped.
         self._not_ready = False
         self._pool, self._market = pool_getter, market_getter
         self._clock = clock or (lambda: datetime.now(timezone.utc))
@@ -143,7 +144,8 @@ class AttentionWinOffers:
     def health(self) -> dict[str, Any]:
         return {"enabled": True, "last_tick_at": self._last_tick.isoformat() if self._last_tick else None,
                 "wins_seen_today": self._seen_today, "errors": dict(self._errors),
-                "clock_started": self._shown in ("running", "over", "changed"), "stopped": self._shown in ("failed", "over", "changed"),
+                "clock_started": self._shown in ("running", "over", "changed"),
+                "stopped": self._shown in ("failed", "over", "changed", "closed"),
                 "prime_reads": dict(self._reads), "known_changes": list(self._known_changes)}
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -186,11 +188,13 @@ class AttentionWinOffers:
                     gaps.append((last_row, now))  # a silence still going on
                 state = wo.trial_state(started_at=proven_at, now=now, counted_at=[r["won_at"] for r in mine if r["counted"]],
                                        gaps=gaps, changed_at=changed_at)
+            if not self._open and state in ("proving", "running"):
+                state = "closed"
             # Orion can match the moment the last win ends the test to that win. So "over" is told only once its offer would have passed.
             last_counted = max((r["won_at"] for r in mine if r["counted"]), default=None)
             early = state == "over" and last_counted is not None and now <= last_counted + wo.OFFER_LIFE
             shown = "running" if early else state
-            if shown in ("failed", "over", "changed") and shown != self._shown:
+            if shown in ("failed", "over", "changed", "closed") and shown != self._shown:
                 logger.warning("attention_win_reader_stopped state=%s", shown)
             self._state, self._shown = state, shown
             self._not_ready = self._state == "proving" and not self._is_this_tests_prime(await rows(NEWEST_READS_SQL))

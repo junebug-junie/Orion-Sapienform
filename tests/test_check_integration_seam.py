@@ -254,10 +254,10 @@ def test_a_debt_or_an_act_that_leaves_the_list_is_shown_to_the_reviewer(real):
     assert seam.dropped_acts(inp) == []
     organs = inp.registry["organs"]
     organs["reverie"]["exempt_acts"] = organs["reverie"].pop("owed_acts")  # a debt declared void, with no code
-    organs["metacognition"]["acts"].remove("actions.daily_metacog")  # an act that never had a row, deleted
+    organs["play"]["acts"].remove("orion.watch_choice")  # an act that never had a row, deleted
     organs["camera"]["acts"].remove("vision.ask")
     organs["camera"]["retired_acts"] = {"vision.ask": {"last": date(2026, 12, 1), "why": "x"}}  # retired is not gone
-    assert seam.dropped_acts(inp) == ["act actions.daily_metacog (metacognition)", "owed_acts of reverie"]
+    assert seam.dropped_acts(inp) == ["act orion.watch_choice (play)", "owed_acts of reverie"]
     assert [e.split(":")[0] for e in seam.new_exemptions(inp)] == ["organs.camera.retired_acts.vision.ask", "organs.reverie.exempt_acts"]
 
 

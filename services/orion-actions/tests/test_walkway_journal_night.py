@@ -172,8 +172,8 @@ def test_the_daily_jobs_keep_their_own_policy(tmp_path) -> None:
     """The flat cap is opt-in: without a policy a transient failure is still retried hourly, uncapped."""
     gate = DailyAttemptGate(state_path=tmp_path / "a.json")
     for i in range(10):
-        assert gate.record_failure("daily_metacog_v1", "d", i * 3600.0, "RPC timeout") is None
-    assert gate.may_attempt("daily_metacog_v1", "d", 10 * 3600.0) == (True, "ok")
+        assert gate.record_failure("daily_pulse_v1", "d", i * 3600.0, "RPC timeout") is None
+    assert gate.may_attempt("daily_pulse_v1", "d", 10 * 3600.0) == (True, "ok")
 
 
 # --- #3385: a night that outlives local midnight --------------------------------------------------

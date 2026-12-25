@@ -73,6 +73,7 @@ from typing import Any, Literal, Optional, Sequence
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.prime.acts import settle_concern
+from orion.prime.found import found_line
 from orion.prime.slots import known_ids, queue, seat_promise
 from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_CONCERN_LEAD,
                                PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, WHO_WORDS, PrimeConcernV1, PrimeStateV1,
@@ -280,7 +281,8 @@ def signal_from_hop(hop: dict[str, Any]) -> Optional[TurnSignalV1]:
     indices, quotes, kept = _counted_promises(raw.get("reflection"))
     verdict = raw.get("compliance_verdict")
     return TurnSignalV1(correlation_id=corr[:200], stage="finalize", at=at,
-                        final_excerpt=str(raw.get("final_text") or "")[:FINAL_EXCERPT_CAP],
+                        # A take-on's reply says what it found at its end, which the first characters would miss.
+                        final_excerpt=(found_line(str(raw.get("final_text") or "")) or str(raw.get("final_text") or ""))[:FINAL_EXCERPT_CAP],
                         verdict=str(verdict)[:40] if verdict else None, promise_indices=indices,
                         promise_quotes=quotes, promises_kept=kept)
 

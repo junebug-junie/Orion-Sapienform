@@ -63,5 +63,6 @@ pytest services/<service_name>/evals -q   # if it has evals
 - A fresh worktree has no `.env`, so some tests fail there for that reason only.
 - A baseline expires when you rebase. Run it again.
 - Do not compare against a tree that someone is still editing.
+- A test writes to `tmp_path`, never into the checkout: a leftover file there can stop a whole deploy. In CI, `.github/actions/clean-checkout-check` fails the job. A new CI job that runs tests gets it from `setup-orion-python`.
 - A test must never reach the live database. Clear `DATABASE_URL` as well as setting your own.
 - In a service image with a mounted worktree, add `-e PYTHONDONTWRITEBYTECODE=1`, `-p no:cacheprovider` and `--user`. Otherwise root owns the leftovers.

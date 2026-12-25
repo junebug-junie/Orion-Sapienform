@@ -78,12 +78,14 @@ from .reverie_seeds import (
     LivedDoc,
     QuietGateInputs,
     absence_seeds,
+    agenda_thread_seeds,
     body_change_seeds,
     contradiction_seeds,
     far_memory_seed,
     is_near_duplicate,
     kinds_by_least_recent,
     lost_bet_seeds,
+    open_agenda_threads,
     quiet_gate,
     rehearse_seeds,
 )
@@ -1025,6 +1027,29 @@ async def contradiction_reader(spent: set[str]) -> list[ReverieSeedV1]:
     return contradiction_seeds(definition, cue.text or None, spent_refs=spent)
 
 
+async def agenda_thread_reader(bus: OrionBusAsync, spent: set[str]) -> list[ReverieSeedV1]:
+    """Prime's open agenda threads (mind design step 5). An agenda that is missing or cannot be parsed raises, and
+    pick_seed_lazily logs it: that is not the same as an agenda with nothing open."""
+    from orion.schemas.agenda import PRIME_AGENDA_KEY, PrimeAgendaV1
+
+    from .store import load_thread_words
+
+    raw = await bus.redis.get(PRIME_AGENDA_KEY)
+    if not raw:
+        raise LookupError("no agenda is stored")
+    threads = open_agenda_threads(PrimeAgendaV1.model_validate_json(raw))
+    refs = sorted({r for _, about in threads for r in about})
+    words = await asyncio.to_thread(load_thread_words, refs) if refs else {}
+    return agenda_thread_seeds(threads, words, spent_refs=spent)
+
+
+def seed_readers(bus: OrionBusAsync) -> dict[str, SeedReader]:
+    """With ORION_REVERIE_AGENDA_THREADS_ENABLED off, agenda_thread has no reader, so pick_seed_lazily steps over it."""
+    if not settings.reverie_agenda_threads_enabled:
+        return SEED_READERS
+    return {**SEED_READERS, "agenda_thread": lambda spent: agenda_thread_reader(bus, spent)}
+
+
 SEED_READERS: dict[str, SeedReader] = {
     "absence": absence_reader,
     "lost_bet": lost_bet_reader,
@@ -1052,7 +1077,7 @@ def live_deps(bus: OrionBusAsync) -> ReverieDeps:
         read_arousal=arousal,
         gate_rows=lambda: asyncio.to_thread(store.load_quiet_gate_rows, None),
         seed_state=lambda: asyncio.to_thread(store.load_reverie_seed_state, lapse),
-        seed_readers=SEED_READERS,
+        seed_readers=seed_readers(bus),
         open_texts=lambda: asyncio.to_thread(store.load_open_question_texts, lapse),
         now_cue=lambda corr, run_ref, refs: build_reverie_now_cue(corr, run_ref=run_ref, seed_refs=refs),
         ask=ask,

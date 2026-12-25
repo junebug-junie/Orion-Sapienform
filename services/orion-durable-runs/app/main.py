@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from orion.core.bus.async_service import OrionBusAsync
@@ -2234,10 +2234,16 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
 
 
-@app.post("/prime/look-answer")
+def _looks_are_on() -> None:
+    if not _settings.prime_look_enabled:
+        raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-durable-runs")
+
+
+@app.post("/prime/look-answer", dependencies=[Depends(_looks_are_on)])
 async def prime_look_answer(body: dict) -> dict:
     """What a camera answered when Prime asked it a question (``CameraAnswerV1``), kept as one experience of the camera organ: one row of
-    ``temporal_self_event``, kind camera_answer. Idempotent: the first write wins. A look that failed is never sent here."""
+    ``temporal_self_event``, kind camera_answer. Idempotent: the first write wins. A look that failed is never sent here.
+    404 while PRIME_LOOK_ENABLED is false."""
     from psycopg.errors import InsufficientPrivilege, UndefinedTable
     from pydantic import ValidationError
 

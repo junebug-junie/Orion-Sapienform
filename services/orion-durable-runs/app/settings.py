@@ -192,6 +192,9 @@ class Settings(BaseSettings):
     temporal_self_retention_days: int = Field(2, ge=1, le=30, alias="TEMPORAL_SELF_RETENTION_DAYS")
     # Orion's local day for the thread bucket; same key and default as cortex-exec and Hub.
     orion_situation_timezone: str = Field("America/Denver", alias="ORION_SITUATION_TIMEZONE")
+    # Prime can look (POST /prime/look-answer, app/camera_answers.py): false = the route answers 404 and nothing is stored. The same key is in
+    # orion-vision-council and orion-mind (turned on last).
+    prime_look_enabled: bool = Field(False, alias="PRIME_LOOK_ENABLED")
     # Off: arousal reads `unknown` (reason "disabled"), which every future reader treats as
     # "arousal unavailable" -> its pre-arousal behaviour.
     regulation_arousal_enabled: bool = Field(True, alias="ORION_REGULATION_AROUSAL_ENABLED")

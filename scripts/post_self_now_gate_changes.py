@@ -92,7 +92,7 @@ def comment_text(trial: dict[str, Any], said: Optional[set[str]], today: str) ->
     now = kinds_of(trial, before)
     if trial["met"]:
         head = ("the 14-day `self.now` trial has met its counts. The verdict can be written here. "
-                "Then take `choice_sitting` off `curiosity` in `HELD_FROM_READERS` (`orion/temporal_self/now.py`), or "
+                "Then take `choice_sitting` and `camera_answer` off `curiosity` in `HELD_FROM_READERS` (`orion/temporal_self/now.py`), or "
                 "curiosity keeps seeing only what it saw during the trial.")
     elif trial["problems"]:
         head = "the 14-day `self.now` trial has a problem."

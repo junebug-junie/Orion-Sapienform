@@ -181,7 +181,7 @@ def test_who_uses_table_lists_every_camera_kind_even_when_never_offered_and_leav
     assert not any(p["offered_to"] == "seeing" for p in pairs)  # the cameras are shown nothing
     seen = next(p for p in pairs if (p["made_by"], p["offered_to"]) == ("seeing", "prime"))
     assert {k: c["offered"] for k, c in seen["kinds"].items()} == {
-        "vision_percept": 700, "presence_transition": 0, "street_event": 0, "office_session": 0}
+        "vision_percept": 700, "presence_transition": 0, "street_event": 0, "office_session": 0, "camera_answer": 0}
 
 
 def test_who_uses_table_is_left_out_when_the_tables_are_missing():
@@ -191,7 +191,8 @@ def test_who_uses_table_is_left_out_when_the_tables_are_missing():
 
 def test_part_membership_is_the_published_one_and_every_member_is_registered():
     """The published counts used the lists in used_by_part.sql. If PARTS moves, later counts are not comparable: say so
-    where they are printed, then change this test."""
+    where they are printed, then change this test. ``camera_answer`` came later (2026-12-25, Prime can look). No row of it is
+    older than its switch, so the published window counts the same with it as without."""
     import re
 
     from orion.integration.coverage import PARTS
@@ -204,6 +205,8 @@ def test_part_membership_is_the_published_one_and_every_member_is_registered():
         member = "readers" if column == "s.reader_organ" else "kinds"
         names = {one} if one else {n.strip().strip("'") for n in many.split(",")}
         published.setdefault(part, {"readers": set(), "kinds": set()})[member] |= names
+    assert "camera_answer" not in sql
+    published["seeing"]["kinds"].add("camera_answer")
     assert published == {p: {m: set(v) for m, v in d.items()} for p, d in PARTS.items()}
     registry = load_organs()
     known = {k for organ in registry.organs for k in registry.kinds_of(organ)}

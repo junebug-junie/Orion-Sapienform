@@ -8,16 +8,20 @@ A thought that asks does not wait. The order of the steps is what keeps a look f
 3. The tick takes in what came back: it saves the end, closes the act, and gives a real answer to orion-durable-runs, which keeps it as an
    experience of the camera organ. The next thought is shown it first.
 
+Nothing of step 3 happens before the end is saved. A save that fails is tried again next tick, so what is stored, what the act says and what
+Prime is told can not differ after a restart. The loop is called for an answer when a thought can be shown it: once it is stored, or once it
+failed to store twice.
+
 After a restart the task is gone. The saved look then ends as ``unknown``, its act is closed, and it is never sent again. An answer that comes
-after its look has ended is dropped. With the switch off nothing here reads or writes anything; a look that was open then is closed by the
-act ledger at its horizon.
+after its look has ended is dropped. With the switch off nothing here reads or writes anything. A look that was open then is ended when the
+switch is on again, at the moment its time ran out. By then the act ledger has closed its act at the horizon, so the act is left alone.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional, Sequence
 from uuid import uuid4
 
@@ -46,7 +50,6 @@ class LookSide:
         self.looks: Optional[lk.PrimeLooksStateV1] = None       # None: not read yet, so nothing can be asked
         self._look_tasks: dict[str, asyncio.Task] = {}
         self._look_results: dict[str, tuple[PrimeLookResultV1, datetime]] = {}      # and when it came
-        self._look_opened: set[str] = set()                     # whose act this process opened
         self._look_shown: list[str] = []                        # in the frame of the thought under way
 
     def _look_on(self) -> bool:
@@ -81,6 +84,14 @@ class LookSide:
     async def _put_look(self, look: lk.PrimeLookV1) -> bool:
         self.looks = self.looks.put(look, self.clock())
         return await self._save_looks()
+
+    async def _put_look_or_nothing(self, look: lk.PrimeLookV1) -> bool:
+        """Saved, or as if it had not happened: for a step that others build on."""
+        before = self.looks
+        if await self._put_look(look):
+            return True
+        self.looks = before
+        return False
 
     # --- the prompt, the frame, the answer ------------------------------------------------------------------------------------------
     def _with_look(self, prompt: str) -> str:
@@ -142,13 +153,11 @@ class LookSide:
                            concern_id=lk.concern_of(move, held={c.concern_id for c in self.state.concerns}, added=added))
         if self.looks.get(look.look_id) is not None:
             return "this thought has asked for a look already"
-        before = self.looks
-        if not await self._put_look(look):
-            self.looks = before
+        if not await self._put_look_or_nothing(look):
             return "the look could not be written down, so it was not asked"
         act = self._look_act(look)
         if await self._open(act, lk.COMPONENT):
-            self._look_opened.add(look.look_id)
+            await self._put_look(look.model_copy(update={"act_opened": True}))
         self._look_tasks[look.look_id] = asyncio.create_task(self._look_run(look, act.act_id), name=f"prime-look-{look.look_id}")
         if self._evidence_clock_on() and look.concern_id:
             self.state = touch_concern(self.state, look.concern_id, now)
@@ -189,38 +198,51 @@ class LookSide:
 
     async def _look_take_in(self, now: datetime) -> None:
         for look in [k for k in self.looks.looks if k.open]:
-            (result, came), task = self._look_results.pop(look.look_id, (None, now)), self._look_tasks.get(look.look_id)
+            (result, came), task = self._look_results.get(look.look_id, (None, now)), self._look_tasks.get(look.look_id)
+            time_up = look.asked_at + timedelta(seconds=self._look_timeout())
             if result is None and (task is None or task.done()):
-                result = lk.unknown(look.look_id, "orion-mind stopped waiting before an answer came (a restart)")
-            elif result is None and (now - look.asked_at).total_seconds() > self._look_timeout() + GRACE_SEC:
+                result = lk.unknown(look.look_id, "orion-mind was restarted, or looks were switched off, before an answer came")
+                came = min(now, time_up)
+            elif result is None and (now - time_up).total_seconds() > GRACE_SEC:
                 task.cancel()
-                result = lk.unknown(look.look_id, "nothing came back in time")
+                result, came = lk.unknown(look.look_id, "nothing came back in time"), time_up
             if result is not None:
-                await self._look_end(lk.ended(look, result, came), now)
-        for look_id in list(self._look_results):        # it came after its look had ended
+                self._look_results[look.look_id] = (result, came)       # kept until its end is saved
+                if await self._look_end(lk.ended(look, result, came), now):
+                    self._look_results.pop(look.look_id)
+        for look_id in set(self._look_results) - {k.look_id for k in self.looks.looks if k.open}:       # it came after its look had ended
             self._look_results.pop(look_id)
             logger.warning("prime_look_late look=%s (dropped)", look_id)
         self._look_tasks = {i: t for i, t in self._look_tasks.items() if not t.done()}
         for look in [k for k in self.looks.looks if not k.open and not k.act_closed]:
-            await self._look_close(look)
-        for look in [k for k in self.looks.looks if lk.store_due(k, now)]:
-            await self._look_store(look)
-
-    async def _look_end(self, look: lk.PrimeLookV1, now: datetime) -> None:
-        await self._put_look(look)
-        logger.info("prime_look_ended look=%s camera=%s status=%s", look.look_id, look.camera, look.status)
-        if look.status in lk.REAL_ANSWERS:
-            # Something to think about: it may start the next thought, like an answered question to curiosity.
+            await self._look_close(look, now)
+        due = next((k for k in self.looks.looks if lk.store_due(k, now)), None)     # one a tick: each may wait LOOK_STORE_TIMEOUT_SEC
+        if due is not None:
+            await self._look_store(due)
+        for look in [k for k in lk.unread(self.looks, now) if k.status in lk.REAL_ANSWERS and not k.told]:
+            # Something to think about: it may start the next thought, like an answered question to curiosity. Not before a thought can see it.
             self.state = note_outcome(self.state, lk.came_back(look), code="act_settled", ref=f"act:{self._look_act(look).act_id}", at=now)
-        else:
-            self._tell(f"my question to the {look.camera} camera got no answer ({str(look.status).replace('_', ' ')})")
+            await self._put_look(look.model_copy(update={"told": True}))
 
-    async def _look_close(self, look: lk.PrimeLookV1) -> None:
+    async def _look_end(self, look: lk.PrimeLookV1, now: datetime) -> bool:
+        """False: its end could not be saved, so nothing is said, stored or closed yet."""
+        if not await self._put_look_or_nothing(look):
+            return False
+        logger.info("prime_look_ended look=%s camera=%s status=%s", look.look_id, look.camera, look.status)
+        if look.status not in lk.REAL_ANSWERS and now - look.ended_at < lk.SHOWN_FOR:
+            self._tell(f"my question to the {look.camera} camera got no answer ({str(look.status).replace('_', ' ')})")
+        return True
+
+    async def _look_close(self, look: lk.PrimeLookV1, now: datetime) -> None:
+        if (now - look.asked_at).total_seconds() >= self._look_timeout() + HORIZON_EXTRA_SEC:
+            await self._put_look(look.model_copy(update={"act_closed": True}))      # the ledger closed it at its horizon
+            return
         act = self._look_act(look)
-        if look.look_id not in self._look_opened:       # an earlier process may have stopped before the open; the ledger keeps the first
+        if not look.act_opened:         # an earlier process may have stopped before the open; the ledger keeps the first
             if not await self._open(act, lk.COMPONENT, at=look.asked_at):
                 return
-            self._look_opened.add(look.look_id)
+            look = look.model_copy(update={"act_opened": True})
+            await self._put_look(look)
         # A look that got no answer is not a wrong guess about the room: ``ran`` false, so the miss does not count as a surprise (#4125).
         closed = act_closed_event(act, produced=look.status == "answered", ran=None if look.status in lk.REAL_ANSWERS else False,
                                   source_service=self.identity.source_service, source_component=lk.COMPONENT, note=lk.close_note(look), at=look.ended_at)
@@ -229,11 +251,13 @@ class LookSide:
 
     async def _look_store(self, look: lk.PrimeLookV1) -> None:
         look = look.model_copy(update={"store_tries": look.store_tries + 1})        # counted first: one that can not be built must not come back for ever
-        await self._put_look(look)
+        if not await self._put_look_or_nothing(look):
+            return
         answer = lk.experience_of(look)
         if answer is None:
             return
-        data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{ANSWER_PATH}", answer.model_dump(mode="json"))
+        data, err = await self._post(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{ANSWER_PATH}", answer.model_dump(mode="json"),
+                                     send=self._post_look)
         stored = isinstance(data, dict) and data.get("event_id") == look.event_id
         if not stored:
             logger.warning("prime_look_unstored look=%s try=%d err=%s", look.look_id, look.store_tries, err or "not an answer about this look")

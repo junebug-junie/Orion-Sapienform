@@ -7,12 +7,13 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from app import prime_look_side as side
+from app.prime_loop import PrimeRuntime
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.prime import look as lk
 from orion.prime import look_verb as lv
@@ -32,7 +33,7 @@ class CameraBus(Bus):
 
     def __init__(self, says=None):
         super().__init__()
-        self.sent, self.timeouts, self.hold = [], [], threading.Event()
+        self.sent, self.timeouts, self.listener, self.hold = [], [], [], threading.Event()
         self.hold.set()
         self.says = says or (lambda ask: {"look_id": ask["look_id"], "status": "answered", "answer": "A red box stands on the shelf.",
                                           "picture_at": T0.isoformat()})
@@ -48,6 +49,7 @@ class CameraBus(Bus):
             return await super().rpc_request(channel, envelope, reply_channel=reply_channel, timeout_sec=timeout_sec)
         self.sent.append(envelope)
         self.timeouts.append(timeout_sec)
+        self.listener.append(require_listener)
 
         def post(url, body, timeout):
             assert self.hold.wait(5)
@@ -124,6 +126,26 @@ class Mind:
         return [(k, a) for k, a in self.bus.acts() if a["verb"] == "look"]
 
     @property
+    def act_times(self):
+        """[(opened or closed, when it says it happened)]"""
+        return [(e.payload["event_kind"], datetime.fromisoformat(e.payload["observed_at"].replace("Z", "+00:00"))) for c, e in self.bus.published
+                if c == "orion:grammar:event" and e.payload["act"]["verb"] == "look"]
+
+    @property
+    def came_back(self):
+        return [c for c in self.rt.state.pending_changes if "camera came back" in c.text]
+
+    def redis_down(self, down=True):
+        """Only the record of the looks can not be saved."""
+        plain = type(self.bus.redis).set.__get__(self.bus.redis)
+
+        async def full(key, value, *a, **kw):
+            if key == lk.STATE_KEY:
+                raise ConnectionError("read only")
+            return await plain(key, value, *a, **kw)
+        self.bus.redis.set = full if down else plain
+
+    @property
     def thought_note(self):
         return [a["outcome"]["note"] for k, a in self.bus.acts() if k == "act_closed" and a["verb"] == "infer"][-1]
 
@@ -159,7 +181,7 @@ def test_a_thought_asks_goes_on_and_the_next_one_reads_the_answer_first_and_can_
     m.tick()
     # The thought is over and the look is under way: saved, its act open, sent once.
     [k] = m.looks
-    assert k.open and len(m.bus.sent) == 1 and m.bus.timeouts == [90.0] and [x for x, _ in m.acts] == ["act_opened"]
+    assert k.open and len(m.bus.sent) == 1 and m.bus.timeouts == [90.0] and m.bus.listener == [True] and [x for x, _ in m.acts] == ["act_opened"]
     assert "move look office: 'Is there a red box on the shelf?'" in m.thought_note and not m.answers
     m.bus.hold.set()
     m.settle()
@@ -197,9 +219,12 @@ def test_the_experience_is_asked_for_by_id_and_a_now_without_it_still_shows_the_
 def test_the_thought_that_asked_may_name_a_concern_it_is_for(mind):
     m = mind(answer={**ASKS, "move": {**LOOK, "concern_id": "c1"}})
     m.rt.state = PrimeStateV1(concerns=[PrimeConcernV1(concern_id="c1", text="the shelf", opened_at=T0, last_evidence_at=T0)])
+    m.rt.s.PRIME_CONCERN_EVIDENCE_CLOCK_ENABLED = True
+    m.rt.clock_box["now"] += timedelta(hours=1)
     m.tick()
     [k] = m.looks
     assert k.concern_id == "c1" and m.acts[0][1]["goal_ref"] == "prime_concern:c1"
+    assert m.rt.state.concerns[0].last_evidence_at == T0 + timedelta(hours=1)       # a question sent about it renews it
 
 
 # --- off --------------------------------------------------------------------------------------------------------------------------------
@@ -323,10 +348,12 @@ def test_an_answer_that_comes_after_its_look_ended_is_dropped(mind):
     m = mind()
     m.bus.hold.clear()
     m.tick()
+    [task] = m.rt._look_tasks.values()
     m.tick(125)                 # past the timeout and the grace: given up on
+    m.loop.run_until_complete(asyncio.wait([task], timeout=5))
     [k] = m.looks
-    assert k.status == "unknown" and k.act_closed
-    m.rt._look_results[k.look_id] = lk.PrimeLookResultV1(look_id=k.look_id, status="answered", answer="Late.", picture_at=T0)
+    assert k.status == "unknown" and k.act_closed and k.ended_at == T0 + timedelta(seconds=90) and task.cancelled()
+    m.rt._look_results[k.look_id] = (lk.PrimeLookResultV1(look_id=k.look_id, status="answered", answer="Late.", picture_at=T0), T0)
     m.tick(20)
     assert m.looks[0].status == "unknown" and not m.answers and "Late." not in m.think_again() and not m.rt._look_results
     assert [x for x, _ in m.acts] == ["act_opened", "act_closed"]
@@ -342,8 +369,104 @@ def test_a_restart_while_a_look_is_out_ends_it_and_never_asks_again(mind):
     second.tick(30)
     [k] = second.looks
     assert k.status == "unknown" and "restart" in k.reason and k.act_closed and not second.bus.sent
-    # Its act is opened again under the same id, in case the first process stopped before it could, and then closed.
-    assert [(x, a["act_id"]) for x, a in second.acts] == [("act_opened", first.acts[0][1]["act_id"]), ("act_closed", first.acts[0][1]["act_id"])]
+    # The first process opened its act, so it is only closed here.
+    assert [(x, a["act_id"]) for x, a in second.acts] == [("act_closed", first.acts[0][1]["act_id"])]
+    assert second.act_times == [("act_closed", T0 + timedelta(seconds=30))]
+
+
+def test_an_act_the_first_process_could_not_open_is_opened_after_a_restart_at_the_time_it_was_asked(mind):
+    first = mind()
+    first.bus.hold.clear()
+    first.bus.broken_acts = True
+    first.tick()
+    assert first.looks[0].open and not first.looks[0].act_opened
+    second = mind(answer=IDLE)
+    second.bus.redis = first.bus.redis
+    second.tick(30)
+    assert second.act_times == [("act_opened", T0), ("act_closed", T0 + timedelta(seconds=30))]
+
+
+def test_switched_off_during_a_look_and_on_again_days_later(mind):
+    first = mind()
+    first.bus.hold.clear()
+    first.tick()
+    second = mind(answer=IDLE)
+    second.bus.redis = first.bus.redis
+    second.tick(3 * 86400)
+    [k] = second.looks
+    assert k.status == "unknown" and k.ended_at == T0 + timedelta(seconds=90) and "switched off" in k.reason and k.act_closed
+    assert not second.acts and not any("camera got no answer" in x for x in second.rt.state.recent_outcomes)   # the ledger closed it; no news
+    assert "Is there a red box" not in second.think_again()
+    assert second.rt.looks is not None and lk.refusal(second.rt.looks, second.rt.clock(), limit=6) is None      # and the next one can be asked
+
+
+def test_an_end_that_can_not_be_saved_is_not_told_stored_or_closed_until_it_is(mind):
+    m = mind()
+    m.tick()
+    m.settle()
+    m.redis_down()
+    m.tick(20)
+    assert m.looks[0].open and not m.answers and not m.came_back and [x for x, _ in m.acts] == ["act_opened"]
+    # A restart now knows of no answer, and nothing anywhere says there was one.
+    other = mind(answer=IDLE)
+    other.bus.redis.kv.update(m.bus.redis.kv)
+    other.tick(40)
+    assert other.looks[0].status == "unknown" and not other.answers
+    m.redis_down(False)
+    m.tick(20)
+    [k] = m.looks
+    assert k.status == "answered" and k.stored and k.act_closed and len(m.came_back) == 1 and k.ended_at == T0
+
+
+def test_a_try_to_store_that_can_not_be_counted_is_not_made(mind):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    m.tick(20)
+    m.redis_down()
+    m.tick(60)
+    m.tick(20)
+    assert len(m.answers) == 1
+    m.redis_down(False)
+    m.stores = True
+    m.tick(20)
+    assert len(m.answers) == 2 and m.looks[0].stored
+
+
+def test_an_answer_calls_the_loop_when_a_thought_can_be_shown_it_and_only_once(mind):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    m.tick(20)
+    assert not m.came_back              # not stored, so no thought would be shown it
+    m.tick(60)                          # the second try failed too: shown without an id
+    assert len(m.came_back) == 1 and lk.unread(m.rt.looks, m.rt.clock())
+    m.rt.state = m.rt.state.model_copy(update={"pending_changes": []})
+    m.tick(20)
+    m.tick(300)
+    assert not m.came_back
+
+
+def test_an_answer_the_other_side_does_not_take_is_offered_five_times_and_no_more(mind):
+    """orion-durable-runs answers 404 while its switch is off."""
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    for _ in range(12):
+        m.tick(3600)
+    first = [a for a in m.answers if a["look_id"] == m.answers[0]["look_id"]]
+    assert len(first) == len(lk.STORE_AFTER_SEC) == 5
+
+
+def test_storing_waits_seconds_and_not_the_time_an_order_may_take(mind):
+    real = PrimeRuntime(settings=runtime(answer=None).s, bus=None, llm=None)
+    assert real._post_look.func.__name__ == "_post_json" and real._post_look.keywords == {"timeout": 4.0}
+    m, used = mind(), []
+    m.rt._post_look = lambda url, body: used.append(url) or {"event_id": lk.EVENT_PREFIX + body["look_id"]}
+    m.tick()
+    m.settle()
+    m.tick(20)
+    assert [u.endswith(ANSWER_PATH) for u in used] == [True] and not m.answers and m.looks[0].stored
 
 
 def test_an_act_that_could_not_be_closed_is_tried_again(mind):
@@ -390,6 +513,8 @@ def test_a_thought_that_is_thrown_away_leaves_the_answer_for_the_next(mind, cut_
     m.tick()
     m.settle()
     m.tick(20)
+    assert len(m.came_back) == 1
+    m.rt.state = m.rt.state.model_copy(update={"pending_changes": []})
     if cut_short == "juniper":
         turn = m.rt.turns.turn()
         m.rt.llm.on_call = turn.__enter__
@@ -401,6 +526,7 @@ def test_a_thought_that_is_thrown_away_leaves_the_answer_for_the_next(mind, cut_
         m.think_again({"foo": 1, "move": 5})
         assert "failed" in m.thought_note
     assert "A red box stands on the shelf." in m.rt.llm.calls[-1]["user_prompt"] and m.looks[0].read_at is None
+    assert not m.came_back              # still unread, but the loop was called for it once and is not called again
     assert "A red box stands on the shelf." in m.think_again() and m.looks[0].read_at is not None
 
 
@@ -438,6 +564,7 @@ def test_the_time_of_the_answer_is_when_it_came_not_when_the_loop_got_to_it(mind
     m.settle()
     m.tick(45)                          # the loop was busy for 45 seconds
     assert m.looks[0].ended_at == T0 and m.answers[0]["answered_at"].startswith("2026-10-30T12:00:00")
+    assert m.act_times[:2] == [("act_opened", T0), ("act_closed", T0)]
 
 
 def test_an_answer_that_could_not_be_stored_at_first_waits_for_one_more_try(mind):

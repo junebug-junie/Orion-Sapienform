@@ -259,13 +259,14 @@ GROUP BY s.reader_organ
 # A part is a group of organs. This is the only list of who is in which part: the SQL below and the printed table are both
 # built from it. ``readers`` are experience_shown.reader_organ values, ``kinds`` are temporal_self_event.source_kind values.
 # Seeing has no readers: the cameras are shown nothing. The definitions are the ones the published counts used
-# (docs/superpowers/evidence/2026-12-24-integration-pairs-probe/used_by_part.sql).
+# (docs/superpowers/evidence/2026-12-24-integration-pairs-probe/used_by_part.sql), and one kind that came after them: camera_answer, what a
+# camera answered when Prime asked. It had no rows in the published window, so those nine counts stay as they are.
 PARTS: dict[str, dict[str, tuple[str, ...]]] = {
     "prime": {"readers": ("prime", "prime_catchup"), "kinds": ("prime_thought",)},
     "inquiry": {"readers": ("curiosity", "reading"), "kinds": ("curiosity_run", "reading_turn")},
     "imagining": {"readers": ("reverie", "painting", "dream"),
                   "kinds": ("reverie_question", "visual_run", "dream_cycle", "dream_day", "dream_hypothesis")},
-    "seeing": {"readers": (), "kinds": ("vision_percept", "presence_transition", "street_event", "office_session")},
+    "seeing": {"readers": (), "kinds": ("vision_percept", "presence_transition", "street_event", "office_session", "camera_answer")},
 }
 # Under this many offers no rate is given: a handful of uses either way would swing it.
 WHO_USES_MIN_OFFERS = 200

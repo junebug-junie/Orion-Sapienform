@@ -48,6 +48,23 @@ def test_a_bad_answer_is_refused_and_no_database_is_said(monkeypatch):
         assert refused.value.status_code == 422 and "red box" not in str(refused.value.detail)
 
 
+def test_nothing_is_taken_while_the_switch_is_off(monkeypatch):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/none")
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.settings import Settings
+    from orion.schemas.prime_look import ANSWER_PATH
+
+    assert Settings.model_fields["prime_look_enabled"].default is False
+    monkeypatch.setattr(main, "_checkpointer_cm", None, raising=False)
+    client, body = TestClient(main.app), ANSWER.model_dump(mode="json")     # no ``with``: the service itself does not start
+    monkeypatch.setattr(main._settings, "prime_look_enabled", False)
+    assert client.post(ANSWER_PATH, json=body).status_code == 404
+    monkeypatch.setattr(main._settings, "prime_look_enabled", True)
+    assert client.post(ANSWER_PATH, json=body).status_code == 503           # taken, and there is no database here
+
+
 @pytest.mark.skipif(not os.getenv("ORION_ADMISSION_TEST_DSN"), reason="isolated ORION_ADMISSION_TEST_DSN required")
 def test_it_is_stored_once_and_read_back_by_its_own_query():
     from app.temporal_self_sources import SourceReader

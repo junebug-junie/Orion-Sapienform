@@ -157,6 +157,9 @@ def test_the_model_is_told_not_to_say_who_and_not_to_guess():
     ("ANSWER: A red box stands on the shelf.", "stop", "answered"), ("ANSWER: No.", "stop", "answered"), ("answer: None", "stop", "answered"),
     ("ANSWER: 0", None, "answered"), ("**ANSWER:** two", "stop", "answered"), ("<think>hm</think>ANSWER: Two boxes.", "stop", "answered"),
     ("ANSWER: Error: is written on the screen in red.", "stop", "answered"), ("ANSWER: I can not tell the two mugs apart, but there are two.", "stop", "answered"),
+    ("ANSWER: I cannot tell from this picture.", "stop", "cannot_tell"), ("ANSWER: Can not tell, it is too dark.", "stop", "cannot_tell"),
+    ("ANSWER: Cannot tell", "stop", "cannot_tell"), ("ANSWER: I cannot tell.", "stop", "cannot_tell"),
+    ("ANSWER: It is not clear from this picture.", "stop", "answered"),       # the known limit: no list of ways to say it
     ("CANNOT TELL: the shelf is outside the picture.", "stop", "cannot_tell"), ("**Can not tell:** too dark", "stop", "cannot_tell"),
     ("CANNOT TELL", "stop", "cannot_tell"), ("ANSWER: CANNOT TELL: too dark", "stop", "cannot_tell"),
     ("", "stop", "failed"), (None, "stop", "failed"), ("  \n", "stop", "failed"), ("...", "stop", "failed"), ("<think>hm", "stop", "failed"),
@@ -343,6 +346,50 @@ def test_the_live_eval_keeps_what_was_seen_out_of_the_repo_and_off_a_busy_pool()
     assert ev.main(["--live", "--bus", "redis://127.0.0.1:1/0", "--percepts-from-here", "http://x", "--out", str(ev.ROOT / "tmp")]) == 2
     assert ev._not_quiet({"shed": {"blocked": {}}, "queue_depth": {"chat": 0, "agent": 2}}) and ev._not_quiet(None)
     assert len(ev.QUESTIONS) == 8 and not [q for q in ev.QUESTIONS if "who" in q.lower() or "person" in q.lower()]
+
+
+@pytest.mark.parametrize("lease, says", [
+    ({"role": "chat", "status": "granted"}, "the chat model is in use (1)"), ({"role": "chat", "status": "queued"}, None),
+    ({"role": "agent", "status": "granted"}, None)])
+def test_the_live_eval_sees_who_is_using_the_chat_card(monkeypatch, capsys, tmp_path, lease, says):
+    """The real read of the pool's state, on a pool that leaves the leases out unless it is asked for them, as the real one does."""
+    pytest.importorskip("loguru")
+    from orion.core.bus import async_service
+    from orion.prime.evals import run_look_eval as ev
+    asked = []
+
+    class Bus:
+        codec = SimpleNamespace(decode=lambda data: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=data)))
+
+        def __init__(self, **_):
+            pass
+
+        async def connect(self):
+            pass
+
+        close = connect
+
+        async def rpc_request(self, channel, envelope, **_):
+            asked.append(dict(envelope.payload))
+            leases = [lease] if envelope.payload.get("include_leases", True) else []
+            return {"data": {"shed": {"blocked": {}}, "queue_depth": {"chat": 0}, "leases": leases}}
+
+    class Looker:
+        def __init__(self, *_, **__):
+            pass
+
+        async def answer(self, _bus, ask):
+            return PrimeLookResultV1(look_id=ask.look_id, status="cannot_tell", answer="made up", picture_at=T0)
+    monkeypatch.setattr(async_service, "OrionBusAsync", Bus)
+    monkeypatch.setattr(ev, "_council", lambda: (SimpleNamespace(upload_frame_bytes=None), SimpleNamespace(PrimeLooker=Looker)))
+    code = ev.main(["--live", "--bus", "redis://none", "--percepts-from-here", "http://x", "--out", str(tmp_path), "--questions", "1"])
+    out = capsys.readouterr().out
+    assert len(asked) == 1 and asked[0].get("include_leases", True) is True
+    assert (code, f"stopped before question 1: {says}" in out) == ((3, True) if says else (0, False))
+
+
+def test_no_camera_is_described_by_a_person():
+    assert "Juniper" not in lk.move_prompt(6) and set(lk.ABOUT) == set(lk.CAMERAS)
 
 
 def test_a_stored_answer_can_not_be_blank():

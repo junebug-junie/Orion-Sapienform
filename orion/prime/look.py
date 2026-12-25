@@ -40,10 +40,11 @@ SOURCE_TABLE = "prime_look"
 # The cameras Prime can ask, by the word it uses -> the stream its pictures are saved under. Only cameras whose pictures reach the folder
 # orion-vision-council reads. The doorbell and the laptop save none there (none on 2026-12-25), so the prompt says they can not be asked.
 CAMERAS: dict[str, str] = {"office": "cam0", "walkway": "walkway"}
-ABOUT = {"office": "the room Juniper works in", "walkway": "the path outside the house"}
+ABOUT = {"office": "the office in the house", "walkway": "the path outside the house"}
 NOT_ASKED = "the doorbell and the laptop"
 
 MAX_PICTURE_AGE_SEC = 30.0      # both cameras save two pictures a second: an older newest one means the camera stopped
+MAX_PICTURE_AHEAD_SEC = 3.0     # clocks differ a little. A picture dated later than that says nothing about when it was taken
 STATE_KEY = "orion:prime:looks"
 KEEP = timedelta(hours=48)      # longer than the 24 h the daily limit looks back
 STORE_AFTER_SEC = (0, 60, 300, 1800, 7200)     # when an answer is offered to orion-durable-runs, counted from when it came
@@ -88,9 +89,11 @@ class PrimeLookV1(BaseModel):
     reason: Optional[str] = None
     picture_at: Optional[AwareDatetime] = None
     ended_at: Optional[AwareDatetime] = None
+    act_opened: bool = False        # its act went out. False after a restart: it may never have been opened, so it is opened then
     act_closed: bool = False
     stored: bool = False            # orion-durable-runs has the experience
     store_tries: int = 0
+    told: bool = False              # the loop was called for this answer
     read_at: Optional[AwareDatetime] = None  # a thought that showed it reached the model
 
     @property
@@ -253,7 +256,7 @@ def model_prompt(question: str, *, camera: str, picture_at: datetime) -> str:
 
 Answer the question below from what can be seen in this picture. Start your reply with one of these two, and nothing before it:
 ANSWER: and then the answer, in one to three short plain sentences.
-CANNOT TELL: and then, in one sentence, why this picture does not show enough to answer.
+CANNOT TELL: and then, in one sentence, why this picture does not show enough to answer. Never write that you can not tell after ANSWER:.
 - Say only what the picture shows. Do not guess about what is outside it, what happened before it, or what comes next.
 - Do not say or guess who a person is, even when the question asks. Say "a person".
 
@@ -263,6 +266,10 @@ Question: {question}"""
 # The reply says itself which of the two it is. A list of ways to say "I do not know" would never be whole, and every one it missed would count
 # as an answer.
 _START = re.compile(r"^[\s*_#>\"'`]*(answer|can\s?not\s+tell)[*_\s]*(?::[*_\s]*|$)", re.IGNORECASE)
+# The one slip that is read for what it is: the marker's own words straight after ANSWER, alone or with "from this picture" behind them ("I can
+# not tell the two mugs apart" is an answer). Any other wording there ("it is not clear") counts as an answer. That is a known limit of the
+# count only: Prime reads the words themselves.
+_MARKER_AGAIN = re.compile(r"^(?:i\s+)?can\s?not\s+tell(?=\s*(?:[.,;!]|$)|\s+from\b)", re.IGNORECASE)
 # What a model writes when it writes nothing. "None", "no" and "0" are not here: they answer "how many".
 _NOTHING = frozenset({"n/a", "na", "null", "nil", "undefined", "answer", "the answer", "your answer", "no response", "no answer", "text",
                       "string", "placeholder", "todo", "tbd", "lorem ipsum"})
@@ -287,7 +294,7 @@ def read_reply(text: Any, *, finish_reason: Optional[str] = None) -> Said:
         said, words = m.group(1).lower(), words[m.end():].strip()
     if said is None:
         return Said("failed", "the model did not say whether it was an answer (a reply starts with ANSWER: or CANNOT TELL:)")
-    if said != "answer":
+    if said != "answer" or _MARKER_AGAIN.match(words):
         return Said("cannot_tell", clip(words if re.search(r"\w", words) else "the picture does not show enough to answer", ANSWER_CAP))
     if not re.search(r"\w", words):
         return Said("failed", "the model started an answer and gave none")
@@ -398,7 +405,7 @@ def came_back(look: PrimeLookV1) -> str:
     return f"my question to the {look.camera} camera came back: {end} (see {HEADER})"
 
 
-__all__ = ["ACTOR", "CAMERAS", "COMPONENT", "EVENT_PREFIX", "HEADER", "KIND", "LookMoveV1", "MAX_PICTURE_AGE_SEC", "MOVE_KIND", "OBJECT_PREFIX",
+__all__ = ["ACTOR", "CAMERAS", "COMPONENT", "EVENT_PREFIX", "HEADER", "KIND", "LookMoveV1", "MAX_PICTURE_AGE_SEC", "MAX_PICTURE_AHEAD_SEC", "MOVE_KIND", "OBJECT_PREFIX",
            "PrimeLookV1", "PrimeLooksStateV1", "SOURCE_TABLE", "STATE_KEY", "STORE_AFTER_SEC", "Said", "ask_of", "came_back", "clip", "close_note",
            "concern_of", "ended", "experience_of", "frame_lines", "label", "lift", "look_act", "look_id_of", "model_prompt", "move_problem",
            "move_prompt", "new_look", "pins", "pool_refusal", "read_reply", "refusal", "store_due", "summary", "unknown", "unread", "with_look_move"]

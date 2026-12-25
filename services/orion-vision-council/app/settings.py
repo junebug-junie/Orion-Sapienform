@@ -81,7 +81,8 @@ class Settings(BaseSettings):
 
     # Prime's look (POST /looks/prime, app/prime_look.py): one question Prime asked a camera, on the route Prime's own thoughts use
     # (class chat, pool priority system: behind Juniper and the senses, and refused while the pool sheds). Not FOVEAL_LLM_ROUTE: `chat` is
-    # Juniper's priority. Nothing asks while PRIME_LOOK_ENABLED is false in orion-mind.
+    # Juniper's priority. PRIME_LOOK_ENABLED false: the route answers 404. orion-mind and orion-durable-runs have the same key.
+    PRIME_LOOK_ENABLED: bool = False
     PRIME_LOOK_LLM_ROUTE: str = "prime"
 
     # Where captured frames already live on this node's local disk (read-only

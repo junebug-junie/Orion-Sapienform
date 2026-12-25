@@ -86,6 +86,18 @@ def test_a_half_written_newest_picture_gives_way_to_the_one_before(world):
     assert answer(world, Bus()).picture_at == NOW - timedelta(seconds=0.6)
 
 
+def test_a_picture_dated_in_the_future_is_not_now(world):
+    for ahead in (4, 60, 3600, 86400):
+        world.picture(age=-ahead)
+    bus = Bus()
+    got = answer(world, bus)
+    assert got.status == "no_picture" and "in the future" in got.reason and not bus.sent
+    world.picture(age=0.6)              # behind four of them, and still found
+    assert answer(world, bus).picture_at == NOW - timedelta(seconds=0.6)
+    world.picture(age=-2)               # clocks differ a little
+    assert answer(world, bus).picture_at == NOW + timedelta(seconds=2)
+
+
 def test_a_folder_that_is_gone_is_said(world):
     world.s.FOVEAL_FRAMES_DIR = str(world.dir / "none")
     assert answer(world, Bus()).status == "no_picture"
@@ -136,3 +148,17 @@ def test_the_endpoint_is_there_and_reads_the_same_contract():
     assert LOOK_PATH in {r.path for r in main.app.routes}
     got = asyncio.run(main.prime_look(ask()))       # not started: no bus yet
     assert got.status == "failed" and "starting" in got.reason
+
+
+def test_the_endpoint_is_not_there_while_the_switch_is_off(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.settings import Settings
+
+    assert Settings.model_fields["PRIME_LOOK_ENABLED"].default is False
+    client, body = TestClient(main.app), ask().model_dump(mode="json")      # no ``with``: the service itself does not start
+    monkeypatch.setattr(main.settings, "PRIME_LOOK_ENABLED", False)
+    assert client.post(LOOK_PATH, json=body).status_code == 404
+    monkeypatch.setattr(main.settings, "PRIME_LOOK_ENABLED", True)
+    assert client.post(LOOK_PATH, json=body).json()["status"] == "failed"

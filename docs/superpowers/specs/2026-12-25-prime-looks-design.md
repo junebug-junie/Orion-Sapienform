@@ -19,7 +19,7 @@ Most of what Prime is offered is a list like "saw chair, desk, door". Nobody ask
 ## Rules
 
 - **Honest.** The answer always carries the time of the picture and says it is one still picture. "Cannot tell from this picture" is a real answer. An old picture is never passed off as now. An empty or placeholder answer is a failure, not an experience.
-- **No guess at who.** The look does not name people. Naming stays with person recognition.
+- **No guess at who.** The model that looks is told not to say who a person is, even when it is asked. Naming stays with person recognition. This is an instruction to the model and not a check: nothing reads the answer for names, so a name the model writes, or takes from the question, would be stored.
 - **Small.** One look a thought, a limit a day, and none while the GPU pool sheds or the lane is full. No retry. No answer in time is "unknown", never a success.
 - **Pictures are not kept.** The picture is passed to the model through the percept store, which deletes it within an hour, as for every closer look. No lasting copy is made. Question and answer are kept.
 - **Switched off.** An attention test is open on what Prime reads (`config/attention_win_test.json`, 2026-12-h). A new move would spoil it. With the switch off, Prime's prompt is the same to the byte and no row is written. Turning it on needs a new test id and Juniper's yes. (While this was built, main closed that test: `"open": false`. Juniper's yes is still needed.)

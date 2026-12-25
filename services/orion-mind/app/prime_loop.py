@@ -370,6 +370,7 @@ THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
+LOOK_STORE_TIMEOUT_SEC = 4.0
 CATCHUP_PATH = "/temporal-self/catch-up"  # the episodes Prime has not read yet, in order (orion/prime/stretch.py)
 HUNGER_PATH = "/temporal-self/hunger"
 LEARNING_PATH = "/learning-progress"  # orion-prediction (choice-as-EFE Step 1), read beside the hunger read
@@ -584,6 +585,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         # The per-thought record: shorter still, because it runs before the thought's state is saved.
         self._post_record = (functools.partial(_post_json, timeout=THOUGHT_ATTENTION_TIMEOUT_SEC)
                              if post_json is _post_json else post_json)
+        # A camera's answer (app/prime_look_side.py): short, because it runs inside the tick. One not stored is offered again.
+        self._post_look = functools.partial(_post_json, timeout=LOOK_STORE_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -1593,9 +1596,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
     def _letter_cfg(self, name: str, default: float) -> float:
         return float(getattr(self.s, f"PRIME_DAY_LETTER_{name}", default))
 
-    async def _post(self, url: str, body: dict[str, Any]) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    async def _post(self, url: str, body: dict[str, Any], *,
+                    send: Optional[Callable[[str, dict[str, Any]], Any]] = None) -> tuple[Optional[dict[str, Any]], Optional[str]]:
         try:
-            data = await asyncio.to_thread(self.post_json, url, body)
+            data = await asyncio.to_thread(send or self.post_json, url, body)
         except Exception as exc:  # noqa: BLE001
             return None, f"{type(exc).__name__}: {str(exc)[:160]}"
         if not isinstance(data, dict):

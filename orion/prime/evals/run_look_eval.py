@@ -1,6 +1,6 @@
 """Eval: does a look give back what a camera's picture shows, and never call silence an answer? (docs/superpowers/specs/2026-12-25-prime-looks-design.md)
 
-Offline (the default, no network): 27 made-up model replies go the whole way a look goes, from orion-vision-council's look to the experience and
+Offline (the default, no network): 29 made-up model replies go the whole way a look goes, from orion-vision-council's look to the experience and
 the lines Prime reads. Checks (exit 1 on any that fails):
 
 * read_right        -- each reply ends as what the fixture says: answered, cannot_tell or failed
@@ -149,7 +149,7 @@ async def live(a: argparse.Namespace) -> int:
         for i, question in enumerate(QUESTIONS[:max(1, min(a.questions, len(QUESTIONS)))]):
             if i:
                 await asyncio.sleep(15)     # room for Orion's own work between two questions
-            if why := _not_quiet(await fetch_pool_state(bus, source="prime-look-eval")):
+            if why := _not_quiet(await fetch_pool_state(bus, source="prime-look-eval", include_leases=True)):
                 print(f"stopped before question {i + 1}: {why}")
                 break
             now, started = datetime.now(timezone.utc), time.monotonic()

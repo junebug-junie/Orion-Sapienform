@@ -37,6 +37,13 @@ def test_the_trials_own_pass_comment_says_to_lift_curiositys_hold():
     assert says == (KIND in HELD_FROM_READERS.get("curiosity", ())), "lift the hold and drop the reminder together"
 
 
+def test_a_cameras_answer_is_held_from_the_trial_too_and_from_nobody_else():
+    """camera_answer (Prime can look, 2026-12-25) starts when its switch goes on. If that is during the trial, the sitting must not see it."""
+    says = "camera_answer" in (REPO / "scripts/post_self_now_gate_changes.py").read_text(encoding="utf-8")
+    assert {o for o, kinds in HELD_FROM_READERS.items() if "camera_answer" in kinds} == {"curiosity"}
+    assert says and "camera_answer" not in SHADOW_NOW_EXCLUDED_KINDS, "lift the hold and drop the reminder together"
+
+
 def test_the_letters_roundup_quotes_a_sitting():
     from datetime import date
 

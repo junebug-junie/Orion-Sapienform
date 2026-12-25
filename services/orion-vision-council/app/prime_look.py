@@ -2,7 +2,7 @@
 
 The closer look the council already has (app/foveal_probe.py), with three differences:
 
-* The picture must be whole and at most MAX_PICTURE_AGE_SEC old. Otherwise the answer is ``no_picture`` and no model is asked.
+* The picture must be whole, at most MAX_PICTURE_AGE_SEC old, and not dated in the future. Otherwise the answer is ``no_picture`` and no model is asked.
 * It runs on the route Prime's own thoughts use (PRIME_LOOK_LLM_ROUTE, pool priority system), not on Juniper's ``chat`` route, and waits only
   a short time for a seat. A full lane or a pool that sheds is a ``failed`` with the reason, and it is not tried again.
 * It does not take the council's own turn at the gateway (``_llm_semaphore``): a look that waits for a seat must not hold up what the
@@ -15,6 +15,7 @@ Nothing is written here. The picture is handed to the percept store, as for ever
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Any, Callable, Optional
 from loguru import logger
 
 from orion.dig.look import Frame, LookError, is_complete_jpeg, newest_frames
-from orion.prime.look import CAMERAS, MAX_PICTURE_AGE_SEC, model_prompt, read_reply, unknown
+from orion.prime.look import CAMERAS, MAX_PICTURE_AGE_SEC, MAX_PICTURE_AHEAD_SEC, model_prompt, read_reply, unknown
 from orion.schemas.prime_look import REASON_CAP, PrimeLookAskV1, PrimeLookResultV1
 
 from . import foveal_probe as fp
@@ -42,11 +43,14 @@ def _utcnow() -> datetime:
 def newest_picture(frames_dir: str, stream_id: str, now: datetime) -> tuple[Optional[Frame], bytes, str]:
     """(the picture, its bytes, "") or (None, b"", why there is none that can be called now)."""
     try:
-        frames = newest_frames(Path(frames_dir), stream_id, limit=CANDIDATES)
+        frames = newest_frames(Path(frames_dir), stream_id, limit=sys.maxsize)
     except LookError:
         return None, b"", "the folder with the pictures could not be read"
     if not frames:
         return None, b"", "there is no picture from this camera"
+    frames = [f for f in frames if (f.taken_at - now).total_seconds() <= MAX_PICTURE_AHEAD_SEC][:CANDIDATES]
+    if not frames:
+        return None, b"", "every picture from this camera has a time in the future"
     age = (now - frames[0].taken_at).total_seconds()
     if age > MAX_PICTURE_AGE_SEC:
         return None, b"", f"the newest picture is {age / 60:.0f} minutes old" if age >= 120 else f"the newest picture is {age:.0f} seconds old"

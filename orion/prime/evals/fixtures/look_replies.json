@@ -102,6 +102,14 @@
    "text": "A red box stands on the shelf."
   },
   {
+   "want": "cannot_tell",
+   "text": "ANSWER: I cannot tell from this picture."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: I can not tell the two mugs apart, but there are two."
+  },
+  {
    "want": "failed",
    "text": "From this picture I can not tell."
   },

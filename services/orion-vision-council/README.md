@@ -82,14 +82,17 @@ Interpretations are retained in an in-memory ring buffer (max 20 items) for loca
 
 ## Prime's look (`POST /looks/prime`)
 
-Prime (orion-mind) can ask a camera one question (`docs/superpowers/specs/2026-12-25-prime-looks-design.md`, ships off in orion-mind). The
+Prime (orion-mind) can ask a camera one question (`docs/superpowers/specs/2026-12-25-prime-looks-design.md`, ships off: `PRIME_LOOK_ENABLED=false`, and
+then this route answers 404. orion-durable-runs and orion-mind have the same key; orion-mind is turned on last). The
 cortex verb `skills.perception.prime_look.v1` brings the question here, because this service has the pictures (`FOVEAL_FRAMES_DIR`), the
-percept store and the way to the gateway. `app/prime_look.py` takes the newest whole picture of that camera, at most 30 seconds old, and
-asks the chat model on `PRIME_LOOK_LLM_ROUTE` (default `prime`: pool priority `system`, behind Juniper, refused while the pool sheds).
+percept store and the way to the gateway. `app/prime_look.py` takes the newest whole picture of that camera, at most 30 seconds old (one dated in the future is
+skipped), and asks the chat model on `PRIME_LOOK_LLM_ROUTE` (default `prime`: pool priority `system`, behind Juniper, refused while the pool sheds).
 
-- The answer is always 200 with a `status`: `answered`, `cannot_tell`, `no_picture`, `failed`, `refused`, `unknown`.
+- While it is on, the answer is always 200 with a `status`: `answered`, `cannot_tell`, `no_picture`, `failed`, `refused`, `unknown`.
 - The model must start its reply with `ANSWER:` or `CANNOT TELL:`. A reply with neither, an empty one, a cut-off one and a placeholder are
-  `failed`. "Cannot tell" is a real answer.
+  `failed`. "Cannot tell" is a real answer. The marker's own words straight after `ANSWER:` count as "cannot tell"; any other way to say so there
+  counts as an answer (a known limit of the count, not of what Prime reads).
+- The model is told not to say who a person is. That is an instruction to the model and not a check: a name in its reply would be stored.
 - One look at a time. It does not take the council's own turn at the gateway, so it cannot hold up scene interpretation.
 - Nothing is written here and the words are not logged. The picture goes to the percept store, which deletes it after an hour.
 - Cameras: office (`cam0`) and walkway. The doorbell and the laptop save no pictures in this folder.

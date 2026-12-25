@@ -418,16 +418,22 @@ for slack by design.
 - **Kept once.** What was seen is in the experience, and for 48 h in the Redis record. The act's note names the experience, and the trace of the
   cortex run leaves the words out. "Can not tell" closes its act without a grade (`void:`), so an honest answer never counts against the camera.
 - **What does not come back.** No answer in time is `unknown`. No fresh picture, an empty answer or a full GPU pool is a failure. Prime is told, no
-  experience is made, and nothing is asked again. After a restart an open look ends as `unknown`.
+  experience is made, and nothing is asked again. After a restart an open look ends as `unknown`,
+  at the latest when its time ran out. An act the ledger closed by then is left alone.
+- **When the loop is called.** For an answer: when a thought can be shown it, so once it is stored, or once it failed to store twice. It is offered
+  to orion-durable-runs five times at most, over about two hours, with 4 s for each try.
+- **One story.** Nothing is said, stored or closed before the end of the look is saved in Redis.
+- **Names.** The model is told not to say who a person is. That is an instruction to the model and not a check: a name in its reply would be stored.
 - **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past
   the daily limit, a GPU pool that sheds work like this or does not answer, and a record of looks that can not be read. Prime is told why.
 - **Off:** the prompt, the frame and the readings are the same to the byte, and nothing is sent, read or written (`orion/prime/tests/test_prime_look.py`).
 - **To turn it on:** it changes what Prime reads, so it needs Juniper's yes, and a new test id if a test in `config/attention_win_test.json` is open then. First deploy the
-  readers of the new kind (orion-thought, orion-hub, orion-prediction), then orion-durable-runs, orion-vision-council, orion-cortex-exec, and orion-mind last.
+  readers of the new kind (orion-thought, orion-hub, orion-prediction) and orion-cortex-exec. Then set `PRIME_LOOK_ENABLED=true` in orion-durable-runs,
+  then orion-vision-council, and orion-mind last. Turn it off in the other order.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `PRIME_LOOK_ENABLED` | `false` | the move is offered and carried out |
+| `PRIME_LOOK_ENABLED` | `false` | the move is offered and carried out. orion-vision-council and orion-durable-runs have the same key |
 | `PRIME_LOOK_DAILY_LIMIT` | `6` | looks in any 24 h |
 | `PRIME_LOOK_TIMEOUT_SEC` | `90` | how long an answer may take, 30 to 120 |
 

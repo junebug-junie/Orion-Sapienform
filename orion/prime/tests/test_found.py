@@ -81,6 +81,28 @@ def test_a_reply_with_no_line_is_nowhere_called_a_finding():
     assert 'Your reply began: "I looked. It was the bearing."' in _took_on_record({**row, "at": t, "text": "the fan", "detail": None}).text
 
 
+def test_a_mark_in_the_words_moves_nothing():
+    said = f"the note reads x{found.IN_NOTE}y"
+    assert found.split_found(found.with_found(said, said, 500)) == ("the note reads x; found: y", said)
+
+
+def test_a_finding_does_not_change_how_the_act_is_graded():
+    from orion.self_monitor.adapters import act_outcome
+
+    note = "control run 12 died"
+    row = {"outcome_source": "producer", "outcome_value": 0.0}
+    assert act_outcome({**row, "outcome_note": note}) == act_outcome({**row, "outcome_note": found.with_found(note, "Nothing ran.", 500)}) == "failed_to_execute"
+
+
+def test_the_gpu_event_is_the_one_durable_runs_writes():
+    import re
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parents[3] / "services/orion-durable-runs/app"
+    assert re.search(r'^GRANT_EVENT = "(.+)"', (app / "run_acts.py").read_text(), re.M)[1] == gate.GRANT_EVENT
+    assert f'record_event(run_id, "{gate.GRANT_EVENT}"' in (app / "admission_runtime.py").read_text()
+
+
 def test_the_day_keeps_its_commit_and_shows_no_separator():
     note = """project step closed produced=1 artifact=abc note='commit: "Add the table"'; no chat ping"""
     assert _made_words(found.with_found(note, "The sensor is right. " * 20, 1200)) == _made_words(note)

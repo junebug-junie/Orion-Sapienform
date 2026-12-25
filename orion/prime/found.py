@@ -53,6 +53,7 @@ def finding(text: str) -> Optional[str]:
 
 def with_found(note: str, found: Optional[str], limit: int) -> str:
     """The act's note with the finding after it. Too long: the finding is kept, and the note gives way down to a third."""
+    note = note.replace(IN_NOTE, "; found: ")   # the first mark in a stored note is always ours
     if not found:
         return note[:limit]
     room = max(limit // 3, limit - len(IN_NOTE) - len(found))

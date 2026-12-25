@@ -487,6 +487,8 @@ class PrimeGate:
                 await conn.fetchval(GPU_SQL, row["gate_id"], on_gpu)
             closed = await self._close(conn, row, end, now, door=door)
         if closed is not None:
+            if on_gpu is None and end.state in ("done", "needs_juniper"):  # it did run, so its history should have the event
+                logger.warning("prime_gate_no_gpu_time run=%s: no %s in its history, so no starting email", row["run_id"], gate.GRANT_EVENT)
             self._later("send", self.send_due())
 
     async def _door_fact(self, run: Optional[Mapping[str, Any]]) -> Optional[str]:

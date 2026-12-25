@@ -212,7 +212,7 @@ def test_a_no_makes_it_wait_and_say_for_what_and_then_it_goes_on(monkeypatch, ga
         async with pool.connection() as conn:       # Orion reads this table: one row for each no, with its reason (their second review, question 1)
             nos = await (await conn.execute("SELECT payload->'detail'->>'waits_for' AS why FROM durable_resource_events"
                                             " WHERE event = 'run.retrying' AND run_id LIKE 'exploration-commission-%'")).fetchall()
-        assert nos and all(why in r["why"] for r in nos)
+        assert 1 <= len(nos) <= 4 and all(why in r["why"] for r in nos)     # it was driven four times
         setattr(world, gate, {"body": "funded"}.get(gate))
         for _ in range(20):
             await asyncio.sleep(0.1)

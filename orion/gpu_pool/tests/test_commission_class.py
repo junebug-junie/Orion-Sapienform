@@ -3,14 +3,13 @@
 It used class metacog, which may borrow chat's card while Juniper lends it. A call of up to 120 s there would hold up her turn, or a thought of Orion's."""
 from __future__ import annotations
 
-from datetime import timedelta
 from pathlib import Path
 
 import pytest
 import yaml
 
 from orion.gpu_pool.config import load_pool_config
-from orion.gpu_pool.scheduler import CardLive, schedule
+from orion.gpu_pool.scheduler import CardLive, Recall, schedule
 from orion.gpu_pool.tests.test_scheduler import T0, grants, lease, live
 from orion.llm.routes import BACKGROUND_LLM_ROUTES, METACOG_LLM_ROUTES
 
@@ -34,14 +33,14 @@ def test_with_every_declared_card_busy_it_waits_and_never_takes_chats_lent_card(
         assert _placed("commission", busy[:n]) == busy[n]
 
 
-def test_the_owner_of_a_card_goes_first():
-    # A borrower on every card: a waiting owner gets the slot, whatever the ages. As the owner of nothing it is recalled when one waits.
-    assert not any(CFG.owns("commission", role) for role in CFG.roles)
-    held = [lease("fast", "granted", "fast") for _ in range(ROLES["fast"].slots - 1)]
-    held += [lease("agent", "granted", role) for role in ("agent", "agent-gpu2")]
-    got = grants(schedule(CFG, ROLES, LENT, [*held, lease("commission", lease_id="old", priority="background", age=90),
-                                             lease("metacog", lease_id="own", priority="background", age=1)], T0 + timedelta(0)))
-    assert got == {"own": "fast"}
+@pytest.mark.parametrize("role,recalled", [("fast", False), ("agent", True)])
+def test_a_waiting_owner_does_not_cut_off_a_call_on_the_fast_card(role, recalled):
+    # A recalled call is stopped after 60 s, billed and lost. On the agent cards it is a borrower, as class metacog is.
+    n = ROLES[role].slots
+    held = [lease("commission", "granted", role, priority="background", lease_id="ours"), *[lease(role, "granted", role) for _ in range(n - 1)]]
+    others = [lease("agent", "granted", r) for r in ("agent", "agent-gpu2", "agent-deep", "chat") if r != role]
+    got = schedule(CFG, ROLES, LENT, [*held, *others, lease(role, age=30)], T0)
+    assert any(isinstance(d, Recall) and d.lease_id == "ours" for d in got) == recalled
 
 
 @pytest.mark.parametrize("verb", ["investigate_thread", "review_finding"])

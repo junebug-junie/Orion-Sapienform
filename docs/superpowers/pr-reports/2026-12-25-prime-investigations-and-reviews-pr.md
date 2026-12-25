@@ -217,7 +217,7 @@ A review by a subagent of these changes found four more, all fixed: three guesse
 
 - Question 1: a request refused at the start was countable already (`prime_gate_event`), but a run that a gate told "not now" left only a log line for each no. Now each no is a row in `durable_resource_events` with its reason, and a `lane_full` reason names the lease, as rule R33 asks. The queries are in orion-durable-runs' README. No table, migration or grant is new.
 - Question 2: measured again, above. The rule itself is not changed. `config/rhythm/clocks.yaml` has two readers: `lane_rule.py` reads the two new keys, and `orion/rhythm/registry.py` reads `clocks` and `exemptions` only. A test pins it.
-- Question 3: right. Placement goes by the pool class, not by the lanes a verb declares. Class `metacog` may borrow chat's card while Juniper lends it, and in the last 30 days that card took 2 background calls and 6 vision calls of the class. The calls now have a class and a route of their own, `commission`, with exactly the three declared cards. A test puts the real scheduler in that state: the old class lands on chat's card, the new one waits.
+- Question 3: right. Placement goes by the pool class, not by the lanes a verb declares. Class `metacog` may borrow chat's card while Juniper lends it, and in the last 30 days that card took 2 background calls and 6 vision calls of the class. The calls now have a class and a route of their own, `commission`, with exactly the three declared cards. It owns the fast card as `metacog` does, because a borrower's call there would be cut off and billed when an owner waits. A test puts the real scheduler in that state: the old class lands on chat's card, the new one waits.
 
 ## Review findings fixed
 

@@ -1632,16 +1632,17 @@ gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SH
 in that share. Before every call the run asks, in this order: Prime's state, the lane rule, the counter, the body's market (family `explore.investigation`). A no makes it wait 5 minutes and say
 for what (`waits_for`). It ends itself after 24 hours. It changes nothing but its own record.
 
-**Where its calls run.** Route and pool class `commission` (`config/gpu_pool.yaml`): the fast card, then the two agent cards, as background work that owns no card. Never chat's
+**Where its calls run.** Route and pool class `commission` (`config/gpu_pool.yaml`): the fast card, then the two agent cards, as background work. Never chat's
 card, which class `metacog` may borrow while Juniper lends it. An orion-llm-gateway that does not know the route yet would send the call to `quick` at system priority, so orion-gpu-pool, orion-llm-gateway
 and orion-cortex-exec must run this code before a switch goes on.
 
 **Counting what was refused.** Orion can read all three:
 
-- A run that waits writes one row for each no: `durable_resource_events`, `event = 'run.retrying'`, reason in `payload->'detail'->>'waits_for'`. A `lane_full` reason names the lease that made the lane full.
-  `SELECT split_part(payload->'detail'->>'waits_for', ':', 1) AS gate, count(*) AS noes, count(DISTINCT run_id) AS runs FROM durable_resource_events WHERE event = 'run.retrying' AND run_id LIKE 'exploration-commission-%' AND generated_at > now() - interval '7 days' GROUP BY 1`
+- A run that waits, for a gate or for a service that is away, writes one row each time: `durable_resource_events`, `event = 'run.retrying'`, reason in `payload->'detail'->>'waits_for'`. A `lane_full` reason names the lease that made the lane full.
+  `SELECT split_part(payload->'detail'->>'waits_for', ':', 1) AS waited_for, count(*) AS noes, count(DISTINCT run_id) AS runs FROM durable_resource_events WHERE event = 'run.retrying' AND run_id LIKE 'exploration-commission-%' AND generated_at > now() - interval '7 days' GROUP BY 1`
 - A request that was refused before any run: `prime_gate_event`, `kind IN ('investigate', 'request_review') AND state = 'refused'`, with `reason` and the question in `why`.
-- An investigation whose time ran out: `exploration_work`, `kind = 'investigator' AND state = 'stopped'`. Its `reason` says what it last waited for.
+- An investigation whose time ran out: `exploration_work`, `kind = 'investigator' AND state = 'stopped' AND reason LIKE 'its time ran out%'`. The reason says what it last waited for. One that never
+  got its planned calls from the counter has no row there. Its waits are in the first table.
 
 An investigation that the driver or an operator ended has not closed its row in orion-explorer. `GET /exploration/commissions` then closes it, and says `running` until that is done, for at most
 an hour after the run's 24. It waits 1 s for it, however many ids it was asked about, because orion-mind gives the whole answer 4 s. A try that takes longer goes on by itself.

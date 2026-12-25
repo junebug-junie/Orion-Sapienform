@@ -34,7 +34,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -111,31 +111,34 @@ SELECT w.won_at AS at, w.reaction, (
 FROM w ORDER BY w.won_at""".replace("USED_WITHIN", f"{USED_WITHIN.days} days")
 
 
-def days_on(rows: Iterable[Mapping[str, Any]], since: datetime) -> int:
-    """Days with a stored contest in which the lane stood and could be read. A dark log or a missing grant is no day on."""
-    return len({at.date() for r in rows if (at := datetime.fromisoformat(r["at"])) >= since and any(
+def days_on(rows: Iterable[Mapping[str, Any]], since: datetime) -> list[date]:
+    """Each day with a stored contest in which the lane stood and could be read. A dark log or a missing grant is no day on."""
+    return sorted({at.date() for r in rows if (at := datetime.fromisoformat(r["at"])) >= since and any(
         c["source_id"] == REACTION_SOURCE_ID and not c.get("absent") for c in (r["contest"] or {}).get("candidates") or ())})
 
 
-def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: int, now: datetime) -> dict[str, Any]:
-    """``winners``: USED_SQL's rows since the switch went on, oldest first. Only wins that had their USED_WITHIN are judged, and only
-    the first WINS_JUDGED of them, so asking again gives the same answer."""
+def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[date], now: datetime) -> dict[str, Any]:
+    """``winners``: USED_SQL's rows since the switch went on, oldest first. ``days``: days_on. The sample is the first WINS_JUDGED wins, and
+    none after day DAYS_ON. It is judged when each win in it had its USED_WITHIN, so asking again gives the same answer (while the log
+    still holds the first day)."""
     winners = list(winners)
-    ripe = [w for w in winners if w["at"] + USED_WITHIN <= now]
-    won, others = [w for w in winners if w["reaction"]], [w for w in ripe if not w["reaction"]]
-    judged = [w for w in ripe if w["reaction"]][:WINS_JUDGED]
+    last = days[DAYS_ON - 1] if len(days) >= DAYS_ON else None
+    won = [w for w in winners if w["reaction"]]
+    sample = [w for w in won if last is None or w["at"].astimezone(timezone.utc).date() <= last][:WINS_JUDGED]
+    judged = [w for w in sample if w["at"] + USED_WITHIN <= now]
+    others = [w for w in winners if not w["reaction"] and w["at"] + USED_WITHIN <= now]
     used = [w for w in judged if w["used_by"]]
-    if len(judged) < WINS_JUDGED and days < DAYS_ON:
-        verdict = f"not enough: {len(judged)} wins that are a week old and {days} days on, {WINS_JUDGED} wins or {DAYS_ON} days needed"
-    elif not won:
-        verdict = f"remove it: no reaction won in {days} days on"
-    elif not judged:
-        verdict = "not enough: no win is a week old yet"
+    if len(sample) < WINS_JUDGED and last is None:
+        verdict = f"not enough: {len(sample)} wins and {len(days)} days on, {WINS_JUDGED} wins or {DAYS_ON} days needed"
+    elif not sample:
+        verdict = f"remove it: no reaction won in {DAYS_ON} days on"
+    elif len(judged) < len(sample):
+        verdict = f"not enough: {len(sample) - len(judged)} of the {len(sample)} wins are not a week old yet"
     elif not used:
         verdict = f"remove it: nobody used any of the first {len(judged)} reactions that won"
     else:
         verdict = "its wins are used"
-    return {"days_on": days, "wins": len(won), "judged": len(judged), "used": len(used), "used_by": dict(Counter(o for w in used for o in w["used_by"])),
+    return {"days_on": len(days), "wins": len(won), "judged": len(judged), "used": len(used), "used_by": dict(Counter(o for w in used for o in w["used_by"])),
             "other_winners": {"judged": len(others), "used": sum(bool(w["used_by"]) for w in others)}, "verdict": verdict}
 
 

@@ -75,7 +75,7 @@ At about two crossings a day, 80 runs take about six weeks or longer. The crossi
 
 A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
-Neither attention switch acts on an old graph copy, which stores no contest row, in the first tick of a new process, or after a tick that left none. So at most one tick acts without a row: the one whose own write fails. A held tick says why in its row (`mind_joins_held`).
+Neither attention switch acts on an old graph copy, which stores no contest row, in the first tick of a new process, or after a tick that left none. So at most one tick acts without a row: the one whose own write fails. A held tick of the last two kinds says why in its row (`mind_joins_held`). On an old graph copy there is no row, so that reason is only in the service log and in the one current row of `substrate_attention_broadcast_projection`.
 
 Closing issue #5919 is a precondition of both attention switches. While it is open they are held on every tick.
 
@@ -103,7 +103,7 @@ At the measured rate, about 4 a week, a long spell can not hold a reaction back.
 
 ## What removes the reactions switch
 
-`scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, a week after each win, or what there is after 28 days on. A day counts when the lane stood in a stored contest and could be read.
+`scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, or those of the first 28 days on when there are fewer, once each of them is a week old. A day counts when the lane stood in a stored contest and could be read.
 
 - No reaction won: remove it.
 - Nobody used any of them: remove it. A use is a stored cite of the win's attention row, or of the loop it raised, within 7 days.
@@ -114,14 +114,14 @@ What the lane finds is narrower than its name. The 10 reactions in 16 days of ro
 
 ## How long the words last
 
-The switch-off stops new words at once. Words already given stay in the label of the stored claim's citation. They come back in two places only: the prompt of the next picture, for as long as the claim stands, and the sheet its grade is made from. Prime and chat do not read them. The claim's own sentence is the model's, and it is also read when guesses are made.
+The switch-off stops new words at once. Words already given stay in the label of the stored claim's citation. They come back in the prompt of the next picture, for as long as the claim stands, and in the sheet its grade is made from. The rows can also be read in the database and through `GET /understanding`. No prompt of Prime's or of chat was found that reads them. The claim's own sentence is the model's, and it is also read when guesses are made.
 
 - A claim with no expectation and no concern leaves 72 hours after the newest event it cites.
-- One with a date leaves when that date has passed and it was asked about once more.
+- One with a date leaves when the date has passed and it is asked about again and gets neither new words nor a new date. Each new date keeps it.
 - One tied to a concern of Prime's can stay while Prime holds the concern.
 - In every case the opening event can not be cited more than 180 days after it, and is deleted then.
 
-The spells a sentence counts ("nine in ten of the 89") are stored for 180 days as well. They began up to 30 days before the spell, so the count can be made again for 150 days. A claim held longer than that by a concern would carry a count that nobody can check any more.
+The spells a sentence counts ("nine in ten of the 89") are stored for 180 days as well. They began up to 30 days before the spell, so the count can be made again for 150 days. A claim kept longer than that, by a concern or by new dates, would carry a count that nobody can check any more.
 
 A stored `:at:` row says that a spell goes on, and code tells it by that mark in its id (`spells` in `orion/feeling/shift.py`). In 30 days 136 rows went to the level they came from: 100 carry the mark and start nothing, and the other 36 all say that the readings had stopped, so they do start a spell.
 

@@ -6,7 +6,8 @@ out on the bus and orion-sql-writer stores it (``orion_ladder_watch_run``).
 
 The channel is pub/sub. A run published while orion-sql-writer is down is lost; the next run is
 10 minutes later. A gap in the table never means that all was well. ``run_seq`` says which it was: a
-skipped number is a run whose row was lost, and no skipped number means the watch did not run.
+skipped number is a run whose row was lost, and no skipped number means no run got as far as being
+counted. The number is taken after the checks and before the send.
 """
 from __future__ import annotations
 
@@ -73,6 +74,7 @@ def build_watch_run(
 ) -> LadderWatchRunV1:
     """Pure. A check that did not run is cannot_check, and then the watch is never green."""
     could_not = _items(report.cannot_check)
+    red_checks = _items(report.red_keys())
     result = "red" if report.red else ("cannot_check" if report.cannot_check else "green")
     acts = report.organ_acts
     if acts is None:
@@ -82,6 +84,7 @@ def build_watch_run(
         )
         return LadderWatchRunV1(
             run_seq=run_seq,
+            red_checks=red_checks,
             checked_at=checked_at,
             watch_result="cannot_check" if result == "green" else result,
             organ_acts_verdict="cannot_check",
@@ -90,6 +93,7 @@ def build_watch_run(
         )
     return LadderWatchRunV1(
         run_seq=run_seq,
+        red_checks=red_checks,
         checked_at=checked_at,
         watch_result=result,
         organ_acts_verdict="problem" if acts.red else "ok",

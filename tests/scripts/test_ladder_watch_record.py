@@ -70,6 +70,7 @@ def test_an_ok_run_says_what_the_check_printed():
 def test_a_problem_run_is_red_and_names_the_problem():
     row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts([*LIVE, ("mystery", 3, T)])), T)
     assert (row.watch_result, row.organ_acts_verdict) == ("red", "problem")
+    assert len(row.red_checks) == 1 and "mystery" in row.red_checks[0]
     assert len(row.problems) == 1 and "mystery" in row.problems[0] and "no organ claims it" in row.problems[0]
 
 
@@ -96,7 +97,9 @@ def test_a_failed_read_is_cannot_check_and_never_green(cannot, line):
     {"watch_result": "cannot_check", "organ_acts_verdict": "cannot_check", "owing": ["reverie"]},
     {"watch_result": "green", "organ_acts_verdict": "ok"},  # ok with no reading
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "problems": ["x"]},
-    {"watch_result": "red", "organ_acts_verdict": "problem", "live_actors": 3},
+    {"watch_result": "red", "organ_acts_verdict": "problem", "live_actors": 3, "red_checks": ["x"]},
+    {"watch_result": "red", "organ_acts_verdict": "ok", "live_actors": 3},  # red, and does not say why
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "red_checks": ["x"]},
     {"watch_result": "green", "organ_acts_verdict": "problem", "live_actors": 3, "problems": ["x"]},
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "could_not_check": ["skew"]},
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "organ_acts_line": "   "},
@@ -154,6 +157,14 @@ def test_only_the_record_flag_publishes_and_a_failed_publish_is_loud(monkeypatch
     monkeypatch.setattr(rec, "record", lambda report, at, repo, state_dir: (True, "run_id=r1"))
     cli.main(["--record"])
     assert "watch run recorded run_id=r1" in capsys.readouterr().err
+
+
+def test_a_red_watch_names_the_check_even_when_organ_acts_are_fine(monkeypatch):
+    monkeypatch.setattr(ll.LadderReport, "red", property(lambda self: True))
+    monkeypatch.setattr(ll.LadderReport, "red_keys", lambda self: ["rung:grammar:orion-bus"])
+    row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts()), T)
+    assert (row.watch_result, row.organ_acts_verdict) == ("red", "ok")
+    assert row.red_checks == ["rung:grammar:orion-bus"] and row.problems == []
 
 
 def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_path, monkeypatch):

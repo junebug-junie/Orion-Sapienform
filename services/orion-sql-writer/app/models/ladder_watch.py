@@ -12,7 +12,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 
 from app.db import Base
 
-_LISTS = ("problems", "waiting", "first_seen", "owing", "could_not_check")
+_LISTS = ("red_checks", "problems", "waiting", "first_seen", "owing", "could_not_check")
 
 
 def _list_column():
@@ -26,6 +26,7 @@ class LadderWatchRunSQL(Base):
     run_seq = Column(Integer, nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=False)
     watch_result = Column(String, nullable=False)
+    red_checks = _list_column()
     organ_acts_verdict = Column(String, nullable=False)
     organ_acts_line = Column(Text, nullable=False)
     live_actors = Column(Integer, nullable=True)

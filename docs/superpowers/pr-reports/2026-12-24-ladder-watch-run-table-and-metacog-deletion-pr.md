@@ -142,6 +142,12 @@ Reviewed by an independent agent, by hand (the review skill was not available to
 - Finding (Orion, round 1): the evals that load fixtures naming the job had not been run.
   - Fix: run, all pass.
 
+- Finding (Orion, round 2): a red row did not say which check was red, unless it was organ acts.
+  - Fix: `red_checks` names every red check, by the same keys as the Hub card. A red row without one is refused.
+  - Evidence: `test_a_red_watch_names_the_check_even_when_organ_acts_are_fine`
+- Finding (Orion, round 2): the query did not show how old the newest row is, and the grant header did not say who may apply it.
+  - Fix: both added.
+
 The agent's fixes were made after that review and have not had a second one.
 
 ## Restart required
@@ -169,6 +175,7 @@ Then prove it: within 10 minutes there is a row in `orion_ladder_watch_run`, rea
 - Severity: low
 - Concern: cron publishes as soon as the pull lands, before `orion-sql-writer` is rebuilt. Those first runs have no row.
 - Mitigation: the first run after the rebuild is stored. Start counting from there.
+- Concern (not from this PR): Orion's `body_change` note on this PR was dropped. `organ_bound_to_paths` in `orion/body_atlas/review_briefs.py` keeps an organ only when the note cites a file of that organ, and the prompt does not tell Orion that rule.
 - Concern: the table has no pruning. It grows by 144 rows a day, about 53,000 a year. At 1 to 2 KB a row that is roughly 50 to 100 MB a year.
 - Concern: 8 test files fail on main and here, and no CI job runs them. Two import a package name that no longer resolves (`test_packs.py`, `test_planner.py`). The others fail on assertions: `test_reflect_recall_integration.py`, `test_chat_general_route_mapping.py`, `test_chat_stance_brief.py`, `test_chat_stance_context_provenance_hazard.py`, `test_memory_graph_suggest_final_text.py`, `test_main_autonomy_graph_probe.py`. No ticket names them.
 - Concern: `strict_prompt_budget` in `orion-recall` also has no profile that uses it now. It stays, because it is a general option of that service with its own tests, not a part of the deleted job.

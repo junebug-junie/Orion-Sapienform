@@ -8,12 +8,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
+
+from psycopg import OperationalError
 
 from app.expecting_store import feeling_line, insert_answers, read_waiting
 from orion.expecting.misses import Miss
 from orion.expecting.score import WAKE_LINE
+from orion.exploration.words import read_finding_words
 from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
@@ -28,6 +32,10 @@ from orion.understanding.sql import (
 from orion.understanding.verify import claim_id_for, standing_text
 
 logger = logging.getLogger("orion-durable-runs.understanding.store")
+
+# UNDERSTANDING_FINDINGS_ENABLED, set where the service builds its runs (AdmissionRuntime._understanding_deps). One value for the run, the grader
+# and the routes: were they to differ, the grader would call evidence gone that the run had read.
+findings_on = False
 
 PRIME_STATE_KEY = "orion:prime:state"
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -47,6 +55,11 @@ LAST_ASKED_SQL = """
 SELECT greatest((SELECT max(created_at) FROM understanding_version WHERE elapsed_ms > 0),
                 (SELECT max(created_at) FROM understanding_miss WHERE outcome IN ('nothing_changed', 'no_valid_claims')
                    AND detail IS DISTINCT FROM %(not_asked)s)) AS at
+"""
+
+# What the explorers found, for UNDERSTANDING_FINDINGS_ENABLED. Never the finding's label: it is only ids.
+FINDINGS_SQL = """
+SELECT finding_id, kind, things, evidence_refs, measure, measure_json FROM exploration_finding WHERE finding_id = ANY(%(ids)s)
 """
 
 _CLAIM_COLUMNS = ("claim_id", "version_id", "claim_text", "citations_json", "concern_id", "open_thread_ref",
@@ -77,13 +90,46 @@ async def _all(conn: Any, sql: str, params: Optional[Mapping[str, Any]] = None) 
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
 
 
+async def read_findings(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """event_id -> {words, why} of the explorers' findings among the events. A finding with no words, or that can not be read, has a
+    ``why`` and supports nothing; the run goes on. A database that is away fails the run, as every other read here does."""
+    at = {str(e["source_ref"]): str(e["event_id"]) for e in events if e["source_kind"] == "exploration_finding" and e.get("source_ref")}
+    if not at:
+        return {}
+
+    away: list[OperationalError] = []
+
+    async def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        try:
+            async with conn.transaction():  # a read that fails must not end the caller's own transaction
+                return await _all(conn, sql, params)
+        except OperationalError as exc:
+            away.append(exc)
+            raise
+    try:
+        said = await read_finding_words(rows, await rows(FINDINGS_SQL, {"ids": sorted(at)}))
+    except Exception as exc:  # noqa: BLE001 -- no such table, or no right to read it
+        if isinstance(exc, OperationalError):
+            raise
+        logger.warning("understanding_findings_unread n=%d err=%s", len(at), type(exc).__name__)
+        return {event_id: {"words": "", "why": f"unread: {type(exc).__name__}"} for event_id in at.values()}
+    if away:    # read_words says "unread" and goes on. Here that would end every claim that rests on a finding
+        raise away[0]
+    # The reasons without their refs, so the line stays short. GET /exploration/chain/{id} on orion-explorer says them for each finding.
+    if silent := Counter(str(f.why).split(": ")[0] for f in said.values() if f.why):
+        logger.info("understanding_findings_without_words of=%d why=%s", len(said), dict(silent))
+    return {at[i]: {"words": f.text, "why": f.why} for i, f in said.items()}
+
+
 async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found = {}
     for kind, (_, sql) in BODY_SQL.items():
         params = body_params(kind, events)
         if params["refs"]:
             found[kind] = await _all(conn, sql, {k: v for k, v in params.items() if f"%({k})s" in sql})
-    return bodies_by_event(events, found)
+    bodies = bodies_by_event(events, found)
+    # Off: no read and no body, so evidence_text finds no words in a finding, as before.
+    return bodies | await read_findings(conn, events) if findings_on else bodies
 
 
 async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:

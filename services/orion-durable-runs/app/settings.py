@@ -420,6 +420,9 @@ class Settings(BaseSettings):
     # 20% of wants are a binding holdback arm (care 0, no (c)). Embeddings: PERSONALITY_EMBED_URL. "off" -> no
     # read, no term, decided exactly as before (kill switch).
     physiology_personality_values: str = Field("on", alias="PHYSIOLOGY_PERSONALITY_VALUES")
+    # Lets the picture rest on what the explorers found, said in the words of the stored things a finding is about (issue #5744). false:
+    # a finding supports no claim, and nothing is read for it. A claim that rests on one leaves the picture at the next run.
+    understanding_findings_enabled: bool = Field(False, alias="UNDERSTANDING_FINDINGS_ENABLED")
     # Understanding Step 1a (shadow, issue #5159; app/understanding_shadow.py): Orion's standing picture between chat turns, as
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.

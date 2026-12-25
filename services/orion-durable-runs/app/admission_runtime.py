@@ -584,6 +584,7 @@ class AdmissionRuntime:
         from app import expecting_store as guesses
         from app import understanding_store as store
 
+        store.findings_on = bool(getattr(self.settings, "understanding_findings_enabled", False))
         on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
         self.expecting_client = guesses.PredictionClient(lambda: getattr(self.settings, "physiology_prediction_url", ""))
 

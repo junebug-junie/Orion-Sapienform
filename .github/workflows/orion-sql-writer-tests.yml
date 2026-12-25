@@ -253,6 +253,7 @@ jobs:
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
             services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
+            services/orion-sql-writer/tests/test_body_roam_act_integration.py \
             services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py \
             services/orion-sql-writer/tests/test_mind_run_failure_integration.py \
             services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py | tee /tmp/act_ledger.log

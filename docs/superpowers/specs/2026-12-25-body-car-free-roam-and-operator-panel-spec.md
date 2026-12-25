@@ -119,7 +119,7 @@ Orion's side:
 ### What goes through cortex
 
 - Through cortex: Orion starting, stopping or re-aiming a roam. Orion's single moves (as today).
-- Not through cortex: the Pi reflex, the planner's steer, Kev's choice inside a roam. They are the body's reflexes and gut, many a minute. The Kev call gets a `decided` entry in `config/integration/cortex_routing.yaml` that points here.
+- Not through cortex: the Pi reflex, the planner's steer, Kev's choice inside a roam. They are the body's reflexes and gut, many a minute. The Kev call gets a `decided` entry in `config/integration/cortex_routing.yaml` that points here. The calling file is `services/orion-body-roam/app/clients.py` (it also holds the planner's calls to the vision hosts).
 - Juniper's buttons are hers, not Orion's acts. A roam she starts is stored `started_by=juniper`. Orion can stop it; a roam Orion stopped is not restarted for them.
 
 ### Hub (pull request C)

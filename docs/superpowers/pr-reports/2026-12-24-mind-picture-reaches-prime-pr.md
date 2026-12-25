@@ -144,6 +144,7 @@ orion/understanding, orion/prime and the two orion/temporal_self tests that name
 prime_picture_holdback.py --hunger and --progress: run on the live tables, read-only
 again by a second session, with a throwaway Postgres: orion-durable-runs 2229 passed, 1 skipped; orion-mind 891; orion-thought 717, 32 skipped;
   orion/{understanding,expecting,prime,temporal_self,mindloop,sky_trail,integration,physiology}: 2686 passed
+All 66 steps of orion-static-gates.yml: passed, on 0dd6902611. After it only this report changed.
 ```
 
 After Orion's questions, on the tree merged with main at 371b0b7a0c:

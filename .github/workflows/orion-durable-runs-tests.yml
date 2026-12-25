@@ -5,6 +5,8 @@ on:
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
@@ -58,6 +60,7 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
       - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
       - "orion/attention/tests/test_win_*.py"
@@ -205,6 +208,8 @@ on:
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
@@ -336,6 +341,7 @@ on:
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor
       - "orion/integration/coverage.py"   # NOW_READS_SQL: checked by test_experience_now_postgres.py
+      - "scripts/report_integration_coverage.py"   # its live read: checked by test_who_uses_whom_postgres.py
       - "orion/attention/win_offers.py"   # the attention winner test (tests/test_attention_win_offers.py)
       - "orion/attention/win_report.py"   # reads its result (tests/test_attention_win_report.py)
       - "orion/attention/tests/test_win_*.py"

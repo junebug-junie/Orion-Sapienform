@@ -43,6 +43,8 @@ services:
       # Phase 6: Orion session lease. 0 = the arm op is refused, so Orion can never move. Caps and
       # windows: see .env_example. The motion table and the 3 s / 60 s rules are code, not env.
       ORION_BODY_ORION_COMMAND_ENABLED: ${ORION_BODY_ORION_COMMAND_ENABLED:-1}
+      # Free roam (spec 2026-12-25): 0 = no roam window can be opened, so no roam and no jog.
+      ORION_BODY_ROAM_ENABLED: ${ORION_BODY_ROAM_ENABLED:-1}
       ORION_BODY_SESSION_MAX_MIN: ${ORION_BODY_SESSION_MAX_MIN:-30}
       ORION_BODY_SESSION_MAX_MOVES: ${ORION_BODY_SESSION_MAX_MOVES:-20}
       ORION_BODY_SESSION_IDLE_S: ${ORION_BODY_SESSION_IDLE_S:-600}
@@ -75,6 +77,6 @@ volumes:
   orion-body-data:
 
 networks:
-  # Bridge network shared with orion-body-retina (no published ports).
+  # Bridge network shared with orion-body-retina. This service publishes no port.
   orion-body-net:
     name: orion-body-net

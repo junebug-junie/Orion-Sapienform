@@ -97,6 +97,13 @@ def test_the_report_and_its_alerts_from_stored_rows():
         hub.up = True
         assert await h.check() == 2 and await h.check() == 0, "sent once"
         assert {k.rsplit(":", 1)[0] for _, _, k in hub.sent} == {"understanding:label:dream_day", "understanding:collapse"}
+        # After a restart nothing is remembered here. What notify stored is not sent again, and an old notice does not count.
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE notify_requests (dedupe_key text, created_at timestamp)")
+            for key, age in ((k, 3 * HOUR if "collapse" in k else 72 * HOUR) for k in {k for _, _, k in hub.sent}):
+                await conn.execute("INSERT INTO notify_requests VALUES (%s, %s AT TIME ZONE 'UTC')", (key, clock[0] - age))
+        again = Hub()
+        assert await health(pool, again, now=lambda: clock[0]).check() == 1 and again.sent[0][2].startswith("understanding:label:dream_day")
         # A day and a message later with no new version: dark. Prime's saved presence is missing here, which reads as off.
         clock[0] += 30 * HOUR
         await rows(pool, "UPDATE temporal_self_event SET ingested_at = %s WHERE event_id = %s RETURNING event_id", (clock[0], cited))

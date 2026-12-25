@@ -30,6 +30,7 @@ from orion.core.bus.rpc_degraded import (
 from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.core.verbs import VerbRequestV1, VerbResultV1, VerbEffectV1, VerbRuntime
 
+from orion.prime.look_verb import without_words
 from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
@@ -202,7 +203,7 @@ async def _publish_cognition_trace_for_plan_result(
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
         final_text=res.final_text,
-        steps=res.steps,
+        steps=without_words(res.steps),  # what a camera showed Prime stays out of the trace
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,

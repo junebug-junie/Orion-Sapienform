@@ -192,6 +192,9 @@ class Settings(BaseSettings):
     temporal_self_retention_days: int = Field(2, ge=1, le=30, alias="TEMPORAL_SELF_RETENTION_DAYS")
     # Orion's local day for the thread bucket; same key and default as cortex-exec and Hub.
     orion_situation_timezone: str = Field("America/Denver", alias="ORION_SITUATION_TIMEZONE")
+    # Prime can look (POST /prime/look-answer, app/camera_answers.py): false = the route answers 404 and nothing is stored. The same key is in
+    # orion-vision-council and orion-mind (turned on last).
+    prime_look_enabled: bool = Field(False, alias="PRIME_LOOK_ENABLED")
     # Off: arousal reads `unknown` (reason "disabled"), which every future reader treats as
     # "arousal unavailable" -> its pre-arousal behaviour.
     regulation_arousal_enabled: bool = Field(True, alias="ORION_REGULATION_AROUSAL_ENABLED")
@@ -444,6 +447,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
+    # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
+    # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.
+    understanding_reads_self_enabled: bool = Field(False, alias="UNDERSTANDING_READS_SELF_ENABLED")
     # Mind design step 6 (orion/feeling/shift.py): when Orion has been at one arousal level for longer than is usual for them,
     # the stored event that opened it says so, and Understanding may cite it. Half of the runs are held back, to compare.
     # false: no spell is read and no evidence text changes.

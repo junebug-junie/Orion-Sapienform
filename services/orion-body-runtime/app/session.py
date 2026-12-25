@@ -21,11 +21,16 @@ from datetime import datetime, timezone
 from typing import Callable, Mapping, Optional
 
 from orion.schemas.physical_body import APPLIED_TRACE_MAX_SAMPLES, PhysicalBodyOrionSessionV1
+from orion.schemas.physical_body_roam import ROAM_WINDOW_LEASE_PREFIX
 
 # The lease goes live only when the RC proof (a mode=rc line, then a rest line) lands this soon after arm.
 RC_PROOF_WINDOW_S = 60.0
 # An Orion request is refused too_soon this long after an Orion move ended or the last mode=rc line.
 MIN_GAP_S = 3.0
+# In a roam window the gap after an Orion move is this short. The gap after a mode=rc line stays MIN_GAP_S.
+WINDOW_MIN_GAP_S = 1.0
+# A window's budget is its time, not a move count. The lease shape still needs a number.
+WINDOW_MOVES_MAX = 1_000_000
 # RC that starts while an Orion move is in flight, or this soon after one ended, is a takeover: the session ends.
 # It must stay longer than Retina's after-frame wait (AFTER_DELAY_S + AFTER_WAIT_S), so an Orion move's after
 # frame is never taken during an RC drive that does not count as a takeover (tests/test_contract_pins.py).
@@ -51,7 +56,10 @@ ENDED_BY_OPERATOR = "ended_by_operator"
 ENDED_REASONS: frozenset[str] = frozenset({
     ENDED_BY_OPERATOR, "expired", "moves_used", "idle", "rc_takeover", "estop", "link_lost",
     "uno_session_changed", "runtime_restart", "rc_proof_missing", "trouble:failed", "trouble:timeout",
+    # A roam window closed from the Hub panel or the Pi CLI (free roam spec 2026-12-25).
+    "window_closed",
 })
+WINDOW_CLOSED = "window_closed"
 
 _WHO_RE = re.compile(r"[^A-Za-z0-9_.-]")
 
@@ -143,6 +151,16 @@ class Lease:
     last_rc_mono: Optional[float] = None    # newest mode=rc line (RC freshness, and the too_soon gap)
     last_activity_mono: float = 0.0         # newest Orion request or mode=rc line (idle end)
     demo_n: int = 0
+    # A roam window only: no speed above this is sent while it is open. In memory only.
+    speed_ceiling: Optional[int] = None
+    # A roam window only: set when Juniper stopped a roam by hand ("rc_takeover" or "stopped_by_juniper").
+    # While it is set a roam start by Orion is refused; a start of hers clears it. In memory only.
+    orion_hold: Optional[str] = None
+
+    @property
+    def is_window(self) -> bool:
+        """A roam window opened from the Hub panel: live at once, no RC proof (free roam spec)."""
+        return self.lease_id.startswith(ROAM_WINDOW_LEASE_PREFIX)
 
     @property
     def armed(self) -> bool:
@@ -180,6 +198,18 @@ def new_lease(who: str, *, minutes: int, moves: int, uno_session: str, wall: flo
     return Lease(lease_id=f"session:{name}:{uuid.uuid4().hex}", who=name, status="pending_rc_proof",
                  armed_wall=wall, expires_wall=wall + minutes * 60.0, moves_max=moves, uno_session=uno_session,
                  armed_mono=mono, expires_mono=mono + minutes * 60.0, last_activity_mono=mono)
+
+
+def new_window_lease(who: str, *, minutes: int, speed_ceiling: int, uno_session: str, wall: float,
+                     mono: float) -> Lease:
+    """Mint a roam window lease on the Pi. Live at once: Juniper waived the RC proof for windows on
+    2026-12-25 (docs/hardware/orion-body-wiring.md section 5). Same shape as a session lease, so every
+    reader of orion_session keeps working."""
+    name = clean_who(who)
+    return Lease(lease_id=f"{ROAM_WINDOW_LEASE_PREFIX}{name}:{uuid.uuid4().hex}", who=name, status="live",
+                 armed_wall=wall, live_wall=wall, expires_wall=wall + minutes * 60.0, moves_max=WINDOW_MOVES_MAX,
+                 uno_session=uno_session, armed_mono=mono, expires_mono=mono + minutes * 60.0,
+                 last_activity_mono=mono, speed_ceiling=int(speed_ceiling))
 
 
 def ended_refusal_word(ended_reason: Optional[str]) -> str:

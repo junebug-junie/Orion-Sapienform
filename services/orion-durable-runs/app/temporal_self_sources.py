@@ -376,6 +376,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'camera_switch' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # What a camera answered when Prime asked: the rows app/camera_answers.py wrote itself.
+    SourceQuery("camera_answer", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'camera_answer' AND source_table = 'prime_look'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event

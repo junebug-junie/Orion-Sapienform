@@ -265,6 +265,12 @@ TemporalSourceKind = Literal[
     # ADDITIVE on TemporalNowItemV1: deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before
     # orion-durable-runs writes the first one.
     "name_told", "name_correction",
+    # What one still picture showed when Prime asked a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md): the
+    # camera, the time of the picture, the question and the answer, "could not tell" included. orion-durable-runs inserts the row when
+    # orion-mind sends the answer (source_table prime_look). Experience only, no magnitude: salience NULL. No row while
+    # PRIME_LOOK_ENABLED is false in orion-mind. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
+    # orion-hub, orion-mind, orion-prediction) before the first one is written. An older reader drops this item and keeps the rest.
+    "camera_answer",
     # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Where it appears"): one new
     # version of Orion's standing picture. The label counts claims and never quotes one, because Prime's picture is held back
     # on a share of thoughts. Experience only (no arc folds it), no magnitude: salience NULL. No row while

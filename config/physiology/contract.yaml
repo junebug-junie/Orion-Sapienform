@@ -416,6 +416,9 @@ readers:
   - module: scripts/analysis/outreach_binding_replay.py
     role: display
     reason: "read-only Patch D replay for hub.outreach: re-bids each real outreach compose attempt with the live Choice code and orion.physiology.binding.bind_verdict; reports holds per door. Gates nothing"
+  - module: docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/rebuild_check.py
+    role: display
+    reason: "offline check of whether Prime's old readings can be rebuilt: loads the family list only, to build the prompts of today's code. Reads no live body state, gates nothing"
   - module: orion/feeling/evidence.py
     role: display
     reason: "Feeling Patch 0 pure evidence extractor (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): translates operational arousal and lane bind states into embodied Feeling evidence; offline only, gates nothing"

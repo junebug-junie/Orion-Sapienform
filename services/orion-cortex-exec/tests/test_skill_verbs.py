@@ -1294,6 +1294,52 @@ def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
     assert brain_reply_context_skipped(cl.SKILL, ctx, req.args.extra["options"])
 
 
+# --- skills.perception.prime_look.v1 (docs/superpowers/specs/2026-12-25-prime-looks-design.md) ---------
+
+
+def test_prime_look_answers_prime_only_and_waits_for_no_recall_and_no_chat_stance(monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import _plan_request_from_step_ctx, brain_reply_context_skipped
+    from app.recall_utils import delivery_safe_recall_decision
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.exploration.commission_look import PRIME_TRIGGER
+    from orion.prime import look_verb as lv
+    from orion.schemas.prime_look import PrimeLookAskV1
+
+    assert registry.get(lv.SKILL) is verb_adapters.PrimeLookVerb
+    refresh_verb_activation_cache()
+    assert is_active(lv.SKILL, node_name="athena") and lv.SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+
+    sent = []
+    at = datetime(2026, 12, 25, tzinfo=timezone.utc)
+
+    def post(url, body, timeout):
+        sent.append(url)
+        return {"look_id": body["look_id"], "status": "answered", "answer": "A red box.", "picture_at": at.isoformat()}
+
+    monkeypatch.setattr(lv.forward, "__kwdefaults__", {**lv.forward.__kwdefaults__, "post": post})
+    ask = PrimeLookAskV1(look_id="look_" + "a" * 16, camera="office", question="Is there a red box?", asked_at=at, answer_within_sec=85)
+    req = lv.plan_request(ask, act_id="act_1")
+
+    def run(trigger):
+        sent_req = req.model_copy(update={"args": req.args.model_copy(update={"trigger_source": trigger})})
+        ctx = build_exec_ctx(payload_context=sent_req.context, req=sent_req, trace_id="t", parent_event_id=None, corr_id="c")
+        assert delivery_safe_recall_decision(req.args.extra["recall"], req.plan.steps, plan_verb_name=lv.SKILL)["run_recall"] is False
+        assert brain_reply_context_skipped(lv.SKILL, ctx, req.args.extra["options"])
+        step = _plan_request_from_step_ctx(sent_req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.PrimeLookVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(PRIME_TRIGGER)
+    assert out.ok and sent == ["http://orion-athena-vision-council:8000/looks/prime"]
+    reply = {"ok": True, "result": {"steps": [{"result": {lv.SKILL: out.model_dump(mode="json")}}]}}
+    assert lv.result_of(reply, look_id=ask.look_id).answer == "A red box."
+    out = run("cortex-orch")
+    assert not out.ok and out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
+
+
 # --- skills.body.traverse.v1 (body car Phase 6 spec 6.2) ----------------------------------------
 
 _CHAT_ORIGIN = {"utterance_origin": "juniper", "policy_dispatch_only": False, "options_source": None,

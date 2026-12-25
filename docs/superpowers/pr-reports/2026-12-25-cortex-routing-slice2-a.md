@@ -82,7 +82,7 @@ A file that asks a model for text either goes through cortex or has a row in `co
 
 ```text
 python3 scripts/check_cortex_routing.py
-  ok (23 direct model callers, all registered)
+  ok (24 direct model callers, all registered)
 
 python3 scripts/check_verb_physiology.py
   OK (114 verbs)
@@ -94,7 +94,7 @@ services/orion-mind/tests/test_llm_client_verb.py
   4 passed
 
 services/orion-vision-council/tests
-  161 passed
+  190 passed after rebase onto origin/main
 
 services/orion-cortex-exec/tests/test_caller_messages_verbatim.py
 services/orion-cortex-exec/tests/test_executor_llm_route_override.py

@@ -60,7 +60,7 @@ Shared code in `orion/orion_day` (the record's text, the letter's instructions),
 - `orion/orion_day/tests/test_contracts.py`: the same number
 - `services/orion-durable-runs/app/orion_day_graph.py`: a shorter ask after a cut letter; the count of reviews cited
 - `services/orion-durable-runs/tests/test_orion_day_graph.py`, `README.md`: tests and docs for both
-- `orion/orion_day/tests/test_body_change_reviews_letter.py`: tests
+- `orion/orion_day/tests/test_body_change_reviews_letter.py`, `orion/body_atlas/tests/test_review_label_paths_stay_out_of_the_letter.py`: tests
 
 ## Schema / bus / API changes
 
@@ -77,7 +77,9 @@ None.
 ## Tests run
 
 ```text
-pytest orion/orion_day: 242 passed
+pytest orion/orion_day: 241 passed
+pytest orion/body_atlas/tests/test_review_label_paths_stay_out_of_the_letter.py: 1 passed
+pytest tests/test_organ_names_partition.py: 15 passed
 pytest services/orion-durable-runs/tests -k "orion_day or letter": 57 passed, 10 skipped
 pytest services/orion-hub/tests -k "orion_day or python_310 or stopped_hub": 142 passed, 5 skipped
 ```

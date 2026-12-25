@@ -222,21 +222,6 @@ def test_when_reviews_do_not_all_fit_the_newest_are_kept(monkeypatch):
         assert len(lines) == len(shown) + 1
 
 
-def test_the_paths_in_a_review_label_do_not_reach_the_letter():
-    """Orion writes "[pr_diff path ...]" in the fence. The brief keeps the paths in its claims and a bare label in ``impact``,
-    the field the letter reads (878 of 878 stored briefs, 2026-12-25)."""
-    from orion.body_atlas.review_briefs import validate_and_build_brief
-
-    path = "orion/orion_day/whole_self.py"
-    brief = validate_and_build_brief(
-        pr_number=5938, thread_id="t", turn_id="turn-1", round_index=1, files=[path], body_map=[], mapped_head_sha="a" * 40, denylist=set(),
-        fence={"impact": f"[pr_diff {path}] My letter tells my reviews. [review_answer] The strip was my doubt."})
-    assert path not in brief.impact
-    material = _gather(fx.FakeConn(reviews=[_row(brief.brief_id, 5938, impact=brief.impact)]))
-    text = render_day_input(material).digest_md
-    assert "]: My letter tells my reviews. The strip was my doubt." in text and "[pr_diff" not in text and path not in text
-
-
 def test_reviews_without_words_are_counted_and_the_letter_is_not_asked_to_tell_them():
     from orion.orion_day.letter_turn import CITE_REVIEWS, REVIEWS_REMINDER, build_letter_prompt
 

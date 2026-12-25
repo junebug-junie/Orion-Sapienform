@@ -654,6 +654,7 @@ def test_curiosity_followups_attached_when_builder_returns(monkeypatch):
     monkeypatch.setattr(pipeline.settings, "world_pulse_enabled", True)
 
     def _fake(**kwargs):
+        kwargs["warnings"].append("gap_fill_empty:ai_technology")
         return [
             CuriosityFollowupV1(
                 section="hardware_compute_gpu",
@@ -670,3 +671,5 @@ def test_curiosity_followups_attached_when_builder_returns(monkeypatch):
     assert result.digest is not None
     assert len(result.digest.curiosity_followups) == 1
     assert result.digest.curiosity_followups[0].section == "hardware_compute_gpu"
+    # The stored run result carries the gap-fill warning, so Orion can read it.
+    assert "gap_fill_empty:ai_technology" in result.model_dump(mode="json")["run"]["warnings"]

@@ -1,66 +1,43 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from orion.autonomy.fetch_backends import firecrawl_search_backend
 
+_HITS = [
+    {"url": "https://example.com/a", "title": "A", "description": "desc a"},
+    {"url": "https://example.com/b", "title": "B"},
+]
 
-@pytest.mark.asyncio
-async def test_firecrawl_search_backend_parses_urls() -> None:
-    response_body = json.dumps(
-        {
-            "success": True,
-            "data": [
-                {"url": "https://example.com/a", "title": "A"},
-                {"url": "https://example.com/b", "title": "B"},
-            ],
-        }
-    )
 
+async def _search(body: dict, seen: dict | None = None) -> dict:
     def _fake_urlopen(req, timeout=30.0):  # noqa: ARG001
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = response_body.encode("utf-8")
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        assert req.get_header("Authorization") == "Bearer test-key"
-        return mock_resp
+        if seen is not None:
+            seen["url"] = req.full_url
+            seen["auth"] = req.get_header("Authorization")
+        resp = MagicMock()
+        resp.read.return_value = json.dumps(body).encode("utf-8")
+        resp.__enter__ = MagicMock(return_value=resp)
+        resp.__exit__ = MagicMock(return_value=False)
+        return resp
 
     with patch("orion.autonomy.fetch_backends.urllib.request.urlopen", side_effect=_fake_urlopen):
-        result = await firecrawl_search_backend("gpu news", max_articles=2, api_key="test-key")
-
-    assert result["success"] is True
-    assert result["urls"] == ["https://example.com/a", "https://example.com/b"]
+        return await firecrawl_search_backend("gpu news", max_articles=2, api_key="test-key")
 
 
 @pytest.mark.asyncio
-async def test_firecrawl_search_backend_parses_articles() -> None:
-    response_body = json.dumps(
-        {
-            "success": True,
-            "data": [
-                {"url": "https://example.com/a", "title": "A", "description": "desc a"},
-                {"url": "https://example.com/b", "title": "B"},
-            ],
-        }
-    )
+async def test_v2_response_yields_urls_and_articles() -> None:
+    """v2 nests hits under data["web"]. /v1/search answers http_410 (live 2026-12-25)."""
+    seen: dict = {}
+    result = await _search({"success": True, "data": {"web": _HITS}}, seen)
 
-    def _fake_urlopen(req, timeout=30.0):  # noqa: ARG001
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = response_body.encode("utf-8")
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        return mock_resp
-
-    with patch("orion.autonomy.fetch_backends.urllib.request.urlopen", side_effect=_fake_urlopen):
-        result = await firecrawl_search_backend("gpu news", max_articles=2, api_key="test-key")
-
+    assert seen == {"url": "https://api.firecrawl.dev/v2/search", "auth": "Bearer test-key"}
     assert result["success"] is True
-    # urls preserved for back-compat
     assert result["urls"] == ["https://example.com/a", "https://example.com/b"]
-    # articles carry title + description (missing description defaults to "")
     assert result["articles"] == [
         {"url": "https://example.com/a", "title": "A", "description": "desc a"},
         {"url": "https://example.com/b", "title": "B", "description": ""},
@@ -68,57 +45,46 @@ async def test_firecrawl_search_backend_parses_articles() -> None:
 
 
 @pytest.mark.asyncio
-async def test_firecrawl_search_backend_http_error() -> None:
-    import urllib.error
+async def test_empty_search_is_not_an_error() -> None:
+    """The live answer to a query with no hits is data={"web": []}."""
+    result = await _search({"success": True, "data": {"web": []}})
+    assert result == {"success": False, "urls": [], "articles": []}
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "error"),
+    [
+        ({"results": _HITS, "news": []}, "unexpected_shape data=news,results"),
+        ({"web": {"items": _HITS}}, "unexpected_shape data=web"),
+        ({}, "unexpected_shape data="),
+        (_HITS, "unexpected_shape data=list"),  # the retired v1 shape
+        (None, "unexpected_shape data=NoneType"),
+        ({"web": [{"link": "https://example.com/a"}]}, "unexpected_shape hits_without_url"),
+    ],
+)
+async def test_changed_shape_is_an_error_not_an_empty_day(data, error, caplog) -> None:
+    result = await _search({"success": True, "data": data})
+    assert result == {"success": False, "error": error}
+    assert f"firecrawl_search_failed error={error}" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_success_false_in_a_200_is_an_error() -> None:
+    result = await _search({"success": False, "error": "out of credits"})
+    assert result == {"success": False, "error": "api_error", "detail": "out of credits"}
+
+
+@pytest.mark.asyncio
+async def test_http_error_keeps_status_and_logs_the_reason(caplog) -> None:
     def _raise_http(*_args, **_kwargs):
-        err = urllib.error.HTTPError("https://api.firecrawl.dev/v1/search", 401, "unauthorized", {}, None)
-        err.read = MagicMock(return_value=b"invalid key")
+        err = urllib.error.HTTPError("https://api.firecrawl.dev/v2/search", 410, "gone", {}, None)
+        err.read = MagicMock(return_value=b'{"code":"ENDPOINT_REMOVED"}')
         raise err
 
     with patch("orion.autonomy.fetch_backends.urllib.request.urlopen", side_effect=_raise_http):
         result = await firecrawl_search_backend("gpu news", max_articles=2, api_key="bad")
 
     assert result["success"] is False
-    assert result["error"] == "http_401"
-
-
-@pytest.mark.asyncio
-async def test_firecrawl_search_backend_parses_v2_web_shape() -> None:
-    """Firecrawl v2 nests hits under data["web"], unlike v1's bare list.
-
-    Live 2026-12-25: /v1/search answers http_410 ENDPOINT_REMOVED, and the
-    world-pulse gap-fill lane had been returning zero articles since 2026-12-13
-    with no readable trace (the failure summary goes to action_outcomes). Pin
-    both the endpoint and the v2 shape so a retired path cannot starve the lane
-    silently again.
-    """
-    response_body = json.dumps(
-        {
-            "success": True,
-            "data": {
-                "web": [
-                    {"url": "https://example.com/a", "title": "A", "description": "desc a"},
-                    {"url": "https://example.com/b", "title": "B"},
-                ]
-            },
-        }
-    )
-
-    seen: dict[str, str] = {}
-
-    def _fake_urlopen(req, timeout=30.0):  # noqa: ARG001
-        seen["url"] = req.full_url
-        mock_resp = MagicMock()
-        mock_resp.read.return_value = response_body.encode("utf-8")
-        mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-        mock_resp.__exit__ = MagicMock(return_value=False)
-        return mock_resp
-
-    with patch("orion.autonomy.fetch_backends.urllib.request.urlopen", side_effect=_fake_urlopen):
-        result = await firecrawl_search_backend("utah news", max_articles=2, api_key="test-key")
-
-    assert result["success"] is True
-    assert result["urls"] == ["https://example.com/a", "https://example.com/b"]
-    assert result["articles"][1]["description"] == ""
-    assert seen["url"].endswith("/v2/search")
+    assert result["error"] == "http_410"
+    assert "ENDPOINT_REMOVED" in caplog.text

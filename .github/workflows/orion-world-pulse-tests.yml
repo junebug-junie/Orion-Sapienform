@@ -41,3 +41,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-world-pulse
         run: python -m pytest -q services/orion-world-pulse/tests
+      - name: Web search backend tests (offline; Firecrawl is mocked)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q orion/autonomy/tests/test_fetch_backends.py orion/autonomy/tests/test_fetch_backend_resolve.py orion/autonomy/tests/test_episode_fetch.py

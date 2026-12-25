@@ -60,6 +60,13 @@ def test_one_event_carries_the_roams_numbers_and_ids():
     assert "embodied_roam" in get_args(TemporalSourceKind)
 
 
+def test_steers_the_car_refused_are_told_beside_the_choices():
+    refused = [[500, "steer_refused", -4.2], [900, "steer_applied", [0.3, "slow"]], [1500, "steer_refused", 3.4]]
+    ev = S.embodied_roam(_row([_seg(0), _seg(1, last="time_up", events=refused)], [_dec(1), _dec(2), _dec(3)]))
+    assert ev.payload["steers_refused"] == 2
+    assert "3 looks, 3 chosen by Kev; the car refused 2 steers;" in ev.label
+
+
 def test_the_database_hands_json_text_or_lists_alike():
     as_lists = S.embodied_roam(_row([_seg(0, last="stuck")], [_dec(1)]))
     as_text = S.embodied_roam(_row(json.dumps([_seg(0, last="stuck")]), json.dumps([_dec(1)])))

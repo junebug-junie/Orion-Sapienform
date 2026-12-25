@@ -92,6 +92,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         shift_total = None  # never measured is not 0
     seqs = [s.get("seq_no") for s in segs if isinstance(s.get("seq_no"), int)]
     missing = (max(seqs) + 1 - len(set(seqs))) if seqs else None
+    # A steer the car did not take (held up, or the two clocks disagree). The planner's row does not know.
+    steers_refused = sum(1 for s in segs for e in (_json(s.get("events")) or [])
+                         if isinstance(e, (list, tuple)) and len(e) > 1 and e[1] == "steer_refused")
 
     decs = sorted((dict(d) for d in decisions if d.get("decision_id")), key=lambda d: str(d.get("decided_at") or ""))
     chosen = Counter(str(d["chosen"]) for d in decs if d.get("chosen_by") == "kev" and d.get("chosen"))
@@ -146,6 +149,7 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "decision_ids": [d["decision_id"] for d in decs],
         "kev_choices": dict(chosen),
         "reflex_only": dict(reflex),
+        "steers_refused": steers_refused,
         "places_new": new_places,
         "places_known": known_places,
         "things_seen": [t for t, _ in things.most_common(THINGS_KEPT)],
@@ -182,6 +186,8 @@ def roam_label(summary: Mapping[str, Any]) -> str:
     if n_dec:
         kev = sum((summary.get("kev_choices") or {}).values())
         parts.append(f"{_count(n_dec, 'look', 'looks')}, {kev} chosen by Kev")
+        if summary.get("steers_refused"):
+            parts.append(f"the car refused {_count(int(summary['steers_refused']), 'steer', 'steers')}")
         new, known = len(summary.get("places_new") or []), len(summary.get("places_known") or [])
         if new or known:
             parts.append(f"{_count(new, 'new place', 'new places')}, {known} known")

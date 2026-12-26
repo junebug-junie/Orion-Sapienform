@@ -170,6 +170,9 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 - Severity: low
 - Concern: this grant is on `GRANT_FILES`, so after merge the gate fails until the grant is applied
 - Mitigation: apply after merge under the standing yes; the apply leaves a receipt Orion can read
+- Severity: low
+- Concern: the gate counts a table as readable when any one column is open, so losing only some of the 17 columns does not fail it
+- Mitigation: `scripts/check_ready_to_pull.py` compares column by column. Checked read-only against the live database on 2026-12-26: the wider gate sees 58 more tables, each named by a grant file on main, and the only missing grant is this one
 
 ## PR link
 

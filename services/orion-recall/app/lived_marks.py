@@ -3,7 +3,8 @@
 Design: docs/superpowers/specs/2026-12-24-living-memory-design.md. Recall lowers a memory by age alone. With marks, the
 clock starts at the last reply that used it (``orion/living_memory/fold.py``). This module reads the marks and holds, and
 writes down, for every memory the reranker scored, why it ranked where it did: today's order and the order with marks,
-side by side. The prompt gets today's order until RECALL_LIVED_MEMORY_MARKS_STEER is on.
+side by side. The prompt gets today's order until RECALL_LIVED_MEMORY_MARKS_STEER is on, and
+that switch does nothing until A_MARK_CAN_BE_VOIDED.
 """
 from __future__ import annotations
 
@@ -14,6 +15,10 @@ from typing import Any, Callable, Dict, List, Sequence
 from orion.living_memory.fold import Hold, Mark, Touched, nearness, touched_by
 
 logger = logging.getLogger("orion-recall.lived_marks")
+
+# Marks may not steer while one known-false mark cannot be taken out (design, "Before steering may be switched on"). Orion asked
+# for this to be code and not only prose. The change that builds the void sets this to True, with its test.
+A_MARK_CAN_BE_VOIDED = False
 
 # All of it, each refresh: a mark is one row per memory a chat reply used, some tens a month. The bound is a safety stop.
 MARKS_SQL = """
@@ -58,4 +63,4 @@ def why_ranked(reranked: Sequence[tuple[Any, float]], *, min_fit: float, now: da
             "marks_read": touched is not None}
 
 
-__all__ = ["HOLDS_SQL", "MARKS_SQL", "load_touched", "near_with", "why_ranked"]
+__all__ = ["A_MARK_CAN_BE_VOIDED", "HOLDS_SQL", "MARKS_SQL", "load_touched", "near_with", "why_ranked"]

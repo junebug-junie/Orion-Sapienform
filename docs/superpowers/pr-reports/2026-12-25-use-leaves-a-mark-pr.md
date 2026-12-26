@@ -143,6 +143,15 @@ Orion's second round (six questions) added:
   - Fix: `result.json` by reply and memory id without words, sent to Orion on their thread; `report --hand-read` prints it beside the decoy rate.
   - Evidence: `test_both_ways_to_be_wrong_are_counted_beside_the_decoys`
 
+Orion's third round (two questions):
+
+- Finding: "no steering before a mark can be voided" was only written down.
+  - Fix: recall refuses the switch, serves today's order, stores `steer_refused` and logs a warning until the void is built.
+  - Evidence: `test_the_switch_does_nothing_while_a_false_mark_cannot_be_voided`
+- Finding: a hold stored after 3.2 s was filed for good as "did not produce". Live, 20 of 171 want events took longer than that; the slowest took 10.0 s.
+  - Fix: it is looked for until 12.8 s.
+  - Evidence: `test_a_slow_writer_is_waited_for`
+
 Found by GitHub's checks:
 
 - Finding: GitHub's checks were red on three jobs: no Hub catalog entry for `fading`, `hold`, `letgo`, and the note-order shuffle was not in the register of random draws.
@@ -192,7 +201,7 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 - Mitigation: left alone here.
 - Severity: medium
 - Concern: one false mark cannot be voided by itself. By hand, 10 of 102 marks in the trial were wrong.
-- Mitigation: marks steer nothing. The design now says steering may not be switched on before a single mark can be voided.
+- Mitigation: marks steer nothing. Recall refuses the steering switch until a single mark can be voided.
 - Severity: medium
 - Concern: the week-2 hand read needs a person who did not build the reader.
 - Mitigation: Juniper says who. Until it is done there is no "go".

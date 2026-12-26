@@ -94,6 +94,7 @@ from orion.memory.lived_memory import (
 )
 
 from .lived_entities import EntityIndex, load_entities
+from . import lived_marks
 from .lived_marks import load_touched, near_with, why_ranked
 from .lived_links import SEED_DOCS, ReferentGraph, load_graph
 from .lived_rewrite import _QUESTION, PAST_SELF, RECALL_VERB, SPEAKER, Rewriter, asks_about_past, fetch_context
@@ -807,13 +808,15 @@ class LivedMemoryRecall:
     def _rank_both(self, out: LivedRecall, *, now: datetime, in_window: Callable[[LivedRecord], bool] | None,
                    refs_of: Callable[[str], Iterable[str]] | None, moved: List[str]) -> List[Scored]:
         """Today's order and the order with marks (living memory). The trace keeps both and why; the prompt gets
-        today's unless ``marks_steer`` is on. Without readable marks there is no second order."""
+        today's unless ``marks_steer`` is on and a false mark can be voided. Without readable marks there is no second order."""
         def order(near: Callable[[LivedRecord], float] | None, moves: List[str]) -> List[Scored]:
             return rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=self.cfg.max_lines, now=now,
                         in_window=in_window, present=refs_of is not None, refs_of=refs_of, moved=moves, near=near)
 
         touched = self._touched
-        steer = self.cfg.marks_steer and touched is not None
+        steer = self.cfg.marks_steer and lived_marks.A_MARK_CAN_BE_VOIDED and touched is not None
+        if self.cfg.marks_steer and not lived_marks.A_MARK_CAN_BE_VOIDED:
+            logger.warning("lived_memory_marks_steer_refused reason=no_way_to_void_a_mark")
         moves: Dict[bool, List[str]] = {False: [], True: []}
         today = order(None, moves[False])
         try:
@@ -824,7 +827,7 @@ class LivedMemoryRecall:
             moved.extend(moves[False])
             return today
         moved.extend(moves[steer])
-        out.debug["why"] = {**why, "steered": steer}
+        out.debug["why"] = {**why, "steered": steer, "steer_refused": self.cfg.marks_steer and not lived_marks.A_MARK_CAN_BE_VOIDED}
         return marked if steer and marked is not None else today
 
     def _why(self, out: LivedRecall, *, now: datetime, in_window: Callable[[LivedRecord], bool] | None,

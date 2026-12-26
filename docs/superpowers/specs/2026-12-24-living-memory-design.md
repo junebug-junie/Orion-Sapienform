@@ -109,7 +109,7 @@ How that read is done (`python -m orion.living_memory.hand_read`): the person se
 
 The 8-week report also names the ten most-marked memories, so one the reader keeps misnaming can be seen before anything steers.
 
-**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. The last is not built: today only a new reader version replaces marks.
+**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. The last is not built: today only a new reader version replaces marks. Recall enforces this one itself (Orion asked for it on 2026-12-25): with the switch on and no void, it serves today's order and logs that it refused. The change that builds the void lifts it.
 
 ### Whose marks
 

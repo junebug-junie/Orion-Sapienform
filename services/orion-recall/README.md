@@ -1029,7 +1029,8 @@ memory in `recall_telemetry.lived_trace.why`: `today`, `with_marks`, `rows` (fit
 list (`injected_ids`) can differ from it by those. A fault in this record is logged and never costs the reply its memories.
 
 The prompt gets today's order. `RECALL_LIVED_MEMORY_MARKS_STEER=true` serves the order with marks; that is Juniper's decision
-after 8 weeks of marks. With no marks and no holds the two orders are equal.
+after 8 weeks of marks. Until a single false mark can be voided (`A_MARK_CAN_BE_VOIDED` in `app/lived_marks.py`, false today) the
+switch is refused: today's order is served, `steer_refused` is stored and a warning is logged. With no marks and no holds the two orders are equal.
 
 ## 17) Lived-memory recall (issues #3533, #3534, #3573, "Recall rev 2" steps 1-2)
 

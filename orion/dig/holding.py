@@ -27,7 +27,9 @@ ACT_BASIS = ("Orion chose to keep a memory from fading, or to let it go. The res
 GRANT_HINT = "scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql"
 SHOWN = 12
 TEXT_CHARS = 160
-CONFIRM_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
+# The act's first close is final, so a row that lands after the last look stays "did not produce". 171 want events through the same
+# writer (2026-12-25): half stored within 2.3 s, 20 after 3.2 s, the slowest after 10.0 s.
+CONFIRM_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8)
 USAGE = ('usage: fading [<words>] | hold <memory id> --because "<why>" | letgo <memory id> --because "<why>"')
 
 MEMORIES_SQL = """

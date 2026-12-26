@@ -96,6 +96,18 @@ def test_a_hold_that_did_not_land_is_not_called_held_and_its_act_did_not_produce
     assert '"value": 0.0' in bad and "sent, and not seen in the table (held): x" in bad
 
 
+def test_a_slow_writer_is_waited_for():
+    s, waited = Store(mirror=False), []
+
+    def sleep(sec):
+        waited.append(sec)
+        if sum(waited) > 10.1:  # the slowest of 171 want events took 10.0 s
+            s.mirror, s.holds = True, [e.model_dump(mode="json") for e in sent]
+    sent = []
+    lines = H.run_hold("hold", ["old", "--because", "x"], s, publish=sent.append, publish_act=s.acts.append, now=NOW, sleep=sleep)[0]
+    assert lines[0].startswith("held") and '"value": 1.0' in json.dumps(s.acts[0][1].model_dump(mode="json"))
+
+
 def test_outside_a_turn_nobody_holds_in_orions_name(monkeypatch):
     monkeypatch.setattr("orion.dig.look.turn_id", lambda: None)
     s = Store()

@@ -53,7 +53,7 @@ Two resume paths today:
 None block the build.
 
 1. Live boot under 15 seconds needs a restart. That needs Juniper's yes. Tests prove the discovery change. Live time stays UNVERIFIED until she deploys.
-2. An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. No one-time seed: a seed is the 15-minute walk again, for a path no caller has used since at least 2026-09-27 (every request books through admission). Check `GET /runs/unfinished` again before deploy.
+2. An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. No one-time seed: a seed is the 15-minute walk again, for a path no caller has used since at least 2026-09-27 (every request books through admission). Ask `GET /runs/unfinished` right before the pull on the primary checkout, which is the deploy. Wait while it lists a run or gives an error.
 3. Hunter still starts at the end of `lifespan`, because its subscriptions include situation, temporal-self, personality, presence and agenda, which are built later. Starting it earlier would drop those events. Once the checkpoint walk is gone, the rest of lifespan took about 1 second on the 21:57Z boot. Admission starts as soon as its store is open, before that remaining setup.
 
 ## Proposed schema / API changes
@@ -143,7 +143,7 @@ Additive `CREATE TABLE IF NOT EXISTS`. No GRANT in the migration. Auto-apply on 
 
 ## Recommended next patch
 
-This branch. After merge: apply is the pull (migration auto-apply if it fits the allowlist; service grants from the registry). Then ask Juniper to deploy `orion-durable-runs`. Name what stops: that one service, for the restart window. After she says yes, measure process start to `Application startup complete`. Expect under 15 seconds. Then confirm an interrupted GPU-booked run still continues, and `GET /runs/unfinished` still answers without a checkpoint walk.
+This branch. After merge, the pull on the primary checkout is the deploy: it applies the migration if it fits the allowlist, grants the service login from the registry, and restarts what the new commits touch. Ask Juniper before the pull and name what stops. After it, apply Orion's read grant and read the table as Orion. Then measure process start to `Application startup complete`. Expect under 15 seconds. Then confirm an interrupted GPU-booked run still continues, and `GET /runs/unfinished` still answers without a checkpoint walk.
 
 ## Proposal mode
 
@@ -153,7 +153,7 @@ This changes a cognition loop: how unfinished durable work is found after restar
 - **Data.** New table `durable_runner_open_runs`: run id, workflow, start time, terminal. No prompts, no checkpoint blobs. Existing checkpoint rows are not deleted. `durable_admission_runs` is unchanged.
 - **Privacy.** Orion and Juniper have no privacy boundary. The new columns hold no prompt text. `durable_admission_runs.request` stays closed to `orion_readonly`.
 - **Trace.** Boot log no longer waits on `durable_runs_resume_on_boot` with `threads` in the tens of thousands. Resume still logs `durable_run_resume` with `run=` and `checkpoint_missing=`. `GET /runs/unfinished` still lists unadmitted unfinished ids. Admission still resumes `terminal IS NULL` rows. Tests count `aget_tuple` calls.
-- **Danger.** If `start_run` cannot insert, the run is refused with a `failed` event. The insert is before the drive, and a missing table or a missing write right fails boot. The port is open during resume, so a start and a pickup claim the run id first: one driver per id. If the first deploy happens while an unadmitted run started on old code is in flight, that run would not be on the new list. Live unfinished unadmitted count is 0 now; check again before deploy. GPU-booked runs are not on this table and are not affected.
+- **Danger.** If `start_run` cannot insert, the run is refused with a `failed` event. The insert is before the drive, and a missing table or a missing write right fails boot. The port is open during resume, so a start and a pickup claim the run id first: one driver per id. If the first deploy happens while an unadmitted run started on old code is in flight, that run would not be on the new list. Live unfinished unadmitted count is 0 now; ask again right before the pull. GPU-booked runs are not on this table and are not affected.
 - **Rollback.** Revert the commit and redeploy. The new table can stay; old code would ignore it and walk checkpoints again. Do not drop the table without a yes. Prune stays dry-run either way.
 
 ## Cortex

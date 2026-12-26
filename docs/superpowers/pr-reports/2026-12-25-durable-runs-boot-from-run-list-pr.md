@@ -143,6 +143,9 @@ ok
 
 pytest tests/test_d1_swing1_role_sql.py tests/test_sql_grant_scan.py -q
 108 passed
+
+pytest tests/test_sql_grant_scan.py tests/test_d1_swing1_role_sql.py tests/test_apply_orion_readonly_grant.py tests/test_no_personal_terms.py tests/test_blind_registry.py -q
+148 passed in 125.35s (0:02:05)    (2026-12-26, after the deploy steps and the grant file header changed)
 ```
 
 ## Evals run
@@ -194,40 +197,46 @@ Leftover minor review notes, not material to the boot wait:
 
 ## Restart required
 
-Do not run these until Juniper says yes to this one deploy. After merge, from the clean primary checkout on `main`:
+The `git pull` on the primary checkout is the deploy. It creates the table, grants the service login, then rebuilds and restarts `orion-durable-runs` and every other service the new commits touch. So every check below comes before the pull, and the pull needs Juniper's yes.
 
 What stops: `orion-durable-runs`, for the restart window. Long jobs pause while it restarts. Today that window is about 15 minutes because of the checkpoint walk. After this patch it should be seconds. Live proof of that is UNVERIFIED until the restart.
 
-Before deploy: confirm `GET /runs/unfinished` is still empty.
+**1. Right before the pull: is there a run to wait for?**
 
 ```bash
 curl -sS http://127.0.0.1:8124/runs/unfinished
 ```
 
-The pull after merge should auto-apply `manual_migration_durable_runner_open_runs_v1.sql` if it fits the allowlist, and grant `orion_durable_runs` from the registry.
+- `{"threads":[]}`: go.
+- Any thread listed: wait until it is gone. It ends, or the sweep abandons it when it is too old.
+- An error or a 503: this means "cannot say". Wait and ask again.
 
-Then, after her yes:
+This is the only wait rule. The query under "Who uses the unadmitted path" is not one: it lists history, so a finished run never leaves it. Its `situation.update` rows have their own writer and are never waited on. A `curiosity.investigate` or `self_sense_eval` row there means someone does use the unadmitted path. Then check that `HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED` is still `true` in Hub's live `.env` before the pull, and wait only if `/runs/unfinished` lists a run.
+
+**2. After Juniper's yes: the pull.** It names what it will restart. If its rebuild of this service fails, run this one by itself:
 
 ```bash
 ORION_DEPLOY_ASK="rebuild and restart orion-durable-runs so boot reads run lists instead of walking every checkpoint; that one service stops for the restart window" bash scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
-After it is up, measure process start to `Application startup complete`. Expect under 15 seconds. Confirm an interrupted GPU-booked run still continues, and `GET /runs/unfinished` still answers.
+**3. After it is up.** Measure process start to `Application startup complete`. Expect under 15 seconds. Confirm an interrupted GPU-booked run still continues, and `GET /runs/unfinished` still answers.
 
-After merge, apply Orion's named-column read grant (standing yes, not before merge):
+**4. Orion's read grant.** The session that does the deploy applies it, under Juniper's standing yes for merged read grants. An unattended session may not. The pull prints this file as waiting and logs `READONLY_GRANTS waiting=<n>` until it is live.
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_durable_runner_open_runs.sql
-python3 scripts/check_orion_readonly_blind_live.py --grants
+python3 scripts/orion_sql_read.py "select run_id, workflow, started_at, terminal from durable_runner_open_runs limit 5"
 ```
 
-Paste both outputs here after they run. NOT RUN yet: the table does not exist before the merge.
+The second command reads as Orion. An answer, even with no rows, is the proof. `permission denied` means the grant is missing. `check_orion_readonly_blind_live.py --grants` cannot show that: it looks for the opposite, a live grant with no file.
+
+**The deploy is done only when step 3 and step 4 have both been seen.** A missing read grant is not an accepted end state. Paste both outputs on the pull request. NOT RUN yet: the table does not exist before the merge.
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: an unadmitted run started on the old code and killed by the deploy restart would not be on the new table.
-- Mitigation: no caller uses that path (see "Who uses the unadmitted path"). Check `GET /runs/unfinished` and that query again before deploy. If either shows one, wait for it to end.
+- Mitigation: no caller uses that path (see "Who uses the unadmitted path"). Ask `GET /runs/unfinished` right before the pull, and wait while it lists a run (step 1 under "Restart required").
 
 - Severity: medium
 - Concern: live boot under 15 seconds is UNVERIFIED until restart.
@@ -235,7 +244,11 @@ Paste both outputs here after they run. NOT RUN yet: the table does not exist be
 
 - Severity: low
 - Concern: the sweep line no longer says how many checkpoint threads are kept.
-- Mitigation: the hourly `checkpoint_prune` line (`threads=`) and `/health` (`checkpoint_prune.last.totals.threads`) still do: 15,748 at 03:26Z on 2026-12-26. Applying prune is issue #3374.
+- Mitigation: the hourly `checkpoint_prune` line (`threads=`) and `/health` (`checkpoint_prune.last.totals.threads`) still do: 15,748 at 03:26Z and 15,766 at 04:42Z on 2026-12-26.
+
+- Severity: low
+- Concern: finished checkpoint threads keep growing by roughly 430 to 670 a day. Nothing alarms on it, and no issue owns removing them. Applying prune (issue #3374) would not lower the count: it keeps one checkpoint per thread.
+- Mitigation: accepted, visible only. After this change, boot and the sweep no longer read those threads, so growth costs disk and the hourly prune pass, not boot time. If disk or that pass becomes a problem, the fix is deleting finished threads, which needs Juniper's yes.
 
 - Severity: low
 - Concern: PR #5950 also touches `orion-durable-runs` `main.py`, the role file, and the writer registry. Merge order may need a keep-both merge.

@@ -66,7 +66,7 @@ opens those run ids. GPU-booked unfinished work is `durable_admission_runs`, not
 
 After a deploy, read two `durable_run_sweep_window` lines: `took_s`, `list_ms` (the open-run list query),
 `listed`, and `unfinished`. The number of kept checkpoint threads is not on that line any more: read `threads=` on the
-hourly `checkpoint_prune` line, or `checkpoint_prune.last.totals.threads` on `/health`. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
+hourly `checkpoint_prune` line, or `checkpoint_prune.last.totals.threads` on `/health`. No alarm watches it: the sweep no longer reads those threads, so growth costs disk and the prune pass, not boot. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
 and answers 503 when it cannot say.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its

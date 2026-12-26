@@ -2768,6 +2768,17 @@ def _admission():
     return admission
 
 
+@app.get("/body-voyage")
+async def body_voyage():
+    """Hub's Inner Sky Body tab: eight lenses over the cached live carried atlas."""
+    from app.body_map_pool import for_hub
+    from app.body_voyage import live_voyage
+    from app.pr_review_brief_preview import publish_atlas_env
+
+    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
+    return await for_hub(live_voyage)
+
+
 @app.get("/body-map-preview/{pr_number}")
 async def body_map_preview(pr_number: int):
     """Hub's sync preview: full file list, head SHA, body map, organ ids. Empty organ ids on failure.

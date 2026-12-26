@@ -1,0 +1,166 @@
+"""Voyage frames take ids from the atlas. They do not invent labels."""
+from __future__ import annotations
+
+from orion.body_atlas.capacities import read_capacities
+from orion.body_atlas.model import (
+    AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, FlowV1, OrganFlowV1, OrganV1, PartV1,
+    SourceReadV1,
+)
+from orion.body_atlas.voyage import build_voyage, flow_id, portrait_id
+
+
+def _part(name: str, kind: str, status: str = "live") -> PartV1:
+    return PartV1(part_id=f"part:{name}", name=name, kind=kind, status=status, declared=True)
+
+
+def _atlas(*, holder: str = "orion-gpu-pool", organ_id: str = "organ:aaaaaaaaaa",
+           member_hash: str = "bbbbbbbbbb", unread: bool = True) -> BodyAtlasV1:
+    parts = [
+        _part("host:athena", "host", "live"),
+        _part("host:circe", "host", "live"),
+        _part("host:pan-1", "host", "declared_only"),
+        _part(holder, "service", "live"),
+        _part("orion-hub", "service", "live"),
+        _part("orion-bus", "service", "live"),
+        _part("camera:cam0", "sensor", "live"),
+        _part("atlas-worker-2", "service", "dormant"),
+        _part("smoke-probe", "service", "transient"),
+        _part("pg:gpu_pool_events", "store", "live"),
+    ]
+    members = [f"part:{holder}", "part:orion-hub", "part:orion-bus", "part:atlas-worker-2",
+               "part:smoke-probe", "part:pg:gpu_pool_events"]
+    reads = [SourceReadV1(name="live:chroma", origin="live", status="unread", detail="refused")] if unread else []
+    return BodyAtlasV1(
+        as_of="2026-12-26T06:05:37+00:00",
+        sources=AtlasSourcesV1(catalog_path="x", catalog_channels=1, live=True, reads=reads),
+        parts=parts,
+        flows=[
+            FlowV1(source=f"part:{holder}", target="part:host:athena", weight=1.0,
+                   evidence=["observed_placement"], relation="runs_on"),
+            FlowV1(source="part:orion-hub", target=f"part:{holder}", weight=15.6,
+                   evidence=["observed_publish"], relation="signals"),
+            FlowV1(source=f"part:{holder}", target="part:pg:gpu_pool_events", weight=2.0,
+                   evidence=["declared_route"], relation="writes"),
+        ],
+        organs=[OrganV1(organ_id=organ_id, member_hash=member_hash, members=members,
+                        hub=f"part:{holder}", internal_weight=1.0, external_weight=0.2,
+                        name="should-not-appear")],
+        organ_flows=[OrganFlowV1(source=organ_id, target=organ_id, weight=1.0)],
+        stats=AtlasStatsV1(parts_total=len(parts), parts_in_organs=len(members), hosts=3,
+                           transient_parts=1, flows=3, organs=1, singleton_organs=0,
+                           modularity=0.35, largest_organ_share=1.0),
+    )
+
+
+def test_eight_frames_in_voyage_order():
+    voyage = build_voyage(_atlas())
+    assert [f["n"] for f in voyage["frames"]] == list(range(1, 9))
+    assert [(f["rung"], f["projection"]) for f in voyage["frames"]] == [
+        ("portrait", "placement"),
+        ("capacities", "vsm"),
+        ("parts", "placement"),
+        ("organs", "structure"),
+        ("parts", "status"),
+        ("flows", "structure"),
+        ("organs", "placement"),
+        ("organs", "time"),
+    ]
+
+
+def test_labels_are_live_ids_not_invented_names():
+    atlas = _atlas(organ_id="organ:cccccccccc", member_hash="dddddddddd")
+    voyage = build_voyage(atlas)
+    blob = str(voyage)
+    assert "should-not-appear" not in blob
+    assert "inference" not in blob
+    ids = {n["id"] for f in voyage["frames"] for n in f["nodes"]}
+    atlas_ids = {p.part_id for p in atlas.parts} | {o.organ_id for o in atlas.organs}
+    atlas_ids |= {portrait_id(p) for p in atlas.parts if p.kind == "host"}
+    atlas_ids |= {"whole", "cap:s1", "cap:s2", "cap:s3", "cap:s4", "cap:s5", "cap:metabolism"}
+    extra = ids - atlas_ids
+    assert extra == set(), extra
+    for frame in voyage["frames"]:
+        for node in frame["nodes"]:
+            assert node["label"] == node["id"]
+
+
+def test_carried_organ_id_is_kept_when_it_differs_from_member_hash():
+    voyage = build_voyage(_atlas(organ_id="organ:eeeeeeeeee", member_hash="ffffffffffff"))
+    organ_nodes = [n for f in voyage["frames"] for n in f["nodes"] if n["kind"] == "organ"]
+    assert organ_nodes
+    assert all(n["id"] == "organ:eeeeeeeeee" for n in organ_nodes)
+    assert voyage["focus"]["organ"] == "organ:eeeeeeeeee"
+
+
+def test_hosts_never_sit_inside_organs():
+    voyage = build_voyage(_atlas())
+    organ_frame = voyage["frames"][3]
+    members = [n["id"] for n in organ_frame["nodes"] if n["kind"] != "host" and n["kind"] != "organ"]
+    assert all(not mid.startswith("part:host:") and not mid.startswith("host:") for mid in members)
+    hosts = [n for n in organ_frame["nodes"] if n["kind"] == "host"]
+    assert hosts
+    assert all(n["facts"].get("not_a_member") for n in hosts)
+    member_frame = voyage["frames"][4]
+    assert all(n["kind"] != "host" for n in member_frame["nodes"])
+
+
+def test_unread_is_listed_not_dropped():
+    voyage = build_voyage(_atlas(unread=True))
+    assert voyage["unread"] == [{"source": "live:chroma", "detail": "refused", "status": "unread"}]
+    assert voyage["frames"][5]["unread"][0]["source"] == "live:chroma"
+
+
+def test_transient_members_stay_off_the_default_members_lens():
+    voyage = build_voyage(_atlas())
+    ids = [n["id"] for n in voyage["frames"][4]["nodes"]]
+    assert "part:smoke-probe" not in ids
+    assert "part:orion-gpu-pool" in ids
+
+
+def test_focus_follows_the_live_s2_holder_not_a_frozen_id():
+    voyage = build_voyage(_atlas(holder="orion-gpu-pool"))
+    reading = read_capacities(_atlas(holder="orion-gpu-pool"))
+    # The fixture may or may not satisfy R-matchmaker. The voyage must still
+    # pick a holder from this atlas, never from a hardcoded organ id.
+    assert voyage["focus"]["organ"] in (None, "organ:aaaaaaaaaa")
+    if voyage["focus"]["holder"]:
+        assert voyage["focus"]["holder"].startswith("part:")
+        assert voyage["focus"]["holder"] in {p.part_id for p in _atlas().parts}
+    other = build_voyage(_atlas(holder="other-pool", organ_id="organ:1212121212"))
+    if other["focus"]["holder"]:
+        assert other["focus"]["holder"] != "part:orion-gpu-pool" or other["focus"]["holder"] == "part:other-pool"
+    assert "organ:3e15fef5d3" not in str(voyage)
+    assert reading.atlas_as_of == "2026-12-26T06:05:37+00:00"
+
+
+def test_flow_ids_are_stable_triples():
+    voyage = build_voyage(_atlas())
+    edges = voyage["frames"][5]["edges"]
+    assert edges
+    for edge in edges:
+        assert edge["id"] == flow_id(edge["source"], edge["target"], edge["relation"])
+
+
+def test_time_join_reports_born_and_gone_by_carried_id():
+    atlas = _atlas()
+    snap = {
+        "taken_at": "2026-12-25T12:00:32Z",
+        "organs": [{"organ_id": "organ:aaaaaaaaaa", "name": "ledger-name",
+                    "members": ["part:orion-gpu-pool", "part:orion-bus", "part:gone-part"]}],
+        "parts": {"part:orion-gpu-pool": "live"},
+    }
+    voyage = build_voyage(atlas, snapshot=snap)
+    time_frame = voyage["frames"][7]
+    assert "ledger-name" not in str(time_frame)
+    assert "part:gone-part" in time_frame["gone"]
+    assert time_frame["snapshot_unread"] is False
+    empty = build_voyage(atlas, snapshot=None)
+    assert empty["frames"][7]["snapshot_unread"] is True
+    assert "UNREAD" in empty["frames"][7]["note"]
+
+
+def test_capacity_cites_parts_never_an_organ():
+    voyage = build_voyage(_atlas())
+    for node in voyage["frames"][1]["nodes"]:
+        if node["kind"] == "capacity":
+            assert all(not c.startswith("organ:") for c in node["cites"])

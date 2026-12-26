@@ -41,6 +41,35 @@ body { background: var(--void); color: var(--text); font-family: var(--f-body); 
 body.mind-on #mindFrame { opacity: 1; visibility: visible; }
 body.mind-on #sky { opacity: 0; transform: translate(calc(var(--now-x, 50vw) - 3vw), calc(var(--now-y, 60vh) - 3vh)) scale(0.06); }
 body.mind-on .hud, body.mind-on .label, body.mind-on #card, body.mind-on #tip { visibility: hidden; }
+body.voyage-on #sky, body.voyage-on #mindFrame { opacity: 0; visibility: hidden; }
+body.voyage-on .hud, body.voyage-on .label, body.voyage-on #card, body.voyage-on #tip { visibility: hidden; }
+#voyagePane { position: fixed; inset: 0; z-index: 11; overflow: auto; background: #0b0d12; color: #e8edf5; padding: 56px 16px 16px; }
+#voyagePane[hidden] { display: none; }
+#voyagePane .bav-shell { max-width: 1100px; margin: 0 auto; }
+#voyagePane .bav-top { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+#voyagePane h2 { margin: 0; font: 500 1.15rem var(--f-display); }
+#voyagePane .bav-meta { color: #9aa3b5; font: 0.85rem var(--f-mono); }
+#voyagePane .bav-nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+#voyagePane .bav-nav button { background: #141821; color: #e8edf5; border: 1px solid #2a3140; padding: 6px 10px; cursor: pointer; font: 12px var(--f-mono); }
+#voyagePane .bav-nav button[aria-current="true"] { outline: 2px solid #3cb4c8; }
+#voyagePane .bav-lens { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; font: 0.8rem var(--f-mono); }
+#voyagePane .bav-chip { border: 1px solid #2a3140; padding: 2px 8px; background: #141821; }
+#voyagePane .bav-stage { position: relative; min-height: 320px; background: #141821; border: 1px solid #2a3140; overflow: hidden; margin-bottom: 12px; }
+#voyagePane .bav-world { position: relative; height: 320px; }
+#voyagePane .bav-room, #voyagePane .bav-node, #voyagePane .bav-organ { position: absolute; border: 1px solid #2a3140; background: #1a2030; color: #e8edf5; font: 11px var(--f-mono); padding: 6px 8px; max-width: 220px; }
+#voyagePane .bav-room { background: #1c2436; border-color: #8ea0c0; }
+#voyagePane .bav-organ { background: #16343c; border-color: #3cb4c8; min-width: 160px; }
+#voyagePane .bav-cap { border-color: #3cb4c8; }
+#voyagePane .is-live { border-color: #3dcea0; }
+#voyagePane .is-dim { color: #6d7688; }
+#voyagePane .bav-note, #voyagePane .bav-ids { font-size: 0.9rem; line-height: 1.4; margin: 0 0 8px; }
+#voyagePane .bav-ids { font: 0.78rem var(--f-mono); color: #9aa3b5; }
+#voyagePane .bav-warn { color: #e0a15a; }
+#voyagePane .bav-live { color: #3dcea0; }
+#voyagePane .bav-dim { color: #6d7688; }
+#voyagePane .bav-split { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-height: 220px; }
+#voyagePane .bav-split section { border: 1px solid #2a3140; padding: 10px; background: #141821; }
+@media (max-width: 640px) { #voyagePane .bav-split { grid-template-columns: 1fr; } }
 .hud { position: fixed; z-index: 2; pointer-events: none; }
 .hud > * { pointer-events: auto; }
 #top { top: calc(env(safe-area-inset-top, 0px) + 18px); left: max(18px, env(safe-area-inset-left, 0px)); max-width: min(560px, 60vw); }
@@ -126,7 +155,23 @@ body.embed .label { font-size: 10px; }
 </head>
 <body>
 <canvas id="sky" aria-label="Orion's experiences, bindings and services, drawn live"></canvas>
-<div id="viewSwitch" role="group" aria-label="View"><button id="viewSky" type="button" aria-pressed="true">Inner Sky</button><button id="viewMind" type="button" aria-pressed="false" title="The same rows, drawn as the parts of the mind that made them">Mind</button></div>
+<div id="viewSwitch" role="group" aria-label="View"><button id="viewSky" type="button" aria-pressed="true">Inner Sky</button><button id="viewMind" type="button" aria-pressed="false" title="The same rows, drawn as the parts of the mind that made them">Mind</button><button id="viewBody" type="button" aria-pressed="false" title="Walk Orion's body atlas as eight lenses">Body</button></div>
+<div id="voyagePane" hidden>
+  <div class="bav-shell">
+    <div class="bav-top"><h2>Body atlas voyage</h2><div class="bav-meta">Live atlas</div></div>
+    <div class="bav-nav" role="tablist" aria-label="Voyage frames">
+      <button type="button" data-frame="1" aria-current="true">1 Portrait</button>
+      <button type="button" data-frame="2">2 Capacity</button>
+      <button type="button" data-frame="3">3 Holder</button>
+      <button type="button" data-frame="4">4 Organ</button>
+      <button type="button" data-frame="5">5 Members</button>
+      <button type="button" data-frame="6">6 Flows</button>
+      <button type="button" data-frame="7">7 Placement</button>
+      <button type="button" data-frame="8">8 Time</button>
+    </div>
+    <article class="bav-frame"></article>
+  </div>
+</div>
 
 <div class="hud" id="top">
   <h1>Orion's Inner Sky <span id="mode" class="mode">LIVE</span></h1>
@@ -216,6 +261,7 @@ body.embed .label { font-size: 10px; }
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
 <script src="/static/js/inner-sky-core.js?v=5"></script>
-<script type="module" src="/static/js/inner-sky.js?v=6"></script>
+<script src="/static/js/body-voyage.js?v=1"></script>
+<script type="module" src="/static/js/inner-sky.js?v=7"></script>
 </body>
 </html>

@@ -340,3 +340,9 @@ in through `World`, so the check runs the same in tests, the eval and the dig CL
 - **Eval:** `evals/run_reminiscence_source_truth_eval.py` (reviewed hops on a frozen fixture world, label
   truth against an independent oracle, five mutations must each be caught; `--live` re-resolves every
   stored ref in the real ledger).
+
+## Lenses and the Inner Sky voyage
+
+`lenses.py` builds `BodyLensV1`: one rung plus one projection, ids from the atlas. `voyage.py` walks
+the eight Inner Sky frames from a live carried atlas. Durable-runs serves that JSON at `GET /body-voyage`;
+Hub proxies it at `GET /api/inner-sky/body-voyage`. Labels are ids. Snapshot names stay stripped.

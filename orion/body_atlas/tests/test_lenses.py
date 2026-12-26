@@ -1,0 +1,190 @@
+"""Lens JSON: ids from the source atlas, refused pairs, unread kept, hosts never in organs."""
+from __future__ import annotations
+
+import pytest
+
+from orion.body_atlas.capacities import read_capacities
+from orion.body_atlas.lenses import LensError, LensSpecV1, build_lens, flow_id
+from orion.body_atlas.model import (
+    AtlasSourcesV1, AtlasStatsV1, BodyAtlasV1, FlowV1, OrganFlowV1, OrganV1, PartV1, SourceReadV1,
+)
+from orion.body_atlas.reminiscence import BodySnapshotV1, OrganSnapV1
+from orion.body_atlas.voyage import build_voyage
+
+
+def _atlas(*, s2_part: str = "gpu-pool", organ_id: str = "organ:aaaaaaaaaa") -> BodyAtlasV1:
+    parts = [
+        PartV1(part_id="part:host:athena", name="host:athena", kind="host", status="live", declared=True,
+               facts={"services_observed": "12"}),
+        PartV1(part_id="part:host:circe", name="host:circe", kind="host", status="live", declared=True),
+        PartV1(part_id="part:host:pan-1", name="host:pan-1", kind="host", status="declared_only", declared=True),
+        PartV1(part_id=f"part:{s2_part}", name=s2_part, kind="service", status="live", declared=True),
+        PartV1(part_id="part:orion-bus", name="orion-bus", kind="service", status="live", declared=True),
+        PartV1(part_id="part:worker-a", name="worker-a", kind="service", status="live", declared=True),
+        PartV1(part_id="part:worker-b", name="worker-b", kind="service", status="dormant", declared=True),
+        PartV1(part_id="part:camera:cam0", name="camera:cam0", kind="sensor", status="live", declared=True),
+        PartV1(part_id="part:http:openai", name="http:openai", kind="endpoint", status="live", declared=True),
+        PartV1(part_id="part:smoke:probe", name="smoke:probe", kind="endpoint", status="transient", declared=False),
+        PartV1(part_id="part:r0", name="r0", kind="service", status="live", declared=True),
+        PartV1(part_id="part:r1", name="r1", kind="service", status="live", declared=True),
+        PartV1(part_id="part:r2", name="r2", kind="service", status="live", declared=True),
+        PartV1(part_id="part:r3", name="r3", kind="service", status="live", declared=True),
+        PartV1(part_id="part:r4", name="r4", kind="service", status="live", declared=True),
+        PartV1(part_id="part:r5", name="r5", kind="service", status="live", declared=True),
+    ]
+    flows = [
+        FlowV1(source=f"part:{s2_part}", target="part:host:athena", weight=1.0,
+               evidence=["observed_placement"], relation="runs_on"),
+        FlowV1(source="part:orion-bus", target=f"part:{s2_part}", weight=15.6,
+               evidence=["observed_publish"], relation="signals", channels=["lease:request"]),
+        FlowV1(source=f"part:{s2_part}", target="part:orion-bus", weight=2.0,
+               evidence=["observed_publish"], relation="signals", channels=["lease:reply"]),
+    ]
+    for i in range(6):
+        flows.append(FlowV1(source=f"part:r{i}", target=f"part:{s2_part}", weight=1.0,
+                            evidence=["observed_publish"], relation="signals", channels=["lease:request"]))
+        if i < 2:
+            flows.append(FlowV1(source=f"part:{s2_part}", target=f"part:r{i}", weight=1.0,
+                                evidence=["observed_publish"], relation="signals", channels=["lease:reply"]))
+    for w in ("worker-a", "worker-b"):
+        flows.append(FlowV1(source=f"part:{w}", target=f"part:{s2_part}", weight=1.0,
+                            evidence=["observed_publish"], relation="signals", channels=["worker:announce"]))
+    members = [f"part:{s2_part}", "part:orion-bus", "part:worker-a", "part:worker-b",
+               "part:r0", "part:r1", "part:r2"]
+    return BodyAtlasV1(
+        as_of="2026-12-26T07:14:05+00:00",
+        sources=AtlasSourcesV1(
+            catalog_path="x", catalog_channels=1, live=True,
+            reads=[
+                SourceReadV1(name="live:chroma", origin="live", status="unread", detail="timeout"),
+                SourceReadV1(name="live:redis", origin="live", status="unread", detail="refused"),
+                SourceReadV1(name="catalog", origin="declared", status="read"),
+            ],
+        ),
+        parts=parts,
+        flows=flows,
+        organs=[OrganV1(organ_id=organ_id, member_hash="organ:bbbbbbbbbb", members=members,
+                        hub=f"part:{s2_part}", placement={"athena": 5},
+                        internal_weight=1.0, external_weight=1.0)],
+        organ_flows=[OrganFlowV1(source=organ_id, target=organ_id, weight=1.0)],
+        stats=AtlasStatsV1(parts_total=len(parts), parts_in_organs=len(members), hosts=3,
+                           transient_parts=1, flows=len(flows), organs=1, singleton_organs=0,
+                           modularity=0.4, largest_organ_share=1.0),
+    )
+
+
+def test_unknown_rung_and_vsm_on_portrait_and_time_without_join_are_refused():
+    atlas = _atlas()
+    with pytest.raises(LensError, match="unknown rung"):
+        build_lens(atlas, LensSpecV1.model_construct(rung="nope", projection="structure"))
+    with pytest.raises(LensError, match="vsm on rung portrait"):
+        build_lens(atlas, LensSpecV1(rung="portrait", projection="vsm"))
+    with pytest.raises(LensError, match="time without join_at"):
+        build_lens(atlas, LensSpecV1(rung="organs", projection="time"))
+
+
+def test_every_node_id_comes_from_the_atlas_or_capacity_ids():
+    atlas = _atlas()
+    reading = read_capacities(atlas)
+    allowed = {p.part_id for p in atlas.parts} | {o.organ_id for o in atlas.organs} | {
+        "whole", "host:athena", "host:circe", "host:pan-1",
+        "cap:s1", "cap:s2", "cap:s3", "cap:s4", "cap:s5", "cap:metabolism",
+    }
+    for spec in (
+        LensSpecV1(rung="portrait", projection="placement"),
+        LensSpecV1(rung="capacities", projection="vsm", focus_id="cap:s2"),
+        LensSpecV1(rung="parts", projection="placement", focus_id="part:gpu-pool"),
+        LensSpecV1(rung="organs", projection="structure", focus_id="organ:aaaaaaaaaa"),
+        LensSpecV1(rung="flows", projection="structure", focus_id="part:gpu-pool"),
+    ):
+        lens = build_lens(atlas, spec, capacities=reading)
+        for node in lens.nodes:
+            assert node.id in allowed, node.id
+            assert node.label == node.id
+            for cite in node.cites:
+                assert cite in allowed or cite.startswith("part:"), cite
+
+
+def test_live_ids_are_not_invented_labels():
+    atlas = _atlas(s2_part="orion-gpu-pool", organ_id="organ:3e15fef5d3")
+    voyage = build_voyage(atlas)
+    ids = {n["id"] for frame in voyage["frames"] for n in frame["nodes"]}
+    assert "part:orion-gpu-pool" in ids
+    assert "organ:3e15fef5d3" in ids
+    assert "host:athena" in ids
+    assert "Invented Hub" not in ids
+    assert voyage["holder_part"] in (None, "part:orion-gpu-pool") or voyage["holder_part"].startswith("part:")
+    # A different live holder must change the voyage: ids follow the atlas, not a frozen storyboard.
+    other = build_voyage(_atlas(s2_part="other-pool", organ_id="organ:cccccccccc"))
+    other_ids = {n["id"] for frame in other["frames"] for n in frame["nodes"]}
+    assert "part:other-pool" in other_ids
+    assert "organ:cccccccccc" in other_ids
+    assert "part:orion-gpu-pool" not in other_ids
+
+
+def test_unread_sources_stay_unread_and_are_not_dropped():
+    lens = build_lens(_atlas(), LensSpecV1(rung="portrait", projection="placement"))
+    names = {u.source for u in lens.unread}
+    assert names == {"live:chroma", "live:redis"}
+
+
+def test_hosts_never_sit_inside_organs():
+    voyage = build_voyage(_atlas())
+    organ_frame = voyage["frames"][3]
+    members = [n["id"] for n in organ_frame["nodes"] if n["kind"] not in ("host", "organ")]
+    assert all(not mid.startswith("part:host:") for mid in members)
+    host_nodes = [n for n in organ_frame["nodes"] if n["kind"] == "host"]
+    assert host_nodes
+    assert all(n["id"].startswith("host:") for n in host_nodes)
+
+
+def test_transient_parts_stay_out_of_the_default_parts_lens():
+    lens = build_lens(_atlas(), LensSpecV1(rung="parts", projection="structure"))
+    assert "part:smoke:probe" not in {n.id for n in lens.nodes}
+    focused = build_lens(_atlas(), LensSpecV1(rung="parts", projection="placement", focus_id="part:smoke:probe"))
+    assert "part:smoke:probe" in {n.id for n in focused.nodes}
+
+
+def test_flow_ids_are_stable_and_a_duplicate_triple_fails():
+    atlas = _atlas()
+    lens = build_lens(atlas, LensSpecV1(rung="flows", projection="structure", focus_id="part:gpu-pool"))
+    assert flow_id("part:orion-bus", "part:gpu-pool", "signals") in {e.id for e in lens.edges}
+    atlas.flows.append(atlas.flows[1].model_copy())
+    with pytest.raises(LensError, match="duplicate flow"):
+        build_lens(atlas, LensSpecV1(rung="flows", projection="structure", focus_id="part:gpu-pool"))
+
+
+def test_time_join_reports_born_and_gone_members():
+    atlas = _atlas()
+    past = BodySnapshotV1(
+        episode="e1", taken_at="2026-12-25T12:00:32+00:00", atlas_as_of="2026-12-25T12:00:32+00:00",
+        parts={"part:gpu-pool": "live", "part:orion-bus": "live", "part:old-only": "live"},
+        organs=[OrganSnapV1(organ_id="organ:aaaaaaaaaa", name="secret name",
+                            members=["part:gpu-pool", "part:orion-bus", "part:old-only"])],
+    )
+    lens = build_lens(
+        atlas, LensSpecV1(rung="organs", projection="time", focus_id="organ:aaaaaaaaaa",
+                          join_at=past.taken_at),
+        past=past,
+    )
+    assert "part:old-only" in lens.gone
+    assert "secret name" not in lens.model_dump_json()
+    assert lens.wired["born"] is True and lens.wired["gone"] is True
+
+
+def test_same_atlas_same_spec_same_bytes():
+    atlas = _atlas()
+    spec = LensSpecV1(rung="portrait", projection="placement")
+    a = build_lens(atlas, spec).model_dump_json()
+    b = build_lens(atlas, spec).model_dump_json()
+    assert a == b
+
+
+def test_voyage_has_eight_frames_in_storyboard_order():
+    voyage = build_voyage(_atlas())
+    assert [f["title"] for f in voyage["frames"]] == [
+        "Portrait", "Capacity", "Holder", "Organ", "Members", "Flows", "Placement", "Time",
+    ]
+    assert voyage["frames"][0]["rung"] == "portrait"
+    assert voyage["frames"][1]["projection"] == "vsm"
+    assert voyage["frames"][7]["projection"] == "time"

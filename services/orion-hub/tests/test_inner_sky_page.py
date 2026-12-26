@@ -17,14 +17,14 @@ def test_drawer_embeds_the_inner_sky_not_the_retired_spark_page():
 
 
 def test_core_and_module_tags_move_together_past_citetext():
-    """#4090: inner-sky.js calls core.citeText (v=3) and core.ORGAN_COLORS (v=5); inner-sky.js v=6 opens the newer Mind page; a cached older core would lack them."""
+    """#4090: inner-sky.js calls core.citeText (v=3) and core.ORGAN_COLORS (v=5); inner-sky.js v=7 opens the Body voyage tab; a cached older core would lack them."""
     tags = re.findall(r'src="/static/js/(inner-sky(?:-core)?\.js)\?v=(\d+)"', PAGE)
-    assert dict(tags) == {"inner-sky-core.js": "5", "inner-sky.js": "6"}
+    assert dict(tags) == {"inner-sky-core.js": "5", "inner-sky.js": "7"}
 
 
 def test_page_links_assets_that_exist_and_the_core_before_the_module():
     srcs = re.findall(r'<script[^>]+src="/static/([^"?]+)', PAGE)
-    assert srcs == ["js/inner-sky-core.js", "js/inner-sky.js"]
+    assert srcs == ["js/inner-sky-core.js", "js/body-voyage.js", "js/inner-sky.js"]
     for rel in srcs:
         assert (HUB / "static" / rel).is_file(), rel
 

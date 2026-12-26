@@ -26,8 +26,8 @@ def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert PAINT_SENTENCE in DIG_BRIEF_LINE
     assert len(PAINT_SENTENCE) == 136
     assert DIG_BRIEF_LINE.endswith("Your play ledger: `orion.dig play`.")
-    assert len(DIG_BRIEF_LINE) == 1527  # measured 2026-12-26: 1491 + the 35 character play sentence + a space
-    assert MAX_BRIEF_CHARS == 1540
+    assert len(DIG_BRIEF_LINE) == 1572  # measured 2026-12-26: 1491 + the pursue pointer (45) + the play sentence (35 and a space)
+    assert MAX_BRIEF_CHARS == 1580
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

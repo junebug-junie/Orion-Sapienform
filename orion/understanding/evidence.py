@@ -44,6 +44,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "chat_turn": _BODY,  # chat_history_log.prompt / response
     "day_letter": _LABEL,  # its template carries only a date and a count
     "orion_want": EvidenceRule("template", ("words",)),
+    "pursuit_moment": EvidenceRule("template", ("words",)),
     "chore": EvidenceRule("template", ("verdict", "issue")),
     "body_change_review": _LABEL,
     # cognition and inquiry

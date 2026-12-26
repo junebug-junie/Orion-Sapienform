@@ -167,6 +167,19 @@ def test_prime_own_thought_act_never_wakes_prime_but_its_other_acts_do():
     assert not hg.is_own_thought_act("reading_turn", own)
 
 
+def test_a_choice_in_a_pursuit_never_wakes_prime():
+    """Built by the code that files the act, so a renamed actor or verb fails here."""
+    from orion.pursuit.acts import build_pursuit_act
+    from orion.schemas.orion_pursuit import OrionPursuitMomentV1
+
+    act = build_pursuit_act(OrionPursuitMomentV1(moment_id="m", pursuit_id="p", turn_no=1, verdict="finished", said_by="orion", at=T))
+    row = {"dispatch_kind": f"act:{act.verb}", "target_id": act.actor, "signal_id": "artifact_produced", "surprise_kind": "surprisal"}
+    assert hg.is_own_pursuit_act("action_outcome", row)
+    assert not hg.is_own_pursuit_act("action_outcome", {**row, "target_id": "actions.journal"})
+    assert not hg.is_own_pursuit_act("reading_turn", row)
+    assert hg.HUNGER_OWN_PURSUIT in hg.HUNGER_COUNTS_SQL
+
+
 def _row(kind, s, i=0):
     return {"event_id": f"{kind}:{i}", "source_kind": kind, "surprise_nats": s,
             "occurred_at": T - timedelta(minutes=i)}

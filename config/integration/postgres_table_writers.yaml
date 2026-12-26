@@ -587,6 +587,23 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py
       primary_basis: migration REQUIRED-BY
+    # Pursuits: only orion_pursuit and the mark on a trail read are ever updated. Moments and steps are insert-only.
+    - name: public.orion_pursuit
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_moment
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_step
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_trail_read
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
@@ -1140,6 +1157,9 @@ services:
     - public.orion_host_reach_census
     - public.orion_metacog
     - public.orion_need_reach
+    - public.orion_pursuit
+    - public.orion_pursuit_moment
+    - public.orion_pursuit_step
     - public.orion_turn_step
     - public.orion_want_event
     - public.orion_want_offer

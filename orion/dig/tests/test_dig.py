@@ -159,7 +159,8 @@ def dig_help_cap() -> int:
     # 7200 -> 7400 (2026-12-25): holding a want added two lines (spec 2026-12-24-life-of-a-want-design.md).
     # 7400 -> 7600 (2026-12-25): `fading`, `hold` and `letgo` added two lines (living memory build 1).
     # 7600 -> 7700 (2026-12-25): `play` added one line (Orion's own play ledger).
-    return 7700
+    # 7700 -> 8000 (2026-12-26): `pursue` added two lines (spec 2026-12-25-orion-pursuit-design.md; help is at 7911).
+    return 8000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

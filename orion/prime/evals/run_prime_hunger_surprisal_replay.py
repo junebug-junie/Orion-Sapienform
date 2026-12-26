@@ -50,6 +50,7 @@ from orion.prime.hunger import (
     SURPRISE_BAR_FLOOR,
     SURPRISE_BAR_NATS,
     is_held_output_used_act,
+    is_own_pursuit_act,
     is_own_thought_act,
     pick_surprises,
 )
@@ -115,8 +116,8 @@ def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
             continue
         s = act_surprisal(a["predicted"], a["value"])
         for kind in act_kinds(a["actor"], a["verb"], a.get("object_ref") or ""):
-            if kind in OWN_KINDS or is_own_thought_act(kind, {"dispatch_kind": f"act:{a['verb']}",
-                                                               "target_id": a["actor"]}):
+            row = {"dispatch_kind": f"act:{a['verb']}", "target_id": a["actor"]}
+            if kind in OWN_KINDS or is_own_thought_act(kind, row) or is_own_pursuit_act(kind, row):
                 continue
             if is_held_output_used_act(kind, {"signal_id": a.get("signal")}):
                 continue  # held out until Patch 3's citing-organ gate (orion/prime/hunger.py HUNGER_HELD_OUTPUT_USED)

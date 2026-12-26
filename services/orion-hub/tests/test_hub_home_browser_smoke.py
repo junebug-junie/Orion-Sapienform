@@ -262,8 +262,9 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
         projects={"ok": True, "generated_at": "2026-12-22T12:00:00+00:00", "projects":
                   rows(3, project_id="p{i}", title="[Project]", status="active", plan={"status": "missing"}) + rows(1, project_id="e{i}", title="[Ended]", status="finished", plan={"status": "missing"})},
         wants={"ok": True, "active": 119, "shown_cap": 8, "wants": rows(8, want_id="w{i}", words="[Want]", status="active")},
+        pursuits={"live": rows(2, pursuit_id="q{i}", words="[Pursuit]", state="open"), "resting": rows(1, pursuit_id="r{i}", words="[Pursuit]", state="paused"), "ended": [], "turns_start_by_themselves": False},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "wants": "119"}
+    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "wants": "119", "pursuits": "2"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want

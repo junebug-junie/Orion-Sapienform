@@ -366,6 +366,16 @@ organs:
     channels: ["orion:dig:want", "orion:dig:want:touch"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
+  pursuit:
+    # Pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose, from inside any turn, with
+    # `dig pursue`. orion-durable-runs keeps it (app/pursuit_store.py). Each open, pick-up, choice of what is next, and stop by Prime is
+    # one act (orion/pursuit/acts.py) that closes at once. A stop by Juniper is hers, so it is no act of Orion's.
+    # Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see what Orion has under way.
+    acts: [orion.pursuit]
+    # One pursuit_moment per moment. No magnitude: salience NULL, and nothing may rank how a pursuit goes.
+    temporal_sources: [pursuit_moment]
+    reads_now: null
+    exempt_read: "Until part 2 of the build (the next turn, workflow pursuit.turn) no run belongs to this organ: every choice is made inside another organ's turn, and that turn reads the now as its own organ. So a read here would have no reader and its cite would be fake. Part 2 starts turns that read the now as organ pursuit and record what they used, and it must replace this line with reads_now."
   rhythm:
     exempt_acts: "only measures how often things happen"
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
@@ -465,6 +475,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}

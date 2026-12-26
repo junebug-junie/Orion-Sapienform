@@ -58,6 +58,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
+    # Something Orion took up on purpose: opened, gone on with, paused, starved, ended. A record of the now, never an offer to Prime.
+    "pursuit_moment",
     # Feeling Patch 2: one budgeted feeling transition is a beat Prime can be shown.
     "feeling_transition",
 })

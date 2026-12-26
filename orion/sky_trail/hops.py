@@ -117,8 +117,10 @@ HUB_ONLY_GAP = ("hub-only: orion_readonly has no read grant on {table}, so dig s
 
 def _hub_only(table: str, db: SkyDb) -> list[str]:
     """A gap when this caller read a row Orion's role cannot. As orion_readonly the read itself fails first, so
-    this only fires for the Hub (role postgres): a pasted dossier then says which parts Orion cannot re-open."""
-    got = soft_query(db, "SELECT has_table_privilege('orion_readonly', to_regclass(:tbl), 'SELECT') AS ro",
+    this only fires for the Hub (role postgres): a pasted dossier then says which parts Orion cannot re-open.
+    Asked for each column, as grants here name their columns: a table-wide question reads "no" for every one of those."""
+    got = soft_query(db, "SELECT bool_and(has_column_privilege('orion_readonly', a.attrelid, a.attnum, 'SELECT')) AS ro FROM pg_catalog.pg_attribute a "
+                         "WHERE a.attrelid = to_regclass(:tbl) AND a.attnum > 0 AND NOT a.attisdropped",
                      {"tbl": rel(table)}, [])
     return [HUB_ONLY_GAP.format(table=table)] if got and got[0].get("ro") is False else []
 
@@ -663,7 +665,68 @@ def choice_sitting_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+def _pursuit_words(f: Mapping[str, Any]) -> str:
+    """What one moment of a pursuit was, in plain words. Only a choice is told as Orion's."""
+    v, turn = str(f.get("verdict") or ""), f"turn {f.get('turn_no')}"
+    if v == "waiting":
+        what = {"now": "go on now", "at": f"come back at {f.get('wake_at')}", "wait": f"wait for {f.get('wait_ref')}"}
+        return f"At the end of {turn} Orion chose to {what.get(str(f.get('next_kind')), 'wait')}."
+    if v == "starved":
+        held = f.get("held_sec")
+        return ("A turn was due and got no place" + (f" for {duration_words(float(held) * 1000)}" if _is_number(held) else "")
+                + (f", held by {f['held_by']}" if f.get("held_by") else "") + ". Orion did not choose this.")
+    if v == "stopped":
+        return f"It was stopped by {f.get('said_by')}. What is on the trail stays."
+    if v == "turn_ended" and f.get("ran") is False:
+        return f"{turn.capitalize()} never got its place."
+    said = {"opened": "Orion took this up on purpose.", "picked_up": f"Orion picked it up again, as {turn}.", "turn_ended": f"{turn.capitalize()} ended.",
+            "paused": f"{turn.capitalize()} ended with no choice of what is next, so nothing goes on by itself.",
+            "finished": "Orion finished it.", "let_go": "Orion let it go. That is a full ending."}
+    return said.get(v, f"Its moment was {v!r}.")
+
+
+def pursuit_moment_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One moment of a pursuit, with what the pursuit is after and where it stands now. The moment's row holds neither."""
+    out = generic_hop(ev, db)
+    if out.row is None:
+        return out
+    f, src = out.row.fields, "orion_pursuit_moment"
+    pid = str(f.get("pursuit_id") or "")
+    because = " ".join(str(f.get("because") or "").split())
+    # A turn that took in outside content, or whose end nobody saw: its words are told as such, never as plain words of Orion's.
+    ends = soft_query(db, f"SELECT turn_no, outside_sources FROM {rel('orion_pursuit_moment')} WHERE pursuit_id = :p AND verdict = 'turn_ended'",
+                      {"p": pid}, out.gaps) or []
+    clean = {r.get("turn_no") for r in ends if r.get("outside_sources") is not None and not r["outside_sources"]}
+    after = "written after outside content, or in a turn whose end nobody saw"
+    out.detail = _clip_detail(because) if because else None
+    if out.detail and f.get("said_by") == "orion" and f.get("turn_no") not in clean:
+        out.detail = f"({after}) {out.detail}"
+    got = soft_query(db, f"SELECT words, state, want_id FROM {rel('orion_pursuit')} WHERE pursuit_id = :p", {"p": pid}, out.gaps)
+    if got:
+        words = _clip_detail(" ".join(str(got[0].get("words") or "").split()))
+        state = str(got[0].get("state") or "?").replace("_", " ")
+        out.plain.append(f"A pursuit of Orion's{'' if 1 in clean else f' ({after})'}: \"{words}\".")
+        out.facts += [SkyFactV1(name="what Orion is after", value=words, source="orion_pursuit.words"),
+                      SkyFactV1(name="where it stands now", value=state, source="orion_pursuit.state")]
+        if got[0].get("want_id"):
+            out.facts.append(SkyFactV1(name="the want it serves", value=got[0]["want_id"], source="orion_pursuit.want_id"))
+        out.trail.append(SkyHopV1(ref=None, relation="its pursuit", label=f"{pid}: {state} now (dig pursue show {pid})", source="orion_pursuit"))
+    elif not out.gaps:
+        out.gaps.append(f"pursuit {pid} has no row in orion_pursuit")
+    out.plain.append(_pursuit_words(f))
+    if because:
+        out.facts.append(SkyFactV1(name="because", value=out.detail, source=f"{src}.because"))
+    if f.get("verdict") == "turn_ended":
+        took = f.get("outside_sources")
+        words = "nobody knows, so it counts as marked" if took is None else (", ".join(map(str, took)) if took else "none")
+        out.facts.append(SkyFactV1(name="outside content in that turn", value=words, source=f"{src}.outside_sources"))
+    if f.get("act_id"):
+        out.trail.append(SkyHopV1(ref=None, relation="filed as an act", label=f"act:{f['act_id']} (dig act {f['act_id']})", source=f"{src}.act_id"))
+    return out
+
+
 HOPS: dict[str, Hop] = {
+    "orion_pursuit_moment": pursuit_moment_hop,
     "personality_choice": choice_sitting_hop,
     "gpu_pool_events": gpu_pool_hop,
     "body_change_review_event": body_change_review_hop,

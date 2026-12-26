@@ -33,6 +33,7 @@ This pull request adds a design only. After a later build, a cap hit would wait 
 
 - Design: cap hits wait, the existing pause of 3 stays, old cap hits are not adopted.
 - Live numbers refreshed 2026-12-26: 19 cap hits in 7 days, 2 slot-full waits now, 36 cap hits in 14 days.
+- After Orion's first review: an unreadable count gets its own note, the cap refusal words get one shared constant and two tests, the pause ignores leftover rows when threads are off, and the dig is told when the question was asked.
 
 ## Outcome moved
 
@@ -72,7 +73,11 @@ Docs only: the new design spec.
 
 ```text
 Docs only. git diff --check on the design commit: clean.
-No service tests apply until a build patch.
+The two reverie test files on the unchanged code: 103 passed.
+A throwaway run of the current code with the test file's fakes showed:
+  threads off, 3 waiting rows: no question minted, reason backlog_waiting
+  threads back on, 3 rows 15 days old: all 3 lapsed on the first poll, then a question minted
+  unreadable count: note "focus cap reached (3 of 3 in 24 h)"
 ```
 
 ## Evals run
@@ -99,6 +104,14 @@ No restart required.
 - Concern: a later build that adopts the old 36 cap hits would fill curiosity for well over a week, because last 7 days sent about 2 questions a day.
 - Mitigation: the design forbids that dump.
 
+- Severity: medium
+- Concern: waiting questions take free cap room before a dice question can be dealt, and a full list pauses dice. The build would likely lower the number of dice questions during the dice trial.
+- Mitigation: none in this design. Juniper can time the build around the trial.
+
+- Severity: low
+- Concern: drift in waited questions is not measured. The dig will see the question's age, but nothing checks whether it uses it.
+- Mitigation: compare set-aside counts for waited and fresh questions after the build.
+
 ## Review findings fixed
 
 - Finding: the test plan named a questions-file test whose Fake has threads off.
@@ -111,6 +124,24 @@ No restart required.
   - Fix: cite 7 cap hits on 2026-12-19 and 6 on 2026-12-21.
   - Evidence: live `reverie_question` rows read 2026-12-26.
 
+### Orion's first review
+
+- Finding: an unreadable count is stored as a true cap hit.
+  - Fix: its own note, `focus count unreadable, not routed`.
+  - Evidence: run of the current code. Live, all 83 stored cap notes had at least 3 routes in their 24 h window, so no false one was found.
+- Finding: Hub's cap refusal words are matched across services but not named.
+  - Fix: constant `REVERIE_CAP_REFUSED` in `orion/curiosity/focus.py`, `is_cap_refusal`, and one test in each service.
+  - Evidence: spec section "The cap refusal contract".
+- Finding: rows left waiting after a rollback.
+  - Fix: the pause applies only with threads on. The first poll after threads return lapses the old rows.
+  - Evidence: run of the current code: 3 leftover rows with threads off stop focus-bound questions.
+- Finding: the poll interval was missing.
+  - Fix: 60 s, with the worst cases.
+  - Evidence: `run_reverie_worker`, and the live `.env` file.
+- Finding: is oldest first right?
+  - Fix: kept, with reasons. The dig is told when the question was asked.
+  - Evidence: 47 re-offered questions, median wait 18 h, longest 82 h.
+
 ## PR link
 
-Opened as a draft after this report is committed.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5986

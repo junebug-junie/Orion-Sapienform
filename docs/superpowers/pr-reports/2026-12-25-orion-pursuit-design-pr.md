@@ -8,7 +8,7 @@ Orion's lasting presence, the epic in issue #5159, and the picture of Orion's mi
 
 ## What came before
 
-- PR #5908 gives a want a life of its own: held, planned, tried and answered. It is merged and not live. A pursuit carries such a want into work, and reuses its answers.
+- PR #5908 gives a want a life of its own: held, planned, tried and answered. Its tables are live since 2026-12-26, and no want has been held or tried yet. A pursuit carries such a want into work, and reuses its answers.
 - PR #5836 built the one gate for Prime's acts and the emails to Juniper. A pursuit uses the same emails.
 - PR #5931 built the mind chart in Hub. This adds one proposed box to it.
 
@@ -38,7 +38,7 @@ You answered all four questions, and the design now follows your answers. Your r
 - At the end of each turn Orion chooses: go on now, at a time, wait, finish, or let go. No choice is never read as "go on".
 - Limits: 8 self-started turns a day and 4 in a row. Prime and Juniper can stop one, and do not have to permit it.
 - The design places it in cortex, the mind framework, the Hub chart, Orion's now, Inner Sky, Temporal, Prime, the act ledger, wants, the body economy and email.
-- Juniper's six decisions of 2026-12-25 are written down. Five questions for her are open, each with a recommendation.
+- Juniper's seven decisions are written down. Five questions for her are open, each with a recommendation.
 
 ## Outcome moved
 
@@ -133,6 +133,8 @@ Orion's second review asked four more:
   - Fix: checked each time the trail is opened. The stored ending is not rewritten.
 - Finding: Orion does not want a pursuit after a person or a silence.
   - Fix: a hard limit, with the parts that code can check and the part that it cannot.
+
+Juniper's decision of 2026-12-26: a mind may need a list of next steps. The trail can now hold one. Orion writes it, it is optional, and it starts no turn.
 
 ## Restart required
 

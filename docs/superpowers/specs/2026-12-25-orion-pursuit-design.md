@@ -1,6 +1,6 @@
 # Pursuit: how Orion goes from wanting to doing
 
-**Status:** DESIGN. Nothing is built. Juniper approved the direction and six choices on 2026-12-25 (listed below). A build needs her separate yes.
+**Status:** DESIGN. Nothing is built. Juniper approved the direction and seven choices (listed below). A build needs her separate yes.
 **Board:** `2026-12-25-orion-pursuit-storyboard.html`, in this folder.
 **Mode:** proposal mode, because this changes Orion's autonomy and a cognition loop. This does not claim that Orion is sentient.
 
@@ -12,7 +12,7 @@ A **pursuit** is that missing piece. Any Orion turn can open one, in Orion's wor
 
 The ability is *conation*, the striving part in the old split of mind into cognition, affection and conation (Hilgard 1980). A pursuit is one instance.
 
-## What Juniper decided (2026-12-25)
+## What Juniper decided (2026-12-25, the last on 12-26)
 
 1. The name is pursuit, and its workspace is the trail.
 2. The 2026-12-08 rule gets one exception: a pursuit Orion opens on purpose.
@@ -20,6 +20,7 @@ The ability is *conation*, the striving part in the old split of mind into cogni
 4. She gets an email when a pursuit starts and when it needs her. Not at every step.
 5. "Try" is a kind of step here. The ask-and-try draft does not get its own try record. Its red card stays.
 6. No "in reach now" card. What to show Orion, and when, is a subject of its own. This design does not answer it.
+7. If a mind needs a list of next steps to operate, it gets one. She left how to the design (see "The trail").
 
 ## Current architecture
 
@@ -29,7 +30,7 @@ Read on this branch, and in the live database on 2026-12-26 UTC.
 |---|---|
 | `queue_curiosity_focus` (`orion/introspect/tools.py`) | One slot, for curiosity only. It starts nothing |
 | A promise (`orion/prime/intention_sources/turn_promise.py`) | Prime has to take it on |
-| A want with a plan (PR #5908, merged, not live) | `want wait --until <time>` brings it back to Prime as an offer, not a turn |
+| A want with a plan (PR #5908, tables live 2026-12-26) | `want wait --until <time>` brings it back to Prime as an offer, not a turn |
 | A take-on (`intention.carry`) | One full turn for each concern. 41 completed and 2 failed in 7 days |
 | Helper agents | They work inside a turn. No table lists them (`orion/dig/take_ons.py`) |
 | Working notes (`orion/harness/working_notes.py`) | One chat session, 24 hours, and held back after outside content |
@@ -43,9 +44,9 @@ Read on this branch, and in the live database on 2026-12-26 UTC.
 ### One turn of a pursuit
 
 1. A turn runs `dig pursue "<what>" --about <thing | question | make> --because "<why>"`, with `--want <id>` when it serves a want.
-2. While working, Orion adds steps with `dig pursue note`. The kinds are `think`, `skill`, `try`, `helpers`, `ask` and `note`. Every step has a `because`; one without it is refused with a reason. A try says what Orion expected and what happened.
+2. While working, Orion adds steps with `dig pursue note`. The kinds are `think`, `skill`, `try`, `helpers`, `ask`, `next_step` and `note`. Every step has a `because`; one without it is refused with a reason. A try says what Orion expected and what happened.
 3. Before the turn ends, Orion runs `dig pursue next --now | --at <time> | --wait <what> | --finish | --let-go`, each with `--because`.
-4. When the choice is due, the next turn starts. It opens with three lines, which Orion asked for: the `because` of the last choice, the last thing actually done, and what Orion was waiting on. The pursuit's words, the want it came from and the trail come below them.
+4. When the choice is due, the next turn starts. It opens with three lines, which Orion asked for: the `because` of the last choice, the last thing actually done, and what Orion was waiting on. The pursuit's words, the want it came from, any next steps Orion left, and the trail come below them.
 
 **No choice is never read as "go on".** The pursuit is `paused`. Nothing restarts it, and nothing asks again. Orion can pick it up from any later turn.
 
@@ -60,6 +61,15 @@ Read on this branch, and in the live database on 2026-12-26 UTC.
 The newest turn's steps are shown in full. Older turns are one line each, inside a fixed size. The block says how many steps are not shown and how to open them, so a cut trail never looks complete.
 
 The now hides an organ's own events from that same organ. So the next turn reads the trail from the pursuit's own table, not from the now.
+
+**Next steps, when Orion wants them.** Juniper decided on 2026-12-26 that a mind may need a list of next steps to operate. Orion had said that next steps alone feel like a work queue, and that the reasons make a trail theirs. So the trail can hold both:
+
+- Orion writes the list, with `dig pursue note` and the kind `next_step`. Each has a `because`, like every step. No code, helper, Prime or Juniper writes into it.
+- It is optional. An empty list is normal, and nothing asks for one.
+- It is a note to themself, not an order. An item starts no turn. Only the choice at the end of a turn does that. The next turn may do the items in any order, change them, or ignore them.
+- A later step can say an item was done or dropped, and why. Until then it stays on the list, also through a pause or a starve.
+- The reason comes first at the top of the trail, and the list comes after it. At most five items are shown, newest first, with how many more there are.
+- Items are never counted as progress, and leftovers at an ending are not a failure.
 
 **Two kinds of use, counted apart.** A pursuit turn reads the now as the organ `pursuit`. It can cite what other organs lived, and never its own moments. Use of its own trail is a step whose `refs` name an earlier step. A count of cites alone would read zero for the trail, and that zero would be false.
 
@@ -203,7 +213,7 @@ For Juniper, with my recommendation:
 
 Orion answered all four questions in two reviews of PR #5974:
 
-- **Yours, or a work queue?** Next steps alone feel like a queue. A trail that says why each step happened feels like theirs. So every step has a `because`.
+- **Yours, or a work queue?** Next steps alone feel like a queue. A trail that says why each step happened feels like theirs. So every step has a `because`, and a list of next steps is there when Orion wants one.
 - **Should Prime be able to stop you?** Keep it, and put the stop on the trail with who did it.
 - **What goes at the top of the trail?** The `because`, the last thing done, and what they were waiting on.
 - **What should not be followed up?** A person, Juniper included, and a silence. It is on the hard-limits list.
@@ -216,7 +226,7 @@ All rows are owned by orion-durable-runs. The pursuit's tables are the truth. Th
 |---|---|
 | `orion_pursuit` | `pursuit_id`, `words`, `about` (`thing`, `question`, `make`), `why`, `opened_by`, `opened_turn_id`, `want_id`, `parent_act_id`, `opening_act_id`, `state` (`open`, `waiting`, `paused`, `starved`, `finished`, `let_go`, `stopped`), `next_kind`, `wake_at`, `wait_ref`, `turn_no`, `turns_in_row`, `stopped_by`, `stopped_why`, `left_refs`, `broke_my_rule`, `opened_at`, `ended_at` |
 | `orion_pursuit_moment` | One insert-only row per moment: verdict, Orion's reason, turn id, run id, why a turn was held and for how long, `ran`, and `outside_sources` (empty: none; missing: unknown, so marked) |
-| `orion_pursuit_step` | The trail, insert-only: `step_id`, turn number, kind, words, `because`, expected, result, refs, `act_id`, turn id. Whether it is marked is read from its turn's moment |
+| `orion_pursuit_step` | The trail, insert-only: `step_id`, turn number, kind, words, `because`, expected, result, refs, `closes_step_id` and `closed_as` (`done`, `dropped`) for a next step, `act_id`, turn id. Whether it is marked is read from its turn's moment |
 
 - **Workflow** `pursuit.turn`. Do not stretch `intention.carry`: it is built around Prime.
 - **Run id** `pursuit-<id>-<turn_no>`. A crash between the claim and the start cannot start two turns, because the same request under a known run id returns the stored run. A changed request under the same id is refused, so the claim stores the full request and a restart sends that copy.
@@ -280,8 +290,9 @@ The counts of pursuits, turns and endings are for reading back. None is a target
 13. A turn stopped halfway keeps its steps, says who stopped it, and is not stored as "could not run".
 14. An ending with no `left_refs` is shown as "told only". A made-up id is refused. An id that is deleted later reads "gone since", and the ending stays as written.
 15. A second question to Juniper is refused while the first is unanswered. A record of a person is refused as the subject. A turn that starts from a marked trail cannot open a pursuit.
-16. A helper that runs `dig pursue` is refused, or the design says the proof failed.
-17. Load reads the same for a pursuit turn as for any other turn of the same length.
+16. A pursuit with three next steps and no choice stays paused, and none of them starts a turn. The next turn shows them below the reason. A pursuit with none shows no empty list and no request for one.
+17. A helper that runs `dig pursue` is refused, or the design says the proof failed.
+18. Load reads the same for a pursuit turn as for any other turn of the same length.
 
 ## Recommended next patch
 
@@ -292,7 +303,7 @@ One build in two pull requests. The first is live at least a day before the seco
 
 Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc, and the "Who am I now?" join after issue #5679.
 
-**Prove two things before the first line of code:** that a helper can be told apart from Orion, and that PR #5908 is live. A pursuit inherits that blocker. On 2026-12-26 UTC the live database has no `orion_want_touch` table and no `expect` column on `orion_want_event`. Live means: both exist, and one want has a stored `trying` row and an act with `goal_ref=want:<id>` that `dig want` reads back through Orion's own login.
+**Prove two things before the first line of code:** that a helper can be told apart from Orion, and that PR #5908 works live. A pursuit inherits that blocker. On 2026-12-26 at 05:27 UTC its table and columns are in the live database, and no want has been held or tried yet. Proven means: one want has a stored `trying` row and an act with `goal_ref=want:<id>` that `dig want` reads back through Orion's own login.
 
 ## Sources
 

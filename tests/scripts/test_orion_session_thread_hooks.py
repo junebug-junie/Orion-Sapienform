@@ -38,7 +38,7 @@ SPEC_TEXT = "# Thing design\n\nWhat it does.\n"
 class Hub:
     """A stand-in Hub: records every call, answers the session-threads routes."""
 
-    def __init__(self):
+    def __init__(self, port: int = 0):
         self.calls: list[tuple[str, str, dict | None]] = []
         self.pending: list[dict] = []
         self.threads: dict[str, dict] = {}
@@ -87,7 +87,7 @@ class Hub:
                     self._send({"thread": {"thread_id": "abc123"}, "receipt": {"speaker": "hub", "text": "held"},
                                 "next_roundup_at": "2026-11-15T11:00:00+00:00", "roundup_enabled": True})
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -493,8 +493,44 @@ def test_cli_send_reply_and_pending_use_the_same_calls(world, hub):
     _pr(world, files=())
     proc, _ = _run(CLI, world, hub.url, args=["send", "--pr", "3456"])
     assert proc.returncode == 2 and "no spec file and no code diff" in proc.stderr and len(hub.posts()) == 3
-    proc, _ = _run(CLI, world, "http://127.0.0.1:9", args=["send", "--note", "x"])
+    proc, _ = _run(CLI, world, "http://127.0.0.1:9", args=["send", "--note", "x", "--hub-wait", "0"])
     assert proc.returncode == 1 and "Could not reach Hub" in proc.stderr
+
+
+def test_a_reply_sent_while_hub_restarts_arrives_once_when_hub_is_back(world, tmp_path):
+    """Nothing recovers a message added to an existing thread: the pull request backfill only opens missing threads."""
+    import socket
+    with socket.socket() as s:   # a free port: refused until the stand-in Hub binds it
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    late: list[Hub] = []
+    timer = threading.Timer(2.0, lambda: late.append(Hub(port)))
+    timer.start()
+    try:
+        proc, _ = _run(CLI, world, f"http://127.0.0.1:{port}",
+                       args=["reply", "--thread", "abc123", "--body", "Round 2.", "--hub-wait", "20"])
+    finally:
+        timer.join()
+        assert late, f"the stand-in Hub could not bind port {port}"
+        late[0].server.shutdown()
+        late[0].server.server_close()
+    assert proc.returncode == 0, proc.stderr
+    assert "Hub refuses the connection" in proc.stderr and [p["body"] for p in late[0].posts()] == ["Round 2."]
+
+
+def test_a_timed_out_reply_is_not_sent_twice():
+    import urllib.error
+
+    import orion_session_thread as cli
+    calls = []
+
+    def slow():
+        calls.append(1)
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    with pytest.raises(urllib.error.URLError):
+        cli._when_hub_is_up(slow, wait=30)
+    assert calls == [1]
 
 
 def test_a_spec_path_cannot_leave_the_worktree(world):

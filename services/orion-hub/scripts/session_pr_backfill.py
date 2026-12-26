@@ -118,6 +118,7 @@ class GitHubPrReader:
                     out.append({"number": int(pull["number"]), "title": str(pull.get("title") or ""),
                                 "url": str(pull.get("html_url") or ""), "branch": str(head.get("ref") or ""),
                                 "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
+                                "draft": bool(pull.get("draft")),
                                 "created_at": _parse_time(pull.get("created_at")),
                                 "updated_at": _parse_time(pull.get("updated_at")),
                                 "merged_at": _parse_time(pull.get("merged_at")),

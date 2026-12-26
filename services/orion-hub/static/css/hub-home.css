@@ -131,7 +131,7 @@ body.hub-pop-open { overflow: hidden; }
 .hub-deck-body { position: relative; min-width: 0; }
 .hub-deck-body > :not(.hub-deck-bar) { display: none; }
 .hub-deck-body[data-deck="asks"] > #visionAsksCard, .hub-deck-body[data-deck="chores"] > #choresCard, .hub-deck-body[data-deck="people"] > #peopleCard,
-.hub-deck-body[data-deck="pages"] > #memoryPagesCard, .hub-deck-body[data-deck="projects"] > #projectsCard, .hub-deck-body[data-deck="wants"] > #wantsCard { display: block; padding: 0; background: none; box-shadow: none; }
+.hub-deck-body[data-deck="pages"] > #memoryPagesCard, .hub-deck-body[data-deck="projects"] > #projectsCard, .hub-deck-body[data-deck="arcs"] > #arcsCard, .hub-deck-body[data-deck="wants"] > #wantsCard { display: block; padding: 0; background: none; box-shadow: none; }
 .hub-deck-bar { position: absolute; top: 0; right: 0; z-index: 1; display: flex; gap: 6px; }
 .hub-deck-body > :not(.hub-deck-bar) > :first-child { flex-wrap: wrap; justify-content: flex-start; gap: 4px 14px; min-height: 36px; padding-right: 14rem; }
 :is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none !important; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }

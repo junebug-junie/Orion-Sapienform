@@ -32,9 +32,13 @@ def test_waiting_panels_live_in_pop_ups_outside_the_tab_panels():
 
 def test_every_tile_has_its_card_in_the_deck():
     decks = _between('id="hubDecks"', 'id="visionSource"')
-    assert re.findall(r'data-hub-tile="(\w+)"', decks) == ["asks", "chores", "people", "pages", "projects", "wants"]
-    for card in ("visionAsksCard", "choresCard", "peopleCard", "memoryPagesCard", "projectsCard", "wantsCard"):
+    assert re.findall(r'data-hub-tile="(\w+)"', decks) == [
+        "asks", "chores", "people", "pages", "projects", "arcs", "wants"]
+    for card in ("visionAsksCard", "choresCard", "peopleCard", "memoryPagesCard", "projectsCard", "arcsCard", "wantsCard"):
         assert f'<div id="{card}"' in decks, card
+    assert decks.index('id="projectsCard"') < decks.index('id="arcsCard"') < decks.index('id="wantsCard"')
+    assert 'id="arcsStatus"' in decks and 'id="arcsList"' in decks
+    assert ">Work in play</h2>" in decks
 
 
 def test_no_element_id_is_used_twice_on_the_home():
@@ -48,3 +52,12 @@ def test_assets_are_linked_with_the_cache_busting_version():
     assert '<script src="/static/js/hub-home.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in HTML
     # hub-home.js watches what app.js writes, so it has to be listening first.
     assert HTML.index("/static/js/hub-home.js") < HTML.index("/static/js/app.js")
+    assert '<script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in HTML
+    assert HTML.index("/static/js/projects.js") < HTML.index("/static/js/arcs.js") < HTML.index("/static/js/wants.js")
+    css = (HUB / "static" / "css" / "hub-home.css").read_text(encoding="utf-8")
+    assert '[data-deck="arcs"] > #arcsCard' in css
+    rails = re.findall(r":is\(#visionAsksList[^)]*\)", css)
+    assert rails, "deck card rail selector missing"
+    for rail in rails:
+        assert "#arcsList" not in rail
+        assert "#projectsList" in rail

@@ -774,7 +774,7 @@
       </div>
       </div>
 
-      <!-- Six tiles, one open deck (2026-12-22, tidier home). The cards and their ids are the old ones; hub-home.js
+      <!-- Seven tiles, one open deck (2026-12-22, tidier home; arcs 2026-12-25). The cards and their ids are the old ones; hub-home.js
            picks the deck and fills each tile from what the card's own module wrote. --> 
       <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
         <div class="hub-tiles">
@@ -783,6 +783,7 @@
           <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">by name</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="arcs" aria-pressed="false"><span class="hub-tile__top"><span>Work in play</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">arcs</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
         <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
@@ -860,6 +861,16 @@
         </div>
         <div id="projectsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
       </div>
+<!-- Work in play (docs/superpowers/specs/2026-12-25-dev-arcs-roundup-design.md): the stored daily
+           page from GET /api/arcs (scripts/arcs_routes.py). The card re-reads that page. It does not
+           ask GitHub. Stale means the page was not written today. Wired by static/js/arcs.js. -->
+<div id="arcsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+  <div class="hub-deck-head">
+    <h2 class="text-xl font-bold text-white inline">Work in play</h2>
+    <span id="arcsStatus" class="text-[11px] text-gray-400">Loading…</span>
+  </div>
+  <div id="arcsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
+</div>
 <!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
            want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
            active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
@@ -5249,6 +5260,7 @@
   <script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/projects.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/arcs.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>

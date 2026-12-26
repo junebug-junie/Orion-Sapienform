@@ -489,8 +489,8 @@ def deploying() -> bool:
     """Is rebuild_services_from_git_diff.sh at work? It holds this lock. Looked up, not tried: a try could make it wait."""
     log = Path(os.environ.get("ORION_REBUILD_LOG") or Path.home() / ".orion" / "post_pull_rebuild.log")
     try:
-        inode = Path(os.environ.get("ORION_REBUILD_LOCK") or log.parent / "post_pull_rebuild.lock").stat().st_ino
-        return any(f":{inode} " in line for line in Path("/proc/locks").read_text().splitlines())
+        st = Path(os.environ.get("ORION_REBUILD_LOCK") or log.parent / "post_pull_rebuild.lock").stat()
+        return any(f" {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} " in line for line in Path("/proc/locks").read_text().splitlines())
     except OSError:
         return False
 
@@ -616,11 +616,14 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     def left() -> float:
         return max(1.0, min(60.0, deadline - time.monotonic()))
     out = {"verdict": UNKNOWN, "pr": pr, "main": "", "head": head, "deployed": "", "at": time.time(), "services": [],
-           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "left_scan": "", "left_behind": [], "owed": [], "since": {}, "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
+           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "left_scan": "", "unfinished": False, "left_behind": [], "owed": [], "since": {}, "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
 
     waited = False
 
     def done() -> dict:
+        if out["unfinished"] and deploying():                # also one that began during this check. No key: the next one looks again
+            out.update(unfinished=False, left_behind=[], key=None)
+            out["unknown"].append("a deploy is running now. Ask again when it is over")
         out["seconds"] = round(limit - (deadline - time.monotonic()), 1)
         out["verdict"] = BLOCKED if out["blockers"] else UNKNOWN if out["unknown"] else READY
         # Since when main has each of these. A run that could not tell forgets nothing.
@@ -637,13 +640,13 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     if git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main", timeout=left()) is None:
         out["unknown"].append("origin/main could not be fetched")
         return done()
-    key = out["key"] = key_of(primary, head)
+    key = key_of(primary, head)
     main_sha, _head, base, pulled, pending = key
     out["main"], out["deployed"] = main_sha, base
-    behind = pulled and not pr and (pending or base != main_sha)          # she has pulled already, and not all of it runs
+    behind = out["unfinished"] = bool(pulled and not pr and (pending or base != main_sha))     # pulled already, and not all of it is done
     if behind and deploying():
-        out["unknown"].append("a deploy is running now. Ask again when it is over")
         return done()
+    out["key"] = key
     state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(state_dir() / "check.lock", "w", encoding="utf-8") as lock:
         while True:                                          # one run at a time; the next one reads its answer
@@ -737,12 +740,15 @@ def listed(blockers: list[dict]) -> str:
 
 def finish_text(v: dict) -> str:
     """The newest main is pulled, and not all of it runs. A git pull with nothing new deploys nothing."""
-    if not v.get("left_behind"):
+    if not v.get("unfinished"):
         return ""
     names = " ".join(v["left_behind"])
     # After a run that failed for some: those. After a run that never finished: the script works out the rest from the deployed commit.
     # --recreate, because a container whose image did not change would keep its old mounted files.
     which = f' --services "{names}" --recreate "{names}"' if v["deployed"] == v["main"] else ""
+    if not names:
+        return ('The last deploy did not finish, and what it had to do besides services (a migration, say) is not done. A git pull with nothing new does not '
+                'do it. With Juniper\'s yes:\n    ORION_DEPLOY_ASK="<what it does>" scripts/rebuild_services_from_git_diff.sh')
     return (f"The last deploy left these behind: {', '.join(v['left_behind'])}. A git pull with nothing new does not start them. "
             + ("Once that is cleared" if v["blockers"] or v["unknown"] else "Start them")
             + ", with Juniper's yes:\n"

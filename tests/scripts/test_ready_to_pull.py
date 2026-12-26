@@ -840,6 +840,7 @@ def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
     # One of them runs now: the old command would restart it again, so it is not said.
     state("orion-mind")
     assert "--services" not in world.hook("Stop")[1]["reason"]
+    (world.state / "ready_to_pull/told-s1.json").unlink()
     # The finishing run is at work: nobody is told to start it, and nothing is called finished.
     lock = open(world.state / "post_pull_rebuild.lock", "w")  # noqa: SIM115
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -847,6 +848,8 @@ def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
     assert v["verdict"] == "unknown" and "a deploy is running now" in v["unknown"][0]
     assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None
     lock.close()
+    # It was killed. What was said during it is not repeated as the truth.
+    assert "was not checked yet" in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
     # Started: silence, and the job is over.
     state("")
     assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None
@@ -863,6 +866,15 @@ def test_a_pull_whose_deploy_never_finished_is_not_ready(world):
     assert v["left_behind"] == ["orion-hub"]
     rc, said = _wait(world, "s1", head)
     assert rc == 2 and said.rstrip().splitlines()[-2].endswith("scripts/rebuild_services_from_git_diff.sh")      # it plans from the deployed commit itself
+
+
+def test_an_unfinished_pull_with_only_a_migration_is_not_nothing(world):
+    head = world.push("feat", {MIGRATION: ADDITIVE.replace("orion-hub", "none -- a note")}, 7)
+    world.merge("feat")
+    sh(world.primary, "pull", "-q", "--ff-only", "origin", "main")
+    rc, said = _wait(world, "s1", head)
+    assert rc == 2 and "The last deploy did not finish" in said and "scripts/rebuild_services_from_git_diff.sh" in said
+    assert "The last deploy did not finish" in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
 
 
 def test_a_merge_that_would_deploy_wakes_nobody_and_ends_the_job(world):

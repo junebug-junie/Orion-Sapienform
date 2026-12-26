@@ -436,14 +436,14 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
             v = run_check()
             busy = rtp.deploying()          # Juniper pulled just now: what it leaves behind is known when it is over
             unknown += v["verdict"] == "unknown" and not busy
-            if v["verdict"] == "ready" and not v.get("left_behind"):
+            if v["verdict"] == "ready" and not v.get("unfinished"):
                 release(session)
                 for pr in merged:
                     drop(pr)
                     _owner_file(pr).unlink(missing_ok=True)
                 merged, seen = [], None
                 continue
-            if not busy and (v["verdict"] == "blocked" or v.get("left_behind") or unknown >= 3):
+            if not busy and (v["verdict"] == "blocked" or v.get("unfinished") or unknown >= 3):
                 claim(session, me, woke=[session, v.get("main") or main_now])
                 note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
@@ -468,7 +468,7 @@ def stop(payload: dict, session: str) -> dict | None:
         live, behind = rtp.deployed(primary)
         done = not behind and v.get("main") and rtp.git(primary, "merge-base", "--is-ancestor", v["main"], live, timeout=3) is not None
         fresh = v.get("key") == rtp.key_of(primary)
-        if done or fresh and v["verdict"] == "ready" and not v.get("left_behind"):
+        if done or fresh and v["verdict"] == "ready" and not v.get("unfinished"):
             release(session)
         elif v and not rtp.deploying():
             claim(session)                 # still at work: the hour starts again

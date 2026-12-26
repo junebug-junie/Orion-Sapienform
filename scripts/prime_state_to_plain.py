@@ -7,8 +7,6 @@ Stop orion-mind first, run this with --apply, then start the older image. Withou
 An image older than issue #5158 also refuses the list of thoughts the agenda started (``agenda_thoughts_at``). Without it, the next new
 image may start up to 8 more in that day. The agenda itself (orion:prime:agenda) stays: an older image does not read it.
 
-An image older than the needs that reach for a want (2026-12-25) refuses ``needs.reached`` and ``needs.silence_offers``: they are taken out.
-
 It also removes the saved presence: left there, the next new image would take the whole rollback for one long pause and move
 every time limit by it. It keeps the switch and the turns heard while off: the next new image takes both up. An older image
 does not know the switch, so this says when the switch is off. The old value is kept for 7 days.
@@ -46,8 +44,6 @@ KEEP_SEC = 7 * 86400
 def plain(state: dict[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in state.items() if k not in ("pending_dropped", "agenda_thoughts_at")}
     out["pending_changes"] = [c["text"] if isinstance(c, dict) else c for c in state.get("pending_changes", [])]
-    if isinstance(state.get("needs"), dict):  # a need that reached for a want (ORION_NEED_REACH_ENABLED)
-        out["needs"] = {k: v for k, v in state["needs"].items() if k not in ("reached", "silence_offers")}
     out["open_nominations"] = [{k: v for k, v in n.items() if k != "run_id"} for n in state.get("open_nominations", [])]
     return out
 

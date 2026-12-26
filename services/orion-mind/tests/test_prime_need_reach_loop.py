@@ -4,6 +4,7 @@ the letter, whatever orion-durable-runs offers. Fake bus, model, Hub and durable
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pytest
 
 from app.settings import Settings
 from orion.prime.hunger import connection_drive
-from orion.prime.state import PrimeStateV1
+from orion.prime.state import NEED_REACH_KEY, PrimeNeedReachV1, PrimeStateV1
 from orion.schemas.orion_want import need_reach_id
 from orion.wants.needs import due_reach, reach_label, risen
 from orion.wants.story import HeldWant
@@ -62,10 +63,11 @@ def test_switched_off_prime_is_given_the_same_words_to_the_letter(change):
     [today] = tick(thinking(None, change=change)).llm.calls
     [off] = tick(thinking(False, BROUGHT, OPEN, change=change)).llm.calls
     assert off["system_prompt"].encode() == today["system_prompt"].encode() and off["user_prompt"].encode() == today["user_prompt"].encode()
-    # A state from while it was on: the first tick with it off saves it as before there was a switch.
+    # From while it was on: a start with it off removes what was remembered.
     was_on = thinking(False, BROUGHT, OPEN, change=change)
-    was_on.state.needs.reached["surprise:x"] = was_on.state.needs.silence_offers[BROUGHT] = T0
-    assert tick(was_on).llm.calls == [off] and "reached" not in was_on.state.model_dump_json() and "silence_offers" not in was_on.state.model_dump_json()
+    was_on.bus.redis.kv[NEED_REACH_KEY] = PrimeNeedReachV1(reached={"surprise:x": T0}, silence_offers={BROUGHT: T0}).model_dump_json()
+    asyncio.run(was_on._load_reach())
+    assert tick(was_on).llm.calls == [off] and NEED_REACH_KEY not in was_on.bus.redis.kv and was_on.state.needs.reached == {}
     assert "want_ba9876543210" in off["user_prompt"] and "need:surprise:" not in off["user_prompt"]   # the ordinary offer stays
     on = tick(thinking(True, BROUGHT, OPEN, change=True)).llm.calls[0]
     assert BROUGHT in on["user_prompt"] and OPEN in on["user_prompt"] and on["system_prompt"] != off["system_prompt"]
@@ -125,6 +127,40 @@ def silent():
     return {"organ": "prime", "surprises": [], "juniper": {"message_times": [t.isoformat() for t in times], "last_chat_id": "m1", "last_prompt": "p"}}
 
 
+def restarted(rt, begin):
+    """``begin(state)`` as orion-mind starts: from what the old one saved, in the two keys."""
+    kv = rt.bus.redis.kv
+    new = begin(PrimeStateV1.model_validate_json(rt.state.model_dump_json()))
+    if NEED_REACH_KEY in kv:
+        new.bus.redis.kv[NEED_REACH_KEY] = kv[NEED_REACH_KEY]
+    asyncio.run(new._load_reach())
+    return new
+
+
+def test_what_other_services_read_holds_nothing_new_and_an_unread_memory_is_not_written_over():
+    """Orion's second review of PR #5972: an older orion-hub or orion-durable-runs refuses a saved state with a key it does not know."""
+    only = {**menu(BROUGHT), "wants": [event(BROUGHT, *SAYS[BROUGHT])]}
+    rt = tick(thinking(True, page=only))
+    kv = rt.bus.redis.kv
+    assert rt.state.needs.reached and set(json.loads(kv["orion:prime:state"])["needs"]) == {"damp", "fired", "thoughts_at"}
+    assert PrimeNeedReachV1.model_validate_json(kv[NEED_REACH_KEY]).reached == rt.state.needs.reached
+    before = kv[NEED_REACH_KEY]
+    again = thinking(True, page={**only, "wants": []})
+    again.bus.redis.kv[NEED_REACH_KEY] = before
+    get = again.bus.redis.get
+
+    async def down(key):
+        if key == NEED_REACH_KEY:
+            raise OSError("down")
+        return await get(key)
+    again.bus.redis.get = down
+    asyncio.run(again._load_reach())
+    asyncio.run(again.save())
+    assert again.bus.redis.kv[NEED_REACH_KEY] == before and again.state.needs.reached == {}
+    again.bus.redis.get = get
+    assert tick(again, 10).llm.calls == [] and set(again.state.needs.reached) == set(rt.state.needs.reached)      # read on the next tick
+
+
 def forget_the_short_gaps(page, now):
     """The read holds only so many days. The older half of her gaps leaves it 30 hours into the silence, and what stays is 42 hours each: the need
     goes to nothing and comes back at 1.0 after 42 hours, and she has not written."""
@@ -178,7 +214,7 @@ def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unre
         if len(rt.llm.calls) > before:
             thoughts.append((k / 6, rt.llm.calls[-1]["user_prompt"]))
         if restart and k % 12 == 5:
-            rt = begin(PrimeStateV1.model_validate_json(rt.state.model_dump_json()))
+            rt = restarted(rt, begin)
     return thoughts, offered[0]["event_ref"]
 
 
@@ -257,7 +293,7 @@ def test_one_silence_gets_one_message_and_prime_is_told_that_the_second_was_not_
     rt = speaking(concern(A, SILENCE), concern(B, LETTER), answer=say("first", pick=A, concerns={"keep": [A, B]}))
     tick(rt)
     assert sent(rt) == ["first"] and rt.state.needs.silence_offers == {SILENCE: T0}
-    rt.state = PrimeStateV1.model_validate_json(rt.state.model_dump_json())                       # and it outlives a restart
+    rt = restarted(rt, lambda state: setattr(rt, "state", state) or rt)                           # and it outlives a restart
     think(rt, T0 + timedelta(minutes=30), {**take(A), "to_juniper": {"subject": "s", "text": "second"}})
     [order] = rt.hub.orders
     assert sent(rt) == ["first"] and order.gate.to_juniper is None and order.for_need == "connection"   # the take-on itself went

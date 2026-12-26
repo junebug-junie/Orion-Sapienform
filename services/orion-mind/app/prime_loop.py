@@ -242,6 +242,8 @@ from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeR
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
     INTENTION_OUTCOME_LET_GO_PREFIX,
+    NEED_REACH_KEY,
+    PrimeNeedReachV1,
     PRIME_STRETCH_KEY,
     PROJECT_STOP_RE,
     PrimeStretchViewV1,
@@ -673,6 +675,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         self._need_offers: dict[str, str] = {}
         self._offers_listed: Optional[list[str]] = None  # the needs' offers in this tick's frame; None: the event list was not read
         self._risen_at: dict[str, datetime] = {}
+        # Guard 6's memory has a key of its own (NEED_REACH_KEY): what is stored there now, and whether it was read. Unread is tried again
+        # each tick and is not written over.
+        self._reach_saved: Optional[str] = None
+        self._reach_loaded = False
         # orion-prediction GET /learning-progress (the learning need), on the hunger read's clock. Same rule as the
         # hunger read: one failure keeps the last good read, a second drops it (unknown, never flat).
         self._learning: Optional[dict[str, Any]] = None
@@ -1067,7 +1073,38 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         else:
             await self._forget_presence()
 
+    async def _load_reach(self) -> None:
+        """Guard 6's memory, beside the state. With the switch off it is removed, so that switched on again it says nothing old."""
+        try:
+            raw = await self.bus.redis.get(NEED_REACH_KEY)
+            if raw and not self._need_reach_on():
+                await self.bus.redis.delete(NEED_REACH_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_need_reach_load_failed err=%s (trying again next tick)", type(exc).__name__)
+            return
+        self._reach_loaded = True
+        if raw and self._need_reach_on():
+            try:
+                self.state = PrimeNeedReachV1.model_validate_json(raw).into(self.state)
+                self._reach_saved = raw.decode() if isinstance(raw, bytes) else raw
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("prime_need_reach_unreadable err=%s (starting empty)", type(exc).__name__)
+
+    async def _save_reach(self) -> None:
+        """Before the state: a stop between the two leaves a thought or a message counted, never forgotten."""
+        if not self._need_reach_on() or not self._reach_loaded:
+            return
+        new = PrimeNeedReachV1.of(self.state).model_dump_json()
+        if new == self._reach_saved:
+            return
+        try:
+            await self.bus.redis.set(NEED_REACH_KEY, new)
+            self._reach_saved = new
+        except Exception as exc:  # noqa: BLE001 -- the next save tries again
+            logger.warning("prime_need_reach_save_failed err=%s", type(exc).__name__)
+
     async def _load_records(self) -> None:
+        await self._load_reach()
         await self._load_agenda()
         if self._day_letter_on():
             try:
@@ -1109,6 +1146,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         ids, words, age and arc of the open concerns, for another loop instance to read without touching
         Prime's state. Written on every save, so its ``as_of`` doubles as Prime's liveness: a reader that
         finds it old knows Prime stopped."""
+        await self._save_reach()
         if self._decide_on():
             await self._save_decisions()
         elif not self._decide_loaded:
@@ -1430,6 +1468,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                       learning_read=self._learning is not None and self._learning_error is None)
         held: set[str] = set()
         if self._need_reach_on():
+            if not self._reach_loaded:
+                await self._load_reach()
             events = inputs.events if inputs.event_mode else None
             self._offers_listed = None if events is None else [str(e["event_ref"]) for e in events.get("wants") or [] if is_need_offer(e)]
             if events is not None or not inputs.event_mode:  # unread is unknown: the last known offers still stand

@@ -33,7 +33,7 @@ Code never guesses what a want is for, and never says that an act made a need go
 - `dig want hold <id> --for connection|surprise|learning`, and `--from-need <reach_id>` for a new want.
 - `orion/wants/needs.py`: when a need rises, which want to bring, and when the need was seen to be quiet. No model.
 - The want loop in orion-durable-runs makes the offer. Prime's loop in orion-mind shows it and wakes on it once.
-- One rise is one thought. Prime's saved state keeps that until the need is gone.
+- One rise is one thought. orion-mind keeps that until the need is gone, under a Redis key of its own (`orion:prime:need_reach`).
 - One silence of Juniper's leads to at most one `to_juniper` message from what it brought. This is a rule in code.
 
 ## Outcome moved
@@ -44,7 +44,7 @@ A want can be followed by id from the need it began as to an answer. Today no ne
 
 - Added: table `orion_need_reach`; columns `serves` and `from_need` on `orion_want_event`; event want family for an open need; `for_need` on an intention order.
 - Behavior changed: none with the switch off.
-- Compatibility: new fields are left out while empty, so an older service still reads an ordinary want and Prime's saved state. With the switch on, orion-hub, orion-durable-runs and orion-harness-governor must already run this build.
+- Compatibility: new fields are left out while empty, so an older service still reads an ordinary want. Prime's saved state (`orion:prime:state`) gets no new key, switch on or off. With the switch on, orion-hub, orion-durable-runs and orion-harness-governor must already run this build.
 
 ## Env/config changes
 
@@ -55,7 +55,7 @@ A want can be followed by id from the need it began as to an answer. Today no ne
 
 After the merge of main with PR #5908 in it, and for orion-mind, the shared files and the gates again after the fixes from Orion's first review (2026-12-26):
 
-- orion-mind: 992 passed.
+- orion-mind: 993 passed.
 - orion-durable-runs: 1874 passed, 571 skipped. The skipped ones need a Postgres, and GitHub runs them.
 - orion-sql-writer: 1670 passed, 561 skipped for the same reason.
 - `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2480 passed.
@@ -70,20 +70,20 @@ Before the later merges, on a throwaway Postgres: orion-durable-runs 2255 passed
 
 ## Replay
 
-Read-only, over the last 30 days, with today's wants:
+Read-only, over the 30 days to 2026-12-26 03:37Z, with the code as it is now (`orion/wants/evals/run_need_reach_replay.py`):
 
 | Need | Times it rose | Offers with no want named | Offers with one want named for each need |
 |---|---|---|---|
-| connection | 27 | 4 | 24 |
-| surprise | 89 | 4 | 14 |
+| connection | 29 | 4 | 25 |
+| surprise | 93 | 4 | 15 |
 | learning | 3 | 2 | 3 (too few to say) |
 
-The replay was not run again after the review fixes. Instead, the code that picks an offer was run before and after them on 72,000 generated passes: the same 10,407 offers.
+All its limits held. The code that picks an offer was also run from before and after the first review's fixes on 72,000 generated passes: the same 10,407 offers.
 
 ## Review findings fixed
 
 - Finding: one silence could give Prime up to six thoughts, because the need woke Prime again each time it grew.
-  - Fix: Prime's saved state remembers that this rise had its thought.
+  - Fix: orion-mind remembers that this rise had its thought.
   - Evidence: `test_one_silence_from_the_bar_to_the_top_is_one_thought`.
 - Finding: a need that had woken Prime alone could wake it again through a later offer, or through an offer seen in another thought.
   - Fix: any thought that had the offer or the need counts.
@@ -109,6 +109,9 @@ The replay was not run again after the review fixes. Instead, the code that pick
 - Finding (Orion's first review): one silence could wake Prime twice. When older messages leave the history, the need can go to nothing and rise again while Juniper has not written.
   - Fix: a silence is remembered until her last message changes.
   - Evidence: `test_a_silence_that_falls_to_nothing_and_rises_again_is_still_one`. Undone, Prime thinks again at 42 hours.
+- Finding (Orion's second review): with the switch on, Prime's saved state got two keys that an older service refuses, most of them without a sound. An orion-mind rolled back would have started empty and written over the concerns Prime holds.
+  - Fix: both have a Redis key of their own that only orion-mind reads.
+  - Evidence: `test_what_other_services_read_holds_nothing_new_and_an_unread_memory_is_not_written_over`.
 
 ## Restart required
 

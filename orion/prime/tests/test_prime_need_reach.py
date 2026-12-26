@@ -14,7 +14,7 @@ from orion.prime import decide as d
 from orion.prime import hunger as hg
 from orion.prime import intention as it
 from orion.prime.intention_sources import own_choice
-from orion.prime.state import PrimeConcernV1, PrimeStateV1
+from orion.prime.state import PrimeConcernV1, PrimeNeedReachV1, PrimeStateV1
 from orion.prime.thought import FrameInputs, PrimeAnswerV1, shows_needs, shows_want, system_prompt
 from orion.prime.wants import NEED_FAMILY, WANT_FAMILY, goal_ref_of, need_brought, need_of, offer_of, want_id_of
 from orion.wants.needs import due_reach, reach_label, risen
@@ -107,8 +107,13 @@ def thoughts_of_a_silence(*, offer_after=2, answered=None, change_at=None, resta
             state = hg.note_thought(state, at, woke)
             out.append((hours, woke.name if woke else "a change"))
         if restart_every and k % (restart_every * 12) == 0:
-            state, risen_at, offers = PrimeStateV1.model_validate_json(state.model_dump_json()), {}, {}
+            state, risen_at, offers = saved_and_read(state), {}, {}
     return out
+
+
+def saved_and_read(state):
+    """As orion-mind saves it: the state, and guard 6's memory beside it."""
+    return PrimeNeedReachV1.model_validate_json(PrimeNeedReachV1.of(state).model_dump_json()).into(PrimeStateV1.model_validate_json(state.model_dump_json()))
 
 
 def event_end(event):
@@ -209,17 +214,17 @@ def test_what_a_silence_brought_is_known_and_acting_on_it_is_told_from_holding_i
     assert len(hg.note_silence_offers(state, many).needs.silence_offers) == hg.MAX_SILENCE_OFFERS
 
 
-def test_state_from_before_loads_and_is_saved_as_it_was_while_nothing_reached():
+def test_the_saved_state_never_holds_a_key_an_older_reader_refuses():
     old = '{"thoughts_at":["2026-12-24T12:00:00Z"],"damp":{},"fired":{}}'
     state = PrimeStateV1.model_validate_json('{"needs":' + old + "}")
     assert state.needs.reached == {} and state.needs.silence_offers == {}
     assert set(state.model_dump()["needs"]) == set(state.model_dump(mode="json")["needs"]) == {"damp", "fired", "thoughts_at"}
     on = hg.note_silence_offers(hg.note_offers_shown(state, {"connection:x": "want:y"}, T0), {"wants": [made(inputs(30))]})
-    assert PrimeStateV1.model_validate_json(on.model_dump_json()) == on and set(on.model_dump()["needs"]) >= {"reached", "silence_offers"}
-    assert hg.without_reaches(on).model_dump_json() == state.model_dump_json() and hg.without_reaches(state) is state
-    import scripts.prime_state_to_plain as rollback
-
-    assert rollback.plain(on.model_dump(mode="json"))["needs"] == state.model_dump(mode="json")["needs"]
+    assert on.needs.reached and on.needs.silence_offers and on.model_dump_json() == state.model_dump_json()
+    assert saved_and_read(on) == on and hg.without_reaches(on) == state and hg.without_reaches(state) is state
+    [ref] = on.needs.silence_offers
+    sent, unsent = hg.note_message(on, [ref], T0), PrimeNeedReachV1.of(on)
+    assert unsent.into(sent) == sent and PrimeNeedReachV1.of(sent).into(on) == sent                         # a message that went is never forgotten
 
 
 def test_a_need_waits_a_few_minutes_for_its_offer_and_then_wakes_prime_by_itself():

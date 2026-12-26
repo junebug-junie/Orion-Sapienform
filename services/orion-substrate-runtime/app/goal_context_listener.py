@@ -60,14 +60,20 @@ async def _handle_bus_message(
     )
     # The line above is the announcement's own priority, which the discount never
     # changes. The held GoalContext.priority is what attention actually uses.
+    # held_artifact_id: equal to artifact_id only when this announcement is the
+    # one now held; otherwise held_priority belongs to an older goal.
+    # discount_held_s: set when the producer could not read the discount and
+    # stamped its last good value, that many seconds old.
     held = get_active_goal()
     logger.info(
-        "goal_context held artifact_id=%s announcement_priority=%.3f held_priority=%s "
-        "failure_discount=%s",
+        "goal_context held artifact_id=%s announcement_priority=%.3f held_artifact_id=%s "
+        "held_priority=%s failure_discount=%s discount_held_s=%s",
         goal.artifact_id,
         goal.priority,
+        "none" if held is None else held.goal_artifact_id,
         "none" if held is None else f"{held.priority:.3f}",
         goal.failure_discount,
+        goal.failure_discount_held_s,
     )
 
 

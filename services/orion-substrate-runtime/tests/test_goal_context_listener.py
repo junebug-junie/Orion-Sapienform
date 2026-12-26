@@ -178,11 +178,8 @@ async def test_handle_bus_message_logs_held_priority_after_the_discount(caplog) 
     bus.codec.decode.return_value = MagicMock(ok=True, envelope=envelope, error=None)
 
     caplog.set_level(logging.INFO, logger="orion.substrate.runtime.goal_context_listener")
-    await _handle_bus_message(
-        bus,
-        {"data": b"ignored"},
-        settings=Settings(POSTGRES_URI="postgresql://orion:orion@localhost:5432/orion"),
-    )
+    settings = Settings(POSTGRES_URI="postgresql://orion:orion@localhost:5432/orion")
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
 
     held = get_active_goal()
     assert held is not None
@@ -193,6 +190,25 @@ async def test_handle_bus_message_logs_held_priority_after_the_discount(caplog) 
     assert "announcement_priority=0.900" in caplog.text
     assert "held_priority=0.450" in caplog.text
     assert "failure_discount=0.5" in caplog.text
+    assert f"held_artifact_id={goal.artifact_id} " in caplog.text
+    assert "discount_held_s=None" in caplog.text
+
+    # A held (stale) discount read is visible on the line.
+    caplog.clear()
+    stale = goal.model_copy(update={"failure_discount_held_s": 3600.0})
+    bus.codec.decode.return_value.envelope = envelope.model_copy(update={"payload": stale.model_dump(mode="json")})
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
+    assert "discount_held_s=3600.0" in caplog.text
+
+    # An announcement that is not adopted: the line names the older goal still held.
+    caplog.clear()
+    other = _sample_field_goal(priority=0.3).model_copy(
+        update={"artifact_id": "artifact-other", "proposal_status": "completed"}
+    )
+    bus.codec.decode.return_value.envelope = envelope.model_copy(update={"payload": other.model_dump(mode="json")})
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
+    assert "goal_context held artifact_id=artifact-other " in caplog.text
+    assert f"held_artifact_id={goal.artifact_id} held_priority=0.450" in caplog.text
     clear_active_goal()
 
 

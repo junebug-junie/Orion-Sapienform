@@ -15,7 +15,7 @@ Orion's chat wants now get a verdict. Repeated failure is supposed to lower how 
 - After 3 failed non-void verdicts in 14 days, `failure_discount_after` is stored on the episode (0.2 to 0.8). One `completed` clears it. It halves after 72 h with no verdict. Rules: `orion/attention/field_attention/goal_verdict.py`.
 - `orion-attention-runtime` reads that state once a minute and stamps `failure_discount` on the announcement. It never changes `priority`.
 - `orion/substrate/attention/goal_context.py` ignores the stamp while `GOAL_FAILURE_DISCOUNT_SHADOW` is True. Substrate-runtime is the live reader. Top-down attention is on.
-- New verdicts record `discount_shadow` from the same constant. The trail says "shadow grade, my attention does not use it yet." Inner Sky paints a live fail amber only when that flag is false.
+- New verdicts record `discount_shadow` from the same constant. The trail says "shadow grade, my attention does not use it yet." Inner Sky paints a live fail amber only when that flag is false (and, since this patch, only when the row's stored discount is above 0).
 - The constant lives in one place so a stale `.env` cannot mix shadow and live.
 
 Live replay, 2026-12-26 06:10Z, `goal_episode_verdict_replay.py --days 30`:
@@ -49,6 +49,8 @@ New verdicts after sql-writer rebuild stamp `discount_shadow: false`. Old verdic
 - `services/orion-substrate-runtime/tests/test_goal_context_listener.py`: the held-priority log.
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: pin False; default path applies the discount; monkeypatch True still ignores it.
 - `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin `discount_shadow` to the constant, now False.
+- `orion/temporal_self/sources.py`: out of shadow, the trail line says which cut is set, or that none is.
+- `orion/sky_trail/verdicts.py`: a failed want is amber only when it set a cut.
 - `services/orion-attention-runtime/README.md`: say the discount is live.
 - `docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md`: one dated note that shadow ended.
 - This spec, and the pull request report.
@@ -73,14 +75,24 @@ Before merge:
 
 After deploy, stage 1 (the wire):
 
-5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause.
-6. While `failure_discount_after` is still 0, attention-runtime logs `field_goal_provenance_published ... failure_discount=None`. Substrate-runtime logs `goal_context held ... announcement_priority=X held_priority=X failure_discount=None`. Chat-want bias is unchanged.
+5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause. A failed one with discount 0 says "no cut is set on my attention", and stays neutral on the Inner Sky.
+6. While `failure_discount_after` is still 0, attention-runtime logs `field_goal_provenance_published ... failure_discount=None`. Substrate-runtime logs `goal_context held artifact_id=A announcement_priority=X held_artifact_id=A held_priority=X failure_discount=None discount_held_s=None`. Chat-want bias is unchanged. Read only lines where the two ids are equal: otherwise the held priority belongs to another goal.
 
 After deploy, stage 2 (the first real discount), which may take a long time:
 
 7. After 3 failed non-void verdicts in 14 days, a live announcement carries `failure_discount > 0` and the same `priority` as before.
-8. Substrate-runtime logs `goal_context held ... announcement_priority=X held_priority=Y failure_discount=D` with `Y = X * (1 - D)`. The producer log of announcement `priority`, and `goal_context updated ... priority=`, are not that proof. `top_down_bias_max` is a later inference, not the held priority itself.
+8. Substrate-runtime logs `goal_context held ... announcement_priority=X held_artifact_id=A held_priority=Y failure_discount=D` with `Y = X * (1 - D)` (to 3 decimals) and the two ids equal. The producer log of announcement `priority`, and `goal_context updated ... priority=`, are not that proof. `top_down_bias_max` is a later inference, not the held priority itself.
 9. Issue #4107 closes only after check 7 and 8, or if Juniper says the inert wire is enough.
+
+## What the trail and the log each prove
+
+- The trail line and the Inner Sky colour come from the verdict row: the flag and `failure_discount_after`. They say which cut is SET.
+- The `goal_context held` line comes from substrate-runtime. It says which cut is APPLIED. During a rollback the containers restart at different times, so only this line is proof of the applied cut.
+- `failure_discount_after` does not decay in the table. The 72 h halving is worked out when attention-runtime reads it. To watch the decay, read `failure_discount` on the announcement (`first_payload_json` of a new `field_goal_episode` row, or either log).
+
+## Can the cut end the want itself?
+
+Not directly. Attention-runtime picks the goal from field salience and the ids of the open loops. It does not read the bias or the winner, so a lower bias does not lower the number of announcements by that path. The 4 h limit in `goal_context.py` stays. The bias does change which loop wins, and the winner is read by other parts (Orion's attention schema, Prime's attention line). An effect that comes back through them is possible and not measured.
 
 ## Recommended next patch
 

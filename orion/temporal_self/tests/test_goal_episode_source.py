@@ -62,7 +62,29 @@ def test_a_failed_verdict_reads_as_shadow_until_the_grader_says_the_discount_is_
     assert shadow.payload["discount_shadow"] is True
     assert len(shadow.label) < S.LABEL_MAX  # never clipped
     live = S.goal_episode(row(verdict="failed", acts_used_n=0, verdict_detail_json={"discount_shadow": False}))
-    assert live.label.endswith(": failed (none of my acts landed)") and live.payload["discount_shadow"] is False
+    assert live.label.endswith(": failed (none of my acts landed; no cut is set on my attention)")
+    assert live.payload["discount_shadow"] is False
     from orion.sky_trail.verdicts import severity_of
 
+    assert severity_of("failed", live.payload) is None  # out of shadow, but this miss cut nothing
     assert severity_of("failed") is None  # neutral colour either way: an outcome of wanting, not breakage
+
+
+def test_out_of_shadow_the_line_says_what_the_stored_discount_is():
+    # Orion r2 on PR #5980: the flag alone would claim a use that changed nothing.
+    from orion.sky_trail.verdicts import severity_of
+
+    def live(**kw):
+        return S.goal_episode(row(verdict_detail_json={"discount_shadow": False}, **kw))
+
+    cut = live(verdict="failed", acts_used_n=0, failure_discount_after=0.346)
+    assert cut.label.endswith("failed (none of my acts landed; a 35% cut is set on how hard my attention holds this want)")
+    assert severity_of("failed", cut.payload) == "amber"
+    # A void verdict carries the cut forward; a completed one clears it and says nothing about it.
+    assert "; a 80% cut is set" in live(verdict="void", acts_used_n=0, failure_discount_after=0.8).label
+    assert live().label.endswith(": completed (an act of mine landed)")
+    # A discount the row does not hold is not claimed either way.
+    unknown = live(verdict="failed", acts_used_n=0, failure_discount_after=None)
+    assert unknown.label.endswith(": failed (none of my acts landed)") and severity_of("failed", unknown.payload) is None
+    longest = live(verdict="void", field_target_id="x" * 200, acts_n=100, acts_used_n=0, failure_discount_after=0.8)
+    assert len(longest.label) < S.LABEL_MAX and longest.label.endswith("holds this want)")

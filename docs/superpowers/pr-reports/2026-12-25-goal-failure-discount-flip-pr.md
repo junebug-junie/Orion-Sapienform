@@ -20,7 +20,7 @@ PR #4106 shipped the verdicts and left the discount in shadow, so attention woul
 
 ## What this changes
 
-After deploy, a stored chat-goal discount can lower the attention bias of the next chat want. New verdicts no longer say the grade is unused. A failed chat want can show amber on the Inner Sky.
+After deploy, a stored chat-goal discount can lower the attention bias of the next chat want. New verdicts no longer say the grade is unused. They say which cut is set, or that no cut is set. A failed chat want shows amber on the Inner Sky only when it set a cut.
 
 ## What this does not do
 
@@ -31,6 +31,8 @@ It does not change how a want is graded. It does not rewrite old verdicts. It do
 - `GOAL_FAILURE_DISCOUNT_SHADOW` is False. One constant. No env key.
 - Pin tests now expect the live path. Shadow can still be turned back on in a test.
 - New verdicts record `discount_shadow: false`. Old rows stay as written.
+- The trail line and the Inner Sky colour follow the stored discount, not the flag alone.
+- The `goal_context held` log line names the goal it holds, and says when the discount is an old held value.
 - Comments and the attention-runtime README match the live rule.
 
 ## Outcome moved
@@ -60,6 +62,8 @@ The sql-writer grades `world:chat` episodes. After 3 failed non-void verdicts in
 - `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin False
 - `services/orion-sql-writer/evals/goal_episode_verdict_replay.py`: trail-line labels
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: live path is the default
+- `orion/temporal_self/sources.py` and its test: the trail line says which cut is set
+- `orion/sky_trail/verdicts.py` and `services/orion-hub/tests/test_inner_sky_routes.py`: amber only with a cut
 - `services/orion-attention-runtime/README.md`: discount is live in code
 - `services/orion-substrate-runtime/app/goal_context_listener.py`: log held `GoalContext.priority`
 - `services/orion-substrate-runtime/tests/test_goal_context_listener.py`: that log
@@ -133,7 +137,7 @@ held discount: 0
 
 ```text
 UNVERIFIED. No image was built in this worktree.
-Rebuild planner for this diff: orion-attention-runtime, orion-sql-writer, orion-substrate-runtime.
+Rebuild planner for this diff (12 services): see "Restart required".
 ```
 
 ## Review findings fixed
@@ -151,17 +155,33 @@ Rebuild planner for this diff: orion-attention-runtime, orion-sql-writer, orion-
   - Fix: substrate-runtime now logs `goal_context held` with announcement priority, held priority, and `failure_discount`. The spec names that line, and the producer line `field_goal_provenance_published ... failure_discount=`.
   - Evidence: `test_handle_bus_message_logs_held_priority_after_the_discount`
 
+- Finding: Orion review 2, questions 1 and 8. The held line could show another goal's priority, and hid a discount that is an old held value.
+  - Fix: the line adds `held_artifact_id` and `discount_held_s`.
+  - Evidence: `test_handle_bus_message_logs_held_priority_after_the_discount` covers both cases.
+- Finding: Orion review 2, questions 3 and 4. With the flag off and a discount of 0, the trail line dropped its caveat and the Inner Sky painted amber, though nothing was cut.
+  - Fix: both read `failure_discount_after` too. The line says "a 35% cut is set on how hard my attention holds this want", or "no cut is set on my attention".
+  - Evidence: `test_out_of_shadow_the_line_says_what_the_stored_discount_is`, `test_a_goal_failure_is_amber_only_when_it_set_a_live_cut`.
+
 ## Restart required
 
-After merge, the normal rebuild. Ask Juniper first. The planner names:
+After merge, the normal rebuild. Ask Juniper first. The planner names 12 services:
 
 ```text
 orion-attention-runtime
+orion-bus-mirror
+orion-cortex-exec
+orion-durable-runs
+orion-explorer
+orion-hub
+orion-mind
+orion-spark-concept-induction
 orion-sql-writer
 orion-substrate-runtime
+orion-thought
+orion-world-pulse
 ```
 
-Those three stop and come back. No deploy until she says yes to that one rebuild.
+An earlier version of this report named three. The planner gives six for the flip alone (bus-mirror, spark-concept-induction and world-pulse read the changed schema or channel comments). The trail and Inner Sky wording adds the other six. The new wording appears once orion-durable-runs is rebuilt, the new colour once orion-hub is. They stop and come back. No deploy until she says yes to that one rebuild.
 
 ## Risks / concerns
 
@@ -171,6 +191,9 @@ Those three stop and come back. No deploy until she says yes to that one rebuild
 - Severity: medium
 - Concern: day-one trail and Inner Sky change even while the discount is 0. Chat-want bias should not.
 - Mitigation: stage 1 checks the trail. Stage 2 waits for `failure_discount > 0`. Issue #4107 stays open.
+- Severity: low
+- Concern: the winner of attention is read by other parts (the attention schema, Prime's attention line). A lower chat bias changes that winner more often once a cut fires. Over 7 days, a goal's bias changed the winner in 103 of 273 self-model rows while `world:chat` was wanted.
+- Mitigation: that is the purpose of the discount. Watch it in stage 2.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

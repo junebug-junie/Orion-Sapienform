@@ -38,6 +38,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.attention.field_attention.goal_verdict import (  # noqa: E402
     COMPLETED,
+    DISCOUNT_MIN,
     GOAL_VERDICT_RULE,
     FAILED,
     VOID,
@@ -150,9 +151,9 @@ def flip_ready_live(regraded: TargetSummary, regraded_span: float,
     return ok_r and ok_l, "ok" if ok_r and ok_l else "; ".join(reasons)
 
 
-def flip_label_preview(target: str, minutes: int, acts_n: int) -> tuple[str, str]:
-    """(today's trail line, the line once the discount is live) for a failed episode, from the real adapter, so the
-    flip PR can show the word as Orion will read it (Orion r4 on #4106)."""
+def flip_label_preview(target: str, minutes: int, acts_n: int) -> tuple[str, str, str]:
+    """The trail line for a failed episode, from the real adapter, as Orion will read it (Orion r4 on #4106): in
+    shadow, live with no cut set, and live with the smallest cut."""
     from orion.temporal_self.sources import goal_episode
 
     now = datetime.now(timezone.utc)
@@ -160,8 +161,10 @@ def flip_label_preview(target: str, minutes: int, acts_n: int) -> tuple[str, str
             "first_ts": now - timedelta(minutes=minutes), "last_ts": now, "verdict": "failed", "verdict_at": now,
             "acts_n": acts_n, "acts_used_n": 0}
     shadow = goal_episode({**base, "verdict_detail_json": {"discount_shadow": True}})
-    live = goal_episode({**base, "verdict_detail_json": {"discount_shadow": False}})
-    return shadow.label, live.label
+    live = {**base, "verdict_detail_json": {"discount_shadow": False}}
+    no_cut = goal_episode({**live, "failure_discount_after": 0.0})
+    cut = goal_episode({**live, "failure_discount_after": DISCOUNT_MIN})
+    return shadow.label, no_cut.label, cut.label
 
 
 def failed_with_low_rate_act(verdict: Optional[EpisodeVerdict], acts: Iterable[ServingAct],
@@ -322,9 +325,10 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
             ex = fails[-1] if fails else None
             mins = 20 if ex is None else max(1, round((ex.last_ts - next(
                 e.first_ts for e in eps if e.episode_id == ex.episode_id)).total_seconds() / 60))
-            today, after = flip_label_preview(s.target, mins, len(episode_acts[ex.episode_id]) if ex else 1)
-            print(f"    trail line for a failed episode while the discount is in shadow: {today}")
-            print(f"    the same line once the discount is live (coloured amber): {after}")
+            in_shadow, no_cut, cut = flip_label_preview(s.target, mins, len(episode_acts[ex.episode_id]) if ex else 1)
+            print(f"    trail line for a failed episode while the discount is in shadow: {in_shadow}")
+            print(f"    the same line once the discount is live, no cut set: {no_cut}")
+            print(f"    the same line once the discount is live, a cut set (coloured amber): {cut}")
             mixed = [r.episode_id for r in replayed if r.target == s.target
                      and failed_with_low_rate_act(r.verdict, serving[r.episode_id])]
             print(f"    failed verdicts holding at least one graded act below the void cut "

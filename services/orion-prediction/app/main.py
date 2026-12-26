@@ -1289,8 +1289,9 @@ async def post_action_bet_settle(bet_id: str, body: ActionBetSettleV1) -> dict[s
 
 
 @app.get("/action-bets/live")
-async def get_action_bets_live(domain: str | None = None, body: str | None = None) -> dict[str, Any]:
-    out = await _bets_call(_bets().live, domain, body)
+async def get_action_bets_live(domain: str | None = None, body: str | None = None,
+                             expire: bool = True) -> dict[str, Any]:
+    out = await _bets_call(_bets().live, domain, body, expire)
     out["last_bets"] = [_bet_out(r) for r in out["last_bets"]]
     return _jsonable(out)
 

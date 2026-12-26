@@ -22,7 +22,7 @@ The extra settings matter on the host:
 
 - Without `ORION_DIG_HOME`, a command can fail with "Permission denied", because the results folder belongs to Orion.
 - With it, Orion's own ledgers are out of reach. What Orion wrote or chose (`portrait`, `capacities`, `claude-grants`, `body moves`, `notes`, `list`) looks empty or default. That is not evidence that Orion wrote nothing.
-- `body` needs `FALKORDB_URI`. `body-economy` needs `ORION_PHYSIOLOGY_REPORT_URL`.
+- `body` needs `FALKORDB_URI`. `body-economy` needs `ORION_PHYSIOLOGY_REPORT_URL`. `play` needs `ORION_PREDICTION_URL=http://localhost:8132`.
 - `record` works only in an Orion turn. From the host it finds no record folder.
 
 ## When to dig
@@ -48,7 +48,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Body: what Orion is made of | `body`, `capacities`, `capacity`, `portrait`, `name-organs`, `name` |
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
-| Memory and past days | `know`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
+| Memory and past days | `know`, `play`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
 | Attention and wants | `attention`, `want`, `wants` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |

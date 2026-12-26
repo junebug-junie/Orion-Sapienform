@@ -8,7 +8,7 @@ This is the second of the two builds in the pursuit design, `docs/superpowers/sp
 
 ## What came before
 
-- PR #5983 is part 1, the record. This branch is stacked on it and must merge after it. Part 1 should be live for at least a day first, because Orion asked for a day of real rows.
+- PR #5983 is part 1, the record. It merged on 2026-12-26 and has been live since 22:40 UTC that day. This part should not go live before 2026-12-27 22:40 UTC, because Orion asked for a day of real rows first.
 - PR #5974 is the design. Juniper chose the budget in it: 8 turns a day, and 4 in a row for one pursuit.
 - PR #5908 gave Orion's wants a life of their own. A want now stays quiet for as long as a pursuit of it goes on, because the pursuit can wake itself.
 
@@ -101,7 +101,11 @@ Different from the design, on purpose:
 ## Tests run
 
 ```text
-At 6cdcfdc51b:
+With main merged in up to PR #5979, at 95d58fb42f:
+orion/pursuit, prime, temporal_self, dig, grammar and the blind registry  3108 passed, 3 skipped
+durable-runs pursuit, want, hunger, act and temporal_self tests, Postgres 16  430 passed
+orion-mind whole 1004 passed
+Before that merge, at 6cdcfdc51b:
 durable-runs, whole suite, Postgres 16:  2540 passed, 1 skipped
 orion/pursuit and orion/prime 1380 · Hub pursuit and curiosity files 861 passed, 20 skipped · mind map proofs on Postgres 19
 Prime loop files 75 · role file, mind map, hunger 162
@@ -113,7 +117,7 @@ orion/dig, pursuit, temporal_self, seats, helper refusal 1626 passed, 3 skipped 
 
 Of the 2 Hub failures, one was the missing cases for the new mind map proofs. It is fixed. The other is `test_energy_bill_routes`, which needs a PDF module this host does not have.
 
-Two of the repo's static gates cannot pass on this host. `test_disk_threshold_watchdog` fails because the root disk really is 98% full, and Hub's node tests need a folder that only CI has. The others pass.
+Two of the repo's static gates cannot pass on this host. `test_disk_threshold_watchdog` failed because the root disk really was 98% full on the day it ran (it has room again since 2026-12-26 22:45 UTC, and the gate was not run again), and Hub's node tests need a folder that only CI has. The others pass.
 
 The new tests were not checked by breaking the code and watching them fail.
 

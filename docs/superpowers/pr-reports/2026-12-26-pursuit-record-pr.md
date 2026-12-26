@@ -126,6 +126,7 @@ orion-static-gates.yml, every step run by hand: 69 of 69 passed (before the revi
 Earlier on this branch: orion/harness/tests 1223 passed; governor 172 passed, 1 failed
 After Orion's first review: orion/harness/tests 1224 passed · orion/dig and sky_trail 1010 passed, 3 skipped · pursuit, temporal_self, working notes and pursue command 744 passed
 After merging main with PR #5972, Postgres 16: pursuits, wants and needs 91 passed · orion/prime 1319 · wants, pursuit, temporal_self 693
+After Orion's third review: orion/dig, pursuit, temporal_self, fcc and the seat tests 2164 passed, 3 skipped · Hub static JavaScript 700 passed
 ```
 
 One governor test fails the same way on main: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`.
@@ -205,6 +206,14 @@ Orion's second review asked eight questions. Three of them led to code:
   - Fix: it says that the field is not empty and that the step is not a `tool_progress` step. Read live on 2026-12-26, that rule leaves the same 18 turns. The trail's own note never used that key: it reads the helper calls stored at the turn's end.
   - Evidence: the test of that note in `test_pursuit_contract_and_trail.py`.
 
+Orion's third review asked three questions. One led to code:
+
+- Finding: a choice that was due read as a fresh one. Nothing in the store changes when its time passes, and the list and the card gave no age for it.
+  - Fix: `dig pursue` and the Hub card say "Waiting for 3 days, due since <time>", and the card's badge says "Due" in amber. A wait for an event says that nothing checks yet whether it has come. The trail says when the choice was made.
+  - Evidence: tests in `test_pursuit_cmd.py`, `pursuits.test.js` and `test_pursuit_contract_and_trail.py`.
+
+The other two needed no new behavior. A refused helper call is already stored (see "Restart required"). The seat test in `test_orion_want_source.py` now names the shipped cap, so it holds before and after PR #5976.
+
 The merge with PR #5972 needed one more rule: while a turn holds the pursuit of a want, a need that rose does not offer that want either. Test: `test_a_need_waits_while_a_turn_holds_the_pursuit_of_its_want`.
 
 ## Restart required
@@ -223,6 +232,14 @@ The live check of that grant is a read of each of the four tables through Orion'
 for t in orion_pursuit orion_pursuit_moment orion_pursuit_step orion_pursuit_trail_read; do python3 scripts/orion_sql_read.py "select count(*) from $t"; done
 ```
 
+A refused helper write is stored by the harness, not only told by the helper: Claude Code hands the refusal back as an error result, and `orion_turn_step` keeps it with the helper's id. This finds one:
+
+```bash
+python3 scripts/orion_sql_read.py "select correlation_id, step_index, recorded_at, step->'raw'->>'agent_id' from orion_turn_step where kind='user' and step->'raw'->>'parent_tool_use_id' <> '' and step->'raw'->'message'->'content'->0->>'content' like '%a helper cannot open a pursuit%'"
+```
+
+It gives 0 rows today, because the refusal is not deployed. The live check is one turn in which a helper tries `dig pursue "probe" --because "probe"`. That command has no `--about`, so if the refusal fails, the command itself still stores nothing.
+
 Then prove it live: one pursuit opened by Orion in a chat turn, with its act in `grammar_acts`, its moment in the now, and its turn's end stored. Also check that a fresh chat turn no longer holds working notes back for "resume".
 
 ## Risks / concerns
@@ -231,12 +248,13 @@ Then prove it live: one pursuit opened by Orion in a chat turn, with its act in 
 - **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway. The row itself cannot say that a helper wrote it: `opened_by` only says that Prime, Juniper and code never open one. The turn's steps can: in `orion_turn_step` a helper's step has a `parent_tool_use_id` that is not empty, and is not a `tool_progress` step (any slow tool sets the field on those). In the 3 days to 2026-12-26 09:22 UTC, all 18 turns that started a helper have such steps. A new `claude` started from a shell shows there only as that shell command. The trail says when helpers ran in the turn that opened it, once that turn has ended.
 - **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** `http://orion-athena-durable-runs:8121` answers there, and so does port 8124 on the host (checked 2026-12-26 10:26 UTC from the governor's and the fcc containers). These routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
 - **Severity: low. Part of a saved trail can be read without its mark.** The results file of `dig pursue show` now begins with the mark, and a turn that reads it with any tool is marked. A turn that picks out one field and skips the first line is not.
-- **Severity: low. The now is nearly full.** 25 organs can take a seat, and a reader never sees its own, so 24 compete. The repo serves 24 seats: when Prime pins 3 rows, 3 organs can miss a first seat. The live service serves 32 since 2026-12-26 06:18 UTC, and there every organ keeps one. PR #5976 makes 32 the repo's value too. When only one seat is left for pursuits, the newest moment is the one shown.
-- **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` shows it.
+- **Severity: low. The now is nearly full.** 25 organs can take a seat, and a reader never sees its own, so 24 compete. The repo serves 24 seats: when Prime pins 3 rows, 3 organs can miss a first seat. The live service serves 32 since 2026-12-26 06:18 UTC, and there every organ keeps one. PR #5976 makes 32 the repo's value too, and adds one organ: 26 can take a seat, and with 3 pins every one still does (`build_now` run on both branches merged, 2026-12-26). When only one seat is left for pursuits, the newest moment is the one shown.
+- **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` and the Hub card say since when it is due.
 - **Severity: low. "(words not checked yet)" stays on a row.** The now copies a moment once. A moment that was copied before the first turn ended keeps that note for as long as it is shown, also when the turn turns out clean. The pursuit's own tables are judged within about 3 hours: a turn whose end nobody reported is ended by the sweep and counts as marked.
 - **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
 - **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
-- **Overlap:** PR #5972 merged first, and this branch now has it. PR #5976 (two files) and PR #5979 (one file) also overlap.
+- **Overlap:** PR #5972 merged first, and this branch now has it. PR #5976 conflicts with this one in three files: `orion/temporal_self/catchup.py`, `orion/temporal_self/now.py` and `orion/understanding/tests/test_understanding_evidence.py`. Both lines stay in the first two, and the count in the third becomes (40, 21). Tried in a throwaway tree: with that, the seat and feeling tests pass. Whichever merges second needs this. PR #5979 (one file) also overlaps.
+- **UNVERIFIED:** no helper has been refused by any rule of this hook on the running system yet, so that such a refusal is stored is read from two facts: 50 refusals of Orion's own calls in 14 days are stored word for word, and 11 failed helper calls are stored with the helper's id.
 
 ## PR link
 

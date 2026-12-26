@@ -83,10 +83,7 @@ pytest orion/dig/tests/test_play.py orion/dig/tests/test_dig.py orion/dig/tests/
 94 passed
 
 pytest orion/dig/tests
-842 passed, 3 skipped, 1 failed: test_every_psql_rows_caller_in_dig_main_is_named_here did not list cmd_play.
-After adding play to that list:
-pytest orion/dig/tests/test_short_psql_row_degrades.py orion/dig/tests/test_play.py
-33 passed
+844 passed, 3 skipped
 ```
 
 ## Evals run
@@ -147,4 +144,4 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 
 ## PR link
 
-(pending)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5977

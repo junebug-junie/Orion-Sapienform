@@ -1262,10 +1262,12 @@ def test_daily_rollup_tracks_suppressions_and_isolates_read_write_exceptions():
     w.prev_horizon, w.cur_horizon = 0.80, 0.15
     _tick(d)
     assert rollups_by_day["2026-12-21"].suppressed_by_gap == 1
+    assert sum(rollups_by_day["2026-12-21"].suppressed_by_gap_by_kind.values()) == 1
     # After min_gap passes (35 min), daily cap (1) blocks it -> suppressed_by_cap=1.
     w.now += timedelta(minutes=35)
     _tick(d)
     assert rollups_by_day["2026-12-21"].suppressed_by_cap == 1
+    assert sum(rollups_by_day["2026-12-21"].suppressed_by_cap_by_kind.values()) == 1
 
     # Raising load_feeling_rollup and failing/raising record_feeling_rollup never abort feeling or regulate.
     async def raising_load(_day_id: str):
@@ -1376,16 +1378,26 @@ def test_daily_rollup_store_sql_round_trip_and_migration_grant_column_parity():
     # Exact 1-to-1 column parity between migration and grant SQL + zero blind-arm or region columns.
     mig = (REPO_ROOT / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v1.sql").read_text(encoding="utf-8")
     grant = (REPO_ROOT / "scripts/sql/2026-12-21_grant_feeling_daily_rollup.sql").read_text(encoding="utf-8")
+    mig2 = (REPO_ROOT / "services/orion-sql-db/manual_migration_feeling_daily_rollup_v2_kind_counts.sql").read_text(encoding="utf-8")
+    grant2 = (REPO_ROOT / "scripts/sql/2026-12-26_grant_feeling_daily_rollup_kind_counts.sql").read_text(encoding="utf-8")
     assert "ORION-MIGRATION-REQUIRED-BY: orion-durable-runs" in mig
+    assert "ORION-MIGRATION-REQUIRED-BY: orion-durable-runs" in mig2
     assert "SET LOCAL lock_timeout = '10s';" in grant
+    assert "SET LOCAL lock_timeout = '10s';" in grant2
     assert "REVOKE SELECT ON public.feeling_daily_rollup FROM orion_readonly;" in grant
     mig_cols = re.findall(r"^\s{4}([a-z_]+)\s+(?:date|integer|jsonb|timestamptz|text|double precision)\b", mig, re.M)
     grant_block = re.search(r"GRANT SELECT \((.*?)\) ON public\.feeling_daily_rollup TO orion_readonly;", grant, re.S)
     assert grant_block is not None
     grant_cols = [c.strip().rstrip(",") for c in grant_block.group(1).splitlines() if c.strip()]
     assert mig_cols == grant_cols and len(mig_cols) == 20
+    v2_cols = re.findall(r"ADD COLUMN IF NOT EXISTS ([a-z_]+)\s+jsonb\b", mig2)
+    grant2_block = re.search(r"GRANT SELECT \((.*?)\) ON public\.feeling_daily_rollup TO orion_readonly;", grant2, re.S)
+    assert grant2_block is not None
+    grant2_cols = [c.strip().rstrip(",") for c in grant2_block.group(1).splitlines() if c.strip()]
+    assert v2_cols == grant2_cols == ["suppressed_by_gap_by_kind", "suppressed_by_cap_by_kind"]
     assert "region" not in mig_cols
     assert not (set(mig_cols) & set(BLIND_FORBIDDEN_COLUMNS))
+    assert not (set(v2_cols) & set(BLIND_FORBIDDEN_COLUMNS))
 
 def test_feeling_state_serves_todays_daily_rollup_and_fails_open(monkeypatch):
     """Orion PR #5639 r2 Q2/Q6: GET /feeling/state carries today's rollup with updated_at and any

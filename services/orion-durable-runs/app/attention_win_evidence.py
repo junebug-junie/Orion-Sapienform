@@ -13,6 +13,9 @@ from datetime import datetime, timedelta
 from typing import Any, Mapping, Optional, Sequence
 
 LOOK_BACK = timedelta(minutes=30)
+# Feeling news is at least 600 s apart (FEELING_NEWS_MIN_GAP_SEC). A shorter window can hold only
+# the transition that fired. 360 s covers the 300 s orienting window plus one 30 s tick of delay.
+FEELING_LOOK_BACK = timedelta(seconds=360)
 STRAIN_LOOK_BACK = timedelta(hours=24)
 SCENE_NOW = timedelta(minutes=10)
 SCENE_BEFORE = timedelta(hours=1)
@@ -155,7 +158,8 @@ async def find(conn: Any, source: str, at: datetime) -> Optional[Found]:
         return Found(f"Juniper is browsing the Hub: {pages}"[:280], f"temporal_self_event:{got[0]['event_id']}",
                      {"pages": {str(r["path"]): r["n"] for r in got}}) if got else None
     if source in LABEL_KIND:
-        got = [r for r in await rows(LABEL_SQL, kind=LABEL_KIND[source]) if (r["label"] or "").strip()]
+        look = FEELING_LOOK_BACK if source == "node:substrate.feeling" else LOOK_BACK
+        got = [r for r in await rows(LABEL_SQL, kind=LABEL_KIND[source], since=at - look) if (r["label"] or "").strip()]
         return Found(str(got[0]["label"])[:280], f"temporal_self_event:{got[0]['event_id']}") if got else None
     if source == "node:substrate.perception":
         scene = await rows(SCENE_SQL, split=at - SCENE_NOW, since=at - SCENE_NOW - SCENE_BEFORE)

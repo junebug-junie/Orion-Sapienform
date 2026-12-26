@@ -103,8 +103,8 @@ def test_a_run_counts_the_feeling_transitions_in_its_window_in_both_halves():
             return await store_mod.gather_run(pool, bus().redis.get, brief, "run", now=now, feeling_transitions=on)
 
         shown, held, off = await got(by_arm["shown"]), await got(by_arm["held_back"]), await got(by_arm["shown"], on=False)
-        assert shown["feeling_transitions"] == {"arm": "shown", "in_window": 1, "seated": 1} and words in shown["shown"]["prompt"]
-        assert held["feeling_transitions"] == {"arm": "held_back", "in_window": 1, "seated": 0}
+        assert shown["feeling_transitions"] == {"arm": "shown", "in_window": 1, "event_ids": ["feeling_transition:x"], "seated": 1} and words in shown["shown"]["prompt"]
+        assert held["feeling_transitions"] == {"arm": "held_back", "in_window": 1, "event_ids": ["feeling_transition:x"], "seated": 0}
         assert "feeling_transition" not in held["counts"]["seen_by_kind"] and "feeling_transitions" not in off
         assert held["shown"]["prompt"] == off["shown"]["prompt"] and words not in off["shown"]["prompt"]
     asyncio.run(with_database(scenario))

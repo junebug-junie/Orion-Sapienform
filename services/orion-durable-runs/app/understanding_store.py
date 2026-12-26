@@ -283,8 +283,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(kinds)})
         transitions: Optional[dict[str, Any]] = None
         if feeling_transitions:  # counted in both halves: a run with none in its window says nothing about showing them
-            transitions = {"arm": feeling_transition_arm(brief.trigger_ref),
-                           "in_window": sum(r["source_kind"] == FEELING_TRANSITION_KIND for r in rows)}
+            # The ids too: a transition counts only in the first run that had it (scripts/analysis/feeling_understanding_compare.sql).
+            here = sorted(str(r["event_id"]) for r in rows if r["source_kind"] == FEELING_TRANSITION_KIND)
+            transitions = {"arm": feeling_transition_arm(brief.trigger_ref), "in_window": len(here), "event_ids": here}
             if transitions["arm"] != "shown":
                 rows = [r for r in rows if r["source_kind"] != FEELING_TRANSITION_KIND]
         bodies = await read_bodies(conn, rows)

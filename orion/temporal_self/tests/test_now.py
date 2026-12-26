@@ -235,6 +235,16 @@ def test_feeling_transition_now_render_never_emits_quadrant_region_words():
     assert not [w for w in banned_words if w in bad_kind_rendered.lower()]
     assert bad_kind_rendered.startswith("feeling shift:")
 
+    # Orion PR #5976 r2 Q8: a row with no numbers must not read as a feeling statement.
+    missing = now_label(
+        "feeling_transition",
+        label="",
+        verdict=None,
+        payload={"kind": "onset", "valence": None, "activation": None, "causes": []},
+    )
+    assert "unknown" not in missing
+    assert "no reading" in missing
+
     # Also verify full build_now() serialization carries zero banned region words.
     cand = row(
         "feeling_transition:feeling_tx:onset:2026-12-21T12:00:00+00:00",

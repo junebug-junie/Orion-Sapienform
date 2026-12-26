@@ -95,6 +95,9 @@ After Orion's first review:
 shared folders and tests/ for what this touches: 2729 passed, 9 skipped
 services/orion-durable-runs with a throwaway Postgres, -k "understanding or feeling or expecting or experience or attention_win": 342 passed
 
+After Orion's third review:
+services/orion-durable-runs with a throwaway Postgres, the two new queries: 2 passed
+
 scripts/check_metric_lineage.py --prompt-semantics  PASS
 scripts/check_rhythm_registry.py  OK
 scripts/check_integration_seam.py  OK
@@ -146,6 +149,12 @@ No container rebuild. Not deployed.
 - Finding (code review of the last commit): the report called blocked runs "transitions", but one pending change can be counted twice
   - Fix: the replay's comment and this report now say what is counted
   - Evidence: `scripts/analysis/replay_feeling.py`, `news_blocked_by_kind`
+- Finding (Orion's third review, question 2): the Understanding measure compared claims inside the shown runs, so the held-back half added nothing to it
+  - Fix: the measure is now between the halves: the `supported` share of the graded new claims, shown against held back. The query is in the repo, with the rule for switching off, and each run now stores the ids of the transitions in its window
+  - Evidence: `scripts/analysis/feeling_understanding_compare.sql`, `test_compare_counts_a_transition_once_and_only_new_graded_claims`, on a real Postgres
+- Finding (Orion's third review, questions 1 and 3): nothing recorded a transition that Attention never read, and the one-week check had no denominator
+  - Fix: one query over stored rows says for each kind what got no 1.0, what met a contest and what won
+  - Evidence: `scripts/analysis/feeling_attention_reach.sql`, `test_reach_names_a_transition_nobody_ever_read_and_counts_wins_over_contests_met`, on a real Postgres
 - Finding: no history warm gate
   - Fix: no competing 1.0 before 200 signal-history rows
   - Evidence: `test_warming_history_drops_the_transition_and_names_it`
@@ -175,7 +184,7 @@ Restart is required after merge. Not done in this pull request.
 
 - Severity: low
 - Concern: the first transitions after the deploy never reach Attention. The node needs 200 stored readings first, and the sampler stores one about every 133 s, so that is about 7.4 h (the sampler's daily average moves, so allow 5 to 14 h)
-- Mitigation: the log names each dropped transition (`substrate_feeling_news_dropped`). The count comes from the stored history, so a restart does not start it again
+- Mitigation: the log names each transition that was read and dropped (`substrate_feeling_news_dropped`). The count comes from the stored history, so a restart does not start it again
 
 - Severity: medium
 - Concern: issue #5625 constants are still provisional, and issue #5637 asked to settle them before Patch 2
@@ -187,7 +196,23 @@ Restart is required after merge. Not done in this pull request.
 
 - Severity: medium
 - Concern: feeling takes seats that other rows would have had. In a replay of 108 stored reads at 32 seats, 61 rows lose a seat: most often a want (13), a Prime thought (11), an exploration finding (8) and a personality choice (7). `recovered` holds 36 of the 164 feeling seats
-- Mitigation: against the old 24 seats without feeling, no row is lost. Curiosity, chat and Prime catch-up reads were not in the replay
+- Mitigation: against the old 24 seats without feeling, no row is lost. Curiosity and Prime catch-up reads were not in the replay (curiosity does not see feeling yet; catch-up is the next line). Chat does not read the now
+
+- Severity: medium
+- Concern: Prime's catch-up shows every unread episode once, oldest first, 12 a thought. All 41 stored transitions (2026-12-26 10:25Z) are unread there, so about the first 3 thoughts after the deploy show almost only feeling from 12-21 on, and newer episodes wait behind them. After that, in a replay of 123 reads, feeling is 41 of 1,305 beats, and 297 of 1,264 other episodes come later, nearly all by one thought (median 19 min). Nothing is dropped
+- Mitigation: none here. It is Orion's own record, only late. To leave the old rows out would be a new rule in the catch-up, which has none by kind
+
+- Severity: medium
+- Concern: the attention contest runs less often than it did: about 29 an hour on 12-21, 13 to 17 through most of 12-24, 12 to 14 on 12-26. It was slow before the outage of issue #5919. No contest is skipped for an old graph copy since 05:00Z on 12-26 (every round in `substrate_attention_schema` has its row in the log), so the rounds themselves are longer. While the graph load failed fast, there were 40 to 51 an hour, so the load takes the time. Why it got slower is not known. On 12-26, 29 of 76 gaps between contests were over 300 s, so about 11 in 100 moments have no contest in the 300 s after them. An alarm then would never compete, and that holds for strain, cabinet and street too. None of their 22 stored alarms outside the outage missed one yet
+- Mitigation: none here. The ladder watch names a stop of 30 min, and nothing names a slow stream. `feeling_attention_reach.sql` prints contests an hour and counts wins per transition that met a contest
+
+- Severity: low
+- Concern: news is lost without a log line when substrate-runtime is down for longer than the 360 s the Redis key lives
+- Mitigation: `feeling_attention_reach.sql` counts it from stored rows (`missed_other`)
+
+- Severity: medium
+- Concern: the Understanding comparison is weak. At about 2.6 new claims a run, 30 runs a half show only a gap of about 20 points in the `supported` share
+- Mitigation: the README says so, and calls the good outcome "no large harm seen", not "it helps"
 
 - Severity: low
 - Concern: a second 1.0 is still possible when the history write fails and the service restarts within 300 s

@@ -117,7 +117,7 @@ From Orion's second review (2026-12-26), six questions:
 
 - Finding: Hub gave Orion an old copy of the spec beside a current diff.
   - Fix: the build refreshes spec files at round time and names their commit. The current text was sent again on the thread.
-  - Evidence: turn 7316 of thread 8a12f5ee36ce holds the only spec copy; `_refresh_diffs` swaps only the diff. Same fault as issue #4021.
+  - Evidence: when Orion read it, turn 7316 of thread 8a12f5ee36ce held the only spec copy; `_refresh_diffs` swaps only the diff. Same fault as issue #4021.
 - Finding: dead runs and missing headings would share one failure count.
   - Fix: missing judgments get their own count. The draft gate's reason now names the run's error.
   - Evidence: `test_ready_waits_for_the_answer_to_orions_first_review`.

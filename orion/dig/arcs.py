@@ -7,6 +7,7 @@ and the Hub page share the same UNREAD rules.
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import date
 from typing import Any, Protocol
@@ -98,11 +99,21 @@ def _read_row(runner: PsqlRunner, sql: str) -> dict[str, Any] | None:
     return None
 
 
+def _write_enabled() -> bool:
+    raw = os.environ.get("HUB_ARCS_ROUNDUP_ENABLED")
+    if raw is None:
+        return True
+    return raw.strip().lower() not in {"0", "false", "no", "off"}
+
+
 def cmd_arcs(args: list[str], runner: PsqlRunner) -> tuple[list[str], dict]:
     """Newest stored page, or one Denver day. No row: no page yet, not empty success."""
     sql = _sql_for(args)
     row = _read_row(runner, sql)
+    write_enabled = _write_enabled()
     if row is None:
+        if not write_enabled:
+            return ["daily write is off"], {"row": None, "notes": ["daily write is off"]}
         return [NO_PAGE], {"row": None, "notes": [NO_PAGE]}
 
     payload = _jsonish(row.get("payload")) or {}
@@ -118,7 +129,7 @@ def cmd_arcs(args: list[str], runner: PsqlRunner) -> tuple[list[str], dict]:
         payload,
         written_at=written_at,
         stale=bool(day) and day != denver_today(),
-        write_enabled=True,
+        write_enabled=write_enabled,
     )
     full = {
         "day_id": day or None,

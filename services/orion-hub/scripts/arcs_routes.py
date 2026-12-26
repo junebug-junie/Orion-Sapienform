@@ -17,6 +17,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.settings import settings
 from orion.dev_arcs.group import denver_today
 from orion.dev_arcs.store import DAY_SQL, NEWEST_SQL
 from scripts.dev_universe_routes import client_allowed
@@ -64,6 +65,10 @@ def _jsonish(value: Any) -> Any:
     return value
 
 
+def _write_enabled() -> bool:
+    return bool(settings.HUB_ARCS_ROUNDUP_ENABLED)
+
+
 def _empty(*, notes: list[str], day: Optional[str] = None) -> dict[str, Any]:
     return {
         "ok": True,
@@ -73,6 +78,7 @@ def _empty(*, notes: list[str], day: Optional[str] = None) -> dict[str, Any]:
         "payload": None,
         "sources": None,
         "notes": notes,
+        "write_enabled": _write_enabled(),
     }
 
 
@@ -102,6 +108,7 @@ def _row_body(row: Any) -> dict[str, Any]:
         "payload": _jsonish(row["payload"]),
         "sources": _jsonish(row["sources"]),
         "notes": [],
+        "write_enabled": _write_enabled(),
     }
 
 

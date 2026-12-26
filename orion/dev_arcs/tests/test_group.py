@@ -211,3 +211,47 @@ def test_denver_today_and_merged_cutoff_use_denver_days():
     cutoff = merged_cutoff(now)
     assert cutoff == datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc)  # Denver midnight, 7-day window
 
+
+def test_github_unread_payload_does_not_store_pr_shaped_status():
+    page = build_payload(
+        day="2026-12-25",
+        prs=[],
+        sessions=[{
+            "id": "s1", "title": "spec work", "source": "claude", "headless": False,
+            "running": True, "worktree": "/wt/a", "branch": "feat/a",
+            "specs": [SPEC_A], "prs": [], "last_at": "2026-12-25T14:00:00Z",
+        }],
+        sources={
+            "github": {"status": "UNREAD", "reason": "github down"},
+            "universe": {"status": "ok"},
+        },
+    )
+    dumped = str(page)
+    assert page["sources"]["github"]["status"] == "UNREAD"
+    assert "spec only" not in dumped
+    assert "no PR yet" not in dumped
+    assert page["arcs"], "session spec still makes an arc"
+    arc = page["arcs"][0]
+    assert arc["status"] != "spec only"
+    assert "no PR yet" not in (arc.get("left") or [])
+    assert page["main_arcs"][0]["status"] != "spec only"
+    assert "no PR yet" not in (page["main_arcs"][0].get("left") or [])
+
+
+def test_universe_unread_payload_does_not_store_session_running_false():
+    page = build_payload(
+        day="2026-12-25",
+        prs=[{
+            "number": 2, "title": "open mem", "state": "open", "draft": False,
+            "merged_at": None, "updated_at": "2026-12-25T12:00:00Z", "files": [SPEC_A],
+        }],
+        sessions=[],
+        sources={
+            "github": {"status": "ok"},
+            "universe": {"status": "UNREAD", "reason": "map down"},
+        },
+    )
+    assert page["sources"]["universe"]["status"] == "UNREAD"
+    assert page["arcs"][0]["session_running"] is None
+    assert page["main_arcs"][0]["session_running"] is None
+

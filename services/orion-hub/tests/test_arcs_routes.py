@@ -190,6 +190,23 @@ def test_day_route_rejects_non_iso_day_and_reads_that_day():
     assert conn.calls[-1][1][0] in ("2026-12-25", date(2026, 12, 25))
 
 
+def test_get_arcs_returns_write_enabled_from_settings(monkeypatch):
+    monkeypatch.setattr(arcs_routes.settings, "HUB_ARCS_ROUNDUP_ENABLED", True)
+    status, body = _body(asyncio.run(arcs_routes.get_arcs(_req(_Pool(_Conn(row=TODAY_ROW))))))
+    assert status == 200
+    assert body["write_enabled"] is True
+
+    monkeypatch.setattr(arcs_routes.settings, "HUB_ARCS_ROUNDUP_ENABLED", False)
+    status, body = _body(asyncio.run(arcs_routes.get_arcs(_req(_Pool(_Conn(row=TODAY_ROW))))))
+    assert status == 200
+    assert body["write_enabled"] is False
+
+    status, body = _body(asyncio.run(arcs_routes.get_arcs(_req(_Pool(_Conn(row=None))))))
+    assert status == 200
+    assert body["write_enabled"] is False
+    assert body["notes"] == ["no_page_yet"]
+
+
 def test_routes_are_mounted_on_the_hub_app():
     from pathlib import Path
 

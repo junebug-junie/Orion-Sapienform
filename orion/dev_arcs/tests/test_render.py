@@ -92,7 +92,7 @@ def test_universe_unread_main_arc_marks_sessions_unread():
     lines = render_lines(page, written_at="2026-12-25T13:00:00Z",
                          stale=False, write_enabled=True)
     text = "\n".join(lines)
-    assert page["arcs"][0]["session_running"] is False
+    assert page["arcs"][0]["session_running"] is None
     assert "UNREAD" in text and "map down" in text
     assert "0 sessions" not in text
     main_line = next(ln for ln in lines if ln.startswith("2026-12-24-living-memory-design.md"))

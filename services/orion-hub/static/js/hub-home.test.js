@@ -20,6 +20,7 @@ test("a tile's number is the card's own total, not the length of a capped list",
   assert.equal(home.tileCount("arcs", "Could not load work in play.", 0), "–");
   assert.equal(home.tileCount("arcs", "No work-in-play page yet.", 0), "–");
   assert.equal(home.tileCount("arcs", "github UNREAD github down.", 0), "–");
+  assert.equal(home.tileCount("arcs", "github UNREAD github down.", 3), "–");
 });
 
 test("chores count comes from the board's own line", () => {

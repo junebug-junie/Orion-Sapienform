@@ -20,6 +20,13 @@ def spec_paths_of(paths: list[str]) -> list[str]:
     return out
 
 
+def _source_ok(sources: dict[str, Any] | None, name: str) -> bool:
+    src = (sources or {}).get(name)
+    if not isinstance(src, dict):
+        return False
+    return str(src.get("status") or "") == "ok"
+
+
 def arc_status(prs: list[dict[str, Any]]) -> str:
     if not prs:
         return "spec only"
@@ -35,17 +42,20 @@ def arc_status(prs: list[dict[str, Any]]) -> str:
     return "open"
 
 
-def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]]) -> list[str]:
+def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]], *,
+          github_ok: bool = True, universe_ok: bool = True) -> list[str]:
     left: list[str] = []
-    for p in prs:
-        if p.get("state") == "draft":
-            left.append(f"draft PR #{p['number']}")
-        elif p.get("state") == "open":
-            left.append(f"open PR #{p['number']}")
-    for s in sessions:
-        if s.get("running"):
-            left.append(f"session running: {s.get('title') or s.get('id')}")
-    if not prs:
+    if github_ok:
+        for p in prs:
+            if p.get("state") == "draft":
+                left.append(f"draft PR #{p['number']}")
+            elif p.get("state") == "open":
+                left.append(f"open PR #{p['number']}")
+    if universe_ok:
+        for s in sessions:
+            if s.get("running"):
+                left.append(f"session running: {s.get('title') or s.get('id')}")
+    if github_ok and not prs:
         left.append("no PR yet")
     return left
 
@@ -102,18 +112,20 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
             continue
         unmatched.append(slim)
 
+    github_ok = _source_ok(sources, "github")
+    universe_ok = _source_ok(sources, "universe")
     built = []
     for spec, raw in arcs.items():
-        status = arc_status(raw["prs"])
-        running = any(s.get("running") for s in raw["sessions"])
+        status = arc_status(raw["prs"]) if github_ok else None
+        running = any(s.get("running") for s in raw["sessions"]) if universe_ok else None
         built.append({
             "spec": spec,
             "status": status,
             "session_running": running,
-            "prs": raw["prs"],
-            "sessions": raw["sessions"],
-            "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"],
-            "left": _left(raw["prs"], raw["sessions"]),
+            "prs": raw["prs"] if github_ok else [],
+            "sessions": raw["sessions"] if universe_ok else [],
+            "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"] if github_ok else [],
+            "left": _left(raw["prs"], raw["sessions"], github_ok=github_ok, universe_ok=universe_ok),
             "shared_with": raw["shared_with"],
         })
     inflight = [a for a in built if a["status"] != "landed" or a["session_running"]]

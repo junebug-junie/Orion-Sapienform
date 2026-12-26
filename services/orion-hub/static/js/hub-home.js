@@ -8,7 +8,7 @@
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
-  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up|unread|no work-in-play page yet/i;
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up|unread|no work-in-play page yet|daily write is off/i;
 
   function leadingNumber(text) {
     const m = /^\s*(\d+)/.exec(String(text || ""));
@@ -26,6 +26,8 @@
   // rows: how many cards the list holds; status: the card's own status line.
   function tileCount(kind, status, rows) {
     // The card's own total comes first: a list may be capped, or hold people joined into others.
+    // Arcs leftover cards must not paint a number when the status is unread or not loaded.
+    if (kind === "arcs" && NOT_LOADED.test(String(status || ""))) return UNKNOWN;
     const n = leadingNumber(status);
     if (n !== null) return String(n);
     if (kind === "chores") return UNKNOWN;

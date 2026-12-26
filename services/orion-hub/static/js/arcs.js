@@ -60,22 +60,31 @@
     return line;
   }
 
+  function withWriteOff(body, line) {
+    if (!body || body.write_enabled !== false) return line;
+    if (!line) return "The daily write is off.";
+    if (/daily write is off/i.test(line)) return line;
+    return "The daily write is off. " + line;
+  }
+
   function statusLine(body, fail) {
     if (!body) return fail || "Could not load work in play.";
     const notes = body.notes || [];
     if (notes.indexOf("orion_dev_arc_roundup_unavailable") >= 0) {
-      return "The work-in-play table is not set up yet.";
+      return withWriteOff(body, "The work-in-play table is not set up yet.");
     }
-    if (notes.indexOf("no_page_yet") >= 0) return "No work-in-play page yet.";
+    if (notes.indexOf("no_page_yet") >= 0) {
+      return body.write_enabled === false ? "The daily write is off." : "No work-in-play page yet.";
+    }
     const sources = sourcesOf(body);
     if (sourceUnread(sources, "github").unread || sourceUnread(sources, "universe").unread) {
-      return unreadStatus(body);
+      return withWriteOff(body, unreadStatus(body));
     }
     const n = (((body.payload || {}).main_arcs) || []).length;
     const head = countLine(n);
-    if (body.stale) return head + " Page is stale: " + String(body.day || "") + ".";
-    if (body.written_at) return head + " Written " + String(body.written_at) + ".";
-    return head;
+    if (body.stale) return withWriteOff(body, head + " Page is stale: " + String(body.day || "") + ".");
+    if (body.written_at) return withWriteOff(body, head + " Written " + String(body.written_at) + ".");
+    return withWriteOff(body, head);
   }
 
   function prLine(pr) {

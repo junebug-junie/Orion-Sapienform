@@ -150,6 +150,12 @@ test("an UNREAD empty page never says 0 arcs in play or paints the tile as 0", (
     "0 arcs in play. Written 2026-12-25T13:00:00Z.");
 });
 
+test("card status says the daily write is off when write_enabled is false", () => {
+  assert.match(arcs.statusLine(body({ write_enabled: false })), /daily write is off/i);
+  assert.match(arcs.statusLine({ notes: ["no_page_yet"], write_enabled: false }), /daily write is off/i);
+  assert.doesNotMatch(arcs.statusLine(body({ write_enabled: true })), /daily write is off/i);
+});
+
 test("mount reads the stored daily page and keeps the last list on a failed refresh", async () => {
   const answers = { "/api/arcs": body() };
   const p = page(answers);

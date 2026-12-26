@@ -88,6 +88,7 @@ After deploy, stage 2 (the first real discount), which may take a long time:
 
 - The trail line and the Inner Sky colour come from the verdict row: the flag and `failure_discount_after`. They say which cut is SET.
 - The `goal_context held` line comes from substrate-runtime. It says which cut is APPLIED. During a rollback the containers restart at different times, so only this line is proof of the applied cut.
+- The trail line is written once, with the cut as it stood when the verdict was recorded. If an older want gets its verdict later, the episode row is worked out again, but the trail line is not. The latest `field_goal_episode` row is the current truth. Live, no `world:chat` verdict has come out of order yet.
 - `failure_discount_after` does not decay in the table. The 72 h halving is worked out when attention-runtime reads it. To watch the decay, read `failure_discount` on the announcement (`first_payload_json` of a new `field_goal_episode` row, or either log).
 
 ## Can the cut end the want itself?

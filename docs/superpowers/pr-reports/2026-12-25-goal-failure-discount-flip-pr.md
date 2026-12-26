@@ -118,6 +118,18 @@ PYTHONPATH=$PWD:services/orion-substrate-runtime .venv/bin/python -m pytest -q \
 
 The held-priority test failed when the log printed the announcement priority instead of the held one, then passed after the restore.
 
+After Orion's second review, with `origin/main` merged:
+
+```text
+PYTHONPATH=$PWD pytest -q test_goal_failure_discount.py test_goal_verdict.py test_goal_episode_verdict_replay.py \
+  orion/temporal_self orion/sky_trail test_goal_context_target_carry.py test_goal_context_staleness.py
+749 passed
+services/orion-substrate-runtime/tests/test_goal_context_listener.py: 6 passed
+services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
+```
+
+The Postgres test and the replay were not run again: the grader did not change.
+
 ## Evals run
 
 ```text
@@ -194,6 +206,9 @@ An earlier version of this report named three. The planner gives six for the fli
 - Severity: low
 - Concern: the winner of attention is read by other parts (the attention schema, Prime's attention line). A lower chat bias changes that winner more often once a cut fires. Over 7 days, a goal's bias changed the winner in 103 of 273 self-model rows while `world:chat` was wanted.
 - Mitigation: that is the purpose of the discount. Watch it in stage 2.
+- Severity: low
+- Concern: a trail line keeps the cut as it stood when its verdict was recorded. A verdict that comes out of order can leave it out of date.
+- Mitigation: it has not happened live. The latest `field_goal_episode` row is the current truth.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

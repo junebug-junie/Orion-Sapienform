@@ -394,3 +394,64 @@ def test_a_cloned_harness_panel_can_open_a_step_after_rebind() -> None:
     )
     assert out["deadOpen"] is False
     assert out["liveOpen"] is True
+
+
+def _numbers(calls: str) -> dict:
+    """Lines and notes of the card, top to bottom, after the given calls. say(n, extra) sends one text step."""
+    return _node(
+        """
+        const say = (n, extra) => api.appendLiveClaudeStep("corr-n",
+          { type: "assistant", raw: { type: "assistant", message: { content: [{ type: "text", text: "s" }] } } },
+          doc, Object.assign({ step_index: n }, extra || {}));
+        """
+        + calls
+        + """
+        const panel = card || doc.getElementById("claude-live-corr-n");
+        const host = panel.querySelector(".agent-live-trace__steps");
+        return { rows: host.children.map((c) => c.className.includes("__note")
+            ? c.textContent : c.querySelector(".agent-live-trace__step-line").textContent),
+          titles: host.children.filter((c) => !c.className.includes("__note"))
+            .map((c) => c.querySelector(".agent-live-trace__step-line").title),
+          heading: panel.querySelector(".agent-live-trace__heading").textContent };
+        """
+    )
+
+
+def test_the_row_number_is_the_stored_step_index_and_a_gap_is_named() -> None:
+    out = _numbers("let card; say(0); say(1); say(5); say(7);")
+    assert out["rows"] == ["#0 s", "#1 s", "Steps #2 to #4 are not in this card (3 steps).", "#5 s",
+                           "Step #6 is not in this card.", "#7 s"]
+    assert out["titles"][2] == "turn corr-n step 5"
+    assert out["heading"].endswith("4 steps")
+
+
+def test_a_page_loaded_mid_turn_says_what_it_does_not_hold() -> None:
+    assert _numbers("let card; say(40);")["rows"] == ["Steps #0 to #39 are not in this card (40 steps).", "#40 s"]
+
+
+def test_a_second_attempt_counts_from_zero_and_is_not_a_gap() -> None:
+    out = _numbers("""let card; say(0, {attempt: 1, attempt_correlation_id: "a1"}); say(1, {attempt: 1, attempt_correlation_id: "a1"});
+                      say(0, {attempt: 2, attempt_correlation_id: "a2"});""")
+    assert out["rows"] == ["#0 s", "#1 s", "Attempt 2: steps count from #0 again.", "#0 s"]
+    assert out["titles"][-1] == "turn a2 step 0"
+
+
+def test_steps_lost_at_the_end_are_named_when_the_reply_lands() -> None:
+    whole = _numbers('say(0); say(1); let card = api.finalizeLiveClaudeTrace("corr-n", doc, {}, {harness_step_count: 2});')
+    short = _numbers('say(0); say(1); let card = api.finalizeLiveClaudeTrace("corr-n", doc, {}, {harness_step_count: 5});')
+    assert whole["rows"] == ["#0 s", "#1 s"]
+    assert short["rows"] == ["#0 s", "#1 s", "Steps #2 to #4 are not in this card (3 steps)."]
+    assert short["heading"].endswith("2 steps")
+
+
+def test_a_huge_step_body_is_cut_and_says_by_how_much() -> None:
+    out = _node(
+        """
+        api.appendLiveClaudeStep("corr-big", { type: "user", raw: { type: "user", message: { content: [
+          { type: "tool_result", tool_use_id: "t", content: "x".repeat(100007) } ] } } }, doc);
+        const text = doc.getElementById("claude-live-corr-big").querySelector(".agent-live-trace__step-detail").textContent;
+        return { length: text.length, end: text.slice(-12) };
+        """
+    )
+    assert out["end"].endswith("x…(+7 chars)")
+    assert out["length"] == 100000 + len("…(+7 chars)")

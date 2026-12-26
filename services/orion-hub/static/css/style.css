@@ -263,6 +263,11 @@ input[type=range]::-moz-range-thumb {
   border-top: none;
 }
 
+.agent-live-trace__note {
+  padding: 0.25rem 0;
+  color: rgb(252, 211, 77);
+}
+
 /* Preserve paragraph breaks and wrap nicely */
 .message-text {
   white-space: pre-wrap;

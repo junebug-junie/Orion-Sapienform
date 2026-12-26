@@ -5,6 +5,8 @@
   const PREVIEW_MAX = 240;
   const CONTEXT_PRESSURE_NUDGE = 'Context nearly full — answer from what you have; no more tools.';
   const PARENT_TOOLS = { Agent: true, Task: true };
+  // One opened step. Longer than nearly every real one; it keeps a huge tool result from sitting in the page.
+  const DETAIL_MAX = 100000;
 
   function resolveAnchor(doc) {
     const root = doc || (typeof document !== 'undefined' ? document : null);
@@ -235,7 +237,10 @@
 
     const suffix = contextRiskSuffix(step).trim();
     if (suffix) parts.push(suffix);
-    return parts.filter(Boolean).join('\n\n');
+    const text = parts.filter(Boolean).join('\n\n');
+    return text.length <= DETAIL_MAX
+      ? text
+      : `${text.slice(0, DETAIL_MAX)}…(+${text.length - DETAIL_MAX} chars)`;
   }
 
   function parentToolUseId(step) {
@@ -314,6 +319,42 @@
     panel._orphans[toolId] = [];
   }
 
+  function appendNote(host, text, doc) {
+    const note = (doc || document).createElement('div');
+    note.className = 'agent-live-trace__note';
+    note.textContent = text;
+    host.appendChild(note);
+  }
+
+  function missingText(from, to) {
+    const count = to - from + 1;
+    return count === 1
+      ? `Step #${from} is not in this card.`
+      : `Steps #${from} to #${to} are not in this card (${count} steps).`;
+  }
+
+  // The row number is the motor's own step_index, the one orion_turn_step stores, so it can be quoted.
+  // Steps can be lost on the way here (a full relay queue, a socket that was down, a page loaded
+  // mid-turn): say which numbers are missing. A new attempt at the same message counts from #0 again.
+  function placeInTurn(panel, host, frame, doc) {
+    const stepIndex = frame && Number.isInteger(frame.step_index) && frame.step_index >= 0
+      ? frame.step_index : null;
+    if (stepIndex === null) return Number(panel.dataset.stepCount || 0);
+    const attemptId = String(frame.attempt_correlation_id || '');
+    let next = panel._nextIndex || 0;
+    const newAttempt = panel._attemptId !== undefined && panel._attemptId !== attemptId;
+    if (newAttempt || (stepIndex === 0 && next > 0)) {
+      appendNote(host, newAttempt && frame.attempt
+        ? `Attempt ${frame.attempt}: steps count from #0 again.`
+        : 'The turn ran again: steps count from #0 again.', doc);
+      next = 0;
+    }
+    if (stepIndex > next) appendNote(host, missingText(next, stepIndex - 1), doc);
+    panel._attemptId = attemptId;
+    panel._nextIndex = Math.max(next, stepIndex + 1);
+    return stepIndex;
+  }
+
   function makeStepRow(step, index, doc) {
     const root = doc || document;
     const row = root.createElement('div');
@@ -361,7 +402,8 @@
     return panel;
   }
 
-  function appendLiveClaudeStep(correlationId, step, doc) {
+  // frame: the websocket frame the step came in (step_index, attempt, attempt_correlation_id).
+  function appendLiveClaudeStep(correlationId, step, doc, frame) {
     if (!correlationId || !step || _finalizedTraces.has(correlationId)) return;
     const anchor = resolveAnchor(doc);
     if (!anchor) return;
@@ -371,9 +413,11 @@
     const host = panel.querySelector('.agent-live-trace__steps');
     if (!host) return;
     const stepsPlace = global.OrionChatScroll.before(host);
-    const index = Number(panel.dataset.stepCount || 0);
-    panel.dataset.stepCount = String(index + 1);
+    const index = placeInTurn(panel, host, frame, doc);
+    panel.dataset.stepCount = String(Number(panel.dataset.stepCount || 0) + 1);
     const row = makeStepRow(step, index, doc);
+    const storedTurn = (frame && frame.attempt_correlation_id) || correlationId;
+    row.querySelector('.agent-live-trace__step-line').title = `turn ${storedTurn} step ${index}`;
     const parentId = parentToolUseId(step);
     const parentRow = parentId && panel._parentRows ? panel._parentRows[parentId] : null;
     if (parentRow) {
@@ -397,7 +441,8 @@
     place.settle();
   }
 
-  function finalizeLiveClaudeTrace(correlationId, doc, beforeEl) {
+  // finalFrame: the reply's harness_step_count and attempt_correlation_id, to name steps lost at the end.
+  function finalizeLiveClaudeTrace(correlationId, doc, beforeEl, finalFrame) {
     if (!correlationId) return null;
     const root = doc || (typeof document !== 'undefined' ? document : null);
     if (!root || typeof root.getElementById !== 'function') return null;
@@ -406,6 +451,15 @@
     if (!panel) return null;
 
     if (beforeEl) _finalizedTraces.add(correlationId);
+    const total = finalFrame && finalFrame.harness_step_count;
+    const host = panel.querySelector('.agent-live-trace__steps');
+    if (host && Number.isInteger(total) && panel._nextIndex !== undefined) {
+      const sameAttempt = panel._attemptId === String(finalFrame.attempt_correlation_id || '');
+      const next = sameAttempt ? panel._nextIndex : 0;
+      if (total > next) appendNote(host, missingText(next, total - 1), doc);
+      panel._nextIndex = Math.max(next, total);
+      panel._attemptId = String(finalFrame.attempt_correlation_id || '');
+    }
     panel.classList.remove('is-streaming');
     panel.classList.add('is-complete');
 

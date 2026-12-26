@@ -8061,7 +8061,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const corr = meta.correlationId || meta.correlation_id;
     if (!corr || typeof finalizeLiveClaudeTrace !== 'function') return;
     try {
-      const panel = finalizeLiveClaudeTrace(corr, document, messageEl);
+      const panel = finalizeLiveClaudeTrace(corr, document, messageEl, {
+        harness_step_count: meta.harnessStepCount,
+        attempt_correlation_id: meta.attemptCorrelationId,
+      });
       if (panel) addHarnessButton(messageEl, panel);
     } catch (err) {
       console.warn('claude trace finalize failed', err);
@@ -12238,6 +12241,7 @@ document.addEventListener("DOMContentLoaded", () => {
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
               attemptCorrelationId: d.attempt_correlation_id || null,
+              harnessStepCount: d.harness_step_count,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,
               messageId: d.message_id || d.messageId || null,
@@ -12318,7 +12322,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Belt-and-suspenders: if turn_started was missed, first claude_step
             // still names the turn for mid-turn Cockpit.
             nameTurn(d);
-            try { appendLiveClaudeStep(d.correlation_id, d.step); } catch (err) { console.warn('claude_step render failed', err); }
+            try { appendLiveClaudeStep(d.correlation_id, d.step, document, d); } catch (err) { console.warn('claude_step render failed', err); }
             return;
           }
           if (d.kind === 'cockpit_hop' && d.hop) {

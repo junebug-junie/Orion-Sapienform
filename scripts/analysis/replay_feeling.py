@@ -714,7 +714,8 @@ def run_replay(
     eligible_4h_negative_windows = 0
     neg_spell_last_mark: Optional[datetime] = None
     longest_negative_spell = timedelta(0)
-    # Distinct blocked transitions, "<cap|gap>:<kind>" (Orion's review of PR #5976: the live rollup counts ticks and names no kind).
+    # Blocked runs, "<cap|gap>:<kind>" (Orion's review of PR #5976: the live rollup counts ticks and names no kind). onset and
+    # recovered count once each. The other kinds stay pending, so one change can count again after a tick where nothing was due.
     blocked_by_kind: Counter[str] = Counter()
 
     # Per-domain census across every replayed tick (Orion Q2).

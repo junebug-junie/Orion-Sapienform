@@ -143,9 +143,12 @@ No container rebuild. Not deployed.
 - Finding (Orion's review, question 12): nothing proved that the lockstep test still catches one surface that hides feeling again
   - Fix: `test_one_surface_alone_is_caught` hides it on each of the four surfaces in turn and expects the failure
   - Evidence: `tests/test_feeling_shadow_isolation.py`
+- Finding (code review of the last commit): the report called blocked runs "transitions", but one pending change can be counted twice
+  - Fix: the replay's comment and this report now say what is counted
+  - Evidence: `scripts/analysis/replay_feeling.py`, `news_blocked_by_kind`
 - Finding: no history warm gate
   - Fix: no competing 1.0 before 200 signal-history rows
-  - Evidence: `test_warming_history_does_not_spend_the_event`
+  - Evidence: `test_warming_history_drops_the_transition_and_names_it`
 - Finding: prompt inventory and rhythm registry would fail CI
   - Fix: pin `node:substrate.feeling.alarm`; exempt `FEELING_ATTENTION_TICK_INTERVAL_SEC`
   - Evidence: prompt-semantics and rhythm registry gates pass
@@ -171,7 +174,7 @@ Restart is required after merge. Not done in this pull request.
 ## Risks / concerns
 
 - Severity: low
-- Concern: the first transitions after the deploy never reach Attention. The node needs 200 stored readings first, and the sampler stores one about every 133 s, so that is about 7.4 h
+- Concern: the first transitions after the deploy never reach Attention. The node needs 200 stored readings first, and the sampler stores one about every 133 s, so that is about 7.4 h (the sampler's daily average moves, so allow 5 to 14 h)
 - Mitigation: the log names each dropped transition (`substrate_feeling_news_dropped`). The count comes from the stored history, so a restart does not start it again
 
 - Severity: medium
@@ -181,6 +184,10 @@ Restart is required after merge. Not done in this pull request.
 - Severity: medium
 - Concern: raising the served now from 24 to 32 changes what Prime and other readers see
 - Mitigation: ceiling was already 32. Live `.env` is synced to 32. Deploy still needs a yes. The live `.env` sync on 2026-12-26 06:17Z took effect before the merge, with the next container start: `experience_shown` holds the first 32-item reads from 06:43Z (dream, chores, curiosity). Whether Orion reads a 32-item now better or worse is UNVERIFIED.
+
+- Severity: medium
+- Concern: feeling takes seats that other rows would have had. In a replay of 108 stored reads at 32 seats, 61 rows lose a seat: most often a want (13), a Prime thought (11), an exploration finding (8) and a personality choice (7). `recovered` holds 36 of the 164 feeling seats
+- Mitigation: against the old 24 seats without feeling, no row is lost. Curiosity, chat and Prime catch-up reads were not in the replay
 
 - Severity: low
 - Concern: a second 1.0 is still possible when the history write fails and the service restarts within 300 s
@@ -199,7 +206,7 @@ Restart is required after merge. Not done in this pull request.
 - Mitigation: none here. The thresholds belong to issue #5625
 
 - Severity: medium
-- Concern: the daily cap is reached on most days, and it goes by arrival. The same 5-day replay blocks 52 transitions at the cap: 18 recovered, 12 onset, 9 valence_up, 8 valence_shift, 5 escalation. (The live rollup's `suppressed_by_cap` counts blocked ticks, not transitions.)
+- Concern: the daily cap is reached on most days, and it goes by arrival. The same 5-day replay counts 50 blocked runs at the cap: 17 recovered, 12 onset, 8 valence_up, 8 valence_shift, 5 escalation. One pending change can count again after a quiet tick; counted once each, they are about 41. (The live rollup's `suppressed_by_cap` counts blocked ticks.)
 - Mitigation: none here. The budget also belongs to issue #5625
 
 - Severity: medium
@@ -213,6 +220,10 @@ Restart is required after merge. Not done in this pull request.
 - Severity: low
 - Concern: with `FEELING_ATTENTION_ENABLED=false` the ladder watch cards `signal:substrate.feeling` after 30 min
 - Mitigation: documented in the README. A switched-off strain alarm does the same
+
+- Severity: low
+- Concern: the feeling schema allows a transition with no valence. Only the emitter (`feeling_news`) stops one, and such a row would read "valence=unknown" in the now
+- Mitigation: no other code writes the kind, and Understanding refuses a row with no valence (`fields_missing`)
 
 ## PR link
 

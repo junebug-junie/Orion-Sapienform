@@ -629,6 +629,23 @@ def ref_census(items: dict[str, tuple[datetime, FeelingEvidenceItemV1]]) -> dict
     }
 
 
+def _newly_blocked(before: Optional[FeelingNewsState], after: FeelingNewsState) -> list[str]:
+    """"cap:onset", "gap:recovered", ...: the transition this tick blocked, if it was not the one blocked on the tick before.
+
+    A blocked onset at the cap and a blocked ``recovered`` clear ``last_blocked_key``, so those two are read from what the news
+    state did instead: the onset has its own counter, and the episode closed."""
+    was = before or FeelingNewsState()
+    for name, old, new in (("cap", was.suppressed_cap_events, after.suppressed_cap_events),
+                           ("gap", was.suppressed_gap_events, after.suppressed_gap_events)):
+        if new > old:
+            if after.last_blocked_key:
+                return [after.last_blocked_key]
+            if after.suppressed_cap_onsets > was.suppressed_cap_onsets:
+                return ["cap:onset"]
+            return [f"{name}:recovered"]
+    return []
+
+
 def run_replay(
     data: dict[str, Any],
     *,
@@ -696,6 +713,10 @@ def run_replay(
     eligible_4h_negative_spells = 0
     eligible_4h_negative_windows = 0
     neg_spell_last_mark: Optional[datetime] = None
+    longest_negative_spell = timedelta(0)
+    # Blocked runs, "<cap|gap>:<kind>" (Orion's review of PR #5976: the live rollup counts ticks and names no kind). onset and
+    # recovered count once each. The other kinds stay pending, so one change can count again after a tick where nothing was due.
+    blocked_by_kind: Counter[str] = Counter()
 
     # Per-domain census across every replayed tick (Orion Q2).
     dom_status: dict[str, Counter[str]] = {fam: Counter() for fam in EVIDENCE_FAMILIES}
@@ -803,7 +824,9 @@ def run_replay(
                     )
                 )
 
+        before = news_state
         news_state, tx = feeling_news(news_state, frame, tz)
+        blocked_by_kind.update(_newly_blocked(before, news_state))
         if tx is not None:
             tx_kind_counts[tx.kind] += 1
             tx_by_day[tx.at.astimezone(tz).date().isoformat()] += 1
@@ -814,7 +837,8 @@ def run_replay(
                 neg_spell_start = now
                 neg_spell_reached_4h = False
                 neg_spell_last_mark = now
-            elif (now - neg_spell_last_mark) >= feeling_news_mod.STAGNATION_REMINDER_INTERVAL:
+            longest_negative_spell = max(longest_negative_spell, now - neg_spell_start)
+            if (now - neg_spell_last_mark) >= feeling_news_mod.STAGNATION_REMINDER_INTERVAL:
                 eligible_4h_negative_windows += 1
                 neg_spell_last_mark = now
                 if not neg_spell_reached_4h:
@@ -913,7 +937,9 @@ def run_replay(
         "news_suppressed_gap_events": news_state.suppressed_gap_events,
         "news_suppressed_cap_events": news_state.suppressed_cap_events,
         "news_suppressed_cap_onsets": news_state.suppressed_cap_onsets,
+        "news_blocked_by_kind": dict(sorted(blocked_by_kind.items())),
         "stagnation_attribution": {
+            "longest_negative_spell_h": round(longest_negative_spell.total_seconds() / 3600.0, 2),
             "eligible_4h_negative_spells": eligible_4h_negative_spells,
             "eligible_4h_negative_windows": eligible_4h_negative_windows,
             "emitted_stagnation": tx_kind_counts.get("stagnation", 0),
@@ -1165,7 +1191,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             f"(budget_ok={res['news_budget_ok']}), suppressed_gap_ticks={res['news_suppressed_by_gap']} "
             f"(events={res['news_suppressed_gap_events']}), suppressed_cap_ticks={res['news_suppressed_by_cap']} "
             f"(events={res['news_suppressed_cap_events']}, cap_onsets={res['news_suppressed_cap_onsets']}), "
-            f"by_kind={res['news_by_kind']}"
+            f"by_kind={res['news_by_kind']}, blocked_by_kind={res['news_blocked_by_kind']}"
         )
         print(f"Stagnation attribution: {res['stagnation_attribution']}")
         print("Per-domain census:")

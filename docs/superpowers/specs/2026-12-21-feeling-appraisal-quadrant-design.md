@@ -1,6 +1,6 @@
 # Feeling as grounded appraisal with a valence–activation readout
 
-**Status:** PROPOSAL & Patch 0 implementation (2026-12-21). Juniper approved the defaults on 2026-12-21, including revisiting the 2026-07-17 / 2026-12-16 "no valence" rule under the strict appraisal-first contract below. Patch 0 builds the pure `orion/feeling/` primitives, unit tests, arousal-reader audit, and offline historical replay. No live service, bus channel, or database write changes in Patch 0.
+**Status:** Patch 2 implemented on branch `feat/feeling-patch-2` (2026-12-25). Patch 0 and Patch 1 are live. Hand-set constants in issue #5625 remain provisional; Juniper asked to build Patch 2 without waiting on that ticket. Juniper approved the defaults on 2026-12-21, including revisiting the 2026-07-17 / 2026-12-16 "no valence" rule under the strict appraisal-first contract below. Patch 0 builds the pure `orion/feeling/` primitives, unit tests, arousal-reader audit, and offline historical replay. No live service, bus channel, or database write changes in Patch 0.
 **Refs:** PR #5329 (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`, step 6), epic issue #5159, `docs/superpowers/specs/2026-12-08-needs-not-cost-drive-design.md`, `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md` (rev 6–9 operational-state seam), `docs/superpowers/specs/2026-10-20-strain-loop-design.md`, `orion/mood_arc/docs/DESIGN.md`, issue #4845.
 
 ---

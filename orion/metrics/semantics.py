@@ -106,6 +106,7 @@ PROMPT_INVENTORY_URNS: frozenset[str] = frozenset(
     {
         "metric://field_channel/orion-substrate-runtime/node:substrate.cabinet.alarm",
         "metric://field_channel/orion-substrate-runtime/node:substrate.strain.alarm",
+        "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm",
         # Forecast surprise (2026-11-11): self-readings render it like any body signal.
         "metric://field_channel/orion-substrate-runtime/node:prediction.room.prediction_error",
         "metric://field_channel/orion-substrate-runtime/node:prediction.body.prediction_error",

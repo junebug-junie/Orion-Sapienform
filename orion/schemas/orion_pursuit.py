@@ -213,6 +213,53 @@ class PursuitTurnEndV1(_Strict):
     note: Optional[str] = Field(default=None, max_length=600)
 
 
+PURSUIT_TURN_WORKFLOW = "pursuit.turn"
+PURSUIT_TURN_STEP_KEY = "turn"
+PURSUIT_TURN_TAG = "pursuit"                    # the turn's source tag: pursuit:<id>
+PURSUIT_TURN_MARKED_TAG = "pursuit-marked"      # the same, from a marked trail: that turn cannot write to GitHub (orion/harness/runner.py)
+PURSUIT_SESSION_ID = "orion_pursuit"
+PURSUIT_FAMILY = "durable.pursuit"
+PURSUIT_TURN_TIMEOUT_SEC = 3600.0
+# The brief is made before the turn has a seat. The trail is read when it has one, and put here (app/pursuit_turns.py).
+PURSUIT_TRAIL_PLACEHOLDER = "[the trail of this pursuit is read when the turn starts]"
+
+
+def pursuit_turn_run_id(pursuit_id: str, claim_no: int) -> str:
+    return f"pursuit-{pursuit_id.removeprefix('pursuit_')}-{claim_no}"
+
+
+class PursuitTurnBriefV1(_Strict):
+    """``DurableRunRequestV1.brief`` for ``pursuit.turn``. ``pursuit`` is a required literal, so no other member of the union fits."""
+
+    pursuit: Literal["pursuit.turn"]
+    pursuit_id: str = Field(pattern=PURSUIT_ID_RE.pattern + "$")
+    claim_no: int = Field(ge=1)
+    prompt: str = Field(default=PURSUIT_TRAIL_PLACEHOLDER, min_length=1, max_length=20000)
+    retrieval_query: Optional[str] = Field(default=None, max_length=1000)
+    timeout_sec: float = Field(default=PURSUIT_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
+
+
+class OrionPursuitTurnV1(_Strict):
+    """One row of orion_pursuit_turn: a turn that came due, and what became of it."""
+
+    run_id: str
+    pursuit_id: str
+    claim_no: int = Field(ge=1)
+    choice_at: datetime                 # orion_pursuit.state_at of the choice it carries out
+    next_kind: Literal["now", "at", "wait"]
+    wait_ref: Optional[str] = None
+    due_at: datetime
+    held_by: Optional[str] = None       # what kept it from starting
+    claimed_at: Optional[datetime] = None
+    request: Optional[dict[str, Any]] = None
+    began_at: Optional[datetime] = None
+    turn_no: Optional[int] = None
+    turn_ids: list[str] = Field(default_factory=list)
+    ended_at: Optional[datetime] = None
+    ended_as: Optional[Literal["ran", "not_needed", "starved", "could_not_start", "switched_off"]] = None
+    end_note: Optional[str] = None
+
+
 class PursuitTrailReadV1(_Strict):
     turn_id: str = Field(min_length=1, max_length=300)
 
@@ -339,6 +386,8 @@ __all__ = [
     "BECAUSE_CHARS", "ENDED_STATES", "LIVE_STATES", "LeftStatus", "MAX_LEFT_REFS", "MAX_OPEN", "MAX_REFS", "OrionPursuitMomentV1",
     "OrionPursuitStepV1", "OrionPursuitV1", "PERSON_REF_RE", "PURSUIT_ACTOR", "PURSUIT_ID_RE", "PURSUIT_ORGAN", "PURSUIT_SKILL",
     "PursuitActRequestV1", "PursuitAnswerV1", "PursuitLeftRefV1", "PursuitListV1", "PursuitStepRequestV1", "PursuitTrailReadV1",
-    "PursuitTrailV1", "PursuitTurnEndV1", "RESTING_STATES", "STEP_CHARS", "STEP_ID_RE", "WAIT_RECORD_PREFIX", "WORDS_CHARS",
+    "PursuitTrailV1", "PursuitTurnBriefV1", "PursuitTurnEndV1", "OrionPursuitTurnV1", "PURSUIT_FAMILY", "PURSUIT_SESSION_ID",
+    "PURSUIT_TRAIL_PLACEHOLDER", "PURSUIT_TURN_MARKED_TAG", "PURSUIT_TURN_STEP_KEY", "PURSUIT_TURN_TAG", "PURSUIT_TURN_TIMEOUT_SEC",
+    "PURSUIT_TURN_WORKFLOW", "pursuit_turn_run_id", "RESTING_STATES", "STEP_CHARS", "STEP_ID_RE", "WAIT_RECORD_PREFIX", "WORDS_CHARS",
     "check_wait_ref", "names_a_person", "new_pursuit_id", "pursuit_ref",
 ]

@@ -489,6 +489,9 @@ class Settings(BaseSettings):
     # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
     # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
     want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
+    # Start the next turn of a pursuit when a choice Orion stored is due (app/pursuit_turns.py; design 2026-12-25-orion-pursuit). Needs durable
+    # admission. false + restart: no turn starts by itself, one that has not begun is cancelled, and every trail and choice stays.
+    pursuit_enabled: bool = Field(True, alias="ORION_PURSUIT_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

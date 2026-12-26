@@ -1,0 +1,289 @@
+"""The next turn of a pursuit on real Postgres: a stored choice comes due -> claimed -> a seat -> the trail -> the end (app/pursuit_turns.py).
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
+
+from __future__ import annotations
+
+import sys
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_experience_now_postgres import pytestmark, with_db  # noqa: E402, F401
+from test_pursuit_store_postgres import T, World  # noqa: E402
+
+from app.harness_step import HarnessTurnRefused  # noqa: E402
+from app.pursuit_turns import DAY_HELD, END_GRACE, ROW_HELD, PursuitTurnRunner, PursuitTurns  # noqa: E402
+from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
+from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER  # noqa: E402
+
+
+class Runs:
+    """The registry's two rules that matter here: a known run id gives back the stored run, and a cancel ends it."""
+
+    def __init__(self, w):
+        self.w, self.sent, self.cancelled, self.up = w, [], [], True
+
+    async def submit(self, request):
+        self.sent.append(request.run_id)
+        if not self.up:
+            raise RuntimeError("down")
+        await self.w.sql("INSERT INTO durable_admission_runs (run_id, request, updated_at) VALUES (%s, %s::jsonb, %s) ON CONFLICT DO NOTHING",
+                         request.run_id, request.model_dump_json(), self.w.now)
+
+    async def control(self, run_id, action):
+        assert action == "cancel"
+        self.cancelled.append(run_id)
+        await self.over(run_id, "cancelled")
+
+    async def over(self, run_id, terminal="completed"):
+        await self.w.sql("UPDATE durable_admission_runs SET terminal = %s, updated_at = %s WHERE run_id = %s", terminal, self.w.now, run_id)
+
+
+class TurnWorld(World):
+    async def setup(self):
+        await super().setup()
+        await self.sql("ALTER TABLE durable_admission_runs ADD COLUMN updated_at timestamptz")
+        await self.sql("ALTER TABLE durable_resource_events ADD COLUMN generated_at timestamptz")
+        self.runs = Runs(self)
+        self.turns = PursuitTurns(self.desk, lambda: self.runs)
+        return self
+
+    async def pass_(self, **later):
+        self.now += timedelta(**(later or {"seconds": 15}))
+        await self.turns.tick()
+        assert self.turns.last_error is None, self.turns.last_error
+
+    async def chosen(self, turn="t1", **choice):
+        """A pursuit a chat turn opened, with a choice, and that turn has ended."""
+        pid = await self.open(turn)
+        assert (await self.act("next", turn, **(choice or {"next": "now"}))).status == "stored"
+        await self.end(turn)
+        return pid
+
+    async def row(self, pid):
+        return (await self.sql("SELECT * FROM orion_pursuit_turn WHERE pursuit_id = %s ORDER BY claim_no DESC LIMIT 1", pid))[0]
+
+    async def verdicts(self, pid):
+        return [m.verdict for m in (await self.desk.trail(pid)).moments]
+
+
+def db(fn):
+    def run():
+        async def go(pool):
+            await fn(await TurnWorld(pool).setup())
+        with_db(go)
+    run.__name__, run.__doc__ = fn.__name__, fn.__doc__
+    return run
+
+
+@db
+async def test_a_choice_of_now_starts_one_turn_with_the_trail_and_only_after_the_turn_that_said_it(w):
+    pid = await w.open()
+    await w.step(words="read the pond log")
+    await w.act("next", next="now", because="the log has a gap")
+    await w.pass_()
+    assert w.runs.sent == []        # the turn that said it is still running, and may say something else
+    await w.end()
+    await w.pass_()
+    await w.pass_()
+    [run] = w.runs.sent
+    begun = await w.turns.begin(run, "s1")
+    assert begun.status == "go" and not begun.marked
+    assert "> the log has a gap" in begun.text and "> read the pond log" in begun.text and "turn 1 of at most 4" in begun.text and "1 of at most 8" in begun.text
+    p = await w.state(pid)
+    assert (p.state, p.active_turn_id, p.turn_no, p.turns_in_row) == ("open", "s1", 2, 1)
+    assert (await w.act("next", "s1", next="finish")).status == "stored"
+    await w.end("s1")
+    await w.runs.over(run)
+    await w.pass_()
+    assert (await w.state(pid)).state == "finished" and (await w.row(pid))["ended_as"] == "ran"
+
+
+@db
+async def test_a_turn_with_no_choice_is_paused_when_its_run_is_over_and_nothing_starts_again(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.turns.begin(run, "s1")
+    await w.end("s1")
+    assert (await w.state(pid)).state == "open"     # its run may still try again
+    await w.runs.over(run)
+    await w.pass_()
+    assert (await w.state(pid)).state == "paused"
+    await w.pass_(days=1)
+    assert w.runs.sent == [run]
+
+
+@db
+async def test_a_time_starts_after_it_and_a_crash_before_the_submit_sends_the_same_request(w):
+    pid = await w.chosen(next="at", at=T + timedelta(hours=3))
+    await w.pass_(hours=1)
+    assert w.runs.sent == []
+    w.runs.up = False
+    w.now = T + timedelta(hours=3, minutes=1)
+    await w.turns.tick()
+    first = (await w.row(pid))["request"]
+    w.runs.up = True
+    await w.pass_()
+    assert len(set(w.runs.sent)) == 1 and (await w.sql("SELECT request FROM durable_admission_runs"))[0]["request"] == first
+
+
+@db
+async def test_the_fifth_in_a_row_waits_for_morning_and_the_ninth_of_a_day_waits_for_midnight(w):
+    w.now = T + timedelta(hours=4)      # 09:00 in Denver
+    pid = await w.chosen()
+    for n in range(4):
+        await w.pass_()
+        turn = f"s{n}"
+        assert (await w.turns.begin(w.runs.sent[-1], turn)).status == "go"
+        await w.act("next", turn, next="now", because=f"more {n}")
+        await w.end(turn)
+        await w.runs.over(w.runs.sent[-1])
+        await w.pass_()
+    await w.pass_()
+    assert len(w.runs.sent) == 4 and (await w.row(pid))["held_by"] == ROW_HELD
+    for n in range(4):      # four other pursuits use up the day
+        await w.chosen(f"o{n}")
+        await w.pass_()
+        await w.turns.begin(w.runs.sent[-1], f"p{n}")
+        await w.act("next", f"p{n}", next="let_go")
+        await w.end(f"p{n}")
+        await w.runs.over(w.runs.sent[-1])
+    assert len(w.runs.sent) == 8
+    other = await w.chosen("late")
+    await w.pass_()
+    assert len(w.runs.sent) == 8 and (await w.row(other))["held_by"] == DAY_HELD
+    w.now = T.replace(day=27, hour=7, minute=30)    # 00:30 in Denver
+    await w.turns.tick()
+    assert len(w.runs.sent) == 9 and (await w.row(pid))["held_by"] == ROW_HELD
+    w.now = T.replace(day=27, hour=12, minute=59)
+    await w.turns.tick()
+    assert len(w.runs.sent) == 9
+    w.now = T.replace(day=27, hour=13, minute=1)    # 06:01 in Denver
+    await w.turns.tick()
+    assert len(w.runs.sent) == 10 and (await w.row(pid))["held_by"] is None
+
+
+@db
+async def test_no_seat_for_a_day_is_starved_with_what_held_it_and_spends_nothing(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.sql("INSERT INTO durable_resource_events (entry_id, run_id, event, payload, generated_at) VALUES ('e1', %s, 'run.economy_held',"
+                " '{\"detail\": {\"reason\": \"resting\"}}'::jsonb, now())", run)
+    await w.pass_(hours=24)
+    p, m = await w.state(pid), (await w.desk.trail(pid)).moments[-1]
+    assert p.state == "starved" and w.runs.cancelled == [run]
+    assert (m.verdict, m.said_by, m.held_by) == ("starved", "code", "the body economy: resting") and m.held_sec >= 86400
+    assert (await w.row(pid))["began_at"] is None
+    with pytest.raises(HarnessTurnRefused):
+        await runner(w)(request(run, "s1"))
+    assert (await w.act("pick_up", "t9", pursuit_id=pid)).status == "stored"
+
+
+@db
+async def test_a_stop_ends_the_turn_that_started_by_itself_and_never_a_chat_turn(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.turns.begin(run, "s1")
+    await w.act("stop", None, pursuit_id=pid, stopped_by="juniper", because="enough")
+    await w.pass_()
+    assert run in w.runs.cancelled
+    await w.end("s1", None)
+    await w.pass_()
+    assert (await w.state(pid)).state == "stopped" and (await w.row(pid))["ended_as"] == "ran"
+    held = await w.open("chat")
+    n = len(w.runs.cancelled)
+    await w.act("stop", None, pursuit_id=held, stopped_by="juniper", because="enough")
+    await w.pass_()
+    assert len(w.runs.cancelled) == n
+
+
+@db
+async def test_a_pick_up_cancels_the_waiting_turn_and_the_switch_starts_nothing(w):
+    pid = await w.chosen()
+    await w.pass_()
+    await w.act("pick_up", "t2", pursuit_id=pid)
+    await w.pass_()
+    assert w.runs.cancelled == w.runs.sent and (await w.row(pid))["ended_as"] == "not_needed"
+    assert (await w.turns.begin(w.runs.sent[0], "s1")).status == "refused"
+    await w.act("next", "t2", next="now", because="again")
+    await w.end("t2")
+    await w.pass_()
+    assert len(w.runs.sent) == 2
+    w.turns.enabled = False
+    await w.pass_()
+    p = await w.state(pid)
+    assert (await w.row(pid))["ended_as"] == "switched_off" and (p.state, p.due_seen_at) == ("waiting", None)
+    await w.pass_(days=3)
+    w.turns.enabled = True
+    await w.pass_()
+    assert len(w.runs.sent) == 3 and (await w.state(pid)).state == "waiting"     # time switched off is not time starved
+
+
+def request(run, turn, prompt=PURSUIT_TRAIL_PLACEHOLDER):
+    return CuriosityTurnRequestV1(run_id=run, correlation_id=turn, prompt=prompt, timeout_sec=600, source_tag="pursuit:x")
+
+
+def runner(w, got=None, **result):
+    async def turn(req):
+        if got is not None:
+            got.append(req)
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, **{"ok": True, "text": "done", **result})
+    return PursuitTurnRunner(lambda: w.turns, turn)
+
+
+@db
+async def test_a_second_try_gets_the_trail_again_is_marked_and_does_not_run_once_a_choice_is_stored(w):
+    pid, got = await w.chosen(), []
+    await w.pass_()
+    run = w.runs.sent[0]
+    await runner(w, got)(request(run, "s1"))
+    await w.step("s1", words="found the gap")
+    await runner(w, got)(request(run, "s2", f"found: {PURSUIT_TRAIL_PLACEHOLDER}\n\n{PURSUIT_TRAIL_PLACEHOLDER}"))
+    assert got[0].source_tag == f"pursuit:{pid}" and got[1].source_tag == f"pursuit-marked:{pid}"   # nobody knows what the cut try had read
+    assert got[1].prompt.startswith(f"found: {PURSUIT_TRAIL_PLACEHOLDER}\n\nThis turn started by itself") and "> found the gap" in got[1].prompt
+    assert len((await w.row(pid))["turn_ids"]) == 2 and (await w.state(pid)).turns_in_row == 1
+    await w.act("next", "s2", next="now", because="one more")
+    await w.end("s2")
+    last = await runner(w, got)(request(run, "s3"))
+    assert last.ok and "Written by code" in last.text and len(got) == 2
+    await w.runs.over(run)
+    await w.pass_()
+    assert (await w.state(pid)).state == "waiting"
+    await w.pass_()
+    assert len(w.runs.sent) == 2
+
+
+@db
+async def test_an_end_nobody_reported_is_written_after_a_grace_and_counts_as_marked(w):
+    pid = await w.chosen()
+    await w.pass_()
+    await w.turns.begin(w.runs.sent[0], "s1")
+    await w.step("s1")
+    await w.runs.over(w.runs.sent[0], "failed")
+    await w.pass_()
+    assert (await w.state(pid)).active_turn_id == "s1"
+    await w.pass_(seconds=END_GRACE.total_seconds())
+    trail = await w.desk.trail(pid)
+    assert trail.pursuit.state == "paused" and trail.marked_turns == [2]
+    assert ["failed" in m.because for m in trail.moments if m.verdict == "paused"] == [True]
+
+
+@db
+async def test_a_wait_for_a_record_or_for_juniper_starts_only_when_it_is_there(w):
+    a, b = await w.chosen(next="wait", wait_ref="record:act:act_00000001"), await w.chosen("t2", next="wait", wait_ref="juniper_chat")
+    await w.pass_()
+    assert w.runs.sent == []
+    await w.sql("INSERT INTO grammar_acts (act_id) VALUES ('act_00000001')")
+    await w.pass_()
+    assert len(w.runs.sent) == 1 and (await w.row(a))["claimed_at"]
+    await w.sql("INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES ('c', 'c', 'hub_orion', 'hello', %s)",
+                w.now.replace(tzinfo=None))
+    await w.pass_()
+    assert len(w.runs.sent) == 2 and (await w.row(b))["claimed_at"]

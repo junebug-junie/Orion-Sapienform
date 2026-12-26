@@ -10,9 +10,8 @@ One loop beside the link writers (app/experience_graph.py). Each pass, for each 
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
 **One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, its plan included: Orion is on
-it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that only waits does not quiet its want:
-no turn starts by itself yet, so the want's own plan is the one timer that works. When a due pursuit starts its next turn (part 2 of the
-design), a waiting one quiets its want too, and this query changes with it.
+it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that waits quiets its want too, because its
+own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false nothing starts, so then it does not.
 
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
@@ -148,7 +147,7 @@ TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
 PURSUIT_TABLE_SQL = "SELECT to_regclass('orion_pursuit') IS NOT NULL AS y"
-HELD_PURSUIT_SQL = "SELECT 1 AS y FROM orion_pursuit WHERE want_id = %(id)s AND state = ANY(%(live)s::text[]) AND active_turn_id IS NOT NULL LIMIT 1"
+HELD_PURSUIT_SQL = "SELECT 1 AS y FROM orion_pursuit WHERE want_id = %(id)s AND state = ANY(%(live)s::text[]) AND (active_turn_id IS NOT NULL OR %(start)s) LIMIT 1"
 TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
 INSERT_TOUCH_SQL = """
@@ -236,9 +235,10 @@ class WantLifeLoop:
     """``market_getter`` returns the process's Market or None: with none, touches are kept and nothing is offered."""
 
     def __init__(self, pool: Any, market_getter: Callable[[], Any], *, offers_enabled: bool = True, interval_sec: float = INTERVAL_SEC,
+                 pursuits_start: Callable[[], bool] = lambda: False,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.pool, self.market_getter, self.now = pool, market_getter, now
-        self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
+        self.offers_enabled, self.interval_sec, self.pursuits_start = bool(offers_enabled), interval_sec, pursuits_start
         self.state = "starting"
         self.last: dict[str, Any] = {}
         self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0,
@@ -317,7 +317,7 @@ class WantLifeLoop:
 
     async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime) -> Optional[bool]:
         """None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
-        if (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"] and await _rows(conn, HELD_PURSUIT_SQL, id=want_id, live=list(LIVE_STATES)):
+        if (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"] and await _rows(conn, HELD_PURSUIT_SQL, id=want_id, live=list(LIVE_STATES), start=self.pursuits_start()):
             self.totals["quiet_for_pursuit"] += 1
             return None
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}

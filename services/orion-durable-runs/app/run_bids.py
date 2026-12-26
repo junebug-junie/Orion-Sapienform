@@ -116,7 +116,7 @@ SEEN_MAX = 5000
 # the concern's horizon (hold end = min(opened + 86400 s, horizon - 1800 s); never dropped).
 # A fix picked from a daily letter binds too (tier 2, 2026-12-23): self-set work that waits for a quiet hour.
 BINDING_FAMILIES = frozenset({"durable.curiosity_investigate", "durable.consult_orion_turn", "durable.intention",
-                              "durable.letter_chore"})
+                              "durable.letter_chore", "durable.pursuit"})
 HOLD_DEADLINE_MARGIN_SEC = 1800.0   # a run with its own deadline is released this long before it
 HOLD_EVENT = "run.economy_held"
 # Patch 3b: reading's value-only bid (stage 1). The act is Hub's ``hub.world_pulse_read look``.

@@ -48,6 +48,7 @@ from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.schemas.grammar import ActCostV1, ActV1, ActVerb, GrammarEventV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
+from orion.schemas.orion_pursuit import PURSUIT_FAMILY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW
 from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW
@@ -148,6 +149,12 @@ FAMILIES: dict[str, RunActFamily] = {
         "artifact_produced (the durable run ends completed: the carry turn's reply checkpointed for Hub) by 43200s "
         "after its first GPU pool grant, or by the run's own admission deadline + 600s when that is later. "
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
+    # The next turn of a pursuit (2026-12-26, app/pursuit_turns.py). The outcome says that the turn ran to its end, never that the pursuit came to
+    # anything. The run's deadline is 28 h after it came due, so _horizon_sec gives deadline + 600 s when that is later.
+    "pursuit": RunActFamily(
+        "pursuit", PURSUIT_FAMILY, "make", 43200.0,
+        "artifact_produced (the durable run ends completed: the pursuit's turn ran to its end) by 43200s after its first GPU pool grant, or by the "
+        "run's own admission deadline + 600s when that is later. ESTIMATE, not measured (no completed runs yet, 2026-12-26)"),
     # A fix picked from a daily letter (2026-12-23, orion/chores/letter_chore.py): the same workflow, its own tier-2
     # family. The run's deadline is 24 h after the order, so _horizon_sec gives deadline + 600 s when that is later.
     "letter_chore": RunActFamily(
@@ -229,6 +236,8 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         return FAMILIES["consult_orion_turn"]
     if workflow == INTENTION_CARRY_WORKFLOW:
         return FAMILIES["letter_chore" if brief.get("source") == "letter_chore" else "intention_carry"]
+    if workflow == PURSUIT_TURN_WORKFLOW:
+        return FAMILIES["pursuit"]
     if workflow == SESSION_ROUNDUP_WORKFLOW:
         return FAMILIES["session_roundup"]
     if workflow == DREAM_DAY_WORKFLOW:
@@ -313,7 +322,7 @@ def run_could_not_run(status: str, last_error: Any, attempt: Any = 0) -> bool:
 
 
 def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, opened_at: datetime,
-                 grant_entry_id: str, closed_at: datetime) -> GrammarEventV1:
+                 grant_entry_id: str, closed_at: datetime, stopped_midway: bool = False) -> GrammarEventV1:
     act = build_run_act(family, state, opened_at=opened_at, grant_entry_id=grant_entry_id)
     wall = (closed_at - opened_at).total_seconds()
     note = status
@@ -327,7 +336,7 @@ def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, op
     return act_closed_event(
         act, produced=produced, source_service=SOURCE_SERVICE,
         source_component=f"durable_run.{family.family}.act", note=note,
-        ran=False if run_could_not_run(status, error, state.get("attempt")) else None,
+        ran=False if run_could_not_run(status, error, state.get("attempt")) and not stopped_midway else None,
         cost=ActCostV1(seconds=round(wall, 3)) if wall >= 0 else None,
         correlation_id=str(state.get("correlation_id") or "") or None,
         session_id=_session(state), at=closed_at)
@@ -389,8 +398,10 @@ class RunActEmitter:
             first = await self.store.first_event(run_id, GRANT_EVENT)
             if first is None:
                 return False
+            # A pursuit's turn that was stopped halfway did run (its trail has the steps), so its act does not say "could not run".
+            midway = family.family == "pursuit" and status == "cancelled" and await self.store.first_event(run_id, "run.started") is not None
             event = closed_event(family, state, status=status, opened_at=first[1], grant_entry_id=first[0],
-                                 closed_at=self.now())
+                                 closed_at=self.now(), stopped_midway=midway)
             return await self._send(event, state)
         except Exception:  # noqa: BLE001
             logger.warning("durable_act_close_failed run=%s status=%s", run_id, status, exc_info=True)

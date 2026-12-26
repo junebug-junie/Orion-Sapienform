@@ -41,7 +41,7 @@ from orion.schemas.reading_resonance import READING_RESONANCE_WORKFLOW, ReadingR
 from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
-    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph,
+    build_chat_turn_graph, build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, build_pursuit_turn_graph, pursuit_turn_finish_detail,
     chat_turn_finish_detail, consult_turn_finish_detail, intention_carry_finish_detail, intention_carry_view,
     build_session_roundup_graph, kept_cut_short, session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
@@ -50,6 +50,7 @@ from app.harness_step import harness_step_correlation_id
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_STEP_KEY, CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_WORKFLOW
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW
+from orion.schemas.orion_pursuit import PURSUIT_TURN_STEP_KEY, PURSUIT_TURN_WORKFLOW
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY, SESSION_ROUNDUP_WORKFLOW
 from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_ECHO_SMOKE_WORKFLOW
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
@@ -163,6 +164,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               CONSULT_ORION_TURN_WORKFLOW: {"harness_step"},
               # The carry turn of a concern Prime took on: the same single-step graph.
               INTENTION_CARRY_WORKFLOW: {"harness_step"},
+              # The next turn of a pursuit: the same single-step graph.
+              PURSUIT_TURN_WORKFLOW: {"harness_step"},
               # Orion's hourly read of the messages coding sessions sent: the same single-step graph.
               SESSION_ROUNDUP_WORKFLOW: {"harness_step"},
               # Juniper's Hub chat turns: the same single-step graph at interactive priority.
@@ -187,6 +190,7 @@ HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_K
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
                           CONSULT_ORION_TURN_WORKFLOW: CONSULT_ORION_TURN_STEP_KEY,
                           INTENTION_CARRY_WORKFLOW: INTENTION_CARRY_STEP_KEY,
+                          PURSUIT_TURN_WORKFLOW: PURSUIT_TURN_STEP_KEY,
                           SESSION_ROUNDUP_WORKFLOW: SESSION_ROUNDUP_STEP_KEY,
                           CHAT_ORION_TURN_WORKFLOW: CHAT_ORION_TURN_STEP_KEY,
                           DREAM_DAY_WORKFLOW: DREAM_DAY_STEP_KEY}
@@ -277,6 +281,7 @@ def _role_dsn(uri: str) -> str:
 
 
 from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
+from app.pursuit_turns import PursuitTurnRunner
 
 # release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
 # straight back to resource_wait, so a hold the pool already re-granted is kept for it.
@@ -289,6 +294,7 @@ def _in_place(reason: str | None) -> bool:
 
 
 class AdmissionRuntime:
+    pursuit_turns = None    # app.pursuit_turns.PursuitTurns, set by main.py
     _pending_page_full = False    # whether the last tick's pending page was full (reconcile)
 
     def __init__(self, settings, runner, pool, *, store=None, clock=None, holds=None, market_getter=None,
@@ -371,6 +377,9 @@ class AdmissionRuntime:
             # Intentions Prime took on: one carry turn per run, on the same seam (orion/schemas/intention.py).
             INTENTION_CARRY_WORKFLOW: build_intention_carry_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
+            # The next turn of a pursuit (app/pursuit_turns.py). main.py sets pursuit_turns once the database pool is up.
+            PURSUIT_TURN_WORKFLOW: build_pursuit_turn_graph(
+                PursuitTurnRunner(lambda: self.pursuit_turns, lambda request: runner._run_turn(request)), admission_deps, runner._checkpointer),
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
@@ -563,6 +572,8 @@ class AdmissionRuntime:
             return consult_turn_finish_detail(state)
         if workflow == INTENTION_CARRY_WORKFLOW:
             return intention_carry_finish_detail(state)
+        if workflow == PURSUIT_TURN_WORKFLOW:
+            return pursuit_turn_finish_detail(state)
         if workflow == SESSION_ROUNDUP_WORKFLOW:
             return session_roundup_finish_detail(state)
         if workflow == CHAT_ORION_TURN_WORKFLOW:
@@ -1284,7 +1295,7 @@ class AdmissionRuntime:
             detail["turn_correlation_id"] = turn_correlation_id(state)
         elif state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW, SELF_SENSE_WORKFLOW,
                                        HARNESS_ECHO_SMOKE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, REMINISCENCE_WORKFLOW,
-                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW,
+                                       CONSULT_ORION_TURN_WORKFLOW, INTENTION_CARRY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, PURSUIT_TURN_WORKFLOW,
                                        CHAT_ORION_TURN_WORKFLOW, ORION_DAY_WORKFLOW, DREAM_DAY_WORKFLOW) \
                 and state.get("step_correlation_id"):
             # The step's own turn identity, on the event log BEFORE the turn runs: a turn that hangs

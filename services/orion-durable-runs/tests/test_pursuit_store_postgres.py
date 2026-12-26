@@ -17,7 +17,7 @@ from app.pursuit_store import STALE_TURN, Pursuits  # noqa: E402
 from orion.schemas.orion_pursuit import PursuitActRequestV1, PursuitStepRequestV1, PursuitTurnEndV1  # noqa: E402
 
 SQL_DB = REPO_ROOT / "services/orion-sql-db"
-MIGRATIONS = ("orion_want_v1", "orion_want_life_v1", "orion_pursuit_v1", "orion_pursuit_v1")     # the last one twice: safe to run again
+MIGRATIONS = ("orion_want_v1", "orion_want_life_v1", "orion_pursuit_v1", "orion_pursuit_v1", "orion_pursuit_turn_v1", "orion_pursuit_turn_v1")     # twice: safe to run again
 T = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 WANT = "want_aaaaaaaaaaaa"
 TABLES = """

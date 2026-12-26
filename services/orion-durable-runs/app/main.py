@@ -105,6 +105,8 @@ want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orio
 _want_life_task: asyncio.Task | None = None
 pursuits: Any = None  # app.pursuit_store.Pursuits: what Orion took up on purpose, and its trail
 _pursuits_task: asyncio.Task | None = None
+pursuit_turns: Any = None  # app.pursuit_turns.PursuitTurns: starts the next turn when a choice Orion stored is due
+_pursuit_turns_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -902,7 +904,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global want_life, _want_life_task
-    global pursuits, _pursuits_task
+    global pursuits, _pursuits_task, pursuit_turns, _pursuit_turns_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -1083,12 +1085,19 @@ async def lifespan(app: FastAPI):
         else:
             from app.want_life import WantLifeLoop
 
-            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled)
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
+                                     pursuits_start=lambda: pursuits is not None and pursuits.turns_start())
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
             from app.pursuit_store import Pursuits
 
             pursuits = Pursuits(_checkpointer_cm, runner._publish if runner is not None else None)
             _pursuits_task = asyncio.create_task(pursuits.run_forever(_stop), name="pursuits")
+            from app.pursuit_turns import PursuitTurns
+
+            pursuit_turns = PursuitTurns(pursuits, lambda: admission, enabled=_settings.pursuit_enabled)
+            if admission is not None:
+                admission.pursuit_turns = pursuit_turns
+            _pursuit_turns_task = asyncio.create_task(pursuit_turns.run_forever(_stop), name="pursuit-turns")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1392,6 +1401,9 @@ async def lifespan(app: FastAPI):
         if _want_life_task is not None:
             _want_life_task.cancel()
             await asyncio.gather(_want_life_task, return_exceptions=True)
+        if _pursuit_turns_task is not None:
+            _pursuit_turns_task.cancel()
+            await asyncio.gather(_pursuit_turns_task, return_exceptions=True)
         if _pursuits_task is not None:
             _pursuits_task.cancel()
             await asyncio.gather(_pursuits_task, return_exceptions=True)
@@ -1481,6 +1493,7 @@ async def health() -> dict[str, Any]:
         "want_life": want_life.health() if want_life is not None else None,
         # Pursuits: choices and steps in counts only (app/pursuit_store.py).
         "pursuits": pursuits.health() if pursuits is not None else None,
+        "pursuit_turns": pursuit_turns.health() if pursuit_turns is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).

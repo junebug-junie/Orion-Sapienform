@@ -1,4 +1,5 @@
-"""Orion's pursuits: the only writer of the four orion_pursuit tables (design docs/superpowers/specs/2026-12-25-orion-pursuit-design.md).
+"""Orion's pursuits: the writer of the four orion_pursuit tables (design docs/superpowers/specs/2026-12-25-orion-pursuit-design.md).
+The next turn of one is app/pursuit_turns.py, which writes through this class and under the same lock.
 
 * ``act``: a choice (open, pick up, next, stop), sent by the cortex verb skills.pursuit.v1. Stored with its moment in one transaction, and
   only then filed as an act. A refusal stores nothing and says why.
@@ -110,6 +111,7 @@ class Pursuits:
                  now: Callable[[], datetime] = _utc_now) -> None:
         self.pool, self.publish, self.turns_start, self.now = pool, publish, turns_start, now
         self.counts: dict[str, int] = {}
+        self.on_stopped: Callable[[str], None] = lambda pursuit_id: None     # app/pursuit_turns.py ends the turn that is running
         self.last_error: Optional[str] = None
         self.last_sweep_at: Optional[datetime] = None
 
@@ -128,6 +130,8 @@ class Pursuits:
         logger.info("pursuit_act op=%s status=%s pursuit=%s turn=%s", req.op, answer.status, answer.pursuit_id, req.turn_id)
         for moment, pursuit in filed:       # after the commit: an act never says "stored" of something that was rolled back
             await self._file(moment, pursuit.want_id, pursuit.parent_act_id)
+        if req.op == "stop" and answer.status == "stored":
+            self.on_stopped(str(req.pursuit_id))
         return answer
 
     async def _open(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
@@ -336,9 +340,14 @@ class Pursuits:
             return []
         shown = await _rows(conn, "SELECT pursuit_id FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND marked ORDER BY pursuit_id", t=end.turn_id)
         sources = None if end.outside_sources is None else sorted({*end.outside_sources, *(f"trail:{r['pursuit_id']}" for r in shown)})
+        # A turn that started by itself can be tried again by its run. So this pursuit stays open, and app/pursuit_turns.py pauses it when the run is over.
+        runs = {r["pursuit_id"]: r for r in await _rows(
+            conn, "SELECT pursuit_id, run_id, ended_at FROM orion_pursuit_turn WHERE %(t)s = ANY(turn_ids)", t=end.turn_id)}
         for p in held:
-            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources)
-            unsaid = p.state == "open"
+            run = runs.get(p.pursuit_id)
+            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources,
+                               run_id=run["run_id"] if run else None, self_started=run is not None)
+            unsaid = p.state == "open" and (run is None or run["ended_at"] is not None)
             p = await self._set(conn, p, active_turn_id=None, active_since=None, **({"state": "paused", "state_at": now} if unsaid else {}))
             if unsaid:
                 await self._moment(conn, p, "paused", "code", [], because="the turn ended with no choice of what is next", turn_id=end.turn_id, at=now)

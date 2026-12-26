@@ -188,12 +188,14 @@ from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, Memor
 from orion.schemas.orion_pursuit import (
     OrionPursuitMomentV1,
     OrionPursuitStepV1,
+    OrionPursuitTurnV1,
     OrionPursuitV1,
     PursuitActRequestV1,
     PursuitAnswerV1,
     PursuitListV1,
     PursuitStepRequestV1,
     PursuitTrailReadV1,
+    PursuitTurnBriefV1,
     PursuitTrailV1,
     PursuitTurnEndV1,
 )
@@ -1962,6 +1964,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrionPursuitV1": OrionPursuitV1,
     "OrionPursuitMomentV1": OrionPursuitMomentV1,
     "OrionPursuitStepV1": OrionPursuitStepV1,
+    "OrionPursuitTurnV1": OrionPursuitTurnV1,
+    "PursuitTurnBriefV1": PursuitTurnBriefV1,
     "PursuitTrailV1": PursuitTrailV1,
     "PursuitListV1": PursuitListV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
@@ -2811,6 +2815,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionPursuitV1": SchemaRegistration(model=OrionPursuitV1, kind="orion.pursuit.v1"),
     "OrionPursuitMomentV1": SchemaRegistration(model=OrionPursuitMomentV1, kind="orion.pursuit.moment.v1"),
     "OrionPursuitStepV1": SchemaRegistration(model=OrionPursuitStepV1, kind="orion.pursuit.step.v1"),
+    "OrionPursuitTurnV1": SchemaRegistration(model=OrionPursuitTurnV1, kind="orion.pursuit.turn.v1"),
+    "PursuitTurnBriefV1": SchemaRegistration(model=PursuitTurnBriefV1, kind="orion.pursuit.turn_brief.v1"),
     "PursuitTrailV1": SchemaRegistration(model=PursuitTrailV1, kind="orion.pursuit.trail.v1"),
     "PursuitListV1": SchemaRegistration(model=PursuitListV1, kind="orion.pursuit.list.v1"),
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.

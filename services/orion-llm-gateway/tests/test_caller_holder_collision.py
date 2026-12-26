@@ -27,6 +27,7 @@ def routes(monkeypatch):
     "orion-topic-foundry", "orion-recall", "dream",
     # The other spelling, and a dotted part of an organ (both live pool holders).
     "mind", "orion-notify", "orion-hub.retro_commentary", "orion-hub.retro_watch", "orion-fcc", "LLMGateway",
+    "orion_mind", "orion.mind", "cortex_exec", "orion", "orion-autonomy-verifier", "orion-grammar",
 ])
 def test_holder_for_refuses_a_bus_holder_name(routes, name):
     req = _Req({passthrough_proxy.CALLER_HEADER: name})

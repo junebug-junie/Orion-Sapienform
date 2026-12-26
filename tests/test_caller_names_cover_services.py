@@ -48,17 +48,32 @@ def _channel_names() -> set[str]:
     return out
 
 
-@pytest.mark.parametrize("source", [_service_folders, _env_names, _channel_names])
-def test_every_service_is_refused_in_both_spellings(source):
+_SOURCE_LITERAL = re.compile(
+    r'(?:ServiceRef\(name|source_name(?:: str)?|source_service(?:: str)?|HOLDER)\s*=\s*"(orion-[\w.-]+)"')
+
+
+def _source_literals() -> set[str]:
+    """Bus source names written in code: some have no folder (orion-autonomy-verifier)."""
+    out: set[str] = set()
+    for top in ("orion", "services"):
+        for path in (ROOT / top).rglob("*.py"):
+            if not {"tests", "evals", "node_modules"} & set(path.relative_to(ROOT).parts):
+                out |= set(_SOURCE_LITERAL.findall(path.read_text(errors="replace")))
+    return out
+
+
+@pytest.mark.parametrize("source, at_least", [
+    (_service_folders, 50), (_env_names, 50), (_channel_names, 50), (_source_literals, 10)])
+def test_every_service_is_refused_in_both_spellings(source, at_least):
     found = source()
-    assert len(found) > 50, f"{source.__name__} found {len(found)} names: the scan is broken, not the repo small"
+    assert len(found) > at_least, f"{source.__name__} found {len(found)} names: the scan is broken, not the repo small"
     missed = []
     for name in sorted(found):
         stem = names.service_stem(name)
-        for spelling in (stem, f"orion-{stem}", f"orion-{stem}.part"):
+        for spelling in (stem, f"orion-{stem}", f"orion_{stem}", f"orion-{stem}.part"):
             if spelling not in names.DOOR_CALLERS and not names.caller_name_collides(spelling):
                 missed.append(spelling)
-    assert not missed, f"add the service to SERVICE_STEMS in {_spec.origin}: {missed}"
+    assert not missed, f"add it to SERVICE_STEMS (a folder) or OTHER_BUS_STEMS in {_spec.origin}: {missed}"
 
 
 def test_no_stem_outlives_its_folder():

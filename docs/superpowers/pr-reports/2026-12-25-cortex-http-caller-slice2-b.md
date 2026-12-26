@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-The model gateway could not tell which program sent an HTTP call. FCC chat now names itself `fcc`. A caller may not take a real bus holder name such as `orion-mind`.
+The model gateway could not tell which program sent an HTTP call. FCC chat now names itself `fcc`. A caller may not take a real service's name such as `orion-mind`.
 
 ## The broader arc
 
@@ -18,7 +18,7 @@ The gateway did not record which program sent an HTTP model call: issue #4260. C
 
 ## What this changes
 
-FCC and harness chat send `X-Orion-Caller: fcc` on the Anthropic door. The gateway refuses a caller name that matches a real bus or service holder. Heat and physiology reports treat `http:anthropic/fcc` as harness. Live proof after merge and rebuild is UNVERIFIED.
+FCC and harness chat send `X-Orion-Caller: fcc` on the Anthropic door. The gateway refuses a caller name that matches a real service, in any spelling, and logs the refusal. Heat and physiology reports treat `http:anthropic/fcc` as harness. Live proof after merge and rebuild is UNVERIFIED.
 
 ## What this does not do
 
@@ -28,8 +28,10 @@ Names stay free. There is no allowlist. AI Town still omits the header. No secon
 
 - Stable caller name: `fcc`.
 - Spawn env, warm relay, and FCC transport all stamp it.
-- `holder_for` refuses a colliding bus holder with HTTP 400.
-- Reports keep matching bare `http:anthropic` and also match `http:anthropic/fcc`.
+- `holder_for` refuses a service's name with HTTP 400: with or without `orion-`, any case, `_` for `-`, and with a dotted part (`orion-hub.retro_watch`). `fcc` and `ai-town` are the two exceptions.
+- Each refusal logs `passthrough_caller_refused door=... caller=... route=... corr=...`.
+- The list is `services/orion-llm-gateway/app/caller_names.py`. A static gate compares it with `services/`, the `SERVICE_NAME` templates, `orion/bus/channels.yaml` and source names in code on every pull request.
+- Reports keep matching bare `http:anthropic` and also match `http:anthropic/fcc`. The physiology report words the named row `harness turns (fcc)`, so the two rows read apart.
 
 ## Outcome moved
 
@@ -50,13 +52,14 @@ HTTP doors stored `http:openai` or `http:anthropic` unless the client sent `X-Or
 
 - `orion/harness/fcc_motor.py`, `orion/harness/fcc_warm_relay.py`
 - `services/orion-fcc/orion_fcc_messages_transport.py`
-- `services/orion-llm-gateway/app/passthrough_proxy.py` and both doors
+- `services/orion-llm-gateway/app/caller_names.py` (new), `app/passthrough_proxy.py` and both doors
+- `tests/test_caller_names_cover_services.py` (new), `.github/workflows/orion-static-gates.yml`
 - `orion/physiology/heat_archaeology.py`, `services/orion-durable-runs/app/physiology_report.py`
 - tests and READMEs
 
 ## Schema / bus / API changes
 
-- Added: collision refuse on `X-Orion-Caller`
+- Added: collision refuse on `X-Orion-Caller`, with one log line per refusal
 - Removed: none
 - Renamed: none
 - Behavior changed: FCC chat is named `fcc`; colliding names get HTTP 400
@@ -90,7 +93,14 @@ orion/physiology/tests/test_heat_archaeology.py::test_holder_groups
   passed
 
 FCC correlation/caller probe
-  UNVERIFIED on this host (FCC package `api` is not installed). CI job orion-fcc-tests runs it.
+  Not runnable on this host (FCC package `api` is not installed). CI ran it on aeb5f0203b:
+  workflow "orion-fcc transport tests", job transport, run 51865236605: Ran 33 tests, OK.
+  test_streamed_turn_forwards_its_id and test_non_streamed_turn_forwards_its_id assert the name.
+
+After Orion's first review:
+  services/orion-llm-gateway/tests, full folder, and tests/test_caller_names_cover_services.py: passed
+  break-the-code: remove the log line -> both door tests fail; drop one service from the list ->
+  the cover test fails; drop the dotted-part rule or the orion- rule -> both test files fail
 ```
 
 ## Evals run
@@ -114,20 +124,26 @@ Not run. Live holder rows UNVERIFIED. No deploy.
   - Fix: add `http:anthropic/fcc` beside the bare door label.
   - Evidence: `test_holder_groups` and `holder_label('http:anthropic/fcc')`.
 - Finding: FCC hop stamp was untested.
-  - Fix: extend the FCC probe to assert `X-Orion-Caller: fcc`. Host run remains UNVERIFIED.
-  - Evidence: probe updated; host cannot import FCC `api`.
+  - Fix: extend the FCC probe to assert `X-Orion-Caller: fcc`. The host cannot run it; CI did.
+  - Evidence: run 51865236605.
+- Finding (Orion's review and a second code review): organ names were open in their other spelling, with a dotted part, with `_`, and for services missing from the list. Refusals were not logged.
+  - Fix: one stem per service in `caller_names.py`, a static gate over the repo, one log line per refusal.
+  - Evidence: the tests above.
 
 ## Restart required
 
 ```bash
 # After Juniper merges. Not run in this session.
-# Rebuild orion-llm-gateway, orion-harness-governor, orion-fcc.
+# Rebuild orion-llm-gateway, orion-harness-governor, orion-fcc. Any order: today's gateway already stores the name.
+# orion-durable-runs only for the words "harness turns (fcc)"; until then its report prints http:anthropic/fcc.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: live named holders are UNVERIFIED until rebuild. The refuse list is a static set, not a live census. Issue #4260 stays open.
+- Concern: live named holders are UNVERIFIED until rebuild. Issue #4260 stays open.
+- `fcc` is not protected, and names are self-reported. A borrowed `fcc` counts as harness load, as an unnamed call on that door already does. The raw holder stays in both stores.
+- Bare `http:anthropic` still counts as harness. In the 7 days to 2026-12-26, 4,027 of those calls carried no turn id, all on operator test routes (about 4% of the held hours). After the rebuild they are what the bare label mostly holds.
 - Mitigation: keep unnamed door labels; do not invent an AI Town API key.
 
 ## PR link

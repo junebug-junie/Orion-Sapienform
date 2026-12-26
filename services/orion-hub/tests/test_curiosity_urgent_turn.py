@@ -2,7 +2,7 @@
 
 Plan: docs/superpowers/plans/2026-09-28-urgent-curiosity-plan-3-seeded-urgent-runs.md (Task 4).
 `CuriosityTurnRequestV1.urgent` set -> `execute_unified_turn(urgent=True)`, which overrides a
-stance defer/refuse and fails the turn (never defers) when stance is unavailable. Keyed on the
+stance defer, lets a refuse stand, and fails the turn (never defers) when stance is unavailable. Keyed on the
 typed contract field only; nothing branches on the prompt's words.
 """
 from __future__ import annotations

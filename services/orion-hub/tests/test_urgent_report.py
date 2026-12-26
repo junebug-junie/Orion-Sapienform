@@ -132,6 +132,21 @@ def test_failed_report_names_the_reason_and_attaches_the_bundle() -> None:
            "Why is athena at 88C?")
 
 
+def test_a_refused_run_is_reported_as_orions_no_with_the_evidence() -> None:
+    req = compose_urgent_report(_incident(), kind="failed",
+                                reason="deterministic: HarnessTurnDeclined: turn_refused:I do not want to look at this.")
+    _common(req, "failed")
+    assert req.title == "URGENT: Orion said no — athena"
+    assert "failed" not in req.body_text and "HarnessTurnDeclined" not in req.body_text
+    _order(req.body_text, "Orion said no: I do not want to look at this.", '"temp_c_max": 88.0', "Why is athena at 88C?")
+    assert req.context["declined"] is True
+
+
+def test_a_refusal_without_words_says_so() -> None:
+    req = compose_urgent_report(_incident(), kind="failed", reason="turn_refused:refuse")
+    assert "Orion said no, and gave no reason." in req.body_text
+
+
 def test_timeout_report_is_incomplete_with_evidence() -> None:
     req = compose_urgent_report(_incident(), kind="timeout", reason="no result after 1200 s")
     _common(req, "timeout")

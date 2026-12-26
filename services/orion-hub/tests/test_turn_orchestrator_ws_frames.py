@@ -956,11 +956,30 @@ def _ok_harness_run() -> HarnessRunV1:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("original", ["defer", "refuse"])
-async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(original, caplog) -> None:
+async def test_urgent_turn_never_overrides_orions_no() -> None:
+    harness_client_run = AsyncMock(return_value=_ok_harness_run())
+    patches = _hub_client_patches(thought=_thought(disposition="refuse"), harness_run=harness_client_run)
+    with patches[0], patches[1], patches[2]:
+        frames = await execute_unified_turn(
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="hello",
+            emit_observation_fn=lambda **_kwargs: None,
+            urgent=True,
+        )
+
+    assert frames == [
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "stale_broadcast_no_evidence"}
+    ]
+    harness_client_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(caplog) -> None:
     bus = MagicMock()
     harness_client_run = AsyncMock(return_value=_ok_harness_run())
-    patches = _hub_client_patches(thought=_thought(disposition=original), harness_run=harness_client_run)
+    patches = _hub_client_patches(thought=_thought(disposition="defer"), harness_run=harness_client_run)
     with patches[0], patches[1], patches[2], caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
         frames = await execute_unified_turn(
             bus=bus,
@@ -977,12 +996,12 @@ async def test_urgent_turn_overrides_stance_deferral_and_reaches_harness(origina
     assert thought_event.disposition == "proceed"
     assert thought_event.disposition_reasons == [
         "stale_broadcast_no_evidence",
-        f"urgent_override:{original}",
+        "urgent_override:defer",
     ]
     assert any(
         "urgent_stance_override" in r.getMessage()
         and _CORR_ID in r.getMessage()
-        and f"original={original}" in r.getMessage()
+        and "original=defer" in r.getMessage()
         for r in caplog.records
     )
 

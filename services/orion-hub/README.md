@@ -5270,7 +5270,9 @@ Every urgent run ends in a critical Hub + email notice (`scripts/urgent_report.p
 - `final` on `completed`: verdict / operator action / likely cause / cited evidence
   from the run's `:IncidentReport`, then Orion's prose. No usable report shows the
   `no_structured_verdict` flag with the prose and the evidence bundle.
-- `failed` on a terminal `failed` or `cancelled` state (reason = `detail.error`), when
+- `failed` with the title `URGENT: Orion said no` when Orion refused the turn: their words, then the evidence
+  bundle. An urgent run does not override a refuse, and the run is not retried. A wait is still overridden.
+- `failed` on any other terminal `failed` or `cancelled` state (reason = `detail.error`), when
   dispatch raised, on a refusal, or when an unconfirmed run never registered: the reason
   plus the evidence bundle.
 - `no_gpu` when the run has not got past resource wait by

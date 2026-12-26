@@ -293,7 +293,7 @@ The durable graph `curiosity.investigate` is reused; everything below is keyed o
 
 | Step | Urgent behaviour |
 |---|---|
-| Stance | Still runs (the harness request needs the thought). A defer/refuse is overridden to `proceed` and records `urgent_override:<original>` in `disposition_reasons`. Stance unavailable (no thought) is a run failure (`urgent_stance_unavailable`), never a deferral |
+| Stance | Still runs (the harness request needs the thought). A defer is overridden to `proceed` and records `urgent_override:defer` in `disposition_reasons`. A refuse is Orion's no: it ends the run, and the report says so (changed by Juniper, 2026-12-26). Stance unavailable (no thought) is a run failure (`urgent_stance_unavailable`), never a deferral |
 | Prompt | `build_urgent_prompt` (`orion/curiosity/urgent_prompt.py`): assignment header, the question verbatim, evidence bundle (24 000-char cap), checklist (real vs sensor fault → cause → severity → one operator action), its own tool guide, the `:IncidentReport` instruction, the clock, "verdict, cause, action first". No self material, priors, peer briefs, dreams or continuation |
 | Tools | Its own guide, not kickoff's: Hub telemetry URLs via `HUB_CURIOSITY_SANDBOX_HUB_URL` (`/api/cabinet/cooling/latest`, `/api/cabinet/sensors/latest`, `/api/biometrics/preview/snapshot` and `/gpu`), the pool at `http://orion-athena-gpu-pool:8127/v1/pool`, `psql` on `orion_biometrics_summary` and `home_cooling_sample` (after the grant), the own-graph `:IncidentReport` write and read-back. "Look, do not touch": no restarts or switching. The guide names no docker commands; circe facts come from the bundle and the Hub URLs (`node=circe`) |
 | Output | `:IncidentReport{run_id, incident_id, is_real, likely_cause, evidence[], severity, operator_action, confidence}` plus the prose. durable-runs reads it (`read_incident_report`, never raises); newest node wins. Missing, malformed, or empty `evidence` ⇒ `no_structured_verdict`, prose still sent |
@@ -458,7 +458,8 @@ The durable graph `curiosity.investigate` is reused; everything below is keyed o
    athena, ≈ 9/week circe) and fires the AC rule on the real 33.1 W stretch.
 5. zwave test: failed poll never yields a fresh-looking sample; stale ⇒ no watts + `stale=true`.
 5a. Urgent-run tests (**met in Plan 3**, unit tests + `run_urgent_report_eval.py`): a stance
-   defer/refuse is overridden with `urgent_override:<original>` and a missing stance fails the run;
+   defer is overridden with `urgent_override:defer`, a refuse ends the run as Orion's no (since
+   2026-12-26), and a missing stance fails the run;
    urgent prompt contains question + evidence and none of the self-material sections;
    `read_turn_result` maps a valid `:IncidentReport` into the report, and a missing/malformed/
    empty-evidence one into `no_structured_verdict`; failed and cancelled ⇒ `investigation failed`

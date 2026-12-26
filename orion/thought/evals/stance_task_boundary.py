@@ -43,8 +43,8 @@ def assess_response(raw: dict, correlation: str) -> dict:
     )}
 
 
-async def evaluate(args: argparse.Namespace) -> dict:
-    task = args.task_file.read_text(encoding='utf-8')
+async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
+    task = args.task_file.read_text(encoding='utf-8') if task is None else task
     correlation = str(uuid.uuid4())
     anchor = f'hub:turn:{correlation}'
     prompt = prompt_environment().from_string(args.template.read_text(encoding='utf-8')).render(

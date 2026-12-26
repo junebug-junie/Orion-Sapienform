@@ -1,11 +1,12 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 785,
+  "metric_count": 787,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 0,
+    "change_count": 2,
+    "high_severity_count": 2,
     "changes": [
-      "medium added metric://bus_channel/orion-harness-governor/orion:dig:want:touch"
+      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026nsolidation'] -> \u2026nsolidation', 'orion-vision-council'])",
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026 'orion-hub'] -> \u2026 'orion-hub', 'orion-vision-council'])"
     ]
   },
   "definitions": {
@@ -307,7 +308,8 @@
         "orion-dream",
         "orion-durable-runs",
         "orion-hub",
-        "orion-memory-consolidation"
+        "orion-memory-consolidation",
+        "orion-vision-council"
       ],
       "declared_consumers": [
         "orion-cortex-orch"
@@ -1217,7 +1219,8 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-hub"
+        "orion-hub",
+        "orion-vision-council"
       ],
       "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -1489,6 +1492,17 @@
       ],
       "declared_consumers": [
         "orion-harness-governor"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-durable-runs/orion:memory:use_reading": {
+      "schema_id": "MemoryUseReadingV1",
+      "all_producers": [
+        "orion-durable-runs"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -2074,6 +2088,17 @@
         "orion-room-companion"
       ],
       "notes": "kind=result stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-harness-governor/orion:dig:memory_hold": {
+      "schema_id": "MemoryHoldV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-harness-governor/orion:dig:project": {

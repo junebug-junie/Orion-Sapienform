@@ -483,6 +483,9 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name in {"understanding_grade_v1", "mind_expecting_v1"}:
         return 1600, requested, "understanding_budget"
 
+    # Which memories a reply used (orion/living_memory/reading.py): a short list of quotes.
+    if step.verb_name == "memory_use_reading_v1":
+        return 700, requested, "memory_use_reading_budget"
     # Work Prime commissions (orion/exploration/investigation.py, orion/curiosity/replica/review.py): one small JSON object.
     if step.verb_name in {"investigate_thread", "review_finding"}:
         return 1200, requested, "commission_budget"
@@ -1793,7 +1796,7 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
@@ -2461,6 +2464,8 @@ def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional
         return "chat"
     if verb_name in {"town_forecast", "town_add_event"}:
         return "quick_background"
+    if verb_name == "vision_council_interpret":
+        return "metacog_perception"
     if verb_name in FAST_SINGLE_PASS_CHAT_VERBS or verb_name == "introspect_spark":
         return "quick"
     if verb_name == "memory_graph_suggest":
@@ -5265,6 +5270,7 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         # would change the classify logprobs and the topic JSON.
         "memory_turn_classify",
         "topic_foundry_extract",
+        "vision_council_interpret",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
         # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.

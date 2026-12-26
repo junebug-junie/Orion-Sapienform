@@ -311,7 +311,11 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: orion-embodiment's town speech arrives at cortex-exec only as this override. `judge`
 #: (2026-11-12): harness finalize's 5b judge reaches cortex-exec only as ctx["llm_route"]
 #: (orion/harness/finalize.py build_finalize_reflect_context).
-CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge", "understanding_judge"})
+# `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
+# cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
+)
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(

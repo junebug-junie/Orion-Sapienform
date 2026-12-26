@@ -73,6 +73,34 @@ def test_council_uncertainty_wins_and_carries_its_evidence():
     assert any("qwen" in t for t in item.what_was_tried)
 
 
+def test_text_names_the_served_model_or_only_the_route():
+    window = _window(detections=4, counts={"dog": 1})
+    named = build_unresolved(window, _interp(["x"]), council_model="served.gguf", council_route="r")
+    assert "scene interpretation by served.gguf (route r)" in named.what_was_tried
+    unnamed = build_unresolved(window, _interp(["x"]), council_model=None, council_route="r")
+    assert "scene interpretation (route r)" in unnamed.what_was_tried
+
+
+def test_a_window_cites_the_model_that_answered_it(monkeypatch):
+    """Issue #3472: the record named a setting (llama-3-8b) while another model served."""
+    svc = CouncilService()
+    svc.bus = _FakeBus()
+    monkeypatch.setattr(council_main.settings, "COUNCIL_UNRESOLVED_ENABLED", True)
+    outcome = council_main.InterpretationParseOutcome(
+        interpretation=_interp(["x"]), parse_mode="strict", model_used="served.gguf"
+    )
+
+    async def answered(*_a, **_k):
+        return outcome.interpretation, outcome
+
+    monkeypatch.setattr(svc, "_generate_interpretation", answered)
+    window = _window(detections=4, counts={"dog": 1})
+    env = BaseEnvelope(kind="vision.window", source=ServiceRef(name="t"), payload=window.model_dump(mode="json"))
+    asyncio.run(svc._process_window(env))
+    sent = [e for channel, e in svc.bus.published if channel == "orion:vision:unresolved:sql-write"]
+    assert "scene interpretation by served.gguf" in " ".join(sent[0].payload["what_was_tried"])
+
+
 def test_payload_validates_against_registered_schema():
     item = build_unresolved(_window(detections=1, counts={"": 1}), None, council_model="m", council_route="r")
     assert resolve("VisionUnresolvedV1") is VisionUnresolvedV1

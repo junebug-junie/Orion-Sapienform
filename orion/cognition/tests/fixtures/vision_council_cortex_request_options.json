@@ -1,0 +1,22 @@
+{
+  "allow_chat_fallback": false,
+  "caller_messages_verbatim": true,
+  "execution_lane": "background",
+  "gateway_read_timeout_sec": 90,
+  "llm_lane": "chat",
+  "llm_route": "metacog_perception",
+  "max_tokens": 2048,
+  "no_write": true,
+  "purpose": "vision_council_interpret",
+  "return_json": true,
+  "skip_autonomy_context": true,
+  "skip_brain_reply_context": true,
+  "skip_chat_stance_inputs": true,
+  "skip_spark_candidate_publish": true,
+  "skip_unified_beliefs": true,
+  "structured_output_method": "json_object_schema",
+  "structured_output_schema_name": "VisionSceneInterpretationV1",
+  "structured_output_thinking_policy": "disabled_for_artifact",
+  "temperature": 0.1,
+  "timeout_sec": 98
+}

@@ -25,6 +25,15 @@ TRUNCATED = {"content": '{"scene_summary":"a vehicle', "raw": {
 }}
 
 
+def _cortex(gateway: dict) -> dict:
+    return {
+        "ok": bool(gateway.get("content")),
+        "status": "success" if gateway.get("content") else "fail",
+        "final_text": gateway.get("content") or "",
+        "steps": [{"result": {"LLMGatewayService": gateway}}],
+    }
+
+
 class FakeRpcBus:
     def __init__(self) -> None:
         self.codec = OrionCodec()
@@ -33,8 +42,8 @@ class FakeRpcBus:
 
     async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
         self.calls += 1
-        out = BaseEnvelope(kind="llm.chat.result", source=ServiceRef(name="gw"), correlation_id=uuid.uuid4(),
-                           payload=self.reply)
+        out = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orch"), correlation_id=uuid.uuid4(),
+                           payload=_cortex(self.reply))
         return {"data": self.codec.encode(out)}
 
 

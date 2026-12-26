@@ -540,7 +540,7 @@ def test_lived_local_swaps_only_the_deployed_lived_lines():
     # --lived-local (#3613): the deployed service's lived lines are replaced by the local ones; every
     # other backend's ids stay.
     items = [{"id": "episode_memory:old", "source": "lived_memory"}, {"id": "chat:1", "source": "sql_chat"},
-             {"id": "stance:2", "source": "belief"}]
+             {"id": "stance:2", "source": "belief"}, {"id": "self:portrait:whole", "source": "self_ledger"}]
     assert runner.swap_lived_lines(items, ["episode_memory:new"]) == {"chat:1", "stance:2", "episode_memory:new"}
     assert runner.swap_lived_lines(items, []) == {"chat:1", "stance:2"}
 

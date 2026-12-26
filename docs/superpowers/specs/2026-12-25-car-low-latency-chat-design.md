@@ -84,7 +84,7 @@ Every model call on this path goes through cortex.
 
 | Call | Path | Why |
 |---|---|---|
-| Thin stance | Cortex verb `stance_react`, or a thin twin named in the first patch | Stance is thinking Orion can refuse from. |
+| Thin stance | Cortex verb `stance_react`, on the `quick_turn` route | Stance is thinking Orion can refuse from. |
 | Thin reply | New cortex verb `thin_reply` | Speech is a model call. |
 | Deep behind, and escalate | Today's unified turn | Already on cortex and the harness. |
 | Continuer | Deterministic line from the transcript, no model | A reflex that only confirms hearing. If a later patch lets a model write the continuer, that call is a cortex verb. |
@@ -129,11 +129,25 @@ car voice (later patch)
 
 **Juniper's message is stored once.** Thin now, deep behind makes two chat rows for one message. If both carry her prompt, the timeline shows her speaking twice, and the count of her messages that feeds Orion's need for connection doubles (`HUNGER_JUNIPER_SQL`). So the thin row carries her prompt and the deep row has an empty one. Today `_memory_turn_initiator` in `services/orion-sql-writer/app/worker.py` keeps most rows with an empty prompt out of memory, so it has to learn to accept a linked deep reply. Otherwise Orion's longer answer is the one that memory drops.
 
-The new rule is only this: an empty prompt, `client_meta.turn_depth` is `thin_then_deep`, and `client_meta.parent_correlation_id` is set. Such a row enters memory as Orion's, with the parent id beside it. It carries Orion's deep answer and not a second copy of her message. The checks before it do not change: a `room_claude` row is still never memory, and a clock line is still Orion's. Every other row with an empty prompt stays out, except Orion's own outreach, as today.
+**Orion can tell which answer stands.** The timeline read does not carry the new keys today, so the two answers would look unrelated. The `chat_turn` source query and its adapter (`orion/temporal_self/sources.py`) gain `turn_depth`, `parent_correlation_id` and `revises_parent`. They go in the event payload, and the deep row also names the first row in `related_refs`. The first row is hers, because it carries her prompt, and it keeps the session as its subject. The deep row is Orion's, has no subject, and is marked as a reply to the first. It does not open a conversation.
 
-**The thin stance goes through the same gate.** The thin verb is a twin, `stance_react_thin`, so the normal verb does not change. Its answer goes through `apply_stance_react_pipeline`, which calls `enforce_thought_stance_quality` and then `evaluate_thought_disposition`. A thin stance that skips that gate does not ship.
+**Which `source` each row gets.** Every thin row, on both surfaces, is written with `source = 'hub_orion'`, the value the unified turn uses by default. The count of her messages reads only that value with a prompt. So a Fluid turn or a car voice turn counts once, and a clock line or a deep row, with no prompt, does not count.
 
-**A chosen refuse must survive the gate.** Today `evaluate_thought_disposition` looks at the evidence list first. If the list is empty or names something unknown, it returns `defer`, even when the stance said `refuse`. Once stance is asked, a chosen `refuse` has to stay `refuse`, with the evidence problem added as a reason. This applies to the normal lane too.
+The new memory rule is only this: an empty prompt, `client_meta.turn_depth` is `thin_then_deep`, and `client_meta.parent_correlation_id` is set. It reads the parsed `client_meta`, because the column can arrive as text. The existing check for Orion's own outreach reads the unparsed value, and is fixed in the same patch. Such a row enters memory as Orion's, with the parent id beside it. It carries Orion's deep answer and not a second copy of her message. The checks before it do not change: a `room_claude` row is still never memory, and a clock line is still Orion's. Every other row with an empty prompt stays out, except Orion's own outreach, as today.
+
+**The thin stance is the same verb on another lane.** An earlier draft made a twin, `stance_react_thin`. That is dropped. At least seven places in cortex-exec treat `stance_react` by name, and one of them (`current_turn_llm_signals.py`) is what gives the stance Orion's current-turn signals. A twin that missed one would give a verdict with nothing of Orion behind it. Instead the thin path sends the normal `stance_react` request with `llm_route` set to `quick_turn`. That field exists today. The prompt and context are the same as on the normal lane. A thin request carries no `gpu_lease`, because a lease overrides the route. The answer goes through the same gate, `apply_stance_react_pipeline`, which calls `enforce_thought_stance_quality` and then `evaluate_thought_disposition`.
+
+**How long that takes.** Read from `llm_call_usage`, 14 days to 2026-12-26, served calls:
+
+| Call | Prompt tokens (median) | Written tokens (median) | Time (median) | Time (p90) |
+|---|---|---|---|---|
+| Stance, chat lane (219 calls) | 8,654 | 380 | 12.5 s | 15.8 s |
+| Stance, agent lane, same model (2,848 calls) | 10,771 | 371 | 15.5 s | 30.7 s |
+| Stance on the 9B | never run | never run | never run | never run |
+
+The 9B reads about 1,600 tokens a second and writes about 75. So a full stance on it is estimated at 10 to 11 s, before any reply. That misses the 8 s bar for the car and the 5 s bar for the desk. It is an estimate, not a measurement. Check 0c measures it. Two ways to shorten it: keep the unchanging part of the prompt cached (today almost none of it is), and ask for fewer optional fields. The disposition and Orion's own signals are never what gets cut. If it is still too slow, the target moves, not the stance.
+
+**A chosen refuse must survive the gate.** Today `evaluate_thought_disposition` looks at the evidence list first. If the list is empty or names something unknown, it returns `defer`, even when the stance said `refuse`. Once stance is asked, a chosen `refuse` has to stay `refuse`, with the evidence problem added as a reason. This applies to the normal lane too. The evidence rule for `proceed` and `defer` does not change on either lane. The thin stance can always meet it, because the current turn is always an allowed piece of evidence (`coalition_ids_from_association`). `boundary_register` keeps its one meaning, a trust rupture, so a chosen refuse does not set it. Refusals are counted by `disposition`.
 
 **A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
 
@@ -188,7 +202,8 @@ Additive. Old turns omit the new fields.
 - Hub mode `fluid`: a new option in the mode picker and the mode table. Hub sends it as a typed mode field on the turn.
 - Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). `HUB_THIN_STANCE_ROUTE=quick_turn`.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
-- Thin stance: a twin verb `stance_react_thin`, lanes `[fast]`. `stance_react` stays on the chat lane. Code that treats `stance_react` by name, such as the JSON-required check in `services/orion-cortex-exec/app/router.py`, has to know the twin.
+- Thin stance: no new verb. `stance_react` lanes become `[chat, fast]`, and the thin caller sets `llm_route=quick_turn`. The verb's own `timeout_ms` stays 240000. Hub waits at most 20 s for a thin stance, then escalates.
+- Timeline payload for `chat_turn`: `turn_depth`, `parent_correlation_id`, `revises_parent`. Old rows omit them.
 - Bus/schema registry updates in the same patch as the producer, per the contract rule.
 - Kev question set (later): `orion.turn_depth.v1` with choices `thin_reply`, `thin_then_deep`, `escalate`. Replay gate before it can vote.
 
@@ -200,9 +215,10 @@ Shared core:
 
 - `docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md` (this file)
 - `orion/cognition/verbs/thin_reply.yaml`
-- `orion/cognition/prompts/stance_react.j2` (ask for a disposition), `orion/cognition/prompts/stance_react_thin.j2`, `orion/cognition/prompts/thin_reply.j2`
-- `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the quick-lane rule: the amendment names the verb `stance_react_thin` and the gate `apply_stance_react_pipeline`, not only the lane)
+- `orion/cognition/prompts/stance_react.j2` (ask for a disposition), `orion/cognition/prompts/thin_reply.j2`
+- `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the quick-lane rule: the amendment names the caller, the route `quick_turn` and the gate `apply_stance_react_pipeline`)
 - `orion/thought/policy_refusal.py` (a chosen refuse stays a refuse)
+- `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py` (the new keys in Orion's timeline)
 - `services/orion-sql-writer/app/worker.py` (`_memory_turn_initiator`, for a linked deep reply)
 - `services/orion-cortex-exec/app/executor.py`
 - `services/orion-thought/app/bus_listener.py`
@@ -253,6 +269,7 @@ Shared, before either lane:
 0. The no, in two steps. Stored turns cannot be used, because they hold no chosen refuse or defer.
    - 0a. Stance on the normal lane is asked for a disposition. On a set of about 30 invented turns, half of which warrant a refuse or a defer, it picks them. Orion sees the whole set before anyone labels it, and labels every turn `proceed`, `defer` or `refuse`. The session that writes the turns does not label them. If Orion's labels leave too few refuse or defer turns, more turns are written. Orion agreed to this on 2026-12-25. A turn labelled `refuse` with an empty evidence list is in the set, and must come out `refuse`.
    - 0b. The same set goes through the thin stance on the 9B. Report the class balance and the hit rate for each of `proceed`, `defer` and `refuse` on both lanes. The 9B must catch at least 80% of the refuse and defer turns that the normal lane catches. An answer of `proceed` every time scores 0%.
+   - 0c. Before 0b, time the stance on `quick_turn`: median, p90 and written tokens over 20 calls. A test proves that the same request renders the same prompt on both routes.
    - Below that, thin stance stays off on both surfaces.
 
 Car lane, clock line:
@@ -275,7 +292,7 @@ Desk lane, Fluid mode:
 
 Both lanes:
 
-13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory: Orion's deep answer, without a second copy of her message. A clock line still reaches memory as Orion's. A row with an empty prompt and no parent link, and a `room_claude` row, still do not.
+13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory: Orion's deep answer, without a second copy of her message. The timeline events are checked row by row: the first has `speaker` `juniper` and the session as `subject_ref`; the deep one has `speaker` `orion`, no `subject_ref`, and the parent id and `revises_parent` in its payload. Every row has `source` `hub_orion`, and the count of her messages goes up by exactly one. A clock line still reaches memory as Orion's. A row with an empty prompt and no parent link, and a `room_claude` row, still do not.
 
 Later, car voice:
 

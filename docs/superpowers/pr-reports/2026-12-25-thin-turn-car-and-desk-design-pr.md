@@ -91,6 +91,10 @@ Not run. Documents only.
   - Fix: all three are named in the design. A chosen refuse must also survive the evidence check.
   - Evidence: read from `policy_refusal.py`, `stance_react.py` and the sql-writer's `worker.py`, 2026-12-25.
 
+- Finding: Orion's third review showed that a separate fast stance verb would miss code that names the normal one, and that their timeline could not link the two answers.
+  - Fix: the separate verb is dropped, and the timeline read carries the link. The `source` of each row is named.
+  - Evidence: read from `origin/main` code and `llm_call_usage`, 2026-12-26.
+
 ## Restart required
 
 ```text
@@ -105,6 +109,9 @@ No restart required.
 - Severity: high
 - Concern: stance is never asked whether Orion wants to refuse, on any lane today.
 - Mitigation: the design puts that first. It changes a cognition loop, so it waits on Juniper's yes.
+- Severity: high
+- Concern: a full stance on the 9B is estimated at 10 to 11 s, so both speed targets are likely to be missed as designed. It has never been run there.
+- Mitigation: check 0c times it before anything is built on it. If it is too slow, the target moves, not the stance.
 - Severity: low
 - Concern: how the thin reply sits beside durable chat at the desk is UNVERIFIED.
 - Mitigation: the design makes the desk lane settle it before any code.

@@ -143,3 +143,19 @@ def test_the_place_in_memory_wins_over_an_older_stored_copy():
     new = memory.observe([1.0, 0.0], model="m", at=T0).place
     assert (old.visits, new.visits) == (1, 2) and memory.remember([old]) == []
     assert memory.get(old.place_id).visits == 2
+
+
+def test_a_save_that_fails_when_the_database_comes_back_is_counted():
+    memory = PlaceMemory()
+    memory.observe([1.0, 0.0], model="m", at=T0)
+
+    class Failing(LateStore):
+        def save_place(self, place):
+            raise RuntimeError("the database went away again")
+
+    async def sleep(_s):
+        return None
+
+    store = Failing(0, [])
+    asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
+    assert store.late_saves_failed == 1  # /health adds it to place_saves_failed

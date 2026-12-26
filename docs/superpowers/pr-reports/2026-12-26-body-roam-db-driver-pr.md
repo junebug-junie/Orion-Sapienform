@@ -36,7 +36,7 @@ No ticket exists for either fault. I searched the issue list for "psycopg", "SQL
 ## Summary
 
 - Pin `SQLAlchemy==2.0.*` in orion-body-roam, orion-graph-compression and orion-equilibrium-service, and in the shared requirements file for Hub tests.
-- Add a repo-wide check, run in the static gates, for services that install `psycopg2` without `psycopg` and could get SQLAlchemy 2.1. It reads requirements files and the `pip install` lines of workflows.
+- Add a repo-wide check, run in the static gates, for services that install `psycopg2` without `psycopg` and could get SQLAlchemy 2.1. It reads requirements files and what each workflow job installs with `pip install`.
 - Stop the image build of orion-body-roam and orion-graph-compression when SQLAlchemy has no driver for a plain `postgresql://` address.
 - Count failed place saves in `/health`.
 - Add a body-roam test that opens a plain `postgresql://` address with the installed driver.
@@ -79,8 +79,8 @@ Dependency pins of three services, two Dockerfiles, one CI step, tests, and one 
 - `.github/workflows/orion-static-gates.yml`: runs that check on every pull request
 - `services/orion-hub/tests/test_embodiment_panel_routes.py`: one connection per thread
 - `services/orion-body-roam/Dockerfile`, `services/orion-graph-compression/Dockerfile`: the build stops without a driver
-- `services/orion-body-roam/app/planner.py`, `app/main.py`, `README.md`, `tests/test_planner_loop.py`: the failed-save counter
-- `.github/workflows/agency-ask-episodes.yml`, `.github/workflows/self-monitor-tests.yml`: the same loose version on the command line, pinned
+- `services/orion-body-roam/app/planner.py`, `app/place_store.py`, `app/main.py`, `README.md`, `tests/test_planner_loop.py`: the failed-save counter
+- `.github/workflows/agency-ask-episodes.yml`, `.github/workflows/self-monitor-tests.yml`, `.github/workflows/promise-ledger-tests.yml`: the same loose version on the command line, pinned
 
 ## Schema / bus / API changes
 
@@ -99,6 +99,7 @@ The same suite before the fix (SQLAlchemy 2.1.10): 1 failed, 59 passed, 2 skippe
 orion-equilibrium-service tests, clean install (SQLAlchemy 2.0.59): 245 passed
 orion-graph-compression tests, clean install (SQLAlchemy 2.0.59):   53 passed
 Driver check, tests/test_sqlalchemy_driver_pin.py: 4 passed
+Body-roam suite after the follow-up commits (SQLAlchemy 2.0.59, no Postgres): 61 passed, 2 skipped
 Hub panel tests, test_embodiment_panel_routes.py:  59 passed
   old test setup, storing the answer slowed down:  failed 2 of 2 runs with the CI message
   new test setup, slowed down the same way:        passed
@@ -130,6 +131,18 @@ A subagent reviewed the diff by hand. It found nothing blocking and two small ga
   - Fix: the search covers subfolders, and that file is pinned.
   - Evidence: the wider search failed on that file before the pin and passes after it.
 
+A second review, of the changes made after Orion's first questions, found three more small things.
+
+- Finding: the new counter missed a save that fails just as the database comes back.
+  - Fix: those are counted too, and `/health` shows the sum.
+  - Evidence: `test_a_save_that_fails_when_the_database_comes_back_is_counted`.
+- Finding: the check read each install line alone, so a job that installs the two packages in two lines passed it (`promise-ledger-tests.yml`).
+  - Fix: it joins everything a job installs, and that line is pinned.
+  - Evidence: the check failed on that job before the pin and passes after it.
+- Finding: a fully quoted `run:` line crashed the check.
+  - Fix: it reads the workflow as YAML.
+  - Evidence: such a line is in `test_the_rule_reads_a_whole_job`.
+
 ## Restart required
 
 After the merge, with Juniper's yes. A pull on athena's primary checkout is itself a deploy, and it can rebuild other people's merged work too. These are the three services this change needs rebuilt:
@@ -143,7 +156,7 @@ scripts/safe_docker_build.sh orion-equilibrium-service up -d --build
 Then check, on athena:
 
 - `docker exec orion-athena-body-roam pip show sqlalchemy` says 2.0.x, and `curl -s localhost:8134/health` says `"place_store":"up"`.
-- `curl -sf localhost:8271/regions` answers. This reads the database. The `/health` of orion-graph-compression says ok even when its database fails.
+- `curl -s -o /dev/null -w '%{http_code}' localhost:8271/artifacts/none` says 404: the database answered that there is no such row. 503 means no store, 500 means the read failed. The `/health` of orion-graph-compression says ok even when its database fails.
 - `docker logs --since 5m orion-athena-equilibrium` shows new `Published equilibrium snapshot` lines and no `attention_self_model_reader_psycopg2_unavailable`. This service has no health page.
 
 ## Risks / concerns

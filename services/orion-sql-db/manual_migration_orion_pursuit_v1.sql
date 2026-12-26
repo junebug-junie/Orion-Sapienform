@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS orion_pursuit (
     next_because      text,
     wake_at           timestamptz,
     wait_ref          text,
-    due_seen_at       timestamptz,               -- when the loop first saw the choice due. Starving is counted from here (part 2 of the build; nothing sets it before)
+    due_seen_at       timestamptz,               -- when the loop first saw the choice due. Starving is counted from here (part 2 of the build, nothing sets it before)
     turn_no           integer NOT NULL DEFAULT 1 CHECK (turn_no >= 1),
     turns_in_row      integer NOT NULL DEFAULT 0 CHECK (turns_in_row >= 0),
     active_turn_id    text,                      -- the turn that holds it now

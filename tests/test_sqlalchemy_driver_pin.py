@@ -23,17 +23,20 @@ def _may_get_2_1(text: str) -> bool:
         return False
     if {"psycopg", "psycopg-binary"} & reqs.keys():
         return False
-    return not re.search(r"==\s*2\.0\.|<\s*2\.1|~=\s*2\.0\.", reqs["sqlalchemy"])
+    return not re.search(r"==\s*2\.0\.|<\s*2\.1(?:\.0)?(?![\d.])|~=\s*2\.0\.", reqs["sqlalchemy"])
 
 
 def test_the_rule_sees_a_loose_pin():
     assert _may_get_2_1("SQLAlchemy>=2.0,<3\npsycopg2-binary>=2.9,<3\n")
     assert _may_get_2_1("sqlalchemy\npsycopg2-binary\n")
+    assert _may_get_2_1("SQLAlchemy>=2.0,<2.10\npsycopg2-binary\n")
+    assert _may_get_2_1("SQLAlchemy<2.1.5\npsycopg2-binary\n")
+    assert not _may_get_2_1("SQLAlchemy>=2.0,<2.1\npsycopg2-binary\n")
     assert not _may_get_2_1("SQLAlchemy==2.0.*\npsycopg2-binary>=2.9,<3\n")
     assert not _may_get_2_1("SQLAlchemy>=2.0,<3\npsycopg[binary]>=3.2\npsycopg2-binary\n")
 
 
 def test_no_service_with_only_psycopg2_can_get_sqlalchemy_2_1():
-    files = sorted(REPO.glob("services/*/requirements*.txt"))
+    files = sorted(REPO.glob("services/**/requirements*.txt"))
     assert files
     assert [str(f.relative_to(REPO)) for f in files if _may_get_2_1(f.read_text(encoding="utf-8"))] == []

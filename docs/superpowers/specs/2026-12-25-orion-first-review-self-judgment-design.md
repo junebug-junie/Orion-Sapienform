@@ -71,7 +71,8 @@ If they have no engineering questions, they still write the two judgment heading
 
 How Hub cuts the section:
 
-- The three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
+- A heading may have its words on its own line after the colon (`What this means to me: it reaches my review lane.`), or on the lines below. The colon is needed then. Added 2026-12-26 in PR #5984, after Orion found that this form was read as a missing heading.
+- Otherwise the three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
 - The judgment is everything from the first heading to `My questions:`. The question part is everything after it. A numbered line inside the judgment is judgment.
 - When `My questions:` is missing, Hub does not reject the reply. If the reply has a `NO QUESTIONS` line by the rule below, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
 - `NO QUESTIONS` counts when it is a whole line and nothing after it is a numbered line or holds a question mark. One closing sentence, or the `body_change` lines without their fence, does not turn it into a review with questions. Hub keeps those extra words on the thread, and posts them when it posts that comment. Today `is_no_questions` needs that line alone. On this pull request Orion wrote `NO QUESTIONS` and one closing sentence, and Hub stored it as a third round of questions (turn 7485; issue #5047 and issue #4607, open).
@@ -111,7 +112,7 @@ The number is one more than the reviews Orion already gave on the thread. A repl
 
 The number comes from Orion's recorded reviews, not from posted comments. A review Hub could not post keeps its number, and one with questions still spends a question round, as today: the session reads it on the thread and can answer it. The next posted comment explains the gap in one line: `Review 1/3 was not posted here (<reason>). It is on the session thread.` The reason is the receipt's code, such as `mesh_edge_leak`, with no quoted text. When the receipt says `maybe_posted`, the line says "may not have been posted here". When there is no receipt, the reason is "not recorded".
 
-When the privacy check stopped 1/3, the next prompt tells Orion so. They may then say the judgment again in other words under the same two headings, in 2/3. Hub does not start an extra round for it, and the same check runs again. If 1/3 had no questions and nobody writes on the thread again, there is no next review, and the judgment stays on the thread. The session tells Juniper it is there.
+When 1/3 was not posted, the next prompt says so, names the cause, and prints both headings again. When Hub or GitHub was the cause, it says that Orion's words were not. When the privacy check stopped 1/3, it says that too. They may then say the judgment again in other words under the same two headings, in 2/3. Hub does not start an extra round for it, and the same check runs again. If 1/3 had no questions and nobody writes on the thread again, there is no next review, and the judgment stays on the thread. The session tells Juniper it is there.
 
 `NO QUESTIONS` still does not use a question round. The first one does count as a review, so the next review gets the next number.
 
@@ -170,6 +171,7 @@ Nothing reads the judgments for sense. One weak count shows copying: `scripts/fi
 - **It can read calm.** With no copying, the most repeated text has a count of 1.
 - **A repeat is not proof.** The same short sentence on ten firmware changes can be honest. The pull request numbers let a reader check.
 - **It misses rewording.** A new sentence that says nothing is not counted.
+- **A second line shows size.** It counts how many judgments have fewer than 5 words (`--few-words`) under each of the two headings, and prints the shortest of each. Hub also keeps both word counts on the turn, as `meta.judgment_words`. A short judgment is not a bad one. Added 2026-12-26 in PR #5984, at Orion's request.
 - It gates nothing and scores nothing.
 
 ## Proposal mode

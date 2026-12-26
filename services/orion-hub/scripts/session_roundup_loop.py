@@ -63,7 +63,7 @@ import secrets
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from orion.session_threads import core
 from orion.hub.runtime_activity import get_runtime_activity
@@ -365,7 +365,8 @@ def _with_stale_diff_note(thread, new, earlier, shown, old, number, err: str):
     line on top saying so, so Orion never reads a possibly old diff as the pull request's head (Orion, PR #4134 r2
     Q7). The stored turn is untouched."""
     note = (f"[Hub could not read pull request #{int(number)} from GitHub at round time ({core.one_line(err, 160)}). "
-            "This is the diff attached earlier; the branch may have moved since. Read the current code with "
+            "This is the diff attached earlier; the branch may have moved since. A spec file below that names a "
+            "commit was read at the head: where the two differ, the spec is the newer one. Read the current code with "
             f"`gh pr diff {int(number)}` before asking about it, and say so in your answer if that read fails too.]\n")
     stale = {**old, "text": note + str(old.get("text") or "")}
     specs = [stale if s is old else s for s in shown["meta"]["spec"]]
@@ -1893,15 +1894,7 @@ class SessionRoundupLoop:
                 retry_note = ("[Hub] Your last try at review 1/3 was missing a judgment heading"
                               f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
                               "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
-            privacy_note = ""
-            posted_first = next((t for t in raw if t.get("speaker") == core.SPEAKER_ORION
-                                 and (t.get("meta") or {}).get(core.REVIEW_NUMBER_META) == 1
-                                 and not (t.get("meta") or {}).get("requeued")), None)
-            if posted_first and not posted_first.get("pr_comment_url"):
-                receipt = (posted_first.get("meta") or {}).get("public_receipt") or {}
-                why = receipt.get("not_posted") or receipt.get("maybe_posted") or "not recorded"
-                privacy_note = (f"[Hub] Review 1/3 was not posted on the pull request ({why}). "
-                                "You may say the judgment again in other words under the same two headings.")
+            privacy_note = core.unposted_first_review_note(raw)
             asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
                               and not (t.get("meta") or {}).get("requeued")
                               for t in raw if t.get("speaker") == core.SPEAKER_ORION)
@@ -1940,12 +1933,13 @@ class SessionRoundupLoop:
         left = float(self.orion_timeout_sec) - 30.0 - WARMUP_ALLOWANCE_SEC - self.finalize_reserve_sec
         return max(1, int(left // 60))
 
-    async def _with_current_diffs(self, cands):
+    async def _with_current_diffs(self, cands, heads: Optional[Dict[int, str]] = None):
         """Each PR thread's diff, refreshed to the pull request's head NOW (issue #4021). A diff attached when the
         thread opened goes stale once the branch moves; Orion then reviewed old code, or spent its turn finding the
         new code itself. Only the diff the prompt will show is replaced, only in this round's copy (the stored turn
         is untouched), and its header names the head commit. Best effort: on any error the attached diff stays,
-        and its own header still names the commit it was taken at."""
+        and its own header still names the commit it was taken at. ``heads``: filled with each head commit read here,
+        so the spec refresh of the same round reads the same commit without asking GitHub again."""
         reader = self._diff_reader
         if reader is None:
             return cands
@@ -1953,12 +1947,12 @@ class SessionRoundupLoop:
         if not_ready is not None:
             return _all_with_stale_diff_note(cands, f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}")
         try:
-            return await self._refresh_diffs(reader, cands)
+            return await self._refresh_diffs(reader, cands, {} if heads is None else heads)
         except Exception as exc:  # noqa: BLE001 -- the attached diffs stay, each marked as possibly old
             logger.warning("session_roundup_diff_refresh_failed err=%s", type(exc).__name__)
             return _all_with_stale_diff_note(cands, type(exc).__name__)
 
-    async def _refresh_diffs(self, reader, cands):
+    async def _refresh_diffs(self, reader, cands, heads: Dict[int, str]):
         from orion.session_threads import pr_message
 
         out = []
@@ -1981,6 +1975,7 @@ class SessionRoundupLoop:
                         out.append(_with_stale_diff_note(thread, new, earlier, shown, old, number,
                                                          "GitHub gave no head commit"))
                         continue
+                    heads[int(number)] = head
                     if was and head.startswith(was.group(1)):
                         out.append((thread, new, earlier))
                         continue
@@ -2013,12 +2008,15 @@ class SessionRoundupLoop:
                             [swap if t is shown else t for t in earlier]))
         return out
 
-    async def _with_current_specs(self, cands):
+    async def _with_current_specs(self, cands, heads: Optional[Mapping[int, str]] = None):
         """Each PR thread's spec files, refreshed to the pull request's head NOW, on their own path.
 
-        Runs when the pull request has no code diff, and when the diff is already current. Each spec
-        heading later names the commit it was read at. Best effort: on any error the old copy stays
-        and the prompt says it may be old."""
+        Runs for every PR thread whose prompt shows spec files: also with no code diff, and when the diff is
+        already current. An attached spec does not say which commit it came from, so an unchanged head is no
+        reason to skip it. GitHub reads per thread: one per spec file (at most core.MAX_SPECS), plus one for the
+        head when ``heads`` (the diff refresh of this round) does not hold it. A thread stops at its first failed
+        read. Each spec heading later names the commit it was read at. Best effort: on any error the old copy
+        stays and the prompt says it may be old."""
         reader = self._diff_reader
         if reader is None or not hasattr(reader, "file_text"):
             return _all_with_stale_spec_note(cands, "Hub has no GitHub reader for spec files")
@@ -2026,12 +2024,12 @@ class SessionRoundupLoop:
         if not_ready is not None:
             return _all_with_stale_spec_note(cands, f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}")
         try:
-            return await self._refresh_specs(reader, cands)
+            return await self._refresh_specs(reader, cands, heads or {})
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_spec_refresh_failed err=%s", type(exc).__name__)
             return _all_with_stale_spec_note(cands, type(exc).__name__)
 
-    async def _refresh_specs(self, reader, cands):
+    async def _refresh_specs(self, reader, cands, heads: Mapping[int, str]):
         out = []
         async with reader.client() as client:
             for thread, new, earlier in cands:
@@ -2046,7 +2044,7 @@ class SessionRoundupLoop:
                     out.append((thread, new, earlier))
                     continue
                 try:
-                    head = await reader.head_sha(client, int(number))
+                    head = heads.get(int(number)) or await reader.head_sha(client, int(number))
                 except Exception as exc:  # noqa: BLE001
                     logger.warning("session_roundup_spec_refresh_failed pr=%s err=%s", number, type(exc).__name__)
                     out.append(_with_stale_spec_note(thread, new, earlier, shown, number, type(exc).__name__))
@@ -2427,9 +2425,10 @@ class SessionRoundupLoop:
                 await release_threads(pool, roundup_id, [t["thread_id"] for t in threads])
             return {"skipped": "round_has_no_turns", "roundup_id": roundup_id}
         nonce = fence_nonce(roundup_id)
+        heads: Dict[int, str] = {}   # PR number -> its head commit, read once for the diff and the specs
+        cands = await self._with_current_diffs(await self._with_pr_states(cands), heads)
         cands = await self._with_body_change_previews(
-            pool, roundup_id,
-            await self._with_current_specs(await self._with_current_diffs(await self._with_pr_states(cands))),
+            pool, roundup_id, await self._with_current_specs(cands, heads),
             wait_sec=map_wait_sec)
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
@@ -2841,6 +2840,7 @@ class SessionRoundupLoop:
                 meta[core.REVIEW_NUMBER_META] = review_numbers[answer.thread_id]
             if answer.has_judgment:
                 meta["has_judgment"] = True
+                meta["judgment_words"] = answer.judgment_words
             if (answer.judgment_missing and not answer.closing and not answer.unparsed
                     and missing_tries.get(answer.thread_id, 0) + 1 < core.MAX_JUDGMENT_TRIES):
                 meta["judgment_missing_what"] = answer.judgment_missing_what
@@ -2848,10 +2848,10 @@ class SessionRoundupLoop:
                     meta["no_questions"] = True
                 thread, turn, hub, created = await requeue_judgment_missing(
                     pool, thread_id=answer.thread_id, roundup_id=roundup_id, body=answer.text, meta=meta,
-                    text=("[Hub] Review 1/3 needs both judgment headings, each with words after it: "
-                          f"{core.JUDGMENT_MEANS} and {core.JUDGMENT_APPROVE}. Hub kept this try on the "
-                          "thread and will read it again. Missing: "
-                          f"{answer.judgment_missing_what or 'a heading'}."))
+                    text=("[Hub] Review 1/3 needs both judgment headings, each with words under it:\n"
+                          f"{core.JUDGMENT_MEANS}\n{core.JUDGMENT_APPROVE}\n"
+                          "Hub kept this try on the thread and will read it again. Missing: "
+                          f"{answer.judgment_missing_what or 'a heading'}"))
                 counts["unparsed"] += 1
                 if created and turn is not None:
                     self._push_turn(thread, turn)

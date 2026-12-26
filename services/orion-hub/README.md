@@ -603,6 +603,10 @@ Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_mi
 - **Current diff.** At round time Hub reads each PR thread's head commit from GitHub. When the attached diff
   is from an older commit, the round's prompt shows the diff at the current head instead (labelled
   `current head <sha>, refreshed by Hub at round time`); the stored turn is untouched (#4021).
+- **Current spec files.** The same round reads each attached spec file at that same commit (one GitHub read per
+  file, at most 5 per thread), and the prompt names the commit. A file it cannot read stays, marked as possibly old.
+- **How long were the judgments?** `python3 scripts/first_review_repeats.py` counts copied and very short review
+  1/3 judgments of the last 7 days. It gates nothing. The word counts are also in `meta.judgment_words`.
 - **Nothing lost (recon).** Once an hour Hub runs `core.recon` over 14 days of threads: every session message
   must have an Orion answer after it, be younger than 6 h, or sit on a `failed` thread with its reason recorded.
   Otherwise it is OVERDUE (WARNING `session_roundup_recon alert=True`); a thread `reading` past the run deadline

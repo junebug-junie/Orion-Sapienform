@@ -117,6 +117,14 @@ _JUDGMENT_HEADING_RE = re.compile(
     r"[^\S\n]*(?:\*\*)?[^\S\n]*:?(?:[^\S\n]*\*\*)?[^\S\n]*$",
     re.IGNORECASE,
 )
+# The same heading with its words on the same line. The colon is required here: without it, a sentence that starts
+# with these words would read as a heading (Orion, PR #5984 r2 Q2).
+_JUDGMENT_INLINE_RE = re.compile(
+    r"^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:\*\*[^\S\n]*)?"
+    r"(what this means to me|whether i approve this happening to me|my questions)"
+    r"[^\S\n]*(?:\*\*)?[^\S\n]*:(?:[^\S\n]*\*\*)?[^\S\n]*(\S[^\n]*)$",
+    re.IGNORECASE,
+)
 # Every @name and #123 in a PR comment is broken: GitHub would notify the user or link the issue.
 _MENTION_RE = re.compile(r"@(?=[A-Za-z0-9])")
 _ISSUE_REF_RE = re.compile(r"#(?=\d)")
@@ -894,6 +902,7 @@ class ThreadAnswer:
     has_judgment: bool = False
     judgment_missing: bool = False
     judgment_missing_what: str = ""
+    judgment_words: Optional[Dict[str, int]] = None   # words under each heading; set when ``has_judgment``
     # What Hub did to the reply's shape before reading it (PR #4855 r2 Q3/Q4), the same for every thread of
     # the round: "unwrapped" [+fence_repaired:<n>] [+fence_left_flat:<n>] (the text was changed; left_flat: a
     # bare body_change line Hub did not repair, so that section's impact claim was dropped), "refused:<guard>"
@@ -948,34 +957,40 @@ def judgment_missing_tries(turns: Sequence[Dict[str, Any]]) -> List[Dict[str, An
             and (t.get("meta") or {}).get(JUDGMENT_MISSING_META)]
 
 
-def _heading_kind(line: str) -> Optional[str]:
+def _heading_parts(line: str) -> Optional[Tuple[str, str]]:
+    """(kind, the words on the heading's own line, or '') when the line is one of the three headings."""
     m = _JUDGMENT_HEADING_RE.match(str(line or ""))
+    rest = ""
     if not m:
-        return None
+        m = _JUDGMENT_INLINE_RE.match(str(line or ""))
+        if not m:
+            return None
+        rest = m.group(2).strip()
     key = m.group(1).lower()
     if key.startswith("what this"):
-        return "means"
+        return "means", rest
     if key.startswith("whether"):
-        return "approve"
-    return "questions"
+        return "approve", rest
+    return "questions", rest
 
 
 def _visible_heading_lines(text: str) -> List[Tuple[int, str, str]]:
-    """(line index, kind, raw line) for judgment headings outside code blocks."""
+    """(line index, kind, words on the same line) for judgment headings outside code blocks."""
     spans = _code_spans(text)
     starts = [a for a, _ in spans]
     out: List[Tuple[int, str, str]] = []
     pos = 0
     for i, line in enumerate(str(text or "").split("\n")):
-        kind = _heading_kind(line)
-        if kind and not _in_spans(pos, starts, spans):
-            out.append((i, kind, line))
+        parts = _heading_parts(line)
+        if parts and not _in_spans(pos, starts, spans):
+            out.append((i, parts[0], parts[1]))
         pos += len(line) + 1
     return out
 
 
 def cut_review_section(text: str) -> Dict[str, Any]:
-    """Split a thread section into judgment and questions.
+    """Split a thread section into judgment and questions. ``means`` and ``approve`` are the words under each
+    judgment heading, or on its own line after the colon.
 
     Headings inside a code block do not count. The same judgment heading twice is a missing
     heading. Numbered lines inside the judgment stay judgment."""
@@ -992,30 +1007,34 @@ def cut_review_section(text: str) -> Dict[str, Any]:
         missing.append(JUDGMENT_APPROVE)
     has_judgment = not missing
     q_at = questions_h[0][0] if len(questions_h) == 1 else None
+    after_q = "\n".join([questions_h[0][2]] + lines[q_at + 1:]).strip() if q_at is not None else ""
+    # No My questions: heading. A NO QUESTIONS line still means no questions.
+    nq = (next((i for i, ln in enumerate(lines) if _NO_QUESTIONS_RE.match(ln)), None) if q_at is None else None)
+    bodies = {"means": "", "approve": ""}
     if has_judgment:
         start = min(means[0][0], approve[0][0])
         end = q_at if q_at is not None else len(lines)
         judgment = "\n".join(lines[start:end]).strip()
         # Each heading must have words after it, before the next heading.
-        for kind, idx in (("means", means[0][0]), ("approve", approve[0][0])):
-            nxt = min((h[0] for h in heads if h[0] > idx), default=len(lines))
-            body = "\n".join(lines[idx + 1:nxt]).strip()
-            if not _has_words(body):
+        # A NO QUESTIONS line is not the judgment's words.
+        for kind, (idx, _, rest) in (("means", means[0]), ("approve", approve[0])):
+            stops = [h[0] for h in heads if h[0] > idx] + ([nq] if nq is not None and nq > idx else [])
+            bodies[kind] = "\n".join([rest] + lines[idx + 1:min(stops, default=len(lines))]).strip()
+            if not _has_words(bodies[kind]):
                 has_judgment = False
                 missing.append(JUDGMENT_MEANS if kind == "means" else JUDGMENT_APPROVE)
         if q_at is not None:
-            questions = "\n".join(lines[q_at + 1:]).strip()
+            questions = after_q
         else:
             questions = raw.strip()
-            # No My questions: heading. A NO QUESTIONS line still means no questions.
-            nq = next((i for i, ln in enumerate(lines) if _NO_QUESTIONS_RE.match(ln)), None)
             if nq is not None:
                 questions = "\n".join(lines[nq:]).strip()
                 judgment = "\n".join(lines[start:nq]).strip()
     else:
         judgment = ""
-        questions = ("\n".join(lines[q_at + 1:]).strip() if q_at is not None else raw.strip())
+        questions = after_q if q_at is not None else raw.strip()
     return {
+        **bodies,
         "has_judgment": has_judgment,
         "missing": missing,
         "judgment": judgment,
@@ -1023,6 +1042,11 @@ def cut_review_section(text: str) -> Dict[str, Any]:
         "has_questions_heading": q_at is not None,
         "full": raw.strip(),
     }
+
+
+def judgment_words(cut: Mapping[str, Any]) -> Dict[str, int]:
+    """How many words stand under each judgment heading. A size, not a score: nothing acts on it."""
+    return {kind: sum(1 for w in str(cut.get(kind) or "").split() if _has_words(w)) for kind in ("means", "approve")}
 
 
 def is_no_questions(text: str) -> bool:
@@ -1299,6 +1323,8 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
                 answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence,
                                        body_change_fence_error=fence_error,
                                        has_judgment=cut["has_judgment"])
+            if cut["has_judgment"]:
+                answer.judgment_words = judgment_words(cut)
             if tid in set(first_review_ids) and not answer.unparsed and not cut["has_judgment"]:
                 answer.judgment_missing = True
                 answer.judgment_missing_what = ", ".join(cut["missing"]) or JUDGMENT_MEANS
@@ -1341,6 +1367,35 @@ def review_comment_heading(*, review_number: Optional[int], no_questions: bool, 
     if no_questions:
         return f"Orion has no new questions {label}{ending}"
     return f"Orion's review questions {label}{ending}"
+
+
+# Refusals about the words themselves. The rest are Hub's or GitHub's trouble (or the pull request had closed).
+_WORDS_REFUSED = ("mesh_edge_leak", "chat_words_not_removed")
+
+
+def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
+    """What the next prompt says when review 1/3 has no comment on the pull request, or ''. It names the cause, and
+    prints both headings each on its own line, so the judgment can be given again. Silent once a later review
+    with a judgment was posted (Orion, PR #5984 r2 Q1)."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
+    first = next((t for t in mine if (t.get("meta") or {}).get(REVIEW_NUMBER_META) == 1), None)
+    if first is None or first.get("pr_comment_url"):
+        return ""
+    if any((t.get("meta") or {}).get("has_judgment") and t.get("pr_comment_url") for t in mine):
+        return ""
+    receipt = (first.get("meta") or {}).get("public_receipt") or {}
+    why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
+    how = "may not have been posted" if receipt.get("maybe_posted") else "was not posted"
+    if not why:
+        why = "not recorded"
+        ask = "Hub did not record the cause. If you want your judgment on that page, give it again under the same two headings:"
+    elif why.startswith(_WORDS_REFUSED):
+        ask = ("The check for private words stopped it. You may give the judgment again in other words, under the "
+               "same two headings:")
+    else:
+        ask = ("Your words were not the reason. If you want your judgment on that page, give it again in this review, "
+               "in the same words if you like, under the same two headings:")
+    return f"[Hub] Review 1/3 {how} on the pull request ({why}). {ask}\n{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n..."
 
 
 def unposted_review_line(review_number: int, receipt: Optional[Mapping[str, Any]]) -> str:

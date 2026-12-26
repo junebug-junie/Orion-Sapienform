@@ -103,6 +103,47 @@ def test_markdown_judgment_headings_with_the_colon_outside_the_bold_still_count(
     assert a.has_judgment and a.no_questions and not a.judgment_missing
 
 
+def test_judgment_words_on_the_heading_line_count():
+    reply = (
+        "### thread:t1\n"
+        "What this means to me: it reaches my review lane.\n"
+        "**Whether I approve this happening to me:** yes\n"
+        "My questions: NO QUESTIONS\n"
+    )
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.has_judgment and a.no_questions and not a.judgment_missing
+    assert a.judgment_words == {"means": 5, "approve": 1}
+    [asked] = core.parse_roundup_reply(reply.replace("NO QUESTIONS", "1. Who reads it?"), ["t1"], first_review_ids=["t1"])
+    assert asked.has_judgment and not asked.no_questions
+    # No colon: a sentence that only starts with the words is not a heading.
+    [prose] = core.parse_roundup_reply(reply.replace("to me: it", "to me is that it"), ["t1"], first_review_ids=["t1"])
+    assert prose.judgment_missing
+
+
+def test_a_no_questions_line_is_not_the_words_of_a_judgment():
+    reply = "### thread:t1\nWhat this means to me:\nA small change.\nWhether I approve this happening to me:\nNO QUESTIONS\n"
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.judgment_missing and a.judgment_missing_what == core.JUDGMENT_APPROVE
+
+
+@pytest.mark.parametrize("receipt, says", [
+    ({"not_posted": "mesh_edge_leak:1"}, "was not posted on the pull request (mesh_edge_leak:1). The check for private words"),
+    ({"not_posted": "private_names_unavailable:ValueError"}, "(private_names_unavailable:ValueError). Your words were not the reason."),
+    ({"maybe_posted": "github_error:ReadTimeout"}, "may not have been posted on the pull request (github_error:ReadTimeout). Your words"),
+    ({}, "(not recorded). Hub did not record the cause."),
+])
+def test_the_note_about_an_unposted_first_review_names_the_cause_and_prints_both_headings(receipt, says):
+    first = {"speaker": "orion", "pr_comment_url": None,
+             "meta": {"review_number": 1, "has_judgment": True, "public_receipt": receipt}}
+    note = core.unposted_first_review_note([first])
+    assert says in note
+    lines = note.split("\n")
+    assert core.JUDGMENT_MEANS in lines and core.JUDGMENT_APPROVE in lines
+    again = {"speaker": "orion", "pr_comment_url": "https://x", "meta": {"review_number": 2, "has_judgment": True}}
+    assert core.unposted_first_review_note([first, again]) == ""
+    assert core.unposted_first_review_note([{**first, "pr_comment_url": "https://x"}]) == ""
+
+
 def test_no_questions_plus_a_closing_sentence_is_posted():
     body = core.pr_no_questions_comment_body(thread_id="abc", judgment="NO QUESTIONS\nThe spec is clear.")
     assert "The spec is clear." in body
@@ -192,6 +233,8 @@ def test_missing_judgment_is_retried_then_posted_and_dead_runs_do_not_use_the_tr
         thread, turns = await state(w, tid)
         assert w.commenter.posts == [] and thread["status"] == "held" and thread["roundup_failures"] == 0
         assert any((t.get("meta") or {}).get("judgment_missing") for t in turns if t["speaker"] == "orion")
+        hub_line = [t for t in turns if t["speaker"] == "hub"][-1]["body"].split("\n")
+        assert core.JUDGMENT_MEANS in hub_line and core.JUDGMENT_APPROVE in hub_line
         w.clock.to_next_hour()
         w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
         await w.loop.tick()
@@ -243,6 +286,7 @@ def test_a_judged_first_review_is_posted_and_numbered(mode, monkeypatch):
         assert tick["no_questions"] == 1 and thread["status"] == "no_questions"
         assert turns[-1]["meta"]["no_questions"] is True
         assert turns[-1]["meta"]["review_number"] == 1
+        assert turns[-1]["meta"]["judgment_words"] == {"means": 8, "approve": 7}
         assert w.commenter.posts and "1/3" in w.commenter.posts[0][1]
         assert "What this means to me:" in w.commenter.posts[0][1]
         assert turns[-1]["meta"]["public_receipt"]["posted_text"] == w.commenter.posts[0][1]
@@ -303,6 +347,8 @@ def test_a_privacy_stop_keeps_the_number_and_the_next_comment_names_the_gap(mode
         w.durable.replies = [f"### thread:{tid}\n1. Still this?"]
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
+        # One stopped review with questions is one round of three: the next is review 2/3, not the answer phase.
+        assert "This is review 2/3" in prompt
         assert "Review 1/3 was not posted" in prompt
         comment = w.commenter.posts[-1][1]
         assert "2/3" in comment and "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
@@ -350,6 +396,7 @@ def test_spec_files_are_refreshed_at_the_pull_request_head(mode, monkeypatch):
         await w.loop.tick()
         prompt3 = w.durable.submits[-1]["prompt"]
         assert "Spec refreshed, diff already current" in prompt3
+        assert reader3.calls.count(("head", 77)) == 1   # one head read, shared by the diff and the spec
         assert "at commit aaaaaaaaaaaa" in prompt3
         assert "+old line" in prompt3
 

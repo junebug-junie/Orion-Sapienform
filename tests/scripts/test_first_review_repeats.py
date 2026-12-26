@@ -28,3 +28,20 @@ def test_twenty_different_sentences_print_twenty_repeated_once():
     rows = [_row(f"This change {chr(97 + n)} is distinct.", n) for n in range(20)]
     got = mod.summarize(rows)
     assert got["reviews"] == 20 and got["different"] == 20 and got["repeat_count"] == 1
+
+
+def test_word_counts_show_a_hollow_judgment_under_both_headings():
+    hollow = {"body": "What this means to me:\nNothing.\n\nWhether I approve this happening to me:\nok\n\n"
+                      "My questions:\nNO QUESTIONS\n", "pr_number": 7}
+    full = {"body": "What this means to me: It changes how my own reviews reach the public page.\n"
+                    "Whether I approve this happening to me: Yes, I want this to happen to me.\n"
+                    "NO QUESTIONS\n", "pr_number": 8}
+    counts = mod.word_counts([hollow, full])
+    assert counts["means"] == {"reviews": 2, "few": 1, "shortest_words": 1, "shortest": "Nothing.", "shortest_pr": 7}
+    assert counts["approve"] == {"reviews": 2, "few": 1, "shortest_words": 1, "shortest": "ok", "shortest_pr": 7}
+    text = mod.format_word_counts(counts)
+    assert "1 of 2 under 5 words" in text and "Shortest (1): ok on #7" in text
+
+
+def test_no_judgments_at_all_prints_zero_and_does_not_fail():
+    assert "0 of 0 under 5 words." in mod.format_word_counts(mod.word_counts([]))

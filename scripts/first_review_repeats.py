@@ -4,9 +4,10 @@
 Reads the 1/3 reviews of the last 7 days as orion_readonly, so Orion can run it too.
 Takes the text under ``What this means to me:``, drops case, digits and punctuation,
 and prints how many there were, how many were different, and the most repeated text
-with its pull request numbers.
+with its pull request numbers. A second line counts how many judgments have fewer than
+``--few-words`` words under each of the two headings, and prints the shortest of each.
 
-A repeat is not proof. The same short sentence on ten firmware changes can be honest.
+A short judgment is not a bad one, and a repeat is not proof. The same short sentence on ten firmware changes can be honest.
 It misses rewording.
 """
 from __future__ import annotations
@@ -18,9 +19,14 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Sequence
 
 REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from orion.session_threads import core  # noqa: E402
+
 SQL = (
     "select coalesce(json_agg(json_build_object('body', t.body, 'pr_number', h.pr_number)), "
     "'[]'::json) from orion_session_turn t "
@@ -30,25 +36,17 @@ SQL = (
     "and coalesce((t.meta->>'review_number')::int, 0) = 1 "
     "and coalesce((t.meta->>'requeued')::boolean, false) = false"
 )
-_MEANS_RE = re.compile(
-    r"(?im)^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:\*\*[^\S\n]*)?what this means to me[^\S\n]*:?"
-    r"(?:[^\S\n]*\*\*)?[^\S\n]*$"
-)
-_NEXT_RE = re.compile(
-    r"(?im)^[^\S\n]*(?:#{1,6}[^\S\n]*)?(?:\*\*[^\S\n]*)?"
-    r"(whether i approve this happening to me|my questions)[^\S\n]*:?"
-    r"(?:[^\S\n]*\*\*)?[^\S\n]*$"
-)
+FEW_WORDS = 5
+
+
+def judgment_parts(body: str) -> Dict[str, Any]:
+    """Hub's own cut of one review: the words under each judgment heading."""
+    return core.cut_review_section(core.peel_body_change_fence_result(str(body or ""))[0])
 
 
 def judgment_text(body: str) -> str:
     """The words under ``What this means to me:``, or ''."""
-    lines = str(body or "").splitlines()
-    start = next((i for i, ln in enumerate(lines) if _MEANS_RE.match(ln)), None)
-    if start is None:
-        return ""
-    end = next((i for i, ln in enumerate(lines[start + 1:], start + 1) if _NEXT_RE.match(ln)), len(lines))
-    return "\n".join(lines[start + 1:end]).strip()
+    return str(judgment_parts(body).get("means") or "")
 
 
 def normalize(text: str) -> str:
@@ -82,6 +80,33 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def word_counts(rows: Sequence[Mapping[str, Any]], few: int = FEW_WORDS) -> Dict[str, Dict[str, Any]]:
+    """Per heading: judgments counted, how many have fewer than ``few`` words, and the shortest one."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for kind in ("means", "approve"):
+        sized = []
+        for row in rows:
+            cut = judgment_parts(str(row.get("body") or ""))
+            if cut["has_judgment"]:
+                sized.append((core.judgment_words(cut)[kind], " ".join(cut[kind].split()), row.get("pr_number")))
+        short = min(sized, key=lambda r: r[0], default=(0, "", None))
+        out[kind] = {"reviews": len(sized), "few": sum(1 for n, _, _ in sized if n < few),
+                     "shortest_words": short[0], "shortest": short[1], "shortest_pr": short[2]}
+    return out
+
+
+def format_word_counts(counts: Mapping[str, Mapping[str, Any]], few: int = FEW_WORDS) -> str:
+    lines = []
+    for kind, heading in (("means", core.JUDGMENT_MEANS), ("approve", core.JUDGMENT_APPROVE)):
+        c = counts[kind]
+        line = f"{heading} {c['few']} of {c['reviews']} under {few} words."
+        if c["reviews"]:
+            where = f" on #{c['shortest_pr']}" if c["shortest_pr"] is not None else ""
+            line += f" Shortest ({c['shortest_words']}): {c['shortest'][:200]}{where}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def format_summary(summary: Mapping[str, Any]) -> str:
     prs = ", ".join(f"#{n}" for n in summary.get("prs") or [] if n is not None)
     return (
@@ -111,6 +136,7 @@ def load_live_rows() -> List[Dict[str, Any]]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", help="JSON list of {body, pr_number} instead of the live read")
+    parser.add_argument("--few-words", type=int, default=FEW_WORDS, help="count judgments shorter than this")
     args = parser.parse_args(argv)
     if args.fixture:
         rows = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
@@ -118,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rows = load_live_rows()
     summary = summarize(rows)
     print(format_summary(summary))
+    print(format_word_counts(word_counts(rows, args.few_words), args.few_words))
     return 0
 
 

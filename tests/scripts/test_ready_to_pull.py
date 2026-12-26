@@ -829,6 +829,9 @@ def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
     assert r.returncode == 0 and r.stdout.startswith("READY to finish the last deploy") and finish in r.stdout
     assert finish in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
     assert finish in world.hook("Stop")[1]["reason"] and (world.state / "ready_to_pull/claim.json").exists()
+    (world.state / "ready_to_pull/claim.json").unlink()
+    rc, said = _wait(world, "s1", head)                                   # nothing blocks them any more, and still nobody started them
+    assert rc == 2 and finish in said
     # Started: silence, and the job is over.
     state("")
     assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None

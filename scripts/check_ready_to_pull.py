@@ -772,7 +772,7 @@ def text(v: dict) -> str:
     if v.get("left_over"):
         out.append(left_text(v["left_over"]))
     if v["pull_does"]:
-        out += ["The pull does these by itself:", *[f"  {p}" for p in v["pull_does"]]]
+        out += ["That run does these by itself:" if behind else "The pull does these by itself:", *[f"  {p}" for p in v["pull_does"]]]
     out += [f"Note: {n}" for n in v["notes"]]
     return "\n".join(out)
 

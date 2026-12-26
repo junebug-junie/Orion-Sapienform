@@ -28,6 +28,8 @@ def routes(monkeypatch):
     # The other spelling, and a dotted part of an organ (both live pool holders).
     "mind", "orion-notify", "orion-hub.retro_commentary", "orion-hub.retro_watch", "orion-fcc", "LLMGateway",
     "orion_mind", "orion.mind", "cortex_exec", "orion", "orion-autonomy-verifier", "orion-grammar",
+    # The two door callers in another spelling: stored as sent, they would miss the exact-match report maps.
+    "FCC", "Fcc", "AI-Town", "ai_town",
 ])
 def test_holder_for_refuses_a_bus_holder_name(routes, name):
     req = _Req({passthrough_proxy.CALLER_HEADER: name})

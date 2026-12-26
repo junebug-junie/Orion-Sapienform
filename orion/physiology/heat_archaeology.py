@@ -104,12 +104,14 @@ CAVEATS = (
 )
 
 # Exact keys. Keep the bare door label for unnamed calls. FCC chat now sends
-# X-Orion-Caller: fcc, so http:anthropic/fcc is the same harness group. Any other named caller
+# X-Orion-Caller: fcc, so http:anthropic/fcc is the same harness group. http:openai/ai-town is here
+# before AI Town sends its name (issue #4616), so its group does not split that day. Any other named caller
 # (http:openai/expecting-replay) misses this map on purpose and is its own group, one per spelling.
 HOLDER_LABELS = {
     "http:anthropic": "harness",
     "http:anthropic/fcc": "harness",
     "http:openai": "ai-town",
+    "http:openai/ai-town": "ai-town",
 }
 RESERVATION_PREFIX = "durable-runs:"
 

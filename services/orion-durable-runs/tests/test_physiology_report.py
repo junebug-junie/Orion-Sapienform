@@ -888,6 +888,7 @@ def test_hosts_holder_read_failure_keeps_the_machines():
 def test_named_http_callers_stay_visible_in_the_words():
     assert pr.holder_label("http:anthropic") == "harness turns"
     assert pr.holder_label("http:anthropic/fcc") == "harness turns (fcc)"
+    assert pr.holder_label("http:openai/ai-town") == "AI Town (ai-town)"
     assert pr.holder_label("http:openai/expecting-replay") == "http:openai/expecting-replay"
 
 

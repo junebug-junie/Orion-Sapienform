@@ -97,7 +97,7 @@ Send this header on `POST /v1/chat/completions` and `POST /v1/messages`:
 X-Orion-Caller: ai-town
 ```
 
-The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. Names stay free: there is no allowlist, and case is kept. A real service's name is refused with HTTP 400 (issue #4641), with or without `orion-`, in any case, with `_` for `-`, and with a dotted part (`orion-mind`, `mind`, `orion_mind`, `orion-hub.retro_watch`). The list is `app/caller_names.py`; `tests/test_caller_names_cover_services.py` fails when a service is missing from it. `fcc` and `ai-town` are the two service names a caller may use. Each refusal logs `passthrough_caller_refused door=... caller=... route=... corr=...`. No header, or a name that does not match the character rule, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
+The name is 1 to 64 characters: a letter or digit, then letters, digits, `.`, `_`, or `-`. The stored holder is the door plus that name: `http:openai/ai-town` or `http:anthropic/my-script`. The gateway stores the name as the client sent it. Names stay free: there is no allowlist, and case is kept. A real service's name is refused with HTTP 400 (issue #4641), with or without `orion-`, in any case, with `_` for `-`, and with a dotted part (`orion-mind`, `mind`, `orion_mind`, `orion-hub.retro_watch`). The list is `app/caller_names.py`; `tests/test_caller_names_cover_services.py` fails when a service is missing from it. `fcc` and `ai-town` are the two service names a caller may use, in exactly that spelling: `FCC` is refused, because it would be stored as sent and miss the reports. Each refusal logs `passthrough_caller_refused door=... caller=... route=... corr=...`. No header, or a name that does not match the character rule, keeps the door label `http:openai` or `http:anthropic`. The gateway does not guess a caller, and it does not require a separate API key.
 
 FCC / harness chat sends `X-Orion-Caller: fcc` on the Anthropic door (issue #4260).
 
@@ -105,7 +105,7 @@ This header is for a program that calls the door itself: curl, a service, or Cla
 
 The `http:` prefix stays. Cortex-exec's admission cue skips holders matching `http:%`, so a named HTTP caller is still not counted as Orion's own wait.
 
-A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly keep matching unnamed calls. FCC chat sends `X-Orion-Caller: fcc`, and the heat and physiology reports treat `http:anthropic/fcc` as harness. AI Town still omits the header (issue #4616).
+A call with no header is unchanged: holder stays `http:openai` or `http:anthropic`. Reports that match those strings exactly keep matching unnamed calls. FCC chat sends `X-Orion-Caller: fcc`, and the heat and physiology reports treat `http:anthropic/fcc` as harness. AI Town still omits the header (issue #4616); both reports already read `http:openai/ai-town` as AI Town. `TOWN_NPC_LEASE` in `services/orion-prediction/app/family_c.py` does not yet, and must be widened and deployed before AI Town sends the header.
 
 Operator evals on an operator work class send `X-Orion-Operator-Holder: operator:<name>` instead. When that header is accepted, it wins over `X-Orion-Caller`.
 

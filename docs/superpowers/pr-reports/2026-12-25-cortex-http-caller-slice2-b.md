@@ -28,10 +28,11 @@ Names stay free. There is no allowlist. AI Town still omits the header. No secon
 
 - Stable caller name: `fcc`.
 - Spawn env, warm relay, and FCC transport all stamp it.
-- `holder_for` refuses a service's name with HTTP 400: with or without `orion-`, any case, `_` for `-`, and with a dotted part (`orion-hub.retro_watch`). `fcc` and `ai-town` are the two exceptions.
+- `holder_for` refuses a service's name with HTTP 400: with or without `orion-`, any case, `_` for `-`, and with a dotted part (`orion-hub.retro_watch`). `fcc` and `ai-town`, in exactly that spelling, are the two exceptions: `FCC` is refused.
 - Each refusal logs `passthrough_caller_refused door=... caller=... route=... corr=...`.
 - The list is `services/orion-llm-gateway/app/caller_names.py`. A static gate compares it with `services/`, the `SERVICE_NAME` templates, `orion/bus/channels.yaml` and source names in code on every pull request.
 - Reports keep matching bare `http:anthropic` and also match `http:anthropic/fcc`. The physiology report words the named row `harness turns (fcc)`, so the two rows read apart.
+- Both reports also read `http:openai/ai-town` as AI Town, ahead of the day AI Town sends its name (issue #4616).
 
 ## Outcome moved
 
@@ -101,6 +102,13 @@ After Orion's first review:
   services/orion-llm-gateway/tests, full folder, and tests/test_caller_names_cover_services.py: passed
   break-the-code: remove the log line -> both door tests fail; drop one service from the list ->
   the cover test fails; drop the dotted-part rule or the orion- rule -> both test files fail
+
+After Orion's second message:
+  services/orion-llm-gateway/tests 826 passed; tests/test_caller_names_cover_services.py 6 passed
+  orion/physiology/tests and orion/introspect/tests 737 passed
+  services/orion-durable-runs/tests/test_physiology_report.py 42 passed, 1 skipped
+  break-the-code: fold case for the two door callers again -> FCC, Fcc and AI-Town tests fail;
+  drop http:openai/ai-town from either map -> that map's test fails
 ```
 
 ## Evals run
@@ -129,6 +137,12 @@ Not run. Live holder rows UNVERIFIED. No deploy.
 - Finding (Orion's review and a second code review): organ names were open in their other spelling, with a dotted part, with `_`, and for services missing from the list. Refusals were not logged.
   - Fix: one stem per service in `caller_names.py`, a static gate over the repo, one log line per refusal.
   - Evidence: the tests above.
+- Finding (Orion's second message): `FCC` passed the guard, was stored as sent, and missed both report maps.
+  - Fix: only the exact names `fcc` and `ai-town` are exempt. Any other spelling gets HTTP 400 and a log line. Case is still kept on store, as decided on issue #4641.
+  - Evidence: `test_holder_for_refuses_a_bus_holder_name[FCC]`.
+- Finding (Orion's second message): `http:openai/ai-town` missed both report maps.
+  - Fix: added to both maps now.
+  - Evidence: `test_holder_groups`, `test_named_http_callers_stay_visible_in_the_words`.
 
 ## Restart required
 
@@ -144,8 +158,10 @@ Not run. Live holder rows UNVERIFIED. No deploy.
 - Concern: live named holders are UNVERIFIED until rebuild. Issue #4260 stays open.
 - `fcc` is not protected, and names are self-reported. A borrowed `fcc` counts as harness load, as an unnamed call on that door already does. The raw holder stays in both stores.
 - Bare `http:anthropic` still counts as harness. In the 7 days to 2026-12-26, 4,027 of those calls carried no turn id, all on operator test routes (about 4% of the held hours). After the rebuild they are what the bare label mostly holds.
+- One more reader must be widened and deployed before AI Town sends its name: `TOWN_NPC_LEASE` in `services/orion-prediction/app/family_c.py` still matches only bare `http:openai`. Its order is in issue #4616, which is closed as parked.
+- Bare `http:openai` reads as AI Town but also holds unnamed operator calls: 788 of 3,784 calls in the 7 days to 2026-12-26. This was so before this PR.
 - Mitigation: keep unnamed door labels; do not invent an AI Town API key.
 
 ## PR link
 
-(draft; filled after open)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5968

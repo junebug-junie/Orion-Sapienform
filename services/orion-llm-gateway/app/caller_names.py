@@ -131,7 +131,8 @@ OTHER_BUS_STEMS = frozenset({
 })
 
 # Two services whose short name is the accepted caller name of the program that calls the door.
-# Only the bare name: ``orion-fcc`` and ``fcc.x`` are refused like any other service's.
+# Only this exact spelling: ``orion-fcc``, ``fcc.x`` and ``FCC`` are refused like any other service's.
+# The door stores a name as sent and the reports match exact strings, so ``FCC`` would be its own group.
 DOOR_CALLERS = frozenset({"ai-town", "fcc"})
 
 
@@ -144,7 +145,7 @@ def service_stem(name: str) -> str:
 
 
 def caller_name_collides(name: str) -> bool:
-    if str(name or "").strip().casefold() in DOOR_CALLERS:
+    if str(name or "").strip() in DOOR_CALLERS:
         return False
     stem = service_stem(name)
     return stem in SERVICE_STEMS or stem in OTHER_BUS_STEMS

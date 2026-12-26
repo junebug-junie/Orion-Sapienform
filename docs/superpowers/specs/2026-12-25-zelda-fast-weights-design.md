@@ -153,7 +153,18 @@ per session, at least 20 sessions, p < 0.05. For dungeons, "better" is a win, "u
 again, and "worse" means remove the door names.
 Nothing runs it on a schedule. The session that deploys this runs it 14 days later. Dungeon play is rare (no
 Zelda bets at all from 2026-12-13 to 2026-12-26), so it may never reach 20 sessions. Then the names stay, because
-the same memory already helps outside dungeons. One automatic guard exists: if the counts as a whole do worse
+the same memory already helps outside dungeons. (That evidence is from bets placed before this change, on
+overworld doors. It says nothing direct about dungeon doors.)
+
+**First check after the deploy.** In the first session with dungeon moves, `GET /action-bets?session_id=<id>`
+must show a `traverse` bet whose place is `zelda:<1-9>...`. Dungeon moves with no such place are a bug, not
+"pending". Do not use `/action-bets/live` for this: it lists only the 20 most-tried doors, so new ones will not
+show. A card with no dungeon line is not a bug either: a line needs 3 tries with one answer.
+
+**What a failed dungeon door means.** In the practice runs, 3,185 dungeon door tries failed: 1,965 were hits
+(62%), 1,155 deaths (36%), 63 got stuck and 2 ran out of time. None finished and stayed in the room. So a
+failure mostly means "something stopped me", not "this door leads nowhere".
+ One automatic guard exists: if the counts as a whole do worse
 than the plain skill rate, orion-prediction serves the skill rate instead.
 
 The same check on overworld doors, where Orion already has this memory, read 2026-12-26: error 0.046 with the

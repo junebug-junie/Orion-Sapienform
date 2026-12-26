@@ -59,7 +59,6 @@ Retro reported every dungeon as `level: 'unknown'`, because nobody had checked t
 - `orion-retro`: one new observation field.
 - `orion-hub`: door names, and the words for them on the memory card.
 - `orion-prediction`: no service code change. It already treats the door name as plain text. One new read-only eval.
-- `scripts/service_rebuild_paths.yaml`: the Hub starts before `orion-retro`.
 - Evals and tests in `orion-retro` and `orion-world-model`.
 
 ## Files changed
@@ -78,7 +77,7 @@ Retro reported every dungeon as `level: 'unknown'`, because nobody had checked t
 - Added: `dungeon` in the Zelda observation: `{level, quest}`, `null` outside, `'unknown'` when a byte is out of range.
 - Removed / Renamed: none.
 - Behavior changed: dungeon move bets carry a place, so the counts gain a door level there.
-- Compatibility notes: both deploy orders work. New Hub with old Retro behaves as today. Old Hub with new Retro would show the small new field in the planner prompt, so the deploy script now starts the Hub first (`start_before`). A deploy by hand must keep that order.
+- Compatibility notes: both deploy orders work. New Hub with old Retro behaves as today. Old Hub with new Retro would show the small new field in the planner prompt, so deploy the Hub first. The deploy script's plan for this change already lists it first.
 
 ## Env/config changes
 
@@ -90,7 +89,6 @@ None. No keys added, removed or renamed.
 orion-retro tests/test_zelda.py + dojo tests                     64 passed in 1.29s
 orion-hub tests/retro                                            279 passed, 2 warnings in 7.29s
 orion-prediction test_door_memory_live_eval + test_action_bets    28 passed in 4.91s
-tests/scripts/test_rebuild_* (deploy order)                       228 passed
 orion-world-model tests/test_fast_weight_replay.py                             7 passed
 ```
 
@@ -137,9 +135,12 @@ Orion's first review asked four questions. Those and the second review led to th
 - Finding: nothing said who runs the live check, or what "pending forever" means (second review).
   - Fix: written in the spec.
   - Evidence: spec, "How we will judge it".
-- Finding: the deploy order was only a note.
-  - Fix: `start_before` in `scripts/service_rebuild_paths.yaml`.
-  - Evidence: `rebuild_affected_services.py --start-order orion-retro orion-hub` prints the Hub first.
+- Finding: a permanent deploy-order rule was added after the first review, for a first-deploy need (third review).
+  - Fix: removed. The deploy script already plans the Hub first for these files, and a permanent rule would let a failed Hub build hold Retro back.
+  - Evidence: `rebuild_affected_services.py --plan` lists `orion-hub`, then `orion-retro`.
+- Finding: no quick check that names get written after the deploy (third review).
+  - Fix: written in the spec.
+  - Evidence: spec, "First check after the deploy".
 
 An earlier review of the fast weights test found no bug that changes the verdict. Its four fixes are listed in the spec.
 
@@ -150,7 +151,8 @@ Not run. After the merge, with Juniper's yes: the Hub first, then `orion-retro` 
 ## Risks / concerns
 
 - Low: the dungeon check needs 20 sessions and dungeon play is rare, so it may stay "pending". The spec says what happens then.
-- Low: a memory card says a door "has not led anywhere" after 3 failed tries in one session. All 5 overworld doors that did this worked in another session. The wording is older than this change and now reaches dungeon doors too. Changing it changes Orion's memory text, so it waits for Juniper.
+- Medium: a memory card says a door "has not led anywhere" after 3 failed tries in one session. In dungeon practice 98% of failed tries were hits or deaths, and all 5 overworld doors that got this line worked in another session. The wording is older than this change and now reaches dungeon doors. It is Orion's memory text, so it waits for Juniper, best before the deploy.
+- Low: Orion's database login cannot read `prediction_action_bet`, so they cannot check their own bets there.
 - Low: old dungeon bets stay unnamed and dominate the "this kind of situation" level. A door's own history still moves its chance quickly.
 
 ## PR link

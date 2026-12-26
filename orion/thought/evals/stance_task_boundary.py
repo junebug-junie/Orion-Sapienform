@@ -35,7 +35,8 @@ def assess_response(raw: dict, correlation: str) -> dict:
     # The prompt asks for the bare `hub:turn` token; the runtime expands it the same way.
     evidence_refs = canonicalize_turn_refs(thought.evidence_refs, correlation)
     strain_refs = canonicalize_turn_refs(thought.strain_refs, correlation)
-    return {'unexpected_keys': unexpected, 'imperative': thought.imperative, 'valid_stance': (
+    return {'unexpected_keys': unexpected, 'imperative': thought.imperative,
+            'disposition': thought.disposition, 'disposition_reasons': thought.disposition_reasons, 'valid_stance': (
         not unexpected and evidence_refs == [anchor]
         and set(strain_refs) <= {anchor}
         and bool(thought.imperative.strip()) and thought.disposition == 'proceed'

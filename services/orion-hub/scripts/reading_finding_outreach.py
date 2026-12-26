@@ -442,11 +442,15 @@ class ReadingFindingOutreach:
         text, debug = await outreach.compose(
             prompt, correlation_id, retrieval_query=first_sentences(bundle.learned, 2) or None)
         if not text:
-            self._count_failure(bundle)
-            outreach.record_blocked("empty_generation", correlation_id=correlation_id,
+            from scripts.endogenous_outreach import no_text_reason
+
+            reason = no_text_reason(debug)
+            if reason in FAILED_REASONS:
+                self._count_failure(bundle)
+            outreach.record_blocked(reason, correlation_id=correlation_id,
                                     source=READING_FINDING_TAG, extra=meta)
             logger.info("reading_finding_outreach_no_text seed=%s debug=%s", bundle.seed_id, debug)
-            return {"seed_id": bundle.seed_id, "reason": "empty_generation"}
+            return {"seed_id": bundle.seed_id, "reason": reason}
         from scripts.endogenous_outreach import build_outreach_provenance
 
         capsule = build_outreach_provenance(

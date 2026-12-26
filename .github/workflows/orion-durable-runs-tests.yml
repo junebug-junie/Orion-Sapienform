@@ -221,6 +221,7 @@ on:
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-sql-db/manual_migration_durable_resource_admission_v1.sql"
       - "services/orion-sql-db/manual_migration_durable_resource_abandon_pending_v1.sql"
+      - "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
       - "orion/curiosity/journal.py"
       - "orion/curiosity/attention_schema.py"
       - ".github/workflows/orion-durable-runs-tests.yml"
@@ -359,6 +360,7 @@ on:
       - "orion/schemas/thought.py"
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-sql-db/manual_migration_durable_resource_abandon_pending_v1.sql"
+      - "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
       - "services/orion-sql-db/manual_migration_experience_now_v1.sql"   # Orion's now (experience_shown/_use)
       - "services/orion-sql-db/manual_migration_experience_shown_closed_v1.sql"   # #3498: closed_at, the cursor

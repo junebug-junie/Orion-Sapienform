@@ -114,13 +114,13 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 
 - Finding: a failed GitHub read stored PR-shaped status such as `spec only` and `no PR yet`.
   - Fix: when GitHub is UNREAD, status is null, PR lists are empty, and the page prints `PRs UNREAD`.
-  - Evidence: `test_github_unread_payload_does_not_store_pr_derived_status`, `test_github_unread_never_prints_zero_prs`
+  - Evidence: `test_github_unread_payload_does_not_store_pr_shaped_status`, `test_github_unread_never_prints_zero_prs`
 - Finding: rollback (`HUB_ARCS_ROUNDUP_ENABLED=false`) did not tell the card the daily write was off.
   - Fix: routes return `write_enabled`; the card says the daily write is off.
-  - Evidence: `test_card_status_says_the_daily_write_is_off_when_write_enabled_is_false`
+  - Evidence: `arcs.test.js` ("card status says the daily write is off when write_enabled is false"), `test_get_arcs_returns_write_enabled_from_settings`
 - Finding: an UNREAD card could still paint the tile as `0`.
   - Fix: the arcs tile shows `–` when the status is unread or not loaded.
-  - Evidence: `hub-home.test.js`, `test_an_UNREAD_empty_page_never_says_0_arcs_in_play_or_paints_the_tile_as_0`
+  - Evidence: `hub-home.test.js`, `arcs.test.js` ("an UNREAD empty page never says 0 arcs in play or paints the tile as 0")
 - Finding: a session whose live state was `unknown` was stored and printed as `ended`.
   - Fix: grouping keeps `running_unknown`; the page and the card print `unknown`.
   - Evidence: `test_unknown_live_state_is_kept_and_is_not_session_running`, `test_unknown_session_is_not_printed_as_ended`, `arcs.test.js`

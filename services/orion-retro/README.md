@@ -94,7 +94,7 @@ rather than burst-catching-up — a transient hitch only logs one `stutter` evid
 and keeps the controller live, because on 2026-11-22 the old 3-frame gate turned GoldenEye's
 heavy areas into freeze-then-jerk cycles at ~59 fps. Live `MediaProbe` sessions hash
 video lazily on the 10 Hz status tick instead of SHA-256ing every 60 Hz frame inside
-`retro_run`, and skip odd-frame decimation on >512 px hi-res modes. So render-thread count and the
+`retro_run`, and use contiguous single-call video copies / `memoryview` decimation. So render-thread count and the
 container's `cpus` quota have to move together — see
 `tests/test_n64.py::test_render_threads_have_cpu_quota_and_pid_room_to_match`. This core alone gets a log callback (it calls
 one unguarded) and a system directory on the container tmpfs (`/tmp/n64`).
@@ -208,8 +208,8 @@ after 2 s without input (browsers can throttle the repeat to about 1 Hz); expiry
 the last lease or last controller disconnect pauses. UI blur handlers belong to
 P2; this server requires no browser message to expire a lease.
 
-Native worker queues and HTTP/WS ingress are bounded. Three consecutive late
-frames pause, a silent/hung/crashed worker fails the session, and stop escalates
+Native worker queues and HTTP/WS ingress are bounded. Sustained frame-loop stalls past
+`DEADLINE_STALL_SECONDS` (2 s) pause, a silent/hung/crashed worker fails the session, and stop escalates
 from cooperative shutdown to termination/kill of only its child. Restart marks
 active persisted state failed (`service_restart`), never resumes play by itself;
 start a new session from a save instead. This service records no raw A/V, invokes no model and exports no memory.

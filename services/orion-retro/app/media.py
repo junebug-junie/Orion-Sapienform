@@ -53,17 +53,18 @@ class MediaSlot:
 
 
 class MediaProbe(CoreProbe):
-    capture_video = True
+    """Streaming subclass of CoreProbe. Defers SHA-256 hashing out of retro_run to
+    refresh_frame_hash() (10 Hz status tick) and hashes the wire picture (decimated
+    when width > 512); step() returns the last refreshed digest, so replay/eval
+    callers that need raw per-frame digests must use CoreProbe directly."""
     _hash_dirty = False
 
     def __init__(self, *args, **kwargs):
         self.video = b''; self.pcm = bytearray(); self.geometry = (0, 0)
-        self.capture_video = True; self._hash_dirty = False
+        self._hash_dirty = False
         super().__init__(*args, **kwargs)
 
     def _video(self, data, width, height, pitch):
-        # Live streaming does not SHA-256 every 60 Hz frame inside retro_run:
-        # status reports read refresh_frame_hash() at 10 Hz instead.
         if not data: return
         size = self._validate_video(width, height, pitch)
         if not size: return
@@ -76,21 +77,16 @@ class MediaProbe(CoreProbe):
         if sx > 2 or -(-height // sy) > 512:
             self.error = 'media_geometry_limit'; return
         self.video_frames += 1
-        # Publish sends every even frame; skip expensive decimation on odd frames once
-        # warmed up. Contiguous sx==1 copies are a single memcpy (~40 us) and stay
-        # populated on every frame so duplicate frames never show stale pixels.
-        if sx > 1 and not self.capture_video and self.video:
-            return
         depth = 4 if self.pixel_format == 1 else 2
         if sx == 1 and sy == 1 and pitch == size:
             self.video = C.string_at(data, height * size)
         else:
-            mv = memoryview((C.c_ubyte * (height * pitch)).from_address(data)).cast('B')
+            mv = memoryview((C.c_ubyte * ((height - 1) * pitch + size)).from_address(data)).cast('B')
             if sx == 1:
                 self.video = b''.join(mv[y*pitch:y*pitch+size] for y in range(0, height, sy))
             else:
                 code = 'I' if depth == 4 else 'H'
-                if sy == 1 and pitch == size:
+                if sy == 1 and pitch == size and width % sx == 0:
                     self.video = mv.cast(code)[::sx].tobytes()
                 else:
                     self.video = b''.join(mv[y*pitch:y*pitch+size].cast(code)[::sx].tobytes()

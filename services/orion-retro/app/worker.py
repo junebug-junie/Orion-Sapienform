@@ -191,6 +191,7 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                         scripted.cancel('load')
                         meta = load(data.get('save_id'))
                         deadline = time.monotonic()
+                        misses = 0; stuttered = False
                         result = {'loaded': meta}
                     elif op in ('pause', 'resume', 'disconnect'):
                         if (op == 'resume' and data.get('expected_pause_reason') is not None
@@ -233,7 +234,6 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                     if (goals and hasattr(goals, 'applied_start') and goals.accepted_current() and event['seq'] == policy['seq']
                             and policy['goal_attempt_id'] == goals.accepted['attempt_id']):
                         goals.applied_start(frame+1, observer.read())
-                if media is not None: core.capture_video = (frame + 1) % 2 == 0
                 core.step(*masks, **analog); frame += 1
                 # Port 0 is Zelda's only controller; Lane C derives the control share from this.
                 if zelda: zelda.after_frame(frame, time.monotonic(), scripted.active, scripted.controller(0))
@@ -266,23 +266,27 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                 deadline += period
                 now = time.monotonic()
                 max_slip = DEADLINE_SLIP_FRAMES * period
-                # A frame is late only when it overflows the slip budget and forces us to
-                # drop wall time; carryover inside max_slip is normal for uneven 20/30 Hz
-                # N64 frames and must not trigger false stutters or deadline_overrun at ~59 fps.
-                late = now - deadline > max_slip
-                misses = misses+1 if late else 0
-                if not late: stuttered = False  # an on-time frame ends the stutter episode
-                if late: deadline = now - max_slip
-                if late and misses == 1: missed_since = now
+                # Track a stall episode from the first frame that overflows max_slip and
+                # forces us to drop wall time, and clear it only when the loop catches back
+                # up to wall time (now <= deadline). Carryover inside max_slip is normal for
+                # uneven 20/30 Hz N64 frames, while a degraded uneven core that keeps
+                # dropping on heavy frames without catching up still trips stutter/overrun.
+                dropped = now - deadline > max_slip
+                if dropped:
+                    deadline = now - max_slip
+                    if misses == 0: missed_since = now
+                    misses += 1
+                elif now <= deadline:
+                    misses = 0; stuttered = False  # caught up to wall time
                 if misses >= 3 and not stuttered:
                     # A hitch is visible stutter, not a lost session: log it once and keep
                     # the controller live. Only a sustained stall (below) may pause.
                     stuttered = True
                     record('stutter', late_frames=misses, late_seconds=round(now-missed_since, 3))
-                if misses and now-missed_since >= DEADLINE_STALL_SECONDS:
+                if misses >= 2 and now-missed_since >= DEADLINE_STALL_SECONDS:
                     scripted.cancel('deadline_overrun')
                     state = 'paused'; paused_by = 'deadline_overrun'; authority.clear(); reject_pending('deadline_overrun')
-                    core.buttons = (0, 0); stuttered = False
+                    core.buttons = (0, 0); misses = 0; stuttered = False
                     record('transition', state=state, reason='deadline_overrun')
                 time.sleep(max(0, deadline-time.monotonic()))
             else:

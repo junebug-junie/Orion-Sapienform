@@ -130,30 +130,65 @@ def test_core_probe_fast_hash_matches_padded_pitch_excluding_padding():
     assert c1.frame_hash == c2.frame_hash and c1.frame_hash is not None
 
 
-def test_media_probe_skips_odd_frame_decimation_once_warmed_and_handles_padded_decimation():
-    # Warmup (empty video) captures even when capture_video is False so the first picture arrives.
-    width, height = 640, 2
-    pitch_px = 644  # 16 bytes of row padding past 640*4
-    buf = (C.c_uint32 * (pitch_px * height))()
+def test_media_probe_handles_padded_and_odd_width_and_16bit_decimation():
+    # Padded sx==1 (no decimation): row padding must be excluded.
+    p1 = MediaProbe.__new__(MediaProbe)
+    p1.pixel_format = 1; p1.error = None; p1.video_frames = 0; p1.frame_hash = None
+    p1.video = b''; p1.geometry = (0, 0)
+    padded_small = (C.c_uint32 * 6)(10, 20, 0xDEADBEEF, 30, 40, 0xCAFEBABE)
+    p1._video(C.addressof(padded_small), 2, 2, 12)
+    assert p1.geometry == (2, 2) and list(memoryview(p1.video).cast('I')) == [10, 20, 30, 40]
+
+    # Odd width > 512 with sy==1 and pitch==size: must slice per-row, never flat 1D [::2]
+    # which would misalign odd rows and produce fewer bytes than geometry expects.
+    width, height = 639, 2
+    odd_buf = (C.c_uint32 * (width * height))()
     for y in range(height):
         for x in range(width):
-            buf[y * pitch_px + x] = y * 1000 + x
-        buf[y * pitch_px + width] = 0xDEADBEEF
+            odd_buf[y * width + x] = y * 1000 + x
+    p_odd = MediaProbe.__new__(MediaProbe)
+    p_odd.pixel_format = 1; p_odd.error = None; p_odd.video_frames = 0; p_odd.frame_hash = None
+    p_odd.video = b''; p_odd.geometry = (0, 0)
+    p_odd._video(C.addressof(odd_buf), width, height, width * 4)
+    assert p_odd.geometry == (320, 2) and len(p_odd.video) == 320 * 2 * 4
+    got_odd = memoryview(p_odd.video).cast('I')
+    assert got_odd[0] == 0 and got_odd[319] == 638 and got_odd[320] == 1000 and got_odd[639] == 1638
 
+    # Padded 16-bit pixel formats (0=0RGB1555, 2=RGB565) with sx==2 decimation.
+    for fmt in (0, 2):
+        w, h, pitch_px = 640, 2, 644
+        buf16 = (C.c_uint16 * (pitch_px * h))()
+        for y in range(h):
+            for x in range(w):
+                buf16[y * pitch_px + x] = (y * 1000 + x) & 0xFFFF
+            buf16[y * pitch_px + w] = 0xDEAD
+        p16 = MediaProbe.__new__(MediaProbe)
+        p16.pixel_format = fmt; p16.error = None; p16.video_frames = 0; p16.frame_hash = None
+        p16.video = b''; p16.geometry = (0, 0)
+        p16._video(C.addressof(buf16), w, h, pitch_px * 2)
+        assert p16.geometry == (320, 2) and len(p16.video) == 320 * 2 * 2
+        got16 = memoryview(p16.video).cast('H')
+        assert got16[0] == 0 and got16[1] == 2 and got16[320] == 1000 and got16[321] == 1002
+
+
+def test_media_probe_restore_clears_dirty_hash_and_dupe_frame_keeps_digest(monkeypatch):
+    from orion.retro.probe import CoreProbe
+
+    pixels = (C.c_uint32 * 4)(1, 2, 3, 4)
     p = MediaProbe.__new__(MediaProbe)
     p.pixel_format = 1; p.error = None; p.video_frames = 0; p.frame_hash = None
-    p.video = b''; p.geometry = (0, 0); p.capture_video = False
-    p._video(C.addressof(buf), width, height, pitch_px * 4)
-    assert p.geometry == (320, 2) and p.video_frames == 1
-    got = memoryview(p.video).cast('I')
-    assert got[0] == 0 and got[1] == 2 and got[320] == 1000 and got[321] == 1002
+    p.video = b''; p.geometry = (0, 0)
+    p._video(C.addressof(pixels), 2, 2, 8)
+    first_hash = p.refresh_frame_hash()
+    assert first_hash is not None and p._hash_dirty is False
 
-    # Once warmed up, capture_video=False skips decimation work on >512 px frames.
-    buf[0] = 999999
-    p._video(C.addressof(buf), width, height, pitch_px * 4)
-    assert p.video_frames == 2 and memoryview(p.video).cast('I')[0] == 0
+    # Duplicate frame (data == 0) preserves video and digest without marking dirty.
+    p._video(0, 2, 2, 8)
+    assert p._hash_dirty is False and p.refresh_frame_hash() == first_hash
 
-    # On the next published frame (capture_video=True), new pixels are decimated.
-    p.capture_video = True
-    p._video(C.addressof(buf), width, height, pitch_px * 4)
-    assert p.video_frames == 3 and memoryview(p.video).cast('I')[0] == 999999
+    # After restore(), refresh_frame_hash() must return None instead of the stale pre-load frame.
+    p._video(C.addressof(pixels), 2, 2, 8)
+    assert p._hash_dirty is True
+    monkeypatch.setattr(CoreProbe, 'restore', lambda self, state: setattr(self, 'frame_hash', None))
+    p.restore(b'state')
+    assert p._hash_dirty is False and p.refresh_frame_hash() is None

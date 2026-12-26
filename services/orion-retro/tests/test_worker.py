@@ -370,3 +370,62 @@ def test_real_stall_still_caps_catchup_burst_to_slip_window(monkeypatch, tmp_pat
         if s == 0: zero_after_stall += 1
         else: break
     assert 1 <= zero_after_stall <= worker.DEADLINE_SLIP_FRAMES + 1
+
+
+def test_degraded_uneven_n64_cadence_still_stutters_and_overruns(monkeypatch, tmp_path):
+    # Review regression: alternating 50 ms heavy + 5 ms cheap frames (~36 fps average)
+    # must NOT reset `misses` on the cheap frame while remaining behind wall time; it
+    # must still log `stutter` and hard-pause after DEADLINE_STALL_SECONDS.
+    held = {}
+    seq = [0]
+    ticks = [0]
+    def scenario(row, send):
+        if row.get('id') == 'grant2': held.update(row['result'])
+    def tick(send):
+        ticks[0] += 1
+        if held and ticks[0] % 15 == 0:
+            seq[0] += 1
+            send('input', f'i{seq[0]}', 'two', dict(port=1, lease=held['lease'], epoch=held['epoch'], seq=seq[0], mask=0))
+    rows, _ = exercise(monkeypatch, tmp_path, scenario, loops=200,
+                       slow=lambda n: 0.050 if (n >= 5 and n % 2 == 1) else (0.005 if n >= 5 else 0),
+                       tick=tick)
+    log = evidence_rows(tmp_path)
+    assert any(r['kind'] == 'stutter' for r in log)
+    assert any(r['kind'] == 'transition' and r.get('reason') == 'deadline_overrun' for r in log)
+
+
+def test_streaming_worker_calls_refresh_frame_hash_on_status_ticks(monkeypatch, tmp_path):
+    # Review regression: worker.run(..., media=...) must invoke refresh_frame_hash() when
+    # emitting 10 Hz status rows so live status.json never stays stuck at frame_hash=None.
+    commands = queue.Queue(); urgent = queue.Queue(); replies = []
+    clock = SimpleNamespace(now=0.0, loops=0)
+    class Stop:
+        def is_set(self): return clock.loops >= 12
+    def sleep(seconds):
+        clock.now += max(seconds, 0.017)
+        clock.loops += 1
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    refreshes = [0]
+    class FakeMediaProbe:
+        identity = {'test_only': True}; av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+        video_frames = 0; audio_samples = 0; frame_hash = None; buttons = (0, 0)
+        def __init__(self, *args, **kwargs): pass
+        def step(self, *masks, **kw):
+            self.video_frames += 1; self.audio_samples += 800
+            self.frame_hash = None  # simulates deferred hashing during retro_run
+        def publish(self, slot, frame): pass
+        def refresh_frame_hash(self):
+            refreshes[0] += 1
+            self.frame_hash = f'hash-{self.video_frames}'
+            return self.frame_hash
+        def close(self): pass
+    monkeypatch.setattr(worker, 'MediaProbe', FakeMediaProbe)
+    commands.put_nowait(dict(op='control', id='g1', connection='one', data=dict(port=0, action='acquire'), received_at=0.0))
+    class Replies:
+        def put_nowait(self, row): replies.append(row)
+    worker.run(commands, urgent, Replies(), Stop(), Settings(artifacts=tmp_path),
+               {'path': tmp_path/'unused.nes', 'ports': [0], 'game_id': 'test'}, 'session', 'generation',
+               media=object())
+    statuses = [r for r in replies if r['kind'] == 'status']
+    assert statuses and refreshes[0] >= 1
+    assert all(s['frame_hash'] and s['frame_hash'].startswith('hash-') for s in statuses)

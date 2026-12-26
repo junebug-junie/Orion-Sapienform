@@ -211,7 +211,7 @@ class CoreProbe:
         if pitch == row_size:
             checksum.update((C.c_ubyte * (height * row_size)).from_address(data))
         else:
-            buf = memoryview((C.c_ubyte * (height * pitch)).from_address(data))
+            buf = memoryview((C.c_ubyte * ((height - 1) * pitch + row_size)).from_address(data))
             for row in range(height):
                 start = row * pitch
                 checksum.update(buf[start:start + row_size])

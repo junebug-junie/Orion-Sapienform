@@ -2360,7 +2360,10 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
     rows, unread, live = {}, {}, None
     for part, sql in play.READS.items():
         try:
-            rows[part] = psql_rows(runner, sql)
+            got = psql_rows(runner, sql)
+            if not got and part in play.ONE_ROW:
+                raise RuntimeError("the database answered with no row")
+            rows[part] = got
         except RuntimeError as exc:
             unread[part] = str(exc)
             if not rows and "permission denied" in str(exc):

@@ -15,7 +15,9 @@ read is never an empty ledger.
 """
 from __future__ import annotations
 
+import http.client
 import json
+import math
 import os
 import urllib.request
 from typing import Any, Callable
@@ -67,6 +69,7 @@ STATUS_SQL = (
     "max(placed_at) AS last_placed "
     "FROM prediction_action_bet"
 )
+ONE_ROW = ("counts", "shadow rows")  # these always answer with one row, so no row means the read failed
 READS = {"counts": STATUS_SQL, "skills": SKILLS_SQL, "misses": MISSES_SQL, "shadow rows": SHADOW_SQL}
 
 
@@ -79,22 +82,36 @@ def _get_json(url: str) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _page_problem(page: Any) -> str:
+    """Why this is not the live page's shape, or "". An absent key is not "off": the service sends null for off."""
+    if not isinstance(page, dict):
+        return "the page is not an object"
+    if absent := [k for k in LIVE_KEYS if k not in page]:
+        return f"the page has no {', '.join(absent)}"
+    verdict = page["shadow_verdict"]
+    if not isinstance(verdict, dict) or not verdict.get("verdict") or not isinstance(verdict.get("tags") or [], list):
+        return "the page's shadow_verdict is not a verdict"
+    if not isinstance(page["skills"], list):
+        return "the page's skills are not a list"
+    return ""
+
+
 def fetch_live(get: Callable[[str], Any] | None = None) -> dict[str, Any]:
     """The graded numbers from the live page. Raises RuntimeError with a plain reason."""
     url = f"{prediction_url()}/action-bets/live"
     try:
         page = (get or _get_json)(url)
-        if not isinstance(page, dict) or not isinstance(page.get("shadow_verdict"), dict):
-            raise ValueError("the page has no shadow_verdict")
-        return {k: page.get(k) for k in LIVE_KEYS}
-    except (OSError, ValueError) as exc:  # URLError, HTTPError and timeouts are OSError; bad JSON is ValueError
+        if problem := _page_problem(page):
+            raise ValueError(problem)
+        return {k: page[k] for k in LIVE_KEYS}
+    except (OSError, ValueError, http.client.HTTPException) as exc:  # HTTPException: a reply cut short is no OSError
         raise RuntimeError(f"{url}: {type(exc).__name__}: {str(exc)[:160]}") from exc
 
 
 def _int(value: Any) -> int:
     try:
         return int(float(value or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -102,9 +119,10 @@ def _float(value: Any) -> float | None:
     if value in (None, ""):
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return None
+    return number if math.isfinite(number) else None
 
 
 def _ref(bet_id: str) -> str:
@@ -216,7 +234,7 @@ def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, u
     lines = ["play ledger (prediction_action_bet): skill chances, last misses, world-model shadow vs the chance each bet was served."]
     lines += [f"UNREAD {part}: {why}" for part, why in unread.items()]
     if "counts" in rows:
-        status = (rows["counts"] or [{}])[0]
+        status = rows["counts"][0]
         if _int(status.get("n")) == 0 and not rows.get("skills"):
             return [*lines, "No play bets are on the ledger."]
         lines += _status_lines(status)
@@ -226,7 +244,7 @@ def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, u
         lines += _miss_lines(rows["misses"])
     lines += _grade_lines(live) if live else ["World-model shadow: the grade is UNREAD, so do not call it better or worse."]
     if "shadow rows" in rows:
-        lines += _fresh_lines((rows["shadow rows"] or [{}])[0])
+        lines += _fresh_lines(rows["shadow rows"][0])
     return lines
 
 

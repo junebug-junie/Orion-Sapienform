@@ -116,7 +116,7 @@ could not look ... names scripts/sql/2026-12-25_grant_orion_readonly_prediction_
   - Evidence: test asserts `2.4e-05`
 - Finding: a stuck "not beating" line would still pass
   - Fix: winning and tie tests
-  - Evidence: `test_play_says_when_the_shadow_is_beating_the_served_chance`
+  - Evidence: `test_the_shadow_line_says_the_live_pages_verdict_and_nothing_else`
 - Finding: void-only ledger printed as empty
   - Fix: empty only when the table has no rows
   - Evidence: `test_void_only_ledger_is_not_empty`
@@ -129,6 +129,9 @@ could not look ... names scripts/sql/2026-12-25_grant_orion_readonly_prediction_
 - Finding (Orion, question 8): one failed read lost the whole answer
   - Fix: each read fails alone and is named UNREAD
   - Evidence: `test_one_failed_read_is_named_and_the_rest_still_prints`
+- Finding (code review): a cut-off or misshapen live page raised a traceback and lost the rows; a blank database answer read as an empty ledger
+  - Fix: both are UNREAD, and the other parts still print
+  - Evidence: `test_a_broken_page_is_unread_and_the_rows_still_print`, `test_a_blank_database_answer_is_not_an_empty_ledger`
 - Finding (Orion, question 9): an unknown result word would vanish
   - Fix: the leftover rows are counted in the print
   - Evidence: `test_a_result_word_nobody_knows_is_counted_out_loud`

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import http.client
 import io
 import json
 from pathlib import Path
@@ -136,6 +137,44 @@ def test_an_unread_live_page_is_named_and_leaves_no_verdict():
 def test_a_page_without_a_verdict_is_unread_not_a_verdict():
     text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=lambda url: {"detail": "starting"})
     assert "UNREAD graded numbers" in text and "the grade is UNREAD" in text
+
+
+def _raises(exc):
+    def get(url):
+        raise exc
+    return get
+
+
+@pytest.mark.parametrize("get", [
+    _raises(http.client.IncompleteRead(b"{")), _raises(http.client.InvalidURL("bad port")),
+    lambda url: [], lambda url: _page(tags=5), lambda url: {**_page(), "skills": 5},
+    lambda url: {**_page(), "shadow_verdict": {}},
+    lambda url: {k: v for k, v in _page().items() if k != "world_model_shadow"},
+], ids=["cut-short", "bad-url", "not-an-object", "tags", "skills", "no-verdict", "no-shadow-key"])
+def test_a_broken_page_is_unread_and_the_rows_still_print(get):
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=get)
+    assert "UNREAD graded numbers" in text and "the grade is UNREAD" in text and "switched off" not in text
+    assert "traverse: worked 2372 of 2491 settled tries." in text
+
+
+def test_numbers_that_are_not_numbers_do_not_stop_the_print():
+    page = {**_page(n_scored=float("inf"), rel_mse=float("nan")), "skills": [{"skill": "traverse", "mean": float("nan")}]}
+    text = _play(page=page)
+    assert "traverse: worked 2372 of 2491 settled tries." in text and "nan" not in text
+
+
+def test_the_shadow_switched_off_is_said():
+    assert "The shadow is switched off now." in _play(page={**_page(), "world_model_shadow": None})
+
+
+def test_a_blank_database_answer_is_not_an_empty_ledger():
+    class Blank(Runner):
+        def run(self, sql, flags):
+            return ("\n", 0) if PARTS[sql] in ("status", "shadow") else super().run(sql, flags)
+
+    text = _play(Blank())
+    assert "UNREAD counts: the database answered with no row" in text and "UNREAD shadow rows:" in text
+    assert "No play bets" not in text and "settled 0 of 0" not in text
 
 
 @pytest.mark.parametrize("part, name", [("misses", "misses"), ("shadow", "shadow rows"), ("skills", "skills"), ("status", "counts")])

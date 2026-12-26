@@ -89,7 +89,11 @@ services/orion-durable-runs: pytest tests/test_feeling_node.py tests/test_experi
 91 passed
 
 services/orion-substrate-runtime: pytest tests/test_feeling_news_tick.py tests/test_strain_news_tick.py -q
-18 passed
+21 passed
+
+After Orion's first review:
+shared folders and tests/ for what this touches: 2729 passed, 9 skipped
+services/orion-durable-runs with a throwaway Postgres, -k "understanding or feeling or expecting or experience or attention_win": 342 passed
 
 scripts/check_metric_lineage.py --prompt-semantics  PASS
 scripts/check_rhythm_registry.py  OK
@@ -101,6 +105,9 @@ scripts/sync_local_env_from_example.py --check  ok for this HEAD
 ## Evals run
 
 ```text
+services/orion-dream/evals/test_dream_carry_now_eval.py: 3 passed (32 items: 8172 of 9500 characters)
+orion/prime/evals/run_prime_frame_eval.py: PASS (32 items: 16889 of 18000 characters)
+scripts/analysis/replay_feeling.py --days 5 --tz America/Denver --skip-ref-check: 41 transitions, 0 stagnation, 13 onsets dropped by the cap
 No Feeling Patch 2 eval harness. Live now/attention/understanding evals need a deploy, which this pull request does not do.
 ```
 
@@ -151,6 +158,7 @@ No container rebuild. Not deployed.
 ```bash
 # After merge, and only with Juniper's yes:
 # deploy orion-durable-runs, orion-substrate-runtime, and orion-explorer
+# (the pull plans 21 services, because shared orion/ files changed: scripts/check_ready_to_pull.py --pr 5976)
 # readers of the now first if they pin NOW_MAX_ITEMS
 ```
 
@@ -189,6 +197,10 @@ Restart is required after merge. Not done in this pull request.
 - Severity: medium
 - Concern: the daily cap is reached on most days, and it goes by arrival. The same replay drops 13 onsets in 5 days
 - Mitigation: none here. The budget also belongs to issue #5625
+
+- Severity: medium
+- Concern: `recovered` competes at the same 1.0 as `escalation`. In a replay of 2026-12-21 to 2026-12-26, feeling took a contest from another winner 3 times, and all 3 were `recovered` (once from `world:chat`). A strain alarm has no recovery event
+- Mitigation: the approved spec lists `recovered` among the news, so it stays. Read the live wins by kind after one week. If it still takes contests from others, stop publishing it to Attention
 
 - Severity: low
 - Concern: one strain cause can fire both the strain and the feeling alarm. 2 of 40 shadow transitions came within 300 s of a strain 1.0

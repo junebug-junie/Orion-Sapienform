@@ -45,6 +45,8 @@ New verdicts after sql-writer rebuild stamp `discount_shadow: false`. Old verdic
 
 - `orion/attention/field_attention/goal_verdict.py`: set `GOAL_FAILURE_DISCOUNT_SHADOW = False`, rewrite the shadow comment.
 - `orion/substrate/attention/goal_context.py`: comment only.
+- `services/orion-substrate-runtime/app/goal_context_listener.py`: log the held `GoalContext.priority` beside the announcement priority, so a live discount can be read.
+- `services/orion-substrate-runtime/tests/test_goal_context_listener.py`: the held-priority log.
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: pin False; default path applies the discount; monkeypatch True still ignores it.
 - `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin `discount_shadow` to the constant, now False.
 - `services/orion-attention-runtime/README.md`: say the discount is live.
@@ -72,12 +74,12 @@ Before merge:
 After deploy, stage 1 (the wire):
 
 5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause.
-6. While `failure_discount_after` is still 0, attention logs still say `failure_discount=None`, and chat-want bias is unchanged.
+6. While `failure_discount_after` is still 0, attention-runtime logs `field_goal_provenance_published ... failure_discount=None`. Substrate-runtime logs `goal_context held ... announcement_priority=X held_priority=X failure_discount=None`. Chat-want bias is unchanged.
 
 After deploy, stage 2 (the first real discount), which may take a long time:
 
 7. After 3 failed non-void verdicts in 14 days, a live announcement carries `failure_discount > 0` and the same `priority` as before.
-8. Substrate-runtime's held goal uses the lower `GoalContext.priority`. The producer log of announcement `priority` is not that proof.
+8. Substrate-runtime logs `goal_context held ... announcement_priority=X held_priority=Y failure_discount=D` with `Y = X * (1 - D)`. The producer log of announcement `priority`, and `goal_context updated ... priority=`, are not that proof. `top_down_bias_max` is a later inference, not the held priority itself.
 9. Issue #4107 closes only after check 7 and 8, or if Juniper says the inert wire is enough.
 
 ## Recommended next patch
@@ -91,6 +93,6 @@ Proposal mode:
 - Capability: a stored chat-goal discount can lower later chat-want attention bias.
 - Data: existing `field_goal_episode` rows. No new table.
 - Privacy: none.
-- Trace: new verdicts with `discount_shadow: false`; later, `failure_discount > 0` with lower `GoalContext.priority`.
+- Trace: new verdicts with `discount_shadow: false`; later, the `goal_context held` line with lower `held_priority`.
 - Danger: chat wants quieted by ordinary unanswered hours. Guards already in the rule: void cut 0.1, cap 0.8, clear on one success, 72 h half-life. The baseline still says the verdict tracks Juniper's reply habit (`z -0.07`).
 - Rollback: constant True, rebuild.

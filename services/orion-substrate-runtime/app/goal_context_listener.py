@@ -48,7 +48,7 @@ async def _handle_bus_message(
     # Imported locally (not at module top-level) so tests can monkeypatch
     # orion.substrate.attention.goal_context.set_active_goal per-call without a
     # stale module-level binding.
-    from orion.substrate.attention.goal_context import set_active_goal
+    from orion.substrate.attention.goal_context import get_active_goal, set_active_goal
 
     set_active_goal(goal)
     logger.info(
@@ -57,6 +57,17 @@ async def _handle_bus_message(
         goal.artifact_id,
         goal.priority,
         goal.proposal_status,
+    )
+    # The line above is the announcement's own priority, which the discount never
+    # changes. The held GoalContext.priority is what attention actually uses.
+    held = get_active_goal()
+    logger.info(
+        "goal_context held artifact_id=%s announcement_priority=%.3f held_priority=%s "
+        "failure_discount=%s",
+        goal.artifact_id,
+        goal.priority,
+        "none" if held is None else f"{held.priority:.3f}",
+        goal.failure_discount,
     )
 
 

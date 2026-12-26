@@ -71,6 +71,14 @@ test('only a stored answer says stopped', () => {
   assert.equal(pursuits.stopOutcome(false, 422, { detail: [{}] })[1], 'refused');
 });
 
+test('a zero is only said of starving when something could starve', async () => {
+  for (const [starts, said] of [[false, '1 going on, 0 paused. Turns do not start by themselves yet, so none can starve.'], [true, '1 going on, 0 paused, 0 starved.']]) {
+    const p = page({ '/api/pursuits': list({ live: [P()], turns_start_by_themselves: starts }) });
+    await settle();
+    assert.equal(p.pursuitsStatus.textContent, said);
+  }
+});
+
 test('the list shows the live ones first, then resting, then ended, and the count is of the live ones', async () => {
   const p = page({ '/api/pursuits': list({ live: [P()], resting: [P({ pursuit_id: 'pursuit_b', state: 'paused' }), P({ pursuit_id: 'pursuit_c', state: 'starved' })],
     ended: [P({ pursuit_id: 'pursuit_d', state: 'let_go', ended_at: '2026-12-27T12:00:00Z' })] }) });

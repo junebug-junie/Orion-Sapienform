@@ -86,8 +86,10 @@
     const live = body.live || [], resting = body.resting || [], ended = body.ended || [];
     if (!live.length && !resting.length && !ended.length) return "0 going on. Orion has not taken anything up yet.";
     const n = function (s) { return resting.filter(function (p) { return p.state === s; }).length; };
-    return live.length + " going on, " + n("paused") + " paused, " + n("starved") + " starved." +
-      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves yet.");
+    // While no turn starts by itself nothing can starve, so a zero would say something nobody checked.
+    const starved = n("starved") || body.turns_start_by_themselves ? ", " + n("starved") + " starved." : ".";
+    return live.length + " going on, " + n("paused") + " paused" + starved +
+      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves yet" + (n("starved") ? "." : ", so none can starve."));
   }
 
   function quote(doc, label, text, cls) {

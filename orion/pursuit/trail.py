@@ -118,7 +118,7 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
         out.append(MARKED_TRAIL.format(pursuit.pursuit_id) + f": turn {', '.join(map(str, sorted(marked)))} followed outside content, or nobody saw how it ended. "
                    "A turn that reads this is marked too.")
     if any(m.turn_no == 1 and m.verdict == "turn_ended" and HELPER_TOOLS & set(m.outside_sources or ()) for m in moments):
-        out.append("Helpers ran in the turn that opened this. A helper's call is refused when it can be seen, so if in doubt look at that turn's steps in orion_turn_step: a helper's step carries parent_tool_use_id.")
+        out.append("Helpers ran in the turn that opened this. A helper's call is refused when it can be seen, so if in doubt look at that turn's steps in orion_turn_step: a helper's step has a parent_tool_use_id that is not empty, and is not a tool_progress step.")
     out += [QUOTE_RULE, "",
            "Why, as you last said it:", quote(last.because if last else pursuit.why),
            "The last thing you did:", quote(done[-1].words) if done else "nothing is on the trail yet",

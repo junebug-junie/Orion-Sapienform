@@ -290,6 +290,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
                     "resumes": 1,
                     "plan_session_id": "sid-asked",
                     "drives": 1,
+                    "carry_chars": 0,
                 },
             },
         }
@@ -341,6 +342,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
         "resumes": 1,
         "plan_session_id": "sid-asked",
         "drives": 1,
+        "carry_chars": 0,
     }
     assert killed.draft_text == ""
     assert killed.session_continuation == {
@@ -355,6 +357,7 @@ async def test_harness_runner_keeps_session_continuation_from_final_and_error() 
         "resumes": 1,
         "plan_session_id": "sid-asked",
         "drives": 1,
+        "carry_chars": None,
     }
 
 

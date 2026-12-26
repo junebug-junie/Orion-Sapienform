@@ -352,6 +352,29 @@ def test_a_compacted_session_killed_before_its_transcript_keeps_the_digest(tmp_p
     assert third.reason == "transcript_missing" and third.carry == second.carry
 
 
+def test_the_stored_record_says_why_a_turn_was_marked_with_resume(tmp_path, monkeypatch):
+    """Orion checks the outside-content mark from the stored row (PR #5983). Two attempts can both read transcript_missing: one was handed
+    the digest of a killed session and is marked, one was not. Only carry_chars tells them apart."""
+    from orion.harness.runner import _started_fresh
+
+    monkeypatch.setattr(sr, "compact_room", lambda window_chars, prompt_chars=0: 5000)
+    plans = [sr.plan_attempt("plain", home=tmp_path), sr.plan_attempt("plain", home=tmp_path)]      # first_attempt, transcript_missing
+    killed = sr.plan_attempt("big", home=tmp_path)
+    _real_transcript(tmp_path, killed.session_id, pad=4000)
+    plans += [sr.plan_attempt("big", home=tmp_path, window_chars=1000), sr.plan_attempt("big", home=tmp_path)]    # a digest, then its transcript is gone
+    small = sr.plan_attempt("small", home=tmp_path)
+    _transcript(tmp_path, small.session_id)
+    plans.append(sr.plan_attempt("small", home=tmp_path))      # resumed
+    assert [p.reason for p in plans] == ["first_attempt", "transcript_missing", "compacted_transcript", "transcript_missing", "resumed_after_running"]
+
+    def marked(plan):
+        row = sr.stored_continuation(sr.continuation_record(plan.session_id, plan.session_id, asked_to_resume=plan.resume, reason=plan.reason,
+                                                            carry_chars=len(plan.carry)))
+        return row["reason"].startswith("resumed_after_") or row["carry_chars"] > 0
+
+    assert [marked(p) for p in plans] == [not _started_fresh({"session_resume": p.metadata()}) for p in plans] == [False, False, True, True, True]
+
+
 def test_a_resume_between_compactions_keeps_the_first_digest(tmp_path, monkeypatch):
     monkeypatch.delenv("HARNESS_FCC_RESUME_COMPACT_MAX_CHARS", raising=False)
     _killed_oversized(tmp_path, pad=40000)
@@ -453,6 +476,7 @@ async def test_motor_sends_the_task_plus_digest_and_stamps_the_reason(tmp_path, 
         "resumes": 0,
         "plan_session_id": "sid-new",
         "drives": 1,
+        "carry_chars": len(plan.carry),
     }
 
 
@@ -472,6 +496,7 @@ def test_continuation_is_true_only_when_a_resume_reports_the_same_id():
         "resumes": None,
         "plan_session_id": None,
         "drives": None,
+        "carry_chars": None,
     }
     other = sr.continuation_record("sid-a", "sid-b", asked_to_resume=True)
     assert other["continued"] is False and other["reported_session_id"] == "sid-b"
@@ -496,6 +521,7 @@ def test_continuation_is_true_only_when_a_resume_reports_the_same_id():
         "resumes": None,
         "plan_session_id": None,
         "drives": None,
+        "carry_chars": None,
     }
     # The CLI can continue the session and then fail. continued stays the id match.
     failed = sr.continuation_record(
@@ -610,6 +636,7 @@ def _cont(**overrides):
         "resumes": 1,
         "plan_session_id": "sid-asked",
         "drives": 1,
+        "carry_chars": 0,
     }
     base.update(overrides)
     return base

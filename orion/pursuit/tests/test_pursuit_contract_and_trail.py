@@ -108,7 +108,7 @@ def test_a_marked_trail_says_so_first_and_one_opened_beside_helpers_says_that():
 
     assert "MARKED TRAIL" not in text([]) and "Helpers ran" not in text([])
     assert text(["WebFetch"]).splitlines()[1].startswith(f"MARKED TRAIL {PID}: turn 1 ") and "Helpers ran" not in text(["WebFetch"])
-    assert f"MARKED TRAIL {PID}" in text(None) and "Helpers ran in the turn that opened this" in text(["Agent"])
+    assert f"MARKED TRAIL {PID}" in text(None) and "Helpers ran in the turn that opened this" in text(["Agent"]) and "parent_tool_use_id that is not empty, and is not a tool_progress step" in text(["Agent"])
 
 
 def test_a_turn_is_marked_unless_its_end_says_none():

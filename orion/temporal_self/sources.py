@@ -1858,14 +1858,17 @@ def _minutes(a: Any, b: Any) -> int | None:
 
 def _discount_words(verdict: str, shadow: bool, discount: float | None) -> str:
     """What the verdict did to attention, from the discount the row stores, not from the flag alone (Orion r2 on PR
-    #5980): out of shadow, most failures still cut nothing, and the line must say so. It names the cut that is set,
-    never that attention applied it: another process does that (substrate-runtime logs "goal_context held")."""
+    #5980): out of shadow, most failures still cut nothing, and the line must say so. It names the cut that was set,
+    never that attention applied it: another process does that (substrate-runtime logs "goal_context held"). Past
+    tense, because the line is written once and the stored cut is not decayed: attention-runtime halves it per 72 h
+    after the want ended (effective_discount), so a present-tense percentage would overstate it (Orion r3). Short, because the
+    now cuts a label at NOW_LABEL_MAX and "it fades" comes last."""
     if shadow:
         return "; shadow grade, my attention does not use it yet"
     if discount is not None and discount > 0:
-        return f"; a {discount:.0%} cut is set on how hard my attention holds this want"
+        return f"; a {discount:.0%} attention cut was set as of this verdict, and it fades"
     if discount is not None and verdict == "failed":
-        return "; no cut is set on my attention"
+        return "; no attention cut was set as of this verdict"
     return ""
 
 

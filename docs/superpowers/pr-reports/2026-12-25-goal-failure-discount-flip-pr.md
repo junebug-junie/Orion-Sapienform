@@ -20,7 +20,7 @@ PR #4106 shipped the verdicts and left the discount in shadow, so attention woul
 
 ## What this changes
 
-After deploy, a stored chat-goal discount can lower the attention bias of the next chat want. New verdicts no longer say the grade is unused. They say which cut is set, or that no cut is set. A failed chat want shows amber on the Inner Sky only when it set a cut.
+After deploy, a stored chat-goal discount can lower the attention bias of the next chat want. New verdicts no longer say the grade is unused. They say which cut was set as of the verdict, or that none was. A failed chat want shows amber on the Inner Sky only when it set a cut.
 
 ## What this does not do
 
@@ -62,7 +62,7 @@ The sql-writer grades `world:chat` episodes. After 3 failed non-void verdicts in
 - `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin False
 - `services/orion-sql-writer/evals/goal_episode_verdict_replay.py`: trail-line labels
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: live path is the default
-- `orion/temporal_self/sources.py` and its test: the trail line says which cut is set
+- `orion/temporal_self/sources.py` and its test: the trail line says which cut was set as of the verdict
 - `orion/sky_trail/verdicts.py` and `services/orion-hub/tests/test_inner_sky_routes.py`: amber only with a cut
 - `services/orion-attention-runtime/README.md`: discount is live in code
 - `services/orion-substrate-runtime/app/goal_context_listener.py`: log held `GoalContext.priority`
@@ -130,6 +130,13 @@ services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
 
 The Postgres test and the replay were not run again: the grader did not change.
 
+After Orion's third review (`origin/main` had nothing new to merge):
+
+```text
+orion/temporal_self orion/sky_trail, goal verdict, flip replay eval and discount tests: 739 passed
+services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
+```
+
 ## Evals run
 
 ```text
@@ -149,7 +156,7 @@ held discount: 0
 
 ```text
 UNVERIFIED. No image was built in this worktree.
-Rebuild planner for this diff (12 services): see "Restart required".
+Rebuild for this diff (10 services): see "Restart required".
 ```
 
 ## Review findings fixed
@@ -171,29 +178,38 @@ Rebuild planner for this diff (12 services): see "Restart required".
   - Fix: the line adds `held_artifact_id` and `discount_held_s`.
   - Evidence: `test_handle_bus_message_logs_held_priority_after_the_discount` covers both cases.
 - Finding: Orion review 2, questions 3 and 4. With the flag off and a discount of 0, the trail line dropped its caveat and the Inner Sky painted amber, though nothing was cut.
-  - Fix: both read `failure_discount_after` too. The line says "a 35% cut is set on how hard my attention holds this want", or "no cut is set on my attention".
+  - Fix: both read `failure_discount_after` too. The line says which cut was set, or that none was (exact words below, after review 3).
   - Evidence: `test_out_of_shadow_the_line_says_what_the_stored_discount_is`, `test_a_goal_failure_is_amber_only_when_it_set_a_live_cut`.
+- Finding: Orion review 3, question 3. The trail line said "a 35% cut is set", but the stored cut is not decayed. After 72 h attention holds half of it.
+  - Fix: the line says "a 35% attention cut was set as of this verdict, and it fades", or "no attention cut was set as of this verdict".
+  - Evidence: `test_out_of_shadow_the_line_says_what_the_stored_discount_is`. It also checks the line in Orion's now, which cuts a label at 200 characters. The code review found that a first, longer wording lost its end there.
+- Finding: Orion review 3, question 1. This report named 12 services. The rebuild names 10: 9 from the planner, plus orion-cortex-orch.
+  - Fix: corrected under "Restart required", with what each one changes.
+  - Evidence: `python3 scripts/rebuild_affected_services.py --plan --base <merge base>`
 
 ## Restart required
 
-After merge, the normal rebuild. Ask Juniper first. The planner names 12 services:
+After merge, the normal rebuild. Ask Juniper first. The rebuild names 10 services. The planner's 9, in this start order:
 
 ```text
 orion-attention-runtime
-orion-bus-mirror
 orion-cortex-exec
-orion-durable-runs
 orion-explorer
-orion-hub
-orion-mind
-orion-spark-concept-induction
 orion-sql-writer
+orion-durable-runs
+orion-hub
 orion-substrate-runtime
 orion-thought
-orion-world-pulse
+orion-mind
 ```
 
-An earlier version of this report named three. The planner gives six for the flip alone (bus-mirror, spark-concept-induction and world-pulse read the changed schema or channel comments). The trail and Inner Sky wording adds the other six. The new wording appears once orion-durable-runs is rebuilt, the new colour once orion-hub is. They stop and come back. No deploy until she says yes to that one rebuild.
+The tenth is orion-cortex-orch: the pull script adds it whenever orion-cortex-exec is rebuilt.
+
+An earlier version of this report named 12. That was wrong: the planner skips a file whose change is only comments, so orion-bus-mirror, orion-spark-concept-induction and orion-world-pulse are not rebuilt.
+
+Four services change behaviour: orion-sql-writer (the flag on new verdicts), orion-durable-runs (the trail words), orion-hub (the colour), orion-substrate-runtime (the cut and the held line). The other six do not change. Five import a changed module and do not use the changed part. The pull rebuilds them because it follows imports.
+
+The services are rebuilt one after another, not all at once. The new orion-sql-writer starts before the new orion-durable-runs and orion-hub. That does not put the new flag in front of the old words: orion-durable-runs reads a verdict only when it is at least 300 s old (`TEMPORAL_SELF_READ_LAG_SEC`), and its rebuild starts about 1 s after orion-sql-writer is up. The colour reads the event that orion-durable-runs writes. It fails only if the orion-durable-runs or orion-hub rebuild fails and the old container stays up. Orion's own `dig sky` uses the same colour rule and gets it when the pull updates their sandbox. No deploy until she says yes to that one rebuild.
 
 ## Risks / concerns
 
@@ -208,7 +224,10 @@ An earlier version of this report named three. The planner gives six for the fli
 - Mitigation: that is the purpose of the discount. Watch it in stage 2.
 - Severity: low
 - Concern: a trail line keeps the cut as it stood when its verdict was recorded. A verdict that comes out of order can leave it out of date.
-- Mitigation: it has not happened live. The latest `field_goal_episode` row is the current truth.
+- Mitigation: it has not happened live. The line is dated ("as of this verdict"). The latest `field_goal_episode` row holds the newer stored cut; the faded cut is `failure_discount` on the next announcement.
+- Severity: low
+- Concern: if the orion-durable-runs rebuild fails after orion-sql-writer's works, a new failed verdict gets the old words and no caveat, and that trail line stays.
+- Mitigation: after the deploy, check that both services came up. If not, finish orion-durable-runs within 5 minutes or look for such a line.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

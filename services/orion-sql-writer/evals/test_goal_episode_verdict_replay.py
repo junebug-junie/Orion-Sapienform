@@ -133,5 +133,5 @@ def test_the_flip_preview_prints_the_failed_line_with_and_without_the_shadow_cla
     in_shadow, no_cut, cut = flip_label_preview("world:chat", 32, 1)
     head = "I wanted world:chat for 32 min; 1 act(s) served it, 0 landed: failed (none of my acts landed; "
     assert in_shadow == head + "shadow grade, my attention does not use it yet)"
-    assert no_cut == head + "no cut is set on my attention)"
-    assert cut == head + "a 20% cut is set on how hard my attention holds this want)"
+    assert no_cut == head + "no attention cut was set as of this verdict)"
+    assert cut == head + "a 20% attention cut was set as of this verdict, and it fades)"

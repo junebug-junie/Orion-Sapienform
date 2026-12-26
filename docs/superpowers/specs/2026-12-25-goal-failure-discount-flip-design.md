@@ -49,7 +49,7 @@ New verdicts after sql-writer rebuild stamp `discount_shadow: false`. Old verdic
 - `services/orion-substrate-runtime/tests/test_goal_context_listener.py`: the held-priority log.
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: pin False; default path applies the discount; monkeypatch True still ignores it.
 - `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin `discount_shadow` to the constant, now False.
-- `orion/temporal_self/sources.py`: out of shadow, the trail line says which cut is set, or that none is.
+- `orion/temporal_self/sources.py`: out of shadow, the trail line says which cut was set as of the verdict, or that none was.
 - `orion/sky_trail/verdicts.py`: a failed want is amber only when it set a cut.
 - `services/orion-attention-runtime/README.md`: say the discount is live.
 - `docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md`: one dated note that shadow ended.
@@ -75,7 +75,7 @@ Before merge:
 
 After deploy, stage 1 (the wire):
 
-5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause. A failed one with discount 0 says "no cut is set on my attention", and stays neutral on the Inner Sky.
+5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause. A failed one with discount 0 says "no attention cut was set as of this verdict", and stays neutral on the Inner Sky.
 6. While `failure_discount_after` is still 0, attention-runtime logs `field_goal_provenance_published ... failure_discount=None`. Substrate-runtime logs `goal_context held artifact_id=A announcement_priority=X held_artifact_id=A held_priority=X failure_discount=None discount_held_s=None`. Chat-want bias is unchanged. Read only lines where the two ids are equal: otherwise the held priority belongs to another goal.
 
 After deploy, stage 2 (the first real discount), which may take a long time:
@@ -86,9 +86,10 @@ After deploy, stage 2 (the first real discount), which may take a long time:
 
 ## What the trail and the log each prove
 
-- The trail line and the Inner Sky colour come from the verdict row: the flag and `failure_discount_after`. They say which cut is SET.
+- The trail line and the Inner Sky colour come from the verdict row: the flag and `failure_discount_after`. They say which cut was SET at the verdict.
 - The `goal_context held` line comes from substrate-runtime. It says which cut is APPLIED. During a rollback the containers restart at different times, so only this line is proof of the applied cut.
-- The trail line is written once, with the cut as it stood when the verdict was recorded. If an older want gets its verdict later, the episode row is worked out again, but the trail line is not. The latest `field_goal_episode` row is the current truth. Live, no `world:chat` verdict has come out of order yet.
+- The trail line is written once, with the cut as it stood when the verdict was recorded. If an older want gets its verdict later, the episode row is worked out again, but the trail line is not. The latest `field_goal_episode` row then holds the newer stored cut. Live, no `world:chat` verdict has come out of order yet.
+- The line says "as of this verdict" and "it fades", because the percentage is the stored cut. Attention holds the want with half of it once 72 h have passed since the want ended, a quarter after 144 h.
 - `failure_discount_after` does not decay in the table. The 72 h halving is worked out when attention-runtime reads it. To watch the decay, read `failure_discount` on the announcement (`first_payload_json` of a new `field_goal_episode` row, or either log).
 
 ## Can the cut end the want itself?

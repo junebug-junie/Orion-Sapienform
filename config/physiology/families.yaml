@@ -665,6 +665,16 @@ families:
     lanes: []
     weighted: false
     event_rank: salience
+  need.open:
+    # A need of Orion's that rose while no want they hold is named for it, offered to Prime (design 2026-12-25-need-reaches-want;
+    # orion/wants/needs.py; the same loop as want.touched, services/orion-durable-runs/app/want_life.py). A need that brings a want is a
+    # want.touched offer. No slot; Prime's thought pays for itself. At most one a week for each need. Off until ORION_NEED_REACH_ENABLED.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: []
+    weighted: false
+    event_rank: salience
   thought.reverie:
     tier: 2
     priority: background

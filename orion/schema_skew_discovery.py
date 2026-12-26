@@ -112,6 +112,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "app/prime_loop.py writes Redis orion:prime:state every tick; hub's room_claude_context reads it "
         "back via orion.prime.block.parse_prime_redis for the Claude invite's concern count",
     ),
+    "orion.prime.state:PrimeNeedReachV1": (
+        None,
+        "orion-mind alone: app/prime_loop.py saves guard 6's memory in Redis orion:prime:need_reach and reads it back at its next start. "
+        "It is apart from orion:prime:state so that no other service ever reads these keys",
+    ),
     "orion.prime.attention_line:PrimeThoughtAttentionV1": (
         "orion-mind",
         "app/prime_loop.py posts one per Prime thought as plain JSON to POST /prime/thought-attention on "

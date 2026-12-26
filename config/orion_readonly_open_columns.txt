@@ -85,7 +85,7 @@ orion_schema_fingerprints: applied_at name sha256
 orion_session_thread: branch created_at kind last_roundup_id pr_number pr_url roundup_failures session_id session_name source_ref spec_paths status status_reason thread_id title updated_at worktree
 orion_session_turn: body created_at delivered_at meta pr_comment_url roundup_id seq session_id speaker thread_id turn_id
 orion_turn_step: correlation_id kind recorded_at step step_index summary
-orion_want_event: about action also_supersedes at because event_id expect status stored_at supersedes_event_id turn_corr wait_for want_id words
+orion_want_event: about action also_supersedes at because event_id expect from_need serves status stored_at supersedes_event_id turn_corr wait_for want_id words
 person: created_at display_name merged_into person_id role status updated_at
 person_fact: category created_at fact_id person_id removed_at source_ref value_text voice
 physiology_need_relief: act_horizon_sec bh_pass closes computed_at family horizon_sec learnable learned max_episodes mean_drop n n_controls need need_source p_value r se status unmatched window_end window_start

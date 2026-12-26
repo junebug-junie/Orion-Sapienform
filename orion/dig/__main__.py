@@ -111,7 +111,7 @@ path of a file with the full result; read only what you need from that file.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
-                         `want help` has the forms.
+                         `want help` has the forms; wants --for <need>: those for one need of yours.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.

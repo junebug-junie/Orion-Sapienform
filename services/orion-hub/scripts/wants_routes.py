@@ -4,6 +4,7 @@ Spec: docs/superpowers/specs/2026-12-09-orions-wants-design.md.
 
 - ``GET /api/wants``: every want (the held ones first, then newest said first), its words now, its status (active, met or
   dropped), whether Orion holds it now and what it is about, its story (orion/wants/story.py, the same fold dig shows), its
+  needs Orion says it is for and what it began as when a need is part of its story, its
   history (each event, with the reason Orion gave), and the turn it was said in: what was
   said to Orion and what Orion replied (``chat_history_log`` by correlation id), or the run's workflow when
   it was not a chat.
@@ -23,7 +24,9 @@ from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from orion.dig.wants import active_counts_sql, fold_wants, origin_kind
-from orion.wants.story import NOTHING_CAN_TOUCH, fold_story, held_wants, last_moved, open_try, wait_words
+from orion.wants.story import (
+    NOTHING_CAN_TOUCH, began_as, fold_story, held_wants, last_moved, open_try, serves_in_force, wait_words,
+)
 
 from scripts import ask_routes
 
@@ -36,7 +39,7 @@ QUOTE_CHARS = 2000
 
 _SQL = f"""
 SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
-       e.also_supersedes, e.stored_at, e.about, e.wait_for, e.expect, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
+       e.also_supersedes, e.stored_at, e.about, e.wait_for, e.expect, e.serves, e.from_need, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
        left(c.response, {QUOTE_CHARS}) AS response, h.workflow, h.created_at AS trace_at
 FROM orion_want_event e
 LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log c
@@ -62,6 +65,12 @@ _LIFE_SQL = {
     "acts": "SELECT split_part(goal_ref, ':', 2) AS want_id, act_id, actor, verb, object_ref, opened_at, closed_at, "
             "outcome_value, outcome_note FROM grammar_acts "
             "WHERE goal_ref = ANY(SELECT 'want:' || w FROM unnest($1::text[]) AS w)",
+    "projects": "SELECT from_want_id AS want_id, project_id, title, status, opened_at FROM orion_project "
+                "WHERE from_want_id = ANY($1::text[])",
+    # A need that brought the want names it. An open need names none: the wants that answer it name the need.
+    "reaches": "SELECT * FROM (SELECT DISTINCT r.reach_id, r.need, r.need_ref, r.line, r.reached_at, r.quiet_at, "
+               "coalesce(r.want_id, e.want_id) AS want_id FROM orion_need_reach r "
+               "LEFT JOIN orion_want_event e ON e.from_need = r.reach_id) k WHERE k.want_id = ANY($1::text[])",
 }
 
 _SCHEMA_ERRORS = tuple(e for e in (ask_routes._AsyncpgUndefinedTableError, ask_routes._AsyncpgUndefinedColumnError)
@@ -86,7 +95,7 @@ def _event(e: dict[str, Any]) -> dict[str, Any]:
     return {"event_id": e.get("event_id"), "action": e.get("action"), "words": e.get("words"),
             "because": e.get("because"), "status": e.get("status"), "at": _iso(e.get("at")), "turn": _turn(e),
             "about": list(e.get("about") or []), "waits_for": wait_words(e["wait_for"]) if e.get("wait_for") else None,
-            "expected": e.get("expect")}
+            "expected": e.get("expect"), "serves": list(e.get("serves") or [])}
 
 
 def _held(h: Any) -> dict[str, Any]:
@@ -109,7 +118,8 @@ def build_cards(rows: list[dict[str, Any]], life: Optional[dict[str, list[dict[s
         cur, origin = w["current"], w["origin"]
         mine = {name: of[name].get(w["want_id"], []) for name in _LIFE_SQL}
         tried = open_try(w["history"])
-        story = fold_story(w["history"], mine["touches"], mine["marks"], mine["offers"], mine["acts"])
+        story = fold_story(w["history"], mine["touches"], mine["marks"], mine["offers"], mine["acts"], mine["reaches"],
+                           mine["projects"])
         lived = any(mine.values()) or any(
             e.get("action") in ("held", "trying", "still_open") for e in w["history"])
         cards.append({
@@ -121,6 +131,7 @@ def build_cards(rows: list[dict[str, Any]], life: Optional[dict[str, list[dict[s
             "held": _held(held[w["want_id"]]) if w["want_id"] in held else None,
             # A try Orion has not answered yet. Only Orion ends it: this card has no button for met.
             "trying": {"since": _iso(tried.get("at")), "expected": tried.get("expect")} if tried else None,
+            "serves": list(serves_in_force(w["history"])), "began_as": began_as(w["history"], mine["reaches"]),
             # Only for a want that was held, touched or tried; the history says everything about the others.
             "story": [{"at": _iso(x.at), "what": x.what, "text": x.text, "ref": x.ref} for x in story] if lived else [],
             "last_moved_at": _iso(last_moved(story, mine["marks"])),
@@ -157,7 +168,7 @@ async def list_wants(request: Request) -> dict[str, Any]:
                 if rows:
                     life = await _read_life(conn, sorted({str(r["want_id"]) for r in rows}), notes)
             except _SCHEMA_ERRORS as exc:
-                # manual_migration_orion_want_v1.sql or manual_migration_orion_want_life_v1.sql not applied yet: say so, never an empty all-clear.
+                # manual_migration_orion_want_v1.sql , manual_migration_orion_want_life_v1.sql or manual_migration_orion_need_reach_v1.sql not applied yet: say so, never an empty all-clear.
                 logger.warning("wants_table_missing error=%s", exc)
                 rows, active, raced, notes = [], 0, 0, ["orion_want_event_unavailable"]
     except HTTPException:

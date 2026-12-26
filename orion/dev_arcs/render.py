@@ -9,11 +9,32 @@ def _filename(spec: Any) -> str:
     return text.rsplit("/", 1)[-1] if text else ""
 
 
-def _source_unread(sources: dict[str, Any], name: str) -> tuple[bool, str]:
+def _source_unread(sources: dict[str, Any] | None, name: str) -> tuple[bool, str]:
+    if not sources or name not in sources:
+        return True, ""
     src = sources.get(name) or {}
-    if str(src.get("status") or "") == "UNREAD":
-        return True, str(src.get("reason") or "")
-    return False, ""
+    status = str(src.get("status") or "")
+    if status == "ok":
+        return False, ""
+    return True, str(src.get("reason") or "")
+
+
+def _pr_derived_left(item: Any) -> bool:
+    text = str(item)
+    return (
+        text == "no PR yet"
+        or text.startswith("open PR #")
+        or text.startswith("draft PR #")
+    )
+
+
+def _visible_left(items: list[Any], *, github_unread: bool) -> list[str]:
+    out: list[str] = []
+    for item in items:
+        if github_unread and _pr_derived_left(item):
+            continue
+        out.append(str(item))
+    return out
 
 
 def _pr_line(pr: dict[str, Any]) -> str:
@@ -44,13 +65,25 @@ def _session_line(sess: dict[str, Any]) -> str:
     return "  ".join(bit for bit in bits if bit)
 
 
-def _main_arc_line(arc: dict[str, Any]) -> str:
+def _main_arc_line(
+    arc: dict[str, Any],
+    *,
+    github_unread: bool,
+    universe_unread: bool,
+) -> str:
     filename = _filename(arc.get("spec"))
-    status = str(arc.get("status") or "")
-    left = ", ".join(str(item) for item in (arc.get("left") or []))
-    parts = [filename, status]
+    parts = [filename]
+    if github_unread:
+        parts.append("PRs UNREAD")
+    else:
+        status = str(arc.get("status") or "")
+        if status:
+            parts.append(status)
     if arc.get("session_running"):
         parts.append("session running")
+    if universe_unread:
+        parts.append("sessions UNREAD")
+    left = ", ".join(_visible_left(list(arc.get("left") or []), github_unread=github_unread))
     if left:
         parts.append(left)
     return "  ".join(parts)
@@ -79,7 +112,7 @@ def render_lines(
         first += " STALE"
     lines.append(first)
 
-    sources = payload.get("sources") or {}
+    sources = payload.get("sources")
     github_unread, github_reason = _source_unread(sources, "github")
     universe_unread, universe_reason = _source_unread(sources, "universe")
     if github_unread:
@@ -89,15 +122,22 @@ def render_lines(
 
     lines.append("Main arcs:")
     for arc in payload.get("main_arcs") or []:
-        lines.append(_main_arc_line(arc))
+        lines.append(_main_arc_line(
+            arc, github_unread=github_unread, universe_unread=universe_unread,
+        ))
 
     for arc in payload.get("arcs") or []:
         filename = _filename(arc.get("spec"))
-        status = str(arc.get("status") or "")
-        head = f"{filename}  {status}"
+        head_parts = [filename]
+        if not github_unread:
+            status = str(arc.get("status") or "")
+            if status:
+                head_parts.append(status)
         if arc.get("session_running"):
-            head += "  session running"
-        lines.append(head)
+            head_parts.append("session running")
+        if universe_unread:
+            head_parts.append("sessions UNREAD")
+        lines.append("  ".join(head_parts))
         shared = arc.get("shared_with") or []
         if shared:
             names = ", ".join(_filename(path) for path in shared)
@@ -115,9 +155,9 @@ def render_lines(
         done = arc.get("done") or []
         if done and not github_unread:
             lines.append("  done: " + ", ".join(f"PR #{n}" for n in done))
-        left = arc.get("left") or []
+        left = _visible_left(list(arc.get("left") or []), github_unread=github_unread)
         if left:
-            lines.append("  left: " + ", ".join(str(item) for item in left))
+            lines.append("  left: " + ", ".join(left))
 
     no_spec = payload.get("no_spec") or {}
     lines.append("no spec")

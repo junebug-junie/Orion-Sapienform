@@ -1,4 +1,12 @@
+from orion.dev_arcs.group import build_payload
 from orion.dev_arcs.render import render_lines
+
+SPEC_A = "docs/superpowers/specs/2026-12-24-living-memory-design.md"
+SESSION_SPEC_WORK = {
+    "id": "s1", "title": "spec work", "source": "claude", "headless": False,
+    "running": True, "worktree": "/wt/a", "branch": "feat/a",
+    "specs": [SPEC_A], "prs": [], "last_at": "2026-12-25T14:00:00Z",
+}
 
 PAYLOAD = {
     "day": "2026-12-25",
@@ -41,21 +49,74 @@ def test_first_line_written_at_and_stale():
 
 
 def test_github_unread_never_prints_zero_prs():
-    payload = {
-        **PAYLOAD,
-        "main_arcs": [],
-        "arcs": [],
-        "no_spec": {"prs": [], "sessions": []},
-        "sources": {
+    page = build_payload(
+        day="2026-12-25",
+        prs=[],
+        sessions=[SESSION_SPEC_WORK],
+        sources={
             "github": {"status": "UNREAD", "reason": "github down"},
             "universe": {"status": "ok"},
         },
-    }
-    text = "\n".join(render_lines(payload, written_at="2026-12-25T13:00:00Z",
-                                  stale=False, write_enabled=True))
+    )
+    lines = render_lines(page, written_at="2026-12-25T13:00:00Z",
+                         stale=False, write_enabled=True)
+    text = "\n".join(lines)
+    assert page["arcs"], "grouped page must keep the session's spec arc"
     assert "UNREAD" in text and "github down" in text
     assert "0 PRs" not in text
     assert "no sessions" not in text
+    assert "no PR yet" not in text
+    assert "spec only" not in text
+    assert "PRs UNREAD" in text
+    assert "spec work" in text
+    assert "session running" in text
+    main_line = next(ln for ln in lines if ln.startswith("2026-12-24-living-memory-design.md"))
+    assert "PRs UNREAD" in main_line
+    assert "no PR yet" not in main_line
+    assert "spec only" not in main_line
+
+
+def test_universe_unread_main_arc_marks_sessions_unread():
+    page = build_payload(
+        day="2026-12-25",
+        prs=[{
+            "number": 2, "title": "open mem", "state": "open", "draft": False,
+            "merged_at": None, "updated_at": "2026-12-25T12:00:00Z", "files": [SPEC_A],
+        }],
+        sessions=[],
+        sources={
+            "github": {"status": "ok"},
+            "universe": {"status": "UNREAD", "reason": "map down"},
+        },
+    )
+    lines = render_lines(page, written_at="2026-12-25T13:00:00Z",
+                         stale=False, write_enabled=True)
+    text = "\n".join(lines)
+    assert page["arcs"][0]["session_running"] is False
+    assert "UNREAD" in text and "map down" in text
+    assert "0 sessions" not in text
+    main_line = next(ln for ln in lines if ln.startswith("2026-12-24-living-memory-design.md"))
+    assert "sessions UNREAD" in main_line
+    assert "session running" not in main_line
+
+
+def test_missing_sources_are_not_a_successful_empty_read():
+    page = {
+        "day": "2026-12-25",
+        "main_arcs": [],
+        "arcs": [],
+        "no_spec": {"prs": [], "sessions": []},
+        "unmatched_sessions": [],
+        "cuts": [],
+    }
+    text = "\n".join(render_lines(page, written_at="2026-12-25T13:00:00Z",
+                                  stale=False, write_enabled=True))
+    assert "github UNREAD" in text
+    assert "universe UNREAD" in text
+    assert "PRs UNREAD" in text
+    assert "sessions UNREAD" in text
+    assert "0 PRs" not in text
+    assert "0 sessions" not in text
 
 
 def test_main_arc_uses_filename_and_left():

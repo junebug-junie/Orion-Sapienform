@@ -3860,15 +3860,17 @@ document.addEventListener("DOMContentLoaded", () => {
       chatMessageExpandModalDialog,
     );
     if (chatMessageExpandModalTitle) chatMessageExpandModalTitle.textContent = sender || 'Message';
-    chatMessageExpandSource = String(
-      mdSource || nodes.map((n) => n.textContent || '').join('\n') || '',
-    );
-    chatMessageExpandModalBody.innerHTML = '';
     // Clone so the live transcript nodes keep their own listeners and position.
     // A function builds a fresh node, for content whose own listeners must work here.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(
-      typeof node === 'function' ? node() : node.cloneNode(true),
+    // Copy text is read from the built nodes: a builder function has no textContent.
+    const built = nodes.map((node) => (
+      typeof node === 'function' ? node() : node.cloneNode(true)
     ));
+    chatMessageExpandSource = String(
+      mdSource || built.map((n) => n.textContent || '').join('\n') || '',
+    );
+    chatMessageExpandModalBody.innerHTML = '';
+    built.forEach((node) => chatMessageExpandModalBody.appendChild(node));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -8059,7 +8061,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const corr = meta.correlationId || meta.correlation_id;
     if (!corr || typeof finalizeLiveClaudeTrace !== 'function') return;
     try {
-      const panel = finalizeLiveClaudeTrace(corr, document, messageEl);
+      const panel = finalizeLiveClaudeTrace(corr, document, messageEl, {
+        harness_step_count: meta.harnessStepCount,
+        attempt: meta.attempt,
+        attempt_correlation_id: meta.attemptCorrelationId,
+      });
       if (panel) addHarnessButton(messageEl, panel);
     } catch (err) {
       console.warn('claude trace finalize failed', err);
@@ -8086,7 +8092,12 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.textContent = 'Harness';
     btn.title = (heading && heading.textContent) || 'FCC harness';
     btn.setAttribute('aria-label', 'Open FCC harness trace');
-    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [panel], ''));
+    btn.addEventListener('click', () => openChatMessageExpandModal('FCC harness', [() => {
+      const clone = panel.cloneNode(true);
+      return (typeof bindLiveClaudeTracePanel === 'function')
+        ? bindLiveClaudeTracePanel(clone)
+        : clone;
+    }], ''));
     actions.insertBefore(btn, actions.firstChild);
   }
 
@@ -12231,6 +12242,8 @@ document.addEventListener("DOMContentLoaded", () => {
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
               attemptCorrelationId: d.attempt_correlation_id || null,
+              attempt: d.attempt,
+              harnessStepCount: d.harness_step_count,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,
               messageId: d.message_id || d.messageId || null,
@@ -12311,7 +12324,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Belt-and-suspenders: if turn_started was missed, first claude_step
             // still names the turn for mid-turn Cockpit.
             nameTurn(d);
-            try { appendLiveClaudeStep(d.correlation_id, d.step); } catch (err) { console.warn('claude_step render failed', err); }
+            try { appendLiveClaudeStep(d.correlation_id, d.step, document, d); } catch (err) { console.warn('claude_step render failed', err); }
             return;
           }
           if (d.kind === 'cockpit_hop' && d.hop) {

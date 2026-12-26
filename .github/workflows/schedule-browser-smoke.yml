@@ -117,6 +117,11 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_consult_fold_browser_smoke.py | tee consult_fold_smoke.out
           if grep -q "SKIPPED" consult_fold_smoke.out; then echo "consult fold smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Run live harness card browser smoke (open a step, Agent children, lost steps, Harness button)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_harness_trace_browser_smoke.py | tee harness_trace_smoke.out
+          if grep -q "SKIPPED" harness_trace_smoke.out; then echo "harness card smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run the event graph's story page in a browser (360 px, invented stories)
         run: PYTHONPATH=. python -m orion.memory.events.evals.story_page_browser
       - name: Run Personality tab browser smoke (choices, tendencies, Yes / No)

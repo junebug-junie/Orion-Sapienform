@@ -96,15 +96,17 @@ def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str
     (timeout, env), shell words (do, then) and bash -c. A folder it cannot work out is the session's own: better one check
     too many than none."""
     import pr_draft_gate as draft
-    from deploy_permission_gate import KEYWORDS, SHELLS, WRAPPERS
+    from deploy_permission_gate import KEYWORDS, SHELLS, WRAPPERS, parse
     out: list[tuple[dict, list[str], str]] = []
     known: dict[str, str] = {}
     cwd = where
 
     def fill(word: str) -> str:
         return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1], os.environ.get(m[1], m[0])), word)
-    # A line that goes on (\\ at its end) is one command, and backticks hold a command of their own.
-    for words in draft.simple_commands(text.replace("\\\n", " ").replace("`", "\n;")):
+    for stmt in parse(text):
+        words = stmt.words
+        for sub in stmt.subs if depth < 3 else []:           # $(...) and backticks, inside double quotes too
+            out += commands(sub, cwd, depth + 1)
         env: dict[str, str] = {}
         wrapped = False
         while words:
@@ -126,8 +128,8 @@ def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str
             out += [({**env, **e}, w, folder) for e, w, folder in commands(" ".join(words[1:]), cwd, depth + 1)]
         elif Path(words[0]).name in SHELLS and depth < 3:
             at = next((i for i, w in enumerate(words) if re.fullmatch(r"-\w*c", w)), len(words))
-            if at + 1 < len(words):
-                out += [({**env, **e}, w, folder) for e, w, folder in commands(words[at + 1], cwd, depth + 1)]
+            for inner in words[at + 1:at + 2] or stmt.bodies:                    # bash -c "...", or bash <<EOF
+                out += [({**env, **e}, w, folder) for e, w, folder in commands(inner, cwd, depth + 1)]
         else:
             out.append((env, [fill(w) for w in words], cwd))
     return out
@@ -371,14 +373,16 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
     me = claude_pid()
     locks: dict[int, object] = {}
     want, try_until = set(prs), time.monotonic() + 2.5 * poll
-    unknown, turn, seen = 0, 0, None
+    unknown, turn, seen, merged = 0, 0, None, []
 
     def ended(why: str) -> tuple[int, str]:
-        note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": [why]}, session, prs=sorted(want))
+        note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": [why + (
+            f"; merged by then, but another session had the job or the check could not tell: {merged}" if merged else ", and no merge was seen")]},
+             session, prs=sorted(want))
         return 0, ""
     while want and time.monotonic() < end:
         if me and not Path(f"/proc/{me}").exists():
-            return ended("the session has ended, and no merge was seen")            # it can take no job
+            return ended("the session has ended")            # it can take no job
         # One waiter follows a pull request. One that another session had until now lets go within a turn.
         for pr in sorted(want - set(locks)):
             lock = open(rtp.state_dir() / f"watch-{pr}.lock", "w", encoding="utf-8")  # noqa: SIM115 -- held for the process's life
@@ -405,6 +409,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                 if (lib.pr_info(str(pr), cwd=primary, timeout=10.0) or {}).get("state") == "CLOSED":
                     _owner_file(pr).unlink(missing_ok=True)
                     drop(pr)
+                    note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": ["closed, not merged"]}, session, prs=[pr])
                     if rows := run_check("--fresh").get("left_over"):
                         return 2, f"PR #{pr} was closed, not merged.\n{rtp.left_text(rows)}"
         main_now, live = rtp.git(primary, "rev-parse", "origin/main"), rtp.deployed(primary)[0]
@@ -436,7 +441,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                 note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
         time.sleep(poll)
-    return ended("the waiting time is over, and no merge was seen") if want else (0, "")
+    return ended("the waiting time is over") if want else (0, "")
 
 
 def stop(payload: dict, session: str) -> dict | None:

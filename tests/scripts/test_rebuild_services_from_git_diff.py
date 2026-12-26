@@ -1440,6 +1440,13 @@ def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
 # --- PERMISSION_HOOK: the deploy run keeps the "ask Juniper" hook installed (Orion's review of PR #5140) ---------
 
 
+def test_a_log_orion_cannot_get_is_said_and_never_fails_the_run(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, plan="", init_git=True, permission_hook=True, stray_file="logs",
+                        env_extra={"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(tmp_path / "none")})
+    assert completed.returncode == 0, completed.stderr
+    assert "logs/orion-ready-to-pull.log could not be written" in completed.stderr
+
+
 def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: Path) -> None:
     home = tmp_path / "claude"
     env = {"ORION_POST_PULL_PERMISSION_HOOK": "1", "CLAUDE_CONFIG_DIR": str(home)}

@@ -343,6 +343,10 @@ def test_main_judges_the_files_of_the_pull_request_and_not_its_own(world):
     sh(world.dev, "rm", "-q", "services/orion-hub/.env_example")
     world.push("gone", {"services/orion-hub/app.py": "x = 1\n"}, 7)
     assert world.ready() == ""
+    with open(world.primary / "services/orion-hub/.env", "a") as fh:                          # but the live file is still looked at
+        fh.write("OTHER_URL=http://orion-mind:8080/x\n")
+    blockers = world.check("--pr", "7", "--fresh")[1]
+    assert [b["id"] for b in blockers["already_on_main"]] == ["orion-hub:host-name"]          # main has it too: the live file is the same
 
 
 def test_a_newer_checkpoint_library_is_judged_by_its_own_number(world):
@@ -524,6 +528,21 @@ def test_what_main_opens_is_never_called_left_open(world):
     world.sql("DO $$ BEGIN IF NOT has_column_privilege('orion_readonly', 'base', 'note', 'SELECT') THEN RAISE 'too much'; END IF; END $$")
 
 
+def test_taking_back_a_whole_view_keeps_the_column_that_main_opens(world):
+    world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())
+    world.sql("GRANT SELECT ON base TO orion_readonly; GRANT SELECT (id) ON base TO orion_readonly;"
+              "INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/a.sql', 'one', 'standing_yes', 'public.base')")
+    gh = world.tmp / "bin/gh"
+    gh.write_text(gh.read_text() + f'[ "$1 $2" = "pr list" ] && cat "{world.tmp}/list.json"\nexit 0\n')
+    (world.tmp / "list.json").write_text(json.dumps([{"number": 8, "headRefOid": sh(world.dev, "rev-parse", "HEAD")}]))
+    world.push("main", {"scripts/sql/b.sql": "GRANT SELECT (id) ON base TO orion_readonly;\n"})
+    (left,) = world.check("--fresh")[1]["left_over"]
+    world.sql(left["fix"][0].split('-c "')[1].rstrip('"'))
+    v = world.check("--fresh")[1]
+    assert v["left_over"] == [] and v["verdict"] == "ready"                   # Orion still reads main's column, and no more
+    world.sql("DO $$ BEGIN IF has_column_privilege('orion_readonly', 'base', 'note', 'SELECT') THEN RAISE 'still open'; END IF; END $$")
+
+
 def test_a_session_that_could_write_ends_the_check(world):
     """The option is what makes it read-only. Without it, or with a caller that replaces it, nothing goes on."""
     tree, code = str(world.primary), str(world.primary / "scripts/check_ready_to_pull.py")
@@ -573,6 +592,9 @@ def test_the_scan_says_what_it_started_from(world):
     assert said.startswith("COULD NOT CHECK") and "has no rows" in said
     world.sql("INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/a.sql', 'one', 'standing_yes', 'public.gone (id)')")
     assert world.check("--fresh")[1]["left_scan"] == "Left open from a closed pull request: nothing, from 1 applied version(s) read."
+    world.sql("INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/b.sql', 'two', 'standing_yes', '')")
+    said = world.check("--fresh")[1]["left_scan"]
+    assert said.startswith("COULD NOT CHECK") and "1 of them do not say what they opened" in said
 
 
 def test_an_old_blocker_says_since_when_and_an_older_grant_stays_named(world):
@@ -583,7 +605,7 @@ def test_an_old_blocker_says_since_when_and_an_older_grant_stays_named(world):
     world.write(world.tmp, {".orion/post_pull_deployed_head": sh(world.primary, "rev-parse", "HEAD") + "\npending=\n"})       # deployed, never applied
     world.push("main", {**reads(VIEW), **view_file()})
     rc, v = world.check("--fresh")
-    assert rc == 1 and [b["id"] for b in v["owed"]] == [f"owed:{old}"] and "Orion's read access" not in {b["service"] for b in v["blockers"]}
+    assert rc == 1 and [b["id"] for b in v["owed"]] == [f"Orion's read access:grant:{old}"] and "Orion's read access" not in {b["service"] for b in v["blockers"]}
     saved = world.state / "ready_to_pull/main.json"
     two_days = time.time() - 2 * 86400 - 60
     saved.write_text(json.dumps({**v, "since": dict.fromkeys(v["since"], two_days)}))
@@ -610,6 +632,11 @@ def test_a_wait_that_ends_without_a_merge_leaves_a_line(world):
     assert world.hook("PostToolUse", "gh pr ready 7", ORION_READY_WATCH_S="0.5") == (0, None, "")
     said = (world.primary / "logs/orion-ready-to-pull.log").read_text()
     assert "event=wait_ended prs=[7]" in said and "the waiting time is over, and no merge was seen" in said
+    world.merge("feat")
+    other = {"session_id": "s2", "pid": os.getpid(), "until": time.time() + 600}
+    world.write(world.state, {"ready_to_pull/claim.json": json.dumps(other)})
+    assert world.hook("PostToolUse", "gh pr ready 7", ORION_READY_WATCH_S="0.5")[0] == 0
+    assert "merged by then, but another session had the job" in (world.primary / "logs/orion-ready-to-pull.log").read_text().splitlines()[-1]
 
 
 # ---- after the merge
@@ -846,7 +873,8 @@ def test_the_installer_registers_it_for_sessions_in_old_worktrees_too(world):
 @pytest.mark.parametrize("command", [
     'W=PRIMARY; cd "$W" && gh pr ready 7', "cd $(git rev-parse --show-toplevel) && gh pr ready 7", "cd - && gh pr ready 7",
     "timeout -k 5 60 gh pr ready 7", "for n in 7; do gh pr ready $n; done", "if true; then gh pr ready 7; fi", 'bash -c "gh pr ready 7"',
-    "env A=1 rtk gh pr ready 7", "gh pr ready 7 2>&1 | tail -3", "gh pr \\\n  ready 7", 'gh pr "ready" 7', 'eval "gh pr ready 7"', "echo `gh pr ready 7`"])
+    "env A=1 rtk gh pr ready 7", "gh pr ready 7 2>&1 | tail -3", "gh pr \\\n  ready 7", 'gh pr "ready" 7', 'eval "gh pr ready 7"', "echo `gh pr ready 7`",
+                                     'echo "$(gh pr ready 7 2>&1)"', 'echo "`gh pr ready 7`"', "bash <<'EOF'\ngh pr ready 7\nEOF"])
 def test_the_usual_ways_to_write_the_command_are_all_seen(monkeypatch, tmp_path, command):
     sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/hooks")]
     import ready_to_pull

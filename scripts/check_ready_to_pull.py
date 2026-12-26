@@ -142,9 +142,10 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
         if live.is_file() and link.parent.is_dir() and not link.is_symlink() and not link.exists():
             link.symlink_to(live)
     for service in services:
-        if not (tree / "services" / service / ".env_example").is_file():
-            continue                                       # no template, nothing to compare with
+        template = (tree / "services" / service / ".env_example").is_file()
         for name, check, argv in (("env", parity, [service]), ("host-name", hosts, ["--include-live-env", "--service", service])):
+            if check is parity and not template:
+                continue                                   # nothing to compare with
             said, old = io.StringIO(), sys.argv
             sys.argv = [name, *argv]
             try:
@@ -264,7 +265,8 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     pull_grants = not any("switched off" in n for n in notes)
     opened: list[list] = []
     owed: list[dict] = []           # read grants merged before the last deploy that are still not live
-    rows_read: int | None = None    # how many applied versions the left-over scan started from
+    rows_read: int | None = None    # how many applied versions the left-over scan read, once it has read them all
+    nameless = 0                    # how many of them do not say what they opened (a GRANT inside DO)
     waiting: dict[str, list[str]] = {}
     try:
         applied: dict[str, str] | None = None
@@ -277,7 +279,6 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                     applied = {f: blob for f, blob, _ in rows}               # the newest row of a file wins
                     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")
                     if cur.fetchone() and not pr:
-                        rows_read = len(rows)
                         # What main's own files let Orion read. Anything else that an applied version opened, and that is
                         # still open, belongs to nobody but that version.
                         sql_files = sorted((tree / "scripts" / "sql").glob("*.sql"))
@@ -285,6 +286,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                         main_opens = set(grants.readonly_expected(texts_now))
                         bare = {t for _, text in texts_now for t in grants._bare_in_grants(text)}
                         main_opens |= {(f"orion_scope.{t.split('.', 1)[1]}", c) for t, c in main_opens if t in bare}
+                        nameless = sum(not names.strip() for _f, _b, names in rows)
                         for f, blob, names in dict.fromkeys(rows):
                             left: dict[str, list] = {}
                             for part in filter(None, (p.strip() for p in names.split(";"))):
@@ -293,14 +295,15 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                                     if (table, col) in main_opens or (table, "") in main_opens:
                                         continue
                                     cur.execute("SELECT c.relkind IN ('v', 'm') FROM pg_class c WHERE c.oid = to_regclass(%s) AND CASE WHEN %s = '' "
-                                                "THEN has_any_column_privilege('orion_readonly', c.oid, 'SELECT') ELSE EXISTS (SELECT 1 FROM pg_attribute a "
+                                                "THEN has_table_privilege('orion_readonly', c.oid, 'SELECT') ELSE EXISTS (SELECT 1 FROM pg_attribute a "
                                                 "WHERE a.attrelid = c.oid AND a.attname = %s AND NOT a.attisdropped "
                                                 "AND has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')) END", (table, col, col))
                                     if hit := cur.fetchone():
                                         left.setdefault(table, [hit[0], []])[1].append(col)
                             if left:
                                 opened.append([f, blob, [[t, view, cols] for t, (view, cols) in left.items()],
-                                               sorted({t for t, _c in main_opens} & set(left))])
+                                               {t: sorted(c for rel, c in main_opens if rel == t) for t in left if any(rel == t for rel, _c in main_opens)}])
+                        rows_read = len(rows)
             # Files that only let Orion read. The pull leaves them to a coding session.
             if not pr or any(re.fullmatch(r"scripts/sql/[^/]+\.sql", c) for c in changed):
                 for rel, lacks in sorted(grants.readonly_waiting(tree, conn).items()):
@@ -308,7 +311,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                             pr and (code / rel).is_file() and (code / rel).read_bytes() == (tree / rel).read_bytes()):
                         waiting[rel] = lacks               # with --pr: not a file that main has as it is here
                     elif not pr and rel not in changed:
-                        owed.append({"id": f"owed:{rel}", "service": "Orion's read access", "what": f"{rel} was merged before the last "
+                        owed.append({"id": f"Orion's read access:grant:{rel}", "service": "Orion's read access", "what": f"{rel} was merged before the last "
                                      f"deploy and is still not live: Orion cannot read {', '.join(lacks[:3])}", "fix": view_fix(tree / rel)[-1:]})
         for service in services:
             entry = (reg.get("services") or {}).get(service) or {}
@@ -429,7 +432,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     down = sorted({b["service"] for b in blockers})
     held = {s: why for s in services if s not in down for why in [planner.blocked_by_predecessor(s, down, order, services)] if why}
     return {"services": services, "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held,
-            "applied": opened, "rows_read": rows_read, "owed": owed, "same_version": sorted(set(same))}
+            "applied": opened, "rows_read": rows_read, "nameless": nameless, "owed": owed, "same_version": sorted(set(same))}
 
 
 # ---- outside: the tree, the cache and the words
@@ -527,7 +530,7 @@ def ask(primary: Path, code: Path, tree: Path, args: list[str], deadline: float)
 
 def left_over(primary: Path, applied: list[list], deadline: float) -> tuple[list[dict], list[str]]:
     """(what Orion can read only because of an applied file version that no open pull request holds, what could not be asked).
-    applied: [file, version, [[name, is a view, columns]], names main opens in part], with what main's files open left out."""
+    applied: [file, version, [[name, is a view, columns]], {name: columns main opens}], with what main's files open left out."""
     if not applied:
         return [], []
 
@@ -556,7 +559,10 @@ def left_over(primary: Path, applied: list[list], deadline: float) -> tuple[list
     for rel, blob, left, shared in applied:
         if (rel, blob) in held:
             continue
-        sql = " ".join(f"REVOKE SELECT{' (' + ', '.join(cols) + ')' if any(cols) else ''} ON {name} FROM orion_readonly;" for name, _v, cols in left)
+        sql = " ".join(f"REVOKE SELECT{' (' + ', '.join(cols) + ')' if any(cols) else ''} ON {name} FROM orion_readonly;"
+                       # Taking back the whole relation takes main's columns with it, so they are given again in the same command.
+                       + (f" GRANT SELECT ({', '.join(shared[name])}) ON {name} TO orion_readonly;" if name in shared and not any(cols) else "")
+                       for name, _v, cols in left)
         found.append({"file": rel, "blob": blob, "names": [name + (f" ({', '.join(cols)})" if any(cols) else "") for name, _v, cols in left],
                       "fix": [f'docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -c "{sql}"',
                               *[f"then, if nothing else reads it: DROP VIEW {name};" for name, view, _c in left
@@ -674,6 +680,8 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 n = found["rows_read"]
                 if not n:                                    # an empty table proves nothing about what is open
                     more = ["orion_read_grant_applied has no rows" if n == 0 else "orion_read_grant_applied or Orion's login could not be read"]
+                elif found["nameless"] and not more:
+                    more = [f"{found['nameless']} of them do not say what they opened"]
                 out["left_scan"] = (f"COULD NOT CHECK what is left open from a closed pull request ({n or 0} applied version(s) read): {more[0]}" if more
                                     else f"Left open from a closed pull request: {len(out['left_over']) or 'nothing'}, from {n} applied version(s) read.")
         except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:

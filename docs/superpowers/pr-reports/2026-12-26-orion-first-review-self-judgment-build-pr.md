@@ -134,10 +134,11 @@ After Orion's third review (2026-12-26, merged with origin/main at that time):
 
 ```text
 The Hub files of session-threads-tests.yml, on the in-memory store and a throwaway Postgres 16:
-583 passed, 11 skipped (test_session_threads_js.py: no node on this host; CI runs them)
+591 passed, 11 skipped (test_session_threads_js.py: no node on this host; CI runs them)
 Hook and repeats tests: 136 passed. Read-only rule and recon tests: 21 passed.
-Break checks: 6 parts taken out one at a time (late-publish stop, head check, spec-only head, the notice to Orion,
-the words in the prompt hook, the gate reminder). At least one test failed each time. Each part was put back.
+Break checks: 9 parts taken out one at a time (late-publish stop, head check, spec-only head, the notice to Orion,
+the words in the prompt hook, the gate reminder, the "still failed" check, the new place in the thread, the try's
+words in the next prompt). At least one test failed each time. Each part was put back.
 ```
 
 ## Evals run
@@ -205,6 +206,16 @@ From Orion's third review (2026-12-26):
 - Finding: a kept try had no bound. Worse, after Orion had already given a good review 1/3, later dead runs would have published the old try and set the thread back to `asked`.
   - Fix: only while no review is recorded, and public only at the same head commit.
   - Evidence: `test_an_old_try_is_never_published_once_orion_gave_a_review` fails without the fix on both stores.
+
+From the code review of those fixes (a subagent), seven findings, all fixed:
+
+- The session was told to copy a judgment into the public description also when Hub had kept it off the public page as private. Now it is told not to.
+- The next prompt named the try that Hub took, but did not show it.
+- A session message that arrived while Hub took the try was never read.
+- A message sent before the session got the try counted as the answer to it, and opened `gh pr ready`.
+- A database error while Hub took the try could end the whole tick. The two writes are now one transaction.
+- Half a judgment with `NO QUESTIONS` was still hidden from the session.
+- When GitHub gave no clear answer, the text said "no comment". It now says that the comment may be there.
 
 ## Restart required
 

@@ -977,12 +977,21 @@ def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     """What the next prompt says when Hub took an earlier try as review 1/3 because later runs died, or ''. Silent
     once Orion gave another review."""
     mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
-    last = (mine[-1].get("meta") or {}) if mine else {}
-    if not last.get(JUDGMENT_SALVAGED_META):
+    if not mine or not (mine[-1].get("meta") or {}).get(JUDGMENT_SALVAGED_META):
         return ""
-    where = ("posted it on the pull request, under a heading that says the judgment is missing"
-             if mine[-1].get("pr_comment_url") else "gave it to the session. It has no comment on the pull request")
-    return f"[Hub] Your later runs died, so Hub took an earlier try of yours as review 1/3 and {where}."
+    # The words too: the dead rounds left the session's first message unread, so the thread below starts before them.
+    return ("[Hub] Your later runs died, so Hub took an earlier try of yours as review 1/3 and gave it to the session. "
+            f"{salvaged_try_place(mine[-1])} This is what you wrote then:\n" + str(mine[-1].get("body") or "")[:3000])
+
+
+def salvaged_try_place(turn: Mapping[str, Any]) -> str:
+    """Where the public copy of a try Hub took is, in one sentence."""
+    receipt = (turn.get("meta") or {}).get("public_receipt") or {}
+    if turn.get("pr_comment_url"):
+        return "It is on the pull request, under a heading that says the judgment is missing."
+    if receipt.get("maybe_posted"):
+        return f"It may be on the pull request: GitHub gave no clear answer ({receipt['maybe_posted']})."
+    return f"It has no comment on the pull request ({receipt.get('not_posted') or 'reason not recorded'})."
 
 
 def judgment_missing_tries(turns: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

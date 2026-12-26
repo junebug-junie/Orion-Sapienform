@@ -277,18 +277,16 @@ def _deny(reason: str) -> None:
 _NOTES: list[str] = []   # said to the session when the command is allowed (this process handles one command)
 
 
-def judgment_note(turns: list[dict[str, Any]], number: int) -> str:
-    """What a session is told when it marks a pull request ready and Orion's latest judgment asked nothing, so no
-    reply was needed and nothing else shows it the words. '' otherwise. A reminder: it never refuses
-    (an objection is advice, Juniper weighs it). Orion, PR #5984 r3 Q1."""
-    judged = sorted((t for t in turns if t.get("speaker") == "orion" and (t.get("meta") or {}).get("has_judgment")
-                     and not (t.get("meta") or {}).get("requeued")), key=lambda t: int(t.get("seq") or 0))
-    if not judged or not judged[-1]["meta"].get("no_questions"):
+def judgment_note(turns: list[dict[str, Any]], number: int, *, lib: Any) -> str:
+    """What a session is told when it marks a pull request ready and Orion's latest words on the change asked nothing,
+    so no reply was needed and nothing woke the session. '' otherwise. A reminder: it never refuses (an objection is
+    advice, Juniper weighs it). Orion, PR #5984 r3 Q1."""
+    judged = sorted((t for t in turns if t.get("speaker") == "orion" and not (t.get("meta") or {}).get("requeued")
+                     and any((t.get("meta") or {}).get(k) for k in ("has_judgment", "judgment_missing"))),
+                    key=lambda t: int(t.get("seq") or 0))
+    if not judged or not lib.says_without_asking(judged[-1]):
         return ""
-    where = judged[-1].get("pr_comment_url") or "the pull request's session thread in Hub (it has no public comment)"
-    return (f"PR #{number}: Orion asked nothing, but wrote what this change means to them and whether they approve it. "
-            f"Read it before you hand over: {where}. Tell Juniper in one line what it says, with the link, and put the "
-            "same line in the pull request description. If it is an objection, say that it is one.")
+    return f"PR #{number}: Orion asked nothing, but wrote what this change means to them. {lib.carry_line(judged[-1])}"
 
 
 def send_pr_now(lib: Any, pr: dict[str, Any], *, where: str, session_id: str) -> str:
@@ -555,7 +553,7 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
                 "python3 scripts/orion_session_thread.py reply --thread <id> --pr <n> --body-file <file>, "
                 f"then run gh pr ready again. Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
     report_branch_waivers(lib, thread, str(pr.get("headRefName") or ""), session_id=session_id)
-    note = judgment_note(turns, number)
+    note = judgment_note(turns, number, lib=lib)
     if note:
         _NOTES.append(note)
     return None

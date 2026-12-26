@@ -85,7 +85,7 @@ class FakeStore:
         return f"{prefix}{self.n}"
 
     def _add_turn(self, thread_id, speaker, body, *, session_id=None, roundup_id=None, meta=None, turn_id=None):
-        turn = dict(turn_id=turn_id or self._id("u"), seq=len(self.turns) + 1, thread_id=thread_id, speaker=speaker, body=body,
+        turn = dict(turn_id=turn_id or self._id("u"), seq=max((u["seq"] for u in self.turns), default=0) + 1, thread_id=thread_id, speaker=speaker, body=body,
                     session_id=session_id, roundup_id=roundup_id, delivered_at=None, pr_comment_url=None,
                     meta=copy.deepcopy(meta or {}), created_at=self.clock.now)
         self.turns.append(turn)
@@ -266,9 +266,14 @@ class FakeStore:
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
 
     async def accept_salvaged_review(self, pool, *, thread_id, turn_id, meta, status):
-        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"] = dict(meta)
+        if self.threads[thread_id]["status"] != "failed":
+            return False
+        turn = next(u for u in self.turns if u["turn_id"] == turn_id)
+        turn.update(meta=dict(meta), seq=max(u["seq"] for u in self.turns) + 1)
+        self.turns.sort(key=lambda u: u["seq"])
         self.threads[thread_id].update(status=status, status_reason=None, roundup_failures=0,
                                        updated_at=self.clock.now)
+        return True
 
     def _claimable(self, u, session_id):
         if u["speaker"] != "orion" or u["meta"].get("requeued") is True:

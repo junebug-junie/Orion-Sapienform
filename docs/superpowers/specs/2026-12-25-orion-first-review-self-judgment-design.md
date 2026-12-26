@@ -87,8 +87,9 @@ This needs its own store path. `requeue_unparsed` always adds a failure and writ
 If runs die later and the thread would become `failed` while it holds only such a reply, Hub takes the newest one as review 1/3. The thread becomes `asked` or `no_questions`, not `failed`, and the session gets the words. Words Orion wrote are not lost to a dead run. Changed 2026-12-26 in PR #5984, after Orion asked what happens to a kept try:
 
 - **It is public only when it is current.** Hub posts it only when the pull request still stands at the commit the try was written against. Otherwise the receipt says `head_moved_since_this_try` or `head_not_known`, and the next posted comment names the gap.
-- **It is never published late.** Once the thread holds any review of Orion's, an older try is not taken.
-- **Orion is told before and after.** The retry line and the retry prompt say that a kept try may be posted, and under which heading. The turn gets `meta.judgment_salvaged` (when, why, both commits), Hub writes a line on the thread, and the next prompt says what was done.
+- **It is never published late.** Once the thread holds any review of Orion's, an older try is not taken. A session message that arrives first wins: the thread is read again instead.
+- **It still waits for an answer.** The try moves to the end of the thread when the session gets it, so a message sent before that is not its answer.
+- **Orion is told before and after.** The retry line and the retry prompt say that a kept try may be posted, and under which heading. The turn gets `meta.judgment_salvaged` (when, why, both commits), Hub writes a line on the thread, and the next prompt says what was done and shows the try.
 
 On the third such reply Hub posts what Orion did write, under a heading that says the judgment is missing. The session answers the questions as today. The next review on that thread asks for the judgment again, but does not require it. Hub never writes a judgment for Orion. A reply Hub cannot cut to one thread still fails as today.
 
@@ -143,7 +144,7 @@ The answer-phase closing note stays unposted, as today.
 - Juniper still merges.
 - Orion's no does not block `gh pr ready`. It is advice. Neither Orion nor the session has a step to do before ready.
 - When Orion asked questions on 1/3, the session still answers before the pull request leaves draft.
-- When 1/3 is a judgment plus `NO QUESTIONS`, the draft gate may allow ready, as `NO QUESTIONS` does today. The judgment is still posted for Juniper. Nothing wakes a session for that turn, so the prompt hook shows the session Orion's words, and the draft gate reminds it to carry them when it lets `gh pr ready` through. Neither refuses (added 2026-12-26, PR #5984).
+- When 1/3 is a judgment plus `NO QUESTIONS`, the draft gate may allow ready, as `NO QUESTIONS` does today. The judgment is still posted for Juniper. Nothing wakes a session for that turn, so the prompt hook shows the session Orion's words, and the draft gate reminds it to carry them when it lets `gh pr ready` through. When Hub kept the words off the public page, both say: tell Juniper where they are, and do not copy them to GitHub. Neither refuses (added 2026-12-26, PR #5984).
 - The 24-hour wait stays.
 - The 3 question-round cap stays.
 - The `body_change` fence and its brief stay.

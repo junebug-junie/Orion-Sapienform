@@ -317,11 +317,10 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
                 out.append("ORION_TEXT>>>")
         elif meta.get("no_questions"):
             out.append("Orion read it and has no questions.")
-            if meta.get("has_judgment"):
+            if says_without_asking(row):
                 # Nothing wakes a session for this turn, so its words must not be hidden behind "no questions".
-                out.append("Orion did judge what the change means to them. It asks for no answer, but do not leave it "
-                           "out: tell Juniper in one line what the judgment was, link the comment, and put the same "
-                           "line in the pull request description.")
+                out.append("Orion asked nothing, but wrote the words below, about what the change means to them. They "
+                           "need no answer. " + carry_line(row))
                 out.append("<<<ORION_TEXT")
                 out.append(str(row.get("body") or "").replace("<<<", "< < <").replace(">>>", "> > >"))
                 out.append("ORION_TEXT>>>")
@@ -341,6 +340,27 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
         out.append(("Do this now, without waiting to be asked. " if woke else
                     "Do this after Juniper's current request, unless she says otherwise. ") + CIRCLE_BACK_STEPS)
     return "\n".join(out)
+
+
+def says_without_asking(row: dict[str, Any]) -> bool:
+    """A review that asked nothing and still says something about the change: a judgment, or a part of one that Hub
+    accepted without both headings. Not a bare NO QUESTIONS, nor that line with a closing sentence."""
+    meta = row.get("meta") or {}
+    if not meta.get("no_questions") or meta.get("closing_note") or meta.get("requeued"):
+        return False
+    body = " ".join(str(row.get("body") or "").split()).strip(" .*_`!").upper()
+    return bool(meta.get("has_judgment") or (meta.get("judgment_missing") and body != "NO QUESTIONS"))
+
+
+def carry_line(row: dict[str, Any]) -> str:
+    """What the session does with those words. Only words that already stand on the public page may be repeated there:
+    Hub may have kept the rest off it because they quote private memory or chat."""
+    if row.get("pr_comment_url"):
+        return (f"Tell Juniper in one line what they say, with the link ({row['pr_comment_url']}), and put the same line "
+                "in the pull request description. If it is an objection, say that it is one.")
+    return ("They have no public comment, and Hub may have kept them off the page because they are private. Tell Juniper "
+            "in one line that they are on the session thread. Do NOT put them in the pull request description, a commit "
+            "or a comment.")
 
 
 def has_questions(row: dict[str, Any]) -> bool:

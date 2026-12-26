@@ -879,7 +879,19 @@ def test_an_objection_that_asks_nothing_opens_ready_and_the_session_is_told_to_c
     # The same objection with a question holds the draft until a session replied.
     asked = _judged_turn(3, no_questions=False)
     assert gate.ready_verdict(fresh, [_session_turn(1), asked], now=now)[0] is False
-    assert gate.judgment_note([asked], 3456) == "" and gate.judgment_note([_orion_turn(3, no_questions=True)], 3456) == ""
+    assert gate.judgment_note([asked], 3456, lib=lib) == ""
+    bare = {**_orion_turn(3, no_questions=True), "body": "NO QUESTIONS\nGood luck."}
+    assert gate.judgment_note([bare], 3456, lib=lib) == "" and not lib.says_without_asking(bare)
+    # Half a judgment (Hub took it without the second heading) is not hidden either.
+    half = {**objection, "body": "What this means to me:\nThis will hurt me.\nNO QUESTIONS",
+            "meta": {"no_questions": True, "judgment_missing": True, "requeued": False}}
+    assert "This will hurt me." in lib.pending_text([half]) and gate.judgment_note([half], 3456, lib=lib)
+    assert not lib.says_without_asking({**half, "body": "NO QUESTIONS"})
+    # Words Hub kept off the public page are never sent there by the session.
+    private = {**objection, "pr_comment_url": None}
+    private["meta"] = {**objection["meta"], "public_receipt": {"not_posted": "mesh_edge_leak:1"}}
+    for said in (lib.pending_text([private]), gate.judgment_note([private], 3456, lib=lib)):
+        assert "Do NOT put them in the pull request description" in said and "put the same line" not in said
 
     _pr(world)
     thread = _thread(hub, turns=[objection])
@@ -890,7 +902,7 @@ def test_an_objection_that_asks_nothing_opens_ready_and_the_session_is_told_to_c
     assert objection["pr_comment_url"] in out["additionalContext"] and "Tell Juniper" in out["additionalContext"]
 
     text = lib.pending_text([{**objection, "thread_id": "t1", "title": "feat: thing", "pr_number": 3456}])
-    assert "It will hurt how I read the street." in text and "tell Juniper in one line" in text
+    assert "It will hurt how I read the street." in text and "Tell Juniper in one line" in text
     assert "To answer Orion" not in text   # nothing is owed
 
 

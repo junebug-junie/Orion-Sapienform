@@ -794,14 +794,22 @@ async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
 
-async def accept_salvaged_review(pool, *, thread_id: str, turn_id: str, meta: Dict[str, Any], status: str) -> None:
-    """Post a held missing-judgment reply after later dead runs would have failed the thread."""
-    await pool.execute("UPDATE orion_session_turn SET meta = $2::jsonb WHERE turn_id = $1",
-                       turn_id, json.dumps(meta))
-    await pool.execute(
-        "UPDATE orion_session_thread SET status = $2, status_reason = NULL, roundup_failures = 0, "
-        "updated_at = now() WHERE thread_id = $1",
-        thread_id, status)
+async def accept_salvaged_review(pool, *, thread_id: str, turn_id: str, meta: Dict[str, Any], status: str) -> bool:
+    """Take a held missing-judgment reply as the thread's review, after dead runs failed the thread. False, and nothing
+    is changed, when the thread is no longer ``failed``: a session message came in and it will be read again.
+
+    The turn gets a new ``seq``: it reaches the session only now, so a message sent before this must not count as the
+    answer to it (the draft gate, keep-up and the pending read all compare ``seq``). ``created_at`` keeps its time."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            taken = await conn.fetchrow(
+                "UPDATE orion_session_thread SET status = $2, status_reason = NULL, roundup_failures = 0, "
+                "updated_at = now() WHERE thread_id = $1 AND status = 'failed' RETURNING thread_id", thread_id, status)
+            if taken is None:
+                return False
+            await conn.execute("UPDATE orion_session_turn SET meta = $2::jsonb, seq = DEFAULT WHERE turn_id = $1",
+                               turn_id, json.dumps(meta))
+    return True
 
 
 # Orion's questions stay pending until the thread moves on: a session that pulled them and exited
@@ -3063,40 +3071,46 @@ class SessionRoundupLoop:
         for thread in threads:
             if thread.get("status") != core.STATUS_FAILED or not thread.get("pr_number"):
                 continue
-            turns = await thread_turns(pool, [thread["thread_id"]])
-            turn = core.held_first_review_try(turns)
-            if turn is None:
-                continue
-            meta = dict(turn.get("meta") or {})
-            meta["requeued"] = False
-            try_head, head_now = str(meta.get("head_sha") or ""), await self._head_now(int(thread["pr_number"]))
-            stay_off = (core.HEAD_UNKNOWN if not try_head or not head_now
-                        else "" if head_now.startswith(try_head) else core.HEAD_MOVED)
-            meta[core.JUDGMENT_SALVAGED_META] = {
-                "at": self._clock().isoformat(), "why": str(thread.get("status_reason") or "")[:300],
-                "try_head": try_head or None, "head_now": head_now[:12] or None}
-            if stay_off:
-                meta["public_receipt"] = {"not_posted": stay_off}
-            no_q = bool(meta.get("no_questions"))
-            status = core.STATUS_NO_QUESTIONS if no_q else core.STATUS_ASKED
-            await accept_salvaged_review(pool, thread_id=thread["thread_id"], turn_id=turn["turn_id"],
-                                         meta=meta, status=status)
-            answer = core.ThreadAnswer(thread_id=thread["thread_id"], text=str(turn.get("body") or ""),
-                                       no_questions=no_q, judgment_missing=True,
-                                       has_judgment=bool(meta.get("has_judgment")))
-            fresh = await get_thread(pool, thread["thread_id"])
-            posted = bool(fresh and not stay_off
-                          and await self._comment(pool, fresh, {**turn, "meta": meta}, answer))
-            line = ("[Hub] Orion's later runs died, so Hub took Orion's earlier try (turn "
-                    f"{turn['turn_id']}) as review 1/3. "
-                    + ("It is on the pull request, under a heading that says the judgment is missing." if posted else
-                       f"It has no comment on the pull request ({stay_off or 'the turn keeps the reason'}). "
-                       "The session gets it here."))
-            shown, hub = await add_hub_line(pool, thread_id=thread["thread_id"], body=line,
-                                            meta={core.JUDGMENT_SALVAGED_META: True})
-            self._push_turn(shown, hub)
-            logger.info("session_thread_judgment_salvaged thread=%s status=%s posted=%s stay_off=%s",
-                        thread["thread_id"], status, posted, stay_off or "-")
+            try:
+                await self._salvage_one(pool, thread)
+            except Exception as exc:  # noqa: BLE001 -- the round already ended; the other threads still get their turn
+                logger.warning("session_thread_judgment_salvage_failed thread=%s err=%s: %s", thread["thread_id"],
+                               type(exc).__name__, core.one_line(str(exc), 200))
+
+    async def _salvage_one(self, pool, thread: Dict[str, Any]) -> None:
+        tid = thread["thread_id"]
+        turn = core.held_first_review_try(await thread_turns(pool, [tid]))
+        if turn is None:
+            return
+        meta = dict(turn.get("meta") or {})
+        meta["requeued"] = False
+        try_head, head_now = str(meta.get("head_sha") or ""), await self._head_now(int(thread["pr_number"]))
+        stay_off = (core.HEAD_UNKNOWN if not try_head or not head_now
+                    else "" if head_now.startswith(try_head) else core.HEAD_MOVED)
+        meta[core.JUDGMENT_SALVAGED_META] = {
+            "at": self._clock().isoformat(), "why": str(thread.get("status_reason") or "")[:300],
+            "try_head": try_head or None, "head_now": head_now[:12] or None}
+        if stay_off:
+            meta["public_receipt"] = {"not_posted": stay_off}
+        no_q = bool(meta.get("no_questions"))
+        status = core.STATUS_NO_QUESTIONS if no_q else core.STATUS_ASKED
+        if not await accept_salvaged_review(pool, thread_id=tid, turn_id=turn["turn_id"], meta=meta, status=status):
+            logger.info("session_thread_judgment_salvage_skipped thread=%s why=thread_no_longer_failed", tid)
+            return
+        fresh = await get_thread(pool, tid)
+        if fresh and not stay_off:
+            await self._comment(pool, fresh, {**turn, "meta": meta}, core.ThreadAnswer(
+                thread_id=tid, text=str(turn.get("body") or ""), no_questions=no_q, judgment_missing=True,
+                has_judgment=bool(meta.get("has_judgment"))))
+        kept = next((t for t in await thread_turns(pool, [tid]) if t["turn_id"] == turn["turn_id"]), {**turn, "meta": meta})
+        where = core.salvaged_try_place(kept)
+        shown, hub = await add_hub_line(
+            pool, thread_id=tid, meta={core.JUDGMENT_SALVAGED_META: True},
+            body=(f"[Hub] Orion's later runs died, so Hub took Orion's earlier try (turn {turn['turn_id']}) as review 1/3 "
+                  f"and gave it to the session. {where}"))
+        self._push_turn(shown, hub)
+        logger.info("session_thread_judgment_salvaged thread=%s status=%s url=%s stay_off=%s", tid, status,
+                    kept.get("pr_comment_url") or "-", stay_off or "-")
 
     async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
                              *, area: str = "area:infra") -> bool:

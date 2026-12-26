@@ -335,8 +335,87 @@ def test_dead_runs_after_a_missing_judgment_hand_that_try_over(mode, monkeypatch
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
         assert "took an earlier try of yours as review 1/3" in prompt and "This is review 2/3" in prompt
+        assert QUESTIONS_ONLY in prompt and "Answered." in prompt   # Orion sees what is being answered
         assert ("The pull request changed after you wrote it" in prompt) == (public == core.HEAD_MOVED)
         assert "2/3" in w.commenter.posts[-1][1] and (f"not posted here ({public})" in w.commenter.posts[-1][1]) == bool(public)
+
+    run(mode, monkeypatch, scenario)
+
+
+async def _one_missing_try(w):
+    reader = FakeDiffReader(HEAD_A, NEW_RAW)
+    reader.files_text = {"docs/superpowers/specs/2026-11-15-x.md": "# Spec"}   # the spec send_pr attaches
+    w.loop = w.make_loop(diff_reader=reader)
+    tid = (await send_pr(w))["thread"]["thread_id"]
+    w.clock.to_next_hour()
+    w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
+    await w.loop.tick()
+    return tid
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_message_sent_before_the_try_was_handed_over_is_not_its_answer(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _one_missing_try(w)
+        await _dead_runs(w, 1)
+        await w.loop.intake(session_id="sess-A", title="note", body="FYI rebased.", thread_id=tid)
+        await _dead_runs(w)
+        thread, turns = await state(w, tid)
+        kept = next(t for t in turns if t["speaker"] == "orion")
+        assert thread["status"] == "asked" and all(t["seq"] < kept["seq"] for t in turns if t["speaker"] == "session")
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_message_that_comes_in_while_hub_takes_the_try_is_still_read(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _one_missing_try(w)
+        await _dead_runs(w, 2)
+        head_now = w.loop._head_now
+
+        async def slow(number):
+            await w.loop.intake(session_id="sess-A", title="reply", body="New message in the gap.", thread_id=tid)
+            return await head_now(number)
+        w.loop._head_now = slow
+        await _dead_runs(w, 1)
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "held" and not w.commenter.posts
+        assert not any((t.get("meta") or {}).get("judgment_salvaged") for t in turns)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_QUESTIONS}"]
+        await w.loop.tick()
+        assert "New message in the gap." in w.durable.submits[-1]["prompt"] and "1/3" in w.commenter.posts[-1][1]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_store_error_while_taking_the_try_does_not_end_the_tick(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _one_missing_try(w)
+        await _dead_runs(w, 2)
+
+        async def broken(*a, **k):
+            raise RuntimeError("db gone")
+        monkeypatch.setattr(srl, "accept_salvaged_review", broken)
+        await _dead_runs(w, 1)   # does not raise
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "failed"
+        assert next(t for t in turns if t["speaker"] == "orion")["meta"]["requeued"] is True   # nothing half done
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_unclear_post_of_a_taken_try_is_not_called_unposted(mode, monkeypatch):
+    async def scenario(w):
+        tid = await _one_missing_try(w)
+        w.commenter.fail, w.commenter.receipt = True, {"maybe_posted": "timeout"}
+        await _dead_runs(w)
+        _, turns = await state(w, tid)
+        assert "It may be on the pull request" in turns[-1]["body"] and "no comment" not in turns[-1]["body"]
+        assert "It may be on the pull request" in core.salvaged_review_note(turns)
 
     run(mode, monkeypatch, scenario)
 

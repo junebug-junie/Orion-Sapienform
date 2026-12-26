@@ -265,6 +265,7 @@ all, so when it is above 64 some names are missing. Every kind in the table belo
 | `alarm_pe_absence` | alarms are in the prediction-error table again |
 | `organ_acts:` | an act and the organ list do not match |
 | `visit_writer:` | a camera visit has no record |
+| `sight_unread` | at least half the camera windows of two hours were read by no model |
 
 A key that stops appearing means the check is no longer red. It does not prove the check still exists:
 a renamed or removed check stops appearing too. `git log` on `orion/substrate_ladder_liveness.py`

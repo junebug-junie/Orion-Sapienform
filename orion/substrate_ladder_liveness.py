@@ -314,6 +314,55 @@ class VisitWriterResult:
 
 
 # ---------------------------------------------------------------------------
+# 1b3. Sight: windows vision-council asked cortex about that no model ever read
+# ---------------------------------------------------------------------------
+
+SIGHT_UNREAD_KEY = "sight_unread"
+#: One row: asks, how many never led to a model call, when the newest of those was. An ask is in bus_tract under the
+#: window's own correlation id even when orch or exec is down. The upper edge lets a path close. A reply cut short did
+#: have a model call, so it is not counted here (the council's README has the query for those).
+SIGHT_UNREAD_SQL = """
+SELECT count(*), count(*) FILTER (WHERE NOT called), max(asked_at) FILTER (WHERE NOT called) FROM (
+    SELECT segment_started_at AS asked_at, steps @> '[{"organ":"llm-gateway","channel":"orion:llm:call:usage"}]' AS called
+    FROM bus_tract
+    WHERE segment_started_at BETWEEN now() - interval '130 minutes' AND now() - interval '10 minutes'
+      AND steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
+) w"""
+#: Replayed every 10 minutes over the 14 days to 2026-12-26, on the council's asks before the cortex hop: red on
+#: 2026-12-12 only (worst share 0.86). The worst other day was 2026-12-25 (0.48).
+SIGHT_UNREAD_MIN_ASKS = 10
+SIGHT_UNREAD_RED_SHARE = 0.5
+SIGHT_UNREAD_GREEN_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class SightUnreadResult:
+    """Red: at least half the asks of two hours reached no model. Too few asks prove nothing: neither red nor green.
+    Between a quarter and a half is neither too, so a card is not sent again each time the share crosses the line."""
+
+    asked: int
+    unread: int
+    newest_unread: Optional[datetime] = None
+
+    @property
+    def share(self) -> float:
+        return self.unread / self.asked if self.asked else 0.0
+
+    @property
+    def red(self) -> bool:
+        return self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE
+
+    @property
+    def green(self) -> bool:
+        return self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
+
+    def summary(self) -> str:
+        newest = f" (newest {_as_utc(self.newest_unread).isoformat()})" if self.newest_unread else ""
+        few = f"; under {SIGHT_UNREAD_MIN_ASKS} asks proves nothing" if self.asked < SIGHT_UNREAD_MIN_ASKS else ""
+        return f"{SIGHT_UNREAD_KEY}: {self.unread} of {self.asked} camera windows vision-council asked about reached no model in the last 2 h{newest}{few}"
+
+
+# ---------------------------------------------------------------------------
 # 1c. Organ acts: the live half of the integration gate's rule 7
 # ---------------------------------------------------------------------------
 
@@ -718,6 +767,12 @@ class LadderReport:
     organ_acts: Optional[OrganActsResult] = None
     # Camera visits with no row behind them. A check that could not run is absent.
     visit_writers: list[VisitWriterResult] = field(default_factory=list)
+    # Camera windows no model read. None = the check did not run this tick.
+    sight_unread: Optional[SightUnreadResult] = None
+
+    @property
+    def red_sight_unread(self) -> bool:
+        return self.sight_unread is not None and self.sight_unread.red
 
     @property
     def red_visit_writers(self) -> list[VisitWriterResult]:
@@ -763,6 +818,8 @@ class LadderReport:
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
         keys += [v.key for v in self.red_visit_writers]
+        if self.red_sight_unread:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(set(keys))
 
     def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
@@ -803,6 +860,8 @@ class LadderReport:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
         keys += [v.key for v in self.visit_writers if v.green]
+        if self.sight_unread is not None and self.sight_unread.green:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(keys)
 
     def severity(self) -> str:
@@ -845,6 +904,10 @@ class LadderReport:
             lines += [f"- {v.summary()}" for v in self.red_visit_writers]
             lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
                          "the orion-vision-host status (adaface_shadow).")
+        if self.red_sight_unread:
+            lines.append("Orion's cameras send windows, and most of them are read by no model:")
+            lines.append(f"- {self.sight_unread.summary()}")
+            lines.append("Read the orion-vision-council log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -894,6 +957,12 @@ class LadderReport:
                  "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
                 for v in self.visit_writers
             ],
+            "sight_unread": None if self.sight_unread is None else {
+                "red": self.sight_unread.red,
+                "asked": self.sight_unread.asked,
+                "unread": self.sight_unread.unread,
+                "newest_unread": self.sight_unread.newest_unread.isoformat() if self.sight_unread.newest_unread else None,
+            },
             "detection_rates": [
                 {
                     "rung": d.name,

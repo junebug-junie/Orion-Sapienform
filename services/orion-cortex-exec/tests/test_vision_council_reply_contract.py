@@ -116,6 +116,8 @@ def test_the_call_keeps_its_route_and_exec_outlives_the_gateway_budget() -> None
     # move a call off the route exec named, by lane.
     assert sent["req"].options["llm_lane"] == "chat"
     assert sent["req"].options["allow_chat_fallback"] is False
+    # Exec's own default is 512, and 9 in 10 scenes are longer than that (llm_call_usage, 12-18 to 12-25).
+    assert sent["req"].options["max_tokens"] == REQUEST_OPTIONS["max_tokens"] == 2048
     assert sent["req"].options["gateway_read_timeout_sec"] == COUNCIL_BUDGET_SEC
     assert sent["timeout_sec"] > COUNCIL_BUDGET_SEC
 

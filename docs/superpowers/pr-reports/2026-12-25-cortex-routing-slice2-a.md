@@ -61,6 +61,9 @@ A file that asks a model for text either goes through cortex or has a row in `co
 - cortex-exec / cortex-orch lane and verbatim lists
 - `orion/bus/channels.yaml`: vision-council as cortex request producer and result consumer
 - vision council settings, `.env_example`, compose, README
+- `services/orion-cortex-exec/app/main.py`: `cut_short` on every cognition trace
+- `orion/substrate_ladder_liveness.py`, `scripts/check_substrate_ladder_liveness.py`, `scripts/README.md`: the `sight_unread` check
+- `orion/introspect/power_attribution.py`, `orion/physiology/heat_archaeology.py`, `orion/gpu_pool/evals/shed_backoff_replay.py`: sight named by priority
 - tests
 
 ## Schema / bus / API changes
@@ -110,6 +113,11 @@ services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
 services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py
   2 passed; orch's real handler, only the bus faked: an orch without the verb, and an exec that never answers
 
+tests/scripts/test_substrate_ladder_liveness.py, test_ladder_watch_record.py, shed replay, power attribution and heat archaeology tests
+  205 passed
+  break-the-code: without the watch's read, without the priority rule, without the trace mark, or with a 512-token cap in exec, a test fails
+services/orion-hub power attribution listener test and eval
+  8 passed
 services/orion-llm-gateway/tests/test_lane_priority_ceiling.py, test_lane_routes.py, test_lane_senders.py
   163 passed; the same options on the background lane do move to metacog_background
 
@@ -178,6 +186,25 @@ Not run. Live hop UNVERIFIED. No deploy.
   - Fix: a `late_or_no_reply` column; the sentence is corrected.
   - Evidence: the query runs against topic foundry's same hop.
 
+- Finding (Orion, round 3, question 1): the whole-path p95 could pass at almost double a normal day.
+  - Fix: pass is at most 44.4 s; 79.8 s is the alarm line. The first day's added time is written back as the baseline.
+  - Evidence: the table below.
+- Finding (Orion, round 3, question 2): a reply cut short or not parsed was said to be only in a log.
+  - Fix: exec's trace already keeps both; the standing check now counts them.
+  - Evidence: the third query, run against topic foundry's same hop.
+- Finding (Orion, round 3, question 3): a discarded scene stays in `cognition_traces` marked success.
+  - Fix: the trace's metadata now says `cut_short`.
+  - Evidence: `test_a_reply_the_model_did_not_finish_is_marked_on_the_trace`.
+- Finding (Orion, round 3, question 4): the heat split and the shed replay key on the pool holder, which becomes `cortex-exec`.
+  - Fix: both tell sight apart by its priority, `perception`, which only this route has.
+  - Evidence: `test_sight_keeps_its_own_group_when_it_comes_in_through_cortex_exec`, `test_sight_is_told_apart_from_cortex_execs_other_work`.
+- Finding (Orion, round 3, question 5): nobody watched the counts.
+  - Fix: the `sight_unread` check in the ladder watch.
+  - Evidence: `test_the_report_runs_the_sight_unread_read`.
+- Finding (this run): no test held the 2,048-token budget through exec, whose default is 512. 9 in 10 scenes are longer than 512.
+  - Fix: exec's contract test asserts it.
+  - Evidence: `test_the_call_keeps_its_route_and_exec_outlives_the_gateway_budget`.
+
 ## Pass mark after the rebuild
 
 Measured over the first full UTC day after the rebuild. The baseline is 2026-12-18 to 2026-12-25.
@@ -189,13 +216,14 @@ Measured over the first full UTC day after the rebuild. The baseline is 2026-12-
 | Council rows whose cited model is the one that served the same `correlation_id` | `vision_events.evidence_refs` against `llm_call_usage.model` | 100% every day (12-19 to 12-25) | 100% |
 | Council rows naming a model, per call (captions left out) | the same two | 0.89 to 0.96 | at least 0.89 |
 | Window published to scene rows published, median | `bus_tract.steps[].offset_ms` | 15.5 to 19.3 s | at most 19.3 s |
-| The same, p95 | the same | 33.8 to 44.4 s, and 79.8 s on 12-25 | at most 79.8 s |
+| The same, p95 | the same | 33.8 to 44.4 s on a normal day; 79.8 s on 12-25, a bad day | at most 44.4 s; over 79.8 s is an alarm |
 | Time the hop itself adds, p95 | `bus_tract.steps[].offset_ms` | none here; topic foundry's same hop: 0.43 to 0.65 s | at most 1 s |
 | Asks that never reached the gateway | `bus_tract.steps` | none here; topic foundry: 0 of 3,091 | at most 1% |
 | p95 model time | `llm_call_usage.duration_ms` | 30.8 to 49.4 s | at most 49.4 s |
 | Calls per day | `llm_call_usage` | 480 to 961 | at least 480 |
 
-The added-time row is the sharp one for latency. The two whole-path rows also move with the GPU queue. They start when the window is published, not when the camera caught the frame.
+The first full day's added time becomes the baseline: whoever does the rebuild writes it here and in the council's README, in place of topic foundry's number.
+The added-time row is the sharp one for latency. If only the whole-path p95 misses, look at the GPU queue first: 12-25 missed it without this change. The two whole-path rows also move with the GPU queue. They start when the window is published, not when the camera caught the frame.
 A miss on any of the first four rows, or on the never-reached row, means the hop is wrong: rebuild orion-vision-council from the commit before this merge.
 
 ```bash
@@ -211,12 +239,17 @@ python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d,
 
 ## Standing check: windows that went unread
 
-Not only for the first day. An unread window leaves a `bus_tract` row under the window's own `correlation_id`, kept 180 days. An orch that refuses, or does not answer, shows as `never_reached_gateway`. An answer that came after the council stopped waiting shows as `late_or_no_reply`. A reply cut short, or one that did not parse, came in time, so it is not counted here: it is only in the council's log. A failure exec saw also leaves its reason in `cognition_traces`.
+Not only for the first day. An unread window leaves a `bus_tract` row under the window's own `correlation_id`, kept 180 days. An orch that refuses, or does not answer, shows as `never_reached_gateway`. An answer that came after the council stopped waiting shows as `late_or_no_reply`. A failure exec saw also leaves its reason in `cognition_traces` (second query).
+A reply cut short, or one that did not parse, came in time, so the first query does not count it. The third does, from `cognition_traces`: `cut_short`, and `whole_but_no_row`. The second of these holds replies that did not parse and scenes with nothing to report; the reply's text is in the trace, so each can be read. Today 17 to 84 of 411 to 961 served calls a day end without a council row, and 1 in 5,268 was cut short (12-18 to 12-25).
+Not counted anywhere but the council's log: windows skipped while the pool sheds, because nothing is asked.
+
+`scripts/check_substrate_ladder_liveness.py` (cron, every 10 minutes) watches the outage: `sight_unread` is red when at least half of 10 or more asks in two hours reached no model. It raises a Hub card and is named in `orion_ladder_watch_run.red_checks`, which Orion can read. Replayed over 14 days of the council's asks before the hop, it is red on 12-12 only.
 An old exec does not fail: it runs orch's plan on another route. That shows as the verb on another route (first query above).
 
 ```bash
 python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, steps, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'channel'='orion:cortex:request') a, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='cortex-orch' and s->>'channel' like 'orion:cortex:result%') e from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) asked, count(*) filter (where not steps @> '[{\"organ\":\"cortex-exec\",\"channel\":\"orion:exec:request:LLMGatewayService\"}]') never_reached_gateway, count(*) filter (where not steps @> '[{\"organ\":\"llm-gateway\",\"channel\":\"orion:llm:call:usage\"}]') no_model_call, count(*) filter (where coalesce(e-a,999999)>100000) late_or_no_reply from t group by 1 order by 1"
 python3 scripts/orion_sql_read.py "select timestamp::date d, coalesce(s->>'error','') reason, count(*) from cognition_traces, json_array_elements(steps) s where verb='vision_council_interpret' and metadata->>'status'<>'success' and timestamp>now()-interval '3 days' group by 1,2 order by 1,3 desc"
+python3 scripts/orion_sql_read.py "with x as (select t.timestamp::date d, t.metadata->>'status' st, exists(select 1 from json_array_elements(t.steps) s where s#>>'{result,LLMGatewayService,raw,choices,0,finish_reason}'='length') cut, exists(select 1 from vision_events v where v.correlation_id=t.correlation_id::text and v.evidence_refs::text like '%model:%') filed from cognition_traces t where verb='vision_council_interpret' and timestamp>now()-interval '3 days') select d, count(*) answers, count(*) filter (where st='success' and cut) cut_short, count(*) filter (where st='success' and not cut and not filed) whole_but_no_row from x group by 1 order by 1"
 ```
 
 Before this change, windows that asked the gateway and got no model call: 0 to 26 a day from 12-18 to 12-23, 55 of 839 on 12-24, 182 of 1,141 on 12-25. Topic foundry's failures in the same days are 559 of 586 `pool_unreachable`, which is issue #3916. That the council's have the same cause is likely, not proven.
@@ -227,12 +260,14 @@ Before this change, windows that asked the gateway and got no model call: 0 to 2
 # After Juniper merges. Not run in this session.
 # Rebuild orion-cortex-exec and orion-cortex-orch first, orion-vision-council last:
 # the council's new verb does not exist until exec and orch have it.
+# orion-hub too, at any time: its power_attribution tool names sight by priority. Until then sight counts as cortex-exec there.
+# The sight_unread check needs no rebuild. It runs from the primary checkout, so it starts at the pull.
 ```
 
 If no restart is required:
 
 ```text
-No restart in this session. After merge, those three services need the normal rebuild. Live hop UNVERIFIED until then.
+No restart in this session. After merge, those four services need the normal rebuild. Live hop UNVERIFIED until then.
 ```
 
 ## Risks / concerns
@@ -246,6 +281,12 @@ No restart in this session. After merge, those three services need the normal re
 - Severity: low
 - Concern: every cortex verb leaves a cognition trace, and a metacognitive trace labelled `reasoning` that holds its final text. This hop adds about 500 to 1,000 of each per day, holding scene JSON. The tables are `cognition_traces` and `orion_metacognitive_trace` (and the vector collection `orion_metacog_store`), not `orion_metacog`.
 - Mitigation: none here. Topic foundry's verb already does the same at a similar volume.
+- Severity: low
+- Concern: exec keeps the last 10 traces, and Orion's metacognition draft shows the first 100 characters of the newest 5. Scene reads become about a quarter of all exec traces, so they will often fill those lines, a discarded one included.
+- Mitigation: none here. What that draft reads is Orion's metacognition, so it needs a proposal of its own.
+- Severity: low
+- Concern: in the mind atlas, the link from vision-council to its GPU lane ends, and becomes vision-council to orch and cortex-exec to the lane. That is the real path.
+- Mitigation: none needed.
 - Severity: low
 - Concern: a window that fails leaves its camera asking again on every new window, with no backoff when orch or exec is the cause. If orch refuses at once, that is up to every window (1,262 to 2,105 a day), not 850.
 - Mitigation: none here. No GPU time is spent, and each camera has one call open at a time.

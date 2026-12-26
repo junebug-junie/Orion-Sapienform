@@ -156,6 +156,9 @@ def test_holder_groups():
     assert ha.holder_group("durable-runs:abc", "reverie.visual") == ("run:reverie.visual", True)
     assert ha.holder_group("durable-runs:abc", None) == ("run:?", True)
     assert ha.holder_group("vision-council", None) == ("vision-council", False)
+    # Sight keeps its name when it comes in through cortex-exec (PR #5966); cortex-exec's other work does not take it.
+    assert ha.holder_group("cortex-exec", None, "perception") == ("vision-council", False)
+    assert ha.holder_group("cortex-exec", None, "background") == ("cortex-exec", False)
 
 
 def test_short_window_finds_no_step_rather_than_a_fake_one():

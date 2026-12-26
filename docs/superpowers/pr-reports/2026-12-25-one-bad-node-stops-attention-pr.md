@@ -137,6 +137,17 @@ Six damaged nodes stay in the graph: 30230, and the empty ones 1048, 4867, 9563,
 
 - Severity: low. A node that is refused but still has its id is absent from the copy. The next topic or concept write with the same identity then makes a second node. The old loader avoided that by keeping the whole old copy. No such node exists today, and a doubled identity is already counted and resolved by one rule. Keeping the old node in the copy was rejected: the decay writer could then write old values over the stored ones.
 
+- **Writes made from the starved copy.** The runtime kept writing to the live graph during the outage. Checked 2026-12-26 00:50Z, for the container that started at 2026-12-25 21:58Z:
+  - The dynamics tick wrote 4,359 activation values and 335 pressure values in 124 ticks, from a copy without most neighbours. 337 nodes carry a stamp from after 2026-12-24 22:44Z (this counts both containers and any other writer). Those values can be too low.
+  - They are replaced, not kept. The live graph was loaded read-only into memory and the tick was run three times at one fixed time. The first run changed everything that was off (14,937 activations, 121 of them upward, 4 pressures, 54 nodes to dormant). The second and third changed nothing. This was a replay, not the live service.
+  - The person sync found 427 nodes missing from its copy and wrote them again. All 860 identity lookups found the stored node, so it merged and made no doubles.
+  - Likely lost for good: the list of past event ids (at most 20) on the street and room-arrival nodes. The writer carries it over from its copy, and that was empty. Both lists are empty now. What they held before was not checked.
+  - The first full tick has about 14,900 writes to make, so it will be slower than usual.
+
+## Orion's review, round 3
+
+No code change. The lower-id choice holds across a restart and a restore of the nightly copy, because that copy is the server's own file and keeps the ids. It would not hold across a rebuild that gives new ids, so issue #5964 now says that a rebuild must write each doubled edge once, with ends taken from its key or its assertion. The writes above were Orion's second question.
+
 ## Restart required
 
 Merging does nothing by itself. Pulling main on athena rebuilds 17 services, one after another. The last run, with 18 services, took 5 minutes. Other pull requests merged before it can add services. Hub and the harness governor are among them, so a chat reply in flight is cut.

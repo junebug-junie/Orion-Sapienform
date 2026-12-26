@@ -1,0 +1,513 @@
+"""Orion's pursuits: the only writer of the four orion_pursuit tables (design docs/superpowers/specs/2026-12-25-orion-pursuit-design.md).
+
+* ``act``: a choice (open, pick up, next, stop), sent by the cortex verb skills.pursuit.v1. Stored with its moment in one transaction, and
+  only then filed as an act. A refusal stores nothing and says why.
+* ``step``: one step of the trail. A record, not an act.
+* ``turn_ended``: what Hub saw when a turn ended. A pursuit its turn left with no choice is paused here. That is never read as "go on".
+* ``sweep``: ends the turns whose end nobody reported, and files again the acts the ledger never got.
+
+Every write takes one advisory lock, so the count of open pursuits and the state a choice was made in cannot change under it. Writes are rare
+(a few a turn), so they wait for each other.
+
+Logs and /health carry ids, counts and error types only: a pursuit's words can name people.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Optional, Sequence
+
+from psycopg import DataError
+from psycopg import Error as PgError
+from psycopg import sql as pgsql
+
+from orion.experience_graph.refs import kind_spec, parse_ref
+from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
+from orion.pursuit.acts import act_events, act_id_for, files_an_act
+from orion.pursuit.trail import marked_turns, open_question, trail_text
+from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
+from orion.schemas.orion_pursuit import (
+    ENDED_STATES, LIVE_STATES, MAX_OPEN, RESTING_STATES, WAIT_RECORD_PREFIX, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1,
+    PursuitActRequestV1, PursuitAnswerV1, PursuitLeftRefV1, PursuitListV1, PursuitStepRequestV1, PursuitTrailV1, PursuitTurnEndV1,
+    names_a_person, new_pursuit_id,
+)
+from orion.schemas.orion_want import WAIT_NEXT_TOUCH
+from orion.wants.story import held_wants
+
+logger = logging.getLogger("orion-durable-runs.pursuit")
+
+GRAMMAR_EVENT_KIND = "grammar.event.v1"
+SWEEP_SEC = 60.0
+# A turn that has held a pursuit this long with no step and no end is gone: the longest turn is an hour (ConsultOrionTurnBriefV1.timeout_sec).
+STALE_TURN = timedelta(hours=3)
+ACT_REPAIR_AFTER, ACT_REPAIR_UNTIL = timedelta(minutes=3), timedelta(days=2)
+# Things only Orion's sandbox can show. dig looks there and says which it saw; this service cannot.
+SANDBOX_KINDS = frozenset({"file", "commit", "page"})
+CHAT_KINDS = ("chat", "chat_turn", "turn")
+
+LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
+WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = %(want_id)s"
+TAKE_ON_SQL = """
+SELECT request->'brief'->>'prime_act_id' AS act_id FROM durable_admission_runs
+WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s
+  AND (request->>'correlation_id' = %(turn)s OR %(turn)s LIKE run_id || ':%%') LIMIT 2
+"""
+JUNIPER_SAID_SQL = """
+SELECT 1 AS y FROM chat_history_log WHERE (correlation_id = ANY(%(ids)s::text[]) OR id = ANY(%(ids)s::text[]) OR reply_turn_id = ANY(%(ids)s::text[]))
+  AND source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
+"""
+MISSING_ACTS_SQL = """
+SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
+WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
+  AND NOT EXISTS (SELECT 1 FROM grammar_acts a WHERE a.act_id = m.act_id AND a.closed_at IS NOT NULL) ORDER BY m.at LIMIT 20
+"""
+STALE_SQL = """
+SELECT p.active_turn_id FROM orion_pursuit p WHERE p.active_turn_id IS NOT NULL AND p.active_since < %(before)s
+  AND NOT EXISTS (SELECT 1 FROM orion_pursuit_step s WHERE s.pursuit_id = p.pursuit_id AND s.turn_id = p.active_turn_id AND s.at >= %(before)s)
+"""
+
+Publish = Callable[[str, str, Any, Any], Awaitable[bool]]
+
+
+class Refused(Exception):
+    """Understood, and not done. The words reach Orion."""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _insert(table: str, row: dict[str, Any]) -> pgsql.Composed:
+    return pgsql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+        pgsql.Identifier(table), pgsql.SQL(", ").join(map(pgsql.Identifier, row)), pgsql.SQL(", ").join(map(pgsql.Placeholder, row)))
+
+
+def _params(row: dict[str, Any]) -> dict[str, Any]:
+    return {k: json.dumps(v) if k == "left_refs" else v for k, v in row.items()}
+
+
+async def _rows(conn: Any, sql: Any, **params: Any) -> list[dict[str, Any]]:
+    return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
+
+
+class Pursuits:
+    def __init__(self, pool: Any, publish: Optional[Publish], *, turns_start: Callable[[], bool] = lambda: False,
+                 now: Callable[[], datetime] = _utc_now) -> None:
+        self.pool, self.publish, self.turns_start, self.now = pool, publish, turns_start, now
+        self.counts: dict[str, int] = {}
+        self.last_error: Optional[str] = None
+        self.last_sweep_at: Optional[datetime] = None
+
+    # --- choices -----------------------------------------------------------------------------------------------------
+
+    async def act(self, req: PursuitActRequestV1) -> PursuitAnswerV1:
+        do = {"open": self._open, "next": self._next, "pick_up": self._pick_up, "stop": self._stop}[req.op]
+        filed: list[tuple[OrionPursuitMomentV1, OrionPursuitV1]] = []
+        try:
+            async with self.pool.connection() as conn, conn.transaction():
+                await conn.execute(LOCK_SQL)
+                answer = await do(conn, req, filed)
+        except Refused as exc:
+            answer = PursuitAnswerV1(status="refused", reason=str(exc), pursuit_id=req.pursuit_id, summary=f"Refused: {exc}")
+        self._count(f"{req.op}:{answer.status}")
+        logger.info("pursuit_act op=%s status=%s pursuit=%s turn=%s", req.op, answer.status, answer.pursuit_id, req.turn_id)
+        for moment, pursuit in filed:       # after the commit: an act never says "stored" of something that was rolled back
+            await self._file(moment, pursuit.want_id, pursuit.parent_act_id)
+        return answer
+
+    async def _open(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
+        now, turn = self.now(), str(req.turn_id)
+        same = await _rows(conn, "SELECT * FROM orion_pursuit WHERE opened_turn_id = %(t)s AND words = %(w)s", t=turn, w=req.words)
+        if same:
+            p = OrionPursuitV1.model_validate(same[0])
+            return self._stored(p, f"This turn already opened it: {p.pursuit_id}.", act_id=p.opening_act_id)
+        await self._refuse_from_a_marked_trail(conn, turn)
+        await self._refuse_when_full(conn)
+        if req.about_ref:
+            status, why = await self._look(conn, req.about_ref)
+            if status == "gone":
+                raise Refused(f"what it is about is not on record: {why}")
+        if req.want_id:
+            await self._held_want(conn, req.want_id)
+            if await _rows(conn, "SELECT 1 AS y FROM orion_pursuit WHERE want_id = %(w)s AND state = ANY(%(live)s)", w=req.want_id, live=list(LIVE_STATES)):
+                raise Refused(f"{req.want_id} already has an open pursuit")
+        took_on = await self._rows_or_none(conn, TAKE_ON_SQL, workflow=INTENTION_CARRY_WORKFLOW, turn=turn)
+        pid, mid = new_pursuit_id(), self._moment_id()
+        p = OrionPursuitV1(
+            pursuit_id=pid, words=req.words, about=req.about, about_ref=req.about_ref, why=req.because, opened_turn_id=turn, want_id=req.want_id,
+            parent_act_id=took_on[0]["act_id"] if took_on and len(took_on) == 1 else None, opening_act_id=act_id_for(mid), state="open", turn_no=1,
+            turns_in_row=0, active_turn_id=turn, active_since=now, opened_at=now, state_at=now)
+        await conn.execute(_insert("orion_pursuit", row := p.model_dump(mode="python")), _params(row))
+        await self._moment(conn, p, "opened", "orion", filed, moment_id=mid, because=req.because, turn_id=turn, at=now)
+        return self._stored(p, f"Opened {pid}. Before this turn ends, say what is next: dig pursue next. With no choice it is paused.", moment_id=mid)
+
+    async def _pick_up(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
+        now, turn, p = self.now(), str(req.turn_id), await self._get(conn, str(req.pursuit_id))
+        self._refuse_ended(p)
+        if p.active_turn_id == turn:
+            return self._stored(p, "This turn already holds it.", trail=(await self._trail(conn, p, turn)).text)
+        if p.active_turn_id is not None:
+            raise Refused(f"another turn is working on it since {p.active_since:%Y-%m-%d %H:%M} UTC")
+        if p.state in RESTING_STATES:
+            await self._refuse_when_full(conn)
+        had = p.next_kind if p.state == "waiting" else None
+        p = await self._set(conn, p, state="open", state_at=now, turn_no=p.turn_no + 1, active_turn_id=turn, active_since=now, next_kind=None,
+                            next_because=None, wake_at=None, wait_ref=None, due_seen_at=None)
+        # Read before the moment is written, so the trail shows the last reason and not this one.
+        trail = await self._trail(conn, p, turn)
+        m = await self._moment(conn, p, "picked_up", "orion", filed, because=req.because, turn_id=turn, at=now)
+        lost = " What you had chosen before is cleared by this." if had else ""
+        return self._stored(p, f"You hold {p.pursuit_id} in this turn.{lost} Before it ends, say what is next. With no choice it is paused.",
+                            moment_id=m.moment_id, trail=trail.text)
+
+    async def _next(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
+        now, turn = self.now(), str(req.turn_id)
+        p = await self._get(conn, req.pursuit_id) if req.pursuit_id else await self._held_by(conn, turn)
+        ending = {"finish": "finished", "let_go": "let_go"}.get(str(req.next))
+        verdict = ending or "waiting"
+        again = await _rows(conn, "SELECT * FROM orion_pursuit_moment WHERE pursuit_id = %(p)s AND turn_id = %(t)s ORDER BY at DESC, moment_id DESC LIMIT 1",
+                            p=p.pursuit_id, t=turn)
+        if again and (m := OrionPursuitMomentV1.model_validate(again[0])).verdict == verdict and m.because == req.because and (
+                ending or (m.next_kind, m.wake_at, m.wait_ref) == (req.next, req.at, req.wait_ref)):
+            return self._stored(p, "That choice is already stored.", moment_id=m.moment_id)
+        self._refuse_ended(p)
+        if p.active_turn_id is not None and p.active_turn_id != turn:
+            raise Refused("another turn is working on it now")
+        if p.active_turn_id is None and req.next != "let_go":
+            raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
+        if ending:
+            left = await self._left(conn, req.left_refs, req.seen_in_sandbox)
+            p = await self._set(conn, p, state=ending, state_at=now, ended_at=now, next_kind=None, next_because=None, wake_at=None, wait_ref=None,
+                                due_seen_at=None, left_refs=[x.model_dump() for x in left])
+            m = await self._moment(conn, p, ending, "orion", filed, because=req.because, turn_id=turn, at=now, left_refs=left)
+            said = "Finished." if ending == "finished" else "Let go."
+            return self._stored(p, said + ("" if left else " Nothing on record was named as left behind, so it is shown as told only."), moment_id=m.moment_id)
+        if req.at is not None and req.at <= now:
+            raise Refused(f"that time has passed (it is {now:%Y-%m-%d %H:%M} UTC)")
+        if req.wait_ref == WAIT_NEXT_TOUCH:
+            if not p.want_id:
+                raise Refused("next_touch needs a want: this pursuit serves none")
+            await self._held_want(conn, p.want_id)
+        elif req.wait_ref and req.wait_ref.startswith(WAIT_RECORD_PREFIX):
+            await self._can_see(conn, req.wait_ref[len(WAIT_RECORD_PREFIX):])
+        p = await self._set(conn, p, state="waiting", state_at=now, next_kind=req.next, next_because=req.because, wake_at=now if req.next == "now" else req.at,
+                            wait_ref=req.wait_ref, due_seen_at=None)
+        m = await self._moment(conn, p, "waiting", "orion", filed, because=req.because, turn_id=turn, at=now, next_kind=req.next, wake_at=p.wake_at,
+                               wait_ref=req.wait_ref)
+        later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves yet: that part is not switched on. "
+                                               "Until it is, a later turn can pick this up.")
+        return self._stored(p, f"Stored: {req.next}.{later}", moment_id=m.moment_id)
+
+    async def _stop(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
+        now, p = self.now(), await self._get(conn, str(req.pursuit_id))
+        if p.state == "stopped" and p.stopped_by == req.stopped_by:
+            return self._stored(p, "It is already stopped.")
+        self._refuse_ended(p)
+        # active_turn_id stays: the turn that is running still has an end to be written.
+        p = await self._set(conn, p, state="stopped", state_at=now, ended_at=now, stopped_by=req.stopped_by, stopped_why=req.because, next_kind=None,
+                            next_because=None, wake_at=None, wait_ref=None, due_seen_at=None)
+        m = await self._moment(conn, p, "stopped", str(req.stopped_by), filed, because=req.because, turn_id=req.turn_id, at=now)
+        return self._stored(p, f"Stopped {p.pursuit_id}. What is on the trail stays.", moment_id=m.moment_id, act_id=m.act_id)
+
+    # --- the trail ---------------------------------------------------------------------------------------------------
+
+    async def step(self, req: PursuitStepRequestV1) -> PursuitAnswerV1:
+        try:
+            async with self.pool.connection() as conn, conn.transaction():
+                await conn.execute(LOCK_SQL)
+                answer = await self._step(conn, req)
+        except Refused as exc:
+            answer = PursuitAnswerV1(status="refused", reason=str(exc), pursuit_id=req.pursuit_id, summary=f"Refused: {exc}")
+        self._count(f"step:{answer.status}")
+        return answer
+
+    async def _step(self, conn: Any, req: PursuitStepRequestV1) -> PursuitAnswerV1:
+        now, turn = self.now(), req.turn_id
+        p = await self._get(conn, req.pursuit_id) if req.pursuit_id else await self._held_by(conn, turn)
+        if req.kind != "broke_my_rule":     # that word can be said at any time, also after the end
+            self._refuse_ended(p)
+            if p.active_turn_id != turn:
+                raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
+        steps = await self._steps(conn, p.pursuit_id)
+        for s in steps:
+            if (s.turn_no, s.kind, s.words, s.because, s.expected, s.result, s.closes_step_id) == (
+                    p.turn_no, req.kind, req.words, req.because, req.expected, req.result, req.closes_step_id):
+                return self._stored(p, "That step is already on the trail.", step_id=s.step_id)
+        if req.kind == "ask" and (asked := open_question(steps)):
+            raise Refused(f"your question {asked.step_id} to Juniper is not answered yet. A silence is not followed up")
+        await self._check_close(conn, req, steps)
+        for ref in [*req.refs, *([f"act:{req.act_id}"] if req.act_id else [])]:
+            if ref.split(":", 1)[0] in CHAT_KINDS or ref.split(":", 1)[0] in SANDBOX_KINDS:
+                continue
+            status, why = await self._look(conn, ref, pursuit_id=p.pursuit_id)
+            if status == "gone":
+                raise Refused(f"not on record: {why}. A record can take a few seconds to land")
+        s = OrionPursuitStepV1(step_id=f"pstep_{uuid.uuid4().hex[:12]}", pursuit_id=p.pursuit_id, turn_no=p.turn_no, at=now,
+                               **req.model_dump(exclude={"pursuit_id"}))
+        await conn.execute(_insert("orion_pursuit_step", row := s.model_dump(mode="python")), row)
+        if req.kind == "broke_my_rule":
+            p = await self._set(conn, p, broke_my_rule=True)
+        return self._stored(p, f"On the trail: {s.kind} {s.step_id}.", step_id=s.step_id)
+
+    async def _check_close(self, conn: Any, req: PursuitStepRequestV1, steps: Sequence[OrionPursuitStepV1]) -> None:
+        if not req.closes_step_id:
+            return
+        target = next((s for s in steps if s.step_id == req.closes_step_id), None)
+        if target is None:
+            raise Refused(f"{req.closes_step_id} is not a step of this pursuit")
+        if any(s.closes_step_id == target.step_id for s in steps):
+            raise Refused(f"{target.step_id} is closed already")
+        if target.kind == "next_step" and req.closed_as in ("done", "dropped"):
+            return
+        if target.kind != "ask" or req.closed_as != "answered":
+            raise Refused("a next_step is closed as done or dropped, and an ask as answered. Nothing else is closed")
+        # Only Juniper's own later message answers a question. Dropping it would let the same pursuit ask again into a silence.
+        ids = [r.split(":", 1)[1] for r in req.refs if r.split(":", 1)[0] in CHAT_KINDS]
+        said = await self._rows_or_none(conn, JUNIPER_SAID_SQL, ids=ids, since=target.at) if ids else []
+        if said is None:
+            raise Refused("her chat could not be read just now, so the answer could not be checked. Nothing was stored")
+        if not said:
+            raise Refused("name the chat turn she answered in: --ref chat:<turn id>. It has to be hers, and later than the question")
+
+    async def trail(self, pursuit_id: str, turn_id: Optional[str] = None, *, whole: bool = False) -> Optional[PursuitTrailV1]:
+        """One pursuit. With a turn's id the read is kept, so that the outside mark travels to that turn."""
+        async with self.pool.connection() as conn, conn.transaction():
+            try:
+                p = await self._get(conn, pursuit_id)
+            except Refused:
+                return None
+            return await self._trail(conn, p, turn_id, whole=whole)
+
+    async def _trail(self, conn: Any, p: OrionPursuitV1, turn_id: Optional[str], *, whole: bool = False) -> PursuitTrailV1:
+        moments, steps = await self._moments(conn, p.pursuit_id), await self._steps(conn, p.pursuit_id)
+        marked = marked_turns(p, moments, steps)
+        left_now = []
+        for x in p.left_refs:
+            status, _ = ("could_not_check", None) if x.ref.split(":", 1)[0] in SANDBOX_KINDS else await self._look(conn, x.ref)
+            left_now.append(PursuitLeftRefV1(ref=x.ref, status=status, checked_by="orion-durable-runs"))
+        if turn_id:
+            await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
+                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, bool(marked), self.now()))
+        text = trail_text(p, moments, steps, left_now=left_now, **({"limit": 10**9} if whole else {}))
+        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text)
+
+    async def listing(self, ended: int = 20) -> PursuitListV1:
+        async with self.pool.connection() as conn:
+            rows = [OrionPursuitV1.model_validate(r) for r in await _rows(
+                conn, "(SELECT * FROM orion_pursuit WHERE NOT state = ANY(%(e)s)) UNION ALL (SELECT * FROM orion_pursuit WHERE state = ANY(%(e)s)"
+                      " ORDER BY ended_at DESC LIMIT %(n)s)", e=list(ENDED_STATES), n=ended)]
+        rows.sort(key=lambda p: p.state_at, reverse=True)
+        return PursuitListV1(live=[p for p in rows if p.state in LIVE_STATES], resting=[p for p in rows if p.state in RESTING_STATES],
+                             ended=[p for p in rows if p.state in ENDED_STATES], turns_start_by_themselves=self.turns_start())
+
+    # --- the end of a turn -------------------------------------------------------------------------------------------
+
+    async def turn_ended(self, end: PursuitTurnEndV1) -> list[str]:
+        """The ids of the pursuits this turn held. Said twice, the first one counts."""
+        async with self.pool.connection() as conn, conn.transaction():
+            await conn.execute(LOCK_SQL)
+            return await self._turn_ended(conn, end)
+
+    async def _turn_ended(self, conn: Any, end: PursuitTurnEndV1) -> list[str]:
+        now = self.now()
+        held = [OrionPursuitV1.model_validate(r) for r in await _rows(conn, "SELECT * FROM orion_pursuit WHERE active_turn_id = %(t)s", t=end.turn_id)]
+        if not held:
+            return []
+        shown = await _rows(conn, "SELECT pursuit_id FROM orion_pursuit_trail_read WHERE turn_id = %(t)s AND marked ORDER BY pursuit_id", t=end.turn_id)
+        sources = None if end.outside_sources is None else sorted({*end.outside_sources, *(f"trail:{r['pursuit_id']}" for r in shown)})
+        for p in held:
+            await self._moment(conn, p, "turn_ended", "code", [], because=end.note, turn_id=end.turn_id, at=now, ran=end.ran, outside_sources=sources)
+            unsaid = p.state == "open"
+            p = await self._set(conn, p, active_turn_id=None, active_since=None, **({"state": "paused", "state_at": now} if unsaid else {}))
+            if unsaid:
+                await self._moment(conn, p, "paused", "code", [], because="the turn ended with no choice of what is next", turn_id=end.turn_id, at=now)
+        logger.info("pursuit_turn_ended turn=%s held=%d marked=%s", end.turn_id, len(held), sources is None or bool(sources))
+        return [p.pursuit_id for p in held]
+
+    # --- upkeep ------------------------------------------------------------------------------------------------------
+
+    async def sweep(self) -> dict[str, int]:
+        now, out = self.now(), {"stale_turns": 0, "acts_filed_again": 0}
+        async with self.pool.connection() as conn:
+            stale = {r["active_turn_id"] for r in await _rows(conn, STALE_SQL, before=now - STALE_TURN)}
+        for turn in sorted(stale):
+            out["stale_turns"] += len(await self.turn_ended(PursuitTurnEndV1(turn_id=turn, note="nobody reported how this turn ended")))
+        async with self.pool.connection() as conn:
+            missing = await _rows(conn, MISSING_ACTS_SQL, before=now - ACT_REPAIR_AFTER, after=now - ACT_REPAIR_UNTIL)
+        for r in missing:
+            want_id, parent = r.pop("p_want_id"), r.pop("p_parent_act_id")
+            out["acts_filed_again"] += await self._file(OrionPursuitMomentV1.model_validate(r), want_id, parent)
+        self.last_sweep_at = now
+        return out
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                did = await self.sweep()
+                self.last_error = None
+                if any(did.values()):
+                    logger.info("pursuit_sweep %s", did)
+            except Exception as exc:  # noqa: BLE001 -- the next pass tries again; /health says what is wrong
+                if self.last_error != type(exc).__name__:
+                    logger.warning("pursuit_sweep_failed err=%s", type(exc).__name__)
+                self.last_error = type(exc).__name__
+            try:
+                await asyncio.wait_for(stop.wait(), SWEEP_SEC)
+            except asyncio.TimeoutError:
+                pass
+
+    def health(self) -> dict[str, Any]:
+        return {"turns_start_by_themselves": self.turns_start(), "counts": dict(self.counts), "last_error": self.last_error,
+                "last_sweep_at": self.last_sweep_at.isoformat() if self.last_sweep_at else None}
+
+    async def _file(self, m: OrionPursuitMomentV1, want_id: Optional[str], parent_act_id: Optional[str]) -> bool:
+        if self.publish is None or not m.act_id:
+            return False
+        corr = uuid.uuid5(uuid.NAMESPACE_URL, f"orion:{m.moment_id}")
+        try:
+            return all([await self.publish(GRAMMAR_EVENT_CHANNEL, GRAMMAR_EVENT_KIND, e, corr)
+                        for e in act_events(m, want_id=want_id, parent_act_id=parent_act_id)])
+        except Exception as exc:  # noqa: BLE001 -- the choice is stored; sweep files the act again
+            logger.warning("pursuit_act_not_filed moment=%s err=%s", m.moment_id, type(exc).__name__)
+            return False
+
+    # --- small parts -------------------------------------------------------------------------------------------------
+
+    def _count(self, key: str) -> None:
+        self.counts[key] = self.counts.get(key, 0) + 1
+
+    @staticmethod
+    def _moment_id() -> str:
+        return f"pmoment_{uuid.uuid4().hex[:16]}"
+
+    @staticmethod
+    def _stored(p: OrionPursuitV1, summary: str, **ids: Any) -> PursuitAnswerV1:
+        if ids.get("moment_id") and "act_id" not in ids:
+            ids["act_id"] = act_id_for(ids["moment_id"])
+        return PursuitAnswerV1(status="stored", pursuit_id=p.pursuit_id, state=p.state, summary=summary, **ids)
+
+    async def _moment(self, conn: Any, p: OrionPursuitV1, verdict: str, said_by: str, filed: list, *, moment_id: Optional[str] = None,
+                      left_refs: Sequence[PursuitLeftRefV1] = (), **got: Any) -> OrionPursuitMomentV1:
+        mid = moment_id or self._moment_id()
+        act = files_an_act(verdict, said_by)
+        m = OrionPursuitMomentV1(moment_id=mid, pursuit_id=p.pursuit_id, turn_no=p.turn_no, verdict=verdict, said_by=said_by,
+                                 act_id=act_id_for(mid) if act else None, left_refs=list(left_refs), **got)
+        row = m.model_dump(mode="python")
+        await conn.execute(_insert("orion_pursuit_moment", row), _params(row))
+        if act:
+            filed.append((m, p))
+        return m
+
+    async def _set(self, conn: Any, p: OrionPursuitV1, **new: Any) -> OrionPursuitV1:
+        stmt = pgsql.SQL("UPDATE orion_pursuit SET {} WHERE pursuit_id = {}").format(
+            pgsql.SQL(", ").join(pgsql.SQL("{} = {}").format(pgsql.Identifier(k), pgsql.Placeholder(k)) for k in new), pgsql.Placeholder("_id"))
+        await conn.execute(stmt, {**_params(new), "_id": p.pursuit_id})
+        return OrionPursuitV1.model_validate({**p.model_dump(mode="python"), **new})
+
+    async def _get(self, conn: Any, pursuit_id: str) -> OrionPursuitV1:
+        rows = await _rows(conn, "SELECT * FROM orion_pursuit WHERE pursuit_id = %(p)s", p=pursuit_id)
+        if not rows:
+            raise Refused(f"there is no pursuit {pursuit_id}")
+        return OrionPursuitV1.model_validate(rows[0])
+
+    async def _held_by(self, conn: Any, turn: str) -> OrionPursuitV1:
+        rows = await _rows(conn, "SELECT * FROM orion_pursuit WHERE active_turn_id = %(t)s AND state = ANY(%(live)s)", t=turn, live=list(LIVE_STATES))
+        if len(rows) != 1:
+            raise Refused("this turn holds no pursuit. Open one, or pick one up" if not rows else f"this turn holds {len(rows)}: say which one by its id")
+        return OrionPursuitV1.model_validate(rows[0])
+
+    async def _moments(self, conn: Any, pursuit_id: str) -> list[OrionPursuitMomentV1]:
+        return [OrionPursuitMomentV1.model_validate(r) for r in await _rows(
+            conn, "SELECT * FROM orion_pursuit_moment WHERE pursuit_id = %(p)s ORDER BY at, moment_id", p=pursuit_id)]
+
+    async def _steps(self, conn: Any, pursuit_id: str) -> list[OrionPursuitStepV1]:
+        return [OrionPursuitStepV1.model_validate(r) for r in await _rows(
+            conn, "SELECT * FROM orion_pursuit_step WHERE pursuit_id = %(p)s ORDER BY at, step_id", p=pursuit_id)]
+
+    @staticmethod
+    def _refuse_ended(p: OrionPursuitV1) -> None:
+        if p.state in ENDED_STATES:
+            raise Refused(f"it has ended: {p.state.replace('_', ' ')}" + (f" by {p.stopped_by}" if p.stopped_by else ""))
+
+    async def _refuse_when_full(self, conn: Any) -> None:
+        [row] = await _rows(conn, "SELECT count(*) AS n FROM orion_pursuit WHERE state = ANY(%(live)s)", live=list(LIVE_STATES))
+        if row["n"] >= MAX_OPEN:
+            raise Refused(f"{MAX_OPEN} pursuits are open already. Finish one or let one go first")
+
+    async def _refuse_from_a_marked_trail(self, conn: Any, turn: str) -> None:
+        """A planted sentence must not multiply: a turn that began from words written after outside content opens nothing new."""
+        rows = await _rows(conn, "SELECT r.pursuit_id FROM orion_pursuit_trail_read r JOIN orion_pursuit p USING (pursuit_id) WHERE r.turn_id = %(t)s"
+                                 " AND r.marked AND p.active_turn_id = %(t)s LIMIT 1", t=turn)
+        if rows:
+            raise Refused(f"this turn works from the trail of {rows[0]['pursuit_id']}, which was written after outside content. Such a turn cannot open another")
+
+    async def _held_want(self, conn: Any, want_id: str) -> None:
+        events = await self._rows_or_none(conn, WANT_EVENTS_SQL, want_id=want_id)
+        if events is None:
+            raise Refused("your wants could not be read just now. Nothing was stored")
+        if not any(w.want_id == want_id for w in held_wants(events)):
+            raise Refused(f"{want_id} is not a want you hold now. Hold it first (dig want hold), or open the pursuit without it")
+
+    async def _left(self, conn: Any, refs: Sequence[str], seen: Sequence[str]) -> list[PursuitLeftRefV1]:
+        out = []
+        for ref in refs:
+            if ref.split(":", 1)[0] in SANDBOX_KINDS:
+                if ref not in seen:
+                    raise Refused(f"{ref} is not in your sandbox")
+                out.append(PursuitLeftRefV1(ref=ref, status="there", checked_by="dig"))
+                continue
+            status, why = await self._look(conn, ref)
+            if status == "gone":
+                raise Refused(f"not on record: {why}. Name only what exists")
+            out.append(PursuitLeftRefV1(ref=ref, status=status, checked_by="orion-durable-runs"))
+        return out
+
+    async def _can_see(self, conn: Any, ref: str) -> None:
+        if names_a_person(ref):
+            raise Refused("a person is not something to wait for")
+        parsed = parse_ref(ref)
+        known = parsed is not None and (parsed.kind == "pursuit" or kind_spec(parsed.kind) is not None)
+        status, why = await self._look(conn, ref) if known else ("could_not_check", f"{ref} (no kind of record has that name)")
+        if status == "could_not_check":
+            raise Refused(f"nothing here could see that record arrive: {why}")
+
+    async def _look(self, conn: Any, ref: str, *, pursuit_id: Optional[str] = None) -> tuple[str, str]:
+        """(there | gone | could_not_check, what was looked for), by exact id. A kind nobody knows is gone: there is no such record."""
+        kind, _, ident = ref.partition(":")
+        if kind in ("step", "pursuit"):
+            table, column = ("orion_pursuit_step", "step_id") if kind == "step" else ("orion_pursuit", "pursuit_id")
+            rows = await _rows(conn, f"SELECT * FROM {table} WHERE {column} = %(i)s", i=ident)
+            ok = bool(rows) and (kind != "step" or pursuit_id is None or rows[0]["pursuit_id"] == pursuit_id)
+            return ("there" if ok else "gone"), ref
+        parsed = parse_ref(ref)
+        spec = kind_spec(parsed.kind) if parsed else None
+        if spec is None:
+            return "gone", f"{ref} (no kind of record has that name)"
+        if not (spec.store and spec.id_column):
+            return "could_not_check", f"{ref} is not kept in a table"
+        stmt = pgsql.SQL("SELECT 1 AS y FROM {} WHERE {} = %(i)s LIMIT 1").format(pgsql.Identifier(spec.store), pgsql.Identifier(spec.id_column))
+        try:
+            async with conn.transaction():      # a savepoint: a table this login cannot read must not undo the rest
+                rows = await _rows(conn, stmt, i=parsed.canonical if spec.is_experience else parsed.id)
+        except DataError:
+            return "gone", ref
+        except PgError as exc:
+            return "could_not_check", f"{ref} ({type(exc).__name__})"
+        return ("there" if rows else "gone"), ref
+
+    @staticmethod
+    async def _rows_or_none(conn: Any, sql: str, **params: Any) -> Optional[list[dict[str, Any]]]:
+        """None when the table could not be read. The transaction goes on."""
+        try:
+            async with conn.transaction():
+                return await _rows(conn, sql, **params)
+        except PgError as exc:
+            logger.warning("pursuit_read_failed err=%s", type(exc).__name__)
+            return None
+
+
+__all__ = ["Pursuits", "Refused", "SANDBOX_KINDS", "STALE_TURN"]

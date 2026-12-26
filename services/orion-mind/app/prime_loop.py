@@ -242,6 +242,8 @@ from orion.prime.readings import PRIME_READINGS_KEEP, PRIME_READINGS_KEY, PrimeR
 from orion.prime.stretch import SHOWN_NOTE_MAX, episode_ids, shown_note, split_cites
 from orion.prime.state import (
     INTENTION_OUTCOME_LET_GO_PREFIX,
+    NEED_REACH_KEY,
+    PrimeNeedReachV1,
     PRIME_STRETCH_KEY,
     PROJECT_STOP_RE,
     PrimeStretchViewV1,
@@ -265,6 +267,7 @@ from orion.prime.state import (
 )
 from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
+from orion.prime.wants import is_need_offer, want_id_of, without_need_offers
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     AGENDA_MOVES,
@@ -282,6 +285,7 @@ from orion.prime.thought import (
     shown_experience_ids,
     shows_now,
     shows_organ_replies,
+    shows_needs,
     shows_want,
     summary_note,
     woke_note,
@@ -666,6 +670,15 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         # thought being built (set by _woke_note, cleared after the thought); ``_shown_needs``: what its frame showed.
         self._hunger_inputs: Optional[dict[str, Any]] = None
         self._hunger_error: Optional[str] = None
+        # Guard 6 (ORION_NEED_REACH_ENABLED): the open offer each need has, and since when each is over the bar. In memory only:
+        # after a restart a need waits its few minutes again.
+        self._need_offers: dict[str, str] = {}
+        self._offers_listed: Optional[list[str]] = None  # the needs' offers in this tick's frame; None: the event list was not read
+        self._risen_at: dict[str, datetime] = {}
+        # Guard 6's memory has a key of its own (NEED_REACH_KEY): what is stored there now, and whether it was read. Unread is tried again
+        # each tick and is not written over.
+        self._reach_saved: Optional[str] = None
+        self._reach_loaded = False
         # orion-prediction GET /learning-progress (the learning need), on the hunger read's clock. Same rule as the
         # hunger read: one failure keeps the last good read, a second drops it (unknown, never flat).
         self._learning: Optional[dict[str, Any]] = None
@@ -1060,7 +1073,38 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         else:
             await self._forget_presence()
 
+    async def _load_reach(self) -> None:
+        """Guard 6's memory, beside the state. With the switch off it is removed, so that switched on again it says nothing old."""
+        try:
+            raw = await self.bus.redis.get(NEED_REACH_KEY)
+            if raw and not self._need_reach_on():
+                await self.bus.redis.delete(NEED_REACH_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_need_reach_load_failed err=%s (trying again next tick)", type(exc).__name__)
+            return
+        self._reach_loaded = True
+        if raw and self._need_reach_on():
+            try:
+                self.state = PrimeNeedReachV1.model_validate_json(raw).into(self.state)
+                self._reach_saved = raw.decode() if isinstance(raw, bytes) else raw
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("prime_need_reach_unreadable err=%s (starting empty)", type(exc).__name__)
+
+    async def _save_reach(self) -> None:
+        """Before the state: a stop between the two leaves a thought or a message counted, never forgotten."""
+        if not self._need_reach_on() or not self._reach_loaded:
+            return
+        new = PrimeNeedReachV1.of(self.state).model_dump_json()
+        if new == self._reach_saved:
+            return
+        try:
+            await self.bus.redis.set(NEED_REACH_KEY, new)
+            self._reach_saved = new
+        except Exception as exc:  # noqa: BLE001 -- the next save tries again
+            logger.warning("prime_need_reach_save_failed err=%s", type(exc).__name__)
+
     async def _load_records(self) -> None:
+        await self._load_reach()
         await self._load_agenda()
         if self._day_letter_on():
             try:
@@ -1102,6 +1146,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         ids, words, age and arc of the open concerns, for another loop instance to read without touching
         Prime's state. Written on every save, so its ``as_of`` doubles as Prime's liveness: a reader that
         finds it old knows Prime stopped."""
+        await self._save_reach()
         if self._decide_on():
             await self._save_decisions()
         elif not self._decide_loaded:
@@ -1344,6 +1389,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
     def _hunger_on(self) -> bool:
         return bool(getattr(self.s, "PRIME_HUNGER_NEEDS_ENABLED", False))
 
+    def _need_reach_on(self) -> bool:
+        """A need can bring a want (orion/prime/wants.py). Off: no such event reaches the frame, whatever orion-durable-runs offers."""
+        return bool(getattr(self.s, "ORION_NEED_REACH_ENABLED", False))
+
     async def _read_hunger_inputs(self) -> None:
         """durable-runs GET /temporal-self/hunger?organ=prime (TemporalHungerInputsV1). A failed read keeps the last
         good one for one more read interval, then drops it: surprise and connection are then unknown (no need from
@@ -1417,7 +1466,23 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                       events_read=not inputs.event_mode or inputs.events is not None,
                                       hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
                                       learning_read=self._learning is not None and self._learning_error is None)
-        wake = hg.pick_wake(self._needs, self.state, now,
+        held: set[str] = set()
+        if self._need_reach_on():
+            if not self._reach_loaded:
+                await self._load_reach()
+            events = inputs.events if inputs.event_mode else None
+            self._offers_listed = None if events is None else [str(e["event_ref"]) for e in events.get("wants") or [] if is_need_offer(e)]
+            if events is not None or not inputs.event_mode:  # unread is unknown: the last known offers still stand
+                self._need_offers = hg.offers_of_needs(self._needs, events, now)
+            self.state = hg.note_silence_offers(self.state, events)
+            self.state = hg.track_rises(self.state, self._needs, self._need_offers, now,
+                                        hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
+                                        learning_read=self._learning is not None and self._learning_error is None,
+                                        silence=hg.silence_key(self._hunger_inputs))
+            held, self._risen_at = hg.held_back(self._needs, self._need_offers, self._risen_at, now, self.state.needs.reached)
+        else:
+            self.state = hg.without_reaches(self.state)
+        wake = hg.pick_wake(self._needs, self.state, now, held=held,
                             threshold=float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD)),
                             budget=int(getattr(self.s, "PRIME_HUNGER_DAILY_BUDGET", hg.DAILY_BUDGET)))
         if (wake.key if wake else None) != (self._wake_need.key if self._wake_need else None):
@@ -1441,13 +1506,17 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         if self._sitting_wake_on():
             # Game company patch 4: each sitting is named by at most 2 thoughts (orion/prime/sitting.py).
             self.state = sw.note_sitting_thought(self.state)
+        if self._offers_listed is not None:
+            self.state = hg.note_offers_shown(self.state, self._need_offers, started_at, self._offers_listed)
         if self._woke_only_to_decide():
             self._note_decision_wake(started_at)
             return
         if self._hunger_on() or self._thought_thread is not None:
             # Guards 4 and 5: the thought counts for the budget; its content line is recorded as having fired.
             # One a ripe thread started is on the agenda's own list (8 a day), never on both.
-            self.state = hg.note_thought(self.state, started_at, self._thought_need, agenda=self._thought_thread is not None)
+            woke = self._thought_need
+            with_it = [n for n in self._needs if woke is not None and self._need_offers.get(n.key) == woke.ref]
+            self.state = hg.note_thought(self.state, started_at, woke, agenda=self._thought_thread is not None, with_it=with_it)
 
     def _pending_count(self) -> int:
         return len(self.state.pending_changes)
@@ -2220,6 +2289,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                  horizon_at=self._latest_deadline(op),
                                  start_by=self.clock() + timedelta(seconds=ORDER_START_SEC),
                                  concern_text=self._concern_words(op),
+                                 for_need="connection" if want_id_of(op.event_ref) and op.event_ref in self.state.needs.silence_offers else None,
                                  gate=self._notice(op, waits_for) if self._gate_on() else None)
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
@@ -2568,7 +2638,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
-                                                    wants=shows_want(self.state, inputs),
+                                                    wants=shows_want(self.state, inputs), **shows_needs(self.state, inputs),
                                                     work_moves=self._work_moves(),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
         if reply.kind == "model":
@@ -2721,6 +2791,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                     events = FundedEventWantsV1.model_validate(events).model_dump(mode="json")
                 except Exception as exc:  # noqa: BLE001
                     events, events_err = None, f"not a funded event wants payload ({type(exc).__name__})"
+                else:
+                    events = events if self._need_reach_on() else without_need_offers(events)
             snap = PrimeSnapshotV1(binding=self._binding(body), body_ok=body is not None)
             inputs = FrameInputs(now=self.clock(), body=body, body_error=body_err, events=events,
                                  events_error=events_err, event_mode=True, bid_lane=self.s.PRIME_BID_LANE)
@@ -3094,6 +3166,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                         reply: ModelReply, answer: Any) -> tuple[bool, str]:
         if self._decide_on():
             answer = self._readable_decisions(answer)
+        answer, words_kept = await self._one_message_for_a_silence(answer, now)
         receptors = reply.context.get("receptors")
         # From the cheap pending-focus read (_read_pending_focus), never the dashboard (#3366).
         focus_pending = reply.context.get("focus_pending")
@@ -3186,6 +3259,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
+        if words_kept:
+            self._tell(words_kept)
         took_on, not_sent = False, applied.move_refusal
         words = None if answer.take_on else answer.to_juniper  # with several acts they go as a message of their own
         if isinstance(applied.move, RegulateMoveV1):

@@ -273,6 +273,9 @@ class Settings(BaseSettings):
     PRIME_HUNGER_READ_SEC: float = Field(default=300.0, ge=15.0, alias="PRIME_HUNGER_READ_SEC")
     # orion-prediction base URL for the learning need (GET /learning-progress, choice-as-EFE Step 1). Empty = off.
     PRIME_PREDICTION_URL: str = Field(default="http://orion-athena-prediction:8132", alias="PRIME_PREDICTION_URL")
+    # A need can bring a want Orion named for it, or come as an open need (orion/prime/wants.py; design 2026-12-25-need-reaches-want).
+    # orion-durable-runs has the same setting and makes the offers; both must be true. false = Prime's frame and prompt are as before.
+    ORION_NEED_REACH_ENABLED: bool = Field(default=False, alias="ORION_NEED_REACH_ENABLED")
     # The work agenda (issue #5158, app/prime_agenda.py). Where the explorers' findings are read (GET /exploration/findings). Empty = the agenda is
     # off: no read, no section in the frame, no thread, no wake.
     PRIME_EXPLORER_URL: str = Field(default="http://orion-athena-explorer:8133", alias="PRIME_EXPLORER_URL")

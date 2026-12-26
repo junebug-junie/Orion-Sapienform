@@ -134,7 +134,7 @@ There is no eval for pursuits. There is nothing to grade: no model writes or jud
 
 ## Docker/build/smoke checks
 
-No image was built and no container was started. The Hub card's browser test ran in Chromium and Firefox only. WebKit cannot start on this host, so CI is its first run.
+No image was built and no container was started. The Hub card's browser test ran in Chromium and Firefox here, and in WebKit in CI (2026-12-26, passed).
 
 ## Review findings fixed
 
@@ -170,6 +170,15 @@ The review ran in a subagent on the whole diff. It found 11 problems. Ten are fi
 - Finding: the helper check refused harmless reads of files under `orion/dig`.
   - Fix: it looks for the command, not the folder.
   - Evidence: 2 new allowed commands.
+
+CI found two more, in checks that were not run by hand:
+
+- Finding: a pursuit's acts named the signal they bet themselves, instead of asking the shared helper.
+  - Fix: `orion/pursuit/acts.py` calls `act_signal_for`. The act is the same.
+  - Evidence: `tests/test_output_used_families.py` passes.
+- Finding: the explorers knew which domain a pursuit belongs to, and could not open one.
+  - Fix: `services/orion-explorer/app/readers.py` can open it. It shows the pursuit's links, never its words.
+  - Evidence: `services/orion-explorer/tests/test_readers.py` passes.
 
 ## Restart required
 

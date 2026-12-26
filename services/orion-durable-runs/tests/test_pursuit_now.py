@@ -13,7 +13,7 @@ from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResul
 from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER
 
 RUN = "pursuit-0123456789ab-1"
-NOW = {"schema_version": "temporal_self.now.v1", "organ": "pursuit", "shown_id": "shown1", "as_of": "2026-12-26T12:00:00Z", "since": "2026-12-26T10:00:00Z",
+NOW = {"schema_version": "temporal_self.now.v1", "reader_organ": "pursuit", "shown_id": "shown1", "as_of": "2026-12-26T12:00:00Z", "since": "2026-12-26T10:00:00Z",
        "items": [{"event_id": "e1", "organ": "reading", "source_kind": "reading_turn", "occurred_at": "2026-12-26T11:00:00Z", "label": "read about ponds"}]}
 
 
@@ -48,7 +48,7 @@ def turn(client, *, ok=True, text="done"):
 
     async def run_turn(req):
         sent.append(req.prompt)
-        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=ok, text=text if ok else None, error=None if ok else "timeout")
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=ok, text=text if ok else "", error=None if ok else "timeout")
 
     run = PursuitTurnRunner(lambda: SimpleNamespace(begin=begin), run_turn, PursuitNow(base_url="http://self", client_factory=client))
     asyncio.run(run(CuriosityTurnRequestV1(run_id=RUN, correlation_id="s1", prompt=PURSUIT_TRAIL_PLACEHOLDER, timeout_sec=600)))

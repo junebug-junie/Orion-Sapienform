@@ -159,6 +159,10 @@ Orion's read grants for the roam tables and the panel's presses were applied on 
 - Mitigation: its 245 tests pass without it. Of the 423 modules it can reach, imports inside functions included, only `orion/substrate/policy_profiles.py` imports it, inside functions this service never calls. The running process has not loaded it.
 
 - Severity: low
+- Concern: no check notices a column that a later migration adds to `body_place` or `body_roam_motion_model` without opening it to Orion.
+- Mitigation: whoever adds one adds it to a grant file. For the segments and decisions tables, a new stored column fails `test_migration_is_additive_and_matches_models`.
+
+- Severity: low
 - Concern: a `pip install` line in a script or a Dockerfile is outside the check.
 - Mitigation: none of them names both packages today.
 

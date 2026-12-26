@@ -17,7 +17,8 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    so one slow column costs only itself, and the line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
    "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
-4. Every relation the GRANT_FILES name is readable (forward): the two 2026-12-02 files, the 2026-12-09 graph tables,
+4. Every relation the GRANT_FILES name is readable (forward), and so is every column a file names one by one
+   (grant_column_missing: a table still counts as readable when only some of its columns are open, PR #5977): the two 2026-12-02 files, the 2026-12-09 graph tables,
    the 2026-12-11 bus-fallback view, the Layer 2 hourly table, and the 2026-12-11 turn-record views. The copy-paste
    fix line omits the turn-record file: it revokes the public tables, and running it before Hub is deployed blocks
    self-inquiry (issue #4958). The Layer 2 grant stays in the line.
@@ -73,7 +74,7 @@ import subprocess
 import sys
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable
+from typing import Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 # The 2026-12-09 graph-table grant is checked forward too (Orion's review of PR #4859, round 2): a later revoke or a
@@ -124,7 +125,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How linked Orion's organs were, week by week, and why a week could not be measured (issue #3296).
                ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql",
                # Which want reached which act (PR #5936). Forward: merged and not applied fails here.
-               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql")
+               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql",
+               # Orion's own play ledger, named columns (PR #5977). Forward: a missing apply fails here.
+               ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -300,7 +303,8 @@ def _parse_timeout_ms(raw: str) -> float | None:
     return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
-                "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+                "AND (has_table_privilege('orion_readonly', c.oid, 'SELECT') "
+                "OR has_any_column_privilege('orion_readonly', c.oid, 'SELECT')) ORDER BY 1")
 # Known blind spots, not a failure (Orion's review of PR #5372, question 5). A column added to the table later
 # lands here, so a hidden lane shows up as a named gap instead of silence. Run as postgres, which sees every
 # column. "#hidden" marks the column query for the test fakes, "#uncovered" the declined-base query.
@@ -701,7 +705,12 @@ SELECT n.nspname || '.' || c.relname || '.' || a.attname
          || a.attname || '[[:space:]]*\)')
  ORDER BY 1
 """
-_GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
+_GRANT_RE = re.compile(
+    r"GRANT\s+SELECT\s+(?:\([^)]*\)\s+)?ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b",
+    re.I | re.S,
+)
+_COLUMN_GRANT_RE = re.compile(
+    r"GRANT\s+SELECT\s*\(([^)]*)\)\s*ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 # A JSON key named arm/arms or ending in _arm/_arms, and the start of its value.
@@ -735,6 +744,25 @@ def granted_relations(sql: str) -> list[str]:
             if _IDENT.match(name):
                 out.append(name if "." in name else f"public.{name}")
     return out
+
+
+def granted_columns(sql: str) -> list[tuple[str, str]]:
+    """(relation, column) for each column one file grants by name. A whole-table grant names none."""
+    out: list[tuple[str, str]] = []
+    for m in _COLUMN_GRANT_RE.finditer(_body(sql)):
+        cols = [c.strip().strip('"').lower() for c in m.group(1).split(",") if c.strip()]
+        for name in (n.strip().strip('"').lower() for n in m.group(2).split(",")):
+            if _IDENT.match(name):
+                out += [(name if "." in name else f"public.{name}", c) for c in cols]
+    return out
+
+
+def closed_columns_sql(columns: Iterable[tuple[str, str]]) -> str:
+    """Of these (relation, column) pairs, the ones orion_readonly cannot read, or that are gone: "schema.table.column"."""
+    pairs = ", ".join(f"('{rel}', '{col}')" for rel, col in columns)
+    return (f"/* #named_columns */ SELECT v.rel || '.' || v.col FROM (VALUES {pairs}) AS v(rel, col) WHERE NOT EXISTS ("
+            "SELECT 1 FROM pg_attribute a WHERE a.attrelid = to_regclass(v.rel) AND a.attname = v.col AND NOT a.attisdropped "
+            "AND has_column_privilege('orion_readonly', a.attrelid, a.attnum, 'SELECT')) ORDER BY 1")
 
 
 def named_anywhere(root: Path = ROOT) -> set[str]:
@@ -1040,6 +1068,11 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     for f in GRANT_FILES:
         out += [("grant_missing", f"orion_readonly cannot read {r} ({f.name})")
                 for r in granted_relations(f.read_text()) if r not in readable]
+    # A table with one open column is "readable" above, so a grant that lost some of its columns needs its own look.
+    by_file = {f"{rel}.{col}": f for f in GRANT_FILES for rel, col in granted_columns(f.read_text()) if rel in readable}
+    if by_file:
+        closed = set(read(closed_columns_sql(c.rsplit(".", 1) for c in by_file)))
+        out += [("grant_column_missing", f"orion_readonly cannot read {c} ({f.name})") for c, f in by_file.items() if c in closed]
     out += [("scope_view_ungranted",
              f"orion_readonly cannot read {v}; an ungranted orion_scope view is not coverage. "
              f"fix: GRANT SELECT ON {v} TO orion_readonly")
@@ -1224,7 +1257,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
     for _, text in found:
         print(f"FAIL {text}")
     for f in GRANT_FILES:
-        if f.name != _NOT_BY_PASTE[0] and any(k == "grant_missing" and f"({f.name})" in t for k, t in found):
+        if f.name != _NOT_BY_PASTE[0] and any(k in ("grant_missing", "grant_column_missing") and f"({f.name})" in t for k, t in found):
             print(f"apply: python3 scripts/apply_orion_readonly_grant.py {f.relative_to(ROOT)} "
                   "(if it refuses the file, Juniper must say yes first: ask her with --ask-juniper, as the file's header or the refusal says)")
     print(f"fix: {APPLY}")

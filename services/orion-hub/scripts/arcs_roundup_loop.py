@@ -1,0 +1,149 @@
+"""Daily work-in-play page: Hub gathers, groups, and upserts one Denver day."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+from zoneinfo import ZoneInfo
+
+from orion.dev_arcs.gather import gather
+from orion.dev_arcs.group import build_payload
+from orion.dev_arcs.store import NEWEST_SQL, PRUNE_SQL, UPSERT_SQL
+
+logger = logging.getLogger(__name__)
+
+TICK_SEC = 60
+KEEP_DAYS = 90
+
+
+def _day_str(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())[:10]
+    text = str(value).strip()
+    return text[:10] if text else None
+
+
+def should_write(*, now: datetime, newest_day: Optional[str], hour: int, tz_name: str) -> bool:
+    """True when today is missing and (Denver hour >= hour, or there is no row at all)."""
+    local = now.astimezone(ZoneInfo(tz_name))
+    today = local.date().isoformat()
+    newest = _day_str(newest_day)
+    if newest == today:
+        return False
+    return local.hour >= hour or newest is None
+
+
+class ArcsRoundupLoop:
+    def __init__(
+        self,
+        *,
+        enabled: bool,
+        pool_provider: Callable[[], Any],
+        repo: str,
+        universe_url: str,
+        token: str,
+        tz_name: str,
+        hour: int,
+    ) -> None:
+        self.enabled = enabled
+        self.pool_provider = pool_provider
+        self.repo = repo
+        self.universe_url = universe_url
+        self.token = token
+        self.tz_name = tz_name
+        self.hour = hour
+        self._tasks: list[asyncio.Task] = []
+
+    async def start(self) -> None:
+        if not self.enabled:
+            logger.info("arcs_roundup_loop_disabled")
+            return
+        # Spec: on Hub start, write once if today's row is missing (even before 06:00).
+        try:
+            newest = await self._newest_day()
+            today = datetime.now(timezone.utc).astimezone(ZoneInfo(self.tz_name)).date().isoformat()
+            if newest != today:
+                await self.write_today()
+        except Exception:  # noqa: BLE001 -- a failed start write must not block Hub boot
+            logger.exception("arcs_roundup_failed")
+        self._tasks.append(asyncio.create_task(self._tick_loop(), name="arcs_roundup_tick"))
+        logger.info("arcs_roundup_loop_started hour=%s tz=%s", self.hour, self.tz_name)
+
+    async def stop(self) -> None:
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+
+    async def _tick_loop(self) -> None:
+        while True:
+            try:
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- one bad tick must not stop the loop
+                logger.exception("arcs_roundup_failed")
+            await asyncio.sleep(TICK_SEC)
+
+    async def _tick(self) -> None:
+        now = datetime.now(timezone.utc)
+        newest = await self._newest_day()
+        if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name):
+            await self.write_today(now=now)
+
+    async def _newest_day(self) -> Optional[str]:
+        pool = self.pool_provider()
+        if pool is None:
+            return None
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(NEWEST_SQL)
+        if not row:
+            return None
+        return _day_str(row["day_id"])
+
+    async def write_today(self, now: Optional[datetime] = None) -> None:
+        now = now or datetime.now(timezone.utc)
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        try:
+            pool = self.pool_provider()
+            if pool is None:
+                raise RuntimeError("memory_pg_pool is not ready")
+            prs, sessions, sources = await gather(
+                repo=self.repo,
+                universe_url=self.universe_url,
+                token=self.token,
+                now=now,
+            )
+            local = now.astimezone(ZoneInfo(self.tz_name))
+            day = local.date().isoformat()
+            payload = build_payload(day=day, prs=prs, sessions=sessions, sources=sources)
+            cutoff = local.date() - timedelta(days=KEEP_DAYS)
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    UPSERT_SQL,
+                    date.fromisoformat(day),
+                    now,
+                    json.dumps(payload),
+                    json.dumps(sources),
+                )
+                await conn.execute(PRUNE_SQL, cutoff)
+            unread = [
+                name
+                for name, src in (sources or {}).items()
+                if str((src or {}).get("status") or "") == "UNREAD"
+            ]
+            logger.info(
+                "arcs_roundup_wrote day=%s arcs=%s unread=%s",
+                day,
+                len(payload.get("arcs") or []),
+                ",".join(unread) if unread else "-",
+            )
+        except Exception:
+            logger.exception("arcs_roundup_failed")
+            raise

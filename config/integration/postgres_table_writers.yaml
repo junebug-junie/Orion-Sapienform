@@ -1340,6 +1340,9 @@ services:
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py
+    - name: public.orion_dev_arc_roundup
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
+      ref: orion/dev_arcs/store.py
     - name: public.orion_letter_input
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/intention_order.py

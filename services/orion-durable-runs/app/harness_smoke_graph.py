@@ -393,7 +393,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty turn, transport: the shared policy
             # A failed turn may be the pool's (it took the hold back mid-turn): replay, no attempt.
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             if in_flight_resends > 0:

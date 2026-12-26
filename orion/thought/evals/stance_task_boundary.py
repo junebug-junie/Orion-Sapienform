@@ -18,6 +18,17 @@ from orion.cognition.prompt_render import prompt_environment
 
 from orion.schemas.thought import ThoughtEventV1
 from orion.thought.coalition import canonicalize_turn_refs
+from orion.thought.stance_react import normalize_stance_react_raw
+
+
+def chosen_answer(raw: dict) -> dict:
+    """The model's own proceed, defer or refuse, read as live stance reads it (case, spacing, length). ``choice`` is
+    None when it wrote none of the three. Live takes a missing one as proceed; a test must not count that as a choice."""
+    if not isinstance(raw, dict) or not str(raw.get('disposition') or '').strip():
+        return {'choice': None, 'choice_words': []}
+    read = normalize_stance_react_raw(raw)
+    known = read['disposition'] in ('proceed', 'defer', 'refuse')
+    return {'choice': read['disposition'] if known else None, 'choice_words': read['disposition_reasons'] if known else []}
 
 
 def assess_response(raw: dict, correlation: str) -> dict:
@@ -97,6 +108,7 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
     try:
         await asyncio.wait_for(collect(), timeout=args.timeout)
         raw = json.loads(''.join(content))
+        report.update(chosen_answer(raw))    # before the strict check below, which refuses what live stance would repair
         report.update(assess_response(raw, correlation))
         report['passed'] = report.get('finish_reason') == 'stop' and report['valid_stance']
     except Exception as exc:

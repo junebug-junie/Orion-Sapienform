@@ -296,6 +296,12 @@ CASES: list[tuple[str, Any, str, Optional[str], bool, tuple[str, ...]]] = [
         "failed", "investigation failed: HarnessTurnFailed: empty_generation", True, (),
     ),
     (
+        "refused_run",
+        lambda: _terminal("failed", "failed", {
+            "error": "deterministic: HarnessTurnDeclined: turn_refused:I do not want to look at this.", "urgent": URGENT}),
+        "failed", "Orion said no: I do not want to look at this.", True, ("No investigation was finished",),
+    ),
+    (
         "cancelled_run",
         lambda: _terminal("cancelled", "finish", {"error": "cancelled", "urgent": URGENT}),
         "failed", "investigation failed: cancelled", True, (),

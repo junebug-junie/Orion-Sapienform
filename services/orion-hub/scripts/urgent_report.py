@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any, Awaitable, Callable, Literal, Optional
 
@@ -71,15 +72,16 @@ def _evidence_text(evidence: Any) -> str:
 
 
 UNFINISHED_MARK = "UNFINISHED:"
+_ORIONS_NO = re.compile(rf"(?:deterministic: )?(?:HarnessTurnDeclined: )?{re.escape(TURN_REFUSED_PREFIX)}(.*)", re.DOTALL)
 
 
 def _orions_no(reason: str) -> Optional[str]:
-    """Orion's words when the run ended in their own no, "" when they gave none, else None. durable-runs puts the
-    exception's name in front of the turn's error, so the mark is not always first."""
-    _, found, words = str(reason or "").partition(TURN_REFUSED_PREFIX)
-    if not found:
+    """Orion's words when the run ended in their own no, "" when they gave none, else None. The mark is first, or right
+    after the exception's name that durable-runs adds. Anywhere else it is some other error quoting it."""
+    match = _ORIONS_NO.match(str(reason or ""))
+    if match is None:
         return None
-    words = words.strip()
+    words = match.group(1).strip()
     return "" if words == "refuse" else words
 
 
@@ -118,7 +120,7 @@ def compose_urgent_report(
     elif kind == "failed" and declined is not None:
         title = f"URGENT: Orion said no — {label}"
         flags.append(f"Orion said no: {declined}" if declined else "Orion said no, and gave no reason.")
-        flags.append("Nothing was investigated, and this request is not tried again. The readings are below for you.")
+        flags.append("No investigation was finished, and this request is not tried again. The readings are below for you.")
     elif kind == "failed":
         title = f"Urgent investigation failed — {label}"
         flags.append(f"investigation failed: {reason or 'unknown'}")

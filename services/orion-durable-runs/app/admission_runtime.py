@@ -1421,6 +1421,8 @@ class AdmissionRuntime:
         except (HoldLost, RunControlPending, WorkflowDeadline):
             raise
         except Exception as exc:
+            if getattr(exc, "never_retry", False) is True:
+                raise    # Orion's no is an answer: a hold the pool took back meanwhile does not ask them again
             reply = await self._requeued_reply(lease)
             if reply is not None:
                 raise self._taken_back(lease, reply, admission) from exc

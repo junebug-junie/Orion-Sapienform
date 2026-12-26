@@ -612,7 +612,7 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                                       {"status": "waiting_resource"})
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, no read, no answer, transport
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},

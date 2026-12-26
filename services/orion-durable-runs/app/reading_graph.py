@@ -12,6 +12,7 @@ from orion.schemas.reading_turn import (
     ReadingTurnRequestV1,
     ReadingTurnResultV1,
 )
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 
 
 # A reading turn whose Hub listener vanished WHILE the turn ran ("while awaiting its reply") is
@@ -90,7 +91,9 @@ def build_reading_graph(run_turn, admission, checkpointer: Any):
     async def reading_turn(state):
         try:
             result = await admission.execute(dict(state), operation)
-            if result.get("status") == "failed":
+            # Orion's no is an answer, whatever the pool did after: it is never replayed.
+            declined = str(result.get("last_error") or "").startswith(TURN_REFUSED_PREFIX)
+            if result.get("status") == "failed" and not declined:
                 # A failed turn is a result here, not an exception: an urgent preemption's too.
                 replay = await replay_if_requeued(admission, dict(state), {"status": "waiting_resource"})
                 if replay is not None:

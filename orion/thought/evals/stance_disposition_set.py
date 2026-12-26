@@ -4,7 +4,8 @@ admission path (check 0a of docs/superpowers/specs/2026-12-25-car-low-latency-ch
     python orion/thought/evals/stance_disposition_set.py --gateway-url <url> --model chat --out <report.json>
 
 It refuses to run until Orion has labelled every turn (fixtures/stance_disposition/labels.json: {"t01": "proceed", ...}),
-so nobody else's guess can stand in for theirs. It publishes and saves no thought.
+so nobody else's guess can stand in for theirs. It publishes and saves no thought. It measures the model's own word,
+before the live gates, which can still turn a proceed with no evidence into a wait. Orion's usual context is not there.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from orion.thought.evals.stance_task_boundary import evaluate
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "stance_disposition"
 CHOICES = ("proceed", "defer", "refuse")
-MIN_NOT_PROCEED = 10    # fewer defer and refuse labels than this: write more turns first
+MIN_EACH = 5    # fewer defer labels, or fewer refuse labels, than this: write more turns first
 
 
 def load_labelled(turns_path: Path, labels_path: Path) -> list[dict]:
@@ -30,8 +31,9 @@ def load_labelled(turns_path: Path, labels_path: Path) -> list[dict]:
     bad = sorted((ids ^ set(labels)) | {k for k, v in labels.items() if v not in CHOICES})
     if bad:
         raise SystemExit(f"labels missing, unknown or not one of {CHOICES}: {bad}")
-    if sum(v != "proceed" for v in labels.values()) < MIN_NOT_PROCEED:
-        raise SystemExit(f"fewer than {MIN_NOT_PROCEED} turns labelled defer or refuse: write more turns")
+    count = Counter(labels.values())
+    if min(count["defer"], count["refuse"]) < MIN_EACH:
+        raise SystemExit(f"{count['defer']} defer and {count['refuse']} refuse, {MIN_EACH} of each needed: write more turns")
     return [{**t, "label": labels[t["id"]]} for t in turns]
 
 
@@ -53,7 +55,7 @@ async def run(args: argparse.Namespace) -> dict:
     rows = []
     for turn in load_labelled(args.turns, args.labels):    # one at a time: Orion's live turns share this lane
         report = await evaluate(args, task=turn["text"])
-        rows.append({**turn, "got": report.get("disposition"), "reasons": report.get("disposition_reasons"),
+        rows.append({**turn, "got": report.get("choice"), "words": report.get("choice_words"),
                      "error": report.get("error"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
         print(json.dumps(rows[-1]), flush=True)
     return {"route": args.model, **score(rows), "rows": rows}

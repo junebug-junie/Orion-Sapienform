@@ -8,7 +8,7 @@ The whole-mind design (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-
 
 ## What came before
 
-- PR #5908 lets Orion hold a want, act on it and answer what became of it. This gives such a want a second way to reach Prime. **PR #5908 has to merge first.**
+- PR #5908 lets Orion hold a want, act on it and answer what became of it. This gives such a want a second way to reach Prime. **It merged on 2026-12-26. Its database migration still has to run, before any pull.**
 - The needs themselves come from `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md` (Part B). This reads those rules and changes none of them.
 - PR #5885 closed the attention test, so no running test is disturbed by this switch.
 
@@ -53,19 +53,19 @@ A want can be followed by id from the need it began as to an answer. Today no ne
 
 ## Tests run
 
-After the last merge of PR #5908's branch:
+After the merge of main with PR #5908 in it (2026-12-26):
 
-- orion-mind: 942 passed.
-- orion-durable-runs: 1864 passed, 514 skipped. The skipped ones need a Postgres, and GitHub runs them.
+- orion-mind: 986 passed.
+- orion-durable-runs: 1874 passed, 571 skipped. The skipped ones need a Postgres, and GitHub runs them.
 - orion-sql-writer: 1670 passed, 561 skipped for the same reason.
-- `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2387 passed.
+- `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2471 passed.
 - Hub want and intention files: 106 passed.
 - All 64 steps of the static gates passed.
 
-Before that merge, on a throwaway Postgres: orion-durable-runs 2255 passed and 1 skipped, orion-sql-writer want tests 26 passed.
+Before the later merges, on a throwaway Postgres: orion-durable-runs 2255 passed and 1 skipped, orion-sql-writer want tests 26 passed.
 
 - `test_need_reach_postgres.py` follows one id from a need to a want to an act to an answer, through each part's own code. It does not cover the bus or a live turn.
-- With the switch off, Prime's prompt and saved state are the same byte for byte as on the PR #5908 branch, apart from a random thought id.
+- With the switch off, Prime's prompt and saved state are the same byte for byte as on the PR #5908 branch, apart from a random thought id. This was compared before the later merges.
 - Each review fix was undone in a scratch copy, and its test failed each time.
 
 ## Replay

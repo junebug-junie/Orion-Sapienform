@@ -16,6 +16,31 @@
     ],
     "verb": "vision_council_interpret"
   },
+  "orch_exec_silent": {
+    "error": {
+      "category": "timeout",
+      "message": "RPC timeout",
+      "terminalized": true,
+      "type": "TimeoutError"
+    },
+    "final_text": null,
+    "ok": false,
+    "status": "fail",
+    "steps": [],
+    "verb": "vision_council_interpret"
+  },
+  "orch_unknown_verb": {
+    "error": {
+      "message": "inactive_verb:vision_council_interpret",
+      "node": "athena",
+      "verb": "vision_council_interpret"
+    },
+    "final_text": "Verb 'vision_council_interpret' is inactive on node athena.",
+    "ok": false,
+    "status": "fail",
+    "steps": [],
+    "verb": "vision_council_interpret"
+  },
   "served": {
     "error": null,
     "final_text": "{\"scene_summary\": \"a desk\"}",

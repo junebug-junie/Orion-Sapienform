@@ -4,7 +4,9 @@ The council's own tests cannot import this service, so they read a stored reply:
 orion/cognition/tests/fixtures/vision_council_cortex_replies.json. This test runs the real
 plan (verb YAML, plan runner, step executor, router text assembly) with only the gateway
 faked, wraps it the way cortex-orch replies, and fails when the stored reply no longer
-matches. Regenerate after a deliberate change:
+matches. The two cases where cortex-orch never reaches exec's answer come from
+services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py. Regenerate after a
+deliberate change:
 
     UPDATE_VISION_COUNCIL_REPLIES=1 python -m pytest tests/test_vision_council_reply_contract.py
 """
@@ -99,6 +101,7 @@ def _reply(case: str) -> tuple[dict, dict]:
 def test_the_stored_reply_is_what_exec_returns(case: str) -> None:
     reply, _ = _reply(case)
     if os.environ.get("UPDATE_VISION_COUNCIL_REPLIES"):
+        assert not os.environ.get("CI"), "CI compares the stored replies, it never rewrites them"
         stored = json.loads(FIXTURE.read_text()) if FIXTURE.exists() else {}
         stored[case] = reply
         FIXTURE.parent.mkdir(parents=True, exist_ok=True)

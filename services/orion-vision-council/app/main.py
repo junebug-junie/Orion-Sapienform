@@ -670,7 +670,11 @@ class CouncilService:
 
         except TimeoutError:
             self._shed_backoff.abandon(shed_key, token=probe)
-            logger.error("[COUNCIL] LLM timeout")
+            # No reply at all: orch is down, or something in front of exec's wait hung.
+            logger.warning(
+                f"[COUNCIL] cortex hop failed correlation_id={envelope.correlation_id} "
+                f"detail=no reply in {rpc_timeout:.0f}s"
+            )
             return None
         except Exception as e:
             self._shed_backoff.abandon(shed_key, token=probe)

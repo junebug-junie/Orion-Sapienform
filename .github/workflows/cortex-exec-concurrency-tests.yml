@@ -41,6 +41,10 @@ on:
       # What exec hands back to a caller that sends its own messages, and to the vision council.
       - "services/orion-cortex-exec/tests/test_caller_messages_verbatim.py"
       - "services/orion-cortex-exec/tests/test_vision_council_reply_contract.py"
+      - "services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py"
+      - "services/orion-cortex-orch/app/main.py"
+      - "services/orion-cortex-orch/app/orchestrator.py"
+      - "orion/cognition/verb_activation.py"
       - "services/orion-cortex-exec/app/router.py"
       - "services/orion-cortex-exec/app/llm_lane.py"
       - "orion/cognition/cortex_payload_extract.py"
@@ -83,6 +87,10 @@ on:
       # What exec hands back to a caller that sends its own messages, and to the vision council.
       - "services/orion-cortex-exec/tests/test_caller_messages_verbatim.py"
       - "services/orion-cortex-exec/tests/test_vision_council_reply_contract.py"
+      - "services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py"
+      - "services/orion-cortex-orch/app/main.py"
+      - "services/orion-cortex-orch/app/orchestrator.py"
+      - "orion/cognition/verb_activation.py"
       - "services/orion-cortex-exec/app/router.py"
       - "services/orion-cortex-exec/app/llm_lane.py"
       - "orion/cognition/cortex_payload_extract.py"
@@ -135,3 +143,10 @@ jobs:
       - name: A caller's own messages reach the gateway, and the vision council's stored replies are what exec returns
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_caller_messages_verbatim.py tests/test_vision_council_reply_contract.py
+      - name: The vision council's other stored replies are what cortex-orch returns when it cannot reach exec
+        # Its own venv: cortex-orch pins its own dependencies.
+        run: |
+          python -m venv /tmp/orion-cortex-orch
+          /tmp/orion-cortex-orch/bin/python -m pip install -r services/orion-cortex-orch/requirements.txt pytest pytest-asyncio
+          cd services/orion-cortex-orch
+          PYTHONPATH=${{ github.workspace }}/services/orion-cortex-orch:${{ github.workspace }} /tmp/orion-cortex-orch/bin/python -m pytest -q -p no:cacheprovider tests/test_vision_council_orch_refusals.py

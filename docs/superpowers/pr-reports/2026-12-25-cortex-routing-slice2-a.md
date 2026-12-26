@@ -100,11 +100,15 @@ services/orion-mind/tests/test_llm_client_verb.py
   4 passed
 
 services/orion-vision-council/tests
-  197 passed after merging origin/main
+  200 passed after merging origin/main again
+  break-the-code: without the no-reply log line, the no_reply case of the failed-hop test fails
   break-the-code: without the failed-hop branch, test_a_failed_hop_is_named_and_does_not_end_a_shed_episode fails
 
 services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
   real verb YAML, plan runner and step executor, gateway faked; its output is the stored reply the council's tests read
+
+services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py
+  2 passed; orch's real handler, only the bus faked: an orch without the verb, and an exec that never answers
 
 services/orion-llm-gateway/tests/test_lane_priority_ceiling.py, test_lane_routes.py, test_lane_senders.py
   163 passed; the same options on the background lane do move to metacog_background
@@ -161,25 +165,58 @@ Not run. Live hop UNVERIFIED. No deploy.
 - Finding (Orion, question 7): the council's tests used hand-made replies.
   - Fix: exec's real reply is stored, and CI fails if exec's output changes.
   - Evidence: `test_vision_council_reply_contract.py`, now a step in `cortex-exec-concurrency-tests.yml`.
+- Finding (Orion, round 2, questions 1 and 2): the pass mark left out the time the hop adds, and "names a model" passed whatever the name was. Its count also took in camera captions, which another model writes.
+  - Fix: whole-path and added-time rows, and an equality check per `correlation_id`.
+  - Evidence: the baselines and queries below.
+- Finding (Orion, round 2, question 3): a failed hop was only a log line. A council wait that ran out did not even name its window.
+  - Fix: a standing check on `bus_tract`, which already records it, and the log line now carries the `correlation_id`.
+  - Evidence: `test_a_failed_hop_is_named_and_does_not_end_a_shed_episode`, case `no_reply`.
+- Finding (Orion, round 2, question 6): two failure shapes were untested.
+  - Fix: orch's real replies for a missing verb and a silent exec are stored and read by the council's tests. CI refuses to rewrite the stored replies.
+  - Evidence: `test_vision_council_orch_refusals.py`.
 
 ## Pass mark after the rebuild
 
-Measured over the first full UTC day after the rebuild. The baseline is 2026-12-18 to 2026-12-25, served calls on route `metacog_perception`.
+Measured over the first full UTC day after the rebuild. The baseline is 2026-12-18 to 2026-12-25.
 
-| Measure | Baseline | Pass |
-|---|---|---|
-| Calls whose verb is `vision_council_interpret` | 0 | at least 95% |
-| That verb on any other route | none | 0 |
-| `vision_events` rows naming a model, per call | 1.39 to 2.10 | at least 1.39 |
-| p95 model time | 30.8 to 49.4 s | at most 49.4 s |
-| Calls per day | 480 to 961 | at least 480 |
+| Measure | Read from | Baseline | Pass |
+|---|---|---|---|
+| Calls whose verb is `vision_council_interpret` | `llm_call_usage.verb` | 0 | at least 95% |
+| That verb on any other route | `llm_call_usage.route` | none | 0 |
+| Council rows whose cited model is the one that served the same `correlation_id` | `vision_events.evidence_refs` against `llm_call_usage.model` | 100% every day (12-19 to 12-25) | 100% |
+| Council rows naming a model, per call (captions left out) | the same two | 0.89 to 0.96 | at least 0.89 |
+| Window published to scene rows published, median | `bus_tract.steps[].offset_ms` | 15.5 to 19.3 s | at most 19.3 s |
+| The same, p95 | the same | 33.8 to 44.4 s, and 79.8 s on 12-25 | at most 79.8 s |
+| Time the hop itself adds, p95 | `bus_tract.steps[].offset_ms` | none here; topic foundry's same hop: 0.43 to 0.65 s | at most 1 s |
+| Asks that never reached the gateway | `bus_tract.steps` | none here; topic foundry: 0 of 3,091 | at most 1% |
+| p95 model time | `llm_call_usage.duration_ms` | 30.8 to 49.4 s | at most 49.4 s |
+| Calls per day | `llm_call_usage` | 480 to 961 | at least 480 |
 
-A miss on the first three rows means the hop is wrong: rebuild orion-vision-council from the commit before this merge.
+The added-time row is the sharp one for latency. The two whole-path rows also move with the GPU queue. They start when the window is published, not when the camera caught the frame.
+A miss on any of the first four rows, or on the never-reached row, means the hop is wrong: rebuild orion-vision-council from the commit before this merge.
 
 ```bash
+# verb, route, model time, calls
 python3 scripts/orion_sql_read.py "select recorded_at::date d, route, verb, count(*), percentile_cont(0.95) within group (order by duration_ms) p95 from llm_call_usage where (route='metacog_perception' or verb='vision_council_interpret') and outcome='served' and recorded_at>now()-interval '3 days' group by 1,2,3 order by 1"
-python3 scripts/orion_sql_read.py "select created_at::date d, count(*) from vision_events where evidence_refs::text like '%model:%' and created_at>now()-interval '3 days' group by 1 order by 1"
+# the cited model is the model that served
+python3 scripts/orion_sql_read.py "with c as (select correlation_id, array_agg(distinct model) models from llm_call_usage where route='metacog_perception' and outcome='served' and recorded_at>now()-interval '8 days' group by 1) select v.created_at::date d, count(*) cited, count(*) filter (where substr(r,7)=any(c.models)) correct from vision_events v cross join lateral jsonb_array_elements_text(v.evidence_refs) r left join c using (correlation_id) where v.event_type<>'camera_caption' and v.created_at>now()-interval '7 days' and r like 'model:%' group by 1 order by 1"
+# window published to scene rows published
+python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'channel'='orion:vision:windows') w, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='vision-council' and s->>'channel'='orion:vision:events') ev from bus_tract where segment_started_at>now()-interval '8 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:vision:events\"},{\"organ\":\"llm-gateway\",\"channel\":\"orion:llm:call:usage\"}]') select d, count(*) n, percentile_cont(array[0.5,0.95]) within group (order by ev-w) window_to_rows_ms from t group by 1 order by 1"
+# what the hop itself adds
+python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'channel'='orion:cortex:request') a, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='cortex-exec' and s->>'channel'='orion:exec:request:LLMGatewayService') b, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='llm-gateway' and s->>'channel' like 'orion:exec:result:LLMGatewayService%') c, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='cortex-orch' and s->>'channel' like 'orion:cortex:result%') e from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) n, percentile_cont(array[0.5,0.95]) within group (order by (b-a)+(e-c)) added_ms from t group by 1 order by 1"
 ```
+
+## Standing check: windows that went unread
+
+Not only for the first day. An unread window leaves a `bus_tract` row under the window's own `correlation_id`, kept 180 days. An orch that refuses, or does not answer, shows as `never_reached_gateway`. A failure exec saw also leaves its reason in `cognition_traces`.
+An old exec does not fail: it runs orch's plan on another route, with a stub prompt. That shows as the verb on another route (first query above).
+
+```bash
+python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, steps from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) asked, count(*) filter (where not steps @> '[{\"organ\":\"cortex-exec\",\"channel\":\"orion:exec:request:LLMGatewayService\"}]') never_reached_gateway, count(*) filter (where not steps @> '[{\"organ\":\"llm-gateway\",\"channel\":\"orion:llm:call:usage\"}]') no_model_call from t group by 1 order by 1"
+python3 scripts/orion_sql_read.py "select timestamp::date d, coalesce(s->>'error','') reason, count(*) from cognition_traces, json_array_elements(steps) s where verb='vision_council_interpret' and metadata->>'status'<>'success' and timestamp>now()-interval '3 days' group by 1,2 order by 1,3 desc"
+```
+
+Before this change, windows that asked the gateway and got no model call: 0 to 26 a day from 12-18 to 12-23, 55 of 839 on 12-24, 182 of 1,141 on 12-25. Topic foundry's failures in the same days are 559 of 586 `pool_unreachable`, which is issue #3916. That the council's have the same cause is likely, not proven.
 
 ## Restart required
 
@@ -201,11 +238,14 @@ No restart in this session. After merge, those three services need the normal re
 - Concern: the live vision hop is UNVERIFIED. Two extra bus hops add latency. `metacog_perception` must survive exec and the gateway's lane routing, which tests on both sides now pin.
 - Mitigation: keep the foveal probe on the gateway; do not deploy from this session.
 - Severity: medium
-- Concern: orch asks the state service for a snapshot before every verb, and the live wait for it is 60 s (`STATE_TIMEOUT_SEC`). If that service hangs, the council gives up at 100 s while the gateway may still be decoding, and that answer is lost.
+- Concern: orch asks the state service for a snapshot before every verb, and the live wait for it is 60 s (`STATE_TIMEOUT_SEC`). If that service hangs, the call does not fail: orch goes on to exec after the 60 s. The council then gives up at 100 s while the gateway may still be decoding, and that answer is lost. The longest state wait in topic foundry's 3,091 calls over 3 days was 1.2 s.
 - Mitigation: none here. It affects every cortex verb. The council logs the timeout, and the next window tries again.
 - Severity: low
-- Concern: every cortex verb leaves a cognition trace, and a metacognitive trace labelled `reasoning` that holds its final text. This hop adds about 500 to 1,000 of each per day, holding scene JSON.
+- Concern: every cortex verb leaves a cognition trace, and a metacognitive trace labelled `reasoning` that holds its final text. This hop adds about 500 to 1,000 of each per day, holding scene JSON. The tables are `cognition_traces` and `orion_metacognitive_trace` (and the vector collection `orion_metacog_store`), not `orion_metacog`.
 - Mitigation: none here. Topic foundry's verb already does the same at a similar volume.
+- Severity: low
+- Concern: a window that fails leaves its camera asking again on every new window, with no backoff when orch or exec is the cause. If orch refuses at once, that is up to every window (1,262 to 2,105 a day), not 850.
+- Mitigation: none here. No GPU time is spent, and each camera has one call open at a time.
 
 ## PR link
 

@@ -19,8 +19,9 @@ from app.main import CouncilService, _SERVED_MODEL
 
 SERVICE = Path(__file__).resolve().parents[1]
 REPO = SERVICE.parents[1]
-# What cortex-exec really returns. services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
-# runs the real plan and fails when these stop matching.
+# What cortex-exec and cortex-orch really return. services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
+# and services/orion-cortex-orch/tests/test_vision_council_orch_refusals.py run the real code and fail when
+# these stop matching.
 FIXTURES = REPO / "orion/cognition/tests/fixtures"
 REPLIES = json.loads((FIXTURES / "vision_council_cortex_replies.json").read_text())
 
@@ -130,8 +131,24 @@ async def test_a_real_truncated_exec_reply_is_dropped():
     assert await svc._call_llm_raw("PROMPT", _src()) is None
 
 
+class NoReplyBus(FakeRpcBus):
+    async def rpc_request(self, channel, envelope, *, reply_channel, timeout_sec):
+        self.envelope = envelope
+        raise TimeoutError("RPC timeout")
+
+
 @pytest.mark.asyncio
-async def test_a_failed_hop_is_named_and_does_not_end_a_shed_episode(monkeypatch):
+@pytest.mark.parametrize(
+    "bus, named",
+    [
+        (FakeRpcBus(REPLIES["exec_timeout"]), "RPC timeout"),
+        (FakeRpcBus(REPLIES["orch_unknown_verb"]), "inactive_verb:vision_council_interpret"),
+        (FakeRpcBus(REPLIES["orch_exec_silent"]), "RPC timeout"),
+        (NoReplyBus(None), "no reply in 100s"),
+    ],
+    ids=["exec_timeout", "orch_unknown_verb", "orch_exec_silent", "no_reply"],
+)
+async def test_a_failed_hop_is_named_and_does_not_end_a_shed_episode(monkeypatch, bus, named):
     """A probe that dies in orch or exec learned nothing about the pool."""
     lines = []
     monkeypatch.setattr(council_main.logger, "warning", lambda msg, *a, **k: lines.append(str(msg)))
@@ -145,10 +162,17 @@ async def test_a_failed_hop_is_named_and_does_not_end_a_shed_episode(monkeypatch
     assert svc._shed_backoff.reason(key) == "shed:cabinet_hot"
 
     now[0] += BASE_SEC * 2
-    svc._rpc_bus = FakeRpcBus(REPLIES["exec_timeout"])
-    assert await svc._call_llm_raw("PROMPT", _src()) is None
+    svc._rpc_bus = bus
+    window = _src()
+    assert await svc._call_llm_raw("PROMPT", window) is None
     assert svc._shed_backoff.reason(key) == "shed:cabinet_hot"
-    assert any("cortex hop failed" in line and "RPC timeout" in line for line in lines)
+    # bus_tract finds an unread window by this id, so the ask must carry the window's own.
+    assert bus.envelope.correlation_id == window.correlation_id
+    assert any(
+        "cortex hop failed" in line and named in line and str(window.correlation_id) in line for line in lines
+    )
+    # The probe was released: the very next window asks again.
+    assert svc._shed_backoff.admit(key)[0] is None
 
 
 def test_foveal_probe_still_builds_a_gateway_chat_request():

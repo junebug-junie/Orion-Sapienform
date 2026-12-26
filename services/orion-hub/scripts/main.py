@@ -25,6 +25,7 @@ from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
 from scripts.consult_routes import router as consult_router
 from scripts.session_thread_routes import router as session_thread_router
+from scripts.review_keepup_routes import router as review_keepup_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
@@ -34,6 +35,7 @@ from scripts.memory_page_routes import router as memory_page_router
 from scripts.wants_routes import router as wants_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
+from scripts.arcs_routes import router as arcs_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -58,6 +60,7 @@ from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
 from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
 from scripts.body_roam_routes import router as body_roam_router
+from scripts.pursuit_routes import router as pursuit_router
 from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
@@ -137,6 +140,7 @@ from scripts.consult_tickets import ConsultTicketFiler, GitHubIssues
 from scripts.consult_loop import ConsultLoop, make_priors_reader, make_self_monitor_reader
 from scripts.session_pr_backfill import GitHubPrReader, PrBackfill
 from scripts.session_roundup_loop import GitHubCommenter, SessionRoundupLoop
+from scripts.arcs_roundup_loop import ArcsRoundupLoop
 from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
 from scripts.cognition_trace_cache import CognitionTraceCache
@@ -431,6 +435,7 @@ unanswered_chat_loop = None
 room_claude_relay: Optional[RoomClaudeRelay] = None
 consult_loop: Optional[ConsultLoop] = None
 session_roundup_loop: Optional[SessionRoundupLoop] = None
+arcs_roundup_loop: Optional[ArcsRoundupLoop] = None
 runtime_activity_feeds: Optional[RuntimeActivityFeeds] = None
 harness_step_relay: Optional[HarnessStepRelay] = None
 signals_inspect_cache: Optional[SignalsInspectCache] = None
@@ -534,7 +539,7 @@ async def startup_event():
     Initializes all shared services at application startup.
     OrionBus + Clients + UI template.
     """
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
 
     # ------------------------------------------------------------
     # Bus-native SystemHealthV1 heartbeat (pilot-5 rollout, see
@@ -1439,6 +1444,17 @@ async def startup_event():
             except Exception as exc:
                 logger.warning("embodiment_panel_cache_start_failed error=%s", exc)
 
+            # A pursuit whose turn ended with no choice of what is next is paused, and its trail is marked when the turn read
+            # outside content. Both need the turn's end, which only Hub sees (scripts/pursuit_turn_end.py).
+            try:
+                from orion.hub import live_turns as _live_turns
+                from scripts.pursuit_turn_end import TurnEndReporter as _TurnEndReporter
+
+                _pursuit_ends = _TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL)
+                _live_turns.on_ended(_pursuit_ends)
+                _pursuit_ends.settle_lost(datetime.now(timezone.utc))
+            except Exception:
+                logger.warning("pursuit_turn_end_not_wired", exc_info=True)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
             # off; wiring it here changes no behavior while off -- every entry
@@ -2144,6 +2160,22 @@ async def startup_event():
     dsn_configured = bool(dsn)
     html_content = render_hub_index_html(memory_pool_ok=pool_ok)
 
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Clock job, no cortex.
+    # Start after memory_pg_pool exists so a missing pool is not treated as no rows.
+    try:
+        arcs_roundup_loop = ArcsRoundupLoop(
+            enabled=settings.HUB_ARCS_ROUNDUP_ENABLED,
+            pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+            repo=settings.HUB_SESSION_ROUNDUP_GITHUB_REPO,
+            universe_url=settings.HUB_DEV_UNIVERSE_URL,
+            token=(os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
+            tz_name=settings.HUB_ARCS_ROUNDUP_TZ,
+            hour=settings.HUB_ARCS_ROUNDUP_HOUR,
+        )
+        await arcs_roundup_loop.start()
+    except Exception:  # noqa: BLE001 -- never blocks Hub boot
+        logger.exception("arcs_roundup_loop_start_failed")
+
     # Orion's Day mailer: emails each persisted orion_day_letter row once. Hub no longer
     # decides when a letter is written (Prime orders it: scripts/orion_day_order.py, living
     # Prime Part 3). Terminal run states arrive through curiosity's existing
@@ -2224,7 +2256,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, self_answer_withdrawal_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, arcs_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
     if heartbeat_chassis is not None:
         try:
             await heartbeat_chassis.stop()
@@ -2433,6 +2465,12 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("session_roundup_loop_stop_failed", exc_info=True)
         session_roundup_loop = None
+    if arcs_roundup_loop is not None:
+        try:
+            await arcs_roundup_loop.stop()
+        except Exception:  # noqa: BLE001
+            logger.warning("arcs_roundup_loop_stop_failed", exc_info=True)
+        arcs_roundup_loop = None
     if room_claude_relay is not None:
         try:
             await room_claude_relay.stop()
@@ -2500,6 +2538,7 @@ app.include_router(mind_router)
 app.include_router(ask_router)
 app.include_router(consult_router)
 app.include_router(session_thread_router)
+app.include_router(review_keepup_router)
 app.include_router(claude_tools_router)
 # Orion's Day: Prime's letter orders (GET letter status, POST letter-run). The only path that
 # submits an orion_day.letter run; gated by HUB_ORION_DAY_ENABLED inside the desk.
@@ -2564,6 +2603,7 @@ app.include_router(memory_page_router)
 app.include_router(wants_router)
 app.include_router(chore_router)
 app.include_router(projects_router)
+app.include_router(arcs_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)
@@ -2596,6 +2636,7 @@ app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
 app.include_router(body_move_router)
 app.include_router(body_roam_router)
+app.include_router(pursuit_router)
 app.include_router(paint_router)
 app.include_router(physical_body_router)
 app.include_router(personality_router)

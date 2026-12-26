@@ -1,0 +1,83 @@
+"""The cortex verb skills.pursuit.v1: Orion opens a pursuit, says what is next, or picks one up; Juniper stops one.
+
+Spec: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md. Hub (scripts/pursuit_routes.py) checks that the turn is running now and sends
+the verb. The adapter in orion-cortex-exec calls ``forward``: it checks who asked and posts the act to orion-durable-runs, which owns the
+rows and answers stored or refused. No answer is ``outcome_unknown``, never stored. No model call and no retry here.
+
+The words of an act are Orion's. They go in the request and nowhere else from here.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Callable, Mapping, Optional
+
+from pydantic import ValidationError
+
+from orion.schemas.orion_pursuit import PURSUIT_SKILL, PursuitActRequestV1, PursuitAnswerV1
+
+ACTS_PATH = "/pursuits/acts"
+JUNIPER, ORION = "juniper", "orion"
+CLIENT_TRIGGER_SOURCE = "cortex-orch"       # what cortex-orch sets on a client's request; machine dispatch sets its own
+STORED, REFUSED, UNKNOWN = "stored", "refused", "outcome_unknown"
+
+
+def origin_refusal(origin: Optional[Mapping[str, Any]], req: Optional[PursuitActRequestV1] = None) -> Optional[str]:
+    """None when Hub sent this for a running turn or for Juniper's stop button, else why not. Fails closed. The mark is Hub's word."""
+    if not isinstance(origin, Mapping):
+        return "the request does not say who started it"
+    mark = str(origin.get("utterance_origin") or "").strip().lower()
+    if mark not in (JUNIPER, ORION):
+        return f"utterance_origin is {mark or 'not set'}"
+    if origin.get("policy_dispatch_only") or origin.get("capability_bridge") or origin.get("workflow_subverb") or origin.get("options_source"):
+        return "it came through a dispatcher"
+    if (trigger := origin.get("trigger_source")) != CLIENT_TRIGGER_SOURCE:
+        return f"it was started by {trigger or 'nobody named'}"
+    if req is not None and req.op == "stop" and (req.stopped_by != JUNIPER or mark != JUNIPER or req.turn_id is not None):
+        return "a stop comes from Juniper's button, not from a turn"
+    return None
+
+
+def _post(url: str, body: dict[str, Any], timeout: float) -> Any:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 -- internal service URL
+        return json.loads(resp.read())
+
+
+def forward(*, args: Mapping[str, Any], origin: Optional[Mapping[str, Any]], runs_url: str, timeout_sec: float,
+            post: Callable[[str, dict[str, Any], float], Any] = _post) -> dict[str, Any]:
+    """The verb. Blocking: the adapter runs it in a thread."""
+    def said(status: str, reason: Optional[str], summary: str, answer: Optional[PursuitAnswerV1] = None) -> dict[str, Any]:
+        return {"skill_name": PURSUIT_SKILL, "status": status, "reason": reason, "summary": summary,
+                "answer": answer.model_dump(mode="json") if answer else None}
+
+    if why := origin_refusal(origin):
+        return said(REFUSED, f"origin_not_allowed: {why}", f"Nothing was stored: {why}.")
+    try:
+        if set(args) != {"act"} or not isinstance(args["act"], Mapping):
+            raise ValueError("it takes one act and nothing else")
+        req = PursuitActRequestV1.model_validate(args["act"])
+    except ValidationError as exc:      # its text quotes the input, so only the messages are kept
+        reason = "; ".join(str(e["msg"]) for e in exc.errors(include_input=False, include_url=False))[:300]
+        return said(REFUSED, f"bad_arguments: {reason}", "Nothing was stored: that is not an act of a pursuit.")
+    except ValueError as exc:
+        return said(REFUSED, f"bad_arguments: {exc}", "Nothing was stored: that is not an act of a pursuit.")
+    if why := origin_refusal(origin, req):
+        return said(REFUSED, f"origin_not_allowed: {why}", f"Nothing was stored: {why}.")
+    lost = "Whether it was stored is unknown."
+    try:
+        answer = PursuitAnswerV1.model_validate(post(f"{runs_url.rstrip('/')}{ACTS_PATH}", req.model_dump(mode="json"), timeout_sec))
+        if req.pursuit_id and answer.pursuit_id != req.pursuit_id:
+            raise ValueError("orion-durable-runs answered about another pursuit")
+    except urllib.error.HTTPError as exc:
+        if 400 <= exc.code < 500:
+            return said(REFUSED, f"orion-durable-runs refused it ({exc.code})", "Nothing was stored: orion-durable-runs did not take it.")
+        return said(UNKNOWN, f"orion-durable-runs failed ({exc.code})", lost)
+    except Exception as exc:  # noqa: BLE001 -- a verb answers; it never leaves its caller with a traceback
+        return said(UNKNOWN, type(exc).__name__, lost)
+    return said(answer.status, answer.reason, answer.summary, answer)
+
+
+__all__ = ["ACTS_PATH", "JUNIPER", "ORION", "REFUSED", "STORED", "UNKNOWN", "forward", "origin_refusal"]

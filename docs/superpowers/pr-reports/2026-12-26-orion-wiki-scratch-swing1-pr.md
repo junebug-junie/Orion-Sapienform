@@ -61,9 +61,11 @@ Four core pages live in `self_concept_history`. Dig `notes` last for one dig. `/
 
 - `orion/dig/wiki.py`: store, commands, denylist, versions, open log.
 - `orion/dig/__main__.py`: dispatch and help.
-- `orion/dig/brief.py`: wiki sentence; `MAX_BRIEF_CHARS` 1657.
-- `orion/memory/mesh_edge.py`: load wiki bodies on each outbound check.
+- `orion/dig/brief.py`: wiki sentence; `MAX_BRIEF_CHARS` 1805.
+- `orion/memory/mesh_edge.py`: load wiki bodies on each outbound check; startup read probe (`wiki_read_probe`).
 - `orion/fcc/mesh_edge_hook.py`: block message names wiki and slug.
+- `services/orion-hub/scripts/main.py`: log `wiki_read_probe()` at Hub startup.
+- `services/orion-hub/docker-compose.yml`: set `SERVICE_NAME=hub-retro-gateway` on retro-gateway.
 - `scripts/backup/orion_backup_databases.py`: optional `wiki/`.
 - tests, docs, catalog, governor `.env_example` and compose.
 

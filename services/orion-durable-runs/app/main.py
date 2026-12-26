@@ -103,6 +103,8 @@ attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while 
 _attention_wins_task: asyncio.Task | None = None
 want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orion holds, and their offers to Prime
 _want_life_task: asyncio.Task | None = None
+pursuits: Any = None  # app.pursuit_store.Pursuits: what Orion took up on purpose, and its trail
+_pursuits_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -618,7 +620,19 @@ def _build_feeling() -> dict:
         )
 
     async def record_feeling_transition(tx) -> bool:
-        return await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        ok = await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        if ok and s.feeling_attention_enabled and rpc_bus is not None:
+            from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, news_from_transition
+            import json as _json
+            payload = news_from_transition(tx.model_dump(mode="json") if hasattr(tx, "model_dump") else tx)
+            try:
+                await asyncio.wait_for(
+                    rpc_bus.redis.setex(FEELING_NEWS_REDIS_KEY, 360, _json.dumps(payload)),
+                    timeout=2.0,
+                )
+            except Exception:  # noqa: BLE001 -- the stored row stands; Attention misses this pulse
+                logger.warning("feeling_news_redis_write_failed", exc_info=True)
+        return ok
 
     async def load_feeling_seed(now):
         return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
@@ -900,6 +914,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global want_life, _want_life_task
+    global pursuits, _pursuits_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -1087,6 +1102,10 @@ async def lifespan(app: FastAPI):
                          "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
             want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled, **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
+            from app.pursuit_store import Pursuits
+
+            pursuits = Pursuits(_checkpointer_cm, runner._publish if runner is not None else None)
+            _pursuits_task = asyncio.create_task(pursuits.run_forever(_stop), name="pursuits")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1390,6 +1409,9 @@ async def lifespan(app: FastAPI):
         if _want_life_task is not None:
             _want_life_task.cancel()
             await asyncio.gather(_want_life_task, return_exceptions=True)
+        if _pursuits_task is not None:
+            _pursuits_task.cancel()
+            await asyncio.gather(_pursuits_task, return_exceptions=True)
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1441,6 +1463,8 @@ app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
 app.include_router(rhythm_router)
 from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
+from app.pursuit_routes import build_pursuit_router
+app.include_router(build_pursuit_router(lambda: pursuits))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router
@@ -1472,6 +1496,8 @@ async def health() -> dict[str, Any]:
         "attention_wins": attention_wins.health() if attention_wins is not None else None,
         # The life of a want: held wants, touches and offers, in counts only (app/want_life.py).
         "want_life": want_life.health() if want_life is not None else None,
+        # Pursuits: choices and steps in counts only (app/pursuit_store.py).
+        "pursuits": pursuits.health() if pursuits is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -1919,7 +1945,7 @@ async def feeling_state():
         "ok": known,
         "known": known,
         "status": frame.readout.status,
-        "shadow": True,
+        "shadow": not (_settings.feeling_attention_enabled or _settings.feeling_understanding_enabled),
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),
@@ -2290,10 +2316,10 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_own_pursuit=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
                 len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
-                skipped.get("output_used", 0), skipped.get("sentinel", 0))
+                skipped.get("own_pursuit", 0), skipped.get("output_used", 0), skipped.get("sentinel", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(

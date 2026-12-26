@@ -30,7 +30,7 @@ from orion.hub.cockpit_emit import (
     publish_cockpit_frames,
     timeline_complete_frame,
 )
-from orion.hub import turn_pictures
+from orion.hub import live_turns, turn_pictures
 from orion.hub.turn_request import build_orion_turn_request
 from orion.harness.cut_short import GOVERNOR_RESTART_CUT_CODE, GOVERNOR_RESTART_CUT_TEXT, is_cut_short_code
 from orion.schemas.context_exec import ContextExecPermissionV1
@@ -2124,6 +2124,7 @@ async def _execute_unified_turn_body(
             utterance_origin=utterance_origin,
             turn_source=str((payload or {}).get("source") or "").strip() or None,
         )
+        live_turns.saw_run(correlation_id, run)
         activity_outcome = {"run": run, "error": None if run is not None else "rpc_timeout"}
         # `run is None` means an RPC timeout with no cancel published -- the
         # motor may still be mid-turn, so this stays False and we leave the
@@ -2729,7 +2730,6 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     turn that read the promise view and ends by a raise or a cancel anywhere before its ledger line (the
     browser left, Hub shut down, a request that fails validation) logs ``outcome=skipped
     reason=interrupted``, so no viewed turn ends silent (Orion's PR #3598 third-round question 1)."""
-    from orion.hub import live_turns
     from orion.regulation.juniper_turns import is_browser_surface_turn
 
     state: dict[str, Any] = {"viewed": False, "logged": False, "corr": None}

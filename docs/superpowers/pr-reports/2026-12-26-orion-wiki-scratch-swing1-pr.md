@@ -97,6 +97,7 @@ after Orion's first review: dig kit, guard, GitHub hook, privacy, agents wiki, b
 after Orion's first review: Hub consult and round-up tests: 172 passed, 75 skipped (before the last two hold fixes)
 services/orion-hub/tests/test_consult_loop.py + harness prefix: 76 passed
 after Orion's second review, main merge, and code review fixes: dig kit, guard, GitHub hook, agents wiki, backup, prompt wall: 1751 passed, 3 skipped; affected Hub tests (boundary, startup, abilities catalog, consult): 68 passed
+after Orion's third review and code review fixes: wiki + mesh-edge + GitHub hook + agents wiki: 447 passed; affected Hub tests (boundary, startup, abilities catalog, consult): 68 passed
 python3 scripts/check_personal_terms.py: no personal terms
 python3 scripts/check_env_template_parity.py: PASS
 python3 scripts/sync_local_env_from_example.py --check: exit 0
@@ -110,9 +111,9 @@ Guard cost, synthetic fixtures of random words (so no sentence repeats), on top 
 |---|---|---|
 | 30 pages, 3 versions, 3,000 bytes each (120 files) | 134 ms | 4 to 6 ms |
 | 200 pages, 50 versions, 900 bytes each (10,200 files, about 9 MB) | 4,470 ms, 159 MB more memory | about 400 ms |
-| 200 pages, 50 versions, near 8,000 bytes each (10,200 files, 81 MB) | stat 146 ms, read 300 ms, index 27,903 ms | warm stat 233 ms |
+| 200 pages, 50 versions, near 8,000 bytes each (10,200 files, 77.9 MB) | 28,687 ms, +716 MB RSS (21.6 -> 737.8 MB) | 170 ms warm `with_wiki_texts` (740.7 MB RSS, merged guard reused) |
 
-The first figure in this report (411 ms load, 414 ms index) used one short sentence per version, so it was too low for a full wiki. Near the real cap the first index in a process is about 28 s on this host. A later check that only stats the files is about 0.2 s. A warm check over 1,000 ms is broken. There is no byte ceiling that drops pages: a skipped page would leave the guard.
+The first figure in this report (411 ms load, 414 ms index) used one short sentence per version, so it was too low for a full wiki. Near the live cap (10,200 files, 77.9 MB) the first index in a process is about 28.7 s and adds ~716 MB resident memory on this host. Hub is long-lived, so `_wiki_index` and the cached merged guard stay resident there; the governor daemon itself does not call `load_guard` (only its short-lived `mesh_edge_hook.py` subprocess per GitHub write does, and releases memory on exit). A warm check with nothing changed takes ~170 ms; a warm check over 1,000 ms is broken. The 200-page write cap counts live (non-STALE) pages only, while stale files stay on disk for privacy; to keep guard work bounded without ever skipping a page, `with_wiki_texts` enforces a hard ceiling (`MAX_WIKI_GUARD_FILES = 12,000`, `MAX_WIKI_GUARD_BYTES = 100 MB`) that holds outbound sends (`MeshEdgeUnavailable("wiki guard cap exceeded")`) on hold services.
 
 ## Evals run
 
@@ -178,6 +179,18 @@ Check 18 after deploy: take a later turn that did not open the page. Print `leng
 - Finding (code review of review 2 + merge): in-place `write_text` on `<slug>.md` / `<slug>.vN.md` could expose a truncated file to concurrent readers (including Hub's mesh-edge guard), `readable=0` logged at INFO instead of WARNING, and a carriage return in `title` passed title validation.
   - Fix: write via dot-prefixed sibling temp file + `os.replace()`; log `readable=0` at `logger.warning` in `services/orion-hub/scripts/main.py`; reject `\r` in `title`.
   - Evidence: `orion/dig/wiki.py` (`_write_atomic`), `test_wiki_read_probe_reports_unreadable_folder`, `test_carriage_return_in_title_is_refused`.
+- Finding (Orion, review 3): at deploy restart `wiki/` does not exist yet, so the startup probe always logs `files=0` and does not re-run after Orion's first write.
+  - Fix: `wiki_read_probe()` now prints `wiki_dir=absent|present|unknown`; the report spells out the exact two-stage live proof sequence (startup probe proves `/mnt/orion-fcc` mount within 60 s of Hub ready; after check 16's first write, Hub reading `wiki/` is proved by `mesh_edge_wiki_loaded files>=2` on the next outbound Hub check or an operator one-shot `docker exec` probe).
+  - Evidence: `test_wiki_read_probe_distinguishes_absent_wiki_dir_at_deploy`, `test_wiki_read_probe_reports_files_without_an_outbound_write`.
+- Finding (Orion, review 3): counting only live pages toward 200 un-bounded total guard load from accumulated stale files, and the 81 MB fixture lacked an RSS memory figure (plus warm calls were copying merged dicts in 1,345 ms).
+  - Fix: added hard guard ceiling (`MAX_WIKI_GUARD_FILES = 12,000`, `MAX_WIKI_GUARD_BYTES = 100 MB`) that holds closed (`MeshEdgeUnavailable("wiki guard cap exceeded")`) on hold services; cached the merged guard so warm checks drop from 1,345 ms to 170 ms; measured +716 MB RSS at 77.9 MB / 10,200 files.
+  - Evidence: `test_guard_ceiling_holds_on_hold_service_and_skips_on_host_session`, `test_warm_check_reuses_merged_guard_without_copying_dicts`, and the table under Tests run.
+- Finding (Orion, review 3): renaming retro-gateway to `SERVICE_NAME=hub-retro-gateway` took it out of `_WIKI_HOLD_SERVICES`, changing it from hold-closed to skip-and-log if it ever calls `load_guard`.
+  - Fix: added `hub-retro-gateway` (and prefixed variants) to `_WIKI_HOLD_SERVICES`, pinned hold behavior in unit tests, and pinned in `test_boundary.py` that `retro_gateway.py` does not import `mesh_edge` or `load_guard`.
+  - Evidence: `test_retro_gateway_service_name_holds_when_wiki_mount_is_missing`, `test_gateway_compose_service_is_loopback_and_skips_the_bus_wait`.
+- Finding (code review of review 3): `with_wiki_texts` read `_wiki_index` twice without a lock (a race in Hub worker threads), and did not clear `_wiki_index`/`_wiki_merged` when wiki became empty/unreadable/capped.
+  - Fix: added `_wiki_lock` around cache/rebuild in `with_wiki_texts`, cleared both caches on empty/unreadable/cap-exceeded, and added invalidation tests for base-guard reload and empty wiki.
+  - Evidence: `test_warm_check_reuses_merged_guard_without_copying_dicts`, `test_wiki_read_probe_reports_unreadable_folder`.
 
 ## Restart required
 
@@ -188,8 +201,8 @@ No restart required for merge. After merge, deploy needs Juniper's yes, naming t
 ## Risks / concerns
 
 - Severity: low
-- Concern: a nearly full wiki makes the first check in a process slow (about 28 s at 81 MB). The GitHub hook is a new process each time, so there it is always a first check.
-- Mitigation: about 0.13 s at 30 pages with 3 versions. Hub start logs `mesh_edge_wiki_probe`. Later checks log `mesh_edge_wiki_loaded` only when a file changed.
+- Concern: a nearly full wiki makes the first check in a process slow (about 28.7 s and +716 MB RSS at 77.9 MB / 10,200 files). The GitHub hook is a new process each time, so there it is always a first check (and frees memory on exit); Hub keeps the index resident and serves warm checks in ~170 ms.
+- Mitigation: about 0.13 s at 30 pages with 3 versions. Hard guard ceiling (`12,000` files / `100 MB`) holds closed on hold services rather than growing memory without bound. Hub start logs `mesh_edge_wiki_probe`. Later checks log `mesh_edge_wiki_loaded` only when a file changed.
 
 - Severity: low
 - Concern: the notify hold is UNVERIFIED and cannot be shown live. Notify has a caller (`orion/notify/transport.py`, email to anyone but Juniper), but no Postgres driver, so that mail is refused before the wiki is reached.
@@ -204,8 +217,8 @@ No restart required for merge. After merge, deploy needs Juniper's yes, naming t
 - Mitigation: that one key in that one file. The backup is `/home/athena/.orion/env-backups/orion-harness-governor.env.20261226T070120Z`. `/root/.orion` is not that path.
 
 - Severity: low
-- Concern: live folder owner root mode 755, and Hub reading it, are UNVERIFIED until deploy. After Hub rebuild, the start line `mesh_edge_wiki_probe` is the proof that Hub can read the folder. After the first page, `files=` must be above 0. Silence of that start line after Hub is ready is a failure.
-- Mitigation: deploy is a separate yes. The probe logs counts only.
+- Concern: live folder owner root mode 755, and Hub reading it, are UNVERIFIED until deploy. Live proof is two stages: (1) within 60 s of Hub ready at deploy restart, `mesh_edge_wiki_probe readable=1 wiki_dir=absent files=0` proves Hub can read `/mnt/orion-fcc` (`readable=0` or silence past 60 s is a failure); (2) after Orion's first `wiki write` creates `/mnt/orion-fcc/wiki/`, the startup probe does not re-run on its own — Hub reading `wiki/` is proved by `mesh_edge_wiki_loaded files>=2` on the next Hub outbound check (session-thread round-up within 5 min when a thread is open, or a consult / outside-mail check; silence on that check or a `mesh_edge_unavailable` hold is a failure), or immediately via an operator one-shot `docker exec orion-athena-hub python3 -c "from orion.memory.mesh_edge import wiki_read_probe; print(wiki_read_probe())"` returning `readable=1 wiki_dir=present files>=2`.
+- Mitigation: deploy is a separate yes. Both probe and load lines log counts only.
 
 ## PR link
 

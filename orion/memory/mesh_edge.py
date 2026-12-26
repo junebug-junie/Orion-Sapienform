@@ -466,6 +466,7 @@ _cache_lock = threading.Lock()
 _cache: dict[str, MeshEdgeGuard] = {}
 _WIKI_HOLD_SERVICES = frozenset({
     "hub", "orion-hub", "orion-athena-hub",
+    "hub-retro-gateway", "orion-hub-retro-gateway", "orion-athena-hub-retro-gateway",
     "notify", "orion-notify", "orion-athena-notify",
     "orion-harness-governor", "orion-athena-harness-governor",
 })
@@ -476,30 +477,45 @@ def _wiki_must_hold() -> bool:
 
 
 # The last wiki index, and the file signatures it was built from. One entry: a process has one wiki folder.
+_wiki_lock = threading.Lock()
 _wiki_index: Optional[tuple[Any, MeshEdgeGuard]] = None
+# The last merged (base_guard, wiki_key, merged_guard), so warm checks skip re-copying the merged dicts.
+_wiki_merged: Optional[tuple[MeshEdgeGuard, Any, MeshEdgeGuard]] = None
 # A file written this recently is read again: a second write in the same clock tick leaves the same times on it.
 WIKI_SETTLED_SEC = 2.0
+# Hard safety ceiling on total wiki files/bytes loaded into the guard (200 live pages x 51 files = 10,200,
+# ~82 MB, plus headroom for stale pages that remain on disk for privacy). Exceeding it holds on hold services
+# rather than silently dropping pages or growing process memory without bound.
+MAX_WIKI_GUARD_FILES = 12_000
+MAX_WIKI_GUARD_BYTES = 100_000_000
 
 
 def wiki_read_probe() -> str:
-    """Counts only. Hub logs this at start, so a deploy can prove the folder is readable without a send."""
+    """Counts only. Hub logs this at start, so a deploy can prove the mount is readable without a send."""
     try:
         from orion.dig.wiki import WikiError, dig_home, guard_files
     except ImportError as exc:
-        return f"mesh_edge_wiki_probe readable=0 files=0 err={type(exc).__name__}"
+        return f"mesh_edge_wiki_probe readable=0 wiki_dir=unknown files=0 err={type(exc).__name__}"
+    home = dig_home()
+    wiki = home / "wiki"
     try:
-        files = guard_files(dig_home(), hold_unreadable=True)
+        files = guard_files(home, hold_unreadable=True)
+        state = "present" if wiki.is_dir() else "absent"
     except WikiError:
-        return "mesh_edge_wiki_probe readable=0 files=0 err=WikiError"
+        try:
+            state = "present" if wiki.exists() else "absent"
+        except OSError:
+            state = "unknown"
+        return f"mesh_edge_wiki_probe readable=0 wiki_dir={state} files=0 err=WikiError"
     except OSError as exc:
-        return f"mesh_edge_wiki_probe readable=0 files=0 err={type(exc).__name__}"
-    return f"mesh_edge_wiki_probe readable=1 files={len(files)}"
+        return f"mesh_edge_wiki_probe readable=0 wiki_dir=unknown files=0 err={type(exc).__name__}"
+    return f"mesh_edge_wiki_probe readable=1 wiki_dir={state} files={len(files)}"
 
 
 def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
     """Overlay scratch-wiki bodies. The files are looked at on every outbound check, so a write is caught at once.
     They are read again only when one was added, removed or changed."""
-    global _wiki_index
+    global _wiki_index, _wiki_merged
     try:
         from orion.dig.wiki import WikiError, dig_home, guard_files, read_guard_files
     except ImportError as exc:   # the callers hold on MeshEdgeUnavailable only
@@ -507,41 +523,64 @@ def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
 
     home, hold = dig_home(), _wiki_must_hold()
     started, looked_at = time.monotonic(), time.time()
-    try:
-        files = guard_files(home, hold_unreadable=hold)
-        key = (guard.shingle_n, tuple((source, str(path), sig) for source, path, sig in files))
-        kept = _wiki_index
-        if files and kept is not None and kept[0] == key:
-            extra = kept[1]
-        elif files:
-            items = read_guard_files(files, hold_unreadable=hold)
-            extra = MeshEdgeGuard.from_texts(items, min_words=MIN_WORDS, shingle_n=guard.shingle_n)
-            settled = looked_at - max(sig[2] for _source, _path, sig in files) / 1e9 > WIKI_SETTLED_SEC
-            if settled and len(items) == len(files):   # a file that could not be read is tried again next time
-                _wiki_index = (key, extra)
-            # Counts only. The first line after a first page is the proof that this process can read the folder.
-            logger.info("mesh_edge_wiki_loaded files=%d read=%d sentences=%d load_ms=%d", len(files), len(items),
-                        extra.source_sentences, (time.monotonic() - started) * 1000)
-    except WikiError as exc:
-        raise MeshEdgeUnavailable("wiki folder unreadable") from exc
-    if not files:
-        wiki = home / "wiki"
-        if not os.access(home, os.R_OK | os.X_OK) or (os.path.exists(wiki) and not os.access(wiki, os.R_OK | os.X_OK)):
-            logger.info("wiki folder not mounted")
-        return guard
-    phrases = dict(guard.phrases)
-    shingles = dict(guard.shingles)
-    for key, source in extra.phrases.items():
-        phrases.setdefault(key, source)
-    for key, source in extra.shingles.items():
-        shingles.setdefault(key, source)
-    return replace(
-        guard,
-        phrases=phrases,
-        shingles=shingles,
-        source_rows=guard.source_rows + extra.source_rows,
-        source_sentences=guard.source_sentences + extra.source_sentences,
-    )
+    with _wiki_lock:
+        try:
+            files = guard_files(home, hold_unreadable=hold)
+            total_bytes = sum(sig[1] for _source, _path, sig in files)
+            if len(files) > MAX_WIKI_GUARD_FILES or total_bytes > MAX_WIKI_GUARD_BYTES:
+                _wiki_index = None
+                _wiki_merged = None
+                logger.warning(
+                    "mesh_edge_wiki_cap_exceeded files=%d bytes=%d max_files=%d max_bytes=%d",
+                    len(files), total_bytes, MAX_WIKI_GUARD_FILES, MAX_WIKI_GUARD_BYTES,
+                )
+                if hold:
+                    raise MeshEdgeUnavailable("wiki guard cap exceeded")
+                return guard
+            key = (guard.shingle_n, tuple((source, str(path), sig) for source, path, sig in files))
+            if files and _wiki_index is not None and _wiki_index[0] == key:
+                if _wiki_merged is not None and _wiki_merged[0] is guard and _wiki_merged[1] == key:
+                    return _wiki_merged[2]
+                extra = _wiki_index[1]
+            elif files:
+                items = read_guard_files(files, hold_unreadable=hold)
+                extra = MeshEdgeGuard.from_texts(items, min_words=MIN_WORDS, shingle_n=guard.shingle_n)
+                settled = looked_at - max(sig[2] for _source, _path, sig in files) / 1e9 > WIKI_SETTLED_SEC
+                if settled and len(items) == len(files):   # a file that could not be read is tried again next time
+                    _wiki_index = (key, extra)
+                else:
+                    _wiki_index = None
+                _wiki_merged = None
+                # Counts only. The first line after a first page is the proof that this process can read the folder.
+                logger.info("mesh_edge_wiki_loaded files=%d read=%d sentences=%d load_ms=%d", len(files), len(items),
+                            extra.source_sentences, (time.monotonic() - started) * 1000)
+        except WikiError as exc:
+            _wiki_index = None
+            _wiki_merged = None
+            raise MeshEdgeUnavailable("wiki folder unreadable") from exc
+        if not files:
+            _wiki_index = None
+            _wiki_merged = None
+            wiki = home / "wiki"
+            if not os.access(home, os.R_OK | os.X_OK) or (os.path.exists(wiki) and not os.access(wiki, os.R_OK | os.X_OK)):
+                logger.info("wiki folder not mounted")
+            return guard
+        phrases = dict(guard.phrases)
+        shingles = dict(guard.shingles)
+        for phrase_key, source in extra.phrases.items():
+            phrases.setdefault(phrase_key, source)
+        for shingle_key, source in extra.shingles.items():
+            shingles.setdefault(shingle_key, source)
+        merged = replace(
+            guard,
+            phrases=phrases,
+            shingles=shingles,
+            source_rows=guard.source_rows + extra.source_rows,
+            source_sentences=guard.source_sentences + extra.source_sentences,
+        )
+        if _wiki_index is not None and _wiki_index[0] == key:
+            _wiki_merged = (guard, key, merged)
+        return merged
 
 
 def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> MeshEdgeGuard:

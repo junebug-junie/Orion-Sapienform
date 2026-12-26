@@ -120,7 +120,7 @@ Rules:
 1. A slug matches `[a-z0-9][a-z0-9-]{0,62}`. Anything else is refused before a file is touched. `write` and `history` are command words, so they are refused as slugs too.
 2. A write never overwrites a version file. Version 1 writes `<slug>.v1.md` and `<slug>.md`. Version 2 writes `<slug>.v2.md` and replaces `<slug>.md`. Old versions stay.
 3. The stored current file `<slug>.md` is at most 8,000 bytes, metadata line included. A longer write is refused. The refusal names the cap.
-4. At most 200 pages. A write that would make page 201 is refused. Names that start with `.` are not pages. At most 50 versions per page. A write that would make version 51 is refused. The refusal names the cap.
+4. At most 200 live (non-`STALE`) pages. A write that would make live page 201 is refused. `STALE` pages stay on disk so mesh-edge keeps guarding them, without taking a live slot. Names that start with `.` are not pages. At most 50 versions per page. A write that would make version 51 is refused. The refusal names the cap.
 5. A page may contain `[[slug]]` links. The slug in a link uses the same pattern. A link to a missing slug is kept. Opening the page lists those missing slugs as missing. Swing 1 does not birth a page from a missing link.
 6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug, title, and open count.
 7. Writes take an exclusive lock on `wiki/.lock`.
@@ -187,7 +187,7 @@ Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WO
 
 The guard loads current `<slug>.md` files **and** every `.vN.md` version. A sentence deleted from the current page stays private. Archived pages stay in the guard too. Round 2's "current only" rule is withdrawn: it cut cost by dropping protection.
 
-Cost bound: at most 200 pages and 50 versions each. Each outbound check re-reads those files. The build keeps the index while no file changed, and always reads a file written in the last 2 seconds. Measured costs are in the pull request report.
+Cost bound: the live cap is 200 pages and 50 versions each (`10,200` files, ~82 MB). Because `STALE` pages stay on disk for privacy, the guard enforces a hard safety ceiling (`12,000` files / `100 MB`) that holds outbound sends (`MeshEdgeUnavailable("wiki guard cap exceeded")`) on hold services rather than silently dropping pages or growing process memory without bound. Each outbound check stats the folder, keeps both the wiki index and the merged guard while nothing changed, and always re-reads any file written in the last 2 seconds. Measured latency and memory costs are in the pull request report.
 
 Name every writer:
 

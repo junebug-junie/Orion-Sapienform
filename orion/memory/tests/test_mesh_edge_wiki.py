@@ -198,6 +198,7 @@ def test_gh_pr_create_dash_b_is_checked(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_kept_wiki_index(monkeypatch):
     monkeypatch.setattr(mesh_edge, "_wiki_index", None)
+    monkeypatch.setattr(mesh_edge, "_wiki_merged", None)
 
 
 def _age(home: Path) -> None:
@@ -258,8 +259,16 @@ def test_wiki_read_probe_reports_files_without_an_outbound_write(tmp_path, monke
     monkeypatch.setenv("ORION_DIG_HOME", str(home))
     line = mesh_edge.wiki_read_probe()
     assert line.startswith("mesh_edge_wiki_probe ")
-    assert "readable=1" in line and "files=2" in line
+    assert "readable=1" in line and "wiki_dir=present" in line and "files=2" in line
     assert CURRENT not in line
+
+
+def test_wiki_read_probe_distinguishes_absent_wiki_dir_at_deploy(tmp_path, monkeypatch):
+    home = tmp_path / "fcc"
+    home.mkdir()
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    line = mesh_edge.wiki_read_probe()
+    assert line == "mesh_edge_wiki_probe readable=1 wiki_dir=absent files=0"
 
 
 def test_wiki_read_probe_reports_unreadable_folder(tmp_path, monkeypatch):
@@ -271,7 +280,66 @@ def test_wiki_read_probe_reports_unreadable_folder(tmp_path, monkeypatch):
     finally:
         (home / "wiki").chmod(0o755)
     assert line.startswith("mesh_edge_wiki_probe ")
-    assert "readable=0" in line and "files=0" in line and "err=WikiError" in line
+    assert "readable=0" in line and "wiki_dir=present" in line and "files=0" in line and "err=WikiError" in line
+    home.chmod(0o000)
+    try:
+        parent_line = mesh_edge.wiki_read_probe()
+    finally:
+        home.chmod(0o755)
+    assert "readable=0" in parent_line and "wiki_dir=unknown" in parent_line and "err=WikiError" in parent_line
+
+
+def test_retro_gateway_service_name_holds_when_wiki_mount_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("SERVICE_NAME", "hub-retro-gateway")
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "no-fcc-mount"))
+    mesh_edge._cache.clear()
+    monkeypatch.setattr(
+        mesh_edge,
+        "_load_sync",
+        lambda _dsn: MeshEdgeGuard.from_texts([("page:anchor", "I am Orion and this is a core page sentence.")]),
+    )
+    with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+        mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+
+
+@pytest.mark.parametrize("limit_attr", ["MAX_WIKI_GUARD_FILES", "MAX_WIKI_GUARD_BYTES"])
+def test_guard_ceiling_holds_on_hold_service_and_skips_on_host_session(tmp_path, monkeypatch, caplog, limit_attr):
+    home = _wiki(tmp_path, old=None)
+    monkeypatch.setattr(mesh_edge, limit_attr, 1)
+    monkeypatch.setenv("SERVICE_NAME", "hub")
+    with pytest.raises(MeshEdgeUnavailable, match="wiki guard cap exceeded"):
+        _guard_with_wiki(monkeypatch, home)
+    monkeypatch.setenv("SERVICE_NAME", "host-session")
+    with caplog.at_level(logging.WARNING, logger="orion.memory.mesh_edge"):
+        guard = _guard_with_wiki(monkeypatch, home)
+    assert not guard.find(CURRENT)
+    assert "mesh_edge_wiki_cap_exceeded" in caplog.text
+
+
+def test_warm_check_reuses_merged_guard_without_copying_dicts(tmp_path, monkeypatch):
+    home = _wiki(tmp_path, old=None)
+    _age(home)
+    g1 = _guard_with_wiki(monkeypatch, home)
+    g2 = mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    assert g2 is g1
+    # Reloading the base guard produces a new merged guard with the new base sentence without re-reading wiki files.
+    new_base = "A freshly reloaded core memory sentence from Postgres."
+    mesh_edge._cache.clear()
+    monkeypatch.setattr(mesh_edge, "_load_sync", lambda _dsn: MeshEdgeGuard.from_texts([("page:anchor", new_base)]))
+    reads = []
+    real_read = wiki_mod.read_guard_files
+    monkeypatch.setattr(wiki_mod, "read_guard_files", lambda *a, **kw: reads.append(1) or real_read(*a, **kw))
+    g3 = mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    assert g3 is not g1
+    assert reads == []
+    assert g3.find(new_base) and g3.find(CURRENT)
+    # Removing all wiki files invalidates both caches and returns the base guard cleanly.
+    for path in (home / "wiki").iterdir():
+        path.unlink()
+    g4 = mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    assert g4 is not g3
+    assert g4.find(new_base) and not g4.find(CURRENT)
+    assert mesh_edge._wiki_index is None and mesh_edge._wiki_merged is None
 
 
 def test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing(tmp_path, monkeypatch):

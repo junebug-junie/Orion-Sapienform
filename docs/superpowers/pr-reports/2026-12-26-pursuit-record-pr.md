@@ -21,7 +21,7 @@ Juniper gave the build yes for the whole design on 2026-12-26. Part 1 should be 
 ## Related tickets
 
 - Curiosity is not shown pursuits yet, because the "Who am I now?" trial must not get a new source halfway through. That trial's rule is still being decided (issue #5679).
-- A live check that a resumed session records whether the command line tool really continued it is still owed. The working-notes fix reads the same record, so it leans on that check for turns that are not chat (issue #5468).
+- The working-notes fix reads the motor's record of whether a session was resumed. That record is now proven live: of 1,514 rows, 0 say "fresh" while the tool reported another session, and 44 first tries at a resume were continued (read 2026-12-26 09:15 UTC, issue #5468).
 
 No ticket exists for the working-notes fault. It is fixed here instead of filed.
 
@@ -194,11 +194,12 @@ Then prove it live: one pursuit opened by Orion in a chat turn, with its act in 
 
 ## Risks / concerns
 
-- **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that saw a marked trail cannot open another pursuit. The risk is lower, not gone.
-- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway.
+- **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that holds a pursuit with a marked trail cannot open another one. A turn that only opened the trail to read it can, and then the new pursuit is marked too. The risk is lower, not gone.
+- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway. The row itself cannot say that a helper wrote it: `opened_by` only says that Prime, Juniper and code never open one. A chat turn's stored steps can: a helper's step carries `parent_tool_use_id` in `cockpit_turn_sighting`. Runs that are not chat store no steps there, so for those a slip cannot be told apart.
 - **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** Port 8121 answers there (checked 2026-12-26), and these routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
-- **Severity: low. A saved trail loses its mark.** `dig pursue show` also writes a results file. A later turn that opens that file is not marked.
-- **Severity: low. The now is full.** 24 organs now compete for 24 seats. When Prime pins rows, up to 3 organs can miss a first seat.
+- **Severity: low. Opening a saved trail does not mark the turn.** `dig pursue show` also writes a results file. The file says which steps were written after outside content. But a later turn that opens the file, and not the command, is not marked by code.
+- **Severity: low. The now is nearly full.** 25 organs can take a seat, and a reader never sees its own, so 24 compete. The repo serves 24 seats: when Prime pins 3 rows, 3 organs can miss a first seat. The live service serves 32 since 2026-12-26 06:18 UTC, and there every organ keeps one. PR #5976 makes 32 the repo's value too. When only one seat is left for pursuits, the newest moment is the one shown.
+- **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` shows it.
 - **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
 - **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
 - **Merge order:** PR #5972 changes the same wants code and is ready. It conflicts with this branch in six files. Merge PR #5972 first; this branch then takes main and resolves them. PR #5976 (two files) and PR #5979 (one file) also overlap, and are not ready.

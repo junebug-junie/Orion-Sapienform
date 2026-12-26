@@ -156,7 +156,7 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 # after merge, from the primary main checkout, with Juniper's yes
 # the pull applies the additive table and Hub's rights on it, then rebuilds five services:
 #   orion-hub, orion-durable-runs, orion-explorer, orion-harness-governor, orion-prediction
-#   (the last four carry the shared orion/dig code, which now has `dig arcs`)
+#   (the last four copy shared files this changes: orion/dig, orion/dev_arcs or the table registry)
 # Hub is down about a minute. orion-durable-runs was down about 17 minutes at an earlier restart, so plan for that.
 ORION_DEPLOY_ASK="rebuild orion-hub, orion-durable-runs (about 17 min down), orion-explorer, orion-harness-governor and orion-prediction for the daily work-in-play page" scripts/rebuild_services_from_git_diff.sh
 # after the table is live, apply Orion's read grant (standing yes for a merged read grant):

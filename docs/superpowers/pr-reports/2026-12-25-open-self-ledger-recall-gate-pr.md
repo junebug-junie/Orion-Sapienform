@@ -24,7 +24,7 @@ When a recall query shares a real word with a live self-ledger line, recall can 
 
 ## What this does not do
 
-It does not dump every hop into every chat. It does not write the ledgers. It does not open journal, curiosity, or self-concept writers. It does not re-check a line as STALE the way the dig kit does; the cite is labelled stored text, not re-checked. At merge this lane is on for every retrieve turn. The only dial is `RECALL_SELF_LEDGER_MAX_LINES`; `0` silences it. Nothing on the running system has changed: merge and a recall restart still need Juniper.
+It does not dump every hop into every chat. It does not write the ledgers. It does not open journal, curiosity, or self-concept writers. It does not re-check a line as STALE the way the dig kit does; the cite is labelled stored text, not re-checked. At merge this lane is on for every retrieve turn, once per turn. The only dial is `RECALL_SELF_LEDGER_MAX_LINES`; `0` silences it. Nothing on the running system has changed: merge and a recall restart still need Juniper.
 
 ## Summary
 
@@ -88,6 +88,15 @@ lived-memory CI recall unit set                                 298 passed (befo
 Mutation: drop the query-match guard -> test_a_query_with_no_shared_word_injects_nothing failed, then restored
 ```
 
+Keep-up run, 2026-12-26, after merging main (primary checkout's .venv):
+
+```text
+services/orion-recall: tests evals                              882 passed, 14 skipped
+tests/test_organ_names_partition.py                             16 passed
+python3 scripts/check_host_reach.py --require-base             ok
+Mutations: undoing the snippet, once-per-turn, recall-miss and one-gap fixes each fails its own test
+```
+
 ## Evals run
 
 ```text
@@ -128,20 +137,80 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
   - Fix: load in a thread; name `0` in `.env_example` and the README; exclude `self_ledger` from the scoreboard kept set; warn when a ledger skips lines.
   - Evidence: `test_max_lines_zero_silences_the_lane`, `test_memory_scoreboard.py` swap test
 
+- Finding (keep-up dry run): 14 of 21 lines cited from the live ledgers were clipped before the word that chose them.
+  - Fix: the snippet moves to the first matched word when the plain cap would hide it (commit d9fb5a16ab).
+  - Evidence: `test_a_long_line_shows_the_word_that_matched` (fails with the old cap); the same dry run now shows the word in 21 of 21.
+- Finding (code review): a chat turn runs a continuity and a purposeful query on the same words, and cortex-exec joins both, so the same block landed in the prompt twice. 743 turns ran both in the two days before 2026-12-26 01:24Z.
+  - Fix: cite in the continuity phase only, as lived memories do (commit 0b32be5e83).
+  - Evidence: `test_a_chat_turns_two_phases_carry_one_block` (fails without the fix)
+- Finding (code review): a ledger cite counted as a real hit, so one shared word hid the recall-miss signal.
+  - Fix: the pressure check leaves out `self_ledger`, as it does `lived_memory` (commit 0b32be5e83).
+  - Evidence: `test_a_ledger_cite_does_not_hide_a_recall_miss` (fails without the fix)
+- Finding (code review): every nightly gap snapshot repeats the open gaps, so one gap could fill all three slots.
+  - Fix: each gap is cited once, from its newest night (commit 0b32be5e83).
+  - Evidence: `test_one_open_gap_is_cited_once_from_its_newest_night` (fails without the fix)
+- Finding (code review): the read ignored the query deadline, `MAX_LINES=0` still loaded every file, and the reader import sat outside the `try`.
+  - Fix: wait no longer than the deadline, return before opening a file at `0`, import inside the `try` (commits d9fb5a16ab, 0b32be5e83).
+  - Evidence: `test_a_spent_deadline_skips_the_ledger_read`, `test_max_lines_zero_silences_the_lane`, `test_an_import_failure_on_an_old_image_does_not_cost_the_turn`
+
+## Expected output, pinned before merge
+
+The head reader (commit 0b32be5e83) against the live `/mnt/orion-fcc/self`, read-only, 2026-12-26 01:23Z. Ids only, no ledger text.
+
+| Query | Lines matched | Cited |
+|---|---|---|
+| what am I made of | 103 | rb:5941:5076310759, rb:5916:8cdde6e068, rb:5906:1b48443454 |
+| why is my body hot | 607 | rm:2026-12-25:where_im_going:0ebc9beb70, rm:2026-12-25:where_i_am_now:6c67095551, rm:2026-12-25:what_it_was:4f737ec182 |
+| did my memory storage ever fail | 341 | rb:5939:8f6c3c8a34, rb:5889:fcb31bfb0e, rb:5855:9191352a08 |
+| am I running hot today | 364 | rb:5948:52edc9ca8c, rb:5912:1455cde0c7, rb:5875:490f832f6e |
+| organs | 153 | rm:2026-12-25:where_i_am_now:6c67095551, rb:5939:5a51771d45, rb:5910:fda2f961a9 |
+| how many parts is my body made of | 789 | fn:4482:31320485aa, rm:2026-11-15:where_i_am_now:0563cd01a5, fn:3329:f022cfeb5e |
+| hello there friend | 88 | rb:5962:c62807d889, rm:2026-12-25:where_i_am_now:6c67095551, rm:2026-12-25:what_it_was:4f737ec182 |
+
+`rb` is a review brief, `fn` a field note, `rm` a reminiscence page. No portrait, capacity or organ-name line won a slot on any of these. A plain greeting also draws three lines, on the word "there".
+
+This pin goes stale: ties go to the newest line, and the ledgers grow. After the deploy, rerun this from the repo root at the same time as the live turn, and compare its ids with the ids in `self_ledger_injected`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python -c "import importlib.util as u,sys; s=u.spec_from_file_location('sl','services/orion-recall/app/self_ledger.py'); m=u.module_from_spec(s); sys.modules['sl']=m; s.loader.exec_module(m); [print(q,'|',r.debug['matched'],'|',r.debug['injected_ids']) for q in sys.argv[1:] for r in [m.recall_cites(q,self_dir='/mnt/orion-fcc/self')]]" "what am I made of" "why is my body hot" "did my memory storage ever fail" "am I running hot today" "organs" "how many parts is my body made of" "hello there friend"
+```
+
 ## Restart required
 
-No restart from this session. After merge, recall needs a recreate so the read-only self mount and the two new keys reach the container. That deploy waits for Juniper.
+No restart from this session. The merge needs a pull on the primary checkout, which waits for Juniper. The deploy planner (`python3 scripts/rebuild_affected_services.py --plan --base origin/main`) lists six services for this branch:
+
+- `orion-recall`: rebuilt and recreated. This is the one that matters.
+- `orion-hub`, `orion-harness-governor`, `orion-durable-runs`, `orion-explorer`: rebuilt, because the body-atlas docstrings changed. Restarting Hub or the governor cuts off a reply in flight.
+- `orion-docker-door`: recreated, because it mounts the host-reach registry.
+
+Until recall itself is recreated, the lane cites nothing: the old container has no `/mnt/orion-fcc/self` mount, so the reader logs `self_ledger_dir_missing` and skips.
+
+## After the deploy, check
+
+All UNVERIFIED until then.
+
+- The recall container has the read-only `/mnt/orion-fcc/self` mount.
+- A matching turn logs `self_ledger_injected` with the ids the pin command gives at that moment. Its `self:` ids are in `recall_telemetry.selected_ids` on the `chat.continuity.v1` row, and not on the `chat.belief.*` row.
+- A turn with no shared word has no SELF LEDGER header and no `self_ledger` key in `backend_counts`.
+- `timings_ms.self_ledger` is present.
+
+## Accepted state at merge
+
+These are decisions for this slice, not open risks. This section, committed in the PR report, is their record. No tracking issue exists: nothing is broken live, and the lane is not live yet.
+
+- **Any one shared word is enough.** There is no minimum hit fraction and no longer stop list.
+- **One cap of three across all ten ledgers.** Field notes and review briefs are most of the pool and can crowd out self-state. The pin above shows it.
+- **No re-check.** Lines are stored text. Each one says so and carries its written date. Dig stays the re-check surface.
+- **No cache.** Each read takes about half a second to 0.8 s on this host.
+- **On for every retrieve turn.** `RECALL_SELF_LEDGER_MAX_LINES=0` turns it off.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: cites are stored ledger text, not a live STALE re-check. A hop whose refs later fail can still be cited until a later slice re-checks.
-- Mitigation: each line says stored, not re-checked, and carries the written date. Dig remains the re-check surface. No follow-up issue filed: this is deferred, not broken live.
-- Severity: medium
-- Concern: matching is shared content words, not meaning. A common word can cite a line that is only loosely related. Field notes and review briefs outnumber portrait lines, so one global cap of three can crowd self-state out. The cap is three lines. No minimum hit fraction in this slice. At merge this lane is on for every retrieve turn.
-- Mitigation: no match means no cite. `RECALL_SELF_LEDGER_MAX_LINES=0` silences the lane. A later slice can add a tighter bar or a per-ledger cap.
+- Concern: with one-word matching, most turns will carry three loosely related lines, including greetings.
+- Mitigation: three lines at most, each labelled; `0` turns the lane off. The first fix to make is a tighter bar plus a per-ledger cap.
 - Severity: low
-- Concern: live chat path UNVERIFIED until deploy.
+- Concern: the live chat path is UNVERIFIED until deploy.
 
 ## PR link
 

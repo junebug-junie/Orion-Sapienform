@@ -30,6 +30,7 @@ from orion.durable_runs.turn_identity import durable_turn_correlation_id
 from orion.curiosity.journal import MaterialCounts, build_investigation_journal_entry
 from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
     CuriosityRunBriefV1,
@@ -111,6 +112,13 @@ class HarnessTurnFailed(RuntimeError):
     """Raised by `harness_turn` when Hub did not return a usable turn. The
     graph stops here with `harness_turn` still the next node, so the resume
     sweep re-issues it; nothing after it runs on an empty turn."""
+
+
+class HarnessTurnDeclined(HarnessTurnFailed):
+    """Orion chose not to do this turn. Their no is an answer: the run ends and does not ask again
+    (``admitted_graph.is_deterministic`` reads ``never_retry``)."""
+
+    never_retry = True
 
 
 @dataclass
@@ -282,7 +290,8 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         )
         result, meta = await timed_turn(deps.run_turn, request)
         if not result.ok or not result.text.strip():
-            raise HarnessTurnFailed(result.error or "empty_generation")
+            declined = not result.ok and str(result.error or "").startswith(TURN_REFUSED_PREFIX)
+            raise (HarnessTurnDeclined if declined else HarnessTurnFailed)(result.error or "empty_generation")
         debug = dict(result.debug)
         if state.get("lease"):
             debug.update(turn_correlation_id=request.correlation_id, parent_correlation_id=state["correlation_id"])

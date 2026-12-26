@@ -6,8 +6,10 @@ transcripts dir are real files under tmp_path.
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -271,11 +273,23 @@ def test_sweep_does_not_launch_after_the_hub_switch_turns_off(monkeypatch):
     assert report[0]["skip"] == "hub_switch_off"
 
 
-def test_hub_without_the_switch_route_still_means_on(monkeypatch):
+def _answer_404(monkeypatch, body: bytes):
     def missing(*a, **k):
-        raise ku.urllib.error.HTTPError("http://hub/api/review-keepup", 404, "no", hdrs=None, fp=None)
+        raise ku.urllib.error.HTTPError("http://hub/api/review-keepup", 404, "no", hdrs=None, fp=io.BytesIO(body))
     monkeypatch.setattr(ku.lib, "request", missing)
+
+
+def test_hub_without_the_switch_route_still_means_on(monkeypatch):
+    _answer_404(monkeypatch, b'{"detail":"Not Found"}')   # what the live Hub answered on 2026-12-26
     assert ku.hub_switch_allows() is True
+    assert "hub_switch_route_absent" in (ku.STATE_DIR / "keepup.log").read_text()
+
+
+@pytest.mark.parametrize("body", [b"<html>404 page not found</html>", b"", b'{"detail":"no such app"}', b"[]"])
+def test_a_404_that_is_not_hubs_own_starts_nothing(monkeypatch, body):
+    _answer_404(monkeypatch, body)
+    assert ku.hub_switch_allows() is False
+    assert "hub_switch_unreadable err=HTTPError:404" in (ku.STATE_DIR / "keepup.log").read_text()
 
 
 def test_hub_switch_unreadable_starts_nothing(monkeypatch):
@@ -839,3 +853,14 @@ def test_a_fork_cut_at_the_timeout_is_a_fork_and_its_output_is_text(tmp_path, mo
     line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
     assert "exit=124" in line and line.endswith("origin=fork")
     assert "b'" not in capsys.readouterr().out
+
+
+def test_orions_read_grant_on_the_switch_names_columns_the_migration_makes():
+    grant = (ROOT / "scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql").read_text()
+    table = (ROOT / "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql").read_text()
+    body = "\n".join(ln for ln in grant.splitlines() if not ln.lstrip().startswith("--"))
+    grants = re.findall(r"GRANT SELECT \(([^)]*)\)\s+ON public\.(\w+) TO orion_readonly;", body)
+    assert grants == [("enabled, updated_at", "orion_review_keepup_switch")]
+    assert body.count("GRANT") == 1 and not re.search(r"\b(INSERT|UPDATE|DELETE|ALL)\b", body)
+    for column in ("enabled", "updated_at"):
+        assert re.search(rf"^\s+{column} ", table, re.MULTILINE)

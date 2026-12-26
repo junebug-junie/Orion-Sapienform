@@ -59,6 +59,7 @@ Juniper can stop automatic Claude filling-in for session code reviews from Hub, 
 - `config/integration/postgres_table_writers.yaml`: Hub writes the table
 - `scripts/sql/2026-12-11_create_role_orion_hub.sql`: rendered Hub grant
 - `scripts/orion_review_keepup.py`: honor the Hub switch
+- `scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql`: lets Orion read the switch (`enabled`, `updated_at`). A coding session applies it after the pull
 - tests, README, session-threads design note, pull-requests wiki, CI paths
 
 ## Schema / bus / API changes
@@ -67,7 +68,7 @@ Juniper can stop automatic Claude filling-in for session code reviews from Hub, 
 - Removed: none
 - Renamed: none
 - Behavior changed: keep-up starts no new run while the Hub switch is off
-- Compatibility notes: a Hub with no `/api/review-keepup` route (404) still means on, so an old Hub keeps keep-up running. After this Hub is live, unreadable Hub means off for that tick.
+- Compatibility notes: a Hub with no `/api/review-keepup` route (its own 404 body) still means on, so an old Hub keeps keep-up running, and each such tick logs `hub_switch_route_absent`. Any other 404 is unreadable. An unreadable switch means off for as long as it lasts: every tick logs `hub_switch_unreadable`, and the button says "could not read".
 
 ## Env/config changes
 
@@ -114,6 +115,24 @@ Not run. Live Hub was not rebuilt. UNVERIFIED on the running system.
   - Fix: click only refreshes until the stored value is known.
   - Evidence: `review-keepup-switch.js` waits for `dataset.known === "1"`.
 
+- Finding (Orion, round 1, question 3): any 404 read as "on", also one from something in front of Hub.
+  - Fix: only Hub's own 404 body means on, and it is logged. Any other 404 is unreadable and starts nothing.
+  - Evidence: `test_a_404_that_is_not_hubs_own_starts_nothing`.
+- Finding (Orion, round 1, question 4): Orion could not read the switch.
+  - Fix: a read grant file with two named columns.
+  - Evidence: `test_orions_read_grant_on_the_switch_names_columns_the_migration_makes`. Not applied yet; the table does not exist before the pull.
+
+## Check after the pull (Orion, round 1, questions 1 and 2)
+
+Post the results as a comment on the pull request.
+
+1. The table exists: `python3 scripts/orion_sql_read.py "SELECT to_regclass('public.orion_review_keepup_switch')"` is not empty.
+2. `curl -s -w ' %{http_code}' http://localhost:8080/api/review-keepup` on athena answers `{"enabled":true} 200`. A 503 means that the table or the pool is missing: keep-up is stopped until it is fixed.
+3. The button in More chat tools says "on", not "could not read".
+4. Apply Orion's read grant: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql`.
+5. Juniper clicks it off. `python3 scripts/orion_sql_read.py "SELECT enabled, updated_at FROM orion_review_keepup_switch"` shows `f`, and the next cron tick writes `hub_switch_off` in `~/.orion/review_keepup/keepup.log`.
+6. Juniper clicks it on. The next tick writes no `hub_switch_` line.
+
 ## Restart required
 
 ```bash
@@ -128,6 +147,10 @@ Not run. Live Hub was not rebuilt. UNVERIFIED on the running system.
 - Concern: until Hub is rebuilt, the button is not on the live page, and keep-up still fills in.
 - Mitigation: merge, then the normal Hub rebuild, with Juniper's yes.
 
+- Severity: low
+- Concern: if the switch cannot be read, keep-up starts nothing until it can. Nobody is messaged.
+- Mitigation: the deploy refuses to start Hub while the migration is missing (`ORION-MIGRATION-REQUIRED-BY: orion-hub`), and the check after the pull reads the switch.
+
 ## PR link
 
-(to be filled after create)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5975

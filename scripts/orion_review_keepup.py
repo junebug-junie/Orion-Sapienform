@@ -119,12 +119,21 @@ def enabled() -> bool:
     return os.environ.get("ORION_REVIEW_KEEPUP", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
+def _is_hub_404(exc: urllib.error.HTTPError) -> bool:
+    try:
+        return json.loads(exc.read().decode("utf-8")) == {"detail": "Not Found"}
+    except Exception:  # noqa: BLE001 -- no body, or not JSON: not Hub's own 404
+        return False
+
+
 def hub_switch_allows() -> bool:
-    """Hub's More chat tools switch. A Hub with no such route (404) still means on. Unreadable means off."""
+    """Hub's More chat tools switch. Unreadable means off. A Hub built before the switch has no such route: its
+    own 404 (FastAPI's body) means on. Any other 404 is something in front of Hub, so it is unreadable."""
     try:
         resp = lib.request("GET", "/api/review-keepup", timeout=LIST_TIMEOUT_S)
     except urllib.error.HTTPError as exc:
-        if exc.code == 404:
+        if exc.code == 404 and _is_hub_404(exc):
+            log("hub_switch_route_absent means=on")
             return True
         log(f"hub_switch_unreadable err=HTTPError:{exc.code}")
         return False

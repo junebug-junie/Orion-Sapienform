@@ -126,6 +126,15 @@ A read-only subagent reviewed the first commit against the code. All nine materi
 - Personal-terms refusal names the line, not the hashed term. The list has 11 hashes.
 - A long `wiki` list writes the full result under `dig/`, which is backed up.
 
+## Orion's review, round 2
+
+- The mesh-edge guard loads current wiki pages only. Versions per page are capped at 50.
+- Slugs and `[[slug]]` targets get the personal-terms check.
+- Graduation dry-run prints joined/total for the sighting join. Live 14-day spoke count is 124.
+- Expected graduation rate is unknown. An empty dry-run is not a failed metric.
+- Every `wiki` form refuses without `ORION_TURN_CORRELATION_ID`.
+- Backup check 13 asserts `wiki` in the copied folders and `.opens.jsonl` in the tar. Live checks 16–18 stay UNVERIFIED on this design PR.
+
 ## Restart required
 
 ```text

@@ -181,7 +181,7 @@ The chat prompt does **not** gain a wiki block, a title index, or a "recent page
 
 #### Mesh edge
 
-Current and old wiki versions are private mesh text. Swing 1 loads every `wiki/*.md` and `wiki/*.v*.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>:v<N>`.
+Current wiki pages are private mesh text. Swing 1 loads every current `wiki/<slug>.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>`. Version files stay on disk for `wiki history` and are not loaded into the guard.
 
 Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WORDS` (6) or more, and a near-match run of `SHINGLE_WORDS` (8). Drafts can hold private life, so a near match is not waived. The GitHub block message names `wiki` and the slug, for example `wiki:walkway-at-dusk`, so a wiki echo can be told from a core-page or memory leak. The kinds list today is built from the source prefix (`mesh_edge_hook.py`).
 

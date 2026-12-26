@@ -92,7 +92,7 @@ Two things to know:
 ## Tests run
 
 ```text
-tests/scripts/test_ready_to_pull.py                               76 passed
+tests/scripts/test_ready_to_pull.py                               79 passed
 tests/test_apply_orion_readonly_grant.py                          20 passed
 tests/test_post_pull_apply_migrations_postgres.py                 35 passed
 tests/scripts/test_deploy_permission_gate.py                     195 passed
@@ -210,6 +210,8 @@ Juniper pulled 5a05f2a851 while one migration was still missing. orion-sql-write
 
 - The check says that the last deploy left them behind. It prints the fix, and then the command that starts them, with Juniper's yes.
 - The session start, the wait for a merge and Stop go on until those services run. A test replays that state, with a small migration of the same kind.
+- The same holds for a pull whose deploy was refused or killed. Before, that read as READY.
+- While a deploy runs, the answer is "could not check: a deploy is running now", and nobody is told to start anything.
 - A read grant for Orion on a table that the same pull makes is a note now: a coding session applies it after the pull. It blocks only when a service needs it, or when its table is there already.
 
 ## Dropped from the first plan

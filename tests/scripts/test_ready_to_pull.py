@@ -5,6 +5,7 @@ migration step and deploy gates. gh is a file with the answer in it.
 """
 from __future__ import annotations
 
+import fcntl
 import glob
 import json
 import os
@@ -471,6 +472,10 @@ def test_a_read_grant_on_a_table_the_pull_makes_waits_for_the_pull(world):
     # A column on a table that is there already does not wait for the pull.
     world.push("main", {rel: "GRANT SELECT (id) ON public.marks TO orion_readonly;\nGRANT SELECT (id) ON public.base TO orion_readonly;\n"})
     assert [b["id"] for b in world.check()[1]["blockers"]] == [f"Orion's read access:grant:{rel}"]
+    # Nor does one on a table that the migration names and the database has.
+    world.sql("CREATE TABLE marks (id bigint)")
+    world.push("main", {rel: "GRANT SELECT (id) ON public.marks TO orion_readonly;\n", MIGRATION: ADDITIVE + "ALTER TABLE marks ADD COLUMN IF NOT EXISTS more int;\n"})
+    assert [b["id"] for b in world.check()[1]["blockers"]] == [f"Orion's read access:grant:{rel}"]
     # A view that a service reads is in the way as before.
     world.push("main", {**reads("public.marks", VIEW), **view_file()})
     assert f"orion-hub:view:{VIEW}" in [b["id"] for b in world.check()[1]["blockers"]]
@@ -812,9 +817,9 @@ def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
     sh(world.primary, "pull", "-q", "--ff-only", "origin", "main")
     now = sh(world.primary, "rev-parse", "HEAD")
     state = lambda pending: world.write(world.tmp, {".orion/post_pull_deployed_head": f"{now}\npending={pending}\n"})  # noqa: E731
-    state("orion-hub orion-mind")
-    finish = 'scripts/rebuild_services_from_git_diff.sh --services "orion-hub orion-mind"'
-    assert "The last deploy left services behind: orion-hub, orion-mind and was not checked yet" in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    state("orion-mind orion-hub")                                         # the command puts them in the order they start in
+    finish = 'scripts/rebuild_services_from_git_diff.sh --services "orion-hub orion-mind" --recreate "orion-hub orion-mind"'
+    assert "The last deploy did not start everything, and that was not checked yet" in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
     # The waiter does not take the pull request for deployed, and wakes its session with the fix and then the command.
     rc, said = _wait(world, "s1", head)
     assert rc == 2 and said.startswith("The last deploy did not start all of the merged work.") and said.index(MIGRATION) < said.index(finish)
@@ -832,10 +837,32 @@ def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
     (world.state / "ready_to_pull/claim.json").unlink()
     rc, said = _wait(world, "s1", head)                                   # nothing blocks them any more, and still nobody started them
     assert rc == 2 and finish in said
+    # One of them runs now: the old command would restart it again, so it is not said.
+    state("orion-mind")
+    assert "--services" not in world.hook("Stop")[1]["reason"]
+    # The finishing run is at work: nobody is told to start it, and nothing is called finished.
+    lock = open(world.state / "post_pull_rebuild.lock", "w")  # noqa: SIM115
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    v = world.check("--fresh")[1]
+    assert v["verdict"] == "unknown" and "a deploy is running now" in v["unknown"][0]
+    assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None
+    lock.close()
     # Started: silence, and the job is over.
     state("")
     assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None
     assert not (world.state / "ready_to_pull/claim.json").exists() and _wait(world, "s1", head) == (0, "\n")
+
+
+def test_a_pull_whose_deploy_never_finished_is_not_ready(world):
+    head = world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    world.merge("feat")
+    sh(world.primary, "fetch", "-q", "origin")
+    assert world.check()[1]["left_behind"] == []                          # a pull will do it
+    sh(world.primary, "merge", "-q", "--ff-only", "origin/main")          # pulled, and the deploy was killed or refused
+    v = world.check()[1]                                                  # the READY from before the pull is not used
+    assert v["left_behind"] == ["orion-hub"]
+    rc, said = _wait(world, "s1", head)
+    assert rc == 2 and said.rstrip().splitlines()[-2].endswith("scripts/rebuild_services_from_git_diff.sh")      # it plans from the deployed commit itself
 
 
 def test_a_merge_that_would_deploy_wakes_nobody_and_ends_the_job(world):

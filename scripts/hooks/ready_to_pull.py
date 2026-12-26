@@ -434,7 +434,8 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
         # One session is woken once for one state of main, however many of its pull requests are in it.
         if merged and _json(rtp.state_dir() / "claim.json").get("woke") != [session, main_now] and claim(session, me):
             v = run_check()
-            unknown += v["verdict"] == "unknown"
+            busy = rtp.deploying()          # Juniper pulled just now: what it leaves behind is known when it is over
+            unknown += v["verdict"] == "unknown" and not busy
             if v["verdict"] == "ready" and not v.get("left_behind"):
                 release(session)
                 for pr in merged:
@@ -442,7 +443,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                     _owner_file(pr).unlink(missing_ok=True)
                 merged, seen = [], None
                 continue
-            if v["verdict"] == "blocked" or v.get("left_behind") or unknown >= 3:
+            if not busy and (v["verdict"] == "blocked" or v.get("left_behind") or unknown >= 3):
                 claim(session, me, woke=[session, v.get("main") or main_now])
                 note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
@@ -466,14 +467,16 @@ def stop(payload: dict, session: str) -> dict | None:
         v, now = rtp.read_verdict(), rtp.git(primary, "rev-parse", "origin/main", timeout=3) or ""
         live, behind = rtp.deployed(primary)
         done = not behind and v.get("main") and rtp.git(primary, "merge-base", "--is-ancestor", v["main"], live, timeout=3) is not None
-        if done or v.get("verdict") == "ready" and v.get("main") == now and not (behind and live == now):
+        fresh = v.get("key") == rtp.key_of(primary)
+        if done or fresh and v["verdict"] == "ready" and not v.get("left_behind"):
             release(session)
-        elif v:
+        elif v and not rtp.deploying():
             claim(session)                 # still at work: the hour starts again
             what = rtp.listed(v["blockers"]) if v["blockers"] else "- not checked: " + " ".join(v.get("unknown") or ["main or the deploy moved since the last check"])
-            what = "\n".join(filter(None, [what if v["blockers"] or v.get("unknown") or not v.get("left_behind") else "", rtp.finish_text(v)]))
-            found.append((f"main:{now}:" + ",".join(sorted(b["id"] for b in v["blockers"])) + "".join(f"|{s}" for s in v.get("left_behind") or []),
-                          f"you have the job of clearing the next pull, and main {now[:12]} is not {'all deployed' if v.get('left_behind') else 'ready'}:\n{what}"))
+            finish = rtp.finish_text(v) if fresh else ""       # an old answer can name services that run by now
+            what = "\n".join(filter(None, [what if v["blockers"] or v.get("unknown") or not finish else "", finish]))
+            found.append((f"main:{now}:" + ",".join(sorted(b["id"] for b in v["blockers"])) + ("|" + finish if finish else ""),
+                          f"you have the job of clearing the next pull, and main {now[:12]} is not {'all deployed' if finish else 'ready'}:\n{what}"))
     told_file = rtp.state_dir() / f"told-{re.sub(r'[^A-Za-z0-9-]', '', session)}.json"
     told = _json(told_file).get("told") or []
     new = [(k, t) for k, t in found if k not in told]
@@ -495,22 +498,23 @@ def session_start() -> str:
         since = time.strftime("%Y-%m-%d", time.gmtime(min(b["since"] for b in owed)))
         left += ("\n" if left else "") + (f"{len(owed)} read grant(s) for Orion were merged before the last deploy and were still not live at the last check "
                                           f"(seen since {since}). python3 scripts/check_ready_to_pull.py --fresh lists them, each with its command.")
-    if not main or not live or live == main and not behind:
+    if not main or not live or live == main and not behind or rtp.deploying():
         return left
-    if v.get("main") != main or v.get("deployed") != live or (v.get("key") or [[]])[-1] != behind:
+    pulled = rtp.git(primary, "rev-parse", "HEAD", timeout=3) == main
+    waits = "The last deploy did not start everything" if pulled else "Merged work waits for Juniper's git pull"
+    if v.get("key") != rtp.key_of(primary):
         stamp = rtp.state_dir() / "start-check.stamp"       # many sessions can start at once
         if not stamp.exists() or time.time() - stamp.stat().st_mtime > 600:
             stamp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             stamp.touch()
             subprocess.Popen([sys.executable, str(CHECKER)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-        return ("The last deploy left services behind: " + ", ".join(behind) if live == main else "Merged work waits for Juniper's git pull") + (
-            " and was not checked yet. python3 scripts/check_ready_to_pull.py says what is missing.")
+        return f"{waits}, and that was not checked yet. python3 scripts/check_ready_to_pull.py says what is missing."
     finish = rtp.finish_text(v)
     if v.get("verdict") == "ready":
         return "\n".join(filter(None, [finish, left]))
     if not v["blockers"]:
-        return (f"Merged work waits for Juniper's git pull, and it COULD NOT BE CHECKED whether it would all deploy. Cause: {' '.join(v['unknown'])}"
+        return (f"{waits}, and it COULD NOT BE CHECKED whether it would all deploy. Cause: {' '.join(v['unknown'])}"
                 + "".join(f"\n{t}" for t in (finish, left) if t))
     what = rtp.listed(v["blockers"]) + (f"\n{finish}" if finish else "")
     who = holder()

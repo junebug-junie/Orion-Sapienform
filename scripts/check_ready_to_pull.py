@@ -416,8 +416,14 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
         for rel, lacks in waiting.items():
             if any(rel in f for b in blockers for f in b["fix"]):
                 continue                                   # a service that needs the same file said it already
-            tables = [(item.split(".")[1], ".".join(item.split(".")[1:])) for item in lacks]
-            if all(table in makes or column in makes for table, column in tables):        # nothing to grant on until the pull made it
+            made = conn is not None
+            for item in lacks:                             # is every one of them made by this pull, and not there yet?
+                schema, table, *col = item.split(".")
+                cur = conn.cursor()
+                cur.execute("SELECT NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%s) AND NOT attisdropped AND (%s = '' OR attname = %s))",
+                            (f"{schema}.{table}", "".join(col), "".join(col)))
+                made = made and schema == "public" and (table in makes or ".".join([table, *col]) in makes) and cur.fetchone()[0]
+            if made:                                       # nothing to grant on until then
                 notes.append(f"after the pull: Orion's read grant {rel} needs a table that this pull makes. It stops no service. A coding session "
                              f"applies it then, under Juniper's standing yes: python3 scripts/apply_orion_readonly_grant.py {rel}")
             elif pr:    # the standing yes is for merged files, so this is owed after the merge and refuses nothing now
@@ -435,7 +441,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     order = (yaml.safe_load((tree / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8")) or {}).get("start_before") or {}
     down = sorted({b["service"] for b in blockers})
     held = {s: why for s in services if s not in down for why in [planner.blocked_by_predecessor(s, down, order, services)] if why}
-    return {"services": services, "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held,
+    return {"services": services, "ordered": planner.apply_start_before(services, order), "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held,
             "applied": opened, "rows_read": rows_read, "nameless": nameless, "owed": owed, "same_version": sorted(set(same))}
 
 
@@ -477,6 +483,23 @@ def deployed(primary: Path) -> tuple[str, list[str]]:
         return head, []
     failed = [s for ln in lines if ln.startswith("pending=") for s in ln[len("pending="):].split()]
     return (said if git(primary, "merge-base", "--is-ancestor", said, head) is not None else head), failed
+
+
+def deploying() -> bool:
+    """Is rebuild_services_from_git_diff.sh at work? It holds this lock. Looked up, not tried: a try could make it wait."""
+    log = Path(os.environ.get("ORION_REBUILD_LOG") or Path.home() / ".orion" / "post_pull_rebuild.log")
+    try:
+        inode = Path(os.environ.get("ORION_REBUILD_LOCK") or log.parent / "post_pull_rebuild.lock").stat().st_ino
+        return any(f":{inode} " in line for line in Path("/proc/locks").read_text().splitlines())
+    except OSError:
+        return False
+
+
+def key_of(primary: Path, head: str = "") -> list:
+    """What an answer depends on. An answer with another key is old."""
+    main_sha = git(primary, "rev-parse", "origin/main", timeout=5) or ""
+    base, pending = deployed(primary)
+    return [main_sha, head, base, git(primary, "rev-parse", "HEAD", timeout=5) == main_sha, pending]
 
 
 def verdict_file(pr: str = "") -> Path:
@@ -614,11 +637,13 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     if git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main", timeout=left()) is None:
         out["unknown"].append("origin/main could not be fetched")
         return done()
-    main_sha = out["main"] = git(primary, "rev-parse", "origin/main") or ""
-    base, pending = deployed(primary)
-    out["deployed"] = base
-    key = [main_sha, head, base, pending]
-    out["key"] = key
+    key = out["key"] = key_of(primary, head)
+    main_sha, _head, base, pulled, pending = key
+    out["main"], out["deployed"] = main_sha, base
+    behind = pulled and not pr and (pending or base != main_sha)          # she has pulled already, and not all of it runs
+    if behind and deploying():
+        out["unknown"].append("a deploy is running now. Ask again when it is over")
+        return done()
     state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(state_dir() / "check.lock", "w", encoding="utf-8") as lock:
         while True:                                          # one run at a time; the next one reads its answer
@@ -650,7 +675,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 out["unknown"].append(f"{head[:12]} does not merge cleanly into the newest main {main_sha[:12]} (or could not be fetched)")
                 return done()
             target = made
-        out["left_behind"] = pending if target == base else []
+        out["left_behind"] = pending if behind else []
         idle = target == base and not pending                # nothing waits for a deploy; what Orion can read is still asked
         args = ["--base", base, "--pending", " ".join(pending), *(["--pr", pr] if pr else [])]
         try:
@@ -660,6 +685,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 found = ask(primary, code, tree, [*args, *(["--only", ""] if idle else [])], deadline)
                 for k in ("services", "unknown", "pull_does", "notes", "held", "same_version", "owed"):
                     out[k] = found[k]
+                out["left_behind"] = found["ordered"] if behind else []
                 blockers = found["blockers"]
                 # "orion-x: ..." could not be checked for one service. The others (no database) hold for every service.
                 unsure = {u: u.split(":")[0] for u in out["unknown"] if u.split(":")[0] in found["services"]}
@@ -710,14 +736,17 @@ def listed(blockers: list[dict]) -> str:
 
 
 def finish_text(v: dict) -> str:
-    """The last deploy failed for some services and nothing newer is on main. A git pull with nothing new deploys nothing."""
+    """The newest main is pulled, and not all of it runs. A git pull with nothing new deploys nothing."""
     if not v.get("left_behind"):
         return ""
-    return (f"The last deploy ({v['deployed'][:12]}) left these behind: {', '.join(v['left_behind'])}. A git pull with nothing new does not start them. "
+    names = " ".join(v["left_behind"])
+    # After a run that failed for some: those. After a run that never finished: the script works out the rest from the deployed commit.
+    # --recreate, because a container whose image did not change would keep its old mounted files.
+    which = f' --services "{names}" --recreate "{names}"' if v["deployed"] == v["main"] else ""
+    return (f"The last deploy left these behind: {', '.join(v['left_behind'])}. A git pull with nothing new does not start them. "
             + ("Once that is cleared" if v["blockers"] or v["unknown"] else "Start them")
             + ", with Juniper's yes:\n"
-            '    ORION_DEPLOY_ASK="<these services, what stops, how long>" scripts/rebuild_services_from_git_diff.sh '
-            f'--services "{" ".join(v["left_behind"])}"')
+            '    ORION_DEPLOY_ASK="<these services, what stops, how long>" scripts/rebuild_services_from_git_diff.sh' + which)
 
 
 def left_text(rows: list[dict]) -> str:

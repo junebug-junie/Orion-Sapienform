@@ -323,7 +323,7 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
             mins = 20 if ex is None else max(1, round((ex.last_ts - next(
                 e.first_ts for e in eps if e.episode_id == ex.episode_id)).total_seconds() / 60))
             today, after = flip_label_preview(s.target, mins, len(episode_acts[ex.episode_id]) if ex else 1)
-            print(f"    trail line for a failed episode today: {today}")
+            print(f"    trail line for a failed episode while the discount is in shadow: {today}")
             print(f"    the same line once the discount is live (coloured amber): {after}")
             mixed = [r.episode_id for r in replayed if r.target == s.target
                      and failed_with_low_rate_act(r.verdict, serving[r.episode_id])]

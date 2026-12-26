@@ -1,5 +1,5 @@
 """Act consequence bets Patch 2 (#3953): the goal producer stamps a failure discount, never touches priority, reads
-the now once per new goal episode; goal_context ignores the discount while in shadow."""
+the now once per new goal episode; goal_context applies the discount while the shadow constant is off."""
 
 from __future__ import annotations
 
@@ -313,7 +313,7 @@ def test_goal_context_applies_the_discount_live_and_can_still_ignore_it_in_shado
 
     from orion.attention.field_attention import goal_verdict as gv
 
-    assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is False  # flipped live after the issue #4107 check
+    assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is False  # flip approved; issue #4107 stays open until a live discount fires
     assert gv.GOAL_FAILURE_DISCOUNT_SHADOW is False  # one definition; the grader records it on each verdict
     store = gc.GoalContextStore()
     store.update_from_goal(_goal(failure_discount=0.5))

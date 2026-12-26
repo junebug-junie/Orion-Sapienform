@@ -437,7 +437,8 @@ def test_use_drop_without_dominant_counts_acts_not_cites():
         "citing": {"reverie": 10, "curiosity": 8, "dream": 7},
     }], live=True)
     assert needs, "a family drop must still fire when every used act had two readers"
-    assert "stopped being used" in needs[0][2]
+    assert "were used less" in needs[0][2]
+    assert "40% last week, 4% this week" in needs[0][2]
 
 
 def test_top_surprise_sql_seeds_only_output_used_rows():
@@ -574,3 +575,257 @@ def test_goodhart_does_not_call_a_rise_when_a_window_has_no_graded_act():
         line = goodhart_roundup_line([{**row, "cite_prior": empty}], live=True)
         assert "cite rate unread" in line and "(fell)" in line and "ALARM" not in line
     assert "ALARM" in goodhart_roundup_line([{**row, "cite_prior": 0.1}], live=True)
+
+
+def test_on_path_seed_refuses_surprise_under_the_hunger_bar():
+    """Hunger already refuses to score under ln 10. A seed below that bar is not a surprise."""
+    low = action_outcome_seed({
+        "event_id": "action_outcome:low",
+        "surprise_nats": 0.188,
+        "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
+        "claim_upheld": False,
+    }, live=True)
+    assert low is None
+    missing = action_outcome_seed({
+        "event_id": "action_outcome:none",
+        "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
+        "claim_upheld": False,
+    }, live=True)
+    assert missing is None
+    nan_seed = action_outcome_seed({
+        "event_id": "action_outcome:nan",
+        "surprise_nats": float("nan"),
+        "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
+        "claim_upheld": False,
+    }, live=True)
+    assert nan_seed is None
+    from orion.act_consequence import TOP_SURPRISE_ACTION_OUTCOME_SQL
+    assert "ln(10)" in TOP_SURPRISE_ACTION_OUTCOME_SQL
+
+
+def test_pooled_faculty_rate_is_not_shown_as_a_used_rate():
+    """act.thought.painting.make pools every signal. The readers count output_used cites only."""
+    rows = families_from_faculties(
+        {"act.thought.painting.make": {"reliability": 0.172, "n_graded": 30}},
+        {"thought.painting": {"reverie": 2}},
+        prefer_actors=["thought.painting"],
+    )
+    assert rows[0]["pooled"] is True
+    line = track_record_line(families=rows, live=True)
+    assert line is not None
+    assert "pooled across signals" in line
+    assert "17%" in line
+    assert "reverie used it 2" in line
+
+
+def test_use_drop_drive_scales_with_the_drop_and_ref_keys_on_the_actor():
+    mix = {"reverie": 10, "curiosity": 8, "dream": 7}
+    large = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 4, "by_reader": {"reverie": 2, "curiosity": 2}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 30, "curiosity": 10}},
+        "citing": mix,
+    }], live=True)
+    small = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 26, "by_reader": {"reverie": 16, "curiosity": 10}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 30, "curiosity": 10}},
+        "citing": mix,
+    }], live=True)
+    assert large and small
+    assert large[0][1] > small[0][1]
+    assert small[0][1] < 0.95
+    assert large[0][3] == "use_drop:thought.painting"
+    assert small[0][3] == "use_drop:thought.painting"
+    assert large[0][6] == "use_drop:thought.painting"
+
+
+def test_use_drop_damps_per_actor_and_rearms_only_after_both_weeks_roll():
+    """Ignoring one actor's drop does not damp another; a flapping gate mid-week cannot re-fire, but a later drop can."""
+    mix = {"reverie": 10, "curiosity": 8, "dream": 7}
+    painting_row = {
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 4, "by_reader": {"reverie": 2, "curiosity": 2}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 30, "curiosity": 10}},
+        "citing": mix,
+    }
+    dream_row = {
+        "actor": "dream.cycle",
+        "this_week": {"n": 100, "used": 4, "by_reader": {"reverie": 2, "curiosity": 2}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 30, "curiosity": 10}},
+        "citing": mix,
+    }
+    state = PrimeStateV1()
+    needs = hg.compute_needs(state, T, {"surprises": [], "use_drops": [painting_row]}, readers_live=True)
+    painting = needs[0]
+    damped_state = hg.after_answer(state, [painting], T, acted=False)
+    both = hg.compute_needs(damped_state, T + timedelta(hours=1),
+                            {"surprises": [], "use_drops": [painting_row, dream_row]}, readers_live=True)
+    by_ref = {n.ref: n for n in both}
+    assert by_ref["use_drop:thought.painting"].damped < by_ref["use_drop:thought.painting"].drive
+    assert by_ref["use_drop:dream.cycle"].damped == by_ref["use_drop:dream.cycle"].drive
+
+    fired = hg.note_thought(state, T, painting)
+    assert not hg.may_fire(painting, fired.needs)
+    # Gate flaps closed 3 days later while the same drop is still in window: must NOT re-arm yet.
+    mid_week = hg.track_troughs(fired, [], hunger_read=True, now=T + timedelta(days=3))
+    assert not hg.may_fire(painting, mid_week.needs)
+    # 14 days later both 7-day windows are fresh and the drop is gone: re-arms for a future drop.
+    later = hg.track_troughs(fired, [], hunger_read=True, now=T + timedelta(days=14))
+    assert later.needs.fired[painting.key].drive == 0.0
+    assert hg.may_fire(painting, later.needs)
+    # An unread hunger source never re-arms, even after 14 days.
+    unread = hg.track_troughs(fired, [], hunger_read=False, now=T + timedelta(days=14))
+    assert not hg.may_fire(painting, unread.needs)
+
+
+def test_use_drop_says_used_less_when_the_reader_still_used_them():
+    mix = {"reverie": 10, "curiosity": 8, "dream": 7}
+    partial = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 4, "by_reader": {"reverie": 3, "curiosity": 1}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 32, "curiosity": 8}},
+        "citing": mix,
+    }], live=True)
+    assert partial
+    content = partial[0][2]
+    assert "reverie" in content
+    assert "32 last week, 3 this week" in content
+    assert "stopped" not in content
+    assert "used them less" in content
+    assert "were used less" in content
+
+    stopped = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 0, "by_reader": {}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 32, "curiosity": 8}},
+        "citing": mix,
+    }], live=True)
+    assert stopped
+    assert "stopped being used" in stopped[0][2]
+    assert "reverie stopped using them (32 last week, 0 this week)" in stopped[0][2]
+
+
+def test_on_path_extra_now_pins_are_primes_alone():
+    from orion.temporal_self.now import NOW_MAX_PINNED
+    assert now_pin_cap(live=True, organ="prime") > NOW_MAX_PINNED
+    assert now_pin_cap(live=True, organ="reverie") == NOW_MAX_PINNED
+    assert now_pin_cap(live=False, organ="prime") == NOW_MAX_PINNED
+    durable = (REPO / "services/orion-durable-runs/app/main.py").read_text()
+    assert "now_pin_cap(organ=organ)" in durable
+
+
+def test_no_signal_act_row_stays_held_even_when_switch_is_on_and_citing_gate_passes():
+    """Fail-closed guard for acts with no signal_id must hold even when output_used lifts."""
+    open_gate = {"reverie": 10, "curiosity": 8, "dream": 7}
+    assert hg.is_held_output_used_act(
+        "action_outcome",
+        {"dispatch_kind": "act:make", "target_id": "thought.painting"},
+        citing=open_gate,
+        live=True,
+    ) is True
+    assert hg.is_held_output_used_act(
+        "action_outcome",
+        {"dispatch_kind": "act:make", "target_id": "thought.painting", "signal_id": "output_used"},
+        citing=open_gate,
+        live=True,
+    ) is False
+    assert "LIKE 'act:%%'" not in hg._HUNGER_HELD_OUTPUT_USED_SQL
+    assert "left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'" in hg._HUNGER_NO_SIGNAL_ACT_SQL
+
+
+def test_use_drops_row_shape_is_typed():
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    from orion.schemas.registry import resolve
+    from orion.schemas.temporal_self import TemporalHungerInputsV1
+
+    as_of = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+    row = {
+        "actor": "thought.painting",
+        "this_week": {"n": 10, "used": 2, "by_reader": {"reverie": 2}, "used_acts": [["reverie"]]},
+        "last_week": {"n": 10, "used": 6, "by_reader": {"reverie": 6}, "used_acts": [["reverie"]]},
+        "citing": {"reverie": 10, "curiosity": 8, "dream": 7},
+    }
+    body = TemporalHungerInputsV1(organ="prime", as_of=as_of, use_drops=[row])
+    assert body.use_drops[0].actor == "thought.painting"
+    assert resolve("HungerUseDropV1").__name__ == "HungerUseDropV1"
+    with pytest.raises(ValidationError):
+        TemporalHungerInputsV1(organ="prime", as_of=as_of, use_drops=[{
+            "actor": "thought.painting",
+            "thisWeek": {"n": 10, "used": 2},
+            "last_week": {"n": 10, "used": 6},
+        }])
+
+
+def test_use_drop_review_fixes_rate_growth_roundtrip_caps_and_guards():
+    """Code-review findings: growing volume uses shares, schema round-trip keeps family drops, long actor
+    names truncate cleanly, track_troughs without now fails closed, and track_rises keeps the 14-day window."""
+    from datetime import datetime, timezone
+
+    from orion.schemas.temporal_self import TemporalHungerInputsV1
+
+    mix = {"reverie": 10, "curiosity": 8, "dream": 7}
+    # 1. Growing volume: raw counts rose (10->12) while rate fell (90%->25%); must say smaller share, not used less.
+    grew = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 25, "by_reader": {"reverie": 12, "curiosity": 13}},
+        "last_week": {"n": 20, "used": 18, "by_reader": {"reverie": 10, "curiosity": 8}},
+        "citing": mix,
+    }], live=True)
+    assert grew and "used a smaller share (10/20 last week, 12/100 this week)" in grew[0][2]
+    assert "used them less" not in grew[0][2]
+    # Single-reader rate drop with growing volume keeps positive rate-based drive.
+    single_grew = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 30, "by_reader": {"reverie": 15, "curiosity": 15}},
+        "last_week": {"n": 20, "used": 16, "by_reader": {"reverie": 10, "curiosity": 6}},
+        "citing": mix,
+    }], live=True)
+    assert single_grew and single_grew[0][1] > 0.5
+    assert "10/20 last week, 15/100 this week" in single_grew[0][2]
+    # Empty by_then says no reader named, never "(0 last week, 0 this week)".
+    no_reader = use_drop_needs([{
+        "actor": "thought.painting",
+        "this_week": {"n": 20, "used": 2, "by_reader": {}},
+        "last_week": {"n": 20, "used": 15, "by_reader": {}},
+        "citing": mix,
+    }], live=True)
+    assert no_reader and "no reader named" in no_reader[0][2] and "0 last week, 0 this week" not in no_reader[0][2]
+
+    # 2. Schema round-trip without used_acts must not flip a family drop into a single-reader drop.
+    raw_row = {
+        "actor": "thought.painting",
+        "this_week": {"n": 100, "used": 4, "by_reader": {"reverie": 2, "curiosity": 2}},
+        "last_week": {"n": 100, "used": 40, "by_reader": {"reverie": 25, "curiosity": 15}},
+        "citing": mix,
+    }
+    direct = use_drop_needs([raw_row], live=True)
+    dumped = TemporalHungerInputsV1(
+        organ="prime", as_of=datetime(2026, 12, 25, 12, tzinfo=timezone.utc), use_drops=[raw_row],
+    ).model_dump(mode="json")
+    roundtripped = use_drop_needs(dumped["use_drops"], live=True)
+    assert direct[0][2] == roundtripped[0][2] and "other readers did not drop" not in roundtripped[0][2]
+
+    # 3. Long actor name (> REF_CAP) truncates ref and damp_as without ValidationError.
+    long_actor = "a" * 130
+    long_needs = hg.compute_needs(
+        PrimeStateV1(), T,
+        {"surprises": [], "use_drops": [{**raw_row, "actor": long_actor}]},
+        readers_live=True,
+    )
+    assert long_needs and len(long_needs[0].damp_key) <= hg.REF_CAP
+
+    # 4. track_troughs without now fails closed; track_rises keeps use_drop past 24 h until 14 days.
+    painting = hg.compute_needs(PrimeStateV1(), T, {"surprises": [], "use_drops": [raw_row]}, readers_live=True)[0]
+    fired = hg.note_thought(PrimeStateV1(), T, painting)
+    no_now = hg.track_troughs(fired, [], hunger_read=True)
+    assert not hg.may_fire(painting, no_now.needs)
+    reached_state = hg.track_rises(fired, [painting], {}, T, hunger_read=True)
+    assert painting.key in reached_state.needs.reached
+    day_two = hg.track_rises(reached_state, [], {}, T + timedelta(days=2), hunger_read=True)
+    assert painting.key in day_two.needs.reached
+    day_fourteen = hg.track_rises(reached_state, [], {}, T + timedelta(days=14), hunger_read=True)
+    assert painting.key not in day_fourteen.needs.reached

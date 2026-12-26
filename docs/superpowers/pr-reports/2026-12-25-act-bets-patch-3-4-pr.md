@@ -69,7 +69,7 @@ Patch 1b already writes `output_used` closes and real act surprise. Hunger holds
 - `orion/prime/tests/test_prime_look.py`: look off-path hash leaves `act_track` off
 - `orion/prime/evals/run_act_consequence_eval.py`: off and on eval
 - `orion/temporal_self/now.py`: drops `action_outcome` magnitude while off; pin cap stays 3 while off
-- `orion/schemas/temporal_self.py`: optional hunger fields, omitted when empty
+- `orion/schemas/temporal_self.py`, `orion/schemas/registry.py`: optional hunger fields (`signal_id`, `verdict`), typed `HungerUseDropV1` / `HungerUseDropWeekV1` models on `use_drops` (omitted when empty)
 - `orion/dig/organs.py`: Goodhart query and line only while on
 - `config/integration/organs.yaml`: lists `action_outcome: surprise_nats`; stale age-drift comment updated
 - `config/integration/postgres_table_writers.yaml`: mind reads the three tables
@@ -86,7 +86,7 @@ Patch 1b already writes `output_used` closes and real act surprise. Hunger holds
 
 ## Schema / bus / API changes
 
-- Added: optional `signal_id` and `verdict` on `HungerSurpriseV1`; optional `use_drops` on `TemporalHungerInputsV1`. All omitted while empty, so an older `extra=forbid` reader still accepts the dump while the switch is off.
+- Added: optional `signal_id` and `verdict` on `HungerSurpriseV1`; optional `use_drops: list[HungerUseDropV1]` (with `HungerUseDropWeekV1`, both `extra=forbid` and registered in `orion/schemas/registry.py`) on `TemporalHungerInputsV1`. All omitted while empty, so an older `extra=forbid` reader still accepts the dump while the switch is off.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: none while the switch is off. On path is listed under What this changes.
@@ -156,6 +156,20 @@ services/orion-mind/tests: 966 passed, 4 warnings in 30.31s
 services/orion-hub/tests/test_curiosity_self_inquiry.py: 60 passed in 3.72s
 Mutations: putting LIKE 'void:%' back fails 2 of the 4 SQL tests; counting producer closes fails 3 of 4.
 Both queries also ran read-only on the live database through scripts/orion_sql_read.py.
+```
+
+Round 2 review + merge of `origin/main` (2026-12-26, disposable local Postgres 16):
+
+```text
+orion/prime/tests, orion/temporal_self/tests/test_now.py, orion/dig/tests/test_organs.py, orion/schemas/tests: 1581 passed in 29.31s
+services/orion-durable-runs (real Postgres 16): test_act_consequence_sql_postgres.py, test_prime_hunger_sql_postgres.py,
+  test_prime_hunger_inputs.py, test_relief_store.py, test_experience_now.py: 40 passed in 5.91s (0 skipped)
+services/orion-mind: test_prime_loop.py, test_prime_hunger_loop.py, test_prime_now.py: 101 passed in 4.22s
+services/orion-hub: test_curiosity_self_inquiry.py: 60 passed in 4.50s
+orion/prime/evals/run_act_consequence_eval.py: 16/16 PASS
+orion/prime/evals/run_prime_frame_eval.py, run_prime_hunger_replay.py: all PASS
+scripts/check_integration_seam.py --require-base: OK
+scripts/check_ready_to_pull.py --pr 5979: READY to pull (lists the 3 orion_mind GRANT SELECT statements under pull-applied grants)
 ```
 
 ## Evals run
@@ -255,6 +269,30 @@ Live GRANT apply: not done. Production write needs Juniper's yes.
   - Evidence: `test_the_goodhart_cite_rate_is_the_used_share_of_output_used_acts`
 - Finding (code review subagent): a failure after the counts were read left the gate open; an unread cite rate read as "did not rise"; actors with no countable readers filled the line.
   - Fix: all three, in the tests above.
+- Finding (Orion's round 2 review, Q1): the self-inquiry seed had no surprise floor, so routine closes (~0.19 nats) minted false "I did not expect that" questions.
+  - Fix: `TOP_SURPRISE_ACTION_OUTCOME_SQL` requires `e.surprise_nats >= ln(10)` and `< 'Infinity'::double precision`, and `action_outcome_seed` checks `math.isfinite` and `>= SURPRISE_BAR_FLOOR`. A day with nothing over the bar seeds nothing.
+  - Evidence: `test_on_path_seed_refuses_surprise_under_the_hunger_bar`, `test_the_seed_is_the_top_surprise_among_closes_that_had_an_output` (real Postgres 16).
+- Finding (Orion's round 2 review, Q2): unsplit act faculty keys (`act.thought.painting.make`) pool signals while the readers half counts `output_used` cites only.
+  - Fix: keep `output_used` doers out of `SIGNAL_FACULTY_NAMES` (deliberate, pinned by self-monitor tests), and label unsplit faculties as `P(hit) pooled across signals` on the track-record line.
+  - Evidence: `test_pooled_faculty_rate_is_not_shown_as_a_used_rate`.
+- Finding (Orion's round 2 review, Q4): drop drive `1 - p` put marginal drops at 0.95–1.0, and `ref = use_drop:<actor>:<reader>` re-keyed when the named reader shifted; keying on the actor alone would never re-arm in `track_troughs` and bare `use_drop` damping coupled actors together.
+  - Fix: scale drive by relative drop size, key `ref` and `damp_as` on `use_drop:<actor>`, and re-arm `surprise:use_drop:*` in `track_troughs` / `track_rises` only when `hunger_read` is current and 14 days (`USE_DROP_REARM_WINDOW`) have passed since the last wake so a flapping gate cannot re-fire mid-week.
+  - Evidence: `test_use_drop_drive_scales_with_the_drop_and_ref_keys_on_the_actor`, `test_use_drop_damps_per_actor_and_rearms_only_after_both_weeks_roll`.
+- Finding (Orion's round 2 review, Q5): drop lines said "stopped using" when the reader or family still had uses this week.
+  - Fix: say "used them less" / "were used less" (or "used a smaller share" when volume grew while rate fell) with both weeks' counts, reserving "stopped" for zero this week.
+  - Evidence: `test_use_drop_says_used_less_when_the_reader_still_used_them`, `test_use_drop_review_fixes_rate_growth_roundtrip_caps_and_guards`.
+- Finding (Orion's round 2 review, Q6): `now_pin_cap()` raised the pin cap to 10 for every reader when the switch is on.
+  - Fix: scope the extra 7 track-record pins to `organ="prime"` in `now_pin_cap`, `build_now`, `temporal_self_now`, and `prime_loop.py`.
+  - Evidence: `test_on_path_extra_now_pins_are_primes_alone`, `test_on_path_only_prime_may_pin_past_three`.
+- Finding (Orion's round 2 review, Q7): `LIKE 'act:%%'` used driver-specific escaping, and flipping `ACT_CONSEQUENCE_READERS_LIVE` to True let no-signal act rows through both SQL (`HUNGER_HELD_OUTPUT_USED = "FALSE"`) and `is_held_output_used_act` when the citing gate passed.
+  - Fix: use `left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'`, keep `_HUNGER_NO_SIGNAL_ACT_SQL` held in SQL even when live, and return `True` unconditionally in `is_held_output_used_act` for no-signal act rows.
+  - Evidence: `test_no_signal_act_row_stays_held_even_when_switch_is_on_and_citing_gate_passes`, `test_prime_hunger_sql_postgres.py` (real Postgres 16).
+- Finding (Orion's round 2 review, Q8): `use_drops` crossed the hunger endpoint as untyped `list[dict[str, Any]]`.
+  - Fix: add `HungerUseDropV1` and `HungerUseDropWeekV1` (`_Forbid`, registered in `orion/schemas/registry.py`) and test end-to-end from `GET /temporal-self/hunger` into `compute_needs`.
+  - Evidence: `test_use_drops_row_shape_is_typed`, `test_hunger_route_emits_typed_use_drops`.
+- Finding (Round 2 code review subagent): volume growth (`now_n >= then_n`) inverted count-based reader wording and zeroed single-reader drive; `HungerUseDropWeekV1.used_acts` defaulting to `[]` flipped family drops into single-reader drops on schema round-trip; long actor names exceeded `NeedV1.damp_as` `REF_CAP`; `track_troughs(now=None)` failed open and `track_rises` dropped `use_drop` at 24 h; Postgres `NaN` sorted above finite surprises in `TOP_SURPRISE_ACTION_OUTCOME_SQL`.
+  - Fix: rate-based reader selection/drive and share wording; `used_acts: list[list[str]] | None = None` + `_used_without` guard; truncate `damp_as` to `REF_CAP`; fail closed without `now` and hold `use_drop` in `track_rises` for 14 days; add `e.surprise_nats < 'Infinity'::double precision`.
+  - Evidence: `test_use_drop_review_fixes_rate_growth_roundtrip_caps_and_guards`, `test_the_seed_is_the_top_surprise_among_closes_that_had_an_output`.
 
 ## Restart required
 
@@ -292,9 +330,9 @@ If the switch is later turned on, after Juniper's yes: do it in this order. Do n
   Concern: a held citing gate is in the log, not in Prime's frame, so in the frame it still reads as silence.
   Mitigation: the track-record line names the readers and is not gated.
 
-- Severity: medium.
-  Concern: open PR #5972 touches `organs.yaml`, `postgres_table_writers.yaml`, `orion/prime/hunger.py`, `orion/prime/reads.py`, `orion/prime/thought.py`, `test_prime_look.py`, durable-runs `main.py`, and mind `prime_loop.py`. Open PR #5976 touches `organs.yaml`, `temporal_self.py`, `now.py`, and durable-runs `main.py`. Open PR #5975 touches `postgres_table_writers.yaml`. Merge order matters.
-  Mitigation: this branch is rebased onto `origin/main` at `f80253a739`. Later merges of those PRs may need another rebase.
+- Severity: low.
+  Concern: `origin/main` (including PR #5972, PR #5976, and PR #5983) was merged into this branch; PR #5979 is back to draft while Orion reads Round 2.
+  Mitigation: conflicts in `hunger.py`, `thought.py`, and `test_prime_look.py` are resolved and tested.
 
 - Severity: low.
   Concern: issue #4259 is still open. Dream.cycle cite lag fails the rollout gate.

@@ -795,7 +795,8 @@ def build_now(
     pins: list[Mapping[str, Any]] = []
     for c in pinned:
         if (c["source_kind"] in registry.organ_of and registry.organ_of[c["source_kind"]] != reader_organ
-                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins} and len(pins) < now_pin_cap()):
+                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins}
+                and len(pins) < now_pin_cap(organ=reader_organ)):
             pins.append(c)
     pin_ids = {str(p["event_id"]) for p in pins}
     max_items = max(0, max_items - len(pins))

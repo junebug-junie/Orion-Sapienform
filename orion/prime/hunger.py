@@ -372,10 +372,10 @@ def is_held_output_used_act(source_kind: Any, payload: Any, *,
                            live: Optional[bool] = None) -> bool:
     if str(source_kind or "") != "action_outcome" or not isinstance(payload, dict):
         return False
-    held_signal = (payload.get("signal_id") == HELD_ACT_SIGNAL
-                   or (str(payload.get("dispatch_kind") or "").startswith("act:")
-                       and not payload.get("signal_id")))
-    if not held_signal:
+    # Fails closed even when ACT_CONSEQUENCE_READERS_LIVE is True and the citing gate is open.
+    if str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id"):
+        return True
+    if payload.get("signal_id") != HELD_ACT_SIGNAL:
         return False
     from orion.act_consequence import hold_output_used
     return hold_output_used(live=live, citing=citing)
@@ -406,13 +406,20 @@ HUNGER_OWN_PURSUIT = ("(e.source_kind = 'action_outcome'"
                       f" AND coalesce(e.payload_json->>'target_id', '') = '{PURSUIT_ACTOR}')")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
+# Durable-runs runs HUNGER_COUNTS_SQL on psycopg (and Hub's seed path does not use this clause); using left()
+# avoids driver-specific percent escaping altogether. A real-Postgres fixture holds a no-signal act row
+# (services/orion-durable-runs/tests/test_prime_hunger_sql_postgres.py).
+_HUNGER_NO_SIGNAL_ACT_SQL = ("(e.source_kind = 'action_outcome'"
+                             " AND left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'"
+                             " AND coalesce(e.payload_json->>'signal_id', '') = '')")
 _HUNGER_HELD_OUTPUT_USED_SQL = ("(e.source_kind = 'action_outcome'"
                                 " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
-                                " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                                " OR (left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'"
                                 " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
-# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), hunger SQL still holds. When the switch is on,
-# SQL lets those rows through and is_held_output_used_act applies the citing-organ gate.
-HUNGER_HELD_OUTPUT_USED = "FALSE" if ACT_CONSEQUENCE_READERS_LIVE else _HUNGER_HELD_OUTPUT_USED_SQL
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), hunger SQL still holds output_used and no-signal acts.
+# When the switch is on, SQL lets output_used rows through so is_held_output_used_act can apply the citing-organ gate,
+# while no-signal act rows stay held in SQL (and fail closed in Python too).
+HUNGER_HELD_OUTPUT_USED = _HUNGER_NO_SIGNAL_ACT_SQL if ACT_CONSEQUENCE_READERS_LIVE else _HUNGER_HELD_OUTPUT_USED_SQL
 HUNGER_COUNTS_SQL = (f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_OWN_PURSUIT} AND NOT {HUNGER_HELD_OUTPUT_USED}"
                      f" AND {SENTINEL_COUNTS_SQL}")
 # Relief still holds output_used even if the switch flips: the learner is not a Patch 3 hunger reader.
@@ -622,14 +629,17 @@ def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str,
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
            *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning),
-           *use_drop_needs((inputs or {}).get("use_drops") or [], live=readers_live)]
+           *use_drop_needs([
+               d.model_dump() if hasattr(d, "model_dump") else d
+               for d in ((inputs or {}).get("use_drops") or [])
+           ], live=readers_live)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)
         if drive <= 0.0:
             continue
         experience = extra[0] if extra else None
-        damp_as = extra[1] if len(extra) > 1 else None
+        damp_as = extra[1][:REF_CAP] if len(extra) > 1 and extra[1] is not None else None
         damped = _clamp(drive * damp_factor(state.needs, damp_as or name, now))
         out.append(NeedV1(name=name, drive=drive, damped=damped, content=content[:CONTENT_CAP], ref=ref[:REF_CAP],
                           recover_sec=recover, experience=experience, damp_as=damp_as))
@@ -651,8 +661,12 @@ def may_fire(need: NeedV1, needs: PrimeNeedsStateV1) -> bool:
     return f is None or need.drive >= f.drive + MIN_RISE - 1e-9
 
 
+USE_DROP_REARM_WINDOW = timedelta(days=14)  # both 7-day drop windows are newer than the last wake
+
+
 def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_read: bool = True,
-                  hunger_read: bool = True, learning_read: bool = True) -> PrimeStateV1:
+                  hunger_read: bool = True, learning_read: bool = True,
+                  now: Optional[datetime] = None) -> PrimeStateV1:
     """Guard 5's memory: for every content line that fired, keep the lowest raw drive seen since. A line absent now
     counts as drive 0 only where its absence means it fell:
 
@@ -660,7 +674,9 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
     * an event want's line: only when the event wants were read this tick (``events_read``);
     * connection: only when the hunger read is current (``hunger_read``);
     * learning: only when the learning-progress read is current (``learning_read``): the series read flat again;
-    * surprise: never. An experience's surprisal is fixed; it leaves the read when cited, aged out or cut by the
+    * use_drop (``surprise:use_drop:<actor>``): only when the hunger read is current AND both 7-day windows are newer
+      than the last wake (``USE_DROP_REARM_WINDOW``), so a flapping citing gate cannot re-fire the same drop mid-week;
+    * other surprise: never. An experience's surprisal is fixed; it leaves the read when cited, aged out or cut by the
       read's cap, none of which is the same surprise becoming calm.
     An unread source is unknown, not calm, and must not re-arm its lines."""
     if not state.needs.fired:
@@ -682,6 +698,9 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
             d = 0.0 if hunger_read else f.drive
         elif name == "learning":
             d = 0.0 if learning_read else f.drive
+        elif name == "surprise" and ref.startswith("use_drop:"):
+            window_fresh = now is not None and (now - f.at) >= USE_DROP_REARM_WINDOW
+            d = 0.0 if (hunger_read and window_fresh) else f.drive
         else:
             d = f.drive
         if d < f.drive:
@@ -725,7 +744,11 @@ def track_rises(state: PrimeStateV1, needs_now: Sequence[NeedV1], offers: Mappin
     read = {"connection": hunger_read, "learning": learning_read}
 
     def over(key: str, at: datetime) -> bool:
-        return key not in now_drive and key != silence and read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
+        if key in now_drive or key == silence:
+            return False
+        if key.startswith("surprise:use_drop:"):
+            return hunger_read and (now - at) >= USE_DROP_REARM_WINDOW
+        return read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
 
     reached = {key: at for key, at in state.needs.reached.items() if not over(key, at)}
     fired = state.needs.fired

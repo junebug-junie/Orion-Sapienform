@@ -878,6 +878,8 @@ from orion.schemas.temporal_self import (
     ExperienceUseRowV1,
     HungerJuniperV1,
     HungerSurpriseV1,
+    HungerUseDropV1,
+    HungerUseDropWeekV1,
     OpenThreadV1,
     OrganUseV1,
     TemporalHungerInputsV1,
@@ -1744,6 +1746,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Prime hunger (integration design Part B, patch 5): GET /temporal-self/hunger on orion-durable-runs. No bus channel.
     "TemporalHungerInputsV1": TemporalHungerInputsV1,
     "HungerSurpriseV1": HungerSurpriseV1,
+    "HungerUseDropV1": HungerUseDropV1,
+    "HungerUseDropWeekV1": HungerUseDropWeekV1,
     "HungerJuniperV1": HungerJuniperV1,
     "OrganUseV1": OrganUseV1,
     "SubstrateBrainFrameV1": SubstrateBrainFrameV1,

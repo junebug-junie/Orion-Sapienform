@@ -96,8 +96,14 @@ def main() -> int:
            bool(drops) and "reverie" in drops[0][2], failed)
 
     on_seed = action_outcome_seed({"event_id": "action_outcome:9",
+                                   "surprise_nats": 4.2,
                                    "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
                                    "claim_upheld": False}, live=True)
+    low_seed = action_outcome_seed({"event_id": "action_outcome:low",
+                                    "surprise_nats": 0.188,
+                                    "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
+                                    "claim_upheld": False}, live=True)
+    _check("on: seed refuses surprise under ln 10", low_seed is None, failed)
     _check("on: seed asks why the output went unused",
            on_seed is not None and "why" in on_seed.text.lower(), failed)
 

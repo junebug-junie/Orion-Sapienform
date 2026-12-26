@@ -267,15 +267,19 @@ No new ledger, no new store, no new status words.
   `experience_use` rows, so a reverie change alone would halve every family's rate. The need names
   which reader stopped using the family, so "one reader changed" reads differently from "my outputs
   stopped being useful". A drop confined to one reader becomes a need about that reader, not about
-  the act family.
+  the act family. The drive scales with the size of the drop. The ref keys on the actor alone, so a
+  change of named reader does not mint a new need; it re-arms once both 7-day windows are newer than
+  the last wake, and each actor damps on its own key. If outputs or the named reader still had uses
+  this week, the line says used less and prints both weeks' counts.
 
 ### Patch 4: introspection reads surprising misses (orion-thought, curiosity)
 
 - With Patch 1 live, `action_outcome` ranks by real surprise. A make act at P(used) = 0.9 that
   nobody used now ranks high in the now.
 - Self-inquiry's question producer takes the top-surprise `action_outcome` of the day as one seed
-  ("I expected my reading notes to be used and none were. Why?"). Reverie already reads the now,
-  so it sees the same event with no change.
+  ("I expected my reading notes to be used and none were. Why?"), and only when that surprise is at
+  least ln 10, the same bar hunger already uses. A day with nothing over the bar seeds nothing.
+  Reverie already reads the now, so it sees the same event with no change.
 - Staleness (review Q10): the resolver sweeps every 60 s. A hit closes at first use, but a miss
   closes at the 24 h horizon, so a miss seed is about a day old. That is intended: self-inquiry asks
   about a pattern ("my notes go unread"), not a moment. A surprising *hit* (an act at P(used) = 0.05

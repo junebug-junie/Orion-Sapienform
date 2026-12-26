@@ -74,7 +74,7 @@ def add_output(conn, act_id, opened, *cites):
 
 
 def fill(conn):
-    opened = add_act(conn, "used", value=1.0, source="resolver", note="used: another organ cited this", nats=1.5)
+    opened = add_act(conn, "used", value=1.0, source="resolver", note="used: another organ cited this", nats=4.2)
     # A seed cite was written by code, and a cite of the grade row is not a use of the output.
     add_output(conn, "used", opened, ("reverie", "run:1"), ("dream", "run:3|seed:x"))
     conn.execute("INSERT INTO experience_use VALUES ('action_outcome:used','curiosity','run:2',%s)", (opened + timedelta(minutes=6),))
@@ -145,7 +145,14 @@ def test_the_seed_is_the_top_surprise_among_closes_that_had_an_output(schema):
     fill(conn)
     day = {"lo": T - timedelta(hours=12), "hi": T}
     assert conn.execute(TOP_SURPRISE_ACTION_OUTCOME_SQL, day).fetchone()[0] == "action_outcome:used"
-    conn.execute("DELETE FROM temporal_self_event WHERE event_id IN ('action_outcome:used', 'action_outcome:unused')")
+    # NaN / +Infinity sort above finite numbers in Postgres float8; they must not mask finite surprises.
+    add_act(conn, "badnan", value=1.0, source="resolver", note="used: another organ cited this", nats=float("nan"))
+    assert conn.execute(TOP_SURPRISE_ACTION_OUTCOME_SQL, day).fetchone()[0] == "action_outcome:used"
+    add_act(conn, "mild", value=1.0, source="resolver", note="used: another organ cited this", nats=1.5)
+    conn.execute("DELETE FROM temporal_self_event WHERE event_id = 'action_outcome:used'")
+    # 1.5 nats is a real surprise and still under hunger’s ln 10 bar, so it is not a seed.
+    assert conn.execute(TOP_SURPRISE_ACTION_OUTCOME_SQL, day).fetchone() is None
+    conn.execute("DELETE FROM temporal_self_event WHERE event_id IN ('action_outcome:unused', 'action_outcome:mild', 'action_outcome:badnan')")
     assert conn.execute(TOP_SURPRISE_ACTION_OUTCOME_SQL, day).fetchone() is None
 
 

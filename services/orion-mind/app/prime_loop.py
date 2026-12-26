@@ -1496,7 +1496,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         self.state = hg.track_troughs(self.state, self._needs,
                                       events_read=not inputs.event_mode or inputs.events is not None,
                                       hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
-                                      learning_read=self._learning is not None and self._learning_error is None)
+                                      learning_read=self._learning is not None and self._learning_error is None,
+                                      now=now)
         held: set[str] = set()
         if self._need_reach_on():
             if not self._reach_loaded:
@@ -3019,7 +3020,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         look_ids = [i for i in self._look_pins() if i]
         hunger_ids = [i for i in (n.experience_id for n in self._shown_needs) if i]
         track_ids = [str(x).strip() for x in (getattr(self, "_act_track_ids", None) or []) if str(x).strip()]
-        pinned = list(dict.fromkeys([*look_ids, *hunger_ids, *track_ids]))[:now_pin_cap()]
+        pinned = list(dict.fromkeys([*look_ids, *hunger_ids, *track_ids]))[:now_pin_cap(organ="prime")]
         include = ",".join(pinned)
         if include:
             params["include"] = include

@@ -195,3 +195,39 @@ def test_a_failed_citing_read_keeps_the_hold_and_the_rest_of_the_hunger_read(rou
     assert "action_outcome:used" in ids
     assert "thought.painting=open(organs=3/3" in caplog.text
     assert "dream.cycle=held(organs=0/3" in caplog.text
+
+
+def test_hunger_route_emits_typed_use_drops(routes, monkeypatch):
+    """A renamed drop key must fail the hunger contract, not become 'no drop needs', and the body feeds compute_needs."""
+    from datetime import datetime, timedelta, timezone
+
+    import orion.act_consequence as ac
+    from orion.prime import hunger as hg
+    from orion.prime.state import PrimeStateV1
+    from orion.schemas.temporal_self import TemporalHungerInputsV1
+
+    main, client, db = routes
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    closed = datetime.now(timezone.utc) - timedelta(days=1)
+
+    async def cited(*, as_of):
+        citing = [{"actor": "thought.painting", "citing_organ": o, "path": "experience", "n": n}
+                  for o, n in (("chat", 6), ("metacognition", 5), ("dream", 2))]
+        closes = []
+        for i in range(40):
+            week = closed - timedelta(days=8 if i < 20 else 0)
+            used = i < 8 or (20 <= i < 22)
+            closes.append({"actor": "thought.painting", "act_id": f"a{i}", "closed_at": week,
+                           "outcome_value": 1.0 if used else 0.0, "outcome_note": "used" if used else "unused",
+                           "citing_organ": "chat" if used else None})
+        return citing, closes
+
+    monkeypatch.setattr(db, "act_citing_and_drops", cited, raising=False)
+    raw = client.get("/temporal-self/hunger", params={"organ": "prime"}).json()
+    body = TemporalHungerInputsV1.model_validate(raw)
+    assert body.use_drops
+    assert body.use_drops[0].actor == "thought.painting"
+    assert body.use_drops[0].this_week.n >= 1
+    assert "chat" in body.use_drops[0].citing
+    needs = hg.compute_needs(PrimeStateV1(), body.as_of, raw, readers_live=True)
+    assert any(n.ref == "use_drop:thought.painting" and "chat" in n.content for n in needs)

@@ -37,9 +37,11 @@ def readers_live(live: Optional[bool] = None) -> bool:
     return ACT_CONSEQUENCE_READERS_LIVE if live is None else bool(live)
 
 
-def now_pin_cap(*, live: Optional[bool] = None) -> int:
-    """Hunger may pin 3 need rows. While the switch is on, the track-record ids pin too."""
-    return HUNGER_PIN_CAP + (TRACK_RECORD_PIN_CAP if readers_live(live) else 0)
+def now_pin_cap(*, live: Optional[bool] = None, organ: Optional[str] = None) -> int:
+    """Hunger may pin 3 need rows. While the switch is on, Prime may also pin the track-record ids.
+    Other readers keep the old cap of 3."""
+    prime = organ in (None, "prime")
+    return HUNGER_PIN_CAP + (TRACK_RECORD_PIN_CAP if readers_live(live) and prime else 0)
 
 
 def citing_organ_gate(citing: Optional[Mapping[str, Any]]) -> bool:
@@ -108,14 +110,18 @@ def track_record_line(*, families: Sequence[Mapping[str, Any]],
         verb = str(fam.get("verb") or "")
         kind = f"{actor} {verb}".strip()
         named = _reader_clause(readers)
+        pooled = bool(fam.get("pooled"))
+        rate_name = "P(hit) pooled across signals" if pooled else "P(hit)"
         if p is None or n is None:
-            clause = f"{kind} P(hit) unread; {named or 'no reader named'}"
+            clause = f"{kind} {rate_name} unread; {named or 'no reader named'}"
         elif not named:
             # Danger 3 and TRACK_HEADER: a rate with no reader named is not shown.
             clause = f"{kind}: no reader named, rate not shown (n {int(n)})"
         else:
             # Never a bare rate: the readers ride on the same clause. The rate can lag (#4010).
-            clause = f"{kind} {_pct(float(p))} (n {int(n)}); {named}"
+            # A faculty key with no signal pools every bet that actor makes; say so beside the cite count.
+            shown = f"{rate_name} {_pct(float(p))}" if pooled else _pct(float(p))
+            clause = f"{kind} {shown} (n {int(n)}); {named}"
         eid = fam.get("event_id")
         if eid:
             clause += f" [experience:{eid}]"
@@ -147,7 +153,7 @@ def _week(row: Mapping[str, Any], key: str) -> tuple[int, int, dict[str, int]]:
 def _used_without(week: Mapping[str, Any], reader: str, used: int, by_reader: Mapping[str, int]) -> int:
     """Used acts that still have a reader other than ``reader``. Counts acts, not cites."""
     acts = week.get("used_acts")
-    if isinstance(acts, list):
+    if isinstance(acts, list) and (acts or used == 0):
         n = 0
         for readers in acts:
             names = [str(x) for x in (readers or []) if str(x)]
@@ -186,28 +192,47 @@ def use_drop_needs(rows: Sequence[Mapping[str, Any]], *,
         if not _drop_holds(n_now, used_now, n_then, used_then):
             continue
         actor = str(row.get("actor") or "an act")
-        dominant = max(by_then, key=lambda k: by_then[k]) if by_then else None
+        by_then_pos = {k: v for k, v in by_then.items() if v > 0}
+        dominant = max(by_then_pos, key=lambda k: by_then_pos[k]) if by_then_pos else None
         family_drop = True
         if dominant:
             now_wo = _used_without(row.get("this_week") or {}, dominant, used_now, by_now)
             then_wo = _used_without(row.get("last_week") or {}, dominant, used_then, by_then)
             family_drop = _drop_holds(n_now, now_wo, n_then, then_wo)
         stopped = None
-        if by_then:
-            stopped = max(by_then, key=lambda k: by_then.get(k, 0) - by_now.get(k, 0))
-        reader = stopped or dominant or "a reader"
-        if family_drop:
-            content = (f"my {actor} outputs stopped being used "
-                       f"({_pct(used_then / n_then)} last week, {_pct(used_now / n_now)} this week); "
-                       f"{reader} stopped using them")
+        if by_then_pos:
+            stopped = max(by_then_pos, key=lambda k: by_then_pos[k] / n_then - by_now.get(k, 0) / n_now)
+        reader = stopped or dominant
+        then_n = int(by_then_pos.get(reader, 0)) if reader else 0
+        now_n = int(by_now.get(reader, 0)) if reader else 0
+        if not reader or then_n <= 0:
+            reader_words = "no reader named"
+            own = f"a reader used my {actor} outputs less"
+        elif now_n == 0:
+            reader_words = f"{reader} stopped using them ({then_n} last week, 0 this week)"
+            own = f"{reader} stopped using my {actor} outputs ({then_n} last week, 0 this week)"
+        elif now_n < then_n:
+            reader_words = f"{reader} used them less ({then_n} last week, {now_n} this week)"
+            own = f"{reader} used my {actor} outputs less ({then_n} last week, {now_n} this week)"
         else:
-            content = (f"{reader} stopped using my {actor} outputs "
-                       f"({by_then.get(reader, 0)} last week, {by_now.get(reader, 0)} this week); "
-                       f"other readers did not drop")
-        drive = 1.0 - (two_proportion_p(n_then, used_then, n_now, used_now) or 1.0)
-        ref = f"use_drop:{actor}:{reader}"
-        # Keep the surprise name so NEED_CODES stay unchanged; damp on use_drop so a drop does not quiet a surprise.
-        out.append(("surprise", drive, content, ref, 7 * 24 * 3600.0, None, "use_drop"))
+            reader_words = f"{reader} used a smaller share ({then_n}/{n_then} last week, {now_n}/{n_now} this week)"
+            own = f"{reader} used a smaller share of my {actor} outputs ({then_n}/{n_then} last week, {now_n}/{n_now} this week)"
+        if family_drop:
+            family_words = (f"my {actor} outputs were used less"
+                            if used_now > 0 else f"my {actor} outputs stopped being used")
+            content = (f"{family_words} "
+                       f"({_pct(used_then / n_then)} last week, {_pct(used_now / n_now)} this week); "
+                       f"{reader_words}")
+            p_then, p_now = used_then / n_then, used_now / n_now
+            drive = 0.0 if p_then <= 0.0 else max(0.0, min(1.0, (p_then - p_now) / p_then))
+        else:
+            content = f"{own}; other readers did not drop"
+            r_then, r_now = then_n / n_then, now_n / n_now
+            drive = 0.0 if r_then <= 0.0 else max(0.0, min(1.0, (r_then - r_now) / r_then))
+        ref = f"use_drop:{actor}"
+        # Keep the surprise name so NEED_CODES stay unchanged; damp per actor so one actor does not quiet another
+        # and a drop never quiets an experience surprise.
+        out.append(("surprise", drive, content, ref, 7 * 24 * 3600.0, None, ref))
     return out
 
 
@@ -221,6 +246,14 @@ def action_outcome_seed(row: Optional[Mapping[str, Any]], *, live: Optional[bool
     if isinstance(payload, str):
         payload = {}
     if str(payload.get("signal_id") or "") != "output_used":
+        return None
+    from orion.prime.hunger import SURPRISE_BAR_FLOOR
+
+    try:
+        nats = float(row.get("surprise_nats"))
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(nats) or nats < SURPRISE_BAR_FLOOR:
         return None
     actor = str(payload.get("target_id") or row.get("label") or "an act")
     upheld = row.get("claim_upheld")
@@ -416,11 +449,21 @@ SELECT e.event_id, e.label, e.surprise_nats, e.payload_json, e.verdict, e.occurr
  WHERE e.source_kind = 'action_outcome'
    AND e.occurred_at >= %(lo)s AND e.occurred_at < %(hi)s
    AND e.surprise_nats IS NOT NULL
+   AND e.surprise_nats >= ln(10)
+   AND e.surprise_nats < 'Infinity'::double precision
    AND coalesce(e.payload_json->>'signal_id', '') = 'output_used'
    AND {USE_CLOSE_SQL}
  ORDER BY e.surprise_nats DESC, e.occurred_at DESC, e.event_id
  LIMIT 1
 """
+
+
+def _faculty_rate_is_pooled(name: str, actor: str, verb: str) -> bool:
+    """True when this faculty key is not split by signal, so P(hit) mixes every bet the actor makes."""
+    from orion.self_monitor.adapters import SIGNAL_FACULTY_NAMES
+
+    suffixes = {suffix for (a, v, _), suffix in SIGNAL_FACULTY_NAMES.items() if a == actor and v == verb}
+    return not any(str(name).endswith("." + suffix) for suffix in suffixes)
 
 
 def parse_act_faculty(name: str) -> tuple[str, str]:
@@ -465,6 +508,7 @@ def families_from_faculties(faculties: Mapping[str, Any],
             "p_hit": float(p),
             "n": int(n),
             "readers": dict(readers_by_actor.get(actor) or {}),
+            "pooled": _faculty_rate_is_pooled(str(name), actor, verb),
         })
     rows.sort(key=lambda r: (0 if r["actor"] in prefer else 1, -int(r["n"]), str(r["actor"]), str(r["verb"])))
     return rows[:limit]

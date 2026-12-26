@@ -535,8 +535,8 @@ WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 # but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
 # coalesce: a row with no surprise_kind key must read FALSE, not NULL, or NOT (...) drops it from the skipped count.
 # The rule itself is orion.prime.hunger HUNGER_COUNTS_SQL and HUNGER_USED_SQL: app/relief_store.py reads the same text.
-# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), HUNGER_HELD_OUTPUT_USED still holds output_used acts.
-# When the switch is on, that SQL hold becomes FALSE and hunger_inputs_body applies the citing-organ gate.
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), HUNGER_HELD_OUTPUT_USED holds output_used and no-signal acts.
+# When the switch is on, SQL still holds no-signal acts and hunger_inputs_body applies the citing-organ gate to output_used.
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e

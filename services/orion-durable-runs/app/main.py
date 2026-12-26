@@ -2144,7 +2144,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.act_consequence import now_pin_cap
 
-    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:now_pin_cap()]
+    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:now_pin_cap(organ=organ)]
     pinned = await _now_read(store.by_id(pin_ids, own_kinds=excluded_kinds)) if pin_ids else []
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup

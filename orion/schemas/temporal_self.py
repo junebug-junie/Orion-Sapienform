@@ -1142,6 +1142,24 @@ class HungerJuniperV1(_Forbid):
     last_event_id: str | None = None
 
 
+class HungerUseDropWeekV1(_Forbid):
+    """One week's graded output_used closes for a use-drop row."""
+
+    n: int = 0
+    used: int = 0
+    by_reader: dict[str, int] = Field(default_factory=dict)
+    used_acts: list[list[str]] | None = None
+
+
+class HungerUseDropV1(_Forbid):
+    """One actor's week-over-week used-rate row on GET /temporal-self/hunger."""
+
+    actor: str
+    this_week: HungerUseDropWeekV1
+    last_week: HungerUseDropWeekV1
+    citing: dict[str, int] = Field(default_factory=dict)
+
+
 class TemporalHungerInputsV1(_Forbid):
     schema_version: Literal["temporal_self.hunger_inputs.v1"] = "temporal_self.hunger_inputs.v1"
     organ: str
@@ -1153,7 +1171,7 @@ class TemporalHungerInputsV1(_Forbid):
     sentinel_hunger_road: bool = False
     # Act-consequence Patch 3 week-over-week used-rate drops. Omitted while empty, so an older
     # orion-mind never sees the field while the switch ships off.
-    use_drops: list[dict[str, Any]] = Field(default_factory=list)
+    use_drops: list[HungerUseDropV1] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _omit_closed_road(self, handler: SerializerFunctionWrapHandler) -> Any:

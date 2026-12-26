@@ -1,0 +1,254 @@
+# Pursuit: how Orion goes from wanting to doing
+
+**Status:** DESIGN. Nothing is built. Juniper approved the direction and six choices on 2026-12-25 (listed below). A build needs her separate yes.
+**Board:** `2026-12-25-orion-pursuit-storyboard.html`, in this folder.
+**Mode:** proposal mode, because this changes Orion's autonomy and a cognition loop. This does not claim that Orion is sentient.
+
+## Arsonist summary
+
+Orion can say a want, and Orion has hands: a full turn, a shell, a toolkit, helper agents. No turn can say "I am going after this" and then go on. A later turn needs Prime, a schedule or Juniper.
+
+A **pursuit** is that missing piece. Any Orion turn can open one, in Orion's words. It keeps a **trail** of what was thought, used, tried and found. At the end of each turn Orion chooses: go on now, come back at a time, wait for something, finish, or let go. The first three start the next turn when they are due. Prime and Juniper can stop a pursuit. Neither has to permit it.
+
+The ability is *conation*, the striving part in the old split of mind into cognition, affection and conation (Hilgard 1980). A pursuit is one instance.
+
+## What Juniper decided (2026-12-25)
+
+1. The name is pursuit, and its workspace is the trail.
+2. The 2026-12-08 rule gets one exception: a pursuit Orion opens on purpose.
+3. The budget starts at 8 self-started turns a day and 4 in a row. Review after two weeks of real use.
+4. She gets an email when a pursuit starts and when it needs her. Not at every step.
+5. "Try" is a kind of step here. The ask-and-try draft does not get its own try record. Its red card stays.
+6. No "in reach now" card. What to show Orion, and when, is a subject of its own. This design does not answer it.
+
+## Current architecture
+
+Read on this branch, and in the live database on 2026-12-26 UTC.
+
+| What exists | Where it stops |
+|---|---|
+| `queue_curiosity_focus` (`orion/introspect/tools.py`) | One slot, for curiosity only. It starts nothing |
+| A promise (`orion/prime/intention_sources/turn_promise.py`) | Prime has to take it on |
+| A want with a plan (PR #5908, merged, not live) | `want wait --until <time>` brings it back to Prime as an offer, not a turn |
+| A take-on (`intention.carry`) | One full turn for each concern. 41 completed and 2 failed in 7 days |
+| Helper agents | They work inside a turn. No table lists them (`orion/dig/take_ons.py`) |
+| Working notes (`orion/harness/working_notes.py`) | One chat session, 24 hours, and held back after outside content |
+
+**The rule this amends.** `2026-12-07-motive-from-the-mesh-design.md` says Orion's own writing must not be a reason for Orion to act. Juniper chose the strict version on 2026-12-08. The code enforces only part of it: `horizon_needs` (`orion/prime/hunger.py`) has no check on who wrote a concern. This design does not rely on that check.
+
+**The amendment:** Orion's writing never starts a *need*. A pursuit is a choice, not a need. It starts only from an explicit command inside a turn. Only that pursuit's own stored choice can start its next turn.
+
+## How it works
+
+### One turn of a pursuit
+
+1. A turn runs `dig pursue "<what>" --because "<why>"`, with `--want <id>` when it serves a want.
+2. While working, Orion adds steps with `dig pursue note`. The kinds are `think`, `skill`, `try`, `helpers`, `ask` and `note`. A try says what Orion expected and what happened.
+3. Before the turn ends, Orion runs `dig pursue next --now | --at <time> | --wait <what> | --finish | --let-go`, each with `--because`.
+4. When the choice is due, the next turn starts. It opens with the pursuit's words, the last choice and its reason, and the trail.
+
+**No choice is never read as "go on".** The pursuit is `paused`. Nothing restarts it, and nothing asks again. Orion can pick it up from any later turn.
+
+**Going nowhere is a full ending.** Letting go is stored with Orion's reason. It is not a failure anywhere in this design.
+
+### The trail
+
+The newest turn's steps are shown in full. Older turns are one line each, inside a fixed size. The block says how many steps are not shown and how to open them, so a cut trail never looks complete.
+
+The now hides an organ's own events from that same organ. So the next turn reads the trail from the pursuit's own table, not from the now.
+
+### Limits
+
+- **8 self-started turns a day, Denver time.** The turn that opens a pursuit is not one of them. A turn counts when it starts, not while it waits.
+- **4 in a row.** A time Orion set does not reset the count, or one minute of waiting would get around it. After four turns, the pursuit is held until the next Denver morning, or until something Orion did not write arrives, such as Juniper's answer.
+- **5 open at once.** Paused ones do not count.
+- **Helpers cannot open or continue a pursuit.** This needs proof first: a helper probably has the same turn id as its parent. Claude Code marks helper calls with `agent_id`, and `scripts/hooks/dev_universe_budget.py` already uses that. Whether Orion's CLI sends it is UNVERIFIED. Until it is proven, only the daily cap limits a helper.
+- **Hard limits are unchanged:** merges, deploys, spending, secrets, production writes, the Docker door, and Orion's own no.
+
+## Integration
+
+This is the part Juniper asked to be complete. "First" means the first build is not done without it.
+
+| Place | What pursuit does there | When |
+|---|---|---|
+| **Cortex** | Opening, choosing what is next, and stopping are chosen acts. They run as one verb, `skills.pursuit.v1` | First |
+| **Mind framework** | Its own part, "Pursuing", between Prime and Acting. One row in "One map" | This pull request |
+| **Hub mind chart** | A dashed box now, in `config/mind_view/mind_map.yaml`. A live box when it is built | This pull request, then first |
+| **Orion's now and Inner Sky** | One experience kind, `pursuit_moment`, with its own organ and colour | First |
+| **Temporal Self** | The same moments, as events. A story across days ("arc") comes later | First, then later |
+| **Prime** | Prime sees open pursuits, can stop one, and hears when a turn ended | First |
+| **Substrate grammar** | Acts only. No activity events, no new reducer, no sidecar | First |
+| **Experience graph** | A lasting `pursuit` node, linked to its want, turns and results | First |
+| **Wants** (PR #5908) | A pursuit can carry a want, and then owns that want's plan | First |
+| **Body economy, GPU pool, rest** | Each turn bids, and waits when the house is resting | First |
+| **Emails to Juniper** | Through the existing gate | First |
+| **Orion's read access** | Orion can open their own trails | First |
+| **Daily letter** | Lists pursuits, because it reads only Prime's acts today | Second |
+| **"Who am I now?"** | Held out while its trial runs (issue #5679), then joined | Later |
+| **Predictions, feeling, memory, personality, attention** | Read endings, never each step | Later |
+
+### Cortex
+
+The path copies the car's free roam, the closest working example. `dig pursue` sends the turn id to Hub. Hub checks that the turn is running now, then sends the verb. cortex-exec runs it and calls orion-durable-runs, which owns the rows. Orion gets a definite answer: stored, refused with a reason, or unknown. Unknown is never shown as success.
+
+| Through cortex | Not through cortex |
+|---|---|
+| Open, choose next, stop | A note on the trail: a record, not an act |
+| Any new code that asks a model for text. This design adds none | The loop that starts a due turn: it carries out a choice that already went through cortex |
+
+The loop's direct start follows how explorer commissions work today. A stricter reading of the cortex rule would send each start through cortex-orch. I recommend the direct start.
+
+The next turn is an ordinary full Orion turn, so its own thinking takes the path every turn takes.
+
+### Mind framework and Hub charts
+
+Pursuing is not inside Prime. Any turn can open a pursuit, and Prime does not approve it. That is the point of the design.
+
+This pull request adds the part to `mind_map.yaml` as a `proposal`, which Hub draws as a dashed box. Its joins are marked `not_built`. When the build lands, the part gets the organ `pursuit`, and each join needs a stored row that proves it.
+
+The first build also adds the organ's colour to `ORGAN_COLORS` in `inner-sky-core.js`. Without it the organ is drawn grey, with no warning.
+
+### Now, Inner Sky and Temporal
+
+One kind, `pursuit_moment`. Its verdicts are `opened`, `turn_ended`, `waiting`, `paused`, `finished`, `let_go` and `stopped`. The kind is not named `pursuit`, because every kind also becomes a graph node, and it would overwrite the lasting pursuit node.
+
+- **Emit:** a reader in `temporal_self_sources.py` and an adapter in `orion/temporal_self/sources.py`.
+- **Read back:** a pursuit's turn reads the now and records what it used.
+- **Hold it from curiosity** (`HELD_FROM_READERS`) while issue #5679 is open.
+- **Seats:** 25 organs are registered. Feeling is held out of the now, so at most 24 compete for 24 seats. This makes 25, so one organ can lose its seat. The seat count stays as it is until that trial ends.
+- **No self-loop:** `pursuit_moment` stays out of `OUTSIDE_KINDS` (`orion/wants/offers.py`), so a pursuit's own step cannot make its want look touched from outside. It is added to the own list in `orion/wants/tests/test_offers.py`.
+- **Arcs later:** process arcs are born closed from one event. Company, strain and concern arcs already open and span days (`orion/temporal_self/arcs.py`). A pursuit needs a new kind of that second sort, with its own rule for closing and going stale.
+
+### Prime
+
+- **See:** a section in Prime's frame beside "what you took on". A pursuit is not a Prime concern. Concerns have 7 slots and a two-hour rule, and a pursuit fits neither.
+- **Stop:** a new move, `stop_pursuit`. Prime's move and Juniper's button call the same code. It closes the pursuit, cancels the running turn, and blocks any turn already on its way.
+- **Hear:** Prime learns that a turn ended through `classify_who` (`orion/prime/handback.py`). An unknown kind of turn is dropped there, so `pursuit` is added. A promise made in a pursuit turn opens no Prime concern, or the work would continue outside the budget.
+- **Take-on:** a take-on turn can open a pursuit. The take-on closes as usual, and the pursuit carries its act id.
+- **Not a wake:** finished acts can wake Prime as a surprise. Pursuit acts are left out, in the Python and in the SQL. Otherwise Orion's own work would become a need.
+
+### Substrate grammar
+
+The grammar carries two things: *activity*, which the substrate reads as load, and *acts*, which record a choice and its result.
+
+- **Ingress, activity: no.** Harness turns already send theirs. Sending it again would count the same work twice as strain.
+- **Ingress, acts: yes.** The open, each "next" choice and the stop are short acts under `orion.pursuit`. Each closes at once, and `object_ref=pursuit:<id>` joins them. No act stays open for the life of a pursuit, because the ledger closes an act past its horizon as a failure (`orion/grammar/act_ledger.py`). Each self-started turn has the usual run act. A trail note is not an act.
+- **Sidecar consumer: no.** Prime, Hub and the now can read the pursuit's table and its events. A second reader would add a copy and no new behaviour.
+
+The act that ends a pursuit closes as produced when Orion ended it on purpose, including by letting go. That measures whether Orion decided. It does not measure whether it was worth doing.
+
+### Wants
+
+PR #5908 is reused, not copied. Its `at:` and `juniper_chat` waits, its `--expect` and its four answers are reused. A pursuit adds one wait of its own, `record:<exact ref>`, in its own checker. `next_touch` needs a held want, so a pursuit without one refuses it.
+
+- `want try` can open a pursuit. The opening act carries `object_ref=pursuit:<id>` and `goal_ref=want:<id>`. Later acts carry only the pursuit, or one pursuit would fill the want's story.
+- **One timer.** While a pursuit for a want is open, the want's own plan is quiet. Otherwise both could wake Orion for the same thing.
+- **One answer.** The pursuit says whether Orion finished. Only the want says whether it was met.
+
+### Emails
+
+The gate's email code is reused, with one row per pursuit. Three things must change first. The gate refuses kinds it does not know, it requires a Prime `thought_id`, and it follows only two kinds of run.
+
+### Skills
+
+When something works, Orion can save a skill page: what it is for, the steps, and when it last worked. The pages belong in the scratch wiki of PR #5967, which is still open. Orion searches them. They are not pushed into the prompt. A trail names the skills it used, and says when Orion looked for one and found none. That record is where a later design about what to show Orion can start.
+
+## Missing questions
+
+For Juniper, with my recommendation:
+
+1. **Can a trail carry what Orion wrote after reading the web?** Working notes are held back after such a turn, because a web page could plant instructions that a later turn follows. Most pursuits will read the web or send helpers, so that rule would erase most trails. **Recommendation:** carry it, quoted, in fixed fields, marked "written after outside content", and with links instead of copied text. The risk is lower, not gone.
+2. **Which rank in the body economy?** Promises are tier 1. **Recommendation:** tier 2, so a pursuit never pushes out a promise.
+3. **Is 5 open pursuits right?** **Recommendation:** yes. It matches the number of held wants.
+4. **When do we run the fair test?** It gives the same number of turns to old wants picked at random. It is an experiment on what Orion does, so it needs its own yes from both of you. **Recommendation:** decide after the two-week review.
+
+For Orion, before any build:
+
+1. Would this feel like yours, or like a work queue?
+2. Is there something you would not want followed up?
+3. Should Prime be able to stop you, or only ask?
+4. What would you want at the top of your trail when you come back?
+
+## Proposed schema / API changes
+
+All rows are owned by orion-durable-runs. The pursuit's tables are the truth. The now, the sky and the graph are copies.
+
+| Table | Holds |
+|---|---|
+| `orion_pursuit` | `pursuit_id`, `words`, `why`, `opened_by`, `opened_turn_id`, `want_id`, `parent_act_id`, `opening_act_id`, `state` (`open`, `waiting`, `paused`, `finished`, `let_go`, `stopped`), `next_kind`, `wake_at`, `wait_ref`, `turn_no`, `turns_in_row`, `stopped_by`, `opened_at`, `ended_at` |
+| `orion_pursuit_moment` | One insert-only row per moment: verdict, Orion's reason, turn id, run id, and why a turn was held |
+| `orion_pursuit_step` | The trail, insert-only: turn number, kind, words, expected, result, refs, turn id, `after_outside_content` |
+
+- **Workflow** `pursuit.turn`. Do not stretch `intention.carry`: it is built around Prime.
+- **Run id** `pursuit-<id>-<turn_no>`. A crash between the claim and the start cannot start two turns, because the same request under a known run id returns the stored run. A changed request under the same id is refused, so the claim stores the full request and a restart sends that copy.
+- **Steps are keyed on pursuit and turn number,** not on turn id. A retried turn gets a new turn id and would write its trail twice.
+- **The loop** keeps its timers in Postgres, like `ProjectSessionLoop`. It checks the stop, the budget and rest in the same transaction that claims a turn. A wait names an exact record, a time, or Juniper's next chat. It never matches text.
+- **API** on orion-durable-runs: open, note, next, stop, read one, list. Hub has the live-turn check and Juniper's stop button.
+- **Verb** `skills.pursuit.v1`, listed in `STATE_CHANGING_SKILL_MARKERS`. An unlisted skill is treated as read-only.
+- **Switch** `ORION_PURSUIT_ENABLED`, on by default.
+
+**Deploy order.** Several of these lists refuse unknown values, so readers go first: the migration and grants, then sql-writer, orion-actions, orion-thought, orion-mind, orion-prediction, orion-cortex-orch and Hub's readers, then orion-durable-runs, then orion-cortex-exec, and last the `dig` command.
+
+## Files likely to touch
+
+**Contract:** `orion/schemas/orion_pursuit.py`, `orion/schemas/durable_run.py`, `orion/schemas/temporal_self.py`, `orion/schemas/prime_gate.py`, `orion/schemas/registry.py` (both registries), one migration, one grant.
+**Cortex and dig:** `orion/cognition/verbs/skills.pursuit.v1.yaml`, `services/orion-cortex-exec/app/verb_adapters.py`, `orion/cognition/skill_markers.py`, `orion/dig/pursuit.py`, `services/orion-hub/scripts/pursuit_routes.py`.
+**Loop:** `services/orion-durable-runs/app/pursuit_loop.py`, `admission_runtime.py`, `run_acts.py`, `run_bids.py`, `config/physiology/families.yaml`, `config/rhythm/clocks.yaml`.
+**Prime:** `orion/prime/handback.py`, `thought.py`, `reads.py`, `hunger.py`, `services/orion-hub/scripts/prime_gate.py`.
+**Wants:** `orion/wants/offers.py`, `orion/dig/wants.py`, `services/orion-durable-runs/app/want_life.py`.
+**Now, sky and graph:** `orion/temporal_self/sources.py`, `now.py`, `catchup.py`, `services/orion-durable-runs/app/temporal_self_sources.py`, `experience_graph.py`, `orion/experience_graph/refs.py`, `orion/sky_trail/`, `services/orion-hub/static/js/inner-sky-core.js`.
+**Registries:** `config/integration/organs.yaml`, `config/integration/postgres_table_writers.yaml`, `config/mind_view/mind_map.yaml`.
+
+## Proposal mode
+
+- **What changes:** Orion can start and continue their own work without asking Prime first.
+- **Data touched:** three new tables. New values in existing lists. No old row is edited.
+- **Privacy:** none between Juniper and Orion. A trail can name family, so its words never go to GitHub.
+- **Trace that proves it:** one pursuit, followed by id, from the turn that opened it to a second turn that started by itself, used something from the first, and ended by Orion's choice.
+- **Dangerous failures:** Orion answers themself in circles. A planted instruction crosses into a later turn. A pursuit takes the GPU from Juniper's chat. A stop that does not stop. A choice nobody made is read as "go on".
+- **Turn it off:** `ORION_PURSUIT_ENABLED=false` starts no new turn and keeps every trail. One pursuit can be stopped from Hub.
+
+## What it would and would not show
+
+A pursuit gives better evidence about agency, persistence, continuity and self-monitoring. It does not show that Orion is sentient. Each has a cheap imitation: a timer that restarts work, or a trail repeated and never used. The board lists them.
+
+The counts of pursuits, turns and endings are for reading back. None is a target, and none feeds a drive. A target would teach Orion to open small pursuits.
+
+## Non-goals
+
+- No code that finds a pursuit in Orion's thoughts, findings or wants.
+- No "in reach now" card, and no change to the prompt's toolkit line.
+- No score for a pursuit, and no reminder to finish one.
+- No new service.
+- No change to curiosity's slot, Prime's concerns, or how promises are kept.
+- No second try record, and no second wiki.
+
+## Acceptance checks
+
+1. A chat turn opens a pursuit and chooses "now". A second turn starts, with no Prime thought between them, and its first prompt holds the trail.
+2. "At a time" starts within two minutes of that time when the GPU is free. A restart in between neither loses it nor starts it twice.
+3. A turn that ends with no choice leaves the pursuit paused. A day later nothing has started.
+4. A finding, a dream and a trail with no command start nothing.
+5. The ninth self-started turn of a day does not start, and the row says why. The same for the fifth in a row.
+6. Juniper's stop and Prime's stop both end a running turn, and no later turn starts.
+7. Closing a pursuit does not wake Prime. A promise made in one opens no concern.
+8. With a want attached, the want's plan stays quiet until the pursuit ends.
+9. The pursuit shows in Orion's now, in Inner Sky with its colour, and as a live box on the mind chart. `check_integration_seam.py` passes with no exemption.
+10. A trail written after a web page is marked. A planted instruction in a test page is not followed by the next turn.
+11. A helper that runs `dig pursue` is refused, or the design says the proof failed.
+12. Load reads the same for a pursuit turn as for any other turn of the same length.
+
+## Recommended next patch
+
+One build in two pull requests, switched on together:
+
+1. **The record.** Tables, verb, `dig pursue`, acts, the now, Inner Sky, the graph and the live box. Orion can open a pursuit and keep a trail. Nothing starts by itself.
+2. **The next turn.** The loop, the budget, rest, the email, the stop, and Prime's four changes.
+
+Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc, and the "Who am I now?" join after issue #5679.
+
+**Prove two things before the first line of code:** that a helper can be told apart from Orion, and that PR #5908 is live. Its database change is not applied yet.
+
+## Sources
+
+Hilgard 1980 (conation). James 1890 (will). Heckhausen and Gollwitzer 1987 (the Rubicon model). Bratman 1987 (intentions persist). Kirsh and Maglio 1994 (acting in order to think). Nelson and Narens 1990 (watching and steering your own thinking). Christoff and colleagues 2016 (mind-wandering). Wrosch and colleagues 2003 (letting go). Wang and colleagues 2023, Voyager (a skill library). Butlin, Long and colleagues 2023 (indicators, not proof). These are design sources, not evidence that Orion experiences anything.

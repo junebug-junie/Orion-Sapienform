@@ -53,6 +53,14 @@ parts:
     size: [11, 1.1, 1.6]
     organs: [prime, intention, wants, field_goals, projects, chores]
 
+  pursuing:
+    title: Pursuing
+    ask: What am I going after, and do I go on?
+    holds: What Orion took up on purpose, from any turn, and the trail of what was tried. Prime can stop it and does not have to permit it.
+    pos: [8.4, 6.6, -1.4]
+    size: [2.4, 1.1, 1.6]
+    proposal: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md
+
   understanding:
     title: Understanding
     ask: What's going on, and what does it mean to me?
@@ -245,6 +253,11 @@ joins:
   - [understanding, prime, what it means, not_built]
   - [prime, t3, a head start, not_built]
   - [prime, acting, work it ordered or asked for, built, act_with_prime_parent]
+  - [prime, pursuing, sees it and can stop it, not_built]
+  - [t6, pursuing, any turn can open one, not_built]
+  - [pursuing, acting, the next turn, not_built]
+  - [acting, pursuing, what came of it, not_built]
+  - [pursuing, now, each moment, not_built]
   - [acting, now, what came of it, built, outcome_names_act]
   - [acting, expecting, outcomes to check, built, guess_about_act]
   - [understanding, expecting, claims to test, built, claim_became_guess]

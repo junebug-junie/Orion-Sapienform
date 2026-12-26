@@ -13,6 +13,7 @@ status are its newest event; the older events are its history.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from datetime import datetime
 from typing import Literal, Optional
@@ -43,6 +44,15 @@ WAIT_NEXT_TOUCH = "next_touch"
 WAIT_JUNIPER_CHAT = "juniper_chat"
 WAIT_AT_PREFIX = "at:"
 TOUCH_ID_RE = re.compile(r"wanttouch_[0-9a-f]{12}")
+
+# A need reaches for a want (design 2026-12-25-need-reaches-want). The needs a want can be for: orion/prime/hunger.py decides when each rises.
+WANT_NEEDS = ("connection", "surprise", "learning")
+REACH_ID_RE = re.compile(r"needreach_[0-9a-f]{12}")
+
+
+def need_reach_id(need: str, need_ref: str, want_id: Optional[str] = None) -> str:
+    """The id of one reach (a row of ``orion_need_reach``): the same rise of a need for the same want, or for none, is the same reach."""
+    return "needreach_" + hashlib.sha256(f"{need}|{need_ref}|{want_id or ''}".encode()).hexdigest()[:12]
 
 
 def check_wait_for(value: str) -> str:
@@ -93,6 +103,11 @@ class OrionWantEventV1(BaseModel):
     expect: Optional[str] = Field(default=None, max_length=MAX_BECAUSE_CHARS)
     # waiting only: what brings the want back to Prime.
     wait_for: Optional[str] = Field(default=None, max_length=64)
+    # spoke and held only: the needs Orion says this want is for. Never guessed by code. The newest held event's count; if that names
+    # none, the spoke's (orion.wants.story.serves_in_force).
+    serves: list[str] = Field(default_factory=list, max_length=len(WANT_NEEDS))
+    # spoke and held only: the open need (a reach with no want) that this was said or held in answer to.
+    from_need: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("want_id")
     @classmethod
@@ -155,6 +170,12 @@ class OrionWantEventV1(BaseModel):
             raise ValueError("a waiting event, and only that, names what it waits for")
         if self.wait_for is not None:
             check_wait_for(self.wait_for)
+        if (self.serves or self.from_need is not None) and self.action not in ("spoke", "held"):
+            raise ValueError("only a spoke or held event names the needs a want is for, or the need it came from")
+        if len(set(self.serves)) != len(self.serves) or not set(self.serves) <= set(WANT_NEEDS):
+            raise ValueError(f"serves names each need once, from {', '.join(WANT_NEEDS)}")
+        if self.from_need is not None and not REACH_ID_RE.fullmatch(self.from_need):
+            raise ValueError("from_need must match needreach_<12 hex>")
         return self
 
 

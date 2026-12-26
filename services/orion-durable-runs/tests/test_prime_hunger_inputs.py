@@ -141,3 +141,57 @@ def test_now_pins_included_rows_first_and_stores_them_as_shown(routes):
     ids = [i["event_id"] for i in r["items"]]
     assert ids == ["chat_turn:c2", "reading_turn:r"]  # pinned first; own organ and unknown ids dropped
     assert db.shown[r["shown_id"]]["event_ids"] == ids  # so a cite of the pinned row is valid
+
+
+def test_a_failed_citing_read_keeps_the_hold_and_the_rest_of_the_hunger_read(routes, monkeypatch, caplog):
+    """Orion's review of PR #5979, question 2: with the act-consequence switch on, a permission error on the citing
+    tables must not take Prime's whole hunger read down."""
+    import logging
+
+    import orion.act_consequence as ac
+
+    main, client, db = routes
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    plain = db.hunger_inputs
+
+    async def with_an_output_used_act(**kw):
+        rows, skipped, msgs, last = await plain(**kw)
+        held = {"event_id": "action_outcome:used", "source_kind": "action_outcome", "occurred_at": T, "label": None,
+                "verdict": "claim_upheld=true", "surprise_nats": 8.0,
+                "payload_json": {"dispatch_kind": "act:make", "signal_id": "output_used", "target_id": "thought.painting"}}
+        return [held, *rows], skipped, msgs, last
+
+    async def refused(*, as_of):
+        raise PermissionError("permission denied for table act_downstream_use")
+
+    async def cited(*, as_of):
+        return [{"actor": "thought.painting", "citing_organ": o, "path": "experience", "n": n}
+                for o, n in (("chat", 6), ("metacognition", 5), ("dream", 2))], []
+
+    monkeypatch.setattr(db, "hunger_inputs", with_an_output_used_act)
+    caplog.set_level(logging.INFO)
+
+    monkeypatch.setattr(db, "act_citing_and_drops", refused, raising=False)
+    r = client.get("/temporal-self/hunger", params={"organ": "prime"})
+    assert r.status_code == 200
+    ids = [s["event_id"] for s in r.json()["surprises"]]
+    assert "action_outcome:used" not in ids and "prediction_surprise:a" in ids
+    assert "use_drops" not in r.json()
+    assert "temporal_self_hunger_citing_gate_unread" in caplog.text and "permission denied" in caplog.text
+
+    # A failure after the counts were read holds too.
+    import orion.grammar.output_used_families as fam
+
+    def bad_file():
+        raise ValueError("bad yaml")
+
+    monkeypatch.setattr(db, "act_citing_and_drops", cited)
+    with monkeypatch.context() as m:
+        m.setattr(fam, "load_output_used_actors", bad_file)
+        held = client.get("/temporal-self/hunger", params={"organ": "prime"}).json()
+    assert "action_outcome:used" not in [s["event_id"] for s in held["surprises"]]
+
+    ids = [s["event_id"] for s in client.get("/temporal-self/hunger", params={"organ": "prime"}).json()["surprises"]]
+    assert "action_outcome:used" in ids
+    assert "thought.painting=open(organs=3/3" in caplog.text
+    assert "dream.cycle=held(organs=0/3" in caplog.text

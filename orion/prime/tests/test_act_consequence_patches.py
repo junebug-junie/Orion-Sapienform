@@ -23,6 +23,7 @@ from orion.act_consequence import (
     CITING_BY_ACTOR_SQL,
     USE_DROP_CLOSES_SQL,
     action_outcome_seed,
+    citing_gate_note,
     citing_organ_gate,
     citing_organs_by_actor,
     citing_sql_params,
@@ -372,6 +373,15 @@ def test_families_prefer_switched_output_used_actors():
     assert rows[0]["actor"] == "thought.painting"
 
 
+def test_an_actor_whose_readers_are_never_counted_takes_no_place():
+    faculties = {
+        "act.hub.chat.say": {"reliability": 0.6, "n_graded": 1000},
+        "act.thought.painting.make": {"reliability": 0.1, "n_graded": 10},
+    }
+    rows = families_from_faculties(faculties, {}, prefer_actors=sorted(load_output_used_actors()))
+    assert [r["actor"] for r in rows] == ["thought.painting"]
+
+
 def test_families_keep_only_act_faculties():
     faculties = {
         "act.thought.painting.make": {"reliability": 0.1, "n_graded": 10},
@@ -505,80 +515,47 @@ def test_track_record_reads_the_published_view_without_resetting_the_act_gate():
     assert "self.gate._read_view" in chunk
 
 
-@pytest.mark.skipif(not __import__("os").getenv("ORION_ADMISSION_TEST_DSN"),
-                    reason="isolated ORION_ADMISSION_TEST_DSN required")
-def test_citing_sql_counts_own_organ_cites_and_downstream_not_grade_row_or_seed():
-    """Row proof for the grader join. Skips locally when no disposable DSN is set."""
-    import os
-    from uuid import uuid4
+# The SQL itself runs on a real Postgres in services/orion-durable-runs/tests/test_act_consequence_sql_postgres.py,
+# in the CI job that has a database.
 
-    import psycopg
-    from psycopg.rows import dict_row
 
-    from orion.act_consequence import citing_sql_params, readers_by_actor
+def test_parametrized_sql_has_no_bare_percent_sign():
+    """psycopg refuses a query with parameters and a bare percent sign. LIKE 'void:%' did that to the drop query, and
+    with the switch on every hunger read would have failed."""
+    import re
 
-    dsn = os.environ["ORION_ADMISSION_TEST_DSN"]
-    schema = "act_cite_" + uuid4().hex[:10]
-    as_of = T
-    lo = T - timedelta(days=14)
-    with psycopg.connect(dsn, autocommit=True, row_factory=dict_row) as conn:
-        conn.execute(f'CREATE SCHEMA "{schema}"')
-        conn.execute(f'SET search_path TO "{schema}"')
-        try:
-            conn.execute("""
-                CREATE TABLE grammar_acts (
-                  act_id text primary key, actor text, verb text, signal_id text,
-                  correlation_id text, opened_at timestamptz, created_at timestamptz,
-                  closed_at timestamptz, outcome_value float, outcome_note text,
-                  horizon_sec float, horizon_at timestamptz)
-            """)
-            conn.execute("""
-                CREATE TABLE temporal_self_event (
-                  event_id text primary key, correlation_id text, source_kind text, occurred_at timestamptz)
-            """)
-            conn.execute("""
-                CREATE TABLE experience_use (
-                  event_id text, citing_organ text, citing_ref text, cited_at timestamptz)
-            """)
-            conn.execute("""
-                CREATE TABLE act_downstream_use (
-                  act_id text, used boolean, first_use_at timestamptz, site text)
-            """)
-            opened = T - timedelta(hours=2)
-            conn.execute(
-                "INSERT INTO grammar_acts (act_id, actor, verb, signal_id, correlation_id, opened_at,"
-                " created_at, closed_at, outcome_value, outcome_note, horizon_sec, horizon_at)"
-                " VALUES ('a1','thought.painting','make','output_used','corr-1',"
-                "%s,%s,%s,1.0,'used',86400,%s)",
-                (opened, opened, T - timedelta(hours=1), opened + timedelta(hours=24)))
-            # Own-organ experience of the act, cited by reverie: counts.
-            conn.execute("INSERT INTO temporal_self_event VALUES ('paint:1','corr-1','visual_run',%s)",
-                         (opened,))
-            conn.execute("INSERT INTO experience_use VALUES ('paint:1','reverie','run:1',%s)",
-                         (opened + timedelta(minutes=5),))
-            # Cite of the action_outcome grade row: must not count.
-            conn.execute("INSERT INTO temporal_self_event VALUES ('action_outcome:1','corr-1','action_outcome',%s)",
-                         (opened,))
-            conn.execute("INSERT INTO experience_use VALUES ('action_outcome:1','curiosity','run:2',%s)",
-                         (opened + timedelta(minutes=6),))
-            # Seed cite of the own-organ experience: must not count.
-            conn.execute("INSERT INTO experience_use VALUES ('paint:1','dream','run:3|seed:x',%s)",
-                         (opened + timedelta(minutes=7),))
-            # Downstream use: counts.
-            conn.execute("INSERT INTO act_downstream_use VALUES ('a1', true, %s, 'journal')",
-                         (opened + timedelta(minutes=8),))
-            params = citing_sql_params(load_organs(), lo=lo, as_of=as_of)
-            rows = list(conn.execute(CITING_BY_ACTOR_SQL, params))
-            by = readers_by_actor(rows)
-            readers = by.get("thought.painting") or {}
-            assert readers.get("reverie") == 1
-            assert readers.get("journal") == 1
-            assert "curiosity" not in readers
-            assert "dream" not in readers
-            closes = list(conn.execute(USE_DROP_CLOSES_SQL, params))
-            organs = {r["citing_organ"] for r in closes if r.get("citing_organ")}
-            assert "reverie" in organs
-            assert "journal" in organs
-            assert "curiosity" not in organs
-        finally:
-            conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+    from orion.act_consequence import TOP_SURPRISE_ACTION_OUTCOME_SQL, TRACK_EVENTS_SQL
+
+    for sql in (CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL, TRACK_EVENTS_SQL, TOP_SURPRISE_ACTION_OUTCOME_SQL):
+        assert "%" not in re.sub(r"%\(\w+\)s", "", sql)
+
+
+def test_every_image_that_reads_the_registry_for_the_acts_carries_both_files():
+    """orion-mind copied orion/ and not config/, so its track-record read would have failed on every thought."""
+    for service in ("orion-mind", "orion-durable-runs", "orion-hub"):
+        text = (REPO / "services" / service / "Dockerfile").read_text()
+        for path in ("config/integration/organs.yaml", "config/grammar/output_used_families.yaml"):
+            assert f"COPY {path} /app/{path}" in text, f"{service} must COPY {path}"
+
+
+def test_a_rate_with_no_reader_named_is_not_shown():
+    line = track_record_line(
+        families=[{"actor": "hub.retro_watch", "verb": "look", "p_hit": 0.04, "n": 40, "readers": {}}], live=True)
+    assert "4%" not in line
+    assert "no reader named, rate not shown (n 40)" in line
+
+
+def test_citing_gate_note_says_why_it_holds():
+    assert citing_gate_note({}).startswith("held(organs=0/3")
+    assert citing_gate_note({"reverie": 80, "curiosity": 10, "dream": 10}) == (
+        "held(organs=3/3 max_share=0.80/0.70 cites=100)")
+    assert citing_gate_note({"chat": 6, "metacognition": 5, "dream": 2, "curiosity": 1}).startswith("open(organs=4/3")
+
+
+def test_goodhart_does_not_call_a_rise_when_a_window_has_no_graded_act():
+    row = {"pair": "say_juniper_replied", "recent_n": 110, "recent_hit": 30, "prior_n": 110, "prior_hit": 68,
+           "cite_recent": 0.4}
+    for empty in (None, ""):
+        line = goodhart_roundup_line([{**row, "cite_prior": empty}], live=True)
+        assert "cite rate unread" in line and "(fell)" in line and "ALARM" not in line
+    assert "ALARM" in goodhart_roundup_line([{**row, "cite_prior": 0.1}], live=True)

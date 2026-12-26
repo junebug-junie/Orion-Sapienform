@@ -167,7 +167,7 @@ SELECT severity, title, count(*) AS n FROM notify_requests
  WHERE {nwin} AND severity IN ('critical', 'error')
  GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT {NOTIFY_TITLES}""",
     }
-    from orion.act_consequence import readers_live
+    from orion.act_consequence import USE_CLOSE_SQL, readers_live
     if readers_live():
         # Patch 4 Goodhart watch: 14 days ending at this Denver day's close, vs the 14 days before.
         out["goodhart"] = f"""
@@ -176,6 +176,10 @@ pairs AS (
   SELECT 'say_juniper_replied' AS pair, 'say' AS verb, 'juniper_replied' AS signal_id
   UNION ALL
   SELECT 'ask_juniper_answered', 'ask', 'juniper_answered'
+),
+graded AS (
+  SELECT a.closed_at, a.outcome_value FROM grammar_acts a
+   WHERE a.signal_id = 'output_used' AND a.closed_at IS NOT NULL AND {USE_CLOSE_SQL}
 )
 SELECT p.pair,
        count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi) AS recent_n,
@@ -184,16 +188,10 @@ SELECT p.pair,
        count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days') AS prior_n,
        count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days'
                           AND coalesce(a.outcome_value, 0) >= 0.5) AS prior_hit,
-       (SELECT CASE WHEN count(*) = 0 THEN 0 ELSE
-                 (SELECT count(*) FROM experience_use u
-                   WHERE u.cited_at >= b.hi - interval '14 days' AND u.cited_at < b.hi)::float / count(*) END
-          FROM temporal_self_event e
-         WHERE e.occurred_at >= b.hi - interval '14 days' AND e.occurred_at < b.hi) AS cite_recent,
-       (SELECT CASE WHEN count(*) = 0 THEN 0 ELSE
-                 (SELECT count(*) FROM experience_use u
-                   WHERE u.cited_at >= b.hi - interval '28 days' AND u.cited_at < b.hi - interval '14 days')::float / count(*) END
-          FROM temporal_self_event e
-         WHERE e.occurred_at >= b.hi - interval '28 days' AND e.occurred_at < b.hi - interval '14 days') AS cite_prior
+       (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
+         WHERE u.closed_at >= b.hi - interval '14 days' AND u.closed_at < b.hi) AS cite_recent,
+       (SELECT avg(CASE WHEN u.outcome_value >= 0.5 THEN 1.0 ELSE 0.0 END) FROM graded u
+         WHERE u.closed_at >= b.hi - interval '28 days' AND u.closed_at < b.hi - interval '14 days') AS cite_prior
   FROM pairs p
   CROSS JOIN bounds b
   LEFT JOIN grammar_acts a ON a.verb = p.verb AND a.signal_id = p.signal_id AND a.closed_at IS NOT NULL

@@ -36,7 +36,7 @@ It does not turn the switch on. It does not deploy, restart, or apply the new mi
 - While the switch is off: Prime's frame is unchanged, hunger still holds `output_used` acts, self-inquiry seeds are unchanged, and now ranking ignores the new `action_outcome: surprise_nats` rule.
 - Patch 3, behind the switch: track-record line from FacultyRecordV1 plus the open or last goal episode; week-over-week used-rate drop at p < 0.05 that names the reader; hunger and the chooser still do not read the posterior until at least 3 citing organs and none above 70%.
 - Patch 4, behind the same switch: self-inquiry seed from the day's top-surprise `output_used` action_outcome; now ranking of `action_outcome` by surprise; Goodhart watch on say→juniper_replied and ask→juniper_answered.
-- Mind role SQL in the repo now grants SELECT on `experience_use`, `field_goal_episode`, and `act_downstream_use`. Those grants were not applied live.
+- Mind role SQL in the repo now grants SELECT on `experience_use`, `field_goal_episode`, and `act_downstream_use`. Those grants are not live yet; ordinary rights for a service's own login go in with the pull.
 - Rebased onto `origin/main` at `f80253a739`. Hunger SQL hold now lives in `orion/prime/hunger.py`. Relief still uses an always-hold SQL text. Look pins stay in the now include list. Pin cap stays 3 while the switch is off.
 
 ## Outcome moved
@@ -79,6 +79,8 @@ Patch 1b already writes `output_used` closes and real act surprise. Hunger holds
 - `services/orion-durable-runs/app/relief_store.py`: reads `HUNGER_COUNTS_SQL_RELIEF`, so the output_used hold stays even if the switch flips
 - `services/orion-durable-runs/app/main.py`: citing gate, use-drop rows, pin cap
 - `services/orion-hub/scripts/curiosity_investigation.py`: seed only while on
+- `services/orion-mind/Dockerfile`: copies the two registry files the track-record read loads
+- `services/orion-durable-runs/tests/test_act_consequence_sql_postgres.py`: every new query on a real Postgres
 - `docs/superpowers/pr-reports/2026-12-25-act-bets-patch-3-4-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -102,7 +104,7 @@ Patch 1b already writes `output_used` closes and real act surprise. Hunger holds
 
 ```text
 PYTHONPATH=<worktree> .venv/bin/python -P -m pytest orion/prime/tests/test_act_consequence_patches.py -q
-  37 passed, 1 skipped  (Postgres citing fixture skips: ORION_ADMISSION_TEST_DSN unset)
+  see "Keep-up run" below for the current numbers; the Postgres fixture moved to durable-runs, where CI has a database
 
 PYTHONPATH=<worktree> .venv/bin/python -P -m pytest orion/prime/tests orion/dig/tests/test_organs.py -q
   1349 passed, 1 skipped
@@ -141,6 +143,18 @@ Switch proof:
   load_organs().magnitude_rule.get("action_outcome") is None
   is_held_output_used_act(...) is True
   now_pin_cap() is 3
+```
+
+Keep-up run, 2026-12-26, after Orion's first review (disposable local Postgres 16 for the DSN tests):
+
+```text
+services/orion-durable-runs: tests/test_act_consequence_sql_postgres.py, test_prime_hunger_inputs.py,
+  test_prime_hunger_sql_postgres.py, test_relief_store.py, test_experience_now.py: 39 passed in 6.22s
+orion/prime/tests, orion/dig/tests/test_organs.py, orion/temporal_self/tests/test_now.py and the registry tests: 1486 passed in 54.96s
+services/orion-mind/tests: 966 passed, 4 warnings in 30.31s
+services/orion-hub/tests/test_curiosity_self_inquiry.py: 60 passed in 3.72s
+Mutations: putting LIKE 'void:%' back fails 2 of the 4 SQL tests; counting producer closes fails 3 of 4.
+Both queries also ran read-only on the live database through scripts/orion_sql_read.py.
 ```
 
 ## Evals run
@@ -214,27 +228,65 @@ Live GRANT apply: not done. Production write needs Juniper's yes.
   - Fix: relief reads `HUNGER_COUNTS_SQL_RELIEF`; the look hash leaves `act_track` off.
   - Evidence: patch tests 37 passed, 1 skipped; look tests 97 passed
 
+- Finding (Orion's review, question 7): the weekly drop query could never run. `LIKE 'void:%'` beside parameters makes psycopg raise, so the first flip would have failed every hunger read.
+  - Fix: `left(note, 5) <> 'void:'`. The SQL now runs on a real Postgres in the durable-runs CI job.
+  - Evidence: `test_act_consequence_sql_postgres.py`, `test_parametrized_sql_has_no_bare_percent_sign`
+- Finding (Orion, question 2): an error in the citing read took the whole hunger read down.
+  - Fix: it fails closed. `output_used` stays held, no drop is reported, one warning is logged, and the rest of the read is served.
+  - Evidence: `test_a_failed_citing_read_keeps_the_hold_and_the_rest_of_the_hunger_read`
+- Finding (keep-up run, from question 1): the orion-mind image had no `config/`, so the track-record read would have failed on every thought, grants or not.
+  - Fix: the Dockerfile copies `organs.yaml` and `output_used_families.yaml`.
+  - Evidence: `test_every_image_that_reads_the_registry_for_the_acts_carries_both_files`. The image was not built.
+- Finding (Orion, question 5): the seed could come from an act that never had an output. Void closes carry no surprise, so they were already out. Failed runs and runs that made nothing (29 of 98 closes in 14 days) do carry one.
+  - Fix: the seed, the drop and the Goodhart rate read only closes where an output existed.
+  - Evidence: `test_the_seed_is_the_top_surprise_among_closes_that_had_an_output`
+- Finding (Orion, question 6): a rate showed with "readers unread".
+  - Fix: no reader named, no rate. An actor whose readers are never counted takes no place on the line.
+  - Evidence: `test_a_rate_with_no_reader_named_is_not_shown`, `test_an_actor_whose_readers_are_never_counted_takes_no_place`
+- Finding (Orion, question 3): nothing said why the citing gate held.
+  - Fix: one log line per hunger read, `temporal_self_hunger_citing_gate`, with organs, largest share and cites per actor.
+  - Evidence: `test_citing_gate_note_says_why_it_holds`
+- Finding (Orion, question 8): the Goodhart cite rate moved with unrelated events and cites.
+  - Fix: it is the used share of graded `output_used` acts. An empty window reads as unread, not as "did not rise".
+  - Evidence: `test_the_goodhart_cite_rate_is_the_used_share_of_output_used_acts`
+- Finding (code review subagent): a failure after the counts were read left the gate open; an unread cite rate read as "did not rise"; actors with no countable readers filled the line.
+  - Fix: all three, in the tests above.
+
 ## Restart required
 
 ```text
 No restart required while the switch stays off.
 ```
 
-If the switch is later turned on, after Juniper's yes: apply the mind SELECT grants, then redeploy orion-mind, orion-durable-runs, and orion-hub. Do not turn the switch on in this branch.
+If the switch is later turned on, after Juniper's yes: do it in this order. Do not turn the switch on in this branch.
+
+1. This pull request is deployed first, switched off, on orion-mind, orion-durable-runs and orion-hub. An orion-mind older than this build rejects `signal_id`, `verdict` and `use_drops`, and with them the whole hunger read. So the flip must be its own later deploy, not the same pull.
+2. The three mind grants are live. Check: `python3 scripts/orion_sql_read.py "select t, has_table_privilege('orion_mind', 'public.'||t, 'SELECT') from unnest(array['grammar_acts','temporal_self_event','experience_use','act_downstream_use','field_goal_episode']) t"` shows five `t`.
+3. Flip, then orion-durable-runs. Check: `GET /temporal-self/hunger?organ=prime` answers 200, its log has `temporal_self_hunger_citing_gate` and not `..._unread`, and orion-mind logs no `prime_hunger_unread`. Until orion-mind follows, a used act that surprises can read "nobody has used it yet".
+4. orion-mind. Check: no `prime_act_track_unread`, and the section is in Prime's next frame. If it went before durable-runs, the now would keep only 3 pinned ids and cites of the track-record ids would be dropped.
+5. orion-hub, in any order.
 
 ## Risks / concerns
 
 - Severity: high for a later flip, none while off.
-  Concern: live cite of an `action_outcome` is UNVERIFIED. Mind cannot SELECT the three tables until the grants are applied. Postgres row proof skipped locally.
-  Mitigation: leave the switch off. Apply grants only with Juniper's yes.
+  Concern: live cite of an `action_outcome` is UNVERIFIED. Mind cannot SELECT the three tables until the grants are live.
+  Mitigation: leave the switch off. Follow the order under Restart required.
 
 - Severity: medium.
   Concern: FacultyRecordV1 P(hit) can lag because the posterior never forgets (issue #4010). The line still names readers.
   Mitigation: do not treat the percent as the current used-rate.
 
 - Severity: medium.
-  Concern: danger 3 counts citing organs. Live credited uses have often been the downstream path. After a flip, hunger may keep holding until three organs cite.
-  Mitigation: fail closed. Do not count downstream sites as organs.
+  Concern: danger 3 counts citing organs. Live on 2026-12-26 both actors pass (dream.cycle 6 organs, largest 47%; thought.painting 4 organs, largest 43%), on only 15 and 14 cites. So a flip would let these surprises into hunger at once, and a few cites can move the gate either way.
+  Mitigation: the log line names the counts at every read. Downstream sites are not counted as organs.
+
+- Severity: medium.
+  Concern: the week-over-week drop test sees only a collapse. About 29 painting closes a week at 20% used gives 86% power for a drop to 0% and 19% for a drop to 10%. dream.cycle has about 6 a week, so it is close to blind.
+  Mitigation: written into the spec's acceptance checks. No drop reported is not "still used".
+
+- Severity: low.
+  Concern: a held citing gate is in the log, not in Prime's frame, so in the frame it still reads as silence.
+  Mitigation: the track-record line names the readers and is not gated.
 
 - Severity: medium.
   Concern: open PR #5972 touches `organs.yaml`, `postgres_table_writers.yaml`, `orion/prime/hunger.py`, `orion/prime/reads.py`, `orion/prime/thought.py`, `test_prime_look.py`, durable-runs `main.py`, and mind `prime_loop.py`. Open PR #5976 touches `organs.yaml`, `temporal_self.py`, `now.py`, and durable-runs `main.py`. Open PR #5975 touches `postgres_table_writers.yaml`. Merge order matters.

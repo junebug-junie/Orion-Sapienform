@@ -54,6 +54,15 @@ def citing_organ_gate(citing: Optional[Mapping[str, Any]]) -> bool:
     return max(counts.values()) / total <= MAX_READER_SHARE + 1e-12
 
 
+def citing_gate_note(citing: Optional[Mapping[str, Any]]) -> str:
+    """Why the citing-organ gate is open or holds, for the hunger log line. Counts only."""
+    counts = [int(v) for v in (citing or {}).values() if int(v or 0) > 0]
+    share = max(counts) / sum(counts) if counts else 0.0
+    state = "open" if citing_organ_gate(citing) else "held"
+    return (f"{state}(organs={len(counts)}/{MIN_CITING_ORGANS} "
+            f"max_share={share:.2f}/{MAX_READER_SHARE:.2f} cites={sum(counts)})")
+
+
 def two_proportion_p(n1: int, x1: int, n2: int, x2: int) -> Optional[float]:
     """Two-sided p of a two-proportion z test. None when the test is undefined."""
     if n1 <= 0 or n2 <= 0:
@@ -72,10 +81,11 @@ def _pct(p: float) -> str:
 
 
 def _reader_clause(readers: Mapping[str, Any]) -> str:
+    """The readers and their counts. Empty when no reader is named: the caller then shows no rate."""
     items = sorted(((str(k), int(v)) for k, v in (readers or {}).items() if int(v or 0) > 0),
                    key=lambda kv: (-kv[1], kv[0]))
     if not items:
-        return "readers unread"
+        return ""
     named = ", ".join(f"{name} used it {n}" for name, n in items)
     if len(items) == 1:
         return f"{named}; no other organ did"
@@ -97,12 +107,15 @@ def track_record_line(*, families: Sequence[Mapping[str, Any]],
         actor = str(fam.get("actor") or "an act")
         verb = str(fam.get("verb") or "")
         kind = f"{actor} {verb}".strip()
+        named = _reader_clause(readers)
         if p is None or n is None:
-            rate = "P(hit) unread"
+            clause = f"{kind} P(hit) unread; {named or 'no reader named'}"
+        elif not named:
+            # Danger 3 and TRACK_HEADER: a rate with no reader named is not shown.
+            clause = f"{kind}: no reader named, rate not shown (n {int(n)})"
         else:
-            rate = f"{_pct(float(p))} (n {int(n)})"
-        # Never a bare rate: the readers ride on the same clause (danger 3). The rate can lag (#4010).
-        clause = f"{kind} {rate}; {_reader_clause(readers)}"
+            # Never a bare rate: the readers ride on the same clause. The rate can lag (#4010).
+            clause = f"{kind} {_pct(float(p))} (n {int(n)}); {named}"
         eid = fam.get("event_id")
         if eid:
             clause += f" [experience:{eid}]"
@@ -247,16 +260,21 @@ def apply_magnitude_rules(rule_of: Mapping[str, str], *, live: Optional[bool] = 
 def goodhart_roundup_line(rows: Sequence[Mapping[str, Any]], *,
                           live: Optional[bool] = None) -> Optional[str]:
     """Patch 4 roundup: alarm when say->juniper_replied or ask->juniper_answered falls at p < 0.05
-    over 14 days while the cite rate rises (spec danger 1). None while the switch is off."""
+    over 14 days while the cite rate rises (spec danger 1). None while the switch is off.
+
+    The cite rate is the share of graded output_used acts that were used: the acts that are paid for being cited. It is
+    not experience_use rows over all self-events, which moves with unrelated events and unrelated cites."""
     if not readers_live(live):
         return None
     bits: list[str] = []
     cite_rose = False
+    cite_read = False
     for r in rows:
-        cite_recent = float(r.get("cite_recent") or 0.0)
-        cite_prior = float(r.get("cite_prior") or 0.0)
-        if cite_recent > cite_prior:
-            cite_rose = True
+        # Empty: no graded output_used act in that window, so a rise cannot be read.
+        cite_recent, cite_prior = r.get("cite_recent"), r.get("cite_prior")
+        if cite_recent not in (None, "") and cite_prior not in (None, ""):
+            cite_read = True
+            cite_rose = cite_rose or float(cite_recent) > float(cite_prior)
         pair = str(r.get("pair") or "")
         n1, x1 = int(r.get("prior_n") or 0), int(r.get("prior_hit") or 0)
         n2, x2 = int(r.get("recent_n") or 0), int(r.get("recent_hit") or 0)
@@ -270,7 +288,8 @@ def goodhart_roundup_line(rows: Sequence[Mapping[str, Any]], *,
         bits.append(f"{name} {rate_now} vs {rate_then} ({flag})")
     if not bits:
         return "Goodhart watch: 0 say juniper_replied and 0 ask juniper_answered rows in 14 days"
-    cite = "cite rate rose" if cite_rose else "cite rate did not rise"
+    cite = ("output_used cite rate unread" if not cite_read else
+            "output_used cite rate rose" if cite_rose else "output_used cite rate did not rise")
     alarm = " ALARM" if cite_rose and any("fell" in b for b in bits) else ""
     return f"Goodhart watch ({cite}{alarm}): " + "; ".join(bits)
 
@@ -294,6 +313,11 @@ ACT_VERBS = frozenset({
 # row is never its output. A use is a cite of the act's own-organ experience (correlation_id + kind),
 # or a used act_downstream_use row. Seed cites do not count; arc cites do (#4120).
 _NOT_SEED = sql_not_seed_cite("coalesce(eu.citing_ref, '')")
+# A close that says something about use: not a void close, and not a producer's own 0 (it made nothing, or the run
+# failed), where there was no output to use. left(), not LIKE: psycopg refuses a bare percent sign in a query that
+# takes parameters, and asyncpg does not unescape a doubled one.
+USE_CLOSE_SQL = ("left(coalesce(a.outcome_note, ''), 5) <> 'void:'"
+                 " AND a.outcome_source IS DISTINCT FROM 'producer'")
 
 CITING_BY_ACTOR_SQL = f"""
 WITH kinds AS (
@@ -345,7 +369,7 @@ WITH kinds AS (
    WHERE a.signal_id = 'output_used'
      AND a.closed_at IS NOT NULL
      AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
-     AND coalesce(a.outcome_note, '') NOT LIKE 'void:%'
+     AND {USE_CLOSE_SQL}
   UNION ALL
   SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, a.outcome_note,
          coalesce(nullif(d.site, ''), 'downstream') AS citing_organ
@@ -354,7 +378,7 @@ WITH kinds AS (
    WHERE a.signal_id = 'output_used'
      AND a.closed_at IS NOT NULL
      AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
-     AND coalesce(a.outcome_note, '') NOT LIKE 'void:%'
+     AND {USE_CLOSE_SQL}
      AND d.used AND d.first_use_at IS NOT NULL
      AND d.first_use_at >= coalesce(a.opened_at, a.created_at)
 )
@@ -385,14 +409,16 @@ SELECT event_id, source_kind, payload_json, occurred_at
  LIMIT 40
 """
 
-TOP_SURPRISE_ACTION_OUTCOME_SQL = """
-SELECT event_id, label, surprise_nats, payload_json, verdict, occurred_at
-  FROM temporal_self_event
- WHERE source_kind = 'action_outcome'
-   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
-   AND surprise_nats IS NOT NULL
-   AND coalesce(payload_json->>'signal_id', '') = 'output_used'
- ORDER BY surprise_nats DESC, occurred_at DESC, event_id
+TOP_SURPRISE_ACTION_OUTCOME_SQL = f"""
+SELECT e.event_id, e.label, e.surprise_nats, e.payload_json, e.verdict, e.occurred_at
+  FROM temporal_self_event e
+  JOIN grammar_acts a ON a.act_id = e.payload_json->>'act_id'
+ WHERE e.source_kind = 'action_outcome'
+   AND e.occurred_at >= %(lo)s AND e.occurred_at < %(hi)s
+   AND e.surprise_nats IS NOT NULL
+   AND coalesce(e.payload_json->>'signal_id', '') = 'output_used'
+   AND {USE_CLOSE_SQL}
+ ORDER BY e.surprise_nats DESC, e.occurred_at DESC, e.event_id
  LIMIT 1
 """
 
@@ -429,6 +455,9 @@ def families_from_faculties(faculties: Mapping[str, Any],
             p = rec.get("reliability", rec.get("p_hit"))
             n = rec.get("n_graded", rec.get("n"))
         if p is None or n is None:
+            continue
+        # Only output_used acts have their readers counted, so another actor would always read "no reader named".
+        if prefer and actor not in prefer and not readers_by_actor.get(actor):
             continue
         rows.append({
             "actor": actor,

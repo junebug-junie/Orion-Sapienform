@@ -2266,8 +2266,9 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
-    from orion.act_consequence import (citing_for_actor, citing_organs_by_actor, readers_live,
+    from orion.act_consequence import (citing_for_actor, citing_gate_note, citing_organs_by_actor, readers_live,
                                        use_drop_rows_from_closes)
+    from orion.grammar.output_used_families import load_output_used_actors
     from orion.integration.organs import load_organs
     from orion.prime.hunger import (OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, is_held_output_used_act,
                                     pick_surprises)
@@ -2289,8 +2290,19 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     use_drops: list = []
     citing_map: dict = {}
     if readers_live():
-        citing_rows, close_rows = await _now_read(store.act_citing_and_drops(as_of=as_of))
-        citing_map = citing_organs_by_actor(citing_rows)
+        # Fails closed: without the citing counts every output_used act stays held and no drop is reported. The other
+        # surprises and Juniper's messages must not go down with this read.
+        close_rows: list = []
+        try:
+            citing_rows, close_rows = await store.act_citing_and_drops(as_of=as_of)
+            citing_map = citing_organs_by_actor(citing_rows)
+            logger.info("temporal_self_hunger_citing_gate organ=%s reader=%s %s", organ, reader, " ".join(
+                f"{actor}={citing_gate_note(citing_map.get(actor))}"
+                for actor in sorted(load_output_used_actors() | set(citing_map))))
+        except Exception as exc:  # noqa: BLE001
+            citing_map, close_rows = {}, []
+            logger.warning("temporal_self_hunger_citing_gate_unread organ=%s reader=%s err=%s: %s (output_used stays held)",
+                           organ, reader, type(exc).__name__, str(exc)[:200])
         kept = []
         held_n = int(skipped.get("output_used") or 0)
         for r in rows:

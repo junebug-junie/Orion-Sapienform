@@ -250,3 +250,123 @@ def test_sustained_stall_still_hard_pauses(monkeypatch, tmp_path):
     # The old gate paused by frame ~7 here; this core runs degraded (~15 fps) but not
     # frozen, and only pauses after the lateness persists the full window.
     assert pause['frame'] >= 20
+
+
+def test_uneven_n64_cadence_holds_60fps_without_stutter(monkeypatch, tmp_path):
+    # Live 2026-12-26: Majora's Mask (20 Hz internal) executes 1 heavy ~38 ms frame +
+    # 2 cheap ~4 ms frames (46 ms per 3 frames = faster than 60 fps average). Resetting
+    # `deadline = now` on the heavy frame made the 2 cheap frames sleep away the spare
+    # time, cutting live speed to ~46 fps. With DEADLINE_SLIP_FRAMES=3, 60 frames must
+    # finish in ~1.0 s with zero stutters and zero deadline_overrun pauses.
+    commands = queue.Queue(); urgent = queue.Queue(); replies = []
+    clock = SimpleNamespace(now=0.0, loops=0)
+    class Stop:
+        def is_set(self): return clock.loops >= 60
+    def sleep(seconds):
+        clock.now += max(seconds, 0.0)
+        clock.loops += 1
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    class Core:
+        identity = {'test_only': True}; av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+        video_frames = 0; audio_samples = 0; frame_hash = 'fixture'; buttons = (0, 0)
+        def __init__(self, *args): pass
+        def step(self, *masks):
+            self.video_frames += 1; self.audio_samples += 800
+            # 1 heavy 38 ms frame followed by 2 cheap 4 ms frames (46 ms / 3 frames)
+            clock.now += 0.038 if (self.video_frames % 3 == 1) else 0.004
+        def close(self): pass
+    monkeypatch.setattr(worker, 'CoreProbe', Core)
+    commands.put_nowait(dict(op='control', id='g1', connection='one', data=dict(port=0, action='acquire'), received_at=0.0))
+    class Replies:
+        def put_nowait(self, row): replies.append(row)
+    worker.run(commands, urgent, Replies(), Stop(), Settings(artifacts=tmp_path),
+               {'path': tmp_path/'unused.nes', 'ports': [0], 'game_id': 'test'}, 'session', 'generation')
+    log = evidence_rows(tmp_path)
+    assert not any(r['kind'] == 'stutter' for r in log)
+    assert not any(r['kind'] == 'transition' and r.get('reason') == 'deadline_overrun' for r in log)
+    # 60 frames at 60 fps = 1.00 s; the old pacer took ~1.43 s (~42 fps) on this cadence.
+    assert 0.98 <= clock.now <= 1.05
+
+
+def test_within_slip_jitter_does_not_false_stutter_or_overrun(monkeypatch, tmp_path):
+    # Alternating 24 ms + 9.33 ms frames stay ~7 ms behind deadline on every heavy frame
+    # while holding exact 60.0 fps over 3 seconds (180 frames). Must log zero stutters
+    # and never trip DEADLINE_STALL_SECONDS.
+    commands = queue.Queue(); urgent = queue.Queue()
+    clock = SimpleNamespace(now=0.0, loops=0)
+    class Stop:
+        def is_set(self): return clock.loops >= 180
+    def sleep(seconds):
+        clock.now += max(seconds, 0.0)
+        clock.loops += 1
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    class Core:
+        identity = {'test_only': True}; av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+        video_frames = 0; audio_samples = 0; frame_hash = 'fixture'; buttons = (0, 0)
+        def __init__(self, *args): pass
+        def step(self, *masks):
+            self.video_frames += 1; self.audio_samples += 800
+            # Keep a tiny 10 ms initial slip, then alternate 24 ms / 9.333 ms (mean = 16.667 ms)
+            if self.video_frames == 1: clock.now += 0.027
+            else: clock.now += 0.024 if (self.video_frames % 2 == 1) else (1/30 - 0.024)
+        def close(self): pass
+    monkeypatch.setattr(worker, 'CoreProbe', Core)
+    held = {}
+    def on_reply(row):
+        if row.get('id') == 'g1': held.update(row['result'])
+    class Replies:
+        def put_nowait(self, row): on_reply(row)
+    commands.put_nowait(dict(op='control', id='g1', connection='one', data=dict(port=0, action='acquire'), received_at=0.0))
+    # Keep lease alive during 3 seconds of simulated play
+    orig_step = Core.step
+    seq = [0]
+    def step_with_input(self, *masks):
+        orig_step(self, *masks)
+        if held and self.video_frames % 30 == 0:
+            seq[0] += 1
+            commands.put_nowait(dict(op='input', id=f'i{seq[0]}', connection='one',
+                                     data=dict(port=0, lease=held['lease'], epoch=held['epoch'], seq=seq[0], mask=0),
+                                     received_at=clock.now))
+    Core.step = step_with_input
+    worker.run(commands, urgent, Replies(), Stop(), Settings(artifacts=tmp_path),
+               {'path': tmp_path/'unused.nes', 'ports': [0], 'game_id': 'test'}, 'session', 'generation')
+    log = evidence_rows(tmp_path)
+    assert not any(r['kind'] == 'stutter' for r in log)
+    assert not any(r['kind'] == 'transition' and r.get('reason') == 'deadline_overrun' for r in log)
+    assert 2.98 <= clock.now <= 3.05
+
+
+def test_real_stall_still_caps_catchup_burst_to_slip_window(monkeypatch, tmp_path):
+    # A 0.5 s stall (30 frames worth of delay) must NOT run 30 unpaced catch-up frames
+    # afterward; deadline stays clamped within DEADLINE_SLIP_FRAMES of now.
+    commands = queue.Queue(); urgent = queue.Queue(); slept = []
+    clock = SimpleNamespace(now=0.0, loops=0)
+    class Stop:
+        def is_set(self): return clock.loops >= 20
+    def sleep(seconds):
+        slept.append(seconds)
+        clock.now += max(seconds, 0.0)
+        clock.loops += 1
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    class Core:
+        identity = {'test_only': True}; av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+        video_frames = 0; audio_samples = 0; frame_hash = 'fixture'; buttons = (0, 0)
+        def __init__(self, *args): pass
+        def step(self, *masks):
+            self.video_frames += 1; self.audio_samples += 800
+            if self.video_frames == 3: clock.now += 0.500  # big single-frame stall
+            else: clock.now += 0.001
+        def close(self): pass
+    monkeypatch.setattr(worker, 'CoreProbe', Core)
+    commands.put_nowait(dict(op='control', id='g1', connection='one', data=dict(port=0, action='acquire'), received_at=0.0))
+    class Replies:
+        def put_nowait(self, row): pass
+    worker.run(commands, urgent, Replies(), Stop(), Settings(artifacts=tmp_path),
+               {'path': tmp_path/'unused.nes', 'ports': [0], 'game_id': 'test'}, 'session', 'generation')
+    # Frame 3 stalled (sleep=0), then at most DEADLINE_SLIP_FRAMES catch-up frames have sleep==0
+    # before pacing resumes sleeping again.
+    zero_after_stall = 0
+    for s in slept[2:]:
+        if s == 0: zero_after_stall += 1
+        else: break
+    assert 1 <= zero_after_stall <= worker.DEADLINE_SLIP_FRAMES + 1

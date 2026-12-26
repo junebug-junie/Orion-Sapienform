@@ -21,6 +21,14 @@ from .zelda.runtime import ZeldaRuntime
 # only when the loop stays late continuously for this many seconds.
 DEADLINE_STALL_SECONDS = 2.0
 
+# Bounded carryover for uneven internal framerates (measured 2026-12-26: Majora's Mask
+# runs 20 Hz internally as one ~35 ms render frame + two ~4 ms display frames, and
+# GoldenEye alternates ~30 ms + ~6 ms). Resetting `deadline = now` on every late frame
+# made the cheap frames sleep away the spare budget (46 fps live even at 63+ fps core
+# speed). Allowing up to 3 frames (~50 ms) of slip absorbs uneven bursts while still
+# capping catch-up after a real stall.
+DEADLINE_SLIP_FRAMES = 3
+
 
 class Battery:
     """Cartridge save memory for one game, kept in the save store across sessions.
@@ -225,6 +233,7 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                     if (goals and hasattr(goals, 'applied_start') and goals.accepted_current() and event['seq'] == policy['seq']
                             and policy['goal_attempt_id'] == goals.accepted['attempt_id']):
                         goals.applied_start(frame+1, observer.read())
+                if media is not None: core.capture_video = (frame + 1) % 2 == 0
                 core.step(*masks, **analog); frame += 1
                 # Port 0 is Zelda's only controller; Lane C derives the control share from this.
                 if zelda: zelda.after_frame(frame, time.monotonic(), scripted.active, scripted.controller(0))
@@ -256,10 +265,14 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                         send(dict(kind='reply', id=pending.pop(port), error='expired_before_frame'))
                 deadline += period
                 now = time.monotonic()
-                late = now > deadline
+                max_slip = DEADLINE_SLIP_FRAMES * period
+                # A frame is late only when it overflows the slip budget and forces us to
+                # drop wall time; carryover inside max_slip is normal for uneven 20/30 Hz
+                # N64 frames and must not trigger false stutters or deadline_overrun at ~59 fps.
+                late = now - deadline > max_slip
                 misses = misses+1 if late else 0
                 if not late: stuttered = False  # an on-time frame ends the stutter episode
-                if late: deadline = now  # never execute catch-up bursts
+                if late: deadline = now - max_slip
                 if late and misses == 1: missed_since = now
                 if misses >= 3 and not stuttered:
                     # A hitch is visible stutter, not a lost session: log it once and keep
@@ -277,8 +290,9 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
             now = time.monotonic()
             if battery: battery.flush(now)
             if now-last_status >= .1:
+                frame_hash = core.refresh_frame_hash() if hasattr(core, 'refresh_frame_hash') else core.frame_hash
                 send(dict(kind='status', state=state, frame=frame, video_frames=core.video_frames,
-                          audio_samples=core.audio_samples, frame_hash=core.frame_hash,
+                          audio_samples=core.audio_samples, frame_hash=frame_hash,
                           scripted=scripted.public(), **({'zelda': zelda.status()} if zelda else {})))
                 last_status = now
         scripted.cancel('worker_stop')

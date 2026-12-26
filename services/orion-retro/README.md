@@ -79,16 +79,22 @@ with `HAVE_THR_AL=1 LLE=1` at `/opt/retro/mupen64plus_next.so` (license kept as
 `/opt/retro/Mupen64Plus-Next-LICENSE.txt`; source
 https://github.com/libretro/mupen64plus-libretro-nx/tree/6752836de8b224febfd5708444755b77712ac939).
 The service has no GPU or GL context, so N64 renders in software: Angrylion RDP with
-16 threads and the jttl (ParaLLEl) RSP, which JITs RSP microcode instead of
+16 threads, `Unfiltered` VI overlay (native 320x237 without the software VI blur that
+`media.py` previously decimated back down from 640x240), and the jttl (ParaLLEl) RSP, which JITs RSP microcode instead of
 interpreting it like CXD4 did — GoldenEye's display lists were the serial wall that
 left the render threads idle at ~35 fps. ParaLLEl-RDP is deliberately not built: it
 requires a Vulkan hw-render context this service never offers. `libgl1` is in the image only because the core links
 it; this render path never calls it. Titles in the heaviest microcode class (GoldenEye
-007) cannot hold 60 fps on fewer render threads; when the loop stays late continuously
+007) cannot hold 60 fps on fewer render threads; the frame loop carries up to
+`DEADLINE_SLIP_FRAMES` (3 frames, ~50 ms) of slip so uneven 20/30 Hz internal render
+bursts (one heavy 3D frame followed by 1–2 cheap frames) hold 60 fps average without
+sleeping away the cheap frames, while capping catch-up after a real stall. When the loop stays late continuously
 for `DEADLINE_STALL_SECONDS` (2 s) the worker pauses the session with `deadline_overrun`
 rather than burst-catching-up — a transient hitch only logs one `stutter` evidence row
 and keeps the controller live, because on 2026-11-22 the old 3-frame gate turned GoldenEye's
-heavy areas into freeze-then-jerk cycles at ~59 fps. So render-thread count and the
+heavy areas into freeze-then-jerk cycles at ~59 fps. Live `MediaProbe` sessions hash
+video lazily on the 10 Hz status tick instead of SHA-256ing every 60 Hz frame inside
+`retro_run`, and skip odd-frame decimation on >512 px hi-res modes. So render-thread count and the
 container's `cpus` quota have to move together — see
 `tests/test_n64.py::test_render_threads_have_cpu_quota_and_pid_room_to_match`. This core alone gets a log callback (it calls
 one unguarded) and a system directory on the container tmpfs (`/tmp/n64`).
@@ -115,8 +121,9 @@ Mario Kart 64 143 fps, GoldenEye 96, Majora's Mask 89, Ocarina of Time 86; peak 
 and 1.5 GB.
 
 Catalog `system: "n64"` accepts `.n64`/`.z64`/`.v64` up to 64 MiB; the importer
-infers it from the extension. Angrylion's 640x480 and 640x240 pictures reach the
-browser as the native 320x240 (the media bound stays 512x512).
+infers it from the extension. With `Unfiltered` VI overlay, standard N64 modes arrive
+at native ~320x237 directly; hi-res 640x480 modes still decimate cleanly to 320x240
+(the media bound stays 512x512).
 
 Input: buttons use the core's standard map (B = N64 A, Y = N64 B, L2 = Z, L/R, Start,
 D-pad; A/X/R2 are its C-button face mode). Select is refused. N64 input may also

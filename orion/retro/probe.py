@@ -192,18 +192,29 @@ class CoreProbe:
         self.unsupported.add(command)
         return False
 
-    def _video(self, data, width, height, pitch):
-        if not data:  # duplicate frame; retain previous digest
-            return
+    def _validate_video(self, width, height, pitch):
         row_size = width * (4 if self.pixel_format == 1 else 2)
         if not (0 < width <= 4096 and 0 < height <= 4096 and row_size <= pitch <= 32768):
             self.error = "invalid video geometry"
+            return 0
+        return row_size
+
+    def _video(self, data, width, height, pitch):
+        if not data:  # duplicate frame; retain previous digest
+            return
+        row_size = self._validate_video(width, height, pitch)
+        if not row_size:
             return
         # Exclude pitch padding, which may be uninitialized/non-deterministic.
         checksum = hashlib.sha256()
         checksum.update(f"{width}:{height}:{self.pixel_format}:".encode())
-        for row in range(height):
-            checksum.update(C.string_at(data + row * pitch, row_size))
+        if pitch == row_size:
+            checksum.update((C.c_ubyte * (height * row_size)).from_address(data))
+        else:
+            buf = memoryview((C.c_ubyte * (height * pitch)).from_address(data))
+            for row in range(height):
+                start = row * pitch
+                checksum.update(buf[start:start + row_size])
         self.frame_hash = checksum.hexdigest()
         self.video_frames += 1
 

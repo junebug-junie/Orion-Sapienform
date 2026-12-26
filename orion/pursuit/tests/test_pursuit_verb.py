@@ -71,6 +71,41 @@ def test_a_stop_is_junipers_and_never_from_a_turn():
     assert ask(STOP, Runs({**STORED, "state": "stopped"}), origin("juniper"))["status"] == "stored"
 
 
+PRIME = {"trigger_source": "orion-mind.prime"}
+PRIME_STOP = {**STOP, "stopped_by": "prime"}
+
+
+def test_prime_can_stop_and_nothing_else():
+    runs = Runs({**STORED, "state": "stopped"})
+    assert ask(PRIME_STOP, runs, PRIME)["status"] == "stored" and runs.sent[0][1]["stopped_by"] == "prime"
+    for act in (OPEN, STOP, {**PRIME_STOP, "turn_id": "turn-1"}, {"op": "pick_up", "turn_id": "t", "pursuit_id": PID, "because": "x"},
+                {"op": "next", "turn_id": "t", "pursuit_id": PID, "because": "x", "next": "now"}):
+        runs = Runs(STORED)
+        assert ask(act, runs, PRIME)["reason"].startswith("origin_not_allowed") and not runs.sent, act
+
+
+@pytest.mark.parametrize("who", [
+    {**PRIME, "capability_bridge": True}, {**PRIME, "workflow_subverb": True}, {**PRIME, "policy_dispatch_only": True},
+    {**PRIME, "options_source": "x"}, {**PRIME, "utterance_origin": "orion"}, origin("juniper"), origin("orion")])
+def test_nobody_else_stops_in_primes_name(who):
+    runs = Runs(STORED)
+    assert ask(PRIME_STOP, runs, who)["reason"].startswith("origin_not_allowed") and not runs.sent
+
+
+def test_primes_request_is_one_the_verb_takes_and_an_unreadable_reply_is_unknown():
+    from orion.schemas.orion_pursuit import PursuitActRequestV1
+
+    req = verb.prime_stop_request(PursuitActRequestV1.model_validate(PRIME_STOP), request_id="r1").model_dump(mode="json")
+    runs = Runs({**STORED, "state": "stopped"})
+    out = verb.forward(args=req["context"]["skill_args"], origin={"trigger_source": req["args"]["trigger_source"]}, runs_url="http://r", timeout_sec=1, post=runs)
+    assert out["status"] == "stored"
+    step = lambda said: {"result": {"steps": [{"result": {verb.PURSUIT_SKILL: {"metadata": {"skill_result": said}}}}]}}  # noqa: E731
+    assert verb.result_of(step(out)) == ("stored", None)
+    assert verb.result_of(step({"status": "refused", "reason": "it has ended"})) == ("refused", "it has ended")
+    for odd in (None, "yes", {}, {"error": "x"}, step({"status": "fine"}), {"result": {"steps": None}}):
+        assert verb.result_of(odd)[0] == "outcome_unknown", odd
+
+
 def test_bad_words_are_refused_without_repeating_them():
     runs = Runs(STORED)
     out = ask({**OPEN, "about": "Robin"}, runs)

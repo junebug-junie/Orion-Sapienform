@@ -48,7 +48,7 @@ def state(*looks):
 BEFORE = "a70da7a3169c19c2e833889d23946ad187ebf2493ad685eba1ea57a1879b6a6f"
 
 
-LATER = {"wants"}  # flags newer than BEFORE, left off: what Prime reads without them must still be the same words
+LATER = {"wants", "pursuits"}  # flags newer than BEFORE, left off: what Prime reads without them must still be the same words
 
 
 def before():
@@ -61,7 +61,8 @@ def before():
     said.append(answer.model_dump_json())
     applied = apply_answer(PrimeStateV1(), answer, now=T0, arc_ids=[], focus_pending=False)
     said += [str(applied.move_refusal), summary_note(applied)]
-    said += prime_reads(SimpleNamespace(PRIME_EXPLORER_URL="http://x"), PrimeStateV1(), ())
+    newer = {"WHAT YOU ARE PURSUING", "move: stop_pursuit"}      # no switch, so they are on every list since 2026-12-26 (orion/prime/pursuits.py)
+    said += [n for n in prime_reads(SimpleNamespace(PRIME_EXPLORER_URL="http://x"), PrimeStateV1(), ()) if n not in newer]
     return hashlib.sha256("\0".join(said).encode()).hexdigest()
 
 

@@ -32,6 +32,7 @@ from psycopg import sql as pgsql
 from orion.experience_graph.refs import kind_spec, parse_ref
 from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.pursuit.acts import act_events, act_id_for, files_an_act
+from orion.pursuit.promises import PROMISE_KIND, TurnPromises, act_ids, ended_turns, firm, parse_step_ref, turn_promises
 from orion.pursuit.trail import marked_turns, open_question, trail_text
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import (
@@ -72,6 +73,11 @@ WHERE (c.correlation_id = ANY(%(ids)s::text[]) OR c.id = ANY(%(ids)s::text[]) OR
             (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))
       > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
 """
+# What Orion promised in a turn, as the turn's own record has it. Index: the primary key.
+PROMISES_SQL = """
+SELECT correlation_id AS turn_id, run_artifact->'reflection'->'promises_made' AS made FROM harness_turn_trace WHERE correlation_id = ANY(%(turns)s::text[])
+"""
+PROMISE_ACTS_SQL = "SELECT act_id, outcome_value, closed_at FROM grammar_acts WHERE act_id = ANY(%(ids)s::text[])"
 MISSING_ACTS_SQL = """
 SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.act_id IS NOT NULL AND m.at < %(before)s AND m.at > %(after)s
@@ -260,7 +266,7 @@ class Pursuits:
         for ref in [*req.refs, *([f"act:{req.act_id}"] if req.act_id else [])]:
             if ref.split(":", 1)[0] in CHAT_KINDS or ref.split(":", 1)[0] in SANDBOX_KINDS:
                 continue
-            status, why = await self._look(conn, ref, pursuit_id=p.pursuit_id)
+            status, why = await (self._look_promise(conn, ref) if ref.startswith(f"{PROMISE_KIND}:") else self._look(conn, ref, pursuit_id=p.pursuit_id))
             if status == "gone":
                 raise Refused(f"not on record: {why}. A record can take a few seconds to land")
         if req.kind == "broke_my_rule":
@@ -310,8 +316,20 @@ class Pursuits:
         if turn_id:
             await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
                                " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, bool(marked), self.now()))
-        text = trail_text(p, moments, steps, left_now=left_now, **({"limit": 10**9} if whole else {}))
+        text = trail_text(p, moments, steps, left_now=left_now, promises=await self._promises(conn, moments, steps), **({"limit": 10**9} if whole else {}))
         return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text)
+
+    async def _promises(self, conn: Any, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> TurnPromises:
+        turns = ended_turns(moments)
+        if not turns:
+            return TurnPromises()
+        rows = await self._rows_or_none(conn, PROMISES_SQL, turns=list(turns))
+        made = {r["turn_id"]: r["made"] for r in rows or ()}
+        ids = act_ids(made)
+        acts = await self._rows_or_none(conn, PROMISE_ACTS_SQL, ids=ids) if ids else []
+        if rows is None or acts is None:        # without the acts a kept promise would read as owed
+            return TurnPromises(read=False)
+        return turn_promises(turns, made, {a["act_id"]: a for a in acts}, steps)
 
     async def listing(self, ended: int = 20) -> PursuitListV1:
         async with self.pool.connection() as conn:
@@ -529,6 +547,14 @@ class Pursuits:
         except PgError as exc:
             return "could_not_check", f"{ref} ({type(exc).__name__})"
         return ("there" if rows else "gone"), ref
+
+    async def _look_promise(self, conn: Any, ref: str) -> tuple[str, str]:
+        """Like ``_look``, and only for a step: a promise is nothing to wait for, and nothing an ending left behind."""
+        named = parse_step_ref(ref)
+        rows = await self._rows_or_none(conn, PROMISES_SQL, turns=[named[0]]) if named else []
+        if rows is None:
+            return "could_not_check", ref
+        return ("there" if any(i == named[1] for r in rows for i, _ in firm(r["made"])) else "gone"), ref
 
     @staticmethod
     async def _rows_or_none(conn: Any, sql: str, **params: Any) -> Optional[list[dict[str, Any]]]:

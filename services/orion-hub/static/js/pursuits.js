@@ -314,7 +314,7 @@
       why.addEventListener("input", function () { note.textContent = ""; });
       label.appendChild(why);
       form.appendChild(label);
-      form.appendChild(el(doc, "div", "text-[10px] text-gray-400", "What is on the trail stays. A turn that is working on it now is not cut off, but it can add nothing more."));
+      form.appendChild(el(doc, "div", "text-[10px] text-gray-400", "What is on the trail stays. A turn that started by itself is cut off. A chat that is working on it is not, but it can add nothing more."));
       const bar = el(doc, "div", "flex gap-2");
       const send = button(doc, "Stop this pursuit", "border-red-500/50 bg-red-600 text-white", async function () {
         const because = String(why.value || "").trim();

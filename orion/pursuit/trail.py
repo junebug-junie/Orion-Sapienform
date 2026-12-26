@@ -9,9 +9,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Optional, Sequence
 
+from orion.pursuit.promises import PROMISE_KIND, TurnPromises
 from orion.schemas.orion_pursuit import OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1, PursuitLeftRefV1
 
 NEXT_STEPS_SHOWN = 5
+PROMISES_SHOWN = 5
 OLD_TURNS_SHOWN = 12
 NEWEST_STEPS_SHOWN = 20
 OLD_LINE_CHARS = 220
@@ -83,7 +85,8 @@ def choice_words(kind: Optional[str], wake_at: Optional[datetime], wait_ref: Opt
 def backing(step: OrionPursuitStepV1) -> str:
     if step.act_id:
         return f"act {step.act_id}, which has its own outcome"
-    return "on record: " + ", ".join(fold(r) for r in step.refs) if step.refs else OWN_ACCOUNT
+    refs = [r for r in step.refs if not r.startswith(f"{PROMISE_KIND}:")]      # that a promise was made says nothing about what was done
+    return "on record: " + ", ".join(fold(r) for r in refs) if refs else OWN_ACCOUNT
 
 
 def step_lines(step: OrionPursuitStepV1, mark: bool) -> list[str]:
@@ -103,8 +106,26 @@ def left_line(left: Sequence[PursuitLeftRefV1]) -> str:
     return "Left behind: " + "; ".join(f"{fold(x.ref)} ({words[x.status]})" for x in left)
 
 
+def promise_lines(promises: Optional[TurnPromises], marked: Iterable[int] = ()) -> list[str]:
+    if promises is None:
+        return []
+    if not promises.read:
+        return ["", "What you promised in its turns could not be read just now."]
+    out: list[str] = []
+    if promises.owed:
+        out += ["", "You promised this in its turns, and nothing here says it was kept. A step that names one with --ref takes it off this list:"]
+        for p in promises.owed[:PROMISES_SHOWN]:
+            out += [f"[{p.ref}] turn {p.turn_no}" + (", its time is over" if p.ended else "") + (", written after outside content" if p.turn_no in set(marked) else ""),
+                    quote(p.quote, OLD_LINE_CHARS)]
+        if len(promises.owed) > PROMISES_SHOWN:
+            out.append(f"{len(promises.owed) - PROMISES_SHOWN} older ones are not shown.")
+    if promises.unlisted:
+        out += ["", f"No list of promises is stored for turn {', '.join(map(str, promises.unlisted))}, so nobody knows whether you promised something there."]
+    return out
+
+
 def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1], *,
-               left_now: Optional[Sequence[PursuitLeftRefV1]] = None, limit: int = TEXT_CHARS) -> str:
+               left_now: Optional[Sequence[PursuitLeftRefV1]] = None, promises: Optional[TurnPromises] = None, limit: int = TEXT_CHARS) -> str:
     moments = sorted(moments, key=lambda m: (m.at, m.moment_id))
     steps = sorted(steps, key=lambda s: (s.at, s.step_id))
     marked = set(marked_turns(pursuit, moments, steps))
@@ -145,6 +166,7 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
             out += [f"[{s.step_id}]" + (" written after outside content" if s.turn_no in marked else ""), quote(s.words), f"  because {quote(s.because)}"]
         if len(todo) > NEXT_STEPS_SHOWN:
             out.append(f"{len(todo) - NEXT_STEPS_SHOWN} older next steps are not shown.")
+    out += promise_lines(promises, marked)
     out += _history(pursuit, moments, steps, marked)
     return _fit(out, pursuit.pursuit_id, limit)
 
@@ -187,4 +209,4 @@ def _fit(lines: list[str], pursuit_id: str, limit: int) -> str:
 
 
 __all__ = ["HELPER_TOOLS", "MARKED_TRAIL", "QUOTE_RULE", "RULE_LINE", "TEXT_CHARS", "choice_words", "fold", "is_marked", "left_line", "marked_turns", "open_next_steps",
-           "open_question", "quote", "stamp", "trail_text"]
+           "open_question", "promise_lines", "quote", "stamp", "trail_text"]

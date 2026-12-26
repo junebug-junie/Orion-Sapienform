@@ -301,7 +301,8 @@ def before(monkeypatch):
              PrimeAgendaV1.model_validate_json(a.model_dump_json()).model_dump_json()]
     for kind in ("investigate", "request_review", "nonsense"):
         said.append(parse_answer({"reading": "r", "move": {"kind": kind, "thread_id": "t", "question": "q"}})[0].model_dump_json())
-    said += prime_reads(SimpleNamespace(PRIME_EXPLORER_URL="http://x"), PrimeStateV1())
+    newer = {"WHAT YOU ARE PURSUING", "move: stop_pursuit"}      # no switch, so they are on every list since 2026-12-26 (orion/prime/pursuits.py)
+    said += [n for n in prime_reads(SimpleNamespace(PRIME_EXPLORER_URL="http://x"), PrimeStateV1()) if n not in newer]
     return hashlib.sha256("\0".join(said).encode()).hexdigest()
 
 

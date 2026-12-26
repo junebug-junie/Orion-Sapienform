@@ -154,6 +154,9 @@ Orion's third round (two questions):
 
 Found by GitHub's checks:
 
+- Finding: the Hub job failed twice on `test_a_jog_a_label_and_a_roam_keep_what_was_asked_and_what_the_car_said` (test code from main). Its threads shared one SQLite connection, so a read that ended during a write rolled the write back. The live Hub is not affected: on Postgres each thread has its own connection.
+  - Fix: the test database is a file, with one connection per thread.
+  - Evidence: `test_a_read_that_ends_during_a_write_does_not_drop_the_row` fails on the old setup; the failing test passes with the write held open for 0 to 120 ms.
 - Finding: GitHub's checks were red on three jobs: no Hub catalog entry for `fading`, `hold`, `letgo`, and the note-order shuffle was not in the register of random draws.
   - Fix: two catalog entries; the shuffle is registered as no experiment (Orion is given nothing from it).
   - Evidence: `test_orion_abilities_catalog.py` 10 passed, `tests/test_blind_registry.py` passes.

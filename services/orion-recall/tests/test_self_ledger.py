@@ -163,10 +163,93 @@ def test_an_import_failure_on_an_old_image_does_not_cost_the_turn(monkeypatch):
     assert bundle.rendered == "thread"
 
 
+def _gaps(night: str, text: str) -> dict:
+    return {
+        "schema_version": NAMED_LEDGERS[9].replace(".jsonl", ".v1"),
+        "episode": night,
+        "taken_at": f"{night}T10:00:00+00:00",
+        "gaps": [{"gap_id": "gap:one", "job": "s1", "text": text}],
+    }
+
+
+def test_one_open_gap_is_cited_once_from_its_newest_night(tmp_path: Path):
+    _write(tmp_path / NAMED_LEDGERS[9], [
+        _gaps("2026-11-21", "Nobody has read the furnace log."),
+        _gaps("2026-11-22", "Nobody has read the furnace log."),
+        _gaps("2026-11-23", "Nobody has read the furnace log yet."),
+    ])
+    found = recall_cites("furnace", self_dir=tmp_path)
+    assert found.debug["skipped_lines"][NAMED_LEDGERS[9]] == 0
+    assert [c.record_id for c in found.chosen] == ["2026-11-23:gap:one"]
+
+
+def _run_recall(monkeypatch, tmp_path: Path, *, phase: str | None):
+    """One real process_recall with empty backends and one matching ledger line."""
+    import asyncio
+    from app import worker
+    from orion.core.contracts.recall import MemoryBundleStatsV1, RecallQueryV1
+
+    _write(tmp_path / NAMED_LEDGERS[7], [_hop()])
+    for key, value in {
+        "RECALL_SELF_LEDGER_DIR": str(tmp_path), "RECALL_SELF_LEDGER_MAX_LINES": 3, "RECALL_PCR_ENABLED": True,
+        "RECALL_CONCEPT_REGION_ENABLED": False, "RECALL_LIVED_MEMORY_ENABLED": False,
+        "RECALL_ENABLE_SQL_CHAT": False, "RECALL_ENABLE_SQL_TIMELINE": False, "RECALL_ENABLE_RDF": False,
+        "RECALL_INTENT_ROUTING_ENABLED": False,
+    }.items():
+        monkeypatch.setattr(worker.settings, key, value)
+
+    async def _none(*_args, **_kwargs):
+        return [], {}
+
+    async def _boost(**_kwargs):
+        return {}, [], False
+
+    async def _shadow(*_args, **_kwargs):
+        return MemoryBundleV1(rendered="", stats=MemoryBundleStatsV1()), {}
+
+    def _empty(**_kwargs):
+        return MemoryBundleV1(rendered="", stats=MemoryBundleStatsV1()), []
+
+    monkeypatch.setattr(worker, "_fetch_anchor_candidates", _none)
+    monkeypatch.setattr(worker, "_query_backends", _none)
+    monkeypatch.setattr(worker, "_entity_boost_within_deadline", _boost)
+    monkeypatch.setattr("app.recall_v2.run_recall_v2_shadow", _shadow)
+    for name in ("render_continuity_bundle", "pcr_fuse_belief_candidates", "fuse_candidates"):
+        monkeypatch.setattr(worker, name, _empty)
+    q = RecallQueryV1(fragment="first week bus services", session_id="s", recall_phase=phase,
+                      retrieval_intent="semantic" if phase == "purposeful" else None,
+                      profile="chat.continuity.v1" if phase == "continuity" else "chat.belief.semantic.v1")
+    return asyncio.run(worker.process_recall(q, corr_id=f"self-ledger-{phase}", diagnostic=True))
+
+
+def test_a_chat_turns_two_phases_carry_one_block(tmp_path: Path, monkeypatch):
+    # cortex-exec joins the continuity and purposeful digests into one prompt.
+    joined = "".join((_run_recall(monkeypatch, tmp_path, phase=p)[0].rendered or "")
+                     for p in ("continuity", "purposeful"))
+    assert joined.count(HEADER) == 1
+
+
+def test_a_ledger_cite_does_not_hide_a_recall_miss(tmp_path: Path, monkeypatch):
+    bundle, decision = _run_recall(monkeypatch, tmp_path, phase=None)
+    assert [i.source for i in bundle.items] == ["self_ledger"]
+    events = (decision.recall_debug or {}).get("pressure_events") or []
+    assert "recall_miss_or_dissatisfaction" in {e.get("pressure_category") for e in events}
+
+
+def test_a_spent_deadline_skips_the_ledger_read():
+    import asyncio
+
+    bundle = MemoryBundleV1(rendered="thread")
+    debug = asyncio.run(_add_self_ledger_cites(bundle, query_text="first week", corr_id="t3", remaining_s=0.0))
+    assert debug == {"skipped": "deadline"}
+    assert bundle.rendered == "thread"
+
+
 def test_max_lines_zero_silences_the_lane(tmp_path: Path):
     _write(tmp_path / NAMED_LEDGERS[7], [_hop()])
     found = recall_cites("first week bus services", self_dir=tmp_path, max_lines=0)
     assert found.chosen == []
+    assert found.debug["skipped"] == "max_lines_zero"  # returns before it reads a file
     assert found.rendered == ""
 
 

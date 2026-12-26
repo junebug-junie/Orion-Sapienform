@@ -91,7 +91,8 @@ def _snippet(text: str, query_toks: set[str], n: int = LINE_MAX_CHARS) -> str:
     first = next((m.start() for m in _TOKEN.finditer(text) if m.group().lower() in query_toks), None)
     if first is None or query_toks & _tokens(_cap(text, n)):
         return _cap(text, n)
-    start = text.rfind(" ", 0, max(1, first - n // 3)) + 1
+    # The max() covers a match deep inside one long unbroken string, such as a URL.
+    start = max(text.rfind(" ", 0, max(1, first - n // 3)) + 1, first - n // 2)
     return "…" + _cap(text[start:], n - 1)
 
 
@@ -203,8 +204,11 @@ def _load_cites(self_dir: Path, query_toks: set[str]) -> tuple[list[Cite], dict[
     for rec in _latest_by(recs, lambda r: r.episode, lambda r: r.taken_at):
         add(_cite("reminiscence_gaps", rec.episode, rec.taken_at,
                   f"gap snapshot: {len(rec.gaps)} gaps", query_toks))
-        for gap in rec.gaps:
-            add(_cite("reminiscence_gaps", f"{rec.episode}:{gap.gap_id}", rec.taken_at, gap.text, query_toks))
+    # Every night's snapshot repeats the gaps still open, so one gap could fill all the slots.
+    # Cite each gap once, from the newest snapshot that holds it.
+    pairs = [(rec, gap) for rec in recs for gap in rec.gaps]
+    for rec, gap in _latest_by(pairs, lambda p: p[1].gap_id, lambda p: p[0].taken_at):
+        add(_cite("reminiscence_gaps", f"{rec.episode}:{gap.gap_id}", rec.taken_at, gap.text, query_toks))
 
     return out, skipped
 
@@ -213,6 +217,9 @@ def recall_cites(query_text: str, *, self_dir: str | Path, max_lines: int = DEFA
     """Live ledger lines whose text shares a content word with ``query_text``. Empty is a valid answer."""
     query_toks = _tokens(query_text)
     debug: dict[str, Any] = {"ledgers": list(NAMED_LEDGERS), "query_tokens": len(query_toks)}
+    if int(max_lines) <= 0:
+        debug["skipped"] = "max_lines_zero"
+        return SelfLedgerRecall(debug=debug)
     if not query_toks:
         debug["skipped"] = "no_content_tokens"
         return SelfLedgerRecall(debug=debug)
@@ -228,7 +235,7 @@ def recall_cites(query_text: str, *, self_dir: str | Path, max_lines: int = DEFA
         logger.warning("self_ledger_unreadable dir=%s", root, exc_info=True)
         return SelfLedgerRecall(debug=debug)
     cites.sort(key=lambda c: (c.score, c.written, c.record_id), reverse=True)
-    chosen = cites[: max(0, int(max_lines))]
+    chosen = cites[: int(max_lines)]
     lines = [render_line(c) for c in chosen]
     rendered = (HEADER + "\n" + "\n".join(lines)) if lines else ""
     debug.update({

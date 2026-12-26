@@ -298,20 +298,27 @@ async def _lived_fallback(query_text: str, *, reason: str, corr_id: str) -> Any:
         return None
 
 
-async def _add_self_ledger_cites(bundle: MemoryBundleV1, *, query_text: str, corr_id: str) -> Dict[str, Any]:
+async def _add_self_ledger_cites(
+    bundle: MemoryBundleV1, *, query_text: str, corr_id: str, remaining_s: float | None = None
+) -> Dict[str, Any]:
     """Append query-matched self-ledger cites (issue #4546). Never writes a ledger. Debug holds
     ids and counts, never the line text. The file read runs in a thread so a half-second load
-    does not hold recall's event loop."""
+    does not hold recall's event loop, and stops waiting at the query's deadline."""
+    if remaining_s is not None and remaining_s <= 0:
+        return {"skipped": "deadline"}
     try:
         # Inside the try: this file is bind-mounted and the ledger models are image-baked, so an
         # import can fail on an old image, and that must not cost the turn its recall.
         from .self_ledger import SOURCE, items_for, recall_cites
 
-        found = await asyncio.to_thread(
-            recall_cites,
-            query_text,
-            self_dir=settings.RECALL_SELF_LEDGER_DIR,
-            max_lines=int(settings.RECALL_SELF_LEDGER_MAX_LINES),
+        found = await asyncio.wait_for(
+            asyncio.to_thread(
+                recall_cites,
+                query_text,
+                self_dir=settings.RECALL_SELF_LEDGER_DIR,
+                max_lines=int(settings.RECALL_SELF_LEDGER_MAX_LINES),
+            ),
+            timeout=remaining_s,
         )
     except Exception as exc:  # noqa: BLE001 -- never fail chat recall over a ledger read
         logger.warning("self_ledger_failed corr_id=%s error=%s", corr_id, type(exc).__name__)
@@ -2996,6 +3003,7 @@ async def process_recall(
             self_ledger_started = time.perf_counter()
             self_ledger_debug = await _add_self_ledger_cites(
                 bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+                remaining_s=_remaining_s(),
             )
             timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
             if self_ledger_debug.get("injected"):
@@ -3093,10 +3101,14 @@ async def process_recall(
     timing_breakdown_ms["fusion"] = int((time.time() - fuse_started) * 1000)
     timings_ms["fusion"] = timing_breakdown_ms["fusion"]
     timing_breakdown_ms["total"] = latency_ms
-    if recall_phase != "continuity" and not context_only:
+    # Once per chat turn, like lived memories: a turn runs a continuity query and then a purposeful
+    # one on the same words, and cortex-exec joins both digests, so citing in both would put the
+    # same block in the prompt twice.
+    if recall_phase not in {"continuity", "purposeful"} and not context_only:
         self_ledger_started = time.perf_counter()
         self_ledger_debug = await _add_self_ledger_cites(
             bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
+            remaining_s=_remaining_s(),
         )
         timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
         if self_ledger_debug.get("injected"):
@@ -3227,9 +3239,10 @@ async def process_recall(
     # running this inline diagnostic (extra Postgres + RDF round trips before
     # the reply) on every anchor-bearing query (code review, PR #2416).
     # Lived memories are matched by meaning, not keywords: the keyword-based pressure heuristics
-    # and the empty-bundle shadow trigger judge only what the other backends returned.
+    # and the empty-bundle shadow trigger judge only what the other backends returned. Self-ledger
+    # cites are left out too: one shared word there must not hide a miss.
     core_bundle = bundle.model_copy(
-        update={"items": [i for i in bundle.items if str(i.source or "") != "lived_memory"]}
+        update={"items": [i for i in bundle.items if str(i.source or "") not in {"lived_memory", "self_ledger"}]}
     )
     should_shadow_compare = bool(
         not context_only

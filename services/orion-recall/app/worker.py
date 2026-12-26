@@ -298,13 +298,15 @@ async def _lived_fallback(query_text: str, *, reason: str, corr_id: str) -> Any:
         return None
 
 
-def _add_self_ledger_cites(bundle: MemoryBundleV1, *, query_text: str, corr_id: str) -> Dict[str, Any]:
+async def _add_self_ledger_cites(bundle: MemoryBundleV1, *, query_text: str, corr_id: str) -> Dict[str, Any]:
     """Append query-matched self-ledger cites (issue #4546). Never writes a ledger. Debug holds
-    ids and counts, never the line text."""
+    ids and counts, never the line text. The file read runs in a thread so a half-second load
+    does not hold recall's event loop."""
     from .self_ledger import SOURCE, items_for, recall_cites
 
     try:
-        found = recall_cites(
+        found = await asyncio.to_thread(
+            recall_cites,
             query_text,
             self_dir=settings.RECALL_SELF_LEDGER_DIR,
             max_lines=int(settings.RECALL_SELF_LEDGER_MAX_LINES),
@@ -314,6 +316,9 @@ def _add_self_ledger_cites(bundle: MemoryBundleV1, *, query_text: str, corr_id: 
         return {"skipped": f"error:{type(exc).__name__}"}
     debug = dict(found.debug)
     debug.pop("query_tokens", None)
+    skipped_lines = debug.get("skipped_lines") or {}
+    if any(int(v or 0) > 0 for v in skipped_lines.values()):
+        logger.warning("self_ledger_skipped_lines corr_id=%s skipped=%s", corr_id, skipped_lines)
     if found.rendered:
         bundle.rendered = (bundle.rendered + "\n\n" + found.rendered).strip() if bundle.rendered else found.rendered
     if found.chosen:
@@ -2987,7 +2992,7 @@ async def process_recall(
         # continuity stamp sees the block the turn will actually carry (issue #4546).
         if not context_only:
             self_ledger_started = time.perf_counter()
-            self_ledger_debug = _add_self_ledger_cites(
+            self_ledger_debug = await _add_self_ledger_cites(
                 bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
             )
             timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)
@@ -3088,7 +3093,7 @@ async def process_recall(
     timing_breakdown_ms["total"] = latency_ms
     if recall_phase != "continuity" and not context_only:
         self_ledger_started = time.perf_counter()
-        self_ledger_debug = _add_self_ledger_cites(
+        self_ledger_debug = await _add_self_ledger_cites(
             bundle, query_text=str(q.fragment or query_fragment or ""), corr_id=corr_id,
         )
         timings_ms["self_ledger"] = int((time.perf_counter() - self_ledger_started) * 1000)

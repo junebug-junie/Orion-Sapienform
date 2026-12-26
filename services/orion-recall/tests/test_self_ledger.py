@@ -140,14 +140,22 @@ def test_portrait_line_is_cited_when_the_query_matches(tmp_path: Path):
     assert found.chosen[0].record_id == "whole"
 
 
+def test_max_lines_zero_silences_the_lane(tmp_path: Path):
+    _write(tmp_path / NAMED_LEDGERS[7], [_hop()])
+    found = recall_cites("first week bus services", self_dir=tmp_path, max_lines=0)
+    assert found.chosen == []
+    assert found.rendered == ""
+
+
 def test_worker_appends_cites_to_the_bundle(tmp_path: Path, monkeypatch):
+    import asyncio
     from app import worker
 
     _write(tmp_path / NAMED_LEDGERS[7], [_hop()])
     monkeypatch.setattr(worker.settings, "RECALL_SELF_LEDGER_DIR", str(tmp_path))
     monkeypatch.setattr(worker.settings, "RECALL_SELF_LEDGER_MAX_LINES", 3)
     bundle = MemoryBundleV1(rendered="thread")
-    debug = _add_self_ledger_cites(bundle, query_text="first week bus services", corr_id="t1")
+    debug = asyncio.run(_add_self_ledger_cites(bundle, query_text="first week bus services", corr_id="t1"))
     assert debug.get("injected") == 1
     assert HEADER in (bundle.rendered or "")
     assert any(i.source == "self_ledger" for i in bundle.items)

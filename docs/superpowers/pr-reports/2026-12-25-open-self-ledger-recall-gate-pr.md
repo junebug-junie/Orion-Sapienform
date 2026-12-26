@@ -24,7 +24,7 @@ When a recall query shares a real word with a live self-ledger line, recall can 
 
 ## What this does not do
 
-It does not dump every hop into every chat. It does not write the ledgers. It does not open journal, curiosity, or self-concept writers. It does not re-check a line as STALE the way the dig kit does; the cite is labelled stored text. Nothing on the running system has changed: merge and a recall restart still need Juniper.
+It does not dump every hop into every chat. It does not write the ledgers. It does not open journal, curiosity, or self-concept writers. It does not re-check a line as STALE the way the dig kit does; the cite is labelled stored text, not re-checked. At merge this lane is on for every retrieve turn. The only dial is `RECALL_SELF_LEDGER_MAX_LINES`; `0` silences it. Nothing on the running system has changed: merge and a recall restart still need Juniper.
 
 ## Summary
 
@@ -124,6 +124,9 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
 - Finding (Orion review): a continuity block of only self-ledger lines stamped `block_holds` as empty.
   - Fix: the stamp names `self_ledger` and counts `self_ledger_lines_in_reply`.
   - Evidence: `test_block_holds_names_degraded_none_found_and_non_chat_lines`
+- Finding (Orion review 2): the ledger load ran on recall's event loop, `MAX_LINES=0` was not named as the off switch, and the memory scoreboard would have counted `self:` ids as served memories.
+  - Fix: load in a thread; name `0` in `.env_example` and the README; exclude `self_ledger` from the scoreboard kept set; warn when a ledger skips lines.
+  - Evidence: `test_max_lines_zero_silences_the_lane`, `test_memory_scoreboard.py` swap test
 
 ## Restart required
 
@@ -135,8 +138,8 @@ No restart from this session. After merge, recall needs a recreate so the read-o
 - Concern: cites are stored ledger text, not a live STALE re-check. A hop whose refs later fail can still be cited until a later slice re-checks.
 - Mitigation: each line says stored, not re-checked, and carries the written date. Dig remains the re-check surface. No follow-up issue filed: this is deferred, not broken live.
 - Severity: medium
-- Concern: matching is shared content words, not meaning. A common word can cite a line that is only loosely related. The cap is three lines. No minimum hit fraction in this slice.
-- Mitigation: no match means no cite. A later slice can add a tighter bar.
+- Concern: matching is shared content words, not meaning. A common word can cite a line that is only loosely related. Field notes and review briefs outnumber portrait lines, so one global cap of three can crowd self-state out. The cap is three lines. No minimum hit fraction in this slice. At merge this lane is on for every retrieve turn.
+- Mitigation: no match means no cite. `RECALL_SELF_LEDGER_MAX_LINES=0` silences the lane. A later slice can add a tighter bar or a per-ledger cap.
 - Severity: low
 - Concern: live chat path UNVERIFIED until deploy.
 

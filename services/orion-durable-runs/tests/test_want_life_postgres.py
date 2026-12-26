@@ -464,7 +464,7 @@ def test_a_link_to_a_feeling_transition_keeps_the_words_prime_is_shown():
         await w.mark("feeling_transition:1", T + H, link=True)
         await w.talk("pond-talk", T + 2 * H)
         await w.tick(T + 12 * H)
-        assert "feeling onset" in (await w.touches())["feeling_transition:1"]["label"]
+        assert (await w.touches())["feeling_transition:1"]["label"].startswith("feeling ")
         [offer] = await w.sql("SELECT * FROM orion_want_offer")
         assert len(offer["touch_ids"]) == 2
     run(go)

@@ -126,6 +126,9 @@ async def health() -> dict[str, Any]:
         "places": len(_places) if _places is not None else None,
         "place_store": "up" if _store is not None and _store.available else (
             f"down: {_store.why_down}" if _store is not None else "not started"),
+        "place_saves": None if service is None or _store is None else {
+            "ok": service.planner.place_saves_ok + _store.late_saves_ok,
+            "failed": service.planner.place_saves_failed + _store.late_saves_failed},
         "decisions_by_outcome": dict(service.counts) if service is not None else {},
         "last_decision": service.last_decision if service is not None else None,
         "last_learn": service.last_learn if service is not None else None,

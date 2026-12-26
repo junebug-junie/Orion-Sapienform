@@ -53,6 +53,7 @@ def resolve_execution_lane(req: CortexClientRequest) -> ExecutionLaneDecision:
         "journal.compose",
         "memory_turn_classify",
         "topic_foundry_extract",
+        "vision_council_interpret",
     }:
         return ExecutionLaneDecision(lane="background", reason="verb_background", explicit=False, requested=None)
 

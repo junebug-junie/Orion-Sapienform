@@ -145,6 +145,19 @@ def test_retired_rungs_are_listed_and_never_checked():
     assert [r.name for r in ll.RUNGS][-2:] == ["field_state", "attention"]
 
 
+def test_the_attention_broadcast_has_its_own_rung():
+    """Issue #5919: the broadcast log stopped on 2026-12-24 at 18:20:20Z and this check stayed
+    green, because its "attention" rung reads another table."""
+    (rung,) = [r for r in ll.RUNGS if r.table == "substrate_attention_broadcast_log"]
+    last_row = datetime(2026, 12, 24, 18, 20, 20, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 24, 18, 52, tzinfo=timezone.utc)
+    newest = {r.name: now for r in ll.RUNGS} | {rung.name: last_row}
+    report = ll.LadderReport(rungs=ll.evaluate_ladder(newest, now))
+    assert report.red_keys() == ["rung:attention_broadcast"]
+    assert "attention_broadcast" in report.alert_message()
+    assert not ll.evaluate_rung(rung, now - timedelta(minutes=14.5), now).red  # worst live gap, 7 d
+
+
 def test_camera_rungs_read_scene_change_rows_not_receipts():
     """PE retire Patch 3 (2026-11-24): the cameras send no field receipt, so a receipts rung
     would read red forever. Their liveness is their own signal-history rows."""
@@ -1093,6 +1106,63 @@ def test_camera_input_rung_fires_within_one_cron_tick_of_the_2026_10_18_outage()
     assert not ll.evaluate_rung(rung, _CAM0_FIRST_AFTER_GAP, _CAM0_FIRST_AFTER_GAP + timedelta(seconds=5)).red
     # The 3-day lookback returning no row at all is red, never "fine".
     assert ll.evaluate_rung(rung, None, _CAM0_FIRST_AFTER_GAP).red
+
+
+# ---------------------------------------------------------------- sight unread
+
+
+@pytest.mark.parametrize("asked, unread, windows, served, red, green", [
+    (40, 40, 1700, 0, True, False),    # cortex down: every window asks and none is read
+    (0, 0, 1700, 0, True, False),      # orch down with three cameras: bus_tract keeps none of the late asks
+    (10, 5, 1700, 5, True, False),
+    (40, 19, 1700, 21, False, False),  # about 2026-12-25's worst two hours: bad, not an outage, and no all-clear either
+    (40, 4, 1700, 36, False, True),
+    (9, 9, 1700, 3, False, False),     # too few to say
+    (0, 0, 1700, 50, False, False),    # before the council's rebuild: reads are served, asks go another way
+    (0, 0, 0, 0, False, False),        # dark cameras: the camera rungs say so
+])
+def test_sight_unread_is_red_on_an_outage_and_silent_on_too_few_asks(asked, unread, windows, served, red, green):
+    rep = ll.LadderReport(sight_unread=ll.SightUnreadResult(asked, unread, _SEEN if unread else None, windows, served))
+    assert rep.red is red and rep.red_keys() == (["sight_unread"] if red else [])
+    assert rep.green_keys() == (["sight_unread"] if green else [])
+    if red:
+        assert rep.severity() == "critical" and f"{served} scene reads served for {windows} camera windows" in rep.alert_message()
+        assert rep.to_dict()["sight_unread"]["served"] == served
+
+
+def test_cli_sight_unread_reads_the_councils_asks_and_a_failure_is_cannot_check():
+    cli = _load_cli()
+
+    class Cur(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if self.fail and "bus_tract" in sql:
+                raise RuntimeError("permission denied for table bus_tract")
+
+        def fetchone(self):
+            return (12, 12, _SEEN, 1700, 0)
+
+    result, errors = cli.read_sight_unread(SimpleNamespace(cursor=lambda: Cur()))
+    assert errors == [] and result.red and result.asked == 12
+    result, errors = cli.read_sight_unread(SimpleNamespace(cursor=lambda: Cur(fail=True)))
+    assert result is None and errors[0].startswith("sight_unread: RuntimeError")
+
+
+@pytest.mark.parametrize("unread", [0, 12])
+def test_the_report_runs_the_sight_unread_read(monkeypatch, unread):
+    cli = _load_cli()
+
+    class Cur(_ActsCursor):
+        def fetchone(self):
+            return (12, unread, _SEEN, 1700, 12 - unread) if self.executed[-1][0] == ll.SIGHT_UNREAD_SQL else (0, 0, None)
+
+    conn = SimpleNamespace(cursor=lambda: Cur(), set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    for name, value in (("read_freshness", ({}, [])), ("read_alarm_pe_absence", (None, [])), ("read_organ_acts", (None, [])),
+                        ("read_detection_rates", ([], []))):
+        monkeypatch.setattr(cli, name, lambda *a, value=value: value)
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    assert report.red_keys() == (["sight_unread"] if unread else []) and report.cannot_check == []
 
 
 # -------------------------------------------------------------- camera visits

@@ -472,9 +472,30 @@ def _missing(segment: Mapping[str, Any], stored: int) -> int:
     return max(0, int(segment.get("step_count") or 0) - stored) if segment.get("truncated") else 0
 
 
+def _stops(seg: Mapping[str, Any], began: float, max_steps: int, shared: bool = False) -> tuple[list[tuple[float, Mapping[str, Any]]], int, int]:
+    """One stored stretch as (seconds since ``began``, step or cut), with how many steps are stored and how many are not.
+    ``shared``: another stretch runs at the same time, so a cut before the last step stands where the hole begins, not after
+    what the other stretch did meanwhile."""
+    steps = [s for s in seg.get("steps") or [] if isinstance(s, Mapping)]
+    gone = _missing(seg, len(steps))
+    at_end = gone > 0 and len(steps) >= max_steps  # the cap keeps the newest step in the last slot
+    times = [float(seg["start"]) - began + float(s.get("offset_ms") or 0) / 1000 for s in steps]
+    out: list[tuple[float, Mapping[str, Any]]] = []
+    for i, step in enumerate(steps):
+        if gone and not at_end and i == 1:  # the recorder keeps the first step and drops the ones right after it
+            out.append((times[0], {"hole": "cut", "t": times[0], "missing": gone, "stored": len(steps),
+                                   "why": "before the path reached a second service"}))
+        if at_end and i == len(steps) - 1:
+            at = times[i - 1] if shared and i else times[i]
+            out.append((at, {"hole": "cut", "t": at, "missing": gone, "stored": len(steps),
+                                   "why": f"the path is longer than {max_steps} steps"}))
+        out.append((times[i], step))
+    return out, len(steps), gone
+
+
 def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: int = 200) -> dict[str, Any]:
-    """One exchange, placed on the map. ``segments`` are ``bus_tract`` rows in time order: ``start`` and ``end``
-    (epoch s), ``steps``, ``step_count``, ``truncated``, ``closed_by``.
+    """One exchange, placed on the map. ``segments`` are ``bus_tract`` rows: ``start`` and ``end`` (epoch s), ``steps``,
+    ``step_count``, ``truncated``, ``closed_by``. They may overlap: a chat turn and the run that answered it are two ids.
 
     ``beats`` is what the page plays: runs of steps on one box, and the holes between them. A pause (no stored step
     between two stretches) and a cut (steps that were counted and not stored) are never the same beat. A pause does not
@@ -485,27 +506,33 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
     unmapped: Counter[str] = Counter()
     lit: Counter[str] = Counter()
     stored = lost = 0
-    began = float(segments[0]["start"]) if segments else 0.0
-    prev_end: Optional[float] = None
-    restarted = False
-    for seg in segments:
-        steps = [s for s in seg.get("steps") or [] if isinstance(s, Mapping)]
-        start = float(seg["start"])
-        stored += len(steps)
-        gone = _missing(seg, len(steps))
-        lost += gone
-        if prev_end is not None:
-            beats.append({"hole": "pause", "t": max(0.0, prev_end - began), "seconds": max(0.0, start - prev_end),
-                          "restart": restarted})
-        at_end = gone > 0 and len(steps) >= max_steps  # the cap keeps the newest step in the last slot
-        for i, step in enumerate(steps):
-            if gone and not at_end and i == 1:  # the recorder keeps the first step and drops the ones right after it
-                beats.append({"hole": "cut", "t": start - began + float(steps[0].get("offset_ms") or 0) / 1000,
-                              "missing": gone, "stored": len(steps), "why": "before the path reached a second service"})
-            if at_end and i == len(steps) - 1:
-                beats.append({"hole": "cut", "t": start - began + float(step.get("offset_ms") or 0) / 1000,
-                              "missing": gone, "stored": len(steps), "why": f"the path is longer than {max_steps} steps"})
-            t = start - began + float(step.get("offset_ms") or 0) / 1000
+    spans: list[list[Mapping[str, Any]]] = []
+    ended: Optional[float] = None
+    for seg in sorted(segments, key=lambda s: float(s["start"])):
+        if ended is not None and float(seg["start"]) < ended:
+            spans[-1].append(seg)
+        else:
+            spans.append([seg])
+        ended = max(ended or 0.0, float(seg["end"]))
+    began = float(spans[0][0]["start"]) if spans else 0.0
+    before: Optional[Mapping[str, Any]] = None  # the stretch that ended last
+    for span in spans:
+        if before is not None:
+            beats.append({"hole": "pause", "t": max(0.0, float(before["end"]) - began),
+                          "seconds": max(0.0, float(span[0]["start"]) - float(before["end"])),
+                          "restart": before.get("closed_by") == "shutdown"})
+        stops: list[tuple[float, Mapping[str, Any]]] = []
+        for seg in span:
+            more, n, gone = _stops(seg, began, max_steps, len(span) > 1)
+            stops += more
+            stored += n
+            lost += gone
+        if len(span) > 1:
+            stops.sort(key=lambda s: s[0])
+        for t, step in stops:
+            if "hole" in step:
+                beats.append(dict(step))
+                continue
             service, channel = str(step.get("organ") or ""), str(step.get("channel") or "")
             part, turn_step = place(m, channel, service)
             if part in (SHARED, OUTSIDE, UNMAPPED):
@@ -525,9 +552,8 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
             else:
                 beats.append({"target": target, "part": part, "t": t, "until": t, "n": 1, "service": service,
                               "channels": [channel]})
-        prev_end = float(seg["end"])
-        restarted = seg.get("closed_by") == "shutdown"
-    return {"began": began, "ended": prev_end, "beats": beats, "lit": dict(lit),
+        before = max(span, key=lambda s: float(s["end"]))
+    return {"began": began, "ended": ended, "beats": beats, "lit": dict(lit),
             "counts": {"stored": stored, "missing": lost, "placed": where["placed"], SHARED: where[SHARED],
                        OUTSIDE: where[OUTSIDE], UNMAPPED: where[UNMAPPED]},
             "unmapped": [{"what": k, "n": n} for k, n in unmapped.most_common(12)]}

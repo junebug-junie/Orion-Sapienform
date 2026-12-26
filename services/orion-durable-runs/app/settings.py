@@ -33,8 +33,9 @@ class Settings(BaseSettings):
     # Master switch. Off = the service heartbeats and answers /health but
     # consumes nothing; every kickoff sits unanswered on the request channel.
     enabled: bool = Field(True, alias="DURABLE_RUNS_ENABLED")
-    # On boot, every checkpointed thread whose graph still has a next node is
-    # picked back up. This is the whole point of the service.
+    # On boot, unfinished unadmitted runs on durable_runner_open_runs are picked
+    # back up. GPU-booked runs resume from durable_admission_runs. This is the
+    # whole point of the service.
     resume_on_boot: bool = Field(True, alias="DURABLE_RUNS_RESUME_ON_BOOT")
     # And again every N seconds, for runs whose last node attempt failed
     # (Hub was away mid-turn, the graph did not answer) -- a failed node
@@ -447,6 +448,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
+    # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
+    living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
+    living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
     # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
     # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
     # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.
@@ -481,6 +486,9 @@ class Settings(BaseSettings):
     # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
     attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
     attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
+    # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
+    # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
+    want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

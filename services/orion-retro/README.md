@@ -343,8 +343,10 @@ frame through `retro_get_memory_data`; nothing is written. Fields: `mode`
 (current in 0.5 steps, containers), `items` (sword, rupees; bombs/keys/candle/raft
 read `unknown` until a live probe settles them), `enemies` (alive slots with type,
 x, y, tile, hp), `drops` (type-$60 item objects), `walls` (22x32, True = blocked; play
-and cave only) and `walls_hash`. `level` 1-9 also reads `unknown` (no dungeon probe
-yet). `VERDICTS` in the module is the live-settlement table. `controllable` is false
+and cave only) and `walls_hash`. `level` 1-9 also reads `unknown`.
+`dungeon` names the dungeon: `{level, quest}`, `null` on the overworld (settled 2026-12-25 by
+`evals/zelda_level_probe.py`). It is a separate field because the atlas and the Hub's room memory
+still key on `level: unknown`. `VERDICTS` in the module is the live-settlement table. `controllable` is false
 during transitions, cave text (`$AD` 0/1/3/7), an item lift (`$506` 1..127; a
 level-9 save holds 242 while Link walks, so higher values are not a lift) and pause.
 Game mode `$0C` is the one transition that waits for input: it ignores every button

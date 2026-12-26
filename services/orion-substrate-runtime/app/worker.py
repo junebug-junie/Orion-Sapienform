@@ -1015,6 +1015,13 @@ class BiometricsSubstrateWorker:
             out["attention_contest"] = contest.status()
         if self._settings.enable_dynamics_tick:
             out["dynamics"] = dynamics.status()
+        # Both loops can run on time and still produce nothing: a failed graph read
+        # is not progress. Say so, or the card sends the reader to look for hung ticks.
+        receipt = getattr(self._substrate_graph_store, "last_scan_receipt", None)
+        if receipt is not None and not receipt.complete:
+            for loop in out.values():
+                loop["graph_read_error"] = str(getattr(receipt, "reason", None) or "no reason given")[:300]
+                loop["graph_last_good_read_at"] = getattr(receipt, "last_successful_refresh_at", None)
         return out
 
     async def _health_loop(self) -> None:
@@ -4757,11 +4764,13 @@ class BiometricsSubstrateWorker:
         self._pending_attention_schema = to_attention_schema(self_model)
         logger.info(
             "substrate_attention_self_model_tick_completed attention_reason=%s "
-            "confidence=%s prediction_error_confidence=%s predicted_shift=%s",
+            "confidence=%s prediction_error_confidence=%s predicted_shift=%s graph_read_ok=%s",
             self_model.attention_reason,
             self_model.confidence,
             self_model.prediction_error_confidence,
             self_model.predicted_shift,
+            # The row cannot say it came from an old graph copy (issue #5128).
+            getattr(getattr(state, "scan_receipt", None), "complete", None),
         )
 
     def _system_one_appraisal_tick(self, *, broadcast: Any) -> None:

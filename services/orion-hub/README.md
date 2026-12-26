@@ -4117,6 +4117,9 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+  A chat turn that a durable run answered has two ids or more: the message's own, and one per attempt at the answer
+  (`harness_turn_trace.chat_correlation_id`). The list and the replay join them, whichever id you paste. Until an attempt ends,
+  nothing stores the link, so its work stands in the list as background.
 - **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
 - **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
 
@@ -4909,8 +4912,9 @@ implementation, two callers.
 - **What it computes** (`orion/physiology/heat_archaeology.py`, pure, no numpy):
   steps in hourly wall watts (binary segmentation, >= 60 W, >= 24 h each side),
   each split into GPU/CPU/rest watts; a least-squares fit of hourly wall watts
-  on GPU-pool busy-hours per holder (`http:anthropic` = harness, `http:openai` =
-  ai-town, cortex-exec, vision-council, ...) plus a CPU-load regime indicator
+  on GPU-pool busy-hours per holder (`http:anthropic` and `http:anthropic/fcc` =
+  harness, `http:openai` and `http:openai/ai-town` = ai-town, cortex-exec,
+  vision-council, ...) plus a CPU-load regime indicator
   (Otsu split of `load_15m`, kept only when the load is clearly two-moded);
   each step's watts split across the terms that changed with it (`unexplained`
   = the rest); CPU-load and CPU-watt shifts on their own, and the same split
@@ -5753,8 +5757,13 @@ unreachable: no menu, no bet, log line `action_quote_unavailable`. Kill switch
 `HUB_ACTION_BETS_ENABLED` (ON); off restores the #2870 planner exactly. Offline eval:
 `evals/zelda_experience_replay.py`. Spec: `docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md`.
 
+**Doors the bets remember (2026-12-25, `place_key`).** A bet on moving names its door, so the
+chance can learn from that door: `zelda:0:<room>:<side>` outside, `zelda:<level>:<room>:<side>` in a
+dungeon, and `zelda:<level>q2:...` in the second quest, which reuses the same numbers for other
+dungeons. A dungeon Retro cannot name gets no door name. Older dungeon bets keep none.
+
 **Dungeon room memory (2026-11-06, `scripts/retro_planner.py` `RoomMemory`).** Inside a dungeon
-Retro reports `level: 'unknown'` (the dungeon number in RAM is not settled yet), so its atlas
+Retro reports `level: 'unknown'` (the dungeon number is in a separate field, `dungeon`), so its atlas
 records nothing there and shows no neighbouring rooms. Every side then looked never visited, both
 sides of a corridor scored the same, the menu took the first one in N-S-E-W order, and Link walked
 between two rooms for a whole 30 min session. The Hub now remembers, for the current session and
@@ -5974,6 +5983,12 @@ Juniper can answer a thread: keep, set aside, accept as normal, join, split, loo
 Both take only the tailnet and this host, and the POST only comes from a Hub page: the rule of Prime's switch. Hub stores nothing. The address is `HUB_MIND_URL` (default `http://127.0.0.1:6611`). It must stay a loopback address, because orion-mind takes answers only from its own host. An orion-mind that is older than the agenda has no such route, and the window says so.
 
 Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
+
+## Orion's wants card
+
+Every want Orion kept with `dig want`, in their words: held now, active, met or let go. Read-only. A held want says what it is about and what it waits for. One that names nothing on record says that nothing that happens can touch it, so its silence is not read as calm. A want that was held, touched or tried shows its story: what was said, what touched it, when it was offered to Prime, what Orion expected, what was tried and what came back. A try Orion has not answered yet shows what they expected. Only Orion says a want is met; the card shows it and has no button for it.
+
+Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Design: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`.
 
 ## Orion's projects card
 

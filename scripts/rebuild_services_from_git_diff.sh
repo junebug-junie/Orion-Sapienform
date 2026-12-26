@@ -810,7 +810,8 @@ sync_gh_shim() {
 }
 
 # PERMISSION_HOOK: keep the hook that asks Juniper before a Claude deploy installed and current on this host
-# (scripts/install_deploy_permission_gate.py). Runs on every deploy run, so Juniper's own pull installs it
+# (scripts/install_deploy_permission_gate.py), and the one that refuses `gh pr ready` while a pull request needs
+# something this script cannot do (scripts/hooks/ready_to_pull.py). Runs on every deploy run, so Juniper's own pull installs it
 # on a host that never had it. Never fails the run. Kill switch: ORION_POST_PULL_PERMISSION_HOOK=0.
 sync_permission_hook() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
@@ -822,7 +823,7 @@ sync_permission_hook() {
         line="failed reason=helper_missing"
     elif [ ! -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" ]; then
         line="skipped reason=no_claude_on_this_host"
-    elif python3 "$inst" --check </dev/null >/dev/null 2>&1; then
+    elif python3 "$inst" --check-all </dev/null >/dev/null 2>&1; then
         line="ok"
     elif out=$(python3 "$inst" </dev/null 2>&1); then
         line="installed"
@@ -831,6 +832,20 @@ sync_permission_hook() {
     fi
     echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
     rebuild_log "PERMISSION_HOOK $line"
+    case "$line" in failed*) PERMISSION_HOOK_BAD="$line" ;; esac
+    # The same in the folder Orion can read: are both hooks registered and current now? (their second review of PR #5969)
+    out=$(python3 "$inst" --check-all </dev/null 2>&1 | tail -n 1 | tr -d '"')
+    { mkdir -p "$REPO_ROOT/logs" && printf '%s READY_TO_PULL event=deploy_hooks head="%s" permission_hook="%s" check_all="%s"\n' \
+        "$(date -u +%FT%TZ)" "$(printf '%s' "$ORION_DEPLOY_PINNED_HEAD" | cut -c1-12)" "$(printf '%s' "$line" | tr -d '"')" "$out" >>"$REPO_ROOT/logs/orion-ready-to-pull.log"; } 2>/dev/null ||
+        echo "rebuild_services_from_git_diff.sh: WARNING: $REPO_ROOT/logs/orion-ready-to-pull.log could not be written, so Orion cannot see whether the hooks are in place" >&2
+}
+
+# Said last, where it is read. It does not fail the run: the services are deployed, and a missing ready-to-pull file
+# refuses gh pr ready by itself (Orion's review of PR #5969, question 8).
+PERMISSION_HOOK_BAD=""
+warn_permission_hook() {
+    [ -n "$PERMISSION_HOOK_BAD" ] || return 0
+    echo "rebuild_services_from_git_diff.sh: WARNING: the deploy is done, but a Claude hook is not in place: $PERMISSION_HOOK_BAD" >&2
 }
 
 sync_fcc_sandbox() {
@@ -899,6 +914,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     export_consult_source
     sync_fcc_sandbox ok
     report_readonly_grants
+    warn_permission_hook
     exit 0
 fi
 
@@ -1420,6 +1436,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     # that run's success refreshes the sandbox.
     sync_fcc_sandbox rebuild_failures
     report_readonly_grants
+    warn_permission_hook
     explain_failures >&2 || true
     exit 1
 fi
@@ -1433,4 +1450,5 @@ record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok
 report_readonly_grants
+warn_permission_hook
 exit 0

@@ -1,14 +1,16 @@
 (function (global) {
   // "Orion's wants" card (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md).
-  // One card per want from GET /api/wants (scripts/wants_routes.py): Orion's words now, active or
-  // dropped, every change with Orion's reason, and where it was said (the chat message and Orion's
+  // One card per want from GET /api/wants (scripts/wants_routes.py): Orion's words now, held, active, met or
+  // dropped, what a held want is about and its story, every change with Orion's reason, and where it was said (the chat message and Orion's
   // reply, or the run that said it). Read-only: Orion writes and changes wants with `dig want`.
   //
   // Everything is rendered with textContent, never innerHTML: the words come from the database.
 
   const POLL_MS = 60000;
   const QUOTE = 280;
-  const ACTION_WORDS = { spoke: "Said", changed: "Changed to", dropped: "Let go" };
+  const ACTION_WORDS = { spoke: "Said", changed: "Changed to", dropped: "Let go", held: "Held", rested: "Put back",
+                         waiting: "Waiting", trying: "Trying", still_open: "Still open", met: "Met" };
+  const STORY_SHOWN = 12;
 
   function el(doc, tag, cls, text) {
     const node = doc.createElement(tag);
@@ -46,12 +48,18 @@
     // The server counts active wants over all of them; the list holds only the newest shown_cap.
     const shownActive = wants.filter(function (w) { return w.status === "active"; }).length;
     const active = typeof body.active === "number" ? body.active : shownActive;
-    const letGo = wants.length - shownActive;
+    const met = wants.filter(function (w) { return w.status === "met"; }).length;
+    const letGo = wants.length - shownActive - met;
+    const held = typeof body.held === "number" ? body.held : wants.filter(function (w) { return !!w.held; }).length;
     const capped = body.shown_cap && wants.length >= body.shown_cap ? " (newest " + body.shown_cap + " shown)" : "";
     // raced: wants with more than one head. Each is counted once, by the head its card shows, and its card says so.
     const raced = typeof body.raced === "number" ? body.raced : 0;
-    return active + (active === 1 ? " want" : " wants") + " held" +
+    const lost = ((body && body.notes) || []).filter(function (n) { return /^want_(touches|marks|offers|acts)_unavailable$/.test(n); });
+    return active + " active" + (active === 1 ? " want" : " wants") + ", " + held + " held now" +
+      (met > 0 ? ", " + met + " met" + (capped ? " among those shown" : "") : "") +
       (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped +
+      (lost.length ? " Not read: " + lost.map(function (n) { return n.replace(/^want_|_unavailable$/g, ""); }).join(", ") +
+        ", so a story may be missing them." : "") +
       (raced > 0 ? " " + raced + (raced === 1 ? " want has" : " wants have") + " more than one head (raced); its card says which." : "");
   }
 
@@ -73,6 +81,23 @@
     return when(e.at) + " · " + verb + ": “" + clip(e.words, 160) + "” — because " + clip(e.because, 160);
   }
 
+  // What a held want is about, what it waits for, and how long nothing has reached it.
+  function heldLines(w) {
+    const h = w.held;
+    const t = w.trying;
+    const trying = t ? ["Trying since " + when(t.since) + ". Orion expected: “" + clip(t.expected, QUOTE) + "”"] : [];
+    if (!h) return trying;
+    const about = (h.about || []).length ? "About: " + h.about.join(", ") : "About nothing on record. " + String(h.note || "");
+    const lines = ["Held since " + when(h.since) + ". " + about];
+    if (h.waits_for) lines.push("Waiting for: " + h.waits_for);
+    if ((h.about || []).length) lines.push(w.last_moved_at ? "Quiet since " + when(w.last_moved_at) : "Nothing has touched it yet");
+    return lines.concat(trying);
+  }
+
+  function storyLine(x) {
+    return when(x.at) + " · " + String(x.what || "") + ": " + clip(x.text, QUOTE);
+  }
+
   function renderWant(doc, w) {
     const active = w.status === "active";
     const card = el(doc, "div", "rounded-lg border border-gray-700 bg-gray-800/60 p-3 space-y-2" + (active ? "" : " opacity-60"));
@@ -80,13 +105,13 @@
     const head = el(doc, "div", "flex items-start justify-between gap-2");
     head.appendChild(el(doc, "div", "text-sm font-semibold text-gray-100", "“" + String(w.words || "") + "”"));
     head.appendChild(el(doc, "span", "text-[11px] " + (active ? "text-emerald-300" : "text-gray-400"),
-                        active ? "Wanted" : "Let go"));
+                        w.held ? "Held" : active ? "Wanted" : w.status === "met" ? "Met, Orion says" : "Let go"));
     card.appendChild(head);
     const others = w.other_heads || [];
     if (others.length) {
       const split = el(doc, "div", "text-[11px] text-amber-300",
         "This want has " + (others.length + 1) + " heads: two turns changed it at once. Shown: " +
-        (w.status === "dropped" ? "the drop" : "the one stored last") + ". Other: " +
+        (w.status === "dropped" ? "the drop" : w.status === "met" ? "the met one" : "the one stored last") + ". Other: " +
         others.map(function (e) { return (ACTION_WORDS[e.action] || e.action) + " “" + clip(e.words, 160) + "”"; }).join("; ") +
         ". Orion settles it with: dig want change " + String(w.want_id || "") + " (or drop), one version that ends all heads.");
       split.setAttribute("data-want-heads", String(others.length + 1));
@@ -97,8 +122,26 @@
     where.setAttribute("data-want-origin", "1");
     originLines(w.origin).forEach(function (line) { if (line) where.appendChild(el(doc, "div", "", line)); });
     card.appendChild(where);
+    const held = heldLines(w);
+    if (held.length) {
+      const box = el(doc, "div", "text-[11px] text-sky-300 space-y-0.5");
+      box.setAttribute("data-want-held", "1");
+      held.forEach(function (line) { box.appendChild(el(doc, "div", "", line)); });
+      card.appendChild(box);
+    }
+    const story = w.story || [];
     const hist = w.history || [];
-    if (hist.length > 1) {
+    if (story.length) {
+      // The story holds the history too, with what touched the want and what was tried.
+      const list = el(doc, "ul", "text-[11px] text-gray-400 space-y-0.5");
+      list.setAttribute("data-want-story", "1");
+      const cut = story.length > STORY_SHOWN;
+      (cut ? [story[0]].concat(story.slice(-(STORY_SHOWN - 1))) : story).forEach(function (x, i) {
+        if (cut && i === 1) list.appendChild(el(doc, "li", "", "(" + (story.length - STORY_SHOWN) + " earlier lines left out)"));
+        list.appendChild(el(doc, "li", "", storyLine(x)));
+      });
+      card.appendChild(list);
+    } else if (hist.length > 1) {
       const list = el(doc, "ul", "text-[11px] text-gray-400 space-y-0.5");
       list.setAttribute("data-want-history", "1");
       hist.forEach(function (e) { list.appendChild(el(doc, "li", "", historyLine(e))); });
@@ -133,7 +176,7 @@
   }
 
   const api = { clip: clip, when: when, statusLine: statusLine, originLines: originLines,
-                historyLine: historyLine, renderWant: renderWant, mount: mount };
+                historyLine: historyLine, heldLines: heldLines, storyLine: storyLine, renderWant: renderWant, mount: mount };
   global.OrionWants = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

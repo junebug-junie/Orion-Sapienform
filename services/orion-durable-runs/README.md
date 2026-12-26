@@ -27,9 +27,21 @@ Hub tick (scheduling, material, worldview, prompt)
 
 - A thread is unfinished when the compiled graph's state snapshot still has a
   `next` node, or a step whose results are saved while the checkpoint after it is not
-  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
-  every such thread with `None` input; LangGraph continues from the next node with
-  every earlier node's result intact.
+  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again.
+  Unadmitted unfinished ids live in `durable_runner_open_runs` (`terminal IS NULL`).
+  GPU-booked unfinished ids live in `durable_admission_runs`. On boot and every
+  `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner opens those ids only and re-invokes
+  each with `None` input; LangGraph continues from the next node with every earlier
+  node's result intact. Boot does not list `public.checkpoints` (issue #5903).
+  Boot refuses to start when that table is missing or its login cannot write it, and logs
+  `durable_runs_open_run_list store=PostgresOpenRunStore`.
+- One driver per run id in the process: a start and a pickup both claim the id first (`DurableRunner._claimed`),
+  so a request that lands while boot resumes the same run does not drive it a second time.
+- A run whose saved state cannot be read, or that cannot be put on the list, is refused: nothing runs, and a
+  `failed` state event says `run_state_not_read` or `open_run_not_recorded`. A finished run whose row cannot be marked stays listed (`durable_run_end_not_recorded`);
+  the next sweep reads the end from its checkpoint and marks it, without running a step or reporting it again.
+- A listed run that was killed before its first save has no brief to run from: one `abandoned` event with
+  `never_saved`, and the row ends. Asking for the same id again lists it again.
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC
   subprocess. A restart mid-turn re-issues the turn (same `run_id`, `attempt+1`).
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
@@ -48,22 +60,20 @@ checkpoint (`alist(None)`): the listing read 53.8k checkpoints in
 hashes every blob the thread ever wrote (5,321 rows to return 10). While it ran, temporal_self's
 own checkpoint read waited on that lock.
 
-Since issue #5219 the sweep (every `DURABLE_RUNS_RESUME_SWEEP_SEC`) lists only each thread's newest
-checkpoint id in SQL, and reads a checkpoint only when that id moved since the last sweep. The full listing
-froze the whole service for about 19 s each time.
+Since issue #5219 the sweep stopped listing every checkpoint of every thread. Since issue #5903 it does
+not list checkpoint threads at all: it reads `durable_runner_open_runs` where `terminal IS NULL` and
+opens those run ids. GPU-booked unfinished work is `durable_admission_runs`, not this list.
 
-After a deploy, read two `durable_run_sweep_window` lines: `took_s` (90 to 144 before issue #5219), `list_ms` (the
-id query on the live table), `threads`, and `moved` (checkpoints read). `moved` stays above 0 while `temporal_self`
-writes; at 0 for an hour the sweep's memory is wrong. To see the query's plan, run `EXPLAIN (ANALYZE, BUFFERS)` on
-`NEWEST_CHECKPOINTS_SQL` as a role that may read `checkpoints` (`orion_durable_runs`; `orion_readonly` may not).
-`GET /runs/unfinished` lists only what this sweep drives, not admitted runs, and answers 503 when it cannot say.
+After a deploy, read two `durable_run_sweep_window` lines: `took_s`, `list_ms` (the open-run list query),
+`listed`, and `unfinished`. The number of kept checkpoint threads is not on that line any more: read `threads=` on the
+hourly `checkpoint_prune` line, or `checkpoint_prune.last.totals.threads` on `/health`. No alarm watches it: the sweep no longer reads those threads, so growth costs disk and the prune pass, not boot. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
+and answers 503 when it cannot say.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its
 pending writes, and the blob each channel's newest version points at. It deletes older checkpoints,
 their writes, and superseded channel versions. Nothing at or above the newest is touched, so a
 writer racing it is safe. Durable-runs never reads history (no `aget_state_history`).
-The sweep reads by `checkpoint_id`, but only the newest id it has just listed; if that row is gone, the
-thread moved and the next sweep reads its new one.
+Resume opens a checkpoint by run id. It does not list newest ids across `public.checkpoints`.
 
 - In-service: `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE` = `off` | `dry_run` (shipped) | `apply`, every
   `DURABLE_RUNS_CHECKPOINT_PRUNE_INTERVAL_SEC` (3600), first pass 5 min after boot, on its own
@@ -72,8 +82,9 @@ thread moved and the next sweep reads its new one.
 - By hand: `docker exec orion-athena-durable-runs python /app/scripts/prune_checkpoints.py`
   (dry run; `--apply` deletes; `--thread-prefix temporal_self:` limits it; `--json`).
 - Only the `public` checkpoint tables (durable-runs). The GPU pool's `gpu_pool` schema is not covered.
-- It never deletes whole threads: a finished run keeps one checkpoint, so the sweep still grows with
-  the number of threads (follow-up: drop terminal threads older than `DURABLE_RUNS_MAX_AGE_HOURS`).
+- It never deletes whole threads: a finished run keeps one checkpoint. The resume sweep no longer
+  grows with that count, because it reads the open-run list. Dropping finished threads still needs
+  a separate yes.
 - Repo-wide readers of older history: `orion/memory/referents/backfill.py` (now falls back to the
   newest checkpoint's `answer_text`). A `DeltaChannel` (`add_messages`) in any durable-runs graph
   would be truncated; `tests/test_checkpoint_prune.py` fails if one appears.
@@ -202,7 +213,7 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
 - **Nothing live reads these tables.** The daily old-vs-new report (orion-memory-consolidation) does.
 - **Env:** `MEMORY_EPISODE_WRITER_ENABLED` (kill switch), `CHANNEL_MEMORY_EPISODE_CLOSED`,
   `MEMORY_EPISODE_DISTILL_ROUTE`, `MEMORY_EPISODE_DISTILL_TIMEOUT_SEC` (<= 900), `MEMORY_EPISODE_DISTILL_MAX_TOKENS` (8192; an answer cut
-  there fails as `distill_truncated_at_max_tokens`, not as invalid JSON),
+  there fails as `distill_truncated_at_max_tokens`, or `answer_cut_at_max_tokens` when the gateway refuses it, not as invalid JSON),
   `MEMORY_EPISODE_DISTILL_DEADLINE_HOURS` (< 24), `CHANNEL_LLM_INTAKE`.
 - **Deploy order:** apply `manual_migration_episode_memory_v1.sql`; deploy orion-sql-writer (parses
   `DurableRunStateV1` with the new workflow), orion-llm-gateway and orion-gpu-pool (they read the new
@@ -838,7 +849,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
   `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
   never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
-  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]` or `[rb:]` (`cited`: a passing mention counts, the threads list does not). `cited: 0` does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]`, `[rb:]` or `#number` (`cited`: mentioned at least once, which is not the same as told; the threads list does not count, and neither does "PR 5914" without the `#`). `cited` below `shown`, zero or not, does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --
@@ -1181,7 +1192,7 @@ Orion's running situation, per the spec `docs/superpowers/specs/2026-10-07-situa
   - **`waiting_on`:** open follow-ups.
   - **Priming:** memories that share a cue referent, ranked by strength decayed over their half-life.
 - **Output:** on a changed revision, Redis `orion:situation:latest` and bus `orion:situation:state` (`SituationStateV1`). A step that changed the situation, or failed to prime, also writes one `DurableRunStateV1` row (workflow `situation.update`). Quiet steps write nothing. Nothing reads the state until step 3.
-- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`, so the resume sweep (which walks every checkpoint) stays bounded. The sweep skips these threads (`SELF_DRIVEN_WORKFLOWS` in `app/runner.py`).
+- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`. The resume sweep reads `durable_runner_open_runs`, so situation threads are not discovered by walking checkpoints.
 - **Health:** `/health` -> `situation: {steps, revision, queued, last_error}`.
 - **Kill switch:** `SITUATION_GRAPH_ENABLED=false`.
 
@@ -1543,6 +1554,7 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `want` | `orion_want_event` | a want's later events -> about -> its one node (its first event); a held want -> about -> each thing it is about |
 | `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
@@ -2000,6 +2012,36 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   its `retro_sitting` row in counts only: "a game sitting: Juniper played <title> for N min, ended <time>".
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
+
+### The life of a want: touches and offers (2026-12-24)
+
+Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/want_life.py`, every 5 minutes; rules:
+`orion/wants/offers.py`; the story and which wants are held: `orion/wants/story.py`. Code never holds a want: Orion does, with
+`dig want hold`.
+
+1. **A touch** is one stored record that points at an anchor of a held want by an exact id, and began after the want was held. It is
+   one `orion_want_touch` row. Read: conversations and dreams with a memory of the anchor (one per episode, by when it was lived;
+   never the one the want was said in), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
+   unknown stayed, for `person:unknown` (kind `camera`; the extra head must be in three windows in a row of `vision_scene_inventory`;
+   sessions starting within an hour are one visit), a link Orion drew by hand (kind `link`, from a mark that names a want and a record), cites of the want, and closed acts whose
+   `goal_ref` is `want:<id>`. Kinds Prime is not shown (`SHADOW_NOW_EXCLUDED_KINDS`, `HELD_FROM_READERS`) are left out.
+2. **An offer** goes to the market as `want.touched` when something new touched the want, or its plan came due: the next touch, Juniper's
+   next stored chat turn after the plan's own turn, or a time. At most one per want in 24 hours. While a want has a plan, it waits for
+   that plan. A deferred bid is made again on the next pass; an `orion_want_offer` row means it was funded.
+   If the decision was then lost before `want_ledger`, the same offer is bid again with its first window (`since_boot.bid_again`).
+3. **What Orion made never starts an offer:** any cite, an act for the want, a dream, a link, a diary row of their own making
+   (`OUTSIDE_KINDS` in `orion/wants/offers.py` names the rest). Prime answers each offer with such things, so they would bring the
+   same want back every day. They are touches, in the story, and read with the next offer.
+4. **Prime's list** shows each open offer as one line after the ordinary events and the attention winner. The line goes once Orion
+   answers on the want itself (tries, still open, rests, drops, met, holds again, or plans).
+
+`GET /wants/{want_id}/story`: the want's rows in time order (404 for no such want). `unread` names a table that could not be read.
+
+Is it dead, or is it quiet? `GET /health` -> `want_life`. `state=waiting_for_tables`: the migration
+(`manual_migration_orion_want_life_v1.sql`) or its grants are missing. `last.held=0`: Orion holds none. `last.nothing_can_touch`: held
+wants with nothing to match, whose silence means nothing. `errors` counts by type; logs and health never hold a want's words.
+`marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
+Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
 
@@ -2620,6 +2662,12 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Which memories a reply used (living memory, build 1)
+
+`app/living_memory_loop.py`, every 5 minutes: takes up to 4 of Juniper's answered chats that are at least 10 minutes old and unread, and asks a local model (verb `memory_use_reading_v1`, route `memory_distill`, gpu1) which of the memories that turn was offered the reply used. Up to 4 decoys (memories this talk never showed) are mixed in, so false claims are counted on every reading. The reading goes out on `orion:memory:use_reading`; orion-sql-writer checks it against the stored list and reply, then writes `memory_use_reading` and `memory_mark`. At most 60 model calls in 24 hours, whatever they end in. It asks nothing while a turn runs. A failed call (no seat, heat, a timeout) ends the look; that reply is asked about again later, with longer waits. An answer of the wrong shape three times is stored as `unreadable`. A reading that is not in the table an hour later is sent again without a new call. After 12 tries of any kind a reply is given up until the next restart and named in `/health` as `given_up`.
+
+After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28) of chats, oldest first. State: `/health` → `living_memory`. Figures: `python -m orion.living_memory.report`. Off: `LIVING_MEMORY_READINGS_ENABLED=false` and restart.
 
 ## Understanding shadow (Step 1a)
 

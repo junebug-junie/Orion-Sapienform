@@ -382,6 +382,7 @@ services:
     - public.memory_page_review
     - public.memory_page_veto
     - public.memory_supersede_eval_run
+    - public.memory_use_reading
     - public.metacog_trigger
     - public.mind_expectation
     - public.mind_expectation_result
@@ -397,6 +398,7 @@ services:
     - public.orion_project
     - public.orion_project_step
     - public.orion_want_event
+    - public.orion_want_touch_mark
     - public.person
     - public.person_fact
     - public.physiology_state
@@ -408,6 +410,7 @@ services:
     - public.prediction_joint_surprise
     - public.prediction_reachable_forecast
     - public.prediction_turn_self_bet
+    - public.recall_telemetry
     - public.retro_play_sessions
     - public.retro_sitting
     - public.retro_watch_look
@@ -499,6 +502,9 @@ services:
     - name: public.durable_resource_events
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/durable_runs/registry_store.py
+    - name: public.durable_runner_open_runs
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/durable_runs/open_run_store.py
     - name: public.episode_distill_run
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py
@@ -567,6 +573,14 @@ services:
     - name: public.integration_measure
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/integration_measure_store.py
+    - name: public.orion_want_offer
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_want_touch
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
@@ -1121,6 +1135,9 @@ services:
     - public.orion_metacog
     - public.orion_turn_step
     - public.orion_want_event
+    - public.orion_want_offer
+    - public.orion_want_touch
+    - public.orion_want_touch_mark
     - public.person_link
     - public.personality_choice
     - public.prediction_effect_estimate
@@ -1857,6 +1874,9 @@ services:
     - public.memory_crystallization_links
     - public.memory_crystallization_sources
     - public.memory_crystallizations
+    - public.memory_hold_event
+    - public.memory_mark
+    - public.memory_use_reading
     - public.person
     - public.person_fact
     - public.referent_alias
@@ -1906,6 +1926,7 @@ services:
     - public.experience_use
     - public.hardware_watch_incident
     - public.reading_durable_turn
+    - public.recall_telemetry
     - public.retro_line
     - public.retro_play_sessions
     - public.reverie_visual_chain
@@ -1918,6 +1939,18 @@ services:
     - public.vision_presence_transition
     - public.world_pulse_read_seed
     tables:
+    - name: public.memory_hold_event
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
+    - name: public.memory_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
+    - name: public.memory_use_reading
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
     - name: public.embodied_action
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/embodied_body.py
@@ -2265,6 +2298,10 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/orion_want.py
       primary_basis: only writer
+    - name: public.orion_want_touch_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_want.py
+      primary_basis: migration REQUIRED-BY
     - name: public.person_link
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/person_record.py

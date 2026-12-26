@@ -49,6 +49,7 @@ hunter: Hunter | None = None
 heartbeat: HeartbeatOnly | None = None
 _stop = asyncio.Event()
 _sweep_task: asyncio.Task[None] | None = None
+_resume_boot_task: asyncio.Task[None] | None = None
 _checkpointer_cm: Any = None
 # Run claims' own pool (session advisory locks held for a whole drive): see _open_claim_lock_pool.
 _claim_lock_pool: Any = None
@@ -67,6 +68,8 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
+living_memory: Any = None
+_living_memory_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
@@ -98,6 +101,8 @@ cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT
 _cooling_act_task: asyncio.Task | None = None
 attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while ATTENTION_WIN_OFFERS_ENABLED
 _attention_wins_task: asyncio.Task | None = None
+want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orion holds, and their offers to Prime
+_want_life_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -333,6 +338,16 @@ def _sweep_saver(saver: Any) -> Any:
     if conn is None:
         return None
     return type(saver)(conn, serde=saver.serde)
+
+
+def _build_runner(saver: Any):
+    """The live runner. Its open-run list is always the Postgres one, on the checkpointer's pool: the in-memory list is
+    for tests, and here it would forget every unfinished run at a restart without saying so."""
+    from app.runner import DurableRunner
+    from orion.durable_runs.open_run_store import PostgresOpenRunStore
+
+    return DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                         pool_stats=_checkpoint_pool_stats, open_runs=PostgresOpenRunStore(_checkpointer_cm))
 
 
 def _build_situation(saver: Any):
@@ -878,11 +893,13 @@ def _build_personality():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
+    global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
+    global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
+    global want_life, _want_life_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -908,8 +925,11 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
-                               pool_stats=_checkpoint_pool_stats)
+        runner = _build_runner(saver)
+        # Refuse to start, before any run is driven, when the unadmitted open-run list is missing or this login cannot
+        # write it. Never fall back to a checkpoint walk.
+        await runner._open_runs.ensure_ready()
+        logger.info("durable_runs_open_run_list store=%s", type(runner._open_runs).__name__)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -920,13 +940,21 @@ async def lifespan(app: FastAPI):
             await admission.store.list_pending(limit=1)
             await admission.store.pending_outbox(limit=1)
             commissions = admission.commissions()
+            # GPU-booked unfinished work is durable_admission_runs.terminal IS NULL.
+            # Start reconcile now so a restart does not wait on the rest of lifespan.
+            _stop.clear()
+            _admission_task = asyncio.create_task(admission.run(_stop))
+        else:
+            _stop.clear()
         if _settings.resume_on_boot:
-            try:
-                counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
-            except Exception:  # noqa: BLE001
-                logger.exception("durable_runs_resume_on_boot_failed")
-        _stop.clear()
+            async def _resume_on_boot() -> None:
+                try:
+                    counts = await runner.resume_unfinished()
+                    logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
+                except Exception:  # noqa: BLE001
+                    logger.exception("durable_runs_resume_on_boot_failed")
+
+            _resume_boot_task = asyncio.create_task(_resume_on_boot(), name="durable-runs-resume-on-boot")
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
         # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
         # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
@@ -1047,6 +1075,13 @@ async def lifespan(app: FastAPI):
                         test_id=test_id, expects=expects, is_open=is_open, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
+        if _checkpointer_cm is None:
+            logger.warning("want_life_not_started reason=no_db")
+        else:
+            from app.want_life import WantLifeLoop
+
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled)
+            _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1076,7 +1111,6 @@ async def lifespan(app: FastAPI):
                 }
                 _core_pages_task = asyncio.create_task(run_folders_forever(list(core_pages.values()), _stop))
         if admission is not None:
-            _admission_task = asyncio.create_task(admission.run(_stop))
             if _settings.memory_episode_writer_enabled:
                 from app.episode_distill_reconcile import run_reconcile_loop
 
@@ -1114,6 +1148,13 @@ async def lifespan(app: FastAPI):
                     ask=lambda payload: runner._cortex_orch_rpc(payload, timeout_sec=60.0, label="integration_measure",
                                                                 reply_name="integration-measure"))
                 _integration_clock_task = asyncio.create_task(integration_clock.run_forever(_stop))
+            if _settings.living_memory_readings_enabled:
+                # Living memory, build 1: which memories did each finished chat reply use.
+                from app.living_memory_loop import LivingMemoryReader, publisher
+
+                living_memory = LivingMemoryReader(pool=admission.pool, ask=runner.verb_payload, publish=publisher(runner._publish),
+                                                   lookback_days=_settings.living_memory_lookback_days)
+                _living_memory_task = asyncio.create_task(living_memory.run_forever(_stop), name="living-memory")
             if _settings.understanding_shadow_enabled:
                 from app.understanding_shadow import UnderstandingShadow, hub_notifier
 
@@ -1292,6 +1333,10 @@ async def lifespan(app: FastAPI):
     finally:
         stall_task.cancel()
         _stop.set()
+        if _resume_boot_task is not None:
+            _resume_boot_task.cancel()
+            await asyncio.gather(_resume_boot_task, return_exceptions=True)
+            _resume_boot_task = None
         if _sweep_task is not None:
             _sweep_task.cancel()
         if checkpoint_prune is not None:
@@ -1308,6 +1353,8 @@ async def lifespan(app: FastAPI):
             _dream_day_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
+        if _living_memory_task is not None:
+            _living_memory_task.cancel()
         if understanding is not None:
             await understanding.close()
             understanding = None
@@ -1335,6 +1382,9 @@ async def lifespan(app: FastAPI):
             _cooling_act_task.cancel()
         if _attention_wins_task is not None:
             _attention_wins_task.cancel()
+        if _want_life_task is not None:
+            _want_life_task.cancel()
+            await asyncio.gather(_want_life_task, return_exceptions=True)
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1415,6 +1465,8 @@ async def health() -> dict[str, Any]:
         "cooling_act": cooling_act.health() if cooling_act is not None else None,
         # Blind: wins seen today and errors by type only (app/attention_win_offers.py).
         "attention_wins": attention_wins.health() if attention_wins is not None else None,
+        # The life of a want: held wants, touches and offers, in counts only (app/want_life.py).
+        "want_life": want_life.health() if want_life is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -1425,6 +1477,7 @@ async def health() -> dict[str, Any]:
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
+        "living_memory": living_memory.health() if living_memory is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,
@@ -2465,6 +2518,23 @@ async def act_by_id(act_id: str):
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
 
 
+@app.get("/wants/{want_id}/story")
+async def want_story(want_id: str, limit: int = 6000):
+    """What happened to one of Orion's wants, oldest first, folded from its rows (orion/wants/story.py), or 404. Read-only and never
+    written by a model. ``unread`` names a table that could not be read, so a missing part is not taken for "nothing happened"."""
+    from app.want_life import read_story
+    from orion.schemas.orion_want import WANT_ID_RE
+
+    if not WANT_ID_RE.fullmatch(want_id):
+        raise HTTPException(422, "a want id looks like want_ + 12 hex characters")
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    story = await read_story(_checkpointer_cm, want_id, limit=max(200, min(int(limit), 40_000)))
+    if story is None:
+        raise HTTPException(404, f"no want {want_id}")
+    return story
+
+
 @app.get("/temporal-self/threads")
 async def temporal_self_threads():
     """Open threads: concern loops raised in conversation with no verdict yet (from the frame)."""
@@ -2662,8 +2732,8 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
-# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
-# takes longer; what it has read is kept, so asking again gets further.
+# Longest a caller waits for GET /runs/unfinished. The open-run list is short; a wait this long means the
+# list or a listed checkpoint could not be read.
 UNFINISHED_WAIT_SEC = 10.0
 
 
@@ -2676,7 +2746,7 @@ async def unfinished() -> dict[str, Any]:
     try:
         threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
     except asyncio.TimeoutError:
-        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+        raise HTTPException(503, "still reading unfinished runs: this does not say whether anything is unfinished; "
                                  "try again") from None
     return {
         "threads": [

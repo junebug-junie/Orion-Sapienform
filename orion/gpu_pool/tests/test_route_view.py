@@ -298,6 +298,14 @@ def test_deep_profile_exposes_actual_context_and_unmeasured_cost():
     assert deep["reasoning"]["hardware_cards"] == ["hecate-gpu0", "hecate-gpu1"]
 
 
+def test_a_swapped_in_model_is_shown_with_its_own_engine():
+    from orion.gpu_pool.discovery import load_profiles
+
+    for profile, backend in (("deep.thinker.v1", "vllm"), ("tinfield-1-q4kxl-lapilli-2xv100-hecate", "lapilli")):
+        state = _state([_role("agent-deep", profile_name=profile, model_file="m", ctx_per_slot=262144, slots=1)])
+        assert _by_id(build_route_view(state, None, load_profiles()))["deep.thinker.v1"]["backend"] == backend
+
+
 @pytest.mark.parametrize("state", ["open", "waiting_for_normal_model"])
 def test_a_debug_lane_is_never_shown_as_a_model_orion_can_reach(state):
     pool = _state([_role("agent", model_file="Tinfield.basalt", ctx_per_slot=4096), _role("chat")])

@@ -1,9 +1,9 @@
 """Shared helpers for reading an orion-llm-gateway ChatResultPayload reply.
 
-Both `_call_llm_raw` (main.py, the council's own metacog interpretation
-calls) and `run_foveal_probe` (foveal_probe.py) RPC the identical
-CHANNEL_LLM_REQUEST / ChatResultPayload contract and need to agree on how to
-pull real text out of a reply. Originally duplicated -- foveal_probe.py used
+`_call_llm_raw` (main.py) now reads the gateway block out of a cortex result.
+`run_foveal_probe` (foveal_probe.py) still RPCs CHANNEL_LLM_REQUEST /
+ChatResultPayload. Both need to agree on how to pull real text out of a
+gateway-shaped reply. Originally duplicated -- foveal_probe.py used
 `ChatResultPayload.text` (top-level content/text only) while main.py's
 `_extract_chat_result_text` additionally fell back through
 `choices[0].message.content` and `raw.choices[...]` shapes. That divergence

@@ -74,7 +74,7 @@ Pause: still 3, and cap waits fill it, because `waiting_count` already counts ev
 
 Lapse: a wait older than 14 days still becomes `lapsed`. The lapse note and display words must not claim the slot was the reason. Use `lapsed: waited 14 days to be offered again` and `waited to be offered again, lapsed`.
 
-Order: unchanged, oldest first. See "Why oldest first" below. The focus row's `why` (`focus_why` in `services/orion-thought/app/reverie.py`) also says when the question was asked, `asked <created_at> UTC`, before the refs so the 500-character cap cannot cut it. Today the run that digs a waited question cannot see that it waited. The text comes only from `created_at`, so a fresh offer and every re-offer send the same words. That matters: Hub makes the focus id from the question and the `why`, so words that changed between tries could queue one question twice after a lost reply.
+Order: unchanged, oldest first. See "Why oldest first" below. The focus row's `why` (`focus_why` in `services/orion-thought/app/reverie.py`) also says when the question was asked, `asked <created_at> UTC`, before the refs so the 500-character cap cannot cut it. Today the run that digs a waited question cannot see that it waited. The text comes only from `created_at`, so a fresh offer and every re-offer send the same words. That matters: Hub makes the focus id from the question and the `why`, so words that changed between tries could queue one question twice after a lost reply. The deploy itself changes the words once: a question whose reply was lost just before it could be dug twice. That is a one-time, small risk.
 
 Display: Hub tab and day letter already key off `offer_status = waiting`. After this change a cap wait must not read as "kept, not sent". Today's waiting and lapse words say the focus slot, which is true for a full slot and misleading for a cap. `routed_words` in `orion/reverie/questions.py` gets waiting and lapse phrases that cover both: waiting to be offered again, and waited to be offered again, lapsed. Hub's tab fallback in `services/orion-hub/static/js/reverie-tab.js` and the test that asserts the old waiting phrase change with those words. The route note still names the real reason.
 
@@ -138,13 +138,14 @@ The answer to drift is to let the dig see the question's age, and set it aside i
 - `orion/curiosity/focus.py` (new constant `REVERIE_CAP_REFUSED`)
 - `services/orion-hub/scripts/curiosity_focus_listener.py` (build the same refusal words from the constant)
 - `services/orion-hub/tests/test_curiosity_focus.py` (pin the refusal to the constant)
-- `services/orion-thought/tests/test_reverie_questions.py` (keep the threads-off "does not route" case; add a threads-on wait case; Fake must keep `offer_status`; `test_waiting_backlog_pauses_focus_mint_with_no_model_call` must turn threads on; `test_focus_why_names_the_seed_and_refs` gains the asked time)
-- `services/orion-thought/tests/test_reverie_threads.py` (flip the threads-on cap test to wait)
+- `services/orion-thought/tests/test_reverie_questions.py` (keep the threads-off "does not route" case; add a threads-on wait case; Fake must keep `offer_status`; `test_waiting_backlog_pauses_focus_mint_with_no_model_call` and `test_waiting_backlog_still_mints_pool_kinds` must turn threads on, or the second one passes with no pause active; `test_focus_why_names_the_seed_and_refs` gains the asked time)
+- `services/orion-thought/tests/test_reverie_threads.py` (flip the threads-on cap test to wait; three assertions hold the old lapse and waiting words and change with them; its Fake must return a `waiting_count` taken from its waiting rows, lower once a row lapses)
+- `services/orion-thought/tests/test_reverie_store_pg.py` (the sweep picks rows in SQL, so only a Postgres test can prove it)
 - `services/orion-thought/README.md`
 - `orion/reverie/questions.py` (waiting and lapse words that do not claim the slot is full)
 - `services/orion-hub/static/js/reverie-tab.js` and `services/orion-hub/tests/test_reverie_routes.py`
 
-No `.env_example` change. No migration. No change to what Hub does: it still refuses a 4th reverie focus in 24 h.
+No env key change. The comments that say only a full slot waits change in `services/orion-thought/.env_example`, `settings.py` and `reverie.py`. No migration. No change to what Hub does: it still refuses a 4th reverie focus in 24 h.
 
 ## Non-goals
 
@@ -166,10 +167,10 @@ No `.env_example` change. No migration. No change to what Hub does: it still ref
 6. Unit: with 3 waiting, a new focus-bound mint pauses and makes no model call. Pool kinds still mint. The existing backlog tests stay green once their Fake has threads on.
 7. Unit: re-offer still refuses while the 24 h cap is full, then sends the oldest waiter when the cap has room.
 8. Unit: a cap wait older than 14 days lapses, and the lapse words do not say the slot.
-9. Unit: start-up sweep does not adopt old `focus cap reached` rows, or `focus count unreadable` rows.
+9. Postgres test: the start-up sweep leaves a `focus cap reached` row and a `focus count unreadable` row alone, and adopts a slot-full row (the control).
 10. Unit: the two contract tests above, one in Hub and one in thought.
 11. Unit: with threads off and 3 rows `waiting`, a focus-bound question still mints.
-12. Unit: threads back on with 3 rows older than 14 days: the first poll lapses all 3 and still mints.
+12. Unit: threads back on with 3 rows older than 14 days: the first poll lapses all 3 and still mints. The Fake's `waiting_count` must fall as rows lapse, or this check proves nothing about the order.
 13. Unit: `focus_why` gives the same words on a fresh offer and on a re-offer.
 14. Live, after deploy, `UNVERIFIED` until then: the next cap hit is `waiting`. `SELECT count(*) FROM reverie_question WHERE offer_status = 'waiting'` stays small. A later re-offer of that id either reaches `focus:` or lapses. Hub still refuses a 4th reverie focus in 24 h.
 

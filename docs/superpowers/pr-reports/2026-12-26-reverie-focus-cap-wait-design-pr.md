@@ -124,6 +124,10 @@ No restart required.
   - Fix: cite 7 cap hits on 2026-12-19 and 6 on 2026-12-21.
   - Evidence: live `reverie_question` rows read 2026-12-26.
 
+- Finding (subagent review of the amended spec): four checks named the wrong tests or could pass without proving anything, and the deploy changes the focus words once.
+  - Fix: the spec names each test and what its fake must do, moves the sweep check to Postgres, and states the one-time risk.
+  - Evidence: `test_reverie_threads.py`, `test_reverie_questions.py`, `store.py` `sweep_waiting_reverie_questions`.
+
 ### Orion's first review
 
 - Finding: an unreadable count is stored as a true cap hit.

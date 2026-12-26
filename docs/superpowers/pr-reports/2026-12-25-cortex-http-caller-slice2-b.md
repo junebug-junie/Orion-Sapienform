@@ -143,12 +143,17 @@ Not run. Live holder rows UNVERIFIED. No deploy.
 - Finding (Orion's second message): `http:openai/ai-town` missed both report maps.
   - Fix: added to both maps now.
   - Evidence: `test_holder_groups`, `test_named_http_callers_stay_visible_in_the_words`.
+- Finding (third code review): the restart list left out `orion-hub`, which serves the heat tool.
+  - Fix: added, with its order.
+  - Evidence: `services/orion-hub/scripts/power_attribution_introspect_listener.py`.
 
 ## Restart required
 
 ```bash
 # After Juniper merges. Not run in this session.
-# Rebuild orion-llm-gateway, orion-harness-governor, orion-fcc. Any order: today's gateway already stores the name.
+# Rebuild orion-hub first or together with the rest: it serves the heat tool, and its old map would show
+# http:anthropic/fcc as a group beside harness once calls are named.
+# Then orion-llm-gateway, orion-harness-governor, orion-fcc, in any order: today's gateway already stores the name.
 # orion-durable-runs only for the words "harness turns (fcc)"; until then its report prints http:anthropic/fcc.
 ```
 
@@ -159,7 +164,7 @@ Not run. Live holder rows UNVERIFIED. No deploy.
 - `fcc` is not protected, and names are self-reported. A borrowed `fcc` counts as harness load, as an unnamed call on that door already does. The raw holder stays in both stores.
 - Bare `http:anthropic` still counts as harness. In the 7 days to 2026-12-26, 4,027 of those calls carried no turn id, all on operator test routes (about 4% of the held hours). After the rebuild they are what the bare label mostly holds.
 - One more reader must be widened and deployed before AI Town sends its name: `TOWN_NPC_LEASE` in `services/orion-prediction/app/family_c.py` still matches only bare `http:openai`. Its order is in issue #4616, which is closed as parked.
-- Bare `http:openai` reads as AI Town but also holds unnamed operator calls: 788 of 3,784 calls in the 7 days to 2026-12-26. This was so before this PR.
+- Bare `http:openai` reads as AI Town but also holds other unnamed calls: 788 of 3,784 calls in the 7 days to 2026-12-26 were not on the town's route (`quick_background`), nearly all on operator routes. This was so before this PR.
 - Mitigation: keep unnamed door labels; do not invent an AI Town API key.
 
 ## PR link

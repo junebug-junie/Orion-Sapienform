@@ -24,7 +24,9 @@ This only changes coding tools. Orion's own turns are not touched.
 
 - A session that runs gh pr ready is refused while the pull request needs something that git pull will not do and that is not live. It gets each missing thing and the command that fixes it.
 - A later push that adds such a need wakes the session.
-- If merged work would still be refused, one session is woken to clear it before Juniper pulls.
+- If merged work would still be refused, one session is woken to clear it before Juniper pulls. A merged read grant for Orion that is not live counts too.
+- The check names a view or grant that Orion can still read although its pull request was closed, with the commands to take it back.
+- Orion can read what the hook did: each refusal, question, waiver and wake is one line in logs/orion-ready-to-pull.log.
 - Juniper can say yes to a read view while its pull request is still open. Her question says that the file is not merged, and names the pull request and the version of the file.
 
 ## What this does not do
@@ -33,11 +35,11 @@ This only changes coding tools. Orion's own turns are not touched.
 - It applies nothing, writes nothing to the live database, and changes no live .env.
 - It does not see a Python package that is missing from an image.
 - It does not see that a view changed when somebody applied it by hand with psql. That leaves no version row.
-- It is not proven inside a real Claude Code session yet. The hook runs in tests with the same input that Claude Code sends.
+- It does not stop somebody who works around it on purpose, for example with a script file that calls gh.
 
 ## Summary
 
-- New read-only checker: scripts/check_ready_to_pull.py. It builds a temporary checkout of the pull request merged into the newest main, and asks that tree's own planner and deploy gates against the live database and the live .env files.
+- New read-only checker: scripts/check_ready_to_pull.py. It builds a temporary checkout of the pull request merged into the newest main. The planner and the deploy gates come from main and judge that tree. The pull request's own code is never run. The database session is read-only, and only the .env files of the planned services are linked in.
 - New hook: scripts/hooks/ready_to_pull.py. It refuses gh pr ready, follows a push and a merge, and speaks once at Stop and once at session start.
 - scripts/apply_orion_readonly_grant.py takes a file from an open pull request, only with --ask-juniper --pr N.
 - The installer of the permission hook registers the new hook in the user settings. A deploy run calls it.
@@ -74,7 +76,7 @@ Coding tools only: hooks, the deploy scripts' installer step, and the read-grant
 
 ## Env/config changes
 
-- No service env key. Hook switches, read from the shell only: ORION_READY_TO_PULL_HOOK=0 turns it off. ORION_ALLOW_PR_BLOCKS_PULL=1 waives one command (Juniper's call, logged). ORION_READY_POLL_S and ORION_READY_WATCH_S are for tests.
+- No service env key. Hook switches, read from the shell only: ORION_READY_TO_PULL_HOOK=0 turns it off. ORION_ALLOW_PR_BLOCKS_PULL=1 in front of one command asks Juniper, with the blockers listed. It approves nothing by itself. ORION_READY_POLL_S, ORION_READY_WATCH_S and ORION_READY_CLOSED_TURNS are for tests.
 - .env_example updated: not needed.
 - skipped keys requiring operator action: none.
 
@@ -84,13 +86,13 @@ Nothing. The next git pull runs the new deploy script, and that run installs the
 
 Two things to know:
 
-- UNVERIFIED: whether a session that is already open picks up the new user settings without a restart.
+- UNVERIFIED: whether a session that is already open picks up the new user settings without a restart. New sessions do.
 - --ask-juniper --pr N works once this is pulled. Until then the installed permission hook has the old words, and the script refuses.
 
 ## Tests run
 
 ```text
-tests/scripts/test_ready_to_pull.py                               46 passed
+tests/scripts/test_ready_to_pull.py                               64 passed
 tests/test_apply_orion_readonly_grant.py                          20 passed
 tests/test_post_pull_apply_migrations_postgres.py                 35 passed
 tests/scripts/test_deploy_permission_gate.py                     195 passed
@@ -99,7 +101,13 @@ session threads, gh shim, wiki, personal terms, blind registry,
 read-only blind, session-start grants, CI shape, clean checkout  302 passed
 ```
 
-Each important behaviour was removed on purpose, one at a time (23 changes in copies of the tree). A test failed for every one. The same copy passes unchanged.
+Each important behaviour was removed on purpose, one at a time (46 changes in copies of the tree, over three rounds). In the end a test failed for every one.
+
+In a real Claude Code session (2.1.358, auto mode, an extra settings file, the live settings untouched, a stand-in gh and a pull request number that does not exist):
+
+- gh pr ready was refused with the hook's words.
+- The background wait woke the session with the hook's words.
+- The waiver showed the yes/no question. It was declined, and nothing ran.
 
 The replay of 2026-12-25 before 21:29Z uses the real list of rights and the real SQL files, with stand-in tables: it names orion-hub (two views) and orion-body-roam (login and password).
 
@@ -113,6 +121,9 @@ PR #5949                            READY, 0 services, 8.5 s
 PR #5950 at 3147bed59385            READY, 21 services; 2 migrations and 12 grants left to the pull, 30.6 s
 PR #5908 before its merge           BLOCKED: the pull refuses manual_migration_orion_want_life_v1.sql, 33.3 s
 main 8a6d3a67536c after its merge   BLOCKED by the same file, 18 services planned, 37.7 s
+after the first Orion review:
+main f2eeb0bde4ac                   BLOCKED by the same file, and by the want-of-life read grant that is merged and not live; 26 services, 46.9 s
+PR #5950 at a4c76ba67250            ADDS NO BLOCKER, but main has one; the live curiosity_question_ask is its version 0980c267d8d3
 ```
 
 ## Docker/build/smoke checks
@@ -156,7 +167,30 @@ The code review ran in a subagent, by hand because it had no review skill. It fo
 - Finding: the installer could remove a person's own hook that calls the checker.
   - Fix: it matches the hook's path.
 
-Also found while building: the check runs the branch's own code, so it refuses a pull request from a fork. Juniper can waive that for one command.
+Also: a pull request from a fork is refused, because a stranger's files are not read next to the live settings. Juniper can waive that for one command.
+
+A second review looked at the changes after Orion's first review, also by hand. It found 10 things, all fixed. The three that mattered:
+
+- Finding: main's planner read main's own rebuild map, so a pull request that changed the map could pass wrongly.
+  - Fix: the map is read from the pull request's tree.
+  - Evidence: test_main_judges_the_files_of_the_pull_request_and_not_its_own.
+- Finding: the advice for taking a grant back could remove a read that main grants, and never cleared.
+  - Fix: it compares column by column with what main's files open.
+  - Evidence: test_what_main_opens_is_never_called_left_open. It runs the advice and looks again.
+- Finding: a waiver could be logged although nobody was asked.
+  - Fix: the log needs the question about that very call.
+  - Evidence: test_a_command_that_ran_without_the_question_is_not_a_waiver.
+
+## Orion's first review
+
+1. Orion could not read which read grants were applied, although the wiki said so. The wiki is corrected. The grant file is on main and waits: scripts/sql/2026-12-24_grant_orion_readonly_read_grant_applied.sql (issue #5870).
+2. Nothing named a live view whose pull request was closed. The check does now, and tells the session that owned it.
+3. "Could not check" and "blocked" are different words now, and each is one line where Orion can read it.
+4. The waiver was a variable that any session could set. Now it is a question to Juniper.
+5. The check ran the branch's code next to the live settings. It runs main's now.
+6. Zero services says NOTHING TO DEPLOY. A migration that the pull refuses now counts without any service, too.
+7. The version check runs in CI on the real table, made from its migration.
+8. A missing hook file refuses gh pr ready, and the deploy run ends with a warning. The gate always looks again, whatever is saved.
 
 ## Dropped from the first plan
 
@@ -176,7 +210,7 @@ No restart required.
 - Mitigation: only through Juniper's own prompt, only the pushed copy on an open pull request in this repo, and every earlier refusal still holds. The standing yes still needs the file on main.
 
 - Severity: low
-- Concern: gh pr ready takes longer. One run took 2 to 38 seconds here. A blocked pull request needs a second, smaller run on main. The refusal also holds for unattended runs.
+- Concern: gh pr ready takes longer: about 30 to 75 seconds here for a pull request with many services. Past 235 seconds the answer is "could not check". The refusal also holds for unattended runs.
 - Mitigation: a refusal is not an act, and it says what to do.
 
 - Severity: low

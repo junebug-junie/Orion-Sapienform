@@ -110,6 +110,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "model": reply.get("model"), "gpu_role": reply.get("role"),
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
             **self_detail(gathered.get("self") or {}, reply),
+            **({"feeling_transitions": result["feeling_transitions"]} if result.get("feeling_transitions") else {}),
             "expecting": expecting_detail(state)}
 
 
@@ -219,9 +220,14 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         if felt is not None:
             logger.info("understanding_feeling run=%s arm=%s seated=%d displaced=%s", state["run_id"], felt["arm"], len(felt["seated"]),
                         ",".join(d["source_kind"] for d in felt.get("displaced") or ()) or "none")
+        transitions = got.get("feeling_transitions")  # only with FEELING_UNDERSTANDING_ENABLED
+        if transitions is not None:
+            logger.info("understanding_feeling_transitions run=%s arm=%s in_window=%d seated=%d", state["run_id"],
+                        transitions["arm"], transitions["in_window"], transitions["seated"])
         return {**released, "status": "running", "result": {
             **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers)),
-            **({"feeling": felt} if felt is not None else {})}}
+            **({"feeling": felt} if felt is not None else {}),
+            **({"feeling_transitions": transitions} if transitions is not None else {})}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""

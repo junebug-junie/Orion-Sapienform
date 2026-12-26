@@ -938,6 +938,12 @@ class BiometricsSubstrateWorker:
                     self._strain_attention_tick_loop(), name="substrate-strain-news-tick"
                 )
             )
+        if s.feeling_attention_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._feeling_attention_tick_loop(), name="substrate-feeling-news-tick"
+                )
+            )
         # World-model publish tick: the first real producer for
         # orion:exec:request:WorldModelService. Requires the bus (it is a
         # pure publisher, no listener half) -- default-off, see settings.py's
@@ -2596,6 +2602,96 @@ class BiometricsSubstrateWorker:
                     type(exc).__name__, exc,
                 )
             self._strain_failed_at = now
+
+    def _feeling_attention_tick(self) -> None:
+        """Write node:substrate.feeling: 1.0 on a new feeling_transition, else 0.0 after the orienting window."""
+        if not self._settings.feeling_attention_enabled:
+            return
+        if not _prediction_error_nodes_enabled():
+            return
+        from orion.feeling.attention import (
+            EVENT_VALUE,
+            FEELING_NEWS_REDIS_KEY,
+            FEELING_NODE_ID,
+            REST_VALUE,
+            already_fired,
+            parse_news,
+            tick_value,
+        )
+
+        from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
+        from orion.substrate.prediction_error_magnitude import DEFAULT_MIN_READINGS, WINDOW_7D
+
+        now = datetime.now(timezone.utc)
+        try:
+            client = getattr(self, "_feeling_redis", None)
+            if client is None:
+                import redis
+
+                client = redis.Redis.from_url(
+                    self._settings.orion_bus_url, socket_timeout=2.0, socket_connect_timeout=2.0
+                )
+                self._feeling_redis = client
+            news = parse_news(client.get(FEELING_NEWS_REDIS_KEY))
+        except Exception as exc:  # noqa: BLE001
+            self._feeling_redis = None
+            logger.warning("substrate_feeling_news_read_failed err=%s", exc)
+            return
+        if getattr(self, "_feeling_seeded", False) is False:
+            times = self._store.fetch_alarm_event_times(
+                node_id=FEELING_NODE_ID, since=now - WINDOW_7D
+            )
+            if times:
+                self._feeling_last_event_at = max(times)
+                if already_fired(news, self._feeling_last_event_at):
+                    # One transition orients once: a restart inside its window must not write a second 1.0.
+                    self._feeling_last_seen_id = str(news["transition_id"])
+            self._feeling_seeded = True
+        n = self._store.count_alarm_signal_history(node_id=FEELING_NODE_ID, since=now - WINDOW_7D)
+        last_id = getattr(self, "_feeling_last_seen_id", None)
+        last_at = getattr(self, "_feeling_last_event_at", None)
+        value, seen = tick_value(news, last_seen_id=last_id, last_event_at=last_at, now=now)
+        if value is None:
+            return
+        warming = n < DEFAULT_MIN_READINGS
+        new_event = bool(seen and seen != last_id and value == EVENT_VALUE and not warming)
+        if new_event:
+            if not self._write_signal_node(
+                node_id=FEELING_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="feeling_news"
+            ):
+                # Attention never saw it, so it is not spent: the next tick tries again while the news is fresh.
+                logger.warning("substrate_feeling_news_node_write_failed (retry next tick)")
+                return
+            self._feeling_last_event_at = now
+            self._feeling_last_seen_id = seen
+            if self._write_signal_history([(FEELING_NODE_ID, now, EVENT_VALUE)]) is None:
+                logger.warning("substrate_feeling_news_event_record_failed (pending retry)")
+            return
+        if seen and seen != last_id:
+            # Stale news or still warming: remember the id so it is not fired later. Its row stands; Attention never gets it.
+            self._feeling_last_seen_id = seen
+            logger.info("substrate_feeling_news_dropped transition_id=%s reason=%s history_rows=%d needed=%d",
+                        seen, "warming" if warming and value == EVENT_VALUE else "stale", n, DEFAULT_MIN_READINGS)
+        hold = last_at is not None and (now - last_at).total_seconds() < EVENT_ORIENTING_WINDOW_SEC
+        if hold:
+            return
+        self._write_signal_node(
+            node_id=FEELING_NODE_ID, value=REST_VALUE, now=now, reducer_key="feeling_news",
+        )
+
+    async def _feeling_attention_tick_loop(self) -> None:
+        interval = float(self._settings.feeling_attention_tick_interval_sec)
+        while not self._stop.is_set():
+            try:
+                await asyncio.to_thread(self._feeling_attention_tick)
+            except Exception:
+                logger.exception("substrate_feeling_news_tick_loop_failed")
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                continue
+            except asyncio.CancelledError:
+                break
 
     async def _strain_attention_tick_loop(self) -> None:
         interval = float(self._settings.strain_attention_tick_interval_sec)

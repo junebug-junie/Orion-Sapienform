@@ -45,6 +45,7 @@ def test_prompt_reaching_nodes_come_from_the_glossary_and_exclude_world_and_plac
     nodes = sr.prompt_reaching_nodes()
     assert nodes == sorted([
         "node:substrate.cabinet",
+        "node:substrate.feeling",
         "node:substrate.strain",
         # forecast surprise (value_kind surprise_excess, 2026-11-11): a measurement, the body.
         "node:prediction.body", "node:prediction.room",

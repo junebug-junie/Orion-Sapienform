@@ -161,6 +161,7 @@ def test_the_live_worker_writes_no_alarm_or_camera_through_the_pe_writer():
     assert gate.moved_node_ids() == {
         "node:substrate.cabinet", "node:substrate.strain", "node:substrate.street",
         "node:substrate.room_arrival",
+        "node:substrate.feeling",
         "node:substrate.perception", "node:substrate.perception_walkway",
     }
 

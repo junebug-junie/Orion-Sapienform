@@ -58,6 +58,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
+    # Feeling Patch 2: one budgeted feeling transition is a beat Prime can be shown.
+    "feeling_transition",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",
@@ -66,9 +68,8 @@ SENSING_KINDS: frozenset[str] = frozenset({
     "field_dominance_run", "consolidation_window_close", "retro_look",
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
-# feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 and issue #5625).
 EXCLUDED_KINDS: frozenset[str] = frozenset({
-    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition",
+    "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure",
 })
 
 SPLIT_KIND = "curiosity_run"

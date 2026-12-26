@@ -290,13 +290,13 @@ def test_flag_ships_on_in_settings_env_example_and_compose():
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text()
     assert "TEMPORAL_SELF_NOW_ENABLED=true" in text
     assert "TEMPORAL_SELF_NOW_ENABLED=${TEMPORAL_SELF_NOW_ENABLED:-true}" in compose
-    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=24" in text
-    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=${TEMPORAL_SELF_NOW_MAX_ITEMS:-24}" in compose
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=32" in text
+    assert "TEMPORAL_SELF_NOW_MAX_ITEMS=${TEMPORAL_SELF_NOW_MAX_ITEMS:-32}" in compose
     from app.settings import Settings
     from orion.schemas.temporal_self import NOW_MAX_ITEMS
 
     assert Settings.model_fields["temporal_self_now_enabled"].default is True
-    assert Settings.model_fields["temporal_self_now_max_items"].default == 24
+    assert Settings.model_fields["temporal_self_now_max_items"].default == 32
     assert NOW_MAX_ITEMS == 32
 
 
@@ -374,9 +374,9 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
     organ_only_32 = {**body_32, "items": body_32["items"][:16], "dropped_by_organ_cap": 5, "dropped_by_total_cap": 0}
     frame_organ_32 = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only_32))
     assert "(5 more were recorded and not shown: at most 2 per organ, 32 in all)" in frame_organ_32
-    # A server built before max_items (no field) served 24.
+    # A server built before max_items (no field) now serves NOW_DEFAULT_MAX_ITEMS (32).
     legacy = {k: v for k, v in organ_only.items() if k != "max_items"}
-    assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in build_frame(
+    assert "(3 more were recorded and not shown: at most 2 per organ, 32 in all)" in build_frame(
         PrimeStateV1(), FrameInputs(now=now, orion_now=legacy))
 
 

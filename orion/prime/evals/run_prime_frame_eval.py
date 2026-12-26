@@ -61,11 +61,11 @@ from orion.prime.thought import FrameInputs, PrimeAnswerV1, apply_answer, build_
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "prime_inputs_live_2026-10-30.json"
 FRAME_CHAR_CAP = 12000
-# Live 24-item cap (Orion PR #5640 R1 Q4: keep pinning <14k).
+# A 24-item now, the served cap until Feeling Patch 2 (Orion PR #5640 R1 Q4: keep pinning <14k).
 NOW_24_FRAME_CHAR_CAP = 14000
 # The frame with a worst-case full now (#4752 -> #5637: 32 items, every label at the 200-char cap, every item with
-# refs): 16.9k chars (~4.2k tokens). Real 24 h nows are much shorter (5.6k mean at 24 items, PR #4752), and durable-runs
-# keeps TEMPORAL_SELF_NOW_MAX_ITEMS=24 while the "Who am I now?" trial (issue #5679) runs.
+# refs): 16.9k chars (~4.2k tokens). Real 24 h nows are much shorter (5.6k mean at 24 items, PR #4752). 32 is
+# also the served cap since Feeling Patch 2 (issue #5637).
 NOW_FRAME_CHAR_CAP = 18000
 # WHAT YOUR PROCESSES ARE DOING (issue #5158) comes on top of that frame, with every part of it full: about 3k tokens more.
 PROCESSES_CHAR_CAP = 9000

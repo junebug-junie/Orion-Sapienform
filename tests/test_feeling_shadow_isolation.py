@@ -6,16 +6,17 @@ Asserts that all four Patch 1 shadow exclusion / exemption surfaces stay in exac
 3. ``services/orion-explorer/app/readers.py`` ``SKIP_KINDS`` (explorer / Prime agenda)
 4. ``config/integration/organs.yaml`` ``organs.feeling.exempt_read``
 
-When Patch 2 removes ``feeling_transition`` from ``SHADOW_NOW_EXCLUDED_KINDS``, this test fails
-immediately unless catch-up, explorer, and ``organs.yaml`` are updated together so no scaffolding
-ages silently or leaks halfway.
+Patch 2 took ``feeling_transition`` out of all of them. The test compares membership, not the size of a
+set, so it still fails when one surface alone hides feeling again (``test_one_surface_alone_is_caught``).
 """
 
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 from orion.temporal_self import catchup as temporal_catchup
@@ -47,6 +48,22 @@ def _main_imports_canonical_shadow_excluded_kinds() -> bool:
     return False
 
 
+@pytest.mark.parametrize("surface", ["now", "catchup", "explorer", "organs"])
+def test_one_surface_alone_is_caught(surface, monkeypatch):
+    me = sys.modules[__name__]
+    hidden = frozenset({"feeling_transition"})
+    if surface == "now":
+        monkeypatch.setattr(me, "SHADOW_NOW_EXCLUDED_KINDS", hidden)
+    elif surface == "catchup":
+        monkeypatch.setattr(temporal_catchup, "EXCLUDED_KINDS", temporal_catchup.EXCLUDED_KINDS | hidden)
+    elif surface == "explorer":
+        monkeypatch.setattr(me, "_extract_explorer_skip_kinds", lambda: hidden)
+    else:
+        monkeypatch.setattr(yaml, "safe_load", lambda _: {"organs": {"feeling": {"exempt_read": "shadow runtime, a reflex"}}})
+    with pytest.raises(AssertionError):
+        test_feeling_shadow_exclusion_surfaces_stay_in_lockstep()
+
+
 def test_feeling_shadow_exclusion_surfaces_stay_in_lockstep():
     assert _main_imports_canonical_shadow_excluded_kinds(), (
         "services/orion-durable-runs/app/main.py must import SHADOW_NOW_EXCLUDED_KINDS from "
@@ -68,7 +85,11 @@ def test_feeling_shadow_exclusion_surfaces_stay_in_lockstep():
         f"feeling_transition shadow mismatch: SHADOW_NOW_EXCLUDED_KINDS={in_shadow}, "
         f"explorer SKIP_KINDS={in_explorer}"
     )
-    assert has_exempt_read == in_shadow, (
-        f"feeling_transition shadow mismatch: SHADOW_NOW_EXCLUDED_KINDS={in_shadow}, "
-        f"organs.yaml feeling.exempt_read={has_exempt_read} (remove exempt_read in Patch 2)"
-    )
+    # Feeling stays a reflex after Patch 2: exempt_read remains, with a reason that is no longer "shadow".
+    if in_shadow:
+        assert has_exempt_read, "Patch 1 shadow keeps feeling.exempt_read"
+    else:
+        reason = str(feeling_organ.get("exempt_read") or "")
+        assert "reflex" in reason.lower() and "shadow" not in reason.lower(), (
+            "Patch 2 keeps feeling.exempt_read as a reflex organ; update the reason so it no longer says shadow"
+        )

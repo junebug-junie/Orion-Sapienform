@@ -1,12 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 787,
+  "metric_count": 788,
   "_last_change": {
-    "change_count": 2,
-    "high_severity_count": 2,
+    "change_count": 1,
+    "high_severity_count": 0,
     "changes": [
-      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026nsolidation'] -> \u2026nsolidation', 'orion-vision-council'])",
-      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026 'orion-hub'] -> \u2026 'orion-hub', 'orion-vision-council'])"
+      "medium added metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm"
     ]
   },
   "definitions": {
@@ -5291,6 +5290,25 @@
       ],
       "sparsity": "designed_sparse",
       "absent_means": "when the thermal reading is 'unknown' (older than the 300 s grace) the tick writes nothing and the node keeps its last value (worker.py:1434).",
+      "declared_consumers": [
+        "orion.attention.world_first:judge_candidate"
+      ],
+      "prompt_sites": [
+        "orion.attention.self_readings:render_self_readings"
+      ],
+      "notes": "category=physical_substrate level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.feeling.alarm": {
+      "meaning": "ALARM (feeling news; orion.feeling.attention): fires 1.0 when a budgeted feeling_transition is recorded (onset, escalation, valence_up, valence_shift, stagnation, recovered; at most 8 per local day, 30 min apart). Continuous valence and activation never compete. FalkorDB node only.",
+      "value_kind": "trigger",
+      "rest": "0.0 = no feeling news this tick. The continuous Feeling readout is not the value.",
+      "rest_range": [
+        0.0,
+        0.0
+      ],
+      "sparsity": "designed_sparse",
+      "absent_means": "only written as 1.0 at a feeling news event, then carried unwritten for attention's 300 s orienting window; every other tick writes 0.0. A missing Redis news key writes 0.0 once a prior event exists, else 0.0 to warm history.",
       "declared_consumers": [
         "orion.attention.world_first:judge_candidate"
       ],

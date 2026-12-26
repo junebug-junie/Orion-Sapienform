@@ -16,6 +16,9 @@
 # The `http:` prefix stays so the admission cue still skips these calls. Operator evals keep
 # `X-Orion-Operator-Holder: operator:<name>` on operator work classes; that header wins when
 # it is accepted. AI Town's Convex client does not send this header yet (upstream clone, #4616).
+# FCC / harness chat sends `X-Orion-Caller: fcc` (issue #4260). A name that matches a real
+# bus holder (`orion-mind`, `cortex-exec`, `vision-council`, …) is refused (issue #4641).
+# Names stay free otherwise: there is no allowlist.
 #
 # zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or
 #         "prefix: {reason, ref, decided_by, decided_on}". A zone new since the merge base (a new or wider

@@ -32,9 +32,11 @@ def test_fcc_gets_the_ref_header_and_goes_straight_to_the_gateway(monkeypatch):
     env = _build_subprocess_env(fcc_server_url="http://fcc-proxy:8082", auth_token="fcc-secret",
                                 gpu_lease=REF.model_dump(mode="json"))
     headers = env["ANTHROPIC_CUSTOM_HEADERS"].splitlines()
-    assert headers[0] == "X-Trace: t" and len(headers) == 2  # the inherited ref is gone
-    name, value = headers[1].split(": ", 1)
+    assert headers[0] == "X-Trace: t" and "X-Orion-Caller: fcc" in headers
+    lease_line = next(line for line in headers if line.lower().startswith(GPU_LEASE_HEADER.lower() + ":"))
+    name, value = lease_line.split(": ", 1)
     assert name == GPU_LEASE_HEADER and decode_gpu_lease_header(value) == REF
+    assert not any("another-runs-stale-ref" in line for line in headers)
     # Straight to the gateway: the FCC proxy forwards no custom headers.
     assert env["ANTHROPIC_BASE_URL"] == "http://llm-gateway:8210"
     assert env["ANTHROPIC_AUTH_TOKEN"] == "orion-resource-lease"
@@ -44,7 +46,7 @@ def test_fcc_gets_the_ref_header_and_goes_straight_to_the_gateway(monkeypatch):
 def test_a_turn_without_a_ref_sends_no_ref_header(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", f"{GPU_LEASE_HEADER}: stale")
     env = _build_subprocess_env(fcc_server_url="http://fcc-proxy:8082", auth_token="tok")
-    assert "ANTHROPIC_CUSTOM_HEADERS" not in env
+    assert env["ANTHROPIC_CUSTOM_HEADERS"].splitlines() == ["X-Orion-Caller: fcc"]
     assert env["ANTHROPIC_BASE_URL"] == "http://fcc-proxy:8082"
 
 

@@ -4908,8 +4908,9 @@ implementation, two callers.
 - **What it computes** (`orion/physiology/heat_archaeology.py`, pure, no numpy):
   steps in hourly wall watts (binary segmentation, >= 60 W, >= 24 h each side),
   each split into GPU/CPU/rest watts; a least-squares fit of hourly wall watts
-  on GPU-pool busy-hours per holder (`http:anthropic` = harness, `http:openai` =
-  ai-town, cortex-exec, vision-council, ...) plus a CPU-load regime indicator
+  on GPU-pool busy-hours per holder (`http:anthropic` and `http:anthropic/fcc` =
+  harness, `http:openai` and `http:openai/ai-town` = ai-town, cortex-exec,
+  vision-council, ...) plus a CPU-load regime indicator
   (Otsu split of `load_15m`, kept only when the load is clearly two-moded);
   each step's watts split across the terms that changed with it (`unexplained`
   = the rest); CPU-load and CPU-watt shifts on their own, and the same split

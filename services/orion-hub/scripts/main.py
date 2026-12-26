@@ -34,6 +34,7 @@ from scripts.memory_page_routes import router as memory_page_router
 from scripts.wants_routes import router as wants_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
+from scripts.arcs_routes import router as arcs_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -2568,6 +2569,7 @@ app.include_router(memory_page_router)
 app.include_router(wants_router)
 app.include_router(chore_router)
 app.include_router(projects_router)
+app.include_router(arcs_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)

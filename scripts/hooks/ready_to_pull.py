@@ -23,11 +23,13 @@ them too. Orion's own turns are left alone completely.
 It is registered in the USER settings by scripts/install_deploy_permission_gate.py and runs from the primary checkout, so a
 session in an old worktree has it too, and a git pull is enough to update it.
 
-Kill switch: ORION_READY_TO_PULL_HOOK=0. Juniper's own exception for one command, logged:
-ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready <n>. Test knobs: ORION_READY_POLL_S (60), ORION_READY_WATCH_S (43000).
+Each refusal, question, waiver and wake is one line in logs/orion-ready-to-pull.log of the primary checkout, which Orion can
+read. Kill switch, in the session's own environment: ORION_READY_TO_PULL_HOOK=0. Juniper's own exception for one command:
+ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready <n>. The variable approves nothing. It puts the blockers to her as a yes/no question. Test knobs: ORION_READY_POLL_S (60), ORION_READY_WATCH_S (43000).
 """
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -210,27 +212,31 @@ def refusal(v: dict, pr: int) -> str:
     rtp = _rtp()
     end = (f"\nThen run gh pr ready {pr} again. A merge and Juniper's git pull must be all that is left.\n"
            f"Look yourself: python3 scripts/check_ready_to_pull.py --pr {pr}\n"
-           f"Override (Juniper's call, logged): {OVERRIDE}=1 gh pr ready {pr}")
+           f"If it cannot wait, Juniper can decide: {OVERRIDE}=1 gh pr ready {pr} asks her, with this list.")
     if v["verdict"] == "unknown":
-        return (f"PR #{pr} stays a draft: could not check whether Juniper's next git pull would deploy it. "
-                + " ".join(v["unknown"]) + end)
+        return (f"COULD NOT CHECK PR #{pr}, so it stays a draft. The check itself is stuck; this does not say that the pull request "
+                "is wrong. Cause: " + " ".join(v["unknown"]) + end)
     more = "".join(f"\nNot checked: {u}" for u in v["unknown"])
     count = len({b["what"] for b in v["blockers"]})
-    return (f"PR #{pr} stays a draft: it needs {count} thing(s) that git pull will not do and that are not live yet.\n"
+    return (f"BLOCKED: PR #{pr} stays a draft. It needs {count} thing(s) that git pull will not do and that are not live yet.\n"
             + rtp.listed(v["blockers"]) + more + "\nApply what you may. For each write to the live database, get Juniper's yes now, "
             "not after the merge." + end)
 
 
 def push_text(v: dict, pr: int) -> str:
-    what = _rtp().listed(v["blockers"]) if v["blockers"] else "It could not be checked: " + " ".join(v["unknown"])
+    if not v["blockers"]:
+        return (f"COULD NOT CHECK PR #{pr} after your last command, and it is marked ready. This does not say that it is wrong. Cause: "
+                + " ".join(v["unknown"]) + f"\nRun python3 scripts/check_ready_to_pull.py --pr {pr} until it can tell.")
+    what = _rtp().listed(v["blockers"])
     return (f"Your push to PR #{pr} added something that git pull will not do, and the PR is already marked ready.\n{what}\n"
             f"Put it back to draft now: gh pr ready {pr} --undo. Make the missing things live (Juniper's yes for each live write), "
             f"then run gh pr ready {pr} again.")
 
 
 def merged_text(v: dict) -> str:
-    what = _rtp().listed(v["blockers"]) if v["blockers"] else "It could not be checked: " + " ".join(v["unknown"])
-    return (f"Merged work is waiting for Juniper's git pull, and the pull would not deploy all of it (main {v['main'][:12]}).\n{what}\n"
+    would = "the pull would not deploy all of it" if v["blockers"] else "whether the pull would deploy all of it COULD NOT BE CHECKED"
+    what = _rtp().listed(v["blockers"]) if v["blockers"] else "Cause: " + " ".join(v["unknown"])
+    return (f"Merged work is waiting for Juniper's git pull, and {would} (main {v['main'][:12]}).\n{what}\n"
             "You have this job for every merged pull request, not only your own; no other session is on it. Apply what you may. "
             "Bring Juniper the prompts for what needs her yes, now. Then run python3 scripts/check_ready_to_pull.py --fresh on the "
             "newest main, and when it says READY tell her: \"ready to pull at <sha>\". Do not pull yourself.")
@@ -238,28 +244,48 @@ def merged_text(v: dict) -> str:
 
 # ---- the events
 
+def note(event: str, v: dict, session: str, **fields) -> None:
+    rtp = _rtp()
+    rtp.record(rtp.primary_root(SCRIPTS), event, **fields, main=str(v.get("main") or "")[:12], verdict=v["verdict"],
+               blockers=[b["id"] for b in v["blockers"]], cause=" ".join(v["unknown"])[:300], session=session)
+
+
 def gate(payload: dict, where: str) -> dict | None:
     end = time.monotonic() + HOOK_S - 5
-    calls = [c for c in ready_calls(payload, where) if not c["undo"] and is_this_repo(c)]
-    said = []
-    for c in calls:
-        pr = _lib().pr_info(c["target"], cwd=c["where"], timeout=10.0, repo=c["repo"])
-        if c["waived"] or os.environ.get(OVERRIDE) == "1":
-            _lib().log(f"ready_to_pull override target={c['target']!r} session={payload.get('session_id')}")
+    session = str(payload.get("session_id") or "")
+    said, asks = [], []
+    for c in ready_calls(payload, where):
+        if c["undo"] or not is_this_repo(c):
             continue
-        if not pr or not pr.get("headRefOid"):
-            why = f"Could not check: GitHub did not say which commit PR {c['target'] or 'of this branch'} is at. Try again."
-            return {"permissionDecision": "deny", "permissionDecisionReason": why}
+        pr = _lib().pr_info(c["target"], cwd=c["where"], timeout=10.0, repo=c["repo"])
+        number, head = int((pr or {}).get("number") or 0), str((pr or {}).get("headRefOid") or "")
+        stuck = {"verdict": "unknown", "blockers": [], "already_on_main": [], "main": ""}
+        if not number or not head:
+            v = {**stuck, "unknown": [f"GitHub did not say which commit PR {c['target'] or 'of this branch'} is at. Try again."]}
+            note("refused", v, session, pr=c["target"], head="")
+            return {"permissionDecision": "deny", "permissionDecisionReason": "COULD NOT CHECK. " + v["unknown"][0]}
         if pr.get("isCrossRepository"):
-            why = f"PR #{pr['number']} comes from a fork. The check runs the branch's own code, so it does not run a stranger's."
-            return {"permissionDecision": "deny", "permissionDecisionReason": f"{why} Override (Juniper's call): {OVERRIDE}=1 gh pr ready {pr['number']}"}
-        v = run_check("--pr", str(pr["number"]), "--head", str(pr["headRefOid"]), seconds=end - time.monotonic())
-        _lib().log(f"ready_to_pull gate pr={pr['number']} verdict={v['verdict']} blockers={[b['id'] for b in v['blockers']]}")
-        if v["verdict"] != "ready":
-            return {"permissionDecision": "deny", "permissionDecisionReason": refusal(v, int(pr["number"]))}
-        if v["already_on_main"]:
-            said.append(f"PR #{pr['number']} adds no blocker. But the next pull is blocked by work that is already on main:\n"
-                        + _rtp().listed(v["already_on_main"]))
+            v = {**stuck, "unknown": ["it comes from a fork, and a stranger's files are not read next to the live settings."]}
+        else:       # always a new look: an answer from before cannot know what changed in the database since
+            v = run_check("--fresh", "--pr", str(number), "--head", head, seconds=end - time.monotonic())
+        if v["verdict"] == "ready":
+            if v["already_on_main"]:
+                said.append(f"PR #{number} adds no blocker. But the next pull is blocked by work that is already on main:\n"
+                            + _rtp().listed(v["already_on_main"]))
+            said += [f"PR #{number}: {n}" for n in v.get("notes") or [] if n.startswith(("after the merge", "the pull will not apply"))]
+            continue
+        # Only Juniper waives, at a prompt, with the blockers in front of her. The variable alone proves nothing.
+        if c["waived"] and not unattended() and payload.get("permission_mode") != "bypassPermissions":
+            note("asked", v, session, pr=number, head=head)
+            what = ("your next git pull would not deploy all of it:\n" + _rtp().listed(v["blockers"]) if v["blockers"]
+                    else "it could not be checked: " + " ".join(v["unknown"]))
+            asks.append(f"Claude wants to mark PR #{number} ready ({head[:12]}), although {what}")
+            continue
+        note("refused", v, session, pr=number, head=head)
+        nobody = "\nNobody can answer a question in this session, so it was not put to Juniper." if c["waived"] else ""
+        return {"permissionDecision": "deny", "permissionDecisionReason": refusal(v, number) + nobody}
+    if asks:
+        return {"permissionDecision": "ask", "permissionDecisionReason": "\n".join(asks) + "\nYes marks it ready anyway. No changes nothing."}
     return {"additionalContext": "\n".join(said)} if said else None
 
 
@@ -267,7 +293,7 @@ def pushes(command: str, where: str) -> list[str]:
     """The folder of each git push in this command."""
     out = []
     for _env, words, folder in commands(command, where):
-        if Path(words[0]).name == "git" and "push" in words and "--dry-run" not in words:
+        if Path(words[0]).name == "git" and "push" in words and not {"--dry-run", "-n", "--help", "-h"} & set(words):
             at = words.index("-C") + 1 if "-C" in words[:words.index("push")] else 0
             out.append(str(Path(folder) / os.path.expanduser(words[at])) if at else folder)
     return out
@@ -296,11 +322,15 @@ def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
         rtp.save(_owner_file(number), {"pr": number, "session_id": session, "head": head, "waived": head if waived else ""})
         mine.append(number)
         last = rtp.read_verdict(str(number))
-        if waived or last.get("head") == head and last.get("verdict") == "ready":
+        if last.get("head") == head and last.get("verdict") == "ready":
+            continue
+        if waived:                          # it ran, so she said yes to the question
+            note("waived", last if last.get("head") == head else {"verdict": "unknown", "blockers": [], "unknown": ["not checked"]},
+                 session, pr=number, head=head)
             continue
         v = run_check("--pr", str(number), "--head", head)
-        lib.log(f"ready_to_pull after pr={number} verdict={v['verdict']} blockers={[b['id'] for b in v['blockers']]}")
         if v["verdict"] != "ready":
+            note("woken_by_push", v, session, pr=number, head=head)
             return 2, push_text(v, number)
     return watch(mine, session) if mine else (0, "")
 
@@ -338,11 +368,13 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
             stamp.touch()
             rtp.git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main")
         turn += 1
-        if turn % 30 == 0:
+        if turn % int(os.environ.get("ORION_READY_CLOSED_TURNS") or 30) == 0:
             for pr in list(locks):
                 if (lib.pr_info(str(pr), cwd=primary, timeout=10.0) or {}).get("state") == "CLOSED":
                     _owner_file(pr).unlink(missing_ok=True)
                     drop(pr)
+                    if rows := run_check("--fresh").get("left_over"):
+                        return 2, f"PR #{pr} was closed, not merged.\n{rtp.left_text(rows)}"
         main_now, live = rtp.git(primary, "rev-parse", "origin/main"), rtp.deployed(primary)[0]
         rows = {pr: _json(_owner_file(pr)) for pr in locks}
         if seen != (main_now, live, rows):  # otherwise nothing can have changed
@@ -369,7 +401,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                 continue
             if v["verdict"] == "blocked" or unknown >= 3:
                 claim(session, me, woke=[session, v.get("main") or main_now])
-                lib.log(f"ready_to_pull woke session={session} verdict={v['verdict']}")
+                note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
         time.sleep(poll)
     return 0, ""
@@ -412,9 +444,10 @@ def session_start() -> str:
     rtp = _rtp()
     primary = rtp.primary_root(SCRIPTS)
     live, main = rtp.deployed(primary)[0], rtp.git(primary, "rev-parse", "origin/main", timeout=3)
-    if not main or not live or live == main:
-        return ""
     v = rtp.read_verdict()
+    left = rtp.left_text(v["left_over"]) if v.get("left_over") else ""
+    if not main or not live or live == main:
+        return left
     if v.get("main") != main or v.get("deployed") != live:
         stamp = rtp.state_dir() / "start-check.stamp"       # many sessions can start at once
         if not stamp.exists() or time.time() - stamp.stat().st_mtime > 600:
@@ -424,12 +457,15 @@ def session_start() -> str:
                              stderr=subprocess.DEVNULL, start_new_session=True)
         return "Merged work waits for Juniper's git pull and was not checked yet. python3 scripts/check_ready_to_pull.py says whether it would all deploy."
     if v.get("verdict") == "ready":
-        return ""
-    what = rtp.listed(v["blockers"]) if v["blockers"] else "It could not be checked: " + " ".join(v["unknown"])
+        return left
+    if not v["blockers"]:
+        return (f"Merged work waits for Juniper's git pull, and it COULD NOT BE CHECKED whether it would all deploy. Cause: {' '.join(v['unknown'])}"
+                + (f"\n{left}" if left else ""))
+    what = rtp.listed(v["blockers"])
     who = holder()
     end = (f"Session {who} is on it." if who else "No live session is on it. If Juniper wants it done here, take it: "
            f"python3 {Path(__file__).resolve()} --claim")
-    return f"Juniper's next git pull would not deploy everything (main {main[:12]}):\n{what}\n{end}"
+    return f"Juniper's next git pull would not deploy everything (main {main[:12]}):\n{what}\n{end}" + (f"\n{left}" if left else "")
 
 
 def main() -> int:
@@ -484,8 +520,10 @@ def main() -> int:
         said = f"the ready-to-pull hook failed: {type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
         if event == "PreToolUse":     # not checked is not ready
             out = {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason":
-                   f"Could not check whether the next git pull would deploy this pull request: {said}. "
-                   f"Override (Juniper's call): {OVERRIDE}=1 gh pr ready <n>"}}
+                   f"COULD NOT CHECK whether the next git pull would deploy this pull request, so it stays a draft. The check itself is "
+                   f"stuck; this does not say that the pull request is wrong. Cause: {said}"}}
+            with contextlib.suppress(Exception):
+                note("refused", {"verdict": "unknown", "blockers": [], "unknown": [said]}, session, pr="", head="")
         elif event == "PostToolUse":
             return 0
         else:

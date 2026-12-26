@@ -28,9 +28,11 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
   - keys and list entries the new `.env_example` asks for;
   - a migration the pull refuses to apply by itself.
 - Leave the rest to the pull: additive migrations, and ordinary rights on tables for a service's own login.
-- Ask it yourself at any time: `python3 scripts/check_ready_to_pull.py --pr N`. It prints each blocker with the command that fixes it. Each write to the live database still needs Juniper's yes. "Unknown" is never "ready".
+- Ask it yourself at any time: `python3 scripts/check_ready_to_pull.py --pr N`. It prints each blocker with the command that fixes it. Each write to the live database still needs Juniper's yes. "COULD NOT CHECK" means that the check is stuck, not that the pull request is wrong; it is never "ready". "NOTHING TO DEPLOY" means that no service is in the plan, so no service check ran.
 - If a later push to a ready pull request adds such a need, the session is woken. Put the pull request back to draft (`gh pr ready N --undo`), fix it, and mark it ready again.
-- Override, Juniper's call only: `ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready N`.
+- Override, Juniper's call only: `ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready N`. The variable approves nothing: Juniper gets a yes/no question that lists the blockers. Where nobody can answer, it is refused.
+- Each refusal, question, waiver and wake is one line in `logs/orion-ready-to-pull.log` in the primary checkout. Orion can read it.
+- The check never runs the pull request's code. A pull request that changes the deploy's own scripts is judged by main's version of them, and the answer says so.
 - Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
 
 Before final handoff:

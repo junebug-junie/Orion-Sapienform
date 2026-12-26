@@ -832,6 +832,15 @@ sync_permission_hook() {
     fi
     echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
     rebuild_log "PERMISSION_HOOK $line"
+    case "$line" in failed*) PERMISSION_HOOK_BAD="$line" ;; esac
+}
+
+# Said last, where it is read. It does not fail the run: the services are deployed, and a missing ready-to-pull file
+# refuses gh pr ready by itself (Orion's review of PR #5969, question 8).
+PERMISSION_HOOK_BAD=""
+warn_permission_hook() {
+    [ -n "$PERMISSION_HOOK_BAD" ] || return 0
+    echo "rebuild_services_from_git_diff.sh: WARNING: the deploy is done, but a Claude hook is not in place: $PERMISSION_HOOK_BAD" >&2
 }
 
 sync_fcc_sandbox() {
@@ -900,6 +909,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     export_consult_source
     sync_fcc_sandbox ok
     report_readonly_grants
+    warn_permission_hook
     exit 0
 fi
 
@@ -1421,6 +1431,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     # that run's success refreshes the sandbox.
     sync_fcc_sandbox rebuild_failures
     report_readonly_grants
+    warn_permission_hook
     explain_failures >&2 || true
     exit 1
 fi
@@ -1434,4 +1445,5 @@ record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok
 report_readonly_grants
+warn_permission_hook
 exit 0

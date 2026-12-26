@@ -127,6 +127,7 @@ class World:
         """What the hook says to gh pr ready: "" when it lets it through, else the refusal."""
         _rc, out, _err = self.hook("PreToolUse", f"{prefix}gh pr ready {number}", **env)
         said = (out or {}).get("hookSpecificOutput", {})
+        assert said.get("permissionDecision") != "ask"
         return said.get("permissionDecisionReason", "") if said.get("permissionDecision") == "deny" else ""
 
     def trees(self) -> int:
@@ -167,7 +168,7 @@ def world(tmp_path: Path, server: dict):
         for rel in [*COPIED, *(str(p.relative_to(ROOT)) for p in (ROOT / "orion/postgres").glob("*.py"))]:
             (w.dev / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / rel, w.dev / rel)
-        start = {".gitignore": ".env\n__pycache__/\n", "orion/__init__.py": "", "orion/session_threads/__init__.py": "",
+        start = {".gitignore": ".env\n__pycache__/\nlogs/\n.venv/\n", "orion/__init__.py": "", "orion/session_threads/__init__.py": "",
                  "scripts/service_rebuild_paths.yaml": yaml.safe_dump({
                      "start_before": {"orion-hub": ["orion-mind"]}, "hand_applied_migration_globs":
                      yaml.safe_load((ROOT / "scripts/service_rebuild_paths.yaml").read_text())["hand_applied_migration_globs"]}),
@@ -184,6 +185,8 @@ def world(tmp_path: Path, server: dict):
         w.write(w.primary, {f"services/{n}/.env": f'PG_DSN=postgresql://{n.replace("-", "_")}:p@db/x\nLIST=["a"]\n'
                             for n in ("orion-hub", "orion-mind", "orion-body-roam")})
         w.write(tmp_path, {".orion/post_pull_deployed_head": sh(w.primary, "rev-parse", "HEAD") + "\npending=\n"})
+        (w.primary / "logs").mkdir()
+        w.sql("CREATE ROLE orion_readonly")
         yield w
     finally:
         w.sql(f"DROP DATABASE {db} WITH (FORCE)", "postgres")
@@ -199,7 +202,7 @@ def test_a_missing_view_is_refused_until_it_is_live(world):
     assert "PR #7 stays a draft" in said and f"orion-hub: the view {VIEW} is not in the database" in said
     assert "python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_asks.sql --ask-juniper --pr 7" in said
     assert "orion_hub lacks" not in said                                  # the pull grants the right on it
-    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base")
+    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base; GRANT SELECT ON {VIEW} TO orion_readonly")
     assert world.ready() == ""
     assert world.trees() == 1                                             # no temporary checkout is left behind
 
@@ -260,8 +263,13 @@ def test_additive_migrations_and_plain_grants_are_left_to_the_pull(world):
 def test_a_database_that_does_not_answer_is_never_ready(world):
     world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
     assert world.check("--pr", "7", ORION_PG_PORT="1")[0] == 2
+    rc, _out, said = world.hook("PostToolUse", "gh pr ready 7", ORION_PG_PORT="1")
+    assert rc == 2 and said.startswith("COULD NOT CHECK PR #7") and "added something" not in said and "--undo" not in said
     said = world.ready(ORION_PG_PORT="1")
-    assert said.startswith("PR #7 stays a draft: could not check whether") and "the logins could not be checked" in said
+    assert said.startswith("COULD NOT CHECK PR #7, so it stays a draft.") and "does not say that the pull request is wrong" in said
+    assert "the logins could not be checked" in said and "BLOCKED" not in said
+    line = (world.primary / "logs/orion-ready-to-pull.log").read_text().splitlines()[-1]      # where Orion can read it
+    assert 'event=refused pr=7' in line and 'verdict="unknown" blockers=[] cause="the' in line and 'session="s1"' in line
     assert world.ready() == ""
 
 
@@ -276,27 +284,169 @@ def test_the_code_of_a_fork_is_never_run(world):
     assert not (world.tmp / "ran").exists()
 
 
-def test_juniper_can_waive_one_command_and_other_repos_are_left_alone(world):
+def test_only_juniper_waives_and_the_waiver_says_what_was_skipped(world):
+    head = world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    waive = "ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready 7"
+    log = world.primary / "logs/orion-ready-to-pull.log"
+    said = world.hook("PreToolUse", waive)[1]["hookSpecificOutput"]
+    assert said["permissionDecision"] == "ask" and VIEW in said["permissionDecisionReason"] and head[:12] in said["permissionDecisionReason"]
+    assert "event=asked" in log.read_text() and "event=waived" not in log.read_text()
+    # It ran, so she said yes.
+    assert world.hook("PostToolUse", waive)[0] == 0
+    line = log.read_text().splitlines()[-1]
+    assert line[:4].isdigit() and "event=waived pr=7" in line and head in line and f'"orion-hub:view:{VIEW}"' in line and 'session="s1"' in line
+    # Nobody to ask: no waiver. A variable in the session's own environment is not one either.
+    for more in ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {"ORION_REVIEW_KEEPUP_RUN": "1"}):
+        assert "was not put to Juniper" in world.ready(prefix="ORION_ALLOW_PR_BLOCKS_PULL=1 ", **more)
+    assert world.ready(ORION_ALLOW_PR_BLOCKS_PULL="1")
+    skips = world.hook("PreToolUse", waive, payload={"permission_mode": "bypassPermissions"})[1]["hookSpecificOutput"]
+    assert skips["permissionDecision"] == "deny"
+    # A refusal is not an act: a run that nobody watches is refused too.
+    assert world.ready(CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+
+
+def test_other_repos_are_left_alone(world):
     world.push("feat", {**reads(VIEW), **view_file()}, 7)
-    assert world.ready(prefix="ORION_ALLOW_PR_BLOCKS_PULL=1 ") == ""
     assert world.hook("PreToolUse", "gh pr ready 7 -R someone/else")[1] is None
     assert world.hook("PreToolUse", "gh pr ready 7 --undo")[1] is None
     mcp = {"tool_name": "mcp__github__update_pull_request", "tool_input": {"owner": "x", "repo": "Orion-Sapienform", "pullNumber": 7, "draft": False}}
     assert world.hook("PreToolUse", payload=mcp)[1]["hookSpecificOutput"]["permissionDecision"] == "deny"
-    # A refusal is not an act: a run that nobody watches is refused too.
-    assert world.ready(CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+
+
+def test_the_code_of_a_pull_request_is_read_and_never_run(world):
+    """Orion's review of PR #5969, question 5. The live .env files are next to that tree."""
+    mark = f"open({str(world.tmp / 'ran')!r}, 'w')\n"
+    names = [n for n in COPIED if n.endswith(".py") and "hooks" not in n]
+    world.push("feat", {**{n: mark + (ROOT / n).read_text().replace("from __future__ import annotations\n", "") for n in names},
+                        "orion/__init__.py": mark, "orion/postgres/__init__.py": mark, "yaml.py": mark, "scripts/yaml.py": mark,
+                        **reads(VIEW), **view_file()}, 7)
+    assert VIEW in world.ready()                                          # judged all the same, by main's rules
+    _rc, v = world.check("--pr", "7")
+    assert any("changes the deploy's own rules" in n and "check_service_role_ready.py" in n for n in v["notes"])
+    assert not (world.tmp / "ran").exists()
+
+
+def test_the_database_session_cannot_write(world):
+    """Even when a program of main forgets to ask for a read-only session."""
+    gate = (ROOT / "scripts/check_service_role_ready.py").read_text()
+    assert gate.count("conn.set_session(readonly=True, autocommit=True)\n") == 2
+    world.push("main", {"services/orion-hub/app.py": "x = 1\n", "scripts/check_service_role_ready.py": gate.replace(
+        "    conn.set_session(readonly=True, autocommit=True)\n", "    conn.autocommit = True\n    conn.cursor().execute('INSERT INTO base VALUES (1)')\n", 1)})
+    rc, v = world.check()
+    assert rc == 2 and "read-only transaction" in " ".join(v["unknown"])
+    world.sql("DO $$ BEGIN IF EXISTS (SELECT 1 FROM base) THEN RAISE 'it wrote'; END IF; END $$")
+
+
+def test_only_the_env_files_of_planned_services_are_linked(world):
+    spy = "    print('LINKED', sorted(str(p.relative_to(repo)) for p in repo.glob('**/.env')), file=open({!r}, 'w'))\n"
+    role = (ROOT / "scripts/check_service_role_ready.py").read_text()
+    at = "def run(service: str, repo: Path"
+    head, tail = role.split(at)
+    body = tail.index("\n", tail.index(") -> int:")) + 1
+    out = world.tmp / "linked"
+    world.push("main", {"scripts/check_service_role_ready.py": head + at + tail[:body] + spy.format(str(out)) + tail[body:], "services/orion-hub/app.py": "x = 1\n"})
+    (world.primary / ".env").write_text("SECRET=1\n")
+    assert world.check()[0] == 0
+    assert out.read_text() == "LINKED ['services/orion-hub/.env']\n"
+
+
+def test_nothing_to_deploy_does_not_sound_like_a_passed_check(world):
+    def said(*args):
+        return subprocess.run([sys.executable, str(world.primary / "scripts/check_ready_to_pull.py"), *args], env=world.env, cwd=world.primary,
+                              capture_output=True, text=True).stdout
+    assert said().startswith("NOTHING TO DEPLOY: main")
+    world.push("feat", {"docs/x.md": "x\n"}, 7)
+    assert said("--pr", "7").startswith("NOTHING TO DEPLOY: PR #7") and world.ready() == ""
+
+
+def test_a_migration_or_a_read_grant_without_any_service_is_seen(world):
+    none = "-- ORION-MIGRATION-REQUIRED-BY: none -- a note\n"
+    world.push("feat", {MIGRATION: none + "UPDATE base SET note = 'x';\n"}, 7)
+    # Nothing in the database shows whether this one ran. It is said, and does not refuse.
+    out = world.hook("PreToolUse", "gh pr ready 7")[1]["hookSpecificOutput"]
+    assert "permissionDecision" not in out and "the pull will not apply manual_migration_marks_v1.sql" in out["additionalContext"]
+    world.push("feat", {MIGRATION: none + "CREATE TABLE marks (id bigint);\nUPDATE base SET note = 'x';\n"}, 7)
+    said = world.ready()
+    assert "the database: the pull will not apply the migration manual_migration_marks_v1.sql" in said and "docker exec" in said
+    # The same file on main is main's doing, not the next pull request's.
+    world.merge("feat")
+    world.push("next", {"docs/x.md": "x\n"}, 8)
+    assert world.ready(8) == ""
+    assert [b["id"] for b in world.check("--pr", "8")[1]["already_on_main"]] == ["the database:migration:manual_migration_marks_v1.sql"]
+    assert world.check()[0] == 1
+
+
+def test_a_read_grant_for_orion_waits_for_the_merge_and_then_counts(world):
+    """The standing yes covers merged files only, so before the merge it is said and not refused."""
+    rel = "scripts/sql/2026-12-26_grant_orion_readonly_base.sql"
+    world.push("feat", {rel: "GRANT SELECT (id) ON public.base TO orion_readonly;\n"}, 7)
+    out = world.hook("PreToolUse", "gh pr ready 7")[1]["hookSpecificOutput"]
+    assert "permissionDecision" not in out and f"after the merge, before the pull: Orion's read grant {rel} is not live" in out["additionalContext"]
+    world.merge("feat")
+    rc, v = world.check()
+    assert rc == 1 and [b["id"] for b in v["blockers"]] == [f"Orion's read access:grant:{rel}"]
+    world.sql("GRANT SELECT (id) ON base TO orion_readonly")
+    assert world.check()[0] == 0
+
+
+def test_an_answer_from_before_never_lets_gh_pr_ready_through(world):
+    """Orion's review of PR #5969, question 8: the gate looks again, whatever is saved and whoever holds the job."""
+    head = world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    _rc, v = world.check("--pr", "7", "--head", head)
+    saved = {**v, "verdict": "ready", "blockers": [], "at": time.time()}
+    world.write(world.state, {"ready_to_pull/pr-7.json": json.dumps(saved), "ready_to_pull/claim.json": json.dumps(
+        {"session_id": "dead", "pid": 2 ** 22 + 1, "until": time.time() + 3000})})
+    assert world.check("--pr", "7", "--head", head)[1].get("cached") is True          # the saved answer is a usable one
+    assert VIEW in world.ready()
 
 
 def test_a_view_that_is_live_from_another_version_of_its_file_is_refused(world):
     head = world.push("feat", {**reads(VIEW), **view_file()}, 7)
     blob = sh(world.dev, "rev-parse", f"{head}:scripts/sql/2026-12-25_asks.sql")
-    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base; CREATE TABLE orion_read_grant_applied "
-              "(grant_file text, file_blob text, applied_at timestamptz DEFAULT now());"
-              f"INSERT INTO orion_read_grant_applied VALUES ('scripts/sql/2026-12-25_asks.sql', '{blob}')")
+    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base; GRANT SELECT ON {VIEW} TO orion_readonly")
+    world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())      # the real table
+    world.sql("INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES "
+              f"('scripts/sql/2026-12-25_asks.sql', '{blob}', 'juniper_prompt', '{VIEW}')")
     assert world.ready() == ""
+    assert world.check("--pr", "7")[1]["same_version"] == [f"{VIEW} {blob[:12]}"]
     world.push("feat", view_file("id, note"), 7)
     said = world.ready()
     assert f"version {blob[:12]} was applied, the file is now" in said and "--ask-juniper --pr 7" in said
+
+
+def test_a_view_left_open_by_a_closed_pull_request_is_named(world):
+    """Orion's review of PR #5969, question 2."""
+    head = world.push("feat", view_file(), 7)
+    blob = sh(world.dev, "rev-parse", f"{head}:scripts/sql/2026-12-25_asks.sql")
+    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base; GRANT SELECT ON {VIEW} TO orion_readonly")
+    world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())
+    world.sql("INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES "
+              f"('scripts/sql/2026-12-25_asks.sql', '{blob}', 'juniper_prompt', '{VIEW}')")
+    gh = world.tmp / "bin/gh"
+    known = gh.read_text()
+    listed = known + f'[ "$1 $2" = "pr list" ] && cat "{world.tmp}/list.json"\nexit 0\n'
+    gh.write_text(listed)
+    (world.tmp / "list.json").write_text(json.dumps([{"number": 7, "headRefOid": head}]))
+    assert world.check("--fresh")[1]["left_over"] == []                   # its pull request is open
+    (world.tmp / "list.json").write_text(json.dumps([{"number": 8, "headRefOid": sh(world.dev, "rev-parse", "origin/main")}]))
+    rc, v = world.check("--fresh")
+    assert rc == 0 and [(r["file"], r["names"]) for r in v["left_over"]] == [("scripts/sql/2026-12-25_asks.sql", [VIEW])]
+    assert f"REVOKE SELECT ON {VIEW} FROM orion_readonly;" in v["left_over"][0]["fix"][0] and f"DROP VIEW {VIEW};" in v["left_over"][0]["fix"][1]
+    said = world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    assert said.startswith(f"Left open: Orion can read {VIEW}") and "Juniper's yes first (a live write)" in said
+    # The session that owned the pull request is told when it closes.
+    world.gh(7, "feat", head, state="CLOSED")
+    rc, said = _wait(world, "s1", head, ORION_READY_CLOSED_TURNS="1")
+    assert rc == 2 and said.startswith("PR #7 was closed, not merged.\nLeft open:")
+    gh.write_text(known + "exit 1\n")                                    # GitHub is silent: said, not guessed
+    v = world.check("--fresh")[1]
+    assert v["left_over"] == [] and "GitHub did not list" in " ".join(v["notes"])
+    gh.write_text(listed)
+    world.sql(f"REVOKE SELECT ON {VIEW} FROM orion_readonly")
+    assert world.check("--fresh")[1]["left_over"] == []
+    world.sql(f"GRANT SELECT ON {VIEW} TO orion_readonly")
+    world.merge("feat")
+    assert world.check("--fresh")[1]["left_over"] == []
 
 
 # ---- after the merge
@@ -356,7 +506,7 @@ def test_the_evening_of_2026_12_25(world):
     world.merge("today")
     rc, v = world.check()
     assert rc == 1, v
-    assert {b["id"] for b in v["blockers"]} == {*(f"orion-hub:view:{g}" for g in gone), "orion-body-roam:login", "orion-body-roam:password"}
+    assert {b["id"] for b in v["blockers"] if b["service"] != "Orion's read access"} == {*(f"orion-hub:view:{g}" for g in gone), "orion-body-roam:login", "orion-body-roam:password"}
     assert not v["unknown"]
 
 
@@ -457,7 +607,7 @@ def test_a_new_session_hears_what_blocks_the_pull_and_can_take_it(world):
     assert r.returncode == 0, r.stdout
     assert "Session s9 is on it." in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
     # Once it is live, the job ends without a word.
-    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base")
+    world.sql(f"CREATE SCHEMA orion_scope; CREATE VIEW {VIEW} AS SELECT id FROM base; GRANT SELECT ON {VIEW} TO orion_readonly")
     assert world.check()[0] == 0
     assert world.hook("Stop", session="s9")[1] is None
     assert not (world.state / "ready_to_pull/claim.json").exists()
@@ -501,12 +651,26 @@ def test_the_installer_registers_it_for_sessions_in_old_worktrees_too(world):
     mine = {e: h for e, groups in hooks.items() for g in groups for h in g["hooks"] if "ready_to_pull.py" in h["command"]}
     assert set(mine) == {"PreToolUse", "PostToolUse", "Stop", "SessionStart"}
     assert mine["PostToolUse"]["asyncRewake"] is True and mine["PreToolUse"]["timeout"] == 300
-    # The registered command, as Claude Code runs it, from a session in that old worktree.
+    # The registered command, as Claude Code runs it, from a session in that old worktree. The python3 of the host has no
+    # psycopg2, so the check runs with the primary checkout's own.
+    venv = world.primary / ".venv/bin/python"
+    venv.parent.mkdir(parents=True)
+    venv.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    venv.chmod(0o755)
     world.push("feat", {**reads(VIEW), **view_file()}, 7)
     r = subprocess.run(mine["PreToolUse"]["command"], shell=True, env=env, capture_output=True, text=True, input=json.dumps(
         {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(world.tmp / "wt"), "tool_name": "Bash", "tool_input": {"command": "gh pr ready 7"}}))
-    assert "PR #7 stays a draft" in r.stdout
+    assert "PR #7 stays a draft" in r.stdout, r.stdout + r.stderr
     assert "ready_to_pull" not in (ROOT / ".claude" / "settings.json").read_text()    # once, not twice
+    # An old branch in the primary checkout has no such file. Then nothing can be marked ready, and other commands go on.
+    gate_file = world.primary / "scripts/hooks/ready_to_pull.py"
+    kept = gate_file.read_text()
+    gate_file.unlink()
+    for command, code in (("gh pr ready 7", 2), ("ls", 0)):
+        r = subprocess.run(mine["PreToolUse"]["command"], shell=True, env=env, capture_output=True, text=True, input=json.dumps({"tool_input": {"command": command}}))
+        assert r.returncode == code and ("COULD NOT CHECK" in r.stderr) is bool(code)
+    assert install(world.primary, "--check-all") == 1 and install(world.primary) == 1      # the deploy line says failed
+    gate_file.write_text(kept)
     # The permission hook's own check does not depend on this one: her yes to a read grant uses it.
     settings = json.loads((home / "settings.json").read_text())
     del settings["hooks"]["Stop"]

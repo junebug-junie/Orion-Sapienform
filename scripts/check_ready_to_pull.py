@@ -9,13 +9,19 @@ Why: git pull on the primary checkout deploys. It applies additive migrations an
 cannot create a login, set a password in a live .env, or apply a view for Orion's read login. A service that needs one
 of those is refused, and so are the services that start after it.
 
-How: it makes a temporary tree of what the pull would check out, links the live .env files in, and asks the repo's own
-planner and deploy gates of THAT tree (rebuild_affected_services, apply_post_pull_migrations, apply_service_grants,
-check_service_role_ready, check_env_template_parity, check_service_hostname_refs). No rule is copied here.
+How: it makes a temporary tree of what the pull would check out and asks the repo's own planner and deploy gates about it
+(rebuild_affected_services, apply_post_pull_migrations, apply_service_grants, check_service_role_ready,
+check_env_template_parity, check_service_hostname_refs). No rule is copied here. Those programs always come from the
+newest main, which Juniper merged. A pull request's tree is only read, never run (Orion's review of PR #5969): so a pull
+request that changes the deploy's own rules is judged by the rules of main. The database session is read-only, and only
+the live .env files of the services in the plan are linked in.
 
 Two answers of its own:
   - a right on a table that an unapplied migration makes is not a blocker when the pull applies that migration;
   - a view that is live from another version of its file is a blocker (orion_read_grant_applied holds the version).
+
+It also names a grant for Orion's read login that is live from a file version that is neither on main nor in an open pull
+request, for example because its pull request was closed. That stops no service, so it does not count against anything.
 
 With --pr, a blocker that the newest main has too is listed under "already on main" and does not count against the PR.
 
@@ -50,11 +56,17 @@ EXIT = {READY: 0, BLOCKED: 1, UNKNOWN: 2}
 GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=ready-check", "-c", "user.email=ready-check@localhost"]
 
 
-# ---- inside the temporary tree: every import below is that tree's own code
+# The deploy's own programs. What a pull request does to them is not used until it is merged.
+RULES = re.compile(r"scripts/(rebuild_affected_services|apply_post_pull_migrations|apply_service_grants|check_service_role_ready|"
+                   r"check_env_template_parity|check_service_hostname_refs|check_sql_migrations_applied|sync_local_env_from_example)\.py"
+                   r"|orion/(postgres/.*|sql_migration_drift)\.py")
 
-def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[str] | None, pr: str) -> dict:
-    """What stands in the way of deploying this tree. {services, blockers, unknown, pull_does, notes}"""
-    sys.path[:0] = [str(tree), str(tree / "scripts")]
+
+# ---- in its own process: the imports come from code (the newest main), and tree is only read
+
+def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], only: list[str] | None, pr: str) -> dict:
+    """What stands in the way of deploying this tree. {services, blockers, unknown, pull_does, notes, applied}"""
+    sys.path[:0] = [str(code), str(code / "scripts")]
     import apply_post_pull_migrations as migrate
     import apply_service_grants as grants
     import check_env_template_parity as parity
@@ -67,12 +79,23 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
     blockers: list[dict] = []
     unknown: list[str] = []
     pull_does: list[str] = []
+    same: list[str] = []            # views that are live from exactly this version of their file
     notes: list[str] = []
 
     def block(service: str, name: str, what: str, *fix: str) -> None:
         blockers.append({"id": f"{service}:{name}", "service": service, "what": what, "fix": [f for f in fix if f]})
 
+    root_env = primary / ".env"
+    if "ORION_MESH_HOST" not in os.environ and root_env.is_file():       # the planner reads this one name from the root .env
+        os.environ["ORION_MESH_HOST"] = planner.detect_mesh_host(primary)
+    # One number the ledger check has as a constant. Read it from the tree, as text.
+    pinned = re.search(r"^PINNED_CHECKPOINT_LATEST = (\d+)\s*$", (tree / "orion/postgres/checkpoint_setup.py").read_text(encoding="utf-8"), re.M)
+    if pinned:
+        gate.PINNED_CHECKPOINT_LATEST = int(pinned[1])
     changed = planner.changed_files(tree, base)
+    if pr and code != tree and (rules := sorted(c for c in changed if RULES.fullmatch(c) and (
+            (code / c).read_bytes() if (code / c).is_file() else b"") != ((tree / c).read_bytes() if (tree / c).is_file() else b""))):
+        notes.append("this pull request changes the deploy's own rules. They were checked by main's version: " + ", ".join(rules))
     migrations: list[str] = []
     if only is None:
         plan = planner.resolve_affected_services(changed, tree)
@@ -87,6 +110,11 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
     # 1. The live .env against this tree's templates. The two checks run as safe_docker_build.sh runs them, except that
     # the templates are the new ones: the primary checkout still has the old ones until the pull.
     parity.main_worktree_root = lambda *a, **k: tree
+    hosts._REPO_ROOT, hosts._SERVICES_DIR, hosts._live_env_root = tree, tree / "services", lambda: tree
+    for service in services:
+        live, link = primary / "services" / service / ".env", tree / "services" / service / ".env"
+        if live.is_file() and link.parent.is_dir() and not link.is_symlink() and not link.exists():
+            link.symlink_to(live)
     for service in services:
         for name, check, argv in (("env", parity, [service]), ("host-name", hosts, ["--include-live-env", "--service", service])):
             said, old = io.StringIO(), sys.argv
@@ -160,8 +188,15 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
                     block(service, f"migration:{name}", f"it needs the migration {name}, and the pull will not apply it: "
                           + said_of.get(name, r.summary()), (by_name.get(name) or r).apply_command() + "   (a write: Juniper's yes first)")
         for name, said in said_of.items():
-            if name not in would and name not in stuck and re.match(r"NOT auto-applied|HELD|-- DESTRUCTIVE file: operator|UNVERIFIABLE", said):
+            if name in would or name in stuck or not re.match(r"NOT auto-applied|HELD|-- DESTRUCTIVE file: operator|UNVERIFIABLE", said):
+                continue
+            # A DROP waits for a person on purpose, often until after the deploy. An UNVERIFIABLE file cannot be asked about.
+            if re.search(r"DESTRUCTIVE|UNVERIFIABLE|rollback", said) or name not in by_name:
                 notes.append(f"the pull will not apply {name}, and no planned service is refused for it: {said}")
+            else:
+                block("the database", f"migration:{name}", f"the pull will not apply the migration {name}: {said}",
+                      by_name[name].apply_command() + "   (a write: Juniper's yes first)")
+                blockers[-1]["path"] = next(m for m in todo if Path(m).name == name)
     except Exception as exc:  # noqa: BLE001
         unknown.append(f"the migrations could not be checked: {' '.join(str(exc).split()) or type(exc).__name__}")
 
@@ -199,15 +234,31 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
     if grants.run([], repo=tree, dry_run=True).startswith("skipped"):
         notes.append("the pull's own grants are switched off")
     pull_grants = not any("switched off" in n for n in notes)
+    opened: list[list] = []
+    waiting: dict[str, list[str]] = {}
     try:
         applied: dict[str, str] | None = None
         if conn is not None:
             with conn.cursor() as cur:
                 cur.execute("SELECT to_regclass('public.orion_read_grant_applied') IS NOT NULL")
                 if cur.fetchone()[0]:
-                    cur.execute("SELECT DISTINCT ON (grant_file) grant_file, file_blob FROM orion_read_grant_applied "
+                    cur.execute("SELECT DISTINCT ON (grant_file) grant_file, file_blob, opened FROM orion_read_grant_applied "
                                 "ORDER BY grant_file, applied_at DESC")
-                    applied = dict(cur.fetchall())
+                    rows = cur.fetchall()
+                    applied = {f: blob for f, blob, _ in rows}
+                    cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")
+                    if cur.fetchone():
+                        for f, blob, names in rows:          # what of it Orion can still read: [name, is a view]
+                            cur.execute("SELECT n, c.relkind IN ('v', 'm') FROM unnest(%s::text[]) n JOIN pg_class c ON c.oid = to_regclass(n) "
+                                        "WHERE has_any_column_privilege('orion_readonly', c.oid, 'SELECT')",
+                                        ([p.split(" (")[0].strip() for p in names.split(";") if p.strip()],))
+                            opened.append([f, blob, [list(r) for r in cur.fetchall()], not names.strip()])
+            # Files that only let Orion read. The pull leaves them to a coding session.
+            if any(re.fullmatch(r"scripts/sql/[^/]+\.sql", c) for c in changed):
+                for rel, lacks in sorted(grants.readonly_waiting(tree, conn).items()):
+                    if rel in changed and only is None and not (
+                            pr and (code / rel).is_file() and (code / rel).read_bytes() == (tree / rel).read_bytes()):
+                        waiting[rel] = lacks               # with --pr: not a file that main has as it is here
         for service in services:
             entry = (reg.get("services") or {}).get(service) or {}
             role = str(entry.get("current_role") or "")
@@ -284,7 +335,9 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
                     if applied is None or (rel not in applied and rel not in changed):
                         continue                           # applied before anyone wrote versions down
                     blob = subprocess.run(["git", "hash-object", str(path)], capture_output=True, text=True, check=True).stdout.strip()
-                    if applied.get(rel) != blob:
+                    if applied.get(rel) == blob:
+                        same.append(f"{name} {blob[:12]}")
+                    else:
                         clean = False
                         block(service, f"view-version:{name}", f"the live view {name} is not this version of {rel}: "
                               + (f"version {applied[rel][:12]} was applied, the file is now {blob[:12]}" if rel in applied
@@ -306,6 +359,17 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
                         unknown.append(" ".join(said.getvalue().split())[:300])
             except Exception as exc:  # noqa: BLE001 -- the other services are still checked
                 unknown.append(f"{service}: its login could not be checked: {' '.join(str(exc).split()) or type(exc).__name__}")
+        for rel, lacks in waiting.items():
+            if any(rel in f for b in blockers for f in b["fix"]):
+                continue                                   # a service that needs the same file said it already
+            if pr:      # the standing yes is for merged files, so this is owed after the merge and refuses nothing now
+                notes.append(f"after the merge, before the pull: Orion's read grant {rel} is not live ({', '.join(lacks[:3])}). "
+                             f"python3 scripts/apply_orion_readonly_grant.py {rel}")
+            else:
+                block("Orion's read access", f"grant:{rel}", f"{rel} is merged and not live: Orion cannot read {', '.join(lacks[:3])}"
+                      + (f" and {len(lacks) - 3} more" if len(lacks) > 3 else ""), *view_fix(tree / rel))
+    except Exception as exc:  # noqa: BLE001
+        unknown.append(f"the logins and read grants could not be checked: {' '.join(str(exc).split()) or type(exc).__name__}")
     finally:
         if conn is not None:
             conn.close()
@@ -313,7 +377,8 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
     order = (yaml.safe_load((tree / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8")) or {}).get("start_before") or {}
     down = sorted({b["service"] for b in blockers})
     held = {s: why for s in services if s not in down for why in [planner.blocked_by_predecessor(s, down, order, services)] if why}
-    return {"services": services, "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held}
+    return {"services": services, "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held,
+            "applied": opened, "same_version": sorted(set(same))}
 
 
 # ---- outside: the tree, the cache and the words
@@ -375,8 +440,9 @@ def save(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def in_tree(primary: Path, commit: str, args: list[str], deadline: float) -> dict:
-    """look() on a temporary checkout of commit, in its own process so that it imports that tree's code."""
+@contextlib.contextmanager
+def tree_of(primary: Path, commit: str, deadline: float):
+    """A temporary checkout of commit."""
     for old in Path(tempfile.gettempdir()).glob("orion-ready-*"):          # left by a run that was killed
         with contextlib.suppress(OSError):
             if time.time() - old.stat().st_mtime > 3600:
@@ -387,22 +453,71 @@ def in_tree(primary: Path, commit: str, args: list[str], deadline: float) -> dic
     try:
         if git(primary, "worktree", "add", "--detach", str(tree), commit, timeout=max(1, deadline - time.monotonic())) is None:
             raise RuntimeError("could not make a temporary checkout")
-        for env in [primary / ".env", *(primary / "services").glob("*/.env")]:
-            link = tree / env.relative_to(primary)
-            if link.parent.is_dir() and not link.exists():
-                link.symlink_to(env)
-        venv = primary / ".venv" / "bin" / "python"         # it has psycopg2, the system python has not
-        env = {k: v for k, v in os.environ.items() if not k.startswith("ORION_ALLOW_") and k != "PYTHONPATH"}
-        r = subprocess.run([str(venv) if venv.exists() else sys.executable, "-B", str(HERE), "--inside", str(tree),
-                            "--primary", str(primary), *args], cwd=tree, env=env, capture_output=True, text=True,
-                           timeout=max(1, deadline - time.monotonic()))
-        last = (r.stdout.strip().splitlines() or [""])[-1]
-        if r.returncode or not last.startswith("{"):
-            raise RuntimeError(" ".join((r.stderr.strip().splitlines() or ["the check printed nothing"])[-1].split())[:300])
-        return json.loads(last)
+        yield tree
     finally:
         git(primary, "worktree", "remove", "--force", str(tree), timeout=10)
         shutil.rmtree(folder, ignore_errors=True)            # it does not follow the .env links
+
+
+def ask(primary: Path, code: Path, tree: Path, args: list[str], deadline: float) -> dict:
+    """look() in its own process, with the programs of code. Its database sessions cannot write, whatever a program does."""
+    venv = primary / ".venv" / "bin" / "python"             # it has psycopg2, the system python has not
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith("ORION_ALLOW_")
+           and (k in ("ORION_PG_PASSWORD", "PGPASSWORD") or not re.search(r"TOKEN|SECRET|PASSWORD|API_KEY|_DSN$|_URI$", k))}
+    env["PGOPTIONS"] = f"{env.get('PGOPTIONS', '')} -c default_transaction_read_only=on".strip()
+    r = subprocess.run([str(venv) if venv.exists() else sys.executable, "-B", str(HERE), "--inside", str(tree), "--code", str(code),
+                        "--primary", str(primary), *args], cwd=code, env=env, capture_output=True, text=True,
+                       timeout=max(1, deadline - time.monotonic()))
+    last = (r.stdout.strip().splitlines() or [""])[-1]
+    if r.returncode or not last.startswith("{"):
+        raise RuntimeError(" ".join((r.stderr.strip().splitlines() or ["the check printed nothing"])[-1].split())[:300])
+    return json.loads(last)
+
+
+def left_over(primary: Path, main_sha: str, applied: list[list]) -> tuple[list[dict], list[str]]:
+    """(grants that Orion has from a file version that no main and no open pull request holds, what could not be asked)."""
+    found, unsure, heads = [], [], None
+    for rel, blob, live, silent in applied:
+        if not live and not silent:
+            continue                                         # taken back already
+        ever = git(primary, "log", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", main_sha, "--", rel) or ""
+        if git(primary, "cat-file", "-e", f"{main_sha}:{rel}") is not None and blob in ever:
+            continue
+        if blob in (git(primary, "ls-tree", "-r", main_sha, "--", "scripts") or ""):
+            continue                                         # the same text under another name
+        if heads is None:
+            try:
+                r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "500", "--json", "number,headRefOid"], cwd=primary,
+                                   capture_output=True, text=True, timeout=30)
+                heads = {str(p["number"]): p["headRefOid"] for p in json.loads(r.stdout)} if r.returncode == 0 else {}
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                heads = {}
+            if not heads:
+                unsure.append("GitHub did not list the open pull requests, so a read grant that nothing holds any more could not be told")
+        if not heads:
+            continue
+        held = False
+        for number, head in heads.items():
+            if git(primary, "cat-file", "-e", f"{head}^{{commit}}") is None:
+                git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{int(number)}/head")
+            if git(primary, "cat-file", "-e", f"{head}^{{commit}}") is None:
+                unsure.append(f"PR #{number} could not be fetched, so it may still hold {rel} {blob[:12]}")
+                held = True
+                break
+            if git(primary, "rev-parse", "-q", "--verify", f"{head}:{rel}") == blob:
+                held = True
+                break
+        if held:
+            continue
+        names = [n for n, _ in live]
+        others = sorted({ln.split(":", 1)[1] for n in names for ln in (git(primary, "grep", "-lwF", n, main_sha, "--", "scripts/sql") or "").splitlines()})
+        sql = "".join(f"REVOKE SELECT ON {n} FROM orion_readonly; " for n in names).strip()
+        found.append({"file": rel, "blob": blob, "names": names, "fix": [
+            f'docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -c "{sql}"' if sql
+            else f"git show {blob}   shows what it opened; the record does not say",
+            *[f"then apply main's file again, it names the same thing: python3 scripts/apply_orion_readonly_grant.py {o}" for o in others],
+            *([] if others else [f"then, if nothing else reads it: DROP VIEW {n};" for n, view in live if view and n.startswith("orion_scope.")])]})
+    return found, unsure
 
 
 def checkout_blocker(primary: Path) -> list[dict]:
@@ -424,7 +539,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     def left() -> float:
         return max(1.0, min(60.0, deadline - time.monotonic()))
     out = {"verdict": UNKNOWN, "pr": pr, "main": "", "head": head, "deployed": "", "at": time.time(), "services": [],
-           "blockers": [], "already_on_main": [], "unknown": [], "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
+           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
 
     def done() -> dict:
         out["seconds"] = round(limit - (deadline - time.monotonic()), 1)
@@ -470,30 +585,38 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 out["unknown"].append(f"{head[:12]} does not merge cleanly into the newest main {main_sha[:12]} (or could not be fetched)")
                 return done()
             target = made
-        if target == base and not pending:
-            return done()                                    # nothing waits for a deploy
+        idle = target == base and not pending                # nothing waits for a deploy; what Orion can read is still asked
         args = ["--base", base, "--pending", " ".join(pending), *(["--pr", pr] if pr else [])]
         try:
-            found = in_tree(primary, target, args, deadline)
-            for k in ("services", "unknown", "pull_does", "notes", "held"):
-                out[k] = found[k]
-            blockers = found["blockers"]
-            # "orion-x: ..." could not be checked for one service. The others (no database) hold for every service.
-            unsure = {u: u.split(":")[0] for u in out["unknown"] if u.split(":")[0] in found["services"]}
-            # The same services on main without this PR. What is wrong there in the same words is not this PR's doing. The
-            # words count, not only the id: a list can miss one entry on main and two with this PR. A service that main
-            # does not have is always this PR's.
-            both = [s for s in sorted({*(b["service"] for b in blockers), *unsure.values()})
-                    if git(primary, "cat-file", "-e", f"{main_sha}:services/{s}", timeout=left()) is not None]
-            if head and both:
-                on_main = in_tree(primary, main_sha, [*args, "--only", " ".join(both)], deadline)
-                known = {(b["id"], b["what"]) for b in on_main["blockers"]}
+            with tree_of(primary, main_sha, deadline) as code, (
+                    tree_of(primary, target, deadline) if target != main_sha else contextlib.nullcontext(None)) as other:
+                tree = other or code
+                found = ask(primary, code, tree, [*args, *(["--only", ""] if idle else [])], deadline)
+                for k in ("services", "unknown", "pull_does", "notes", "held", "same_version"):
+                    out[k] = found[k]
+                blockers = found["blockers"]
+                # "orion-x: ..." could not be checked for one service. The others (no database) hold for every service.
+                unsure = {u: u.split(":")[0] for u in out["unknown"] if u.split(":")[0] in found["services"]}
+                # The same services on main without this PR. What is wrong there in the same words is not this PR's doing. The
+                # words count, not only the id: a list can miss one entry on main and two with this PR. A service that main
+                # does not have is always this PR's. A migration file that is on main as it is here is main's.
+                both = [s for s in sorted({*(b["service"] for b in blockers), *unsure.values()})
+                        if git(primary, "cat-file", "-e", f"{main_sha}:services/{s}", timeout=left()) is not None]
+                known: set[tuple] = set()
+                if head:
+                    known = {(b["id"], b["what"]) for b in blockers if "path" in b and (code / b["path"]).is_file()
+                             and (code / b["path"]).read_bytes() == (tree / b["path"]).read_bytes()}
+                if head and both:
+                    on_main = ask(primary, code, code, [*args, "--only", " ".join(both)], deadline)
+                    known |= {(b["id"], b["what"]) for b in on_main["blockers"]}
+                    same = [u for u in unsure if u in on_main["unknown"]]
+                    out["unknown"] = [u for u in out["unknown"] if u not in same]
+                    out["notes"] += [f"could not be checked, on main too: {u}" for u in same]
                 out["already_on_main"] = [b for b in blockers if (b["id"], b["what"]) in known]
-                blockers = [b for b in blockers if (b["id"], b["what"]) not in known]
-                same = [u for u in unsure if u in on_main["unknown"]]
-                out["unknown"] = [u for u in out["unknown"] if u not in same]
-                out["notes"] += [f"could not be checked, on main too: {u}" for u in same]
-            out["blockers"] += blockers
+                out["blockers"] += [b for b in blockers if (b["id"], b["what"]) not in known]
+            if not pr:
+                out["left_over"], more = left_over(primary, main_sha, found["applied"])
+                out["notes"] += more
         except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
             out["unknown"].append(f"the check did not finish: {' '.join(str(exc).split())[:300]}")
         return done()
@@ -507,11 +630,31 @@ def listed(blockers: list[dict]) -> str:
                      for line in [f"- {', '.join(dict.fromkeys(names))}: {what}", *[f"    fix: {f}" for f in fix]])
 
 
+def left_text(rows: list[dict]) -> str:
+    """Orion can read these from a file version that nothing holds. Said to a person: taking it back is a live write."""
+    return "\n".join(line for r in rows for line in [
+        f"Left open: Orion can read {', '.join(r['names']) or 'something'} from {r['file']} version {r['blob'][:12]}. That version is not on "
+        "main and not in an open pull request. Any coding session can take it back, with Juniper's yes first (a live write):",
+        *[f"    {f}" for f in r["fix"]]])
+
+
+def record(primary: Path, event: str, **fields) -> None:
+    """One line where Orion can read it: Hub mounts this folder. No command, no question to Juniper, no value of a setting."""
+    line = " ".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "READY_TO_PULL", f"event={event}",
+                     *(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in fields.items())])
+    with contextlib.suppress(OSError):
+        if (primary / "logs").is_dir():
+            with open(primary / "logs" / "orion-ready-to-pull.log", "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+
+
 def text(v: dict) -> str:
     what = f"PR #{v['pr']} at {v['head'][:12]}, merged into main {v['main'][:12]}" if v["pr"] else f"main {v['main'][:12]}"
     head = {READY: "READY to pull", BLOCKED: "BLOCKED", UNKNOWN: "COULD NOT CHECK"}[v["verdict"]]
     if v["verdict"] == READY and v["already_on_main"]:
         head = "ADDS NO BLOCKER, but main has one"
+    elif v["verdict"] == READY and not v["services"]:        # no service gate ran, so do not sound as if one passed
+        head = "NOTHING TO DEPLOY"
     out = [f"{head}: {what}, deployed {v['deployed'][:12]}. {len(v['services'])} service(s) would be deployed."]
     if v["blockers"]:
         out += ["Before the pull:", listed(v["blockers"])]
@@ -520,6 +663,10 @@ def text(v: dict) -> str:
     out += [f"Not checked: {u}" for u in v["unknown"]]
     if v["already_on_main"]:
         out += ["Already on main, not from this pull request (it still stops the pull):", listed(v["already_on_main"])]
+    if v.get("same_version"):
+        out.append("Live from this version of their file: " + ", ".join(v["same_version"]))
+    if v.get("left_over"):
+        out.append(left_text(v["left_over"]))
     if v["pull_does"]:
         out += ["The pull does these by itself:", *[f"  {p}" for p in v["pull_does"]]]
     out += [f"Note: {n}" for n in v["notes"]]
@@ -533,11 +680,11 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--fresh", action="store_true", help="do not reuse a READY answer")
     ap.add_argument("--limit", type=float, default=LIMIT_S, help=argparse.SUPPRESS)
-    for hidden in ("--inside", "--primary", "--base", "--pending", "--only"):
+    for hidden in ("--inside", "--code", "--primary", "--base", "--pending", "--only"):
         ap.add_argument(hidden, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
     if args.inside:
-        found = look(Path(args.inside), Path(args.primary), args.base, (args.pending or "").split(),
+        found = look(Path(args.code), Path(args.inside), Path(args.primary), args.base, (args.pending or "").split(),
                      args.only.split() if args.only is not None else None, args.pr)
         print("\n" + json.dumps(found))
         return 0
@@ -549,7 +696,7 @@ def main() -> int:
         pr = lib.pr_info(args.pr, cwd=ROOT) or {}
         head = str(pr.get("headRefOid") or "")
         if pr.get("isCrossRepository"):
-            print(f"COULD NOT CHECK: PR #{args.pr} comes from a fork. The check runs the branch's own code, so it does not run a stranger's.")
+            print(f"COULD NOT CHECK: PR #{args.pr} comes from a fork. It is checked by hand: a stranger's files are not read next to the live settings.")
             return 2
         if not head:
             print(f"COULD NOT CHECK: GitHub did not give the head of PR #{args.pr}")

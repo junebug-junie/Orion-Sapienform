@@ -178,7 +178,7 @@ def _run(
 
     if permission_hook:
         (fake_scripts / "hooks").mkdir()
-        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py"):
+        for name in ("install_deploy_permission_gate.py", "hooks/deploy_permission_gate.py", "hooks/ready_to_pull.py"):
             shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
@@ -1456,6 +1456,8 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
         (tmp_path / run).mkdir()
         completed, _ = _run(tmp_path / run, plan="", init_git=True, permission_hook=True, env_extra=env)
         assert completed.returncode == 0, completed.stderr       # never fails the run
+        # What is not in place is the last thing the run says.
+        assert ("WARNING: the deploy is done, but a Claude hook is not in place" in completed.stderr) is (run == "broken")
         log = (tmp_path / run / "post_pull_rebuild.log").read_text().splitlines()
         seen += [ln.split(" ", 3)[3] for ln in log if " PERMISSION_HOOK " in ln]
     assert seen[:4] == ["PERMISSION_HOOK skipped reason=no_claude_on_this_host", "PERMISSION_HOOK installed",

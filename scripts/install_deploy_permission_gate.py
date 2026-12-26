@@ -35,18 +35,26 @@ READY = "hooks/ready_to_pull.py"
 READY_MATCHER = "^(Bash|mcp__.*[Gg]it[Hh]ub.*__update_pull_request)$"
 
 
-def ready_entries() -> dict[str, dict]:
-    """event -> its group. The path is the primary checkout's, also when this runs from a worktree."""
+def ready_path() -> Path:
+    """The primary checkout's file, also when this runs from a worktree."""
     try:
         git_dir = subprocess.run(["git", "-C", str(SOURCE.parent), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                  capture_output=True, text=True, timeout=10, check=True).stdout.strip()
         root = Path(git_dir).parent
     except (OSError, subprocess.SubprocessError):
         root = SOURCE.parents[2]
-    path = root / "scripts" / READY
+    return root / "scripts" / READY
+
+
+def ready_entries() -> dict[str, dict]:
+    """event -> its group."""
+    path = ready_path()
     run = {"type": "command", "command": f'[ ! -f "{path}" ] || python3 "{path}"'}
+    # When the file is gone (an old branch in the primary checkout), "not checked" is still not "ready".
+    gate = {**run, "command": f'if [ -f "{path}" ]; then python3 "{path}"; elif grep -Eq \'pr +ready|"draft": *false\'; then '
+                              f'echo "COULD NOT CHECK: {path} is missing, so no pull request can be marked ready. Tell Juniper." >&2; exit 2; fi'}
     return {
-        "PreToolUse": {"matcher": READY_MATCHER, "hooks": [{**run, "timeout": 300}]},
+        "PreToolUse": {"matcher": READY_MATCHER, "hooks": [{**gate, "timeout": 300}]},
         # Waits in the background for the merge and wakes the session with exit 2.
         "PostToolUse": {"matcher": READY_MATCHER, "hooks": [{**run, "asyncRewake": True, "timeout": 43200}]},
         "Stop": {"matcher": "", "hooks": [{**run, "timeout": 15}]},
@@ -76,7 +84,7 @@ def main(argv: list[str]) -> int:
         ok = all(ours[e] == [entry] for e in EVENTS) and hook.exists() and hook.read_bytes() == SOURCE.read_bytes()
         # --check stays about the permission hook alone: her yes to a read grant depends on it, and on nothing else here.
         if "--check" not in argv:
-            ok = ok and all(groups_of(READY, e) == [ready[e]] for e in ready)
+            ok = ok and all(groups_of(READY, e) == [ready[e]] for e in ready) and ready_path().is_file()
         if "--session-start" in argv:
             # Only the primary checkout holds the version that should be installed (.git is a folder there).
             if not ok and (SOURCE.parents[2] / ".git").is_dir():
@@ -124,6 +132,9 @@ def main(argv: list[str]) -> int:
     shutil.copyfile(SOURCE, tmp)
     os.replace(tmp, hook)
     print(f"deploy permission hook installed: {hook}, registered in {settings}")
+    if not ready_path().is_file() and (SOURCE.parents[2] / ".git").is_dir():      # from a worktree: the pull brings it
+        print(f"the ready-to-pull hook is registered, but its file is missing: {ready_path()}. No pull request can be marked ready until it is back")
+        return 1
     return 0
 
 

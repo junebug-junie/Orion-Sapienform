@@ -44,6 +44,7 @@ COMMANDS = {
     "days": (lambda out, r, tmp: dig.cmd_days(DAY, DAY, out, runner=r, get_json=_no_network), True),
     "days memories": (lambda out, r, tmp: dig.cmd_days_memories(DAY, DAY, out, runner=r), True),
     "consult": (lambda out, r, tmp: dig.cmd_consult(None, out, runner=r), True),
+    "play": (lambda out, r, tmp: dig.cmd_play(out, runner=r, get_json=_no_network), True),
     "gpt": (lambda out, r, tmp: dig.cmd_gpt([], out, runner=r), True),
     "attention": (lambda out, r, tmp: dig.cmd_attention(None, None, out, runner=r), True),
     "turn-steps": (lambda out, r, tmp: dig.cmd_turn_steps("s1", "1", out, runner=r), True),
@@ -101,6 +102,6 @@ def test_every_psql_rows_caller_in_dig_main_is_named_here():
     covered = {
         "cmd_body_car", "_cmd_mind", "cmd_watch", "cmd_days", "_memory_rows", "cmd_consult", "cmd_gpt",
         "cmd_attention", "cmd_turn_steps", "cmd_day_letter", "cmd_take_ons", "cmd_organs", "_read_digs",
-        "cmd_dream_day", "_lived_day",
+        "cmd_dream_day", "_lived_day", "cmd_play",
     }
     assert readers == covered, f"uncovered or stale: {sorted(readers ^ covered)}"

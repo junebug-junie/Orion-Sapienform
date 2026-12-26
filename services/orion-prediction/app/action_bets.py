@@ -384,8 +384,9 @@ class ActionBets:
         return {"open": st["open"], "never_settled_24h": st["never_settled"], "served_model": self.served_model(),
                 "world_model_shadow": self.shadow.status() if self.shadow else None}
 
-    def live(self, domain: str | None, body: str | None) -> dict:
-        self.maybe_expire()
+    def live(self, domain: str | None, body: str | None, expire: bool = True) -> dict:
+        if expire:
+            self.maybe_expire()
         rows = self.store.action_bet_counts(domain, None, None, body=body, combos=True)
         idx = index_counts(rows)
         situations, places = [], []

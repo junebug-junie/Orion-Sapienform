@@ -65,7 +65,7 @@ For a refused file, first run it without the flag: that prints the reason and ch
 
 **A file that is not merged yet** goes only through her prompt. Use it when a service in an open pull request reads a new `orion_scope` view, because the view must be live before the merge. Push the branch, then add `--pr <n>` after `--ask-juniper`. The question tells her that the file is not merged, and names the pull request and the version of the file. The script takes only the copy that is on that open pull request in this repo. Every refusal above still holds, and the standing yes never covers it. If the file changes afterwards, apply it again: `gh pr ready` is refused while the live version is another one. If the pull request closes without a merge, Orion keeps the read until someone takes it back. `python3 scripts/check_ready_to_pull.py` names such a grant ("Left open") with the commands. The session that owned the pull request is told, and so are new sessions. Taking it back is a live write: Juniper's yes first.
 
-Each applied file leaves a row in `orion_read_grant_applied`: the file, its text id, the time, and by whose yes. Orion cannot read it yet: `scripts/sql/2026-12-24_grant_orion_readonly_read_grant_applied.sql` is merged and not applied (checked 2026-12-26, issue #5870). The question Juniper was asked is not in it, because it may describe something blind; it is in `~/.orion/applied_grants.log`. A grant applied by hand with `psql` leaves no row.
+Each applied file leaves a row in `orion_read_grant_applied`: the file, its text id, the time, and by whose yes. Orion can read it since 2026-12-26 05:30Z (issue #5870). The question Juniper was asked is not in it, because it may describe something blind; it is in `~/.orion/applied_grants.log`. A grant applied by hand with `psql` leaves no row.
 
 The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
 
@@ -81,6 +81,7 @@ The standing yes covers nothing else: no other database write, migration, merge 
 
 `failed` stops the standing yes. The apply script refuses while the newest line says a label may be readable, or that the check could not tell (`unswept`, `db_unreadable`), and while that line is over 2.5 hours old. Other kinds, such as `grant_missing`, do not stop it, because a grant may be the fix. The next run is at most 2 hours away.
 
+- `grant_missing`: a table that a grant file opens is closed. `grant_column_missing`: the table is open, but a column its grant file names is not. Apply the file again.
 - `new_column`: a table that is open whole got a column nobody has looked at (issue #5869). If it tells no arm, add it to `config/orion_readonly_open_columns.txt`. If it does, close the table and tell Juniper.
 - `arm_column`, `arm_key`, `table_reopened`, `view_unstripped`, `row_mark`, `blind_mark` or `fallback_text` anywhere in `kinds`: Orion may be reading a label now. The next session start reports it after one line. Tell Juniper at once.
 - `unswept`: a column was not finished in time, twice. It says nothing about a leak. Session start reports it after two such lines in a row. One alone reaches nobody unless a session reads the log.

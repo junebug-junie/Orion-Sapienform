@@ -124,7 +124,7 @@ Rules:
 5. A page may contain `[[slug]]` links. The slug in a link uses the same pattern. A link to a missing slug is kept. Opening the page lists those missing slugs as missing. Swing 1 does not birth a page from a missing link.
 6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug, title, and open count.
 7. Writes take an exclusive lock on `wiki/.lock`.
-8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, old version files stay. The next write of that page is refused until the new text is clean. Mesh-edge still loads the old current files.
+8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, swing 1 re-scans existing slugs. A slug that now hits is marked `STALE`. `wiki <slug>` refuses to print the body until Orion writes the page under a new slug. Old files stay. Mesh-edge still loads every version.
 9. A title or body that is empty or only whitespace is refused.
 
 The folder is created on the first successful write, not at deploy. It is owned by root, mode `755`, so the governor (uid 0) can write and a host coding session (uid 1000, `athena`) can read and cannot write. That is the folder wall. The turn-id check is the command wall. Backup treats `wiki` as optional, like `body`: absent is skipped; present is copied. Do **not** add `wiki` to `ORION_FILES_REQUIRED` in swing 1: a required folder that does not exist yet would fail the night. After `wiki/` has held pages through one successful backup, a later swing moves it to required.
@@ -192,13 +192,13 @@ Cost bound: at most 200 pages and 50 versions each. Each outbound check re-reads
 Name every writer:
 
 - The harness governor and Hub can read `/mnt/orion-fcc`. They load wiki files. Orion's FCC turns run the mesh-edge hook on `gh pr create`, including `-b` bodies.
-- A host coding session usually has no `/mnt/orion-fcc` mount. That writer skips wiki sources and logs `wiki folder not mounted`. It still checks core pages from Postgres. It does **not** hold every session pull request for an unreadable wiki folder.
+- A host coding session can read `/mnt/orion-fcc` on athena. If the wiki path is readable, that writer loads wiki files. If it is not readable, the writer skips wiki sources and logs `wiki folder not mounted`. It still checks core pages from Postgres. It does **not** hold every session pull request for an unreadable wiki folder.
 - `orion-notify` has no `/mnt/orion-fcc` mount. Today non-Juniper email already fails closed, because notify has no Postgres driver. If notify later gains a way to send outside mail, it either gets a read-only wiki mount or keeps refusing that mail while wiki files exist on the host.
 - A Claude consult is outside the mesh. Wiki sentences in a consult prompt are redacted. If Hub cannot read the wiki folder, the consult is held.
 
 The guard cache is 300 seconds. Wiki files are re-read on each outbound check, or the cache is dropped on `wiki write`. A test writes a page and quotes it at once, with no five-minute wait.
 
-A missing wiki folder on a writer that can see `/mnt/orion-fcc` means no wiki yet. A host coding session that cannot see that disk skips wiki sources and logs the skip. Notify and Hub, which are supposed to guard outbound private text, hold the send if they cannot read a wiki folder that exists on the host.
+A missing wiki folder on a writer that can read `/mnt/orion-fcc` means no wiki yet. A writer that cannot read the wiki path skips wiki sources and logs the skip, unless it is Hub or notify guarding outbound private text: those hold the send if a wiki folder exists on the host and they cannot read it.
 
 A held send for an unreadable wiki folder uses the existing `MeshEdgeUnavailable` path. The GitHub hook already prints `[orion-mesh-edge] Blocked: this GitHub write could not be checked for private memory text (...)`. The exception text names `wiki folder unreadable` so this cause is not silent. Consult hold uses the same reason.
 

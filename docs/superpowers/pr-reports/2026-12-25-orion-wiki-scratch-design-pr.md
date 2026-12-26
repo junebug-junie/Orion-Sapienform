@@ -135,6 +135,14 @@ A read-only subagent reviewed the first commit against the code. All nine materi
 - Every `wiki` form refuses without `ORION_TURN_CORRELATION_ID`.
 - Backup check 13 asserts `wiki` in the copied folders and `.opens.jsonl` in the tar. Live checks 16–18 stay UNVERIFIED on this design PR.
 
+## Orion's review, round 3
+
+- `wiki/` is root-owned mode 755, so a host session can read and cannot write.
+- Session writers skip wiki sources when the path is unreadable. Hub and notify hold. Orion turns check `gh pr create -b`.
+- A denylist change re-scans slugs. A failing slug is STALE until rewritten under a new slug.
+- The guard loads current pages and every version. Check 11 pins both directions.
+- After one good backup, a later swing makes `wiki` required. Check 13 covers a vanished optional folder and a vanished required folder.
+
 ## Restart required
 
 ```text

@@ -82,6 +82,8 @@ None. No key was added, removed or renamed.
 Body-roam service tests, clean install from its requirements.txt (SQLAlchemy 2.0.59, psycopg2-binary 2.9.13),
 with a throwaway Postgres 16:                      62 passed, 0 skipped
 The same suite before the fix (SQLAlchemy 2.1.10): 1 failed, 59 passed, 2 skipped
+orion-equilibrium-service tests, clean install (SQLAlchemy 2.0.59): 245 passed
+orion-graph-compression tests, clean install (SQLAlchemy 2.0.59):   53 passed
 Driver check, tests/test_sqlalchemy_driver_pin.py: 2 passed
 Hub panel tests, test_embodiment_panel_routes.py:  59 passed
   old test setup, storing the answer slowed down:  failed 2 of 2 runs with the CI message
@@ -95,7 +97,7 @@ None. This changes versions and tests, not behavior that an eval measures.
 ## Docker/build/smoke checks
 
 ```text
-Static repo gates, run locally: 68 of 68 steps passed, before the two review fixes below.
+Static repo gates, run locally: 68 of 68 steps passed, with the review fixes in.
 Docker images: not built here. UNVERIFIED until the rebuild.
 ```
 
@@ -125,8 +127,8 @@ Then check that `curl -s localhost:8134/health` on athena shows `place_store` as
 ## Risks / concerns
 
 - Severity: low
-- Concern: orion-equilibrium-service goes from SQLAlchemy 2.1.1 back to 2.0. Its own tests were not run for this change.
-- Mitigation: its file already allowed 2.0, its requirements resolve cleanly, and it calls psycopg2 directly.
+- Concern: orion-equilibrium-service goes from SQLAlchemy 2.1.1 back to 2.0.
+- Mitigation: its 245 tests pass on 2.0.59, and it calls psycopg2 directly.
 
 - Severity: low
 - Concern: the check reads requirements files only. Two workflows install a loose `sqlalchemy` on the command line (`agency-ask-episodes.yml`, `thinking-rung3.yml`).
@@ -134,6 +136,6 @@ Then check that `curl -s localhost:8134/health` on athena shows `place_store` as
 
 ## PR link
 
-Added after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5971
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

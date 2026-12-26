@@ -39,13 +39,14 @@ class Settings(BaseSettings):
     CHANNEL_CORTEX_RESULT_PREFIX: str = "orion:cortex:result"
 
     # Config
-    COUNCIL_MODEL: str = "llama-3-8b-instruct-q4_k_m"
     # metacog_perception (2026-10-23, body-economy design A0): vision is Orion's primary sense
     # (Tier 0). On metacog_background the 34 C heat reflex refused it 25,430 times in a week.
     # perception ranks below Juniper's turn (metacog_turn) and is never shed by heat.
     # Was metacog_background (2026-09-07, yield to Mind's metacog traffic).
     COUNCIL_LLM_ROUTE: str = "metacog_perception"
     COUNCIL_LLM_MAX_TOKENS: int = 2048
+    # The gateway's budget for one call, queue time included. Above 90, also raise
+    # timeout_ms in orion/cognition/verbs/vision_council_interpret.yaml (exec's step limit).
     COUNCIL_LLM_TIMEOUT_SEC: float = 90.0
     COUNCIL_STRUCTURED_OUTPUT_METHOD: str = "json_object_schema"
     # Streams whose window captions may reach the council (comma list). Every

@@ -16,7 +16,9 @@ requires_gpu: true
 requires_memory: false
 recall_enabled: false
 
-timeout_ms: 90000
+# 5 s over the gateway budget (COUNCIL_LLM_TIMEOUT_SEC, 90), so exec hears the gateway's own
+# deadline reply. The council's orch wait (98 s) and its own wait (100 s) sit above this.
+timeout_ms: 95000
 max_recursion_depth: 0
 
 services:

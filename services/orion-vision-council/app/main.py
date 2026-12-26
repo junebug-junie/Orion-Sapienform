@@ -15,7 +15,11 @@ from loguru import logger
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
-from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.cognition.cortex_payload_extract import (
+    cortex_exec_failure_detail,
+    cortex_payload_truncated,
+    gateway_chat_fields_from_cortex_payload,
+)
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, LLMMessage
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.schemas.prime_look import LOOK_PATH, PrimeLookAskV1, PrimeLookResultV1
@@ -72,9 +76,15 @@ _MAX_DEBUG_INTERPRETATIONS = 20
 # The model the gateway says served the last LLM call made in this task
 # (ChatResultPayload.model_used). A ContextVar, not an attribute: each window
 # is processed in its own task, so one stream's reply can never be read as
-# another's. settings.COUNCIL_MODEL is only what was asked for; the route
-# decides what answers (it read llama-3-8b while Qwen3.5 9B served, 2026-11-15).
+# another's. The council names a route, never a model: the route decides what answers.
 _SERVED_MODEL: contextvars.ContextVar[str | None] = contextvars.ContextVar("council_served_model", default=None)
+
+# Each layer outlives the one below it, so the council hears the named failure
+# (gateway budget, exec timeout) instead of its own blank timeout. The gateway stops
+# the decode itself at COUNCIL_LLM_TIMEOUT_SEC; nothing sends it a cancel. In between
+# sits exec's step timeout: timeout_ms in orion/cognition/verbs/vision_council_interpret.yaml.
+ORCH_WAIT_MARGIN_SEC = 8.0
+COUNCIL_WAIT_MARGIN_SEC = 10.0
 
 
 def _model_used_from_reply(payload) -> str | None:
@@ -342,7 +352,7 @@ class CouncilService:
         interpretation, parse_outcome = self._finalize_interpretation(
             interpretation, parse_outcome, council_window
         )
-        await self._maybe_publish_unresolved(payload, interpretation, env)
+        await self._maybe_publish_unresolved(payload, interpretation, env, model_used=parse_outcome.model_used)
 
         if interpretation is not None:
             self._record_interpretation(interpretation, parse_outcome)
@@ -372,6 +382,7 @@ class CouncilService:
         interpretation: VisionSceneInterpretationV1 | None,
         source_env: BaseEnvelope,
         *,
+        model_used: str | None = None,
         now: float | None = None,
     ) -> bool:
         """Publish a VisionUnresolvedV1 if this window left something unnamed.
@@ -385,7 +396,7 @@ class CouncilService:
             item = build_unresolved(
                 window,
                 interpretation,
-                council_model=settings.COUNCIL_MODEL,
+                council_model=model_used,
                 council_route=settings.COUNCIL_LLM_ROUTE,
             )
             if item is None:
@@ -535,8 +546,7 @@ class CouncilService:
         req_id = str(uuid.uuid4())
         reply_to = f"{settings.CHANNEL_CORTEX_RESULT_PREFIX}:{req_id}"
         timeout_sec = float(settings.COUNCIL_LLM_TIMEOUT_SEC)
-        # Two bus hops (orch, exec). The gateway still stops at COUNCIL_LLM_TIMEOUT_SEC.
-        rpc_timeout = timeout_sec + 2.0
+        rpc_timeout = timeout_sec + COUNCIL_WAIT_MARGIN_SEC
 
         options = build_interpretation_llm_options(
             structured_output_method=settings.COUNCIL_STRUCTURED_OUTPUT_METHOD,
@@ -555,6 +565,7 @@ class CouncilService:
                 "purpose": "vision_council_interpret",
                 "skip_spark_candidate_publish": True,
                 "gateway_read_timeout_sec": timeout_sec,
+                "timeout_sec": timeout_sec + ORCH_WAIT_MARGIN_SEC,  # orch -> exec wait; orch's default is 900 s
             }
         )
         payload = CortexClientRequest(
@@ -614,13 +625,23 @@ class CouncilService:
                 logger.error("[COUNCIL] cortex reply was not an object")
                 return None
             fields = gateway_chat_fields_from_cortex_payload(body)
+            if not fields["content"] and not fields["raw"]:
+                # Orch or exec failed before any gateway answer (a timeout, a refused plan).
+                # That says nothing about the pool, so a probe is released and the shed
+                # episode stays open; resolve(None) here would read as "the pool granted".
+                self._shed_backoff.abandon(shed_key, token=probe)
+                logger.warning(
+                    f"[COUNCIL] cortex hop failed correlation_id={envelope.correlation_id} "
+                    f"detail={(cortex_exec_failure_detail(body) or 'no gateway answer')[:240]}"
+                )
+                return None
             gateway_payload = {"content": fields["content"], "raw": fields["raw"]}
             shed = gateway_shed_refusal(gateway_payload)
             if shed is not None:
                 self._shed_backoff.resolve(shed_key, shed[0], token=probe, hint_sec=shed[1])
                 return None
             self._shed_backoff.resolve(shed_key, _gateway_error_reason(gateway_payload), token=probe)
-            if completion_finish_reason(gateway_payload) == "length":
+            if completion_finish_reason(gateway_payload) == "length" or cortex_payload_truncated(body):
                 logger.warning(
                     f"[COUNCIL] LLM incomplete correlation_id={envelope.correlation_id} "
                     f"finish_reason=length max_tokens={settings.COUNCIL_LLM_MAX_TOKENS}"
@@ -631,7 +652,10 @@ class CouncilService:
             _SERVED_MODEL.set(served)
 
             if not content:
-                logger.warning(f"[COUNCIL] Empty LLM response: {body}")
+                logger.warning(
+                    f"[COUNCIL] Empty LLM response correlation_id={envelope.correlation_id} "
+                    f"detail={(cortex_exec_failure_detail(body) or 'empty content')[:240]}"
+                )
                 return None
             if content.startswith("[Error:"):
                 logger.error(f"[COUNCIL] LLM gateway error response: {content[:240]}")

@@ -2,17 +2,26 @@
 from __future__ import annotations
 
 import ast
+import json
 import uuid
 from pathlib import Path
 
 import pytest
+import yaml
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
 
-from app.main import CouncilService
+from orion.gpu_pool.shed_backoff import BASE_SEC, ShedBackoff
+
+from app import main as council_main
+from app.main import CouncilService, _SERVED_MODEL
 
 SERVICE = Path(__file__).resolve().parents[1]
+REPO = SERVICE.parents[1]
+# What cortex-exec really returns. services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
+# runs the real plan and fails when these stop matching.
+REPLIES = json.loads((REPO / "orion/cognition/tests/fixtures/vision_council_cortex_replies.json").read_text())
 
 
 def _src():
@@ -80,7 +89,55 @@ async def test_main_interpretation_sends_a_verbatim_cortex_verb():
     messages = payload["context"]["messages"]
     assert messages[0]["role"] == "system"
     assert messages[1] == {"role": "user", "content": "PROMPT"}
-    assert svc._rpc_bus.timeout_sec == 92.0
+    assert svc._rpc_bus.timeout_sec == 100.0
+
+
+@pytest.mark.asyncio
+async def test_each_wait_outlives_the_one_below_it():
+    """gateway budget < exec step < orch wait < council wait, so the named failure arrives."""
+    svc = CouncilService()
+    svc._rpc_bus = FakeRpcBus(REPLIES["served"])
+    await svc._call_llm_raw("PROMPT", _src())
+    options = svc._rpc_bus.envelope.payload["options"]
+    verb = yaml.safe_load((REPO / "orion/cognition/verbs/vision_council_interpret.yaml").read_text())
+    exec_step = verb["timeout_ms"] / 1000.0
+    assert options["gateway_read_timeout_sec"] < exec_step < options["timeout_sec"] < svc._rpc_bus.timeout_sec
+
+
+@pytest.mark.asyncio
+async def test_a_real_exec_reply_gives_the_text_and_the_served_model():
+    svc = CouncilService()
+    svc._rpc_bus = FakeRpcBus(REPLIES["served"])
+    assert await svc._call_llm_raw("PROMPT", _src()) == '{"scene_summary": "a desk"}'
+    assert _SERVED_MODEL.get() == "/models/gguf/served-model.gguf"
+
+
+@pytest.mark.asyncio
+async def test_a_real_truncated_exec_reply_is_dropped():
+    svc = CouncilService()
+    svc._rpc_bus = FakeRpcBus(REPLIES["truncated"])
+    assert await svc._call_llm_raw("PROMPT", _src()) is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_hop_is_named_and_does_not_end_a_shed_episode(monkeypatch):
+    """A probe that dies in orch or exec learned nothing about the pool."""
+    lines = []
+    monkeypatch.setattr(council_main.logger, "warning", lambda msg, *a, **k: lines.append(str(msg)))
+    now = [1000.0]
+    svc = CouncilService()
+    svc._shed_backoff = ShedBackoff(name="t", clock=lambda: now[0], rng=lambda: 0.5, log=lambda m: None)
+    key = council_main.settings.COUNCIL_LLM_ROUTE
+
+    svc._rpc_bus = FakeRpcBus(REPLIES["shed"])
+    assert await svc._call_llm_raw("PROMPT", _src()) is None
+    assert svc._shed_backoff.reason(key) == "shed:cabinet_hot"
+
+    now[0] += BASE_SEC * 2
+    svc._rpc_bus = FakeRpcBus(REPLIES["exec_timeout"])
+    assert await svc._call_llm_raw("PROMPT", _src()) is None
+    assert svc._shed_backoff.reason(key) == "shed:cabinet_hot"
+    assert any("cortex hop failed" in line and "RPC timeout" in line for line in lines)
 
 
 def test_foveal_probe_still_builds_a_gateway_chat_request():

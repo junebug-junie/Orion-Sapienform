@@ -134,7 +134,7 @@ def test_a_visit_while_the_unsaved_places_are_written_is_not_written_back_older(
 
     store = Visited(0, [])
     asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
-    assert store.saved == [(first.place_id, 1), (second.place_id, 2)]
+    assert store.saved == [(first.place_id, 1), (second.place_id, 2)] and store.late_saves_ok == 2
 
 
 def test_the_place_in_memory_wins_over_an_older_stored_copy():
@@ -158,4 +158,4 @@ def test_a_save_that_fails_when_the_database_comes_back_is_counted():
 
     store = Failing(0, [])
     asyncio.run(ps.keep_opening(store, memory, sleep=sleep))
-    assert store.late_saves_failed == 1  # /health adds it to place_saves_failed
+    assert (store.late_saves_ok, store.late_saves_failed) == (0, 1)  # /health adds them to place_saves

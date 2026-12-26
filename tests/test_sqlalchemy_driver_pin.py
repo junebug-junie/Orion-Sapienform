@@ -3,13 +3,14 @@
 SQLAlchemy 2.1 opens a plain postgresql:// URL with psycopg. 2.0 opens it with psycopg2. On 2026-12-25 a loose pin
 (>=2.0,<3) put 2.1 into the orion-body-roam image, and its place memory was down from the first start.
 
-Read here: every requirements file of the repo root, orion/ and services/, and everything each workflow job
+Read here: every requirements file git tracks, in any directory, and everything each workflow job
 installs with pip, with the files it names after -r.
 """
 from __future__ import annotations
 
 import re
 import shlex
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -74,10 +75,10 @@ def test_the_rule_reads_a_whole_job(tmp_path):
 
 
 def test_no_requirements_file_with_only_psycopg2_can_get_sqlalchemy_2_1():
-    files = sorted({*REPO.glob("requirements*.txt"), *REPO.glob("orion/**/requirements*.txt"),
-                    *REPO.glob("services/**/requirements*.txt")})
-    assert files
-    assert [str(f.relative_to(REPO)) for f in files if _may_get_2_1(f.read_text(encoding="utf-8"))] == []
+    files = subprocess.run(["git", "ls-files", "requirements*.txt", "**/requirements*.txt"], cwd=REPO,
+                           capture_output=True, text=True, check=True).stdout.split()
+    assert "requirements-dev.txt" in files and "services/orion-body-roam/requirements.txt" in files
+    assert [f for f in files if _may_get_2_1((REPO / f).read_text(encoding="utf-8"))] == []
 
 
 def test_no_workflow_job_with_only_psycopg2_can_get_sqlalchemy_2_1():

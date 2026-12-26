@@ -388,7 +388,7 @@ SELECT actor, act_id, closed_at, outcome_value, outcome_note, citing_organ FROM 
 
 def citing_sql_params(registry: Any, *, lo: Any, as_of: Any) -> dict[str, Any]:
     """Bind the grader's actor/kind arrays for CITING_BY_ACTOR_SQL and USE_DROP_CLOSES_SQL."""
-    from orion.grammar.output_used import act_output_kinds
+    from orion.grammar.output_used_families import act_output_kinds
 
     kinds = act_output_kinds(getattr(registry, "raw", {}) or {}, getattr(registry, "organ_of", {}) or {})
     return {**kinds.params(), "lo": lo, "as_of": as_of}

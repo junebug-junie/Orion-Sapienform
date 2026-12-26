@@ -538,6 +538,21 @@ def test_every_image_that_reads_the_registry_for_the_acts_carries_both_files():
             assert f"COPY {path} /app/{path}" in text, f"{service} must COPY {path}"
 
 
+def test_the_track_record_read_needs_no_sqlalchemy():
+    """orion-mind has no sqlalchemy. The first import of it here would leave the line unread on every thought."""
+    import subprocess
+    import sys
+
+    code = ("import sys; sys.modules['sqlalchemy'] = None\n"
+            "from orion.act_consequence import citing_sql_params\n"
+            "from orion.grammar.output_used_families import load_output_used_actors\n"
+            "from orion.integration.organs import load_organs\n"
+            "assert citing_sql_params(load_organs(), lo=1, as_of=2)['kinds'] and load_output_used_actors()\n")
+    done = subprocess.run([sys.executable, "-P", "-c", code], cwd=REPO, env={"PYTHONPATH": str(REPO)},
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
 def test_a_rate_with_no_reader_named_is_not_shown():
     line = track_record_line(
         families=[{"actor": "hub.retro_watch", "verb": "look", "p_hit": 0.04, "n": 40, "readers": {}}], live=True)

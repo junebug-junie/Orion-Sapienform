@@ -79,6 +79,7 @@ Patch 1b already writes `output_used` closes and real act surprise. Hunger holds
 - `services/orion-durable-runs/app/relief_store.py`: reads `HUNGER_COUNTS_SQL_RELIEF`, so the output_used hold stays even if the switch flips
 - `services/orion-durable-runs/app/main.py`: citing gate, use-drop rows, pin cap
 - `services/orion-hub/scripts/curiosity_investigation.py`: seed only while on
+- `orion/grammar/output_used_families.py`, `orion/grammar/output_used.py`: `act_output_kinds` moved to the first, unchanged
 - `services/orion-mind/Dockerfile`: copies the two registry files the track-record read loads
 - `services/orion-durable-runs/tests/test_act_consequence_sql_postgres.py`: every new query on a real Postgres
 - `docs/superpowers/pr-reports/2026-12-25-act-bets-patch-3-4-pr.md`: this report
@@ -237,6 +238,9 @@ Live GRANT apply: not done. Production write needs Juniper's yes.
 - Finding (keep-up run, from question 1): the orion-mind image had no `config/`, so the track-record read would have failed on every thought, grants or not.
   - Fix: the Dockerfile copies `organs.yaml` and `output_used_families.yaml`.
   - Evidence: `test_every_image_that_reads_the_registry_for_the_acts_carries_both_files`. The image was not built.
+- Finding (CI job `prime`, red on this branch before the keep-up run too): the same read imported `sqlalchemy`, which orion-mind does not install. It would have failed on every thought.
+  - Fix: `act_output_kinds` moved to `orion/grammar/output_used_families.py`, which needs no database library.
+  - Evidence: `test_the_track_record_read_needs_no_sqlalchemy`, and the `prime` job, which installs orion-mind's own requirements
 - Finding (Orion, question 5): the seed could come from an act that never had an output. Void closes carry no surprise, so they were already out. Failed runs and runs that made nothing (29 of 98 closes in 14 days) do carry one.
   - Fix: the seed, the drop and the Goodhart rate read only closes where an output existed.
   - Evidence: `test_the_seed_is_the_top_surprise_among_closes_that_had_an_output`

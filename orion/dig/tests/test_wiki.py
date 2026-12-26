@@ -1,0 +1,312 @@
+"""Swing 1 of Orion's scratch wiki: store, versions, open log, prompt wall.
+
+Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md
+Made-up page text only. Temp folder, no live disk.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from orion.dig import __main__ as dig
+from orion.harness.prefix import compile_harness_prefix
+from orion.harness.tests.fixtures import make_grounding_capsule, make_thought
+from orion.schemas.harness_finalize import HarnessRepairOverlayV1
+
+TURN = "turn-wiki-1"
+BODY = "The office cat sat on the sill."
+TITLE = "Cats"
+SLUG = "cats"
+SECRET = "zzsecretname"
+
+
+def _deny_hash(word: str = SECRET) -> str:
+    return hashlib.sha256(word.encode("utf-8")).hexdigest()
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    deny = repo / "config" / "privacy" / "personal_terms.sha256"
+    deny.parent.mkdir(parents=True)
+    deny.write_text(_deny_hash() + "\n")
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    monkeypatch.setenv("ORION_DIG_NOW_ROOT", str(repo))
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", TURN)
+    monkeypatch.setenv("ORION_DIG_WIKI_ENABLED", "true")
+    return tmp_path
+
+
+def run(capsys, *argv):
+    code = dig.main(["--dig", "t", *argv])
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def wiki_dir(world: Path) -> Path:
+    return world / "home" / "wiki"
+
+
+def opens_path(world: Path) -> Path:
+    return wiki_dir(world) / ".opens.jsonl"
+
+
+def test_write_creates_version_files_and_a_second_write_keeps_v1(world, capsys):
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, BODY)
+    assert code == 0, err
+    current = wiki_dir(world) / f"{SLUG}.md"
+    v1 = wiki_dir(world) / f"{SLUG}.v1.md"
+    assert current.exists() and v1.exists()
+    assert current.read_text(encoding="utf-8") == v1.read_text(encoding="utf-8")
+    text = v1.read_text(encoding="utf-8")
+    assert text.startswith(f"wiki:{SLUG} v1 turn:{TURN} written:")
+    assert f"\n{TITLE}\n{BODY}" in text
+    first = v1.read_text(encoding="utf-8")
+
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, "The office cat moved to the rug.")
+    assert code == 0, err
+    v2 = wiki_dir(world) / f"{SLUG}.v2.md"
+    assert v2.exists()
+    assert v1.read_text(encoding="utf-8") == first
+    assert "v2" in current.read_text(encoding="utf-8")
+    assert current.read_text(encoding="utf-8") == v2.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("slug", ["../x", "Cats", ""])
+def test_a_bad_slug_is_refused_and_writes_nothing(world, capsys, slug):
+    argv = ["wiki", "write", slug, TITLE, BODY] if slug != "" else ["wiki", "write", TITLE, BODY]
+    if slug == "":
+        argv = ["wiki", "write", "", TITLE, BODY]
+    code, out, err = run(capsys, *argv)
+    assert code != 0
+    assert not wiki_dir(world).exists() or not any(wiki_dir(world).glob("*.md"))
+
+
+def test_a_write_over_8000_bytes_is_refused_and_names_the_cap(world, capsys):
+    # Body alone is under 8,000; the stored file (metadata + title + body) is over.
+    body = "x" * 7950
+    stored_guess = len(
+        f"wiki:{SLUG} v1 turn:{TURN} written:2026-12-25T00:00:00Z\n{TITLE}\n{body}\n".encode()
+    )
+    assert stored_guess > 8000
+    assert len(body.encode()) < 8000
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, body)
+    assert code != 0
+    assert "8000" in (out + err)
+    assert not (wiki_dir(world) / f"{SLUG}.md").exists()
+
+
+def test_page_201_and_version_51_are_refused(world, capsys):
+    for i in range(200):
+        code, _, err = run(capsys, "wiki", "write", f"p{i:03d}", "T", f"Body number {i} stays short.")
+        assert code == 0, err
+    code, out, err = run(capsys, "wiki", "write", "p200", "T", "This would be page 201.")
+    assert code != 0
+    assert "200" in (out + err)
+    assert not (wiki_dir(world) / "p200.md").exists()
+
+    for n in range(2, 51):
+        code, _, err = run(capsys, "wiki", "write", "p000", "T", f"Rewrite {n} of the first page.")
+        assert code == 0, err
+    code, out, err = run(capsys, "wiki", "write", "p000", "T", "This would be version 51.")
+    assert code != 0
+    assert "50" in (out + err)
+    assert not (wiki_dir(world) / "p000.v51.md").exists()
+
+
+def test_list_prints_slug_title_and_open_count_and_does_not_log_an_open(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert SLUG in out and TITLE in out
+    assert "opens:0" in out
+    assert not opens_path(world).exists()
+
+
+def test_list_over_the_print_cap_writes_the_full_list_under_dig(world, capsys):
+    for i in range(45):
+        assert run(capsys, "wiki", "write", f"n{i:02d}", f"Title {i}", f"Short body {i}.")[0] == 0
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "showing" in out or "cut" in out or len(out.splitlines()) <= dig.MAX_LINES
+    files = sorted((world / "home" / "dig" / "t").glob("wiki-[0-9]*.json"))
+    assert files, out
+    payload = json.loads(files[-1].read_text(encoding="utf-8"))
+    assert len(payload["pages"]) == 45
+
+
+def test_open_prints_the_body_and_appends_one_open_line(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
+    code, out, err = run(capsys, "wiki", SLUG)
+    assert code == 0, err
+    assert BODY in out
+    lines = opens_path(world).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    row = json.loads(lines[0])
+    assert row["slug"] == SLUG and row["version"] == 1 and row["turn_id"] == TURN
+    assert row["opened_at"].endswith("Z")
+
+    code, out, err = run(capsys, "wiki", "missing-page")
+    assert code != 0
+    assert len(opens_path(world).read_text(encoding="utf-8").splitlines()) == 1
+
+    code, out, err = run(capsys, "wiki", "history", SLUG)
+    assert code == 0, err
+    assert len(opens_path(world).read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_every_wiki_form_without_a_turn_id_is_refused(world, capsys, monkeypatch):
+    monkeypatch.delenv("ORION_TURN_CORRELATION_ID", raising=False)
+    for argv in (
+        ["wiki"],
+        ["wiki", SLUG],
+        ["wiki", "write", SLUG, TITLE, BODY],
+        ["wiki", "history", SLUG],
+        ["wiki", "history", SLUG, "1"],
+    ):
+        code, out, err = run(capsys, *argv)
+        assert code != 0, argv
+        assert "ORION_TURN_CORRELATION_ID" in (out + err)
+    assert not wiki_dir(world).exists() or not any(wiki_dir(world).glob("*.md"))
+
+
+def test_the_kill_switch_refuses_every_form(world, capsys, monkeypatch):
+    monkeypatch.setenv("ORION_DIG_WIKI_ENABLED", "0")
+    for argv in (
+        ["wiki"],
+        ["wiki", SLUG],
+        ["wiki", "write", SLUG, TITLE, BODY],
+        ["wiki", "history", SLUG],
+        ["wiki", "history", SLUG, "1"],
+    ):
+        code, out, err = run(capsys, *argv)
+        assert code != 0, argv
+        assert "ORION_DIG_WIKI_ENABLED" in (out + err)
+
+
+def test_personal_terms_in_slug_title_or_body_refuse_and_name_the_line(world, capsys):
+    code, out, err = run(capsys, "wiki", "write", f"about-{SECRET}", TITLE, BODY)
+    assert code != 0
+    assert "line" in (out + err).lower()
+    assert SECRET not in (out + err)
+
+    code, out, err = run(capsys, "wiki", "write", SLUG, f"About {SECRET}", BODY)
+    assert code != 0
+    assert "2" in (out + err) or "line" in (out + err).lower()
+
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, f"A note about {SECRET} here.")
+    assert code != 0
+    assert "3" in (out + err) or "line" in (out + err).lower()
+    assert not (wiki_dir(world) / f"{SLUG}.md").exists()
+
+
+def test_an_unreadable_denylist_refuses_the_write(world, capsys, monkeypatch):
+    deny = world / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.unlink()
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, BODY)
+    assert code != 0
+    assert not (wiki_dir(world) / f"{SLUG}.md").exists()
+
+
+def test_a_personal_term_in_a_link_target_refuses_the_write(world, capsys):
+    code, out, err = run(capsys, "wiki", "write", SLUG, TITLE, f"See [[{SECRET}]] later.")
+    assert code != 0
+    assert SECRET not in (out + err)
+    assert not (wiki_dir(world) / f"{SLUG}.md").exists()
+
+
+def test_a_missing_link_is_kept_and_named_on_open(world, capsys):
+    body = "See [[missing-page]] for the rest."
+    assert run(capsys, "wiki", "write", SLUG, TITLE, body)[0] == 0
+    stored = (wiki_dir(world) / f"{SLUG}.md").read_text(encoding="utf-8")
+    assert "[[missing-page]]" in stored
+    code, out, err = run(capsys, "wiki", SLUG)
+    assert code == 0, err
+    assert "missing-page" in out
+    assert not (wiki_dir(world) / "missing-page.md").exists()
+
+
+def test_help_lists_the_five_wiki_forms(world, capsys):
+    code, out, err = run(capsys, "help")
+    assert code == 0, err
+    for form in ("wiki", "wiki <slug>", "wiki write", "wiki history"):
+        assert form in out
+
+
+def test_empty_title_or_body_is_refused(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, "   ", BODY)[0] != 0
+    assert run(capsys, "wiki", "write", SLUG, TITLE, "  ")[0] != 0
+
+
+def test_history_lists_versions_and_can_print_one(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
+    assert run(capsys, "wiki", "write", SLUG, TITLE, "The office cat moved to the rug.")[0] == 0
+    code, out, err = run(capsys, "wiki", "history", SLUG)
+    assert code == 0, err
+    assert "v1" in out and "v2" in out
+    assert BODY not in out
+    code, out, err = run(capsys, "wiki", "history", SLUG, "1")
+    assert code == 0, err
+    assert BODY in out
+
+
+def test_a_slug_that_later_hits_the_denylist_is_stale(world, capsys):
+    assert run(capsys, "wiki", "write", "walkway", TITLE, BODY)[0] == 0
+    deny = world / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.write_text(_deny_hash() + "\n" + hashlib.sha256(b"walkway").hexdigest() + "\n")
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "STALE" in out
+    code, out, err = run(capsys, "wiki", "walkway")
+    assert code != 0
+    assert BODY not in out
+    assert "STALE" in (out + err)
+    code, out, err = run(capsys, "wiki", "history", "walkway", "1")
+    assert code != 0
+    assert BODY not in (out + err)
+    assert "STALE" in (out + err)
+
+
+def test_built_prompt_does_not_carry_a_fixture_wiki_body(world, monkeypatch):
+    wiki = wiki_dir(world)
+    wiki.mkdir()
+    marker = "UNIQUE_WIKI_BODY_MUST_NOT_ENTER_THE_PROMPT"
+    (wiki / "cats.md").write_text(
+        f"wiki:cats v1 turn:{TURN} written:2026-12-25T00:00:00Z\nCats\n{marker}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORION_DIG_HOME", str(world / "home"))
+    thought = make_thought(grounding_capsule=make_grounding_capsule())
+    prompt = compile_harness_prefix(
+        thought,
+        repair_overlay=HarnessRepairOverlayV1(),
+        user_message="what did I write?",
+    )
+    assert marker not in prompt
+    assert "wiki:cats" not in prompt
+
+
+@pytest.mark.parametrize("slug", ["write", "history"])
+def test_a_command_word_is_refused_as_a_slug(world, capsys, slug):
+    code, out, err = run(capsys, "wiki", "write", slug, TITLE, BODY)
+    assert code != 0
+    assert "wiki command" in (out + err)
+    assert not (wiki_dir(world) / f"{slug}.md").exists()
+
+
+def test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, "Walkway notes", BODY)[0] == 0
+    deny = world / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.write_text(_deny_hash() + "\n" + hashlib.sha256(b"walkway").hexdigest() + "\n")
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "Walkway" not in out and "title withheld" in out and SLUG in out
+    assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
+    code, out, err = run(capsys, "wiki")
+    assert TITLE in out and "title withheld" not in out

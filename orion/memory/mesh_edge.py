@@ -16,6 +16,8 @@ What is guarded (loaded from Postgres, read-only):
 - every sentence of every lived memory recall can inject into the chat prompt, and of the ones it
   no longer may (superseded, rejected, expired, removed): episode_memory, stance crystallizations,
   person facts. Retired text is still private.
+- every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
+  stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
 A sentence counts only when it has at least ``MIN_WORDS`` words: "she/her" or "7" in a public PR
 is not a leak of anything. Two matches run on the same text (issue #3554):
@@ -462,6 +464,69 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
 
 _cache_lock = threading.Lock()
 _cache: dict[str, MeshEdgeGuard] = {}
+_WIKI_HOLD_SERVICES = frozenset({
+    "hub", "orion-hub", "orion-athena-hub",
+    "notify", "orion-notify", "orion-athena-notify",
+    "orion-harness-governor", "orion-athena-harness-governor",
+})
+
+
+def _wiki_must_hold() -> bool:
+    return (os.environ.get("SERVICE_NAME") or "").strip() in _WIKI_HOLD_SERVICES
+
+
+# The last wiki index, and the file signatures it was built from. One entry: a process has one wiki folder.
+_wiki_index: Optional[tuple[Any, MeshEdgeGuard]] = None
+# A file written this recently is read again: a second write in the same clock tick leaves the same times on it.
+WIKI_SETTLED_SEC = 2.0
+
+
+def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
+    """Overlay scratch-wiki bodies. The files are looked at on every outbound check, so a write is caught at once.
+    They are read again only when one was added, removed or changed."""
+    global _wiki_index
+    try:
+        from orion.dig.wiki import WikiError, dig_home, guard_files, read_guard_files
+    except ImportError as exc:   # the callers hold on MeshEdgeUnavailable only
+        raise MeshEdgeUnavailable(f"the wiki check could not be loaded: {type(exc).__name__}") from exc
+
+    home, hold = dig_home(), _wiki_must_hold()
+    started, looked_at = time.monotonic(), time.time()
+    try:
+        files = guard_files(home, hold_unreadable=hold)
+        key = (guard.shingle_n, tuple((source, str(path), sig) for source, path, sig in files))
+        kept = _wiki_index
+        if files and kept is not None and kept[0] == key:
+            extra = kept[1]
+        elif files:
+            items = read_guard_files(files, hold_unreadable=hold)
+            extra = MeshEdgeGuard.from_texts(items, min_words=MIN_WORDS, shingle_n=guard.shingle_n)
+            settled = looked_at - max(sig[2] for _source, _path, sig in files) / 1e9 > WIKI_SETTLED_SEC
+            if settled and len(items) == len(files):   # a file that could not be read is tried again next time
+                _wiki_index = (key, extra)
+            # Counts only. The first line after a first page is the proof that this process can read the folder.
+            logger.info("mesh_edge_wiki_loaded files=%d read=%d sentences=%d load_ms=%d", len(files), len(items),
+                        extra.source_sentences, (time.monotonic() - started) * 1000)
+    except WikiError as exc:
+        raise MeshEdgeUnavailable("wiki folder unreadable") from exc
+    if not files:
+        wiki = home / "wiki"
+        if not os.access(home, os.R_OK | os.X_OK) or (os.path.exists(wiki) and not os.access(wiki, os.R_OK | os.X_OK)):
+            logger.info("wiki folder not mounted")
+        return guard
+    phrases = dict(guard.phrases)
+    shingles = dict(guard.shingles)
+    for key, source in extra.phrases.items():
+        phrases.setdefault(key, source)
+    for key, source in extra.shingles.items():
+        shingles.setdefault(key, source)
+    return replace(
+        guard,
+        phrases=phrases,
+        shingles=shingles,
+        source_rows=guard.source_rows + extra.source_rows,
+        source_sentences=guard.source_sentences + extra.source_sentences,
+    )
 
 
 def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> MeshEdgeGuard:
@@ -471,8 +536,8 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
         raise MeshEdgeUnavailable("no database DSN for the mesh-edge check")
     with _cache_lock:
         cached = _cache.get(dsn)
-        if cached is not None and time.monotonic() - cached.loaded_at < ttl_sec:
-            return cached
+    if cached is not None and time.monotonic() - cached.loaded_at < ttl_sec:
+        return with_wiki_texts(cached)
     started = time.monotonic()
     try:
         guard = _load_sync(dsn)
@@ -489,7 +554,7 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
         with _cache_lock:
             _cache[dsn] = guard
-    return guard
+    return with_wiki_texts(guard)
 
 
 def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:

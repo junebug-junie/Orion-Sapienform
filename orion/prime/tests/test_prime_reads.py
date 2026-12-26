@@ -30,9 +30,9 @@ ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http:
 INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_focus_read", "pending_focus", "pending_focus_error", "arc_ids",
           "events", "events_error", "bid_lane", "receptors_error", "regulation_effects", "energy", "energy_error", "organ_replies",
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
-          "woke_thread", "run_now", "decide"}
+          "woke_thread", "run_now", "decide", "act_track_ids"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
-                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper", "looked"}
+                   "needs", "sitting_line", "attention_schema", "act_track_record", "processes", "told_juniper", "looked"}
 # The standing picture is not a line of possible_inputs: its switch alone shows nothing while the attention test is open, and which
 # thought it was held back from is blind. orion-mind lists both of its headers for every thought it was offered to
 # (services/orion-mind/tests/test_prime_picture.py).

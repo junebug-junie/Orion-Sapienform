@@ -141,7 +141,9 @@ test("an unread file list is named on that PR only", () => {
   const list = el("div");
   const b = body();
   b.payload.no_spec.prs = [{ number: 9, title: "flaky", state: "open", files_unread: true }];
+  b.payload.files_unread = [9];
   arcs.renderPage(doc, list, b);
+  assert.match(list.textContent, /1 PR file list\(s\) UNREAD, an arc may be missing a PR/);
   assert.match(list.textContent, /PR #9  flaky  open  file list unread/);
   assert.doesNotMatch(list.textContent, /PR #2  open sky  open  file list unread/);
 });

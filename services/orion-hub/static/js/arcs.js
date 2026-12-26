@@ -157,6 +157,11 @@
     if (github.unread) add(doc, listEl, "text-[11px] text-amber-300", ("github UNREAD " + github.reason).trim());
     if (universe.unread) add(doc, listEl, "text-[11px] text-amber-300", ("universe UNREAD " + universe.reason).trim());
 
+    const filesUnread = (payload.files_unread || []).length;
+    if (filesUnread && !github.unread) {
+      add(doc, listEl, "text-[11px] text-amber-300", filesUnread + " PR file list(s) UNREAD, an arc may be missing a PR");
+    }
+
     add(doc, listEl, "text-[11px] text-gray-400", "Main arcs");
     (payload.main_arcs || []).forEach(function (arc) {
       add(doc, listEl, "text-[11px] text-gray-200 break-words", mainArcLine(arc, github.unread, universe.unread));

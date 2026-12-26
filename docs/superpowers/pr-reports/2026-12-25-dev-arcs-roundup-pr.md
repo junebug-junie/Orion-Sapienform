@@ -81,11 +81,11 @@ Hub writes Postgres on a clock, as session threads do. Dig reads with `ReadOnlyP
 
 ```text
 orion/dev_arcs/tests + orion/dig/tests/test_arcs_cmd.py + test_dig.py + test_paint.py + tests/test_agents_wiki.py
-  119 passed
+  (rerun in review round 2, with tests/test_d1_swing4_role_sql.py and without test_paint.py) 104 passed
 services/orion-hub/tests/test_arcs_roundup_loop.py + test_arcs_routes.py + test_hub_home_layout.py
-  27 passed
+  32 passed
 node --test static/js/arcs.test.js static/js/hub-home.test.js
-  20 passed
+  21 passed
 python3 scripts/sync_local_env_from_example.py --check
   exit 0
 python3 scripts/check_env_template_parity.py
@@ -107,7 +107,7 @@ None. The page has no model output or scored behavior to measure.
 ## Docker/build/smoke checks
 
 ```text
-scripts/check_ready_to_pull.py --pr 5981: READY to pull at 782e790de9. The pull applies the table, then Hub's four rights on it.
+scripts/check_ready_to_pull.py --pr 5981: READY to pull at f56bc62c38, on main 2e26db2142. The pull applies the table, then Hub's four rights on it.
 UNVERIFIED: Hub was not rebuilt, the table was not created on the live database, and the grant was not applied. The live card and live `dig arcs` were not run.
 ```
 
@@ -158,6 +158,20 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 - Finding (Orion, review 2): a Hub start before 06:00 wrote today's page and then skipped the 06:00 write.
   - Fix: start uses the same hour rule as the tick. Before 06:00 it writes only when the table has no row at all.
   - Evidence: `test_start_before_six_does_not_pin_the_day_when_yesterday_exists`
+- Finding (code review of the round 2 fix): a retry whose GitHub read failed could replace a good page with an empty one.
+  - Fix: a retry that read less than the stored page is not stored.
+  - Evidence: `test_a_retry_never_replaces_the_page_with_a_worse_one`
+- Finding (same review): when the write failed, Hub gathered again every minute, about 225 GitHub calls each time.
+  - Fix: the last try is remembered. A failed write waits 10 minutes; an incomplete page waits an hour.
+  - Evidence: `test_a_failing_write_or_a_kept_page_does_not_gather_every_minute`
+- Finding (same review): when every file list failed, the page said GitHub was ok and every arc said "no PR yet".
+  - Fix: after 5 failures in a row Hub stops asking. No list read at all means GitHub UNREAD. Some lists unread means a count above the main arcs, and no arc reads "no PR yet".
+  - Evidence: `test_a_rate_limit_on_every_file_list_is_github_unread_and_stops_asking`, `test_an_unread_pr_keeps_other_arcs_from_reading_landed_or_no_pr_yet`
+- Finding (same review): a failed file list left no log line; a failed write logged twice; a failed read at start logged nothing.
+  - Fix: one `arcs_pr_files_unread` line per PR, and one `arcs_roundup_failed` per failure.
+  - Evidence: `test_a_failed_tick_and_a_failed_start_read_each_log_once`
+- Finding (this keep-up run): the report said an orion-durable-runs restart takes 15-44 seconds. That is the build time in the deploy log, not the time until the service takes new work.
+  - Fix: the outage is stated again below, with its evidence.
 
 ## Restart required
 
@@ -166,8 +180,11 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 # the pull applies the additive table and Hub's rights on it, then rebuilds five services:
 #   orion-hub, orion-durable-runs, orion-explorer, orion-harness-governor, orion-prediction
 #   (the last four copy shared files this changes: orion/dig, orion/dev_arcs or the table registry)
-# Hub is down about a minute. Recent orion-durable-runs rebuilds in the deploy log took 15-44 seconds.
-ORION_DEPLOY_ASK="rebuild orion-hub, orion-durable-runs, orion-explorer, orion-harness-governor and orion-prediction for the daily work-in-play page" scripts/rebuild_services_from_git_diff.sh
+# Hub is down about a minute. orion-durable-runs takes no new run for about 15-17 minutes after its container starts:
+#   the 2026-12-26 restart began 06:18:07Z (deploy log) and the first new run was accepted at 06:33:39Z.
+#   Runs already open resume within a minute, then wait.
+# PR #5972 is merged and not deployed. It changes orion-durable-runs itself, so the next pull restarts it with or without this PR.
+ORION_DEPLOY_ASK="rebuild orion-hub, orion-durable-runs (no new runs for about 15-17 min), orion-explorer, orion-harness-governor and orion-prediction for the daily work-in-play page" scripts/rebuild_services_from_git_diff.sh
 # after the table is live, apply Orion's read grant (standing yes for a merged read grant):
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql
 ```

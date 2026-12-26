@@ -92,7 +92,7 @@ These words are the status. The page does not invent a percent complete.
 
 Hub runs `ArcsRoundupLoop` (same shape as other Hub loops).
 
-1. At 06:00 America/Denver, or on Hub start later the same day if today's row is missing, gather GitHub PRs, each PR's files, and universe sessions. A start before 06:00 does not write today's page.
+1. At 06:00 America/Denver, or on Hub start later the same day if today's row is missing, gather GitHub PRs, each PR's files, and universe sessions. A start before 06:00 does not write today's page, unless the table has no row at all (the first deploy).
 2. Group, write status lines, upsert today's row.
 3. Prune rows older than 90 days.
 4. Log `arcs_roundup_wrote` with the day, arc count, and any UNREAD source. Log `arcs_roundup_failed` if the write itself fails. A failed write leaves yesterday's row in place. The card and the dig then say the page is stale, with yesterday's date. If the table does not exist yet, log `arcs_roundup_table_missing` once, keep looking every minute, and write as soon as the table is there.
@@ -158,7 +158,8 @@ Payload shape (JSON in `payload`):
 - Universe down: `UNREAD` for sessions; PRs still group by spec.
 - One PR with 3,000 or more changed files (GitHub's own limit): its first 3,000 files are used and the PR is marked "file list cut". The other PRs are not touched. A spec whose session links that PR reads `unknown`, not `spec only` or "no PR yet".
 - One PR whose file list fails (GitHub 202, 403, timeout): that PR is marked "file list unread". The other PRs stay. A spec whose session links that PR reads `unknown`.
-- If today's stored page has an UNREAD source, or a PR whose files could not be read, Hub retries after an hour. It does not wait until the next 06:00, and it does not retry every minute.
+- If today's stored page has an UNREAD source, or a PR whose files could not be read, Hub retries after an hour. It does not wait until the next 06:00, and it does not retry every minute. A retry that read less than the stored page (a source it could read before, or more unread file lists) is not stored; it logs `arcs_roundup_kept`. A write that fails is tried again after 10 minutes, because one gather is hundreds of GitHub calls.
+- After 5 failed file lists in a row, Hub stops asking for more. If no file list at all could be read, GitHub is `UNREAD`. If some could not, one line above the main arcs says how many, on the card and in `dig arcs`, and an arc with no PR reads `unknown`, not `spec only`. An arc whose session links an unread PR never reads `landed`.
 - The daily write is switched off: the card says so. `dig arcs` cannot see Hub's switch from an Orion turn, so it says it cannot see whether the write is off, and that no page does not mean nothing is in play.
 - Hub card tile order is asks, chores, people, pages, projects, arcs, wants.
 - `GET /api/arcs` from a LAN address is 403. Loopback and Tailscale succeed.

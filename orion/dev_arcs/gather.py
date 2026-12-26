@@ -1,15 +1,19 @@
 """Fetch GitHub PRs and universe sessions for the daily arcs page."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 from orion.dev_arcs.group import merged_cutoff, spec_paths_of
 
+logger = logging.getLogger(__name__)
+
 GITHUB_API = "https://api.github.com"
 _PER_PAGE = 100
 _MAX_LIST_PAGES = 50
 _MAX_FILE_PAGES = 30  # GitHub lists at most 3,000 files per PR
+_FILE_FAILURES_STOP = 5  # this many failed file reads in a row is a rate limit or an outage: stop asking
 _PROMPT_KEYS = (
     "first_prompt",
     "last_prompt",
@@ -141,15 +145,27 @@ async def list_prs(*, repo: str, token: str, now: datetime | None = None) -> lis
                         break
                 if page == _MAX_LIST_PAGES:
                     raise RuntimeError(f"github pulls state={state} list cut")
+        in_a_row = 0
+        last_error = ""
         for pr in kept:
+            if in_a_row >= _FILE_FAILURES_STOP:
+                pr["files"], pr["files_unread"] = [], True
+                continue
             try:
                 pr["files"], cut = await _pr_files(client, repo, token, pr["number"])
-            except Exception:  # noqa: BLE001 -- one flaky file list must not unread every PR
-                pr["files"] = []
-                pr["files_unread"] = True
+            except Exception as exc:  # noqa: BLE001 -- one flaky file list must not unread every PR
+                pr["files"], pr["files_unread"] = [], True
+                in_a_row += 1
+                last_error = str(exc) or type(exc).__name__
+                logger.warning("arcs_pr_files_unread pr=%s error=%s", pr["number"], last_error)
+                if in_a_row == _FILE_FAILURES_STOP:
+                    logger.warning("arcs_pr_files_stopped after %s failures in a row", in_a_row)
                 continue
+            in_a_row = 0
             if cut:
                 pr["files_cut"] = True
+    if kept and all(pr.get("files_unread") for pr in kept):
+        raise RuntimeError(f"no PR file list could be read: {last_error}")
     return kept
 
 

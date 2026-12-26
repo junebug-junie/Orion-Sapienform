@@ -16,7 +16,8 @@ logger = logging.getLogger(__name__)
 
 TICK_SEC = 60
 KEEP_DAYS = 90
-RETRY_SEC = 3600
+RETRY_SEC = 3600         # an incomplete page is gathered again after this
+FAILED_RETRY_SEC = 600   # a write that failed is tried again after this; one gather is hundreds of GitHub calls
 
 
 def _now() -> datetime:
@@ -34,26 +35,21 @@ def _as_obj(value: Any) -> Any:
     return value
 
 
-def _row_incomplete(row: dict[str, Any] | None) -> bool:
-    """True when today's stored page still has an UNREAD source or a PR whose files could not be read."""
-    if not row:
-        return False
-    sources = _as_obj(row.get("sources")) or {}
-    if isinstance(sources, dict):
-        for src in sources.values():
-            if isinstance(src, dict) and str(src.get("status") or "") == "UNREAD":
-                return True
-    payload = _as_obj(row.get("payload")) or {}
-    if not isinstance(payload, dict):
-        return False
-    prs: list[Any] = []
-    for arc in payload.get("arcs") or []:
-        if isinstance(arc, dict):
-            prs.extend(arc.get("prs") or [])
-    no_spec = payload.get("no_spec") or {}
-    if isinstance(no_spec, dict):
-        prs.extend(no_spec.get("prs") or [])
-    return any(isinstance(pr, dict) and pr.get("files_unread") for pr in prs)
+def _unread(sources: Any) -> set[str]:
+    sources = _as_obj(sources) or {}
+    return {name for name, src in sources.items() if str((src or {}).get("status") or "") == "UNREAD"}
+
+
+def _files_unread(payload: Any) -> int:
+    return len((_as_obj(payload) or {}).get("files_unread") or [])
+
+
+def _is_worse(*, sources: Any, payload: Any, stored: dict[str, Any]) -> bool:
+    """True when a retry lost something the stored page has: a source it could read, or more PR file lists."""
+    new, old = _unread(sources), _unread(stored.get("sources"))
+    if new - old:
+        return True
+    return "github" not in new | old and _files_unread(payload) > _files_unread(stored.get("payload"))
 
 
 def _written_at(value: Any) -> Optional[datetime]:
@@ -70,7 +66,7 @@ def _written_at(value: Any) -> Optional[datetime]:
 
 def should_retry(*, now: datetime, row: Optional[dict[str, Any]], tz_name: str) -> bool:
     """Retry an incomplete today page after an hour, not on every 60-second tick."""
-    if not row or not _row_incomplete(row):
+    if not row or not (_unread(row.get("sources")) or _files_unread(row.get("payload"))):
         return False
     today = now.astimezone(ZoneInfo(tz_name)).date().isoformat()
     if _day_str(row.get("day_id")) != today:
@@ -121,25 +117,21 @@ class ArcsRoundupLoop:
         self.hour = hour
         self._tasks: list[asyncio.Task] = []
         self._table_missing = False
+        self._last_try: Optional[datetime] = None
+        self._lock = asyncio.Lock()  # a slow start write and the first tick must not gather twice
 
     async def start(self) -> None:
         if not self.enabled:
             logger.info("arcs_roundup_loop_disabled")
             return
-        # Spec: 06:00 Denver, or on Hub start later the same day if today's row is missing.
-        # A start before 06:00 does not pin the day's page. Schedule so boot does not wait on gather.
+        # Spec: 06:00 Denver, or on Hub start later the same day if today's row is missing. A start before
+        # 06:00 writes only when the table has no row at all. Scheduled, so boot does not wait on gather.
         self._tasks.append(asyncio.create_task(self._start_write(), name="arcs_roundup_start"))
         self._tasks.append(asyncio.create_task(self._tick_loop(), name="arcs_roundup_tick"))
         logger.info("arcs_roundup_loop_started hour=%s tz=%s", self.hour, self.tz_name)
 
     async def _start_write(self) -> None:
-        try:
-            await self._tick_at(_now())
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            # write_today already logged arcs_roundup_failed
-            raise
+        await self._tick_at(_now())  # logs its own failure
 
     async def stop(self) -> None:
         tasks = list(self._tasks)
@@ -153,37 +145,33 @@ class ArcsRoundupLoop:
             await asyncio.sleep(TICK_SEC)
             try:
                 await self._tick()
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 -- one bad tick must not stop the loop
-                logger.exception("arcs_roundup_failed")
+            except Exception:  # noqa: BLE001 -- _tick_at logged it; one bad tick must not stop the loop
+                pass
 
     async def _tick(self) -> None:
         await self._tick_at(_now())
 
     async def _tick_at(self, now: datetime) -> None:
-        row = await self._newest_row()
-        if self._table_missing:
-            return
-        newest = _day_str(row["day_id"]) if row else None
-        if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name) or should_retry(
-            now=now, row=row, tz_name=self.tz_name
-        ):
-            await self.write_today(now=now)
+        """Write today's page when it is due. Every failure logs one arcs_roundup_failed and raises."""
+        async with self._lock:
+            try:
+                row = await self._newest_row()
+                if self._table_missing:
+                    return
+                newest = _day_str(row["day_id"]) if row else None
+                retry = should_retry(now=now, row=row, tz_name=self.tz_name)
+                due = retry or should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name)
+                wait = RETRY_SEC if retry else FAILED_RETRY_SEC
+                if not due or (self._last_try and (now - self._last_try).total_seconds() < wait):
+                    return
+                self._last_try = now
+            except Exception:
+                logger.exception("arcs_roundup_failed")
+                raise
+            await self.write_today(now=now, stored=row if retry else None)
 
     async def _newest_row(self) -> Optional[dict[str, Any]]:
-        day = await self._newest_day()
-        if day is None:
-            return None
-        pool = self.pool_provider()
-        if pool is None:
-            raise RuntimeError("memory_pg_pool is not ready")
-        async with pool.acquire() as conn:
-            row = await conn.fetchrow(NEWEST_SQL)
-        return dict(row) if row else None
-
-    async def _newest_day(self) -> Optional[str]:
-        """Newest stored day. A missing table sets _table_missing and logs one line, not a traceback per tick.
+        """Newest stored page. A missing table sets _table_missing and logs one line, not a traceback per tick.
 
         The loop keeps looking every tick, so it writes within a minute of the migration.
         """
@@ -203,12 +191,11 @@ class ArcsRoundupLoop:
         if self._table_missing:
             self._table_missing = False
             logger.info("arcs_roundup_table_found")
-        if not row:
-            return None
-        return _day_str(row["day_id"])
+        return dict(row) if row else None
 
-    async def write_today(self, now: Optional[datetime] = None) -> None:
-        now = now or datetime.now(timezone.utc)
+    async def write_today(self, now: Optional[datetime] = None, stored: Optional[dict[str, Any]] = None) -> None:
+        """Gather and store today's page. `stored` is the incomplete page a retry may replace, never with a worse one."""
+        now = now or _now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
         try:
@@ -224,6 +211,11 @@ class ArcsRoundupLoop:
             local = now.astimezone(ZoneInfo(self.tz_name))
             day = local.date().isoformat()
             payload = build_payload(day=day, prs=prs, sessions=sessions, sources=sources)
+            unread = ",".join(sorted(_unread(sources))) or "-"
+            if stored and _is_worse(sources=sources, payload=payload, stored=stored):
+                logger.warning("arcs_roundup_kept day=%s the retry read less unread=%s pr_files_unread=%s",
+                               day, unread, _files_unread(payload))
+                return
             cutoff = local.date() - timedelta(days=KEEP_DAYS)
             async with pool.acquire() as conn:
                 await conn.execute(
@@ -234,16 +226,9 @@ class ArcsRoundupLoop:
                     json.dumps(sources),
                 )
                 await conn.execute(PRUNE_SQL, cutoff)
-            unread = [
-                name
-                for name, src in (sources or {}).items()
-                if str((src or {}).get("status") or "") == "UNREAD"
-            ]
             logger.info(
-                "arcs_roundup_wrote day=%s arcs=%s unread=%s",
-                day,
-                len(payload.get("arcs") or []),
-                ",".join(unread) if unread else "-",
+                "arcs_roundup_wrote day=%s arcs=%s unread=%s pr_files_unread=%s",
+                day, len(payload.get("arcs") or []), unread, _files_unread(payload),
             )
         except Exception:
             logger.exception("arcs_roundup_failed")

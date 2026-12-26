@@ -164,7 +164,7 @@ def test_start_fails_when_pool_provider_returns_none(monkeypatch):
 
     async def run():
         with pytest.raises(RuntimeError, match="memory_pg_pool"):
-            await loop._newest_day()
+            await loop._newest_row()
         await loop.start()
         start_write = await _await_named(loop, "arcs_roundup_start")
         with pytest.raises(RuntimeError, match="memory_pg_pool"):
@@ -274,6 +274,91 @@ def test_unread_today_is_retried_after_an_hour_not_every_tick(monkeypatch):
     if isinstance(sources, str):
         sources = json.loads(sources)
     assert sources["github"]["status"] == "ok"
+
+
+OK = {"status": "ok"}
+UNREAD = {"status": "UNREAD", "reason": "http_403"}
+
+
+def _gather_giving(sources, *, unread_prs=(), counter=None):
+    async def fake(**_k):
+        if counter is not None:
+            counter["n"] += 1
+        prs = [] if sources["github"] is UNREAD else [
+            {"number": n, "title": f"pr {n}", "state": "open", "files": [] if n in unread_prs else ["docs/superpowers/specs/a.md"],
+             **({"files_unread": True} if n in unread_prs else {})} for n in (1, 2, 3)]
+        return prs, [], sources
+    return fake
+
+
+def test_a_retry_never_replaces_the_page_with_a_worse_one(monkeypatch):
+    first, second, third = (datetime(2026, 12, 25, h, 0, tzinfo=timezone.utc) for h in (13, 14, 15))
+
+    def page_after(first_gather, retry_gather, last_gather):
+        pool, loop = FakePool(), None
+        loop = _loop(pool)
+        for at, g in ((first, first_gather), (second, retry_gather)):
+            monkeypatch.setattr(loop_mod, "gather", g)
+            asyncio.run(loop._tick_at(at))
+        kept = pool.rows["2026-12-25"]["written_at"]
+        monkeypatch.setattr(loop_mod, "gather", last_gather)
+        asyncio.run(loop._tick_at(third))
+        return kept, pool.rows["2026-12-25"]["written_at"]
+
+    whole = _gather_giving({"github": OK, "universe": OK})
+    no_map = _gather_giving({"github": OK, "universe": UNREAD})
+    no_github = _gather_giving({"github": UNREAD, "universe": OK})
+    one = _gather_giving({"github": OK, "universe": OK}, unread_prs=(1,))
+    two = _gather_giving({"github": OK, "universe": OK}, unread_prs=(1, 2))
+    assert page_after(no_map, no_github, whole) == (first, third)
+    assert page_after(one, no_github, whole) == (first, third)
+    assert page_after(one, two, whole) == (first, third)
+    assert page_after(two, one, whole) == (second, third)
+
+
+def test_a_failing_write_or_a_kept_page_does_not_gather_every_minute(monkeypatch):
+    start = datetime(2026, 12, 25, 13, 0, tzinfo=timezone.utc)
+
+    def gathers(pool, at, minutes):
+        loop, counter = _loop(pool), {"n": 0}
+        monkeypatch.setattr(loop_mod, "gather", _gather_giving({"github": UNREAD, "universe": OK}, counter=counter))
+        for m in range(minutes):
+            try:
+                asyncio.run(loop._tick_at(at + timedelta(minutes=m)))
+            except RuntimeError:
+                pass
+        return counter["n"]
+
+    pool = FakePool()
+    pool.fail = True
+    assert gathers(pool, start, 20) == 2      # missing page, write fails: every 10 minutes
+    pool.rows["2026-12-25"] = {"day_id": "2026-12-25", "written_at": start, "payload": {},
+                               "sources": {"github": OK, "universe": UNREAD}}
+    assert gathers(pool, start + timedelta(hours=1), 59) == 1   # retry reads less and is not stored: hourly
+
+
+def test_a_failed_tick_and_a_failed_start_read_each_log_once(monkeypatch, caplog):
+    class Down(FakePool):
+        async def fetchrow(self, sql, *args):
+            raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(loop_mod, "gather", _fake_gather_ok())
+    monkeypatch.setattr(loop_mod, "TICK_SEC", 0)
+    write_fails = FakePool()
+    write_fails.fail = True
+
+    async def ticks():
+        task = asyncio.create_task(_loop(write_fails)._tick_loop())
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(ticks())
+        assert caplog.text.count("arcs_roundup_failed") == 1
+        caplog.clear()
+        with pytest.raises(RuntimeError):
+            asyncio.run(_loop(Down())._start_write())
+        assert caplog.text.count("arcs_roundup_failed") == 1
 
 
 def test_start_skips_write_when_today_already_exists(monkeypatch):

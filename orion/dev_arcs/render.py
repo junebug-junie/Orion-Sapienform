@@ -145,6 +145,10 @@ def render_lines(
     if universe_unread:
         lines.append(f"universe UNREAD {universe_reason}".rstrip())
 
+    files_unread = payload.get("files_unread") or []
+    if files_unread and not github_unread:
+        lines.append(f"{len(files_unread)} PR file list(s) UNREAD, an arc may be missing a PR")
+
     lines.append("Main arcs:")
     for arc in payload.get("main_arcs") or []:
         lines.append(_main_arc_line(

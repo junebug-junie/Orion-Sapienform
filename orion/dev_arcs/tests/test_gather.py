@@ -259,8 +259,9 @@ def test_one_pr_file_read_failure_does_not_unread_the_rest(monkeypatch):
     assert page["no_spec"]["prs"][0]["number"] == 1
     assert page["no_spec"]["prs"][0]["files_unread"] is True
     lines = render_lines(page, written_at=None, stale=False, write_enabled=True)
-    assert any("PR #1" in ln and "file list unread" in ln for ln in lines)
-    assert not any("PR #2" in ln and "file list unread" in ln for ln in lines)
+    assert "1 PR file list(s) UNREAD, an arc may be missing a PR" in lines[:3]
+    assert any(ln.startswith("  PR #1") and "file list unread" in ln for ln in lines)
+    assert not any(ln.startswith("  PR #2") and "file list unread" in ln for ln in lines)
 
 
 def test_an_arc_whose_session_links_an_unread_pr_does_not_deny_that_pr():
@@ -271,6 +272,45 @@ def test_an_arc_whose_session_links_an_unread_pr_does_not_deny_that_pr():
     arc = build_payload(day="2026-12-25", prs=[pr], sessions=[session], sources=ok)["arcs"][0]
     assert arc["status"] == "unknown"
     assert arc["left"] == ["PR #1 file list unread"]
+
+
+def test_an_unread_pr_keeps_other_arcs_from_reading_landed_or_no_pr_yet():
+    a, b = ("docs/superpowers/specs/a.md", "docs/superpowers/specs/b.md")
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    prs = [{"number": 1, "title": "step 1", "state": "merged", "files": [a]},
+           {"number": 2, "title": "step 2", "state": "open", "files": [], "files_unread": True}]
+    sessions = [{"id": "s", "title": "t", "running": False, "specs": [a], "prs": [1, 2]},
+                {"id": "u", "title": "u", "running": False, "specs": [b], "prs": []}]
+    page = build_payload(day="2026-12-25", prs=prs, sessions=sessions, sources=ok)
+    by = {x["spec"]: x for x in page["arcs"]}
+    assert (by[a]["status"], by[a]["left"]) == ("unknown", ["PR #2 file list unread"])
+    assert (by[b]["status"], by[b]["left"]) == ("unknown", ["no PR seen, 1 PR file list(s) unread"])
+    assert {m["spec"] for m in page["main_arcs"]} == {a, b}
+
+
+def test_a_rate_limit_on_every_file_list_is_github_unread_and_stops_asking(monkeypatch):
+    import httpx
+
+    asked = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, request.url.params
+        if path == "/repos/o/r/pulls":
+            return httpx.Response(200, json=[
+                {"number": n, "title": f"pr {n}", "state": "open", "draft": False,
+                 "merged_at": None, "updated_at": "2026-12-25T12:00:00Z"} for n in range(1, 41)
+            ] if params.get("state") == "open" else [])
+        if path.endswith("/files"):
+            asked.append(path)
+        return httpx.Response(403, json={"message": "secondary rate limit"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    now = datetime(2026, 12, 25, 15, tzinfo=timezone.utc)
+    prs, _sessions, sources = asyncio.run(gather(repo="o/r", universe_url="http://map.test", token="t", now=now))
+    assert prs == []
+    assert sources["github"]["status"] == "UNREAD" and "http_403" in sources["github"]["reason"]
+    assert len(asked) == 5
 
 
 def test_list_prs_http_error_raises(monkeypatch):

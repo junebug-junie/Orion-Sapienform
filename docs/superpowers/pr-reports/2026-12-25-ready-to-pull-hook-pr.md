@@ -186,3 +186,7 @@ No restart required.
 - Severity: low
 - Concern: UNVERIFIED that Claude Code keeps a background hook for its full 12 hours.
 - Mitigation: Stop and the session-start line do not depend on it.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5969

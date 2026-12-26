@@ -1883,7 +1883,9 @@ class SessionRoundupLoop:
             recorded = core.reviews_recorded(raw, exclude_roundup=roundup_id)
             review_number = recorded + 1
             post_merge = core.is_post_merge(raw)
-            first_review = bool(thread.get("pr_number")) and recorded == 0 and not phase and not post_merge
+            first_review = core.first_review_needed(
+                {**thread, "answer_phase": phase, "review_request": requested, "post_merge": post_merge},
+                raw)
             tries = core.judgment_missing_tries(raw)
             retry_note = ""
             if first_review and tries:

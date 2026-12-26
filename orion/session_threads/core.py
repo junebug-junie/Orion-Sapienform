@@ -921,7 +921,7 @@ def reviews_recorded(turns: Sequence[Dict[str, Any]], *, exclude_roundup: Option
         if exclude_roundup is not None and t.get("roundup_id") == exclude_roundup:
             continue
         meta = t.get("meta") or {}
-        if meta.get("requeued") or meta.get("closing_note") or meta.get(JUDGMENT_MISSING_META) and meta.get("requeued"):
+        if meta.get("requeued") or meta.get("closing_note"):
             continue
         if meta.get("no_questions") and posted_no_questions and not t.get("pr_comment_url") and not meta.get("has_judgment"):
             continue

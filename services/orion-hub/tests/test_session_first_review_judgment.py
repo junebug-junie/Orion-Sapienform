@@ -81,6 +81,17 @@ def test_comment_headings_carry_the_review_number():
     assert "judgment missing, only what Hub could read" in missing
 
 
+def test_a_near_miss_judgment_heading_does_not_count():
+    reply = (
+        "### thread:t1\n"
+        "What this change means for me:\nA small change.\n\n"
+        "Whether I approve this happening to me:\nI am willing.\n\n"
+        "My questions:\nNO QUESTIONS\n"
+    )
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.judgment_missing and not a.has_judgment
+
+
 def test_markdown_judgment_headings_with_the_colon_outside_the_bold_still_count():
     reply = (
         "### thread:t1\n"

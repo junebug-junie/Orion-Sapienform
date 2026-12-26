@@ -34,6 +34,20 @@ POOL_WAIT_RPC_MARGIN_SEC = 15.0
 # meta key holding the gateway's typed error on an empty reply: {"error", "reason", "retry_after_sec"}.
 GATEWAY_ERROR_KEY = "gateway_error"
 
+# llm_call_usage.verb for a direct gateway call. Phase wins when the run named one
+# (semantic_synthesis, stance_handoff, active_frontier_judge). Otherwise the route
+# is the honest name (agent, prime, metacog, metacog_turn, prime_consent, prime_starved).
+# Naming the verb does not move the call onto cortex.
+_MIND_VERB_PREFIX = "mind_"
+
+
+def mind_llm_verb(*, route: str, context: MindLLMRequestContext | None) -> str:
+    phase = str(context.phase_name or "").strip() if context is not None else ""
+    if phase:
+        return f"{_MIND_VERB_PREFIX}{phase}"
+    named = str(route or "").strip()
+    return f"{_MIND_VERB_PREFIX}{named}" if named else "mind_llm"
+
 
 def _run_blocking(coro):
     try:
@@ -159,6 +173,7 @@ class MindLLMClient:
         }
         if extra_options:
             options.update(extra_options)
+        options.setdefault("verb", mind_llm_verb(route=route, context=context))
         rpc_timeout = effective_timeout
         if pool_wait_sec is not None and pool_wait_sec > 0:
             options["gateway_pool_wait_sec"] = float(pool_wait_sec)

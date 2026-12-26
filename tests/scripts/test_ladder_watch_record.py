@@ -177,6 +177,7 @@ RED = {  # every red source of the watch, as the real report builds it: (report,
     "red_alarm_pe_absence": (dict(alarm_pe_absence=ll.AlarmPeAbsenceResult((("node:x", 2),), T)), "alarm_pe_absence"),
     "red_organ_acts": (dict(organ_acts=ll.evaluate_organ_acts([*LIVE, ("mystery", 1, T)], ORGANS, T.date())), "organ_acts:"),
     "red_visit_writers": (dict(visit_writers=[ll.VisitWriterResult("rooms", 9, 2, T)]), "visit_writer:"),
+    "red_sight_unread": (dict(sight_unread=ll.SightUnreadResult(40, 40, T)), "sight_unread"),
 }
 
 
@@ -205,7 +206,7 @@ def test_a_storm_of_one_kind_never_hides_another():
     fields["skew"] = [ll.SkewResult(f"orion/schemas/{i:03}.py", "orion-hub", "hub", "skew", "why") for i in range(100)]
     fields["rungs"] = [ll.RungResult(f"attention:{i:03}", "stale", None, None, 600.0) for i in range(100)]
     row = rec.build_watch_run(ll.LadderReport(**fields), T)
-    assert len(row.red_checks) == MAX_ITEMS and row.red_checks_total == 205
+    assert len(row.red_checks) == MAX_ITEMS and row.red_checks_total == 206
     for _, start in RED.values():
         assert any(k.startswith(start) for k in row.red_checks), start
     assert any(k.startswith("rung:attention:") for k in row.red_checks)

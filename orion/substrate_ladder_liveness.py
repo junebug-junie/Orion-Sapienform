@@ -314,6 +314,70 @@ class VisitWriterResult:
 
 
 # ---------------------------------------------------------------------------
+# 1b3. Sight: camera windows that no model read
+# ---------------------------------------------------------------------------
+
+SIGHT_UNREAD_KEY = "sight_unread"
+#: One row: the council's asks that bus_tract holds, how many were never served, when the newest of those was, all camera
+#: windows, all served scene reads. The last two are there because asks alone can hide an outage: the council asks one at a
+#: time, so with orch down a late ask starts a path with one organ in it, and bus_tract does not keep those. Served, not
+#: "called": the gateway also reports a call that the model server failed. The upper edge lets a path close.
+SIGHT_UNREAD_SQL = """
+WITH bounds AS (SELECT now() - interval '130 minutes' AS lo, now() - interval '10 minutes' AS hi),
+ask AS (
+    SELECT b.segment_started_at AS asked_at, EXISTS (
+        SELECT 1 FROM llm_call_usage u WHERE u.correlation_id = b.correlation_id AND u.outcome = 'served'
+          AND (u.route = 'metacog_perception' OR u.verb = 'vision_council_interpret')) AS served
+    FROM bus_tract b, bounds
+    WHERE b.segment_started_at BETWEEN lo AND hi AND b.steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
+)
+SELECT count(*), count(*) FILTER (WHERE NOT served), max(asked_at) FILTER (WHERE NOT served),
+       (SELECT count(*) FROM vision_scene_inventory, bounds WHERE observed_at BETWEEN lo AND hi),
+       (SELECT count(*) FROM llm_call_usage, bounds WHERE recorded_at BETWEEN lo AND hi AND outcome = 'served'
+          AND (route = 'metacog_perception' OR verb = 'vision_council_interpret'))
+FROM ask"""
+#: Over the 14 days to 2026-12-26 no such span had fewer than 22 served reads or 1,554 windows. The share, replayed every
+#: 10 minutes on the asks before the cortex hop, was red on 2026-12-12 only (0.85); the worst other day was 2026-12-25 (0.47).
+SIGHT_UNREAD_MIN_WINDOWS = 200
+SIGHT_UNREAD_MIN_ASKS = 10
+SIGHT_UNREAD_RED_SHARE = 0.5
+SIGHT_UNREAD_GREEN_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class SightUnreadResult:
+    """Red: the cameras send and not one scene read was served, or at least half the known asks were not. Green needs enough
+    asks and under a quarter unread. Between them it is neither, so a card is not sent again each time the share crosses a line."""
+
+    asked: int
+    unread: int
+    newest_unread: Optional[datetime] = None
+    windows: int = 0
+    served: int = 0
+
+    @property
+    def share(self) -> float:
+        return self.unread / self.asked if self.asked else 0.0
+
+    @property
+    def nothing_served(self) -> bool:
+        return self.windows >= SIGHT_UNREAD_MIN_WINDOWS and self.served == 0
+
+    @property
+    def red(self) -> bool:
+        return self.nothing_served or (self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE)
+
+    @property
+    def green(self) -> bool:
+        return not self.red and self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
+
+    def summary(self) -> str:
+        newest = f" (newest {_as_utc(self.newest_unread).isoformat()})" if self.newest_unread else ""
+        return (f"{SIGHT_UNREAD_KEY}: {self.served} scene reads served for {self.windows} camera windows in the last 2 h; "
+                f"{self.unread} of {self.asked} known asks from vision-council got none{newest}")
+
+
+# ---------------------------------------------------------------------------
 # 1c. Organ acts: the live half of the integration gate's rule 7
 # ---------------------------------------------------------------------------
 
@@ -718,6 +782,12 @@ class LadderReport:
     organ_acts: Optional[OrganActsResult] = None
     # Camera visits with no row behind them. A check that could not run is absent.
     visit_writers: list[VisitWriterResult] = field(default_factory=list)
+    # Camera windows no model read. None = the check did not run this tick.
+    sight_unread: Optional[SightUnreadResult] = None
+
+    @property
+    def red_sight_unread(self) -> bool:
+        return self.sight_unread is not None and self.sight_unread.red
 
     @property
     def red_visit_writers(self) -> list[VisitWriterResult]:
@@ -763,6 +833,8 @@ class LadderReport:
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
         keys += [v.key for v in self.red_visit_writers]
+        if self.red_sight_unread:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(set(keys))
 
     def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
@@ -803,6 +875,8 @@ class LadderReport:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
         keys += [v.key for v in self.visit_writers if v.green]
+        if self.sight_unread is not None and self.sight_unread.green:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(keys)
 
     def severity(self) -> str:
@@ -845,6 +919,10 @@ class LadderReport:
             lines += [f"- {v.summary()}" for v in self.red_visit_writers]
             lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
                          "the orion-vision-host status (adaface_shadow).")
+        if self.red_sight_unread:
+            lines.append("Orion's cameras send windows, and the scene reads fail:")
+            lines.append(f"- {self.sight_unread.summary()}")
+            lines.append("Is orion-vision-council running? Read its log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -894,6 +972,14 @@ class LadderReport:
                  "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
                 for v in self.visit_writers
             ],
+            "sight_unread": None if self.sight_unread is None else {
+                "red": self.sight_unread.red,
+                "asked": self.sight_unread.asked,
+                "unread": self.sight_unread.unread,
+                "windows": self.sight_unread.windows,
+                "served": self.sight_unread.served,
+                "newest_unread": self.sight_unread.newest_unread.isoformat() if self.sight_unread.newest_unread else None,
+            },
             "detection_rates": [
                 {
                     "rung": d.name,

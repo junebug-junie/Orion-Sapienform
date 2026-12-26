@@ -1,6 +1,6 @@
 # Orion Vision Council
 
-Consumes visual window summaries from the bus, calls the LLM gateway for scene interpretation, enforces evidence grounding, and publishes structured vision events.
+Consumes visual window summaries from the bus, asks cortex (verb `vision_council_interpret`) for scene interpretation, enforces evidence grounding, and publishes structured vision events. The foveal probe still calls the LLM gateway directly: it sends a camera-frame `percept` attachment.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of `CouncilService`'s own bus connection.
@@ -30,10 +30,17 @@ VisionWindowPayload → evidence_transition (host label delta) → VisionSceneIn
 
    **Confidence is measured, not asked for (2026-11-15, #3387).** The prompt example no longer holds a confidence number, and the model is told not to output one (it echoed the example: 0.8 on 96% of rows). `_finalize_interpretation()` first calls `apply_detector_confidence()`: a row's confidence is the detector's score (`summary.evidence.label_scores`, the best box score per label in the window) for the labels the row names, the lowest one when it names several; a row that names no label takes the lowest score in the window. It is `null` when the detector saw none of the named labels or saw nothing: no number is made up. The value is the detector's match score (about 0.25 to 0.65 on the walkway), not a probability, and never below the 0.25 detection threshold. The person fallback rows use the person score the same way (they were a fixed 0.85).
 
-   **Serving model.** Each row a model wrote carries `model:<name>` as the last `evidence_refs` entry. The name is what the gateway reports served the call (`ChatResultPayload.model_used`), not `COUNCIL_MODEL` (which is only what was asked for). Rows built from detector hits alone (tag `host_detect`) carry no model.
+   **Serving model.** Each row a model wrote carries `model:<name>` as the last `evidence_refs` entry. The name is what the gateway reports served the call (`ChatResultPayload.model_used`, carried through cortex on the step result). The council names a route, never a model. Rows built from detector hits alone (tag `host_detect`) carry no model.
 6. **Publish** — the event bundle is published on `orion:vision:events` (and returned on RPC reply when applicable).
 
 **GPU heat shed:** when the gateway reply says the pool is shedding (`raw.details.reason` = `shed:<name>`), the council skips the LLM call for later windows (intake and RPC) for 30 s doubling to 180 s, or the gateway's `retry_after_sec` if longer; one window per backoff probes, and the first real answer ends it. A skipped window is handled exactly like a refused one (parse_failed / host fallback). Logs: one `gpu_shed_backoff_start` and one `gpu_shed_backoff_end ... skipped=N` line per episode. Code: `orion/gpu_pool/shed_backoff.py`, `CouncilService._call_llm_raw`.
+
+**When the cortex hop fails** (orch refuses the verb, exec times out, or nobody answers), the council logs `cortex hop failed correlation_id=… detail=…` and that window gets no model reading. It is not retried. The gate keeps the last scene it did read, so the next window on that camera asks again. That memory is in the process: after a restart each camera's first window always asks. A failed or late ask is in `bus_tract`, by the window's `correlation_id`, except when orch is down and a busy camera's ask had to wait its turn: that path has one organ, and `bus_tract` does not keep those. This counts them per day (`late_or_no_reply`: the council had stopped waiting at 100 s). A reply that came in time but was cut short or did not parse is not in this count; the second query has it, from `cognition_traces` (`whole_but_no_row` also holds scenes with nothing to report). The ladder watch (`scripts/check_substrate_ladder_liveness.py`, key `sight_unread`) raises a Hub card when windows come in for two hours and no scene read is served, or when at least half of 10 or more known asks were not served. The hop's own added time has no baseline yet: the first full day after the rebuild sets it (query in the PR #5966 report):
+
+```bash
+python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, correlation_id, steps, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'channel'='orion:cortex:request') a, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='cortex-orch' and s->>'channel' like 'orion:cortex:result%') e from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) asked, count(*) filter (where not steps @> '[{\"organ\":\"cortex-exec\",\"channel\":\"orion:exec:request:LLMGatewayService\"}]') never_reached_gateway, count(*) filter (where not exists (select 1 from llm_call_usage u where u.correlation_id=t.correlation_id and u.outcome='served')) not_served, count(*) filter (where coalesce(e-a,999999)>100000) late_or_no_reply from t group by 1 order by 1"
+python3 scripts/orion_sql_read.py "with x as (select t.timestamp::date d, t.metadata->>'status' st, exists(select 1 from json_array_elements(t.steps) s where s#>>'{result,LLMGatewayService,raw,choices,0,finish_reason}'='length') cut, exists(select 1 from vision_events v where v.correlation_id=t.correlation_id::text and v.event_type<>'camera_caption' and v.evidence_refs::text like '%model:%') filed from cognition_traces t where verb='vision_council_interpret' and timestamp>now()-interval '3 days') select d, count(*) answers, count(*) filter (where st='success' and cut) cut_short, count(*) filter (where st='success' and not cut and not filed) whole_but_no_row from x group by 1 order by 1"
+```
 
 Bus intake honors the transition gate; **RPC requests always run interpretation** (on-demand callers must not hang or get silent no-ops). Concurrent windows on the same stream coalesce via `interpret_in_flight` so atlas metacog is not double-called on the same transition. Host pipe only — edge is out of scope.
 
@@ -139,15 +146,14 @@ vision-capable model (`modalities.vision=true`, confirmed live via
 `/props`), and `orion-llm-gateway/app/vision.py` already implements a
 `kind="percept"` attachment path built specifically for camera frames.
 `orion-vision-council` was already a registered producer on
-`orion:exec:request:LLMGatewayService` (`CHANNEL_LLM_REQUEST` above — used
-for the council's own metacog interpretation calls), and the gateway's
+`orion:exec:request:LLMGatewayService` (`CHANNEL_LLM_REQUEST`), and the gateway's
 `LLM_GATEWAY_PERCEPT_BASE_URL`/`LLM_GATEWAY_ATTACHMENT_ALLOWED_HOSTS` already
 pointed at `orion-athena-percept-store`. So this needed zero new bus
 contract, zero new channel, and zero new gateway-side config — only a
 different envelope shape at the RPC hop. `CHANNEL_FOVEAL_HOST_REQUEST` and
-`CHANNEL_FOVEAL_HOST_REPLY_PREFIX` are retired; the probe now shares
-`CHANNEL_LLM_REQUEST`/`CHANNEL_LLM_REPLY_PREFIX` with the council's own
-metacog calls.
+`CHANNEL_FOVEAL_HOST_REPLY_PREFIX` are retired. The probe still uses
+`CHANNEL_LLM_REQUEST`/`CHANNEL_LLM_REPLY_PREFIX`. Main interpretation now
+goes through cortex (`CHANNEL_CORTEX_REQUEST`).
 
 No quality eval exists for this endpoint yet (unit tests cover the plumbing
 — upload/RPC/error-path correctness — not caption/answer quality).

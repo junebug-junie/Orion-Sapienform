@@ -171,13 +171,15 @@ bypass:
     reason: "orion-mind's model calls. Mind runs are started by cortex-orch (mind_runtime.py), but the calls inside skip cortex-exec."
   services/orion-recall/app/lived_rewrite.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Lived-memory query rewrite: one quick_turn call per chat turn (#3534). Latency-sensitive."
+    status: decided
+    reason: "Lived-memory query rewrite stays off cortex: it sits on the chat-turn path with a 2.5s rewrite budget (rewrite_timeout_sec) and already uses the quick_turn route. The gateway call now names verb lived_memory_query_rewrite (or lived_memory_query_rewrite_short)."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-25"
   services/orion-vision-council/app/foveal_probe.py:
     rails: [bus_gateway]
-    status: unreviewed
-    reason: "Manually triggered foveal caption probe."
-  services/orion-vision-council/app/main.py:
-    rails: [bus_gateway]
-    status: unreviewed
-    reason: "Vision council's raw model call (_call_llm_raw)."
+    status: decided
+    reason: "Foveal probe stays off cortex: it sends a camera-frame percept attachment, and cortex image pass-through is UNVERIFIED live (contracts.md / issue #4162)."
+    ref: "#4162"
+    decided_by: juniper
+    decided_on: "2026-12-25"

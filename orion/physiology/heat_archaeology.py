@@ -114,6 +114,10 @@ HOLDER_LABELS = {
     "http:openai/ai-town": "ai-town",
 }
 RESERVATION_PREFIX = "durable-runs:"
+# Orion's sight reaches the pool through cortex-exec since PR #5966, under that holder. Only vision-council's route
+# has this priority (config/gpu_pool.yaml, metacog_perception), so the group keeps one name on both sides of the change.
+SIGHT_PRIORITY = "perception"
+SIGHT_GROUP = "vision-council"
 
 
 @dataclass(frozen=True)
@@ -138,8 +142,10 @@ class PoolBusy:
     reservation: bool = False
 
 
-def holder_group(holder: str, workflow: str | None) -> tuple[str, bool]:
+def holder_group(holder: str, workflow: str | None, priority: str | None = None) -> tuple[str, bool]:
     """(group name, is_reservation) for a gpu_pool_events holder."""
+    if priority == SIGHT_PRIORITY:
+        return SIGHT_GROUP, False
     if holder.startswith(RESERVATION_PREFIX):
         return f"run:{workflow or '?'}", True
     return HOLDER_LABELS.get(holder, holder), False

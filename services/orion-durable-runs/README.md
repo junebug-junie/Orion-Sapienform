@@ -37,8 +37,8 @@ Hub tick (scheduling, material, worldview, prompt)
   `durable_runs_open_run_list store=PostgresOpenRunStore`.
 - One driver per run id in the process: a start and a pickup both claim the id first (`DurableRunner._claimed`),
   so a request that lands while boot resumes the same run does not drive it a second time.
-- A run that cannot be put on the list is refused: nothing runs, and a `failed` state event says
-  `open_run_not_recorded`. A finished run whose row cannot be marked stays listed (`durable_run_end_not_recorded`);
+- A run whose saved state cannot be read, or that cannot be put on the list, is refused: nothing runs, and a
+  `failed` state event says `run_state_not_read` or `open_run_not_recorded`. A finished run whose row cannot be marked stays listed (`durable_run_end_not_recorded`);
   the next sweep reads the end from its checkpoint and marks it, without running a step or reporting it again.
 - A listed run that was killed before its first save has no brief to run from: one `abandoned` event with
   `never_saved`, and the row ends. Asking for the same id again lists it again.

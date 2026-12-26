@@ -11,8 +11,7 @@ What a thread needs to resume (langgraph-checkpoint-postgres 3.1.2, every row he
 
 * its NEWEST checkpoint per ``(thread_id, checkpoint_ns)`` -- ``aget_tuple`` without a
   ``checkpoint_id`` reads ``ORDER BY checkpoint_id DESC LIMIT 1``; durable-runs never reads history
-  (no ``aget_state_history``). The resume sweep does read by ``checkpoint_id``, but only the newest id it
-  has just listed; when that row is gone the thread has moved on, and the next sweep reads its new one. The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
+  (no ``aget_state_history``). The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
 * the pending writes of that newest checkpoint (an interrupted or half-done superstep);
 * for each channel, the blob at the version the newest checkpoint names.
 

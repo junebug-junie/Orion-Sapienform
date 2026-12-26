@@ -318,6 +318,8 @@ class DurableRunner:
         self._abandoned_told: set[str] = set()
         # Run ids being started or picked up right now, before their task is in `_active` (see `_claimed`).
         self._claims: set[str] = set()
+        # The last request for an id that came while a sweep held it.
+        self._asked_again: dict[str, DurableRunRequestV1] = {}
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -964,6 +966,8 @@ class DurableRunner:
         run_id = request.run_id
         if self._claimed(run_id):
             logger.info("durable_run_already_active run=%s", run_id)
+            if run_id not in self._active:
+                self._asked_again[run_id] = request      # a sweep holds it, and may be ending it: see `resume_unfinished`
             return
         # Claimed before the first await: a sweep that lists this id between the insert and the drive leaves it alone.
         self._claims.add(run_id)
@@ -971,6 +975,7 @@ class DurableRunner:
             await self._start_claimed(request)
         finally:
             self._claims.discard(run_id)
+            self._asked_again.pop(run_id, None)      # the same request twice at once is one start
 
     def _claimed(self, run_id: str) -> bool:
         """Someone in this process drives the run, or is deciding to: one driver per run id."""
@@ -989,15 +994,6 @@ class DurableRunner:
         if spec is None:
             logger.error("durable_run_unknown_workflow run=%s workflow=%s", run_id, request.workflow)
             return
-        snapshot = await spec.graph.aget_state(self._config(run_id))
-        if snapshot and snapshot.values:
-            node = pending_node(snapshot, spec.nodes)
-            if node is None or snapshot.values.get("admission"):
-                return
-            logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
-            if await self._listed(spec, request, dict(snapshot.values), node, terminal=False):
-                self._spawn(spec, run_id, None, resumed_from=node)
-            return
         initial: CuriosityRunState = {
             "run_id": run_id,
             "correlation_id": request.correlation_id,
@@ -1006,6 +1002,20 @@ class DurableRunner:
             "attempt": 0,
             "requested_at": request.requested_at.isoformat(),
         }
+        try:
+            snapshot = await spec.graph.aget_state(self._config(run_id))
+        except Exception as exc:  # noqa: BLE001
+            # Not terminal: an earlier start of this id may be saved and listed, and then a sweep still resumes it.
+            await self._refused(spec, initial, spec.nodes[0], "run_state_not_read", exc, terminal=False)
+            return
+        if snapshot and snapshot.values:
+            node = pending_node(snapshot, spec.nodes)
+            if node is None or snapshot.values.get("admission"):
+                return
+            logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
+            if await self._listed(spec, request, dict(snapshot.values), node, terminal=False):
+                self._spawn(spec, run_id, None, resumed_from=node)
+            return
         # Insert before the drive: a crash between two saves still leaves this id on the list.
         if await self._listed(spec, request, initial, spec.nodes[0], terminal=True):
             self._spawn(spec, run_id, initial, resumed_from=None)
@@ -1016,12 +1026,17 @@ class DurableRunner:
         can find after a restart must not start, and the asker was already told `accepted`."""
         try:
             await self._open_runs.record_start(request.run_id, spec.workflow, request.requested_at)
-            return True
         except Exception as exc:  # noqa: BLE001
-            logger.error("durable_run_refused_not_listed run=%s err=%s", request.run_id, exc)
-            await self._emit_state(state, spec=spec, node=node, status="failed", terminal=terminal,
-                                   detail={"error": f"open_run_not_recorded: {type(exc).__name__}: {exc}"[:500], "node": node})
+            await self._refused(spec, state, node, "open_run_not_recorded", exc, terminal=terminal)
             return False
+        self._abandoned_told.discard(request.run_id)      # a new try: if it is abandoned too, that is said again
+        return True
+
+    async def _refused(self, spec: WorkflowSpec, state: CuriosityRunState, node: str, why: str, exc: Exception,
+                       *, terminal: bool) -> None:
+        logger.error("durable_run_refused run=%s why=%s err=%s", state["run_id"], why, exc)
+        await self._emit_state(state, spec=spec, node=node, status="failed", terminal=terminal,
+                               detail={"error": f"{why}: {type(exc).__name__}: {exc}"[:500], "node": node})
 
     async def _mark_if_ended(self, spec: WorkflowSpec, run_id: str) -> None:
         """After the last step was reported. That is not the end while the checkpoint after it is missing (issue #5801):
@@ -1197,7 +1212,8 @@ class DurableRunner:
             if self._claimed(thread_id):
                 counts["active"] += 1
                 continue
-            # A request for this id that lands while it is picked up finds the claim and stops.
+            # A request for this id that lands while it is picked up waits for the claim. It is started below: a no-op
+            # when the run was resumed, and the only way it can run when this sweep ended it.
             self._claims.add(thread_id)
             try:
                 outcome = await self._resume_one(thread_id, ts, workflow, now)
@@ -1205,6 +1221,9 @@ class DurableRunner:
                 self._claims.discard(thread_id)
             if outcome is not None:
                 counts[outcome] += 1
+            again = self._asked_again.pop(thread_id, None)
+            if again is not None:
+                await self.start_run(again)
         return counts
 
     async def _resume_one(self, thread_id: str, ts: datetime | None, workflow: str, now: datetime) -> str | None:

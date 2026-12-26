@@ -347,7 +347,8 @@ def test_a_sweep_between_the_insert_and_the_drive_leaves_the_new_run_alone(monke
     asyncio.run(scenario())
 
 
-def test_a_run_that_cannot_be_listed_is_refused_with_a_failed_event(monkeypatch) -> None:
+@pytest.mark.parametrize("down_at", ["list", "read"])
+def test_a_run_that_cannot_be_read_or_listed_is_refused_with_a_failed_event(monkeypatch, down_at) -> None:
     async def scenario():
         saver, world = InMemorySaver(), _World()
         runner = _runner(monkeypatch, saver, world)
@@ -356,10 +357,14 @@ def test_a_run_that_cannot_be_listed_is_refused_with_a_failed_event(monkeypatch)
         async def down(*_args):
             raise ConnectionError("database away")
 
-        runner._open_runs.record_start = down
+        if down_at == "list":
+            runner._open_runs.record_start = down
+        else:
+            saver.aget_tuple = down
         await runner.start_run(_request("run-refused"))
         assert runner._active == {} and world.calls == []
-        assert events == [("failed", "open_run_not_recorded: ConnectionError: database away")]
+        why = "open_run_not_recorded" if down_at == "list" else "run_state_not_read"
+        assert events == [("failed", f"{why}: ConnectionError: database away")]
         assert not runner._claimed("run-refused")      # it can be asked for again
 
     asyncio.run(scenario())
@@ -429,6 +434,35 @@ def test_a_listed_run_with_no_save_ends_once_with_a_receipt(monkeypatch) -> None
         assert [r["run_id"] for r in await runner._open_runs.list_unfinished()] == ["run-new"]
         await _settle(runner)
         assert world.calls == ["turn:1", "read", "row", "journal"]
+        # A later try of the same id that dies the same way is said again.
+        world.calls.clear()
+        events.clear()
+        await runner._listed(runner._spec_for("curiosity.investigate"), _request("run-new"), {}, "harness_turn", terminal=True)
+        saver.storage.clear()
+        assert (await runner.resume_unfinished())["abandoned"] == 1
+        assert [s for s, _ in events] == ["abandoned"] and world.calls == []
+
+    asyncio.run(scenario())
+
+
+def test_a_request_that_lands_while_its_unsaved_run_is_being_ended_still_runs(monkeypatch) -> None:
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        await runner._open_runs.record_start("run-new", "curiosity.investigate")
+        real = runner._open_runs.mark_terminal
+
+        async def asked_again_then_mark(run_id, status):
+            if not world.calls:
+                await runner.start_run(_request(run_id))      # the asker sends it again, with its brief
+            await real(run_id, status)
+
+        runner._open_runs.mark_terminal = asked_again_then_mark
+        assert (await runner.resume_unfinished())["abandoned"] == 1
+        assert "run-new" in runner._active
+        await _settle(runner)
+        assert world.calls == ["turn:1", "read", "row", "journal"]
+        assert runner._asked_again == {} and await runner._open_runs.list_unfinished() == []
 
     asyncio.run(scenario())
 

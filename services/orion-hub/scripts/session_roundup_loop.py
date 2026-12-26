@@ -373,6 +373,31 @@ def _with_stale_diff_note(thread, new, earlier, shown, old, number, err: str):
     return thread, [swap if t is shown else t for t in new], [swap if t is shown else t for t in earlier]
 
 
+def _with_stale_spec_note(thread, new, earlier, shown, number, err: str):
+    """Keep the attached spec files, marked as possibly old."""
+    specs = []
+    for spec in ((shown or {}).get("meta") or {}).get("spec") or []:
+        if spec.get("kind") == core.ATTACHMENT_DIFF:
+            specs.append(spec)
+        else:
+            specs.append({**spec, "stale": True})
+    swap = {**shown, "meta": {**shown["meta"], "spec": specs}}
+    return thread, [swap if t is shown else t for t in new], [swap if t is shown else t for t in earlier]
+
+
+def _all_with_stale_spec_note(cands, err: str):
+    out = []
+    for thread, new, earlier in cands:
+        shown = _shown_spec_turn(thread, new, earlier) if thread.get("pr_number") else None
+        specs = [s for s in ((shown or {}).get("meta") or {}).get("spec") or []
+                 if s.get("kind") != core.ATTACHMENT_DIFF]
+        if shown is None or not specs or thread.get("pr_state") == "closed":
+            out.append((thread, new, earlier))
+            continue
+        out.append(_with_stale_spec_note(thread, new, earlier, shown, thread.get("pr_number"), err))
+    return out
+
+
 def _all_with_stale_diff_note(cands, err: str):
     """``_with_stale_diff_note`` for every PR thread of the round that has a diff attached (the whole refresh failed)."""
     out = []
@@ -644,6 +669,46 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
     return out
 
 
+async def requeue_judgment_missing(pool, *, thread_id: str, roundup_id: str, body: str, meta: Dict[str, Any],
+                                  text: str
+                                  ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
+    """A first review that lacked a judgment heading: keep Orion's words, send them nowhere, read again.
+
+    Own count (``meta.judgment_missing``). Does not add to ``roundup_failures``; sets that count back
+    to 0, because the run finished. Once per (thread, round)."""
+    meta = {**meta, core.JUDGMENT_MISSING_META: True, "requeued": True}
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            rec = await conn.fetchrow(
+                f"SELECT {_TURN_COLUMNS} FROM orion_session_turn WHERE thread_id = $1 AND roundup_id = $2 "
+                "AND speaker = 'orion' LIMIT 1", thread_id, roundup_id)
+            created = rec is None
+            if created:
+                rec = await conn.fetchrow(
+                    "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
+                    f"VALUES ($1, $2, 'orion', $3, $4, $5::jsonb, clock_timestamp()) RETURNING {_TURN_COLUMNS}",
+                    _new_id(), thread_id, body, roundup_id, json.dumps(meta))
+            thread = await conn.fetchrow(
+                "UPDATE orion_session_thread SET roundup_failures = 0, status = 'held', status_reason = NULL, "
+                f"updated_at = now() WHERE thread_id = $1 AND status = 'reading' AND last_roundup_id = $2 "
+                f"RETURNING {_THREAD_COLUMNS}",
+                thread_id, roundup_id)
+            hub = None
+            if thread is None:
+                thread = await conn.fetchrow(
+                    f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE thread_id = $1", thread_id)
+            else:
+                await conn.execute(
+                    "UPDATE orion_session_turn SET roundup_id = NULL WHERE roundup_id = $1 AND thread_id = $2 "
+                    "AND speaker = 'session'", roundup_id, thread_id)
+                hub = _turn(await conn.fetchrow(
+                    "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
+                    f"VALUES ($1, $2, 'hub', $3, $4, $5::jsonb, clock_timestamp()) RETURNING {_TURN_COLUMNS}",
+                    _new_id(), thread_id, text, roundup_id,
+                    json.dumps({core.JUDGMENT_MISSING_META: True})))
+    return _thread(thread), (_turn(rec) if rec is not None else None), hub, created
+
+
 async def requeue_unparsed(pool, *, thread_id: str, roundup_id: str, body: Optional[str], meta: Dict[str, Any],
                            reason: str, text_for: Callable[[int], str]
                            ) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]], Optional[Dict[str, Any]], bool]:
@@ -721,6 +786,16 @@ async def set_public_receipt(pool, turn_id: str, receipt: Dict[str, Any]) -> Non
 
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
+
+
+async def accept_salvaged_review(pool, *, thread_id: str, turn_id: str, meta: Dict[str, Any], status: str) -> None:
+    """Post a held missing-judgment reply after later dead runs would have failed the thread."""
+    await pool.execute("UPDATE orion_session_turn SET meta = $2::jsonb WHERE turn_id = $1",
+                       turn_id, json.dumps(meta))
+    await pool.execute(
+        "UPDATE orion_session_thread SET status = $2, status_reason = NULL, roundup_failures = 0, "
+        "updated_at = now() WHERE thread_id = $1",
+        thread_id, status)
 
 
 # Orion's questions stay pending until the thread moves on: a session that pulled them and exited
@@ -862,8 +937,11 @@ class GitHubCommenter:
     def _failed(receipt: Dict[str, Any], why: str, *, sent: bool = False) -> None:
         """``why`` nothing was posted, alone in the receipt. ``sent``: GitHub was already asked to post and gave no
         usable answer, so the post may be there (``maybe_posted``)."""
+        posted = receipt.get("posted_text")
         receipt.clear()
         receipt["maybe_posted" if sent else "not_posted"] = why
+        if sent and posted:
+            receipt["posted_text"] = posted
 
     async def post(self, pr_number: int, body: str, *, branch: Optional[str] = None,
                    receipt: Optional[Dict[str, Any]] = None) -> Optional[str]:
@@ -879,6 +957,7 @@ class GitHubCommenter:
             logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, receipt["not_posted"])
             return None
         (body,) = copies
+        receipt["posted_text"] = body
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
             self._failed(receipt, "no_token" if not token else "bad_repo")
@@ -1800,8 +1879,37 @@ class SessionRoundupLoop:
             else:
                 earlier = [t for t in mine if first is not None and t["seq"] < first]
             used = core.question_rounds_used(mine, exclude_roundup=roundup_id)
+            raw = [t for t in turns if t["thread_id"] == thread["thread_id"]]
+            recorded = core.reviews_recorded(raw, exclude_roundup=roundup_id)
+            review_number = recorded + 1
+            post_merge = core.is_post_merge(raw)
+            first_review = bool(thread.get("pr_number")) and recorded == 0 and not phase and not post_merge
+            tries = core.judgment_missing_tries(raw)
+            retry_note = ""
+            if first_review and tries:
+                last = tries[-1]
+                retry_note = ("[Hub] Your last try at review 1/3 was missing a judgment heading"
+                              f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
+                              "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
+            privacy_note = ""
+            posted_first = next((t for t in raw if t.get("speaker") == core.SPEAKER_ORION
+                                 and (t.get("meta") or {}).get(core.REVIEW_NUMBER_META) == 1
+                                 and not (t.get("meta") or {}).get("requeued")), None)
+            if posted_first and not posted_first.get("pr_comment_url"):
+                receipt = (posted_first.get("meta") or {}).get("public_receipt") or {}
+                why = receipt.get("not_posted") or receipt.get("maybe_posted") or "not recorded"
+                privacy_note = (f"[Hub] Review 1/3 was not posted on the pull request ({why}). "
+                                "You may say the judgment again in other words under the same two headings.")
+            asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
+                              and not (t.get("meta") or {}).get("requeued")
+                              for t in raw if t.get("speaker") == core.SPEAKER_ORION)
+            numbered = bool(thread.get("pr_number")) and not post_merge
             out.append(({**thread, "answer_phase": phase, "question_rounds_used": used,
-                         "review_request": requested}, new, earlier))
+                         "review_request": requested, "review_number": review_number if numbered else 0,
+                         "first_review": first_review, "post_merge": post_merge,
+                         "judgment_retry_note": retry_note,
+                         "privacy_stop_note": privacy_note, "ask_judgment_again": asked_again and not first_review},
+                        new, earlier))
         return out
 
     async def _with_pr_states(self, cands):
@@ -1814,8 +1922,14 @@ class SessionRoundupLoop:
             return cands
         results = await asyncio.gather(*(state_of(n) for n in numbers), return_exceptions=True)
         states = {n: r for n, r in zip(numbers, results) if isinstance(r, str)}
-        return [({**c[0], "pr_state": states.get(int(c[0]["pr_number"]))} if c[0].get("pr_number") else c[0], c[1], c[2])
-                for c in cands]
+        stamped = []
+        for thread, new, earlier in cands:
+            if thread.get("pr_number"):
+                thread = {**thread, "pr_state": states.get(int(thread["pr_number"]))}
+                if thread.get("pr_state") == "merged":
+                    thread["first_review"] = False
+            stamped.append((thread, new, earlier))
+        return stamped
 
     def work_minutes(self) -> int:
         """Roughly how many minutes Orion works in a round (the prompt's time line): the attempt, minus durable-runs'
@@ -1893,6 +2007,74 @@ class SessionRoundupLoop:
                 swap = {**shown, "meta": {**shown["meta"], "spec": specs}}
                 logger.info("session_roundup_diff_refreshed pr=%s was=%s head=%s", number,
                             was.group(1) if was else "-", head[:12])
+                out.append((thread, [swap if t is shown else t for t in new],
+                            [swap if t is shown else t for t in earlier]))
+        return out
+
+    async def _with_current_specs(self, cands):
+        """Each PR thread's spec files, refreshed to the pull request's head NOW, on their own path.
+
+        Runs when the pull request has no code diff, and when the diff is already current. Each spec
+        heading later names the commit it was read at. Best effort: on any error the old copy stays
+        and the prompt says it may be old."""
+        reader = self._diff_reader
+        if reader is None or not hasattr(reader, "file_text"):
+            return _all_with_stale_spec_note(cands, "Hub has no GitHub reader for spec files")
+        not_ready = getattr(reader, "ready", lambda: None)()
+        if not_ready is not None:
+            return _all_with_stale_spec_note(cands, f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}")
+        try:
+            return await self._refresh_specs(reader, cands)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_spec_refresh_failed err=%s", type(exc).__name__)
+            return _all_with_stale_spec_note(cands, type(exc).__name__)
+
+    async def _refresh_specs(self, reader, cands):
+        out = []
+        async with reader.client() as client:
+            for thread, new, earlier in cands:
+                number = thread.get("pr_number")
+                if not number or thread.get("pr_state") == "closed":
+                    out.append((thread, new, earlier))
+                    continue
+                shown = _shown_spec_turn(thread, new, earlier)
+                specs = list(((shown or {}).get("meta") or {}).get("spec") or [])
+                spec_files = [s for s in specs if s.get("kind") != core.ATTACHMENT_DIFF and s.get("path")]
+                if shown is None or not spec_files:
+                    out.append((thread, new, earlier))
+                    continue
+                try:
+                    head = await reader.head_sha(client, int(number))
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("session_roundup_spec_refresh_failed pr=%s err=%s", number, type(exc).__name__)
+                    out.append(_with_stale_spec_note(thread, new, earlier, shown, number, type(exc).__name__))
+                    continue
+                if not head:
+                    out.append(_with_stale_spec_note(thread, new, earlier, shown, number,
+                                                     "GitHub gave no head commit"))
+                    continue
+                fresh_specs = []
+                failed = None
+                for spec in specs:
+                    if spec.get("kind") == core.ATTACHMENT_DIFF or not spec.get("path"):
+                        fresh_specs.append(spec)
+                        continue
+                    try:
+                        text = await reader.file_text(client, str(spec["path"]), head)
+                    except Exception as exc:  # noqa: BLE001
+                        failed = type(exc).__name__
+                        break
+                    if text is None:
+                        failed = f"GitHub gave no text for {spec['path']}"
+                        break
+                    capped, cut = core.cap_text(text, core.SPEC_MAX_CHARS, what="spec")
+                    fresh_specs.append({**spec, "text": capped, "cut": cut, "head_sha": head})
+                if failed:
+                    out.append(_with_stale_spec_note(thread, new, earlier, shown, number, failed))
+                    continue
+                swap = {**shown, "meta": {**shown["meta"], "spec": fresh_specs}}
+                logger.info("session_roundup_spec_refreshed pr=%s head=%s files=%s", number, head[:12],
+                            len(spec_files))
                 out.append((thread, [swap if t is shown else t for t in new],
                             [swap if t is shown else t for t in earlier]))
         return out
@@ -2244,7 +2426,8 @@ class SessionRoundupLoop:
             return {"skipped": "round_has_no_turns", "roundup_id": roundup_id}
         nonce = fence_nonce(roundup_id)
         cands = await self._with_body_change_previews(
-            pool, roundup_id, await self._with_current_diffs(await self._with_pr_states(cands)),
+            pool, roundup_id,
+            await self._with_current_specs(await self._with_current_diffs(await self._with_pr_states(cands))),
             wait_sec=map_wait_sec)
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
@@ -2577,6 +2760,11 @@ class SessionRoundupLoop:
         if not threads:
             self._round_heads.pop(roundup_id, None)
             return {"skipped": "round_already_applied", "roundup_id": roundup_id}
+        cands = await self._with_pr_states(cands)
+        for i, (thread, new, earlier) in enumerate(cands):
+            if thread.get("pr_state") == "merged":
+                cands[i] = ({**thread, "first_review": False, "review_number": 0, "post_merge": True},
+                            new, earlier)
         # The prompt's order (the parser trusts headings only in that order), then any thread of the
         # round that has no turn left to show.
         ordered = [c[0]["thread_id"] for c in cands]
@@ -2590,7 +2778,9 @@ class SessionRoundupLoop:
                 phase[tid] = core.in_answer_phase([t for t in all_turns if t["thread_id"] == tid],
                                                   exclude_roundup=roundup_id)
         try:
-            answers = core.parse_roundup_reply(text, ordered, [tid for tid in ordered if phase.get(tid)])
+            first_ids = [c[0]["thread_id"] for c in cands if c[0].get("first_review")]
+            answers = core.parse_roundup_reply(text, ordered, [tid for tid in ordered if phase.get(tid)],
+                                               first_review_ids=first_ids)
         except ValueError:
             return await self._fail(pool, roundup_id, "orion_run_completed_empty")
         by_id = {t["thread_id"]: t for t in threads}
@@ -2602,7 +2792,13 @@ class SessionRoundupLoop:
         diff_ids = {c[0]["thread_id"] for c in cands
                     if c[0].get("pr_number") and core.turns_have_code_diff(list(c[1]) + list(c[2]))}
         rounds_used = {c[0]["thread_id"]: int(c[0].get("question_rounds_used") or 0) for c in cands}
+        review_numbers = {c[0]["thread_id"]: int(c[0].get("review_number") or 0) for c in cands}
         requested_ids = {c[0]["thread_id"] for c in cands if c[0].get("review_request")}
+        missing_tries = {}
+        all_for_tries = await thread_turns(pool, ordered)
+        for tid in ordered:
+            missing_tries[tid] = len(core.judgment_missing_tries(
+                [t for t in all_for_tries if t["thread_id"] == tid]))
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
                   "pr_comments": 0, "post_merge_issues": 0}
         # Which earlier cut-short round each thread's answer continued from (the recon reads it as resumed).
@@ -2630,6 +2826,41 @@ class SessionRoundupLoop:
             if answer.normalized:
                 # Hub changed the reply's shape before reading it, or refused to (PR #4855 r2 Q3/Q4).
                 meta["reply_normalized"] = answer.normalized
+            thread_now = next((c[0] for c in cands if c[0]["thread_id"] == answer.thread_id), {})
+            prior_turns = [t for t in all_for_tries if t["thread_id"] == answer.thread_id]
+            # A later bare NO QUESTIONS is not posted again, and it is not a review.
+            repeat_no_questions = (answer.no_questions and not answer.has_judgment
+                                   and not answer.judgment_missing and not answer.closing
+                                   and not answer.unparsed
+                                   and core.no_questions_already_posted(prior_turns))
+            if (review_numbers.get(answer.thread_id) and thread_now.get("pr_number")
+                    and not thread_now.get("post_merge") and thread_now.get("pr_state") != "merged"
+                    and not repeat_no_questions):
+                meta[core.REVIEW_NUMBER_META] = review_numbers[answer.thread_id]
+            if answer.has_judgment:
+                meta["has_judgment"] = True
+            if (answer.judgment_missing and not answer.closing and not answer.unparsed
+                    and missing_tries.get(answer.thread_id, 0) + 1 < core.MAX_JUDGMENT_TRIES):
+                meta["judgment_missing_what"] = answer.judgment_missing_what
+                if answer.no_questions:
+                    meta["no_questions"] = True
+                thread, turn, hub, created = await requeue_judgment_missing(
+                    pool, thread_id=answer.thread_id, roundup_id=roundup_id, body=answer.text, meta=meta,
+                    text=("[Hub] Review 1/3 needs both judgment headings, each with words after it: "
+                          f"{core.JUDGMENT_MEANS} and {core.JUDGMENT_APPROVE}. Hub kept this try on the "
+                          "thread and will read it again. Missing: "
+                          f"{answer.judgment_missing_what or 'a heading'}."))
+                counts["unparsed"] += 1
+                if created and turn is not None:
+                    self._push_turn(thread, turn)
+                if hub is not None:
+                    self._push_turn(thread, hub)
+                logger.info("session_thread_judgment_missing thread=%s roundup=%s tries=%s",
+                            answer.thread_id, roundup_id, missing_tries.get(answer.thread_id, 0) + 1)
+                continue
+            if answer.judgment_missing:
+                meta[core.JUDGMENT_MISSING_META] = True
+                meta["judgment_missing_what"] = answer.judgment_missing_what
             if answer.unparsed and (not answer.closing or answer.shared):
                 # A parse accident is not Orion asking: keep the words, send them nowhere, read again. A
                 # reply shared by several threads holds the others' sections (and session text Orion quoted
@@ -2745,23 +2976,51 @@ class SessionRoundupLoop:
         if (not self.pr_comments or self._commenter is None or not thread.get("pr_number")
                 or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
+        meta = turn.get("meta") or {}
+        review_number = meta.get(core.REVIEW_NUMBER_META)
+        prior = await thread_turns(pool, [thread["thread_id"]])
+        gap_lines = []
+        for earlier in prior:
+            if earlier.get("speaker") != core.SPEAKER_ORION or earlier.get("turn_id") == turn.get("turn_id"):
+                continue
+            em = earlier.get("meta") or {}
+            n = em.get(core.REVIEW_NUMBER_META)
+            if not n or earlier.get("pr_comment_url") or em.get("requeued") or em.get("closing_note"):
+                continue
+            # A later bare NO QUESTIONS that Hub chose not to post is not a failed post.
+            if (em.get("no_questions") and not em.get("has_judgment") and not em.get("judgment_missing")
+                    and not em.get("public_receipt")
+                    and core.no_questions_already_posted(prior, except_turn_id=earlier.get("turn_id"))):
+                continue
+            gap_lines.append(core.unposted_review_line(int(n), em.get("public_receipt")))
         if answer.no_questions:
-            prior = await thread_turns(pool, [thread["thread_id"]])
-            if core.no_questions_already_posted(prior, except_turn_id=turn.get("turn_id")):
+            if (not answer.has_judgment and not answer.judgment_missing
+                    and core.no_questions_already_posted(prior, except_turn_id=turn.get("turn_id"))):
                 logger.info("session_thread_pr_comment_skipped thread=%s pr=%s why=no_questions_already_posted",
                             thread["thread_id"], thread["pr_number"])
                 return False
             body = core.pr_no_questions_comment_body(
-                thread_id=thread["thread_id"], head_sha=(turn.get("meta") or {}).get("head_sha"))
+                thread_id=thread["thread_id"], head_sha=meta.get("head_sha"),
+                review_number=review_number, judgment=answer.text,
+                has_judgment=answer.has_judgment, judgment_missing=answer.judgment_missing,
+                gap_lines=gap_lines)
         else:
             questions = core.comment_questions(answer.text)
             if not questions:
                 return False
-            body = core.pr_comment_body(thread_id=thread["thread_id"], questions=questions)
+            body = core.pr_comment_body(thread_id=thread["thread_id"], questions=questions,
+                                        review_number=review_number, has_judgment=answer.has_judgment,
+                                        judgment_missing=answer.judgment_missing, gap_lines=gap_lines)
         try:
             receipt: Dict[str, Any] = {}
             url = await self._commenter.post(
                 int(thread["pr_number"]), body, branch=thread.get("branch"), receipt=receipt)
+            # Keep the public copy the commenter already checked. Never fall back to the
+            # pre-check body: a privacy stop must not store unredacted words as posted_text.
+            if review_number != 1:
+                receipt.pop("posted_text", None)
+            elif not (url or receipt.get("maybe_posted")):
+                receipt.pop("posted_text", None)
             if url:
                 await set_pr_comment_url(pool, turn["turn_id"], url)
             await self._keep_receipt(pool, turn, receipt)
@@ -2774,6 +3033,31 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- the turn is stored; a comment is extra
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)
             return False
+
+    async def _salvage_missing_judgments(self, pool, threads: Sequence[Dict[str, Any]]) -> None:
+        """If later dead runs would fail a thread that already holds a missing-judgment reply, post that reply."""
+        for thread in threads:
+            if thread.get("status") != core.STATUS_FAILED or not thread.get("pr_number"):
+                continue
+            turns = await thread_turns(pool, [thread["thread_id"]])
+            held = [t for t in turns if t.get("speaker") == core.SPEAKER_ORION
+                    and (t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)]
+            if not held:
+                continue
+            turn = held[-1]
+            meta = dict(turn.get("meta") or {})
+            meta["requeued"] = False
+            no_q = bool(meta.get("no_questions"))
+            status = core.STATUS_NO_QUESTIONS if no_q else core.STATUS_ASKED
+            await accept_salvaged_review(pool, thread_id=thread["thread_id"], turn_id=turn["turn_id"],
+                                         meta=meta, status=status)
+            answer = core.ThreadAnswer(thread_id=thread["thread_id"], text=str(turn.get("body") or ""),
+                                       no_questions=no_q, judgment_missing=True,
+                                       has_judgment=bool(meta.get("has_judgment")))
+            fresh = await get_thread(pool, thread["thread_id"])
+            if fresh:
+                await self._comment(pool, fresh, {**turn, "meta": meta}, answer)
+            logger.info("session_thread_judgment_salvaged thread=%s status=%s", thread["thread_id"], status)
 
     async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
                              *, area: str = "area:infra") -> bool:
@@ -2843,6 +3127,7 @@ class SessionRoundupLoop:
             meta_extra=meta_extra or None, open_in_chat_threads=asked)
         for thread, turn in failed:
             self._push_turn(thread, turn)
+        await self._salvage_missing_judgments(pool, [t for t, _ in failed])
         await self._abandon_review_brief(pool, roundup_id)
         logger.warning("session_roundup_failed roundup=%s reason=%s strike=%s lines=%s carry=%s", roundup_id, reason,
                        strike, len(failed), carry_run_id or "-")

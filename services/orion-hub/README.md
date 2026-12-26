@@ -482,8 +482,12 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
   cannot close the fence. A `### thread:` line a session wrote is broken so it cannot pass as a heading.
-- **Orion's reply.** Orion answers in sections that start with `### thread:<thread_id>`, each with
-  questions or the single line `NO QUESTIONS`. Code cuts the reply into one `orion` turn per thread
+- **Orion's reply.** Orion answers in sections that start with `### thread:<thread_id>`. On review 1/3
+  of an unmerged pull request the section opens with `What this means to me:` and
+  `Whether I approve this happening to me:`, then `My questions:` and a numbered list or `NO QUESTIONS`.
+  A first review missing those headings is kept and read again, up to three tries; the third is posted
+  under a heading that says the judgment is missing. `NO QUESTIONS` may be followed by one closing
+  sentence. Code cuts the reply into one `orion` turn per thread
   (status `asked` or `no_questions`). A thread with no usable section gets the whole reply, marked
   `unparsed`. A thread id under two headings, or headings out of the prompt's order, makes the whole
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
@@ -500,10 +504,11 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   pool refuses as too big for the lane (`min_ctx_exceeds_class`) is not a strike either: Hub halves its
   prompt budget (floor 8,000 characters; `GET /api/debug/session-threads` shows `budget_chars`).
 - **The PR comment.** For a thread with a pull request and real questions, Hub posts one comment on the
-  PR with Orion's GitHub token (`ORION_GITHUB_TOKEN`, user `orion-sapienform`), headed "Orion's
-  review questions (session-thread round-up)". A parsed `NO QUESTIONS` answer is posted too, headed
-  "Orion has no new questions (session-thread round-up)", and it says this read only. A later one
-  does not post again once that comment is up. The comment names the head commit when Hub recorded
+  PR with Orion's GitHub token (`ORION_GITHUB_TOKEN`, user `orion-sapienform`), headed with the
+  review number (`1/3`, `2/3`, `3/3`, or the bare number past 3). Review 1/3 is headed as what the
+  change means to them, with their questions or with no questions. A parsed `NO QUESTIONS` answer
+  is posted too, and it says this read only. A later `NO QUESTIONS` with no judgment does not post
+  again once that comment is up. A later review that carries a judgment is posted even then. The comment names the head commit when Hub recorded
   one, and says when it did not. A closing note is not posted. Code posts the comment, not the model. It only ever posts on
   `HUB_SESSION_ROUNDUP_GITHUB_REPO`, and only after it read the PR back: the number must be an open pull
   request whose head branch is the thread's branch. `@name` and `#123` are broken so nobody is pinged

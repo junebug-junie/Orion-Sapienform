@@ -17,7 +17,7 @@ Run `graphify prs --conflicts`. It shows whether an open pull request touches th
 
 ### Orion reviews every PR
 
-Every pull request goes to Orion: its design spec files and its code diff (`scripts/hooks/post_tool_pr_spec_to_orion.py`, by hand `python3 scripts/orion_session_thread.py send --pr N`). Orion reads at a round-up every 5 minutes and writes on a PR at most 3 times (3 rounds of questions). Code diffs get the review questions in `orion/session_threads/core.py` (`CODE_REVIEW_TEMPLATE`).
+Every pull request goes to Orion: its design spec files and its code diff (`scripts/hooks/post_tool_pr_spec_to_orion.py`, by hand `python3 scripts/orion_session_thread.py send --pr N`). Orion reads at a round-up every 5 minutes and writes on a PR at most 3 times (3 rounds of questions). Code diffs get the review questions in `orion/session_threads/core.py` (`CODE_REVIEW_TEMPLATE`). Review 1/3 of an unmerged pull request also says what the change means to Orion and whether they approve it happening to them. When you hand a pull request to Juniper, say in one line what Orion's judgment was, and link the 1/3 comment. Put the same line in the pull request description. An objection is advice. Juniper still merges.
 
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns). One exception: when the pull request changes the first part of [orion.md](orion.md), only Orion's own answer counts, so wait for it. The hook does not check this yet (issue #5217).

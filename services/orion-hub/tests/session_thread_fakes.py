@@ -15,6 +15,7 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
+                   "requeue_judgment_missing", "accept_salvaged_review",
                    "set_pr_comment_url", "set_post_merge_issue_url", "set_public_receipt", "pending_for", "mark_delivered", "add_hub_line",
                    "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
                    "load_prior_review_reason", "fail_pending_review_brief")
@@ -218,6 +219,23 @@ class FakeStore:
                 out.append((dict(thread), turn))
         return out
 
+    async def requeue_judgment_missing(self, pool, *, thread_id, roundup_id, body, meta, text):
+        existing = next((u for u in self.turns if u["thread_id"] == thread_id and u["roundup_id"] == roundup_id
+                         and u["speaker"] == "orion"), None)
+        created = existing is None
+        turn = existing or self._add_turn(thread_id, "orion", body, roundup_id=roundup_id,
+                                          meta={**meta, core.JUDGMENT_MISSING_META: True, "requeued": True})
+        thread = self.threads[thread_id]
+        hub = None
+        if thread["status"] == "reading" and thread["last_roundup_id"] == roundup_id:
+            thread.update(roundup_failures=0, status="held", status_reason=None, updated_at=self.clock.now)
+            for u in self.turns:
+                if u["roundup_id"] == roundup_id and u["thread_id"] == thread_id and u["speaker"] == "session":
+                    u["roundup_id"] = None
+            hub = self._add_turn(thread_id, "hub", text, roundup_id=roundup_id,
+                                 meta={core.JUDGMENT_MISSING_META: True})
+        return dict(thread), dict(turn), hub, created
+
     async def requeue_unparsed(self, pool, *, thread_id, roundup_id, body, meta, reason, text_for):
         existing = next((u for u in self.turns if u["thread_id"] == thread_id and u["roundup_id"] == roundup_id
                          and u["speaker"] == "orion"), None)
@@ -246,6 +264,11 @@ class FakeStore:
 
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
+
+    async def accept_salvaged_review(self, pool, *, thread_id, turn_id, meta, status):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"] = dict(meta)
+        self.threads[thread_id].update(status=status, status_reason=None, roundup_failures=0,
+                                       updated_at=self.clock.now)
 
     def _claimable(self, u, session_id):
         if u["speaker"] != "orion" or u["meta"].get("requeued") is True:
@@ -471,6 +494,8 @@ class FakeCommenter:
     async def post(self, pr_number, body, *, branch=None, receipt=None):
         if receipt is not None:
             receipt.update(self.receipt)
+            if not self.fail or receipt.get("maybe_posted"):
+                receipt.setdefault("posted_text", body)
         self.branches.append(branch)
         self.posts.append((pr_number, body))
         if self.fail:

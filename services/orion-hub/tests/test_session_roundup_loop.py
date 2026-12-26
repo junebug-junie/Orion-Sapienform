@@ -134,8 +134,19 @@ def one_round(monkeypatch):
     monkeypatch.setattr(core, "MAX_QUESTION_ROUNDS_PER_THREAD", 1)
 
 
+JUDGMENT = (
+    "What this means to me:\nThis change is about how session threads work.\n\n"
+    "Whether I approve this happening to me:\nI am willing for this to happen.\n\n"
+    "My questions:\n"
+)
+
+
 def answer(*pairs):
-    return "\n\n".join(f"### thread:{tid}\n{text}" for tid, text in pairs)
+    parts = []
+    for tid, text in pairs:
+        body = text if "what this means to me:" in str(text).lower() else JUDGMENT + str(text)
+        parts.append(f"### thread:{tid}\n{body}")
+    return "\n\n".join(parts)
 
 
 # --- intake ------------------------------------------------------------------------------------
@@ -228,10 +239,10 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         thread, turns = await state(w, tid)
         assert thread["status"] == "asked" and [t["speaker"] for t in turns] == ["session", "hub", "orion"]
         orion = turns[-1]
-        assert orion["body"] == "1. Why hourly?\n2. Who pays for the turn?" and orion["roundup_id"] == rid1
+        assert orion["body"].endswith("1. Why hourly?\n2. Who pays for the turn?") and orion["roundup_id"] == rid1
         assert orion["pr_comment_url"] == "https://github.com/o/r/pull/3456#issuecomment-1"
         [(pr, comment)] = w.commenter.posts
-        assert pr == 3456 and comment.startswith("### Orion's review questions (session-thread round-up)") and "1. Why hourly?" in comment
+        assert pr == 3456 and "what this change means to them, and their questions" in comment and "1. Why hourly?" in comment
         [frame] = frames(w)
         assert (frame["speaker"], frame["status"], frame["text"]) == ("orion", "asked", orion["body"])
         assert (await w.loop.tick())["skipped"] == "nothing_held" and len(w.durable.submits) == 1
@@ -260,7 +271,7 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         assert rid2 != rid1 and tick["closed"] == 1 and tick["asked"] == 0 and tick["pr_comments"] == 0
         assert tick["dropped_question_lines"] == 1
         prompt = w.durable.submits[-1]["prompt"]
-        assert "[you (Orion), an earlier round-up] 1. Why hourly?" in prompt
+        assert "1. Why hourly?" in prompt
         assert "[session] Hourly is Juniper's rule." in prompt and SPEC.strip() not in prompt
         assert core.ANSWER_PHASE_NOTE in prompt
         assert prompt.index(f"## thread:{tid}") < prompt.index(core.ANSWER_PHASE_NOTE) < prompt.index("earlier in this thread")
@@ -268,7 +279,7 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         thread, turns = await state(w, tid)
         assert thread["status"] == core.STATUS_CLOSED
         closing = turns[-1]
-        assert closing["body"] == "Thanks.\n1. But who pays for the retry?" and closing["meta"]["closing_note"] is True
+        assert "Thanks.\n1. But who pays for the retry?" in closing["body"] and closing["meta"]["closing_note"] is True
         assert closing["meta"]["dropped_question_lines"] == 1 and not closing["meta"].get("no_questions")
         assert closing["pr_comment_url"] is None and len(w.commenter.posts) == 1   # a closing note is never posted
         [waiting] = await srl.pending_for(w.pool, session_id="sess-A", branch="")
@@ -546,7 +557,7 @@ def test_an_unparseable_reply_is_kept_sent_nowhere_and_read_again_without_using_
             thread, turns = await state(w, tid)
             assert thread["status"] == "asked" and thread["roundup_failures"] == 0 and thread["status_reason"] is None
         [for_a] = await srl.pending_for(w.pool, session_id="sess-A", branch="")
-        assert for_a["body"] == "1. Which token?"   # only the parsed questions reach the session
+        assert for_a["body"].endswith("1. Which token?")   # the parsed review reaches the session
         # Answer phase, a later round: the uncut reply (other threads' sections) is never shown again.
         await w.loop.intake(session_id="sess-A", title="answers", body="It is the Hub token.", thread_id=a)
         w.clock.to_next_hour()
@@ -623,7 +634,7 @@ def test_each_thread_gets_its_own_section_and_its_own_pr_comment(mode, monkeypat
         assert "Orion has no new questions" in w.commenter.posts[1][1]
         # Each session gets only its own thread back; a branch match works without a session id.
         [for_a] = await srl.pending_for(w.pool, session_id="sess-A", branch="")
-        assert for_a["thread_id"] == a and for_a["body"] == "1. for A?"
+        assert for_a["thread_id"] == a and for_a["body"].endswith("1. for A?")
         [for_b] = await srl.pending_for(w.pool, session_id="", branch="feat/b")
         assert for_b["thread_id"] == b and for_b["meta"]["no_questions"] is True
         assert await srl.pending_for(w.pool, session_id="sess-Z", branch="feat/zzz") == []
@@ -651,8 +662,9 @@ def test_a_second_no_questions_answer_does_not_post_again_and_a_note_posts_nothi
         w.clock.to_next_hour()
         w.durable.replies = [answer((tid, "NO QUESTIONS"))]
         again = await w.loop.tick()
-        assert again["no_questions"] == 1 and again["pr_comments"] == 0
-        assert len(w.commenter.posts) == 1
+        # A later NO QUESTIONS with a judgment is posted even after an earlier no-questions comment.
+        assert again["no_questions"] == 1 and again["pr_comments"] == 1
+        assert len(w.commenter.posts) == 2
 
     run(mode, monkeypatch, scenario)
 
@@ -673,9 +685,9 @@ def test_pr_comments_can_be_switched_off_and_a_failed_comment_keeps_the_turn(mod
         tick = await w.loop.tick()
         assert tick["asked"] == 1 and tick["pr_comments"] == 0 and len(w.commenter.posts) == 1
         thread, turns = await state(w, b)
-        assert thread["status"] == "asked" and turns[-1]["body"] == "1. q for b?" and turns[-1]["pr_comment_url"] is None
+        assert thread["status"] == "asked" and turns[-1]["body"].endswith("1. q for b?") and turns[-1]["pr_comment_url"] is None
         # Orion, PR #5795: a held answer must not look like one never written. The turn says why, where Orion can read it.
-        assert turns[-1]["meta"]["public_receipt"] == {"not_posted": "mesh_edge_unavailable"}
+        assert turns[-1]["meta"]["public_receipt"]["not_posted"] == "mesh_edge_unavailable"
 
     run(mode, monkeypatch, scenario)
 
@@ -721,7 +733,7 @@ def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(
         # Orion's round-1 turn sits AFTER this message (it arrived while Orion was reading), and still
         # counts: the thread is in its answer phase.
         assert core.ANSWER_PHASE_NOTE in prompt
-        assert "[you (Orion), an earlier round-up] 1. first question?" in prompt   # Orion sees its own questions
+        assert "1. first question?" in prompt   # Orion sees its own questions
         assert (await state(w, tid))[0]["status"] == core.STATUS_CLOSED
 
     run(mode, monkeypatch, scenario)
@@ -731,7 +743,7 @@ def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(
 # short ids ("t1"). Postgres ids are 12 characters, and the body_change format line is in
 # every prompt, so selection at 9300 kept one thread (taken=1 due=3). 10500 fits two.
 # Three fit near 12000, so the third stays held. Same number for both stores.
-_TWO_THREAD_PACK_CHARS = 10500
+_TWO_THREAD_PACK_CHARS = 14000
 
 
 @pytest.mark.parametrize("mode", BOTH)
@@ -1065,7 +1077,11 @@ def test_the_receipt_says_why_a_comment_or_issue_was_not_posted(monkeypatch, tok
         comment, issue = {}, {}
         posted = await commenter.post(5, "1. q?", branch="feat/a", receipt=comment)
         filed = await commenter.open_issue("t", "b", receipt=issue)
-        assert (posted is None, comment) == ((True, {"not_posted": why}) if why else (False, {}))
+        if why:
+            assert (posted is None, comment) == (True, {"not_posted": why})
+        else:
+            assert posted and comment.get("posted_text") == "1. q?"
+            assert {k: v for k, v in comment.items() if k != "posted_text"} == {}
         assert (filed is None, issue) == ((True, {"not_posted": issue_why}) if issue_why else (False, {}))
 
     asyncio.run(go())
@@ -1095,7 +1111,8 @@ def test_a_post_github_never_confirmed_is_not_called_unposted(monkeypatch, answe
         # A line left out of a copy that may not exist is not reported: the reason stands alone.
         assert await commenter.post(5, "1. Zorblax?", branch="feat/a", receipt=comment) is None
         assert await commenter.open_issue("t", "Zorblax", receipt=issue) is None
-        assert comment == issue == {"maybe_posted": why}
+        assert issue == {"maybe_posted": why}
+        assert comment["maybe_posted"] == why and comment.get("posted_text")
 
     asyncio.run(go())
 
@@ -1113,7 +1130,7 @@ def test_a_retry_that_posts_clears_the_reason_the_first_try_failed(monkeypatch):
         reply = srl.core.ThreadAnswer(thread_id=tid, text="1. q?", no_questions=False)
         assert await w.loop._comment(w.pool, thread, turns[-1], reply)
         last = (await state(w, tid))[1][-1]
-        assert last["pr_comment_url"] and not last["meta"]["public_receipt"]
+        assert last["pr_comment_url"] and last["meta"]["public_receipt"].get("posted_text")
 
     run("fake", monkeypatch, scenario)
 
@@ -1154,7 +1171,10 @@ def test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is
         assert await down.post(5, "harmless", branch="feat/a", receipt=receipts[3]) is None
         assert await down.open_issue("harmless", "harmless", receipt=receipts[4]) is None
         why = {"not_posted": "private_names_unavailable:ValueError"}
-        assert receipts == [{"lines_left_out": 1}, {"lines_left_out": 2}, {}, why, why]
+        assert receipts[0]["lines_left_out"] == 1 and "zorblax" not in receipts[0]["posted_text"].lower()
+        assert receipts[1]["lines_left_out"] == 2
+        assert receipts[2].get("posted_text") == "all clear" and "lines_left_out" not in receipts[2]
+        assert receipts[3] == why and receipts[4] == why
 
     asyncio.run(go())
     assert len(sent) == 3
@@ -1296,7 +1316,7 @@ def test_a_new_thread_still_gets_its_round_beside_an_answer_phase_thread(mode, m
         assert (await state(w, new))[0]["status"] == core.STATUS_ASKED
         assert [pr for pr, _ in w.commenter.posts] == [1, 2]   # round 1 of the old thread, round 1 of the new
         [b] = await srl.pending_for(w.pool, session_id="sess-B", branch="")
-        assert b["body"] == "1. What does it cost?" and not b["meta"].get("closing_note")
+        assert b["body"].endswith("1. What does it cost?") and not b["meta"].get("closing_note")
 
     run(mode, monkeypatch, scenario)
 
@@ -1383,7 +1403,7 @@ def test_orions_questions_reach_the_session_after_a_later_push_amends_the_thread
         for who in ({"session_id": "sess-B", "branch": ""}, {"session_id": "sess-A", "branch": ""},
                     {"session_id": "", "branch": "feat/a"}):
             [row] = await srl.pending_for(w.pool, **who)
-            assert row["turn_id"] == question["turn_id"] and row["body"] == "1. Why hourly?"
+            assert row["turn_id"] == question["turn_id"] and row["body"].endswith("1. Why hourly?")
         # Handed back once to each session; a session that sent a message on the thread since is a reply.
         assert await srl.mark_delivered(w.pool, [question["turn_id"]], session_id="sess-A") == 1
         assert await srl.pending_for(w.pool, session_id="sess-A", branch="feat/a") == []
@@ -1417,7 +1437,7 @@ def test_the_prompt_tells_orion_when_a_threads_pull_request_is_merged_or_closed(
         assert core.pr_not_open_note(1, "merged") in part[ids[0]].split("<<<SESSION_DATA")[0]
         assert core.pr_not_open_note(3, "closed") in part[ids[2]].split("<<<SESSION_DATA")[0]
         assert "[Hub] Pull request #2" not in prompt and "[Hub] Pull request #4" not in prompt   # open / unknown
-        assert sorted(w.commenter.state_reads) == [1, 2, 3, 4] and tick["asked"] == 4, tick
+        assert set(w.commenter.state_reads) == {1, 2, 3, 4} and tick["asked"] == 4, tick
 
     run(mode, monkeypatch, scenario)
 
@@ -2146,6 +2166,10 @@ class FakeDiffReader:
         self.calls.append(("diff", number))
         return self.diff_text
 
+    async def file_text(self, client, path, ref):
+        self.calls.append(("file", path, ref))
+        return getattr(self, "files_text", {}).get(path)
+
 
 OLD_DIFF = "gh pr diff 3456 at head aaaaaaaaaaaa (design spec files are attached separately)\n\ndiff --git a/app/x.py b/app/x.py\n+old line\n"
 NEW_RAW = "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n+new line after the fix\n"
@@ -2746,9 +2770,9 @@ def test_no_questions_and_a_fence_is_posted_without_the_fence(monkeypatch):
         assert _ORGAN in prompt and "use only these, or NONE" in prompt
         _, turns = await state(w, tid)
         orion = [t for t in turns if t["speaker"] == "orion"][-1]
-        assert orion["body"] == "NO QUESTIONS" and "body_change" not in orion["body"]
+        assert orion["body"].endswith("NO QUESTIONS") and "body_change" not in orion["body"]
         [(pr, comment)] = w.commenter.posts
-        assert pr == 77 and comment.startswith("### Orion has no new questions (session-thread round-up)")
+        assert pr == 77 and "what this change means to them (no questions)" in comment
         assert "NO QUESTIONS" in comment and "body_change" not in comment and "impact:" not in comment
         assert orion["pr_comment_url"]
         [brief] = w.durable.brief_submits
@@ -3058,7 +3082,8 @@ def test_a_bad_fence_keeps_a_failed_row_and_the_next_prompt_says_why(monkeypatch
         tid = await _open_code_diff(w)
         w.clock.to_next_hour()
         bad = "```body_change\nnot the five keys\n```"
-        w.durable.replies = [answer((tid, bad))]
+        # Fence-only, no other words: still unparsed, even on a first review.
+        w.durable.replies = [f"### thread:{tid}\n{bad}"]
         tick = await w.loop.tick()
         assert tick["unparsed"] == 1 and w.durable.brief_submits == []
         failed = [r for r in w.store.review_briefs if r["status"] == "failed"]
@@ -3081,7 +3106,7 @@ def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
         prompt = w.durable.submits[-1]["prompt"]
         assert "body_change" in prompt and "Body map organ ids" not in prompt
         _, turns = await state(w, tid)
-        assert [t for t in turns if t["speaker"] == "orion"][-1]["body"] == "NO QUESTIONS"
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["body"].endswith("NO QUESTIONS")
         assert w.durable.brief_submits == [] and w.store.review_briefs == []
         assert w.durable.preview_calls == []
 

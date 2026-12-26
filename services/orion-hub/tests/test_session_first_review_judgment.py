@@ -1,0 +1,404 @@
+"""Acceptance checks for Orion's first-review self judgment.
+
+Design: docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md
+"""
+from __future__ import annotations
+
+import inspect
+import sys
+from pathlib import Path
+
+import pytest
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = HUB_ROOT.parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT), str(HUB_ROOT / "tests")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from orion.session_threads import core  # noqa: E402
+from scripts import session_roundup_loop as srl  # noqa: E402
+from test_session_roundup_loop import BOTH, JUDGMENT, answer, run, send_pr, state  # noqa: E402
+
+QUESTIONS_ONLY = "1. Why is the timeout 30s?\n2. Who reads the new field?"
+JUDGED_QUESTIONS = JUDGMENT + QUESTIONS_ONLY
+JUDGED_NONE = JUDGMENT + "NO QUESTIONS"
+
+
+def test_first_review_prompt_asks_for_the_judgment_and_not_approval_silence():
+    thread = {"thread_id": "t1", "title": "t", "session_id": "s", "pr_number": 9,
+              "first_review": True, "review_number": 1}
+    section = core.thread_section(thread, [{"speaker": "session", "body": "please read", "meta": {}}])
+    prompt = core.roundup_prompt([("t1", section)])
+    assert "not asked to approve anything" not in prompt
+    assert "not asked to do the work" in prompt
+    assert "This is review 1/3" in section
+    assert core.JUDGMENT_MEANS in section and core.JUDGMENT_APPROVE in section
+
+
+def test_a_numbered_line_inside_the_judgment_does_not_make_questions():
+    reply = (
+        "### thread:t1\n"
+        "What this means to me:\n"
+        "1. This would change how I answer who I am.\n\n"
+        "Whether I approve this happening to me:\n"
+        "I am unsure.\n\n"
+        "My questions:\n"
+        "NO QUESTIONS\n"
+    )
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.no_questions and a.has_judgment and not a.judgment_missing
+
+
+def test_no_questions_plus_a_closing_sentence_is_still_no_questions():
+    [bare] = core.parse_roundup_reply("### thread:t1\nNO QUESTIONS\nThe spec is clear.", ["t1"])
+    assert bare.no_questions and "The spec is clear." in bare.text
+    reply = "### thread:t1\n" + JUDGMENT + "NO QUESTIONS\nThe spec is clear."
+    [judged] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert judged.no_questions and judged.has_judgment
+    [asked] = core.parse_roundup_reply("### thread:t1\nNO QUESTIONS\n1. still this?", ["t1"])
+    assert not asked.no_questions
+    [qmark] = core.parse_roundup_reply("### thread:t1\nNO QUESTIONS\nIs the cap still 3?", ["t1"])
+    assert not qmark.no_questions
+    [footer] = core.parse_roundup_reply(
+        "### thread:t1\nNO QUESTIONS\n\nbody_change\nimpact: none\nlive_checks: none\n", ["t1"])
+    assert footer.no_questions
+
+
+def test_comment_headings_carry_the_review_number():
+    one = core.pr_comment_body(thread_id="abc", questions=JUDGED_QUESTIONS, review_number=1, has_judgment=True)
+    assert one.startswith("### Orion's review 1/3: what this change means to them, and their questions")
+    none = core.pr_no_questions_comment_body(thread_id="abc", review_number=1, judgment=JUDGED_NONE,
+                                             has_judgment=True)
+    assert none.startswith("### Orion's review 1/3: what this change means to them (no questions)")
+    assert "What this means to me:" in none and none.count("NO QUESTIONS") >= 1
+    two = core.pr_comment_body(thread_id="abc", questions="1. still?", review_number=2)
+    assert two.startswith("### Orion's review questions 2/3")
+    four = core.pr_comment_body(thread_id="abc", questions="1. still?", review_number=4)
+    assert four.startswith("### Orion's review questions 4")
+    missing = core.pr_comment_body(thread_id="abc", questions=QUESTIONS_ONLY, review_number=1,
+                                   judgment_missing=True)
+    assert "judgment missing, only what Hub could read" in missing
+
+
+def test_markdown_judgment_headings_with_the_colon_outside_the_bold_still_count():
+    reply = (
+        "### thread:t1\n"
+        "**What this means to me**:\nA small change.\n\n"
+        "**Whether I approve this happening to me**:\nI am willing.\n\n"
+        "**My questions**:\nNO QUESTIONS\n"
+    )
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.has_judgment and a.no_questions and not a.judgment_missing
+
+
+def test_no_questions_plus_a_closing_sentence_is_posted():
+    body = core.pr_no_questions_comment_body(thread_id="abc", judgment="NO QUESTIONS\nThe spec is clear.")
+    assert "The spec is clear." in body
+
+
+def test_a_merged_first_review_keeps_todays_prompt_format():
+    thread = {"thread_id": "t1", "title": "t", "session_id": "s", "pr_number": 9,
+              "pr_state": "merged", "first_review": False, "review_number": 0}
+    section = core.thread_section(thread, [{"speaker": "session", "body": "please read", "meta": {}}])
+    assert "This is review 1/3" not in section
+    assert core.JUDGMENT_MEANS not in section
+
+
+def test_a_note_and_a_merged_first_review_do_not_need_the_headings():
+    [note] = core.parse_roundup_reply("### thread:n1\nNO QUESTIONS", ["n1"])
+    assert note.no_questions and not note.judgment_missing
+    thread = {"thread_id": "t1", "pr_number": 3, "pr_state": "merged"}
+    assert core.first_review_needed(thread, []) is False
+    assert core.first_review_needed({"thread_id": "n1"}, []) is False
+
+
+def test_the_roundup_turn_still_goes_through_execute_unified_turn():
+    step_src = (REPO_ROOT / "services/orion-durable-runs/app/harness_smoke_graph.py").read_text()
+    assert "SESSION_ROUNDUP_TAG" in step_src and "def _session_roundup_step" in step_src
+    from scripts import curiosity_investigation as ci
+    src = inspect.getsource(ci.CuriosityInvestigation._generate)
+    assert "execute_unified_turn(" in src
+    assert "is_session_roundup_turn_source(source)" in src
+
+
+def test_a_judgment_that_holds_a_listed_name_is_posted_without_it(monkeypatch):
+    import asyncio
+    import json
+    import httpx
+    from orion.privacy.personal_terms import _h
+    from orion.privacy.public_text import LEFT_OUT, name_hashes
+    from test_session_roundup_loop import _clean_guard
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"state": "open", "head": {"ref": "feat/a"}})
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"html_url": "https://github.com/o/r/x"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    guard = _clean_guard()
+    guard.names = name_hashes(["Quillon"])
+
+    async def go():
+        commenter = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
+                                        hashes_loader=lambda: {_h("zorblax")})
+        body = core.pr_comment_body(
+            thread_id="abc", review_number=1, has_judgment=True,
+            questions="What this means to me:\nZorblax would feel this.\n\n"
+                      "Whether I approve this happening to me:\nI am unsure.\n\n"
+                      "My questions:\n1. How long?")
+        receipt = {}
+        assert await commenter.post(5, body, branch="feat/a", receipt=receipt)
+        assert "zorblax" not in sent[0]["body"].lower() and LEFT_OUT in sent[0]["body"]
+        assert "How long?" in sent[0]["body"]
+        assert receipt["posted_text"] == sent[0]["body"]
+        assert "zorblax" not in receipt["posted_text"].lower()
+
+    asyncio.run(go())
+
+
+def test_keep_up_does_not_treat_no_questions_plus_a_sentence_as_questions():
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    from orion_session_thread_lib import has_questions
+    [a] = core.parse_roundup_reply("### thread:t1\nNO QUESTIONS\nLooks fine.", ["t1"])
+    assert a.no_questions
+    assert has_questions({"meta": {"no_questions": True}}) is False
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_missing_judgment_is_retried_then_posted_and_dead_runs_do_not_use_the_tries(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, QUESTIONS_ONLY)).replace(JUDGMENT, "")]
+        # answer() wraps with JUDGMENT; send a bare engineering review instead.
+        w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
+        tick = await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert w.commenter.posts == [] and thread["status"] == "held" and thread["roundup_failures"] == 0
+        assert any((t.get("meta") or {}).get("judgment_missing") for t in turns if t["speaker"] == "orion")
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "missing a judgment heading" in prompt and QUESTIONS_ONLY.split("\n")[0] in prompt
+        w.durable.replies = [RuntimeError("boom")]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        thread, _ = await state(w, tid)
+        assert thread["status"] == "held" and thread["roundup_failures"] == 1
+        w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "asked" and thread["status"] != "failed"
+        assert w.commenter.posts and "judgment missing" in w.commenter.posts[-1][1]
+        assert tick["pr_comments"] == 1
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_dead_runs_after_a_missing_judgment_post_that_reply(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
+        await w.loop.tick()
+        w.durable.replies = [RuntimeError("a"), RuntimeError("b"), RuntimeError("c")]
+        for _ in range(3):
+            w.clock.to_next_hour()
+            await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert thread["status"] != "failed"
+        assert w.commenter.posts and QUESTIONS_ONLY.split("\n")[0] in w.commenter.posts[-1][1]
+        assert thread["status"] in ("asked", "no_questions")
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_judged_first_review_is_posted_and_numbered(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=41))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_NONE}"]
+        tick = await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert tick["no_questions"] == 1 and thread["status"] == "no_questions"
+        assert turns[-1]["meta"]["no_questions"] is True
+        assert turns[-1]["meta"]["review_number"] == 1
+        assert w.commenter.posts and "1/3" in w.commenter.posts[0][1]
+        assert "What this means to me:" in w.commenter.posts[0][1]
+        assert turns[-1]["meta"]["public_receipt"]["posted_text"] == w.commenter.posts[0][1]
+
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. Still unclear?"]
+        await w.loop.tick()
+        assert "2/3" in w.commenter.posts[-1][1]
+        await w.loop.intake(session_id="sess-A", title="reply", body="More.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. And this?"]
+        await w.loop.tick()
+        assert "3/3" in w.commenter.posts[-1][1]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_later_judgment_with_no_questions_posts_after_an_earlier_no_questions(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=42))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_NONE}"]
+        await w.loop.tick()
+        await w.loop.intake(session_id="sess-A", title="reply", body="Pushed.", thread_id=tid)
+        w.clock.to_next_hour()
+        later = JUDGMENT + "NO QUESTIONS"
+        w.durable.replies = [f"### thread:{tid}\n{later}"]
+        tick = await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert tick["no_questions"] == 1 and tick["pr_comments"] == 1
+        assert thread["status"] == "no_questions"
+        assert core.question_rounds_used(turns) == 0
+        assert len(w.commenter.posts) == 2 and "What this means to me:" in w.commenter.posts[-1][1]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_privacy_stop_keeps_the_number_and_the_next_comment_names_the_gap(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=43))["thread"]["thread_id"]
+        w.commenter.fail = True
+        w.commenter.receipt = {"not_posted": "mesh_edge_leak:1"}
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_QUESTIONS}"]
+        await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert turns[-1]["meta"]["review_number"] == 1 and turns[-1]["pr_comment_url"] is None
+        receipt = (turns[-1].get("meta") or {}).get("public_receipt") or {}
+        assert receipt.get("not_posted") == "mesh_edge_leak:1"
+        assert "posted_text" not in receipt
+        w.commenter.fail = False
+        w.commenter.receipt = {}
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. Still this?"]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Review 1/3 was not posted" in prompt
+        comment = w.commenter.posts[-1][1]
+        assert "2/3" in comment and "Review 1/3 was not posted here (mesh_edge_leak:1)" in comment
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_spec_files_are_refreshed_at_the_pull_request_head(mode, monkeypatch):
+    from test_session_roundup_loop import FakeDiffReader
+
+    async def scenario(w):
+        reader = FakeDiffReader("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "diff --git a/a.py b/a.py\n+new\n")
+        reader.files_text = {"docs/superpowers/specs/2026-11-15-x.md": "# Spec at the new head\n"}
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec="# Spec at the old head\n"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "Spec at the new head" in prompt and "Spec at the old head" not in prompt
+        assert "at commit bbbbbbbbbbbb" in prompt
+
+        # Spec-only pull request: no code diff attached.
+        reader2 = FakeDiffReader("cccccccccccccccccccccccccccccccccccccccc", "")
+        reader2.files_text = {"docs/superpowers/specs/2026-11-15-x.md": "# Only a spec, refreshed\n"}
+        w.loop = w.make_loop(diff_reader=reader2)
+        tid2 = (await send_pr(w, pr=99, spec="# Only a spec, old\n"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt2 = w.durable.submits[-1]["prompt"]
+        assert "Only a spec, refreshed" in prompt2 and "at commit cccccccccccc" in prompt2
+
+        # Diff already at the head: spec files still refresh.
+        from test_session_roundup_loop import OLD_DIFF
+        reader3 = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", "unused")
+        reader3.files_text = {"docs/superpowers/specs/2026-11-15-x.md": "# Spec refreshed, diff already current\n"}
+        w.loop = w.make_loop(diff_reader=reader3)
+        tid3 = (await w.loop.intake(
+            session_id="sess-A", title="feat: thing 77", body="Please read.", branch="feat/a",
+            pr_number=77, pr_url="https://github.com/o/r/pull/77",
+            spec=[{"path": "docs/superpowers/specs/2026-11-15-x.md",
+                   "text": "# Spec old, diff already current\n"},
+                  {"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}]))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt3 = w.durable.submits[-1]["prompt"]
+        assert "Spec refreshed, diff already current" in prompt3
+        assert "at commit aaaaaaaaaaaa" in prompt3
+        assert "+old line" in prompt3
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_plain_note_keeps_todays_format(mode, monkeypatch):
+    async def scenario(w):
+        note = (await w.loop.intake(session_id="sess-N", title="note", body="a note with no PR"))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{note}\nNO QUESTIONS"]
+        tick = await w.loop.tick()
+        thread, turns = await state(w, note)
+        assert tick["no_questions"] == 1 and thread["status"] == "no_questions"
+        assert turns[-1]["body"] == "NO QUESTIONS"
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_review_after_three_question_rounds_is_labeled_4(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=44))["thread"]["thread_id"]
+        for k in (1, 2, 3):
+            w.clock.to_next_hour()
+            w.durable.replies = [answer((tid, f"1. Question of round {k}?"))]
+            await w.loop.tick()
+            await w.loop.intake(session_id="sess-A", title="reply", body=f"Answers to round {k}.", thread_id=tid)
+        await w.loop.intake(session_id="sess-A", title="ask", body="Please look again.",
+                            thread_id=tid, review_request=True)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. After the ask?"]
+        await w.loop.tick()
+        comment = w.commenter.posts[-1][1]
+        assert "Orion's review questions 4" in comment
+        assert "4/3" not in comment
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_repeat_no_questions_that_hub_does_not_post_is_not_called_unposted(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=45))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n{JUDGED_NONE}"]
+        await w.loop.tick()
+        await w.loop.intake(session_id="sess-A", title="reply", body="Pushed.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\nNO QUESTIONS"]
+        tick = await w.loop.tick()
+        assert tick["pr_comments"] == 0
+        await w.loop.intake(session_id="sess-A", title="reply", body="One more change.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. Still this?"]
+        await w.loop.tick()
+        comment = w.commenter.posts[-1][1]
+        assert "2/3" in comment
+        assert "was not posted here" not in comment
+        assert "may not have been posted here" not in comment
+
+    run(mode, monkeypatch, scenario)

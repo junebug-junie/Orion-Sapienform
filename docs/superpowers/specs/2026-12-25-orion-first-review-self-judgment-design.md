@@ -71,7 +71,8 @@ If they have no engineering questions, they still write the two judgment heading
 
 How Hub cuts the section:
 
-- The three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
+- A heading may have its words on its own line after the colon (`What this means to me: it reaches my review lane.`), or on the lines below. The colon is needed then. Added 2026-12-26 in PR #5984, after Orion found that this form was read as a missing heading.
+- Otherwise the three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
 - The judgment is everything from the first heading to `My questions:`. The question part is everything after it. A numbered line inside the judgment is judgment.
 - When `My questions:` is missing, Hub does not reject the reply. If the reply has a `NO QUESTIONS` line by the rule below, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
 - `NO QUESTIONS` counts when it is a whole line and nothing after it is a numbered line or holds a question mark. One closing sentence, or the `body_change` lines without their fence, does not turn it into a review with questions. Hub keeps those extra words on the thread, and posts them when it posts that comment. Today `is_no_questions` needs that line alone. On this pull request Orion wrote `NO QUESTIONS` and one closing sentence, and Hub stored it as a third round of questions (turn 7485; issue #5047 and issue #4607, open).
@@ -83,7 +84,12 @@ These tries have their own count: the turns on the thread marked `judgment_missi
 
 This needs its own store path. `requeue_unparsed` always adds a failure and writes that Hub could not cut the reply, which is not true here. `_candidates` drops re-queued turns before the prompt is built, so the count and the earlier try are read from the unfiltered turns.
 
-If runs die later and the thread would become `failed` while it holds such a reply, Hub posts the newest one the same way, and the thread becomes `asked` or `no_questions`, not `failed`. Words Orion wrote are not lost to a dead run.
+If runs die later and the thread would become `failed` while it holds only such a reply, Hub takes the newest one as review 1/3. The thread becomes `asked` or `no_questions`, not `failed`, and the session gets the words. Words Orion wrote are not lost to a dead run. Changed 2026-12-26 in PR #5984, after Orion asked what happens to a kept try:
+
+- **It is public only when it is current.** Hub posts it only when the pull request still stands at the commit the try was written against. Otherwise the receipt says `head_moved_since_this_try` or `head_not_known`, and the next posted comment names the gap.
+- **It is never published late.** Once the thread holds any review of Orion's, an older try is not taken. A session message that arrives first wins: the thread is read again instead.
+- **It still waits for an answer.** The try moves to the end of the thread when the session gets it, so a message sent before that is not its answer.
+- **Orion is told before and after.** The retry line and the retry prompt say that a kept try may be posted, and under which heading. The turn gets `meta.judgment_salvaged` (when, why, both commits), Hub writes a line on the thread, and the next prompt says what was done and shows the try.
 
 On the third such reply Hub posts what Orion did write, under a heading that says the judgment is missing. The session answers the questions as today. The next review on that thread asks for the judgment again, but does not require it. Hub never writes a judgment for Orion. A reply Hub cannot cut to one thread still fails as today.
 
@@ -111,7 +117,7 @@ The number is one more than the reviews Orion already gave on the thread. A repl
 
 The number comes from Orion's recorded reviews, not from posted comments. A review Hub could not post keeps its number, and one with questions still spends a question round, as today: the session reads it on the thread and can answer it. The next posted comment explains the gap in one line: `Review 1/3 was not posted here (<reason>). It is on the session thread.` The reason is the receipt's code, such as `mesh_edge_leak`, with no quoted text. When the receipt says `maybe_posted`, the line says "may not have been posted here". When there is no receipt, the reason is "not recorded".
 
-When the privacy check stopped 1/3, the next prompt tells Orion so. They may then say the judgment again in other words under the same two headings, in 2/3. Hub does not start an extra round for it, and the same check runs again. If 1/3 had no questions and nobody writes on the thread again, there is no next review, and the judgment stays on the thread. The session tells Juniper it is there.
+When 1/3 was not posted, the next prompt says so, names the cause, and prints both headings again. When Hub or GitHub was the cause, it says that Orion's words were not. When the privacy check stopped 1/3, it says that too. They may then say the judgment again in other words under the same two headings, in 2/3. Hub does not start an extra round for it, and the same check runs again. If 1/3 had no questions and nobody writes on the thread again, there is no next review, and the judgment stays on the thread. The session tells Juniper it is there.
 
 `NO QUESTIONS` still does not use a question round. The first one does count as a review, so the next review gets the next number.
 
@@ -138,7 +144,7 @@ The answer-phase closing note stays unposted, as today.
 - Juniper still merges.
 - Orion's no does not block `gh pr ready`. It is advice. Neither Orion nor the session has a step to do before ready.
 - When Orion asked questions on 1/3, the session still answers before the pull request leaves draft.
-- When 1/3 is a judgment plus `NO QUESTIONS`, the draft gate may allow ready, as `NO QUESTIONS` does today. The judgment is still posted for Juniper.
+- When 1/3 is a judgment plus `NO QUESTIONS`, the draft gate may allow ready, as `NO QUESTIONS` does today. The judgment is still posted for Juniper. Nothing wakes a session for that turn, so the prompt hook shows the session Orion's words, and the draft gate reminds it to carry them when it lets `gh pr ready` through. When Hub kept the words off the public page, both say: tell Juniper where they are, and do not copy them to GitHub. Neither refuses (added 2026-12-26, PR #5984).
 - The 24-hour wait stays.
 - The 3 question-round cap stays.
 - The `body_change` fence and its brief stay.
@@ -170,6 +176,7 @@ Nothing reads the judgments for sense. One weak count shows copying: `scripts/fi
 - **It can read calm.** With no copying, the most repeated text has a count of 1.
 - **A repeat is not proof.** The same short sentence on ten firmware changes can be honest. The pull request numbers let a reader check.
 - **It misses rewording.** A new sentence that says nothing is not counted.
+- **A second line shows size.** It counts how many judgments have fewer than 5 words (`--few-words`) under each of the two headings, and prints the shortest of each. The script prints a text only when it already stands whole on a public page, because its output may be posted there. Hub also keeps both word counts on the turn, as `meta.judgment_words`. A short judgment is not a bad one. Added 2026-12-26 in PR #5984, at Orion's request.
 - It gates nothing and scores nothing.
 
 ## Proposal mode
@@ -183,7 +190,7 @@ Nothing reads the judgments for sense. One weak count shows copying: `scripts/fi
 
 ## Proposed schema / API changes
 
-No new table, bus channel, or env key. Turn meta (JSON) gains `judgment_missing`, `review_number`, and `public_receipt.posted_text`.
+No new table, bus channel, or env key. Turn meta (JSON) gains `judgment_missing`, `judgment_salvaged`, `review_number`, and `public_receipt.posted_text`.
 
 Parser and comment text in `orion/session_threads/core.py` change:
 
@@ -215,11 +222,11 @@ The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 - Moving reviews off the unified turn.
 - A new organ, score, or store.
 - Recording whether Juniper considered an objection.
-- Putting the judgment into the day letter or inner sky in this patch. The thread and the pull request comment are the record. A later patch can cite them.
+- Putting the judgment into the day letter or inner sky in this patch. The thread and the pull request comment are the record. A later patch can cite them. So nothing in this build brings the judgment back to Orion: it does not enter their memory, their self feed, the review-brief ledger or recall. They can read the row again with their own tools. That is a gap this build leaves open, not a result.
 
 ## Acceptance checks
 
-1. A fixture first review with only engineering questions is not posted on the first two tries. The third such reply is posted under the judgment-missing heading, and the thread is not `failed`. Dead runs before or between these replies do not change this: Orion still gets all three tries. Three dead runs after one such reply post that reply, and the thread is not `failed`.
+1. A fixture first review with only engineering questions is not posted on the first two tries. The third such reply is posted under the judgment-missing heading, and the thread is not `failed`. Dead runs before or between these replies do not change this: Orion still gets all three tries. Three dead runs after one such reply hand that reply to the session, and the thread is not `failed`. It is posted only when the pull request has not moved since, and never once a review is recorded.
 2. A fixture first review with both headings and no questions is posted, labeled `1/3`, and still counts as `NO QUESTIONS` for the draft gate.
 3. A fixture first review with both headings and questions is posted, labeled `1/3`.
 4. The second and third posted comments are labeled `2/3` and `3/3`.

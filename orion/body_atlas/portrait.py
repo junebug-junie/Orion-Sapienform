@@ -18,7 +18,8 @@ Code runs the same check on write and on every read: a write that would not hold
 a written line that stops holding prints STALE with the id that failed. Id matching proves a thing
 is wired to the machine, not that the sentence is true (the rung-4 limit).
 
-Partitioned from recall like the other self ledgers (``tests/test_organ_names_partition.py``).
+The partition gate is ``tests/test_organ_names_partition.py``. Issue #4546 opened recall's
+named reader to cite matching lines.
 """
 from __future__ import annotations
 

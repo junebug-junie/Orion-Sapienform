@@ -483,6 +483,9 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name in {"understanding_grade_v1", "mind_expecting_v1"}:
         return 1600, requested, "understanding_budget"
 
+    # Which memories a reply used (orion/living_memory/reading.py): a short list of quotes.
+    if step.verb_name == "memory_use_reading_v1":
+        return 700, requested, "memory_use_reading_budget"
     # Work Prime commissions (orion/exploration/investigation.py, orion/curiosity/replica/review.py): one small JSON object.
     if step.verb_name in {"investigate_thread", "review_finding"}:
         return 1200, requested, "commission_budget"

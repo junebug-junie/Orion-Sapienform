@@ -122,6 +122,8 @@ make check-env-compose-parity SERVICE=orion-recall
 | `RECALL_BUS_REPLY_DEFAULT` | `orion:exec:result:RecallService` | RPC reply prefix |
 | `RECALL_BUS_TELEMETRY` | `orion:recall:telemetry` | recall.decision.v1 |
 | `RECALL_RABBIT_CONCURRENT_HANDLERS` | `false` | When `true`, run multiple RPC handlers concurrently (less head-of-line blocking). |
+| `RECALL_SELF_LEDGER_DIR` | `/mnt/orion-fcc/self` | Named self ledgers recall may cite (issue #4546). Mounted read-only. |
+| `RECALL_SELF_LEDGER_MAX_LINES` | `3` | Cap on query-matched self-ledger lines per turn. `0` silences the lane. |
 
 ### RDF / GraphDB
 
@@ -1016,6 +1018,21 @@ Other recall profiles (`reflect.v1`, `social.room.v1`, journals) still get the A
 and the bus anomaly feed. The exclusions apply only when `RECALL_PCR_ENABLED` is true, which
 is the only mode in which cortex-exec sends the continuity/purposeful phases. An empty continuity or belief digest now renders as an empty
 string, not a bare header.
+
+## 16a) What use does to a memory's place (living memory, build 1)
+
+Design: `docs/superpowers/specs/2026-12-24-living-memory-design.md`. Code: `app/lived_marks.py`, `orion/living_memory/fold.py`.
+Recall lowers a memory by age. With marks (`memory_mark`: a chat reply used it) and holds (`memory_hold_event`: Orion keeps
+it), the clock starts at the last use, and a held memory stops fading. Every rerank stores both orders and the reason per
+memory in `recall_telemetry.lived_trace.why`: `today`, `with_marks`, `rows` (fit, age, near, importance, correction, window),
+`marks_read` (false: the tables could not be read, so there is no second order) and `steered`.
+
+`today` is the order before the last two steps (the reserved own fact, and the check that a memory is still live), so the served
+list (`injected_ids`) can differ from it by those. A fault in this record is logged and never costs the reply its memories.
+
+The prompt gets today's order. `RECALL_LIVED_MEMORY_MARKS_STEER=true` serves the order with marks; that is Juniper's decision
+after 8 weeks of marks. Until a single false mark can be voided (`A_MARK_CAN_BE_VOIDED` in `app/lived_marks.py`, false today) the
+switch is refused: today's order is served, `steer_refused` is stored and a warning is logged. With no marks and no holds the two orders are equal.
 
 ## 17) Lived-memory recall (issues #3533, #3534, #3573, "Recall rev 2" steps 1-2)
 

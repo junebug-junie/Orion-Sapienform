@@ -382,6 +382,7 @@ services:
     - public.memory_page_review
     - public.memory_page_veto
     - public.memory_supersede_eval_run
+    - public.memory_use_reading
     - public.metacog_trigger
     - public.mind_expectation
     - public.mind_expectation_result
@@ -409,6 +410,7 @@ services:
     - public.prediction_joint_surprise
     - public.prediction_reachable_forecast
     - public.prediction_turn_self_bet
+    - public.recall_telemetry
     - public.retro_play_sessions
     - public.retro_sitting
     - public.retro_watch_look
@@ -1866,6 +1868,9 @@ services:
     - public.memory_crystallization_links
     - public.memory_crystallization_sources
     - public.memory_crystallizations
+    - public.memory_hold_event
+    - public.memory_mark
+    - public.memory_use_reading
     - public.person
     - public.person_fact
     - public.referent_alias
@@ -1915,6 +1920,7 @@ services:
     - public.experience_use
     - public.hardware_watch_incident
     - public.reading_durable_turn
+    - public.recall_telemetry
     - public.retro_line
     - public.retro_play_sessions
     - public.reverie_visual_chain
@@ -1927,6 +1933,18 @@ services:
     - public.vision_presence_transition
     - public.world_pulse_read_seed
     tables:
+    - name: public.memory_hold_event
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
+    - name: public.memory_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
+    - name: public.memory_use_reading
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
     - name: public.embodied_action
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/embodied_body.py

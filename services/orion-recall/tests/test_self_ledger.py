@@ -6,7 +6,7 @@ from pathlib import Path
 
 from orion.core.contracts.recall import MemoryBundleV1
 
-from app.self_ledger import HEADER, NAMED_LEDGERS, recall_cites
+from app.self_ledger import HEADER, LINE_MAX_CHARS, NAMED_LEDGERS, recall_cites
 from app.worker import _add_self_ledger_cites
 
 
@@ -138,6 +138,29 @@ def test_portrait_line_is_cited_when_the_query_matches(tmp_path: Path):
     assert found.chosen
     assert found.chosen[0].ledger == "portrait"
     assert found.chosen[0].record_id == "whole"
+
+
+def test_a_long_line_shows_the_word_that_matched(tmp_path: Path):
+    # A plain front cap hid the matching word, so the cite did not show why it was chosen.
+    long_note = "Plain opening words fill the front of this page. " * 12 + "Then the furnace went quiet at last."
+    _write(tmp_path / NAMED_LEDGERS[7], [_hop(note=long_note)])
+    for query in ("when did the furnace stop", "last"):
+        found = recall_cites(query, self_dir=tmp_path)
+        assert len(found.chosen) == 1
+        assert "furnace went quiet at last" in found.chosen[0].text
+        assert found.chosen[0].text.startswith("…")
+        assert len(found.chosen[0].text) <= LINE_MAX_CHARS
+
+
+def test_an_import_failure_on_an_old_image_does_not_cost_the_turn(monkeypatch):
+    import asyncio
+    import sys
+
+    monkeypatch.setitem(sys.modules, "app.self_ledger", None)
+    bundle = MemoryBundleV1(rendered="thread")
+    debug = asyncio.run(_add_self_ledger_cites(bundle, query_text="first week bus", corr_id="t2"))
+    assert debug["skipped"].startswith("error:")
+    assert bundle.rendered == "thread"
 
 
 def test_max_lines_zero_silences_the_lane(tmp_path: Path):

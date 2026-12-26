@@ -302,9 +302,11 @@ async def _add_self_ledger_cites(bundle: MemoryBundleV1, *, query_text: str, cor
     """Append query-matched self-ledger cites (issue #4546). Never writes a ledger. Debug holds
     ids and counts, never the line text. The file read runs in a thread so a half-second load
     does not hold recall's event loop."""
-    from .self_ledger import SOURCE, items_for, recall_cites
-
     try:
+        # Inside the try: this file is bind-mounted and the ledger models are image-baked, so an
+        # import can fail on an old image, and that must not cost the turn its recall.
+        from .self_ledger import SOURCE, items_for, recall_cites
+
         found = await asyncio.to_thread(
             recall_cites,
             query_text,

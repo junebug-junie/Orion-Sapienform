@@ -84,6 +84,17 @@ def _cap(text: str, n: int = LINE_MAX_CHARS) -> str:
     return text[: n - 1].rstrip() + "…"
 
 
+def _snippet(text: str, query_toks: set[str], n: int = LINE_MAX_CHARS) -> str:
+    """The capped text, moved to the first matched word when the plain cap would cut it off.
+    Without this a long line was cited with none of the words that chose it on show."""
+    text = " ".join(str(text or "").split())
+    first = next((m.start() for m in _TOKEN.finditer(text) if m.group().lower() in query_toks), None)
+    if first is None or query_toks & _tokens(_cap(text, n)):
+        return _cap(text, n)
+    start = text.rfind(" ", 0, max(1, first - n // 3)) + 1
+    return "…" + _cap(text[start:], n - 1)
+
+
 def _day(at: str | None) -> str:
     raw = str(at or "")
     return raw[:10] if len(raw) >= 10 else raw
@@ -113,7 +124,7 @@ def _cite(ledger: str, record_id: str, written: str, text: str, query_toks: set[
     score = _score(query_toks, blob)
     if score <= 0:
         return None
-    return Cite(ledger=ledger, record_id=record_id, written=_day(written), text=_cap(text), score=score)
+    return Cite(ledger=ledger, record_id=record_id, written=_day(written), text=_snippet(text, query_toks), score=score)
 
 
 def _load_cites(self_dir: Path, query_toks: set[str]) -> tuple[list[Cite], dict[str, int]]:

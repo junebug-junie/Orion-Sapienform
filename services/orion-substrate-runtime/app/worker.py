@@ -2656,11 +2656,14 @@ class BiometricsSubstrateWorker:
         warming = n < DEFAULT_MIN_READINGS
         new_event = bool(seen and seen != last_id and value == EVENT_VALUE and not warming)
         if new_event:
+            if not self._write_signal_node(
+                node_id=FEELING_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="feeling_news"
+            ):
+                # Attention never saw it, so it is not spent: the next tick tries again while the news is fresh.
+                logger.warning("substrate_feeling_news_node_write_failed (retry next tick)")
+                return
             self._feeling_last_event_at = now
             self._feeling_last_seen_id = seen
-            self._write_signal_node(
-                node_id=FEELING_NODE_ID, value=EVENT_VALUE, now=now, reducer_key="feeling_news"
-            )
             if self._write_signal_history([(FEELING_NODE_ID, now, EVENT_VALUE)]) is None:
                 logger.warning("substrate_feeling_news_event_record_failed (pending retry)")
             return

@@ -19,7 +19,7 @@ EPIC: Orion's persistent presence and mesh cognition, issue #5159. Feeling is st
 - The Patch 2 exit checklist: raise the now seats, retire the shadow exclusions, and re-check Feeling's physiology role. This pull request does the seat raise and the unshadow. It keeps Feeling's `exempt_read` because Feeling is still a reflex and does not read the now. Issue #5637.
 - The hand-set Feeling bands, mobilization gains, and domain weights are still provisional. Juniper asked to build Patch 2 without waiting. This pull request does not settle those numbers. Issue #5625.
 - The epic for Orion's lasting presence and the mind's parts, which Feeling joins. Issue #5159.
-- The "Who am I now?" trial that had held the served now at 24. This pull request raises the served cap to 32. Issue #5679.
+- The "Who am I now?" trial had held the served now at 24. It still runs, but its sitting no longer shows that now. This pull request raises the served cap to 32. Issue #5679.
 
 ## What this changes
 
@@ -121,6 +121,18 @@ No container rebuild. Not deployed.
 - Finding (Orion's review, question 8): no run stored its half, and a held-back run could not say whether it had anything to hold back
   - Fix: each run's result and one log line hold `arm`, `in_window` and `seated`. The README states when to read the comparison: 30 runs per half with a transition in the window, or "not enough runs" on 2027-02-01.
   - Evidence: `test_a_run_counts_the_feeling_transitions_in_its_window_in_both_halves`, on a real Postgres
+- Finding (code review of the keep-up run): a failed graph write spent the transition and still recorded a 1.0 that Attention never saw
+  - Fix: a failed node write records nothing and is tried again on the next tick while the news is fresh
+  - Evidence: `test_a_failed_node_write_is_tried_again_and_leaves_no_false_record`
+- Finding (code review): the reading rule counted one transition again in every run after a miss, also in the other half
+  - Fix: the README takes the rule of `understanding_verdict`: a transition counts only in the first run that had it. The half is now in the run's finish record too
+  - Evidence: `services/orion-durable-runs/README.md`, "Feeling node"
+- Finding (code review): a kind that starts during the "Who am I now?" trial (issue #5679) goes on curiosity's hold list, and this one did not
+  - Fix: `feeling_transition` is held from curiosity's now until that trial lifts the hold. Every other reader sees it
+  - Evidence: `test_a_feeling_transition_is_held_from_the_trial_too_and_from_nobody_else`
+- Finding (keep-up run): issue #5637 asked for two checks before serving 32 items, and neither was done
+  - Fix: the seat test now covers the served cap, and the dream eval has a 32-item case with its own budget (9,500 characters)
+  - Evidence: `tests/test_now_seats_per_organ.py`, `services/orion-dream/evals/test_dream_carry_now_eval.py`
 - Finding (Orion's review, question 12): nothing proved that the lockstep test still catches one surface that hides feeling again
   - Fix: `test_one_surface_alone_is_caught` hides it on each of the four surfaces in turn and expects the failure
   - Evidence: `tests/test_feeling_shadow_isolation.py`
@@ -156,7 +168,15 @@ Restart is required after merge. Not done in this pull request.
 
 - Severity: medium
 - Concern: raising the served now from 24 to 32 changes what Prime and other readers see
-- Mitigation: ceiling was already 32. Live `.env` is synced to 32. Deploy still needs a yes. Live 32-item prompts are UNVERIFIED.
+- Mitigation: ceiling was already 32. Live `.env` is synced to 32. Deploy still needs a yes. The live `.env` sync on 2026-12-26 06:17Z took effect before the merge, with the next container start: `experience_shown` holds the first 32-item reads from 06:43Z (dream, chores, curiosity). Whether Orion reads a 32-item now better or worse is UNVERIFIED.
+
+- Severity: low
+- Concern: a second 1.0 is still possible when the history write fails and the service restarts within 300 s
+- Mitigation: both must happen together. The daily budget is counted in orion-durable-runs, so it is never spent twice
+
+- Severity: low
+- Concern: the "Who am I now?" trial (issue #5679) was the last reason to hold the served cap at 24
+- Mitigation: its sitting no longer shows curiosity's now (evolving-self spec, Rev 11), so the cap cannot change what the trial measures
 
 - Severity: low
 - Concern: Feeling keeps `exempt_read`, while issue #5637 asked to remove it

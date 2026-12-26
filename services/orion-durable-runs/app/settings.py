@@ -265,8 +265,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
-    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
+    # 32 since Feeling Patch 2 (issue #5637). It was held at 24 for the attention winner test, closed on 2026-12-24, and for the
+    # "Who am I now?" sitting (issue #5679), which no longer shows curiosity's now (evolving-self spec, Rev 11).
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.
@@ -743,7 +743,8 @@ class Settings(BaseSettings):
     feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
     feeling_understanding_enabled: bool = Field(True, alias="FEELING_UNDERSTANDING_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
-    feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
+    # Never under two orienting windows (600 s): "already fired" after a restart and the win lookup both rest on it.
+    feeling_news_min_gap_sec: float = Field(1800.0, ge=600.0, alias="FEELING_NEWS_MIN_GAP_SEC")
     feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")
     feeling_news_reserved_for_news: int = Field(2, ge=0, le=24, alias="FEELING_NEWS_RESERVED_FOR_NEWS")
     feeling_news_salient_valence: float = Field(0.30, gt=0.12, le=1.0, alias="FEELING_NEWS_SALIENT_VALENCE")

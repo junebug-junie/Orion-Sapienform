@@ -110,6 +110,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "model": reply.get("model"), "gpu_role": reply.get("role"),
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
             **self_detail(gathered.get("self") or {}, reply),
+            **({"feeling_transitions": result["feeling_transitions"]} if result.get("feeling_transitions") else {}),
             "expecting": expecting_detail(state)}
 
 

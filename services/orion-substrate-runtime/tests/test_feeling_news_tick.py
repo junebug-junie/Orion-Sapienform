@@ -34,7 +34,7 @@ def _worker(*, enabled=True, history_rows=500, event_times=(), news=None):
         fetch_alarm_event_times=lambda node_id, since: list(event_times),
         count_alarm_signal_history=lambda node_id, since: history_rows,
     )
-    w._write_signal_node = lambda **kw: w.writes.append(kw)
+    w._write_signal_node = lambda **kw: w.writes.append(kw) or True
     w._write_signal_history = lambda rows: w.recorded.extend(rows) or True
     w._feeling_redis = _Redis(json.dumps(news) if news is not None else None)
     return w
@@ -73,6 +73,17 @@ def test_stale_news_does_not_fire_after_restart(monkeypatch):
     w._feeling_attention_tick()
     assert [x["value"] for x in w.writes] == [0.0]
     assert w.recorded == []
+
+
+def test_a_failed_node_write_is_tried_again_and_leaves_no_false_record(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    w = _worker(news=_news())
+    good, w._write_signal_node = w._write_signal_node, lambda **kw: False
+    w._feeling_attention_tick()
+    assert w.recorded == [], "history must not say it fired when Attention never saw it"
+    w._write_signal_node = good
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [1.0] and len(w.recorded) == 1
 
 
 def test_restart_inside_the_window_does_not_fire_the_same_transition_twice(monkeypatch):

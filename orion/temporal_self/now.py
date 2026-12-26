@@ -392,7 +392,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
-                            "camera_answer", "understanding_version"}),
+                            "camera_answer", "understanding_version", "feeling_transition"}),
     "play": frozenset({"name_told", "name_correction"}),
 }
 

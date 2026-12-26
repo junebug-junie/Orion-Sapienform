@@ -29,15 +29,26 @@ NOW_24 = FIXTURES / "now_dream_2026-12-09_24.json"
 CAPTIONS = FIXTURES / "painting_captions_2026-10.json"
 LEASE = {"lease_id": "eval-lease", "generation": 1, "role": "metacog_background", "holder": "durable:eval"}
 MAX_PROMPT_CHARS = 7000   # the carry eval's opening-prompt budget
+# 32 seats since Feeling Patch 2 (issue #5637). The first live dream shown 32 (2026-12-26) had 4,872 characters of labels and ids against
+# 3,150 here at 24, so about 8,700 in all: some 2,200 tokens of the 32,768 a request has on this lane (config/llm_profiles.yaml).
+MAX_PROMPT_CHARS_32 = 9500
 
 
-@pytest.mark.parametrize("now_path,n_items", [(NOW, 12), (NOW_24, 24)])
-def test_opening_hop_with_a_full_real_now(now_path, n_items):
+def _items(path: Path, n: int) -> list[DreamDayNowItemV1]:
+    """The stored now, and past its end the same rows again under ids of their own (no newer live rows in a public repo)."""
+    rows = json.loads(path.read_text())["items"]
+    return [DreamDayNowItemV1(**{**rows[i % len(rows)], "event_id": rows[i % len(rows)]["event_id"] + (":again" if i >= len(rows) else "")})
+            for i in range(n)]
+
+
+@pytest.mark.parametrize("now_path,n_items,budget", [(NOW, 12, MAX_PROMPT_CHARS), (NOW_24, 24, MAX_PROMPT_CHARS),
+                                                    (NOW_24, 32, MAX_PROMPT_CHARS_32)])
+def test_opening_hop_with_a_full_real_now(now_path, n_items, budget):
     from app.carry import FinishLedger, handle_finish, handle_text
     from test_dream_carry_eval import _sleep_trigger
 
     _, trigger = _sleep_trigger()
-    items = [DreamDayNowItemV1(**i) for i in json.loads(now_path.read_text())["items"]]
+    items = _items(now_path, n_items)
     assert len(items) == n_items
     brief = DreamCarryBriefV1(trigger_id=trigger.trigger_id, sleep=trigger.sleep)
     run_id = dream_carry_run_id(trigger.trigger_id)
@@ -72,8 +83,8 @@ def test_opening_hop_with_a_full_real_now(now_path, n_items):
                                         child_run_id=p["durable_run_id"]))
 
     opening = prompts[0]
-    print(f"\nopening prompt with a {n_items}-item now: {len(opening)} chars (budget {MAX_PROMPT_CHARS})")
-    assert len(opening) <= MAX_PROMPT_CHARS
+    print(f"\nopening prompt with a {n_items}-item now: {len(opening)} chars (budget {budget})")
+    assert len(opening) <= budget
     for item in items:
         assert f"[experience:{item.event_id}]" in opening
     assert all("[experience:" not in p for p in prompts[1:])

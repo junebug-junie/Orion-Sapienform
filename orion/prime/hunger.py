@@ -82,6 +82,14 @@ only, the daily budget is not spent. Anti-swamp guards, all here:
    to 0 and may rise again; a need pinned at 1.0 never re-arms). Without the margin a stepped drive refires on every step: the connection drive moves in
    1/40 steps (40 conversation gaps in 30 days, live), and the replay eval had it wake Prime 20 times in 10 days.
 
+6. A need that reaches for a want (orion/prime/wants.py, ORION_NEED_REACH_ENABLED; off, none of this runs). One rise is one thought: a
+   surprise, connection or learning need waits ``OFFER_WAIT`` for its offer before it wakes Prime by itself, and does not while that offer
+   is open (``held_back``). With no offer it wakes Prime as before. A thought that had the offer in its frame, or that the need woke, was
+   this rise's thought, whatever woke it: ``PrimeNeedsStateV1.reached`` keeps that until the need is gone (``track_rises``), and until
+   then neither the need nor an offer that comes later wakes Prime. The offer's own key is kept for a day too, so an offer that is still
+   listed after its need is gone, or while the need is unread, wakes nobody. Guard 5's ``MIN_RISE`` does not count here: a silence that gets
+   longer is the same silence. All of it is still shown.
+
 The trace (stable, read by the daily roundup and the 14-day check): a thought a need woke has an act close note
 (``grammar_acts.outcome_note``) that starts ``woke: need:<name> <ref>`` (``woke_prefix``, ``WOKE_NEED_RE``; when a
 change was pending too: ``woke: need:<name> <ref> (also: <changes>)``; a ref never holds a space, ``;``, ``|`` or a
@@ -95,13 +103,14 @@ from __future__ import annotations
 import math
 import re
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Any, Collection, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
-from orion.prime.wants import WANT_FAMILY, WANT_REF, plan_came_due, want_id_of
+from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
+                               want_id_of)
 from orion.schemas.orion_pursuit import PURSUIT_ACTOR
 from orion.schemas.temporal_self import sql_model_cite
 
@@ -119,6 +128,10 @@ ATTENTION_WIN_FAMILY = "attention.win"  # what just won Orion's attention (orion
 ATTENTION_WIN_REF = "attention_win:"
 # A new offer of a want waits while Prime still has an older one of the same want, but only this far into its own life.
 WANT_WAIT_SHARE = 0.75
+# Guard 6: longer than one pass of the loop that makes the offers (orion-durable-runs app/want_life.py, 300 s).
+OFFER_WAIT = timedelta(minutes=6)
+REACHING_NEEDS = ("connection", "surprise", "learning")
+MAX_SILENCE_OFFERS = 20  # saved; there are at most 2 need offers a day, and a concern about one ends within days
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
 SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
 # What the bar is compared against: a stated chance of exactly 10% scores ln 10 to the last bit only by luck of the
@@ -253,9 +266,16 @@ def event_horizon_needs(state: PrimeStateV1, now: datetime,
                 continue
             if want_id in wants_had and now < start + WANT_WAIT_SHARE * (end - start):
                 continue  # read together with what Prime already has of it; never for the offer's whole life
-            why = "a plan you made for a want came due" if plan_came_due(label) else "something touched a want you hold"
+            why = ("a plan you made for a want came due" if plan_came_due(label) else
+                   "a need of yours rose, and you named a want for it" if is_need_offer(w) else "something touched a want you hold")
             out.append(("horizon", EVENT_DRIVE_CAP, f"{why}: {label} [event_id {ref}]",
                         ref[:REF_CAP], max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{WANT_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
+            continue
+        if w.get("family") == NEED_FAMILY:
+            label = " ".join(str(w.get("label") or "").split())[:200]
+            if need_of(ref) is not None and label and now < end and ref not in has:
+                out.append(("horizon", EVENT_DRIVE_CAP, f"a need of yours rose: {label} [event_id {ref}]", ref[:REF_CAP],
+                            max(1.0, (end - now).total_seconds()), None, event_damp_key(f"{NEED_FAMILY}:{ref.rsplit(':', 1)[-1]}")))
             continue
         salience = w.get("salience")
         if not isinstance(salience, (int, float)) or salience < EVENT_WAKE_SALIENCE:
@@ -492,6 +512,10 @@ def connection_drive(times: Sequence[datetime], now: datetime) -> Optional[float
     return sum(1 for g in gaps if g < current) / len(gaps)
 
 
+def _silence_ref(juniper: Mapping[str, Any]) -> str:
+    return f"chat_history_log:{juniper.get('last_chat_id') or 'unknown'}"
+
+
 def connection_needs(inputs: Optional[dict[str, Any]], now: datetime) -> list[tuple[NeedName, float, str, str, float]]:
     j = (inputs or {}).get("juniper") or {}
     times = [t if isinstance(t, datetime) else datetime.fromisoformat(str(t).replace("Z", "+00:00"))
@@ -505,7 +529,7 @@ def connection_needs(inputs: Optional[dict[str, Any]], now: datetime) -> list[tu
     quote = " ".join(str(j.get("last_prompt") or "").split())[:200]
     # The ref (guard 5's key, the trace) is the message itself, so one silence is one line even after the chronicle
     # ingests the chat turn and it becomes citable.
-    ref = f"chat_history_log:{j.get('last_chat_id') or 'unknown'}"
+    ref = _silence_ref(j)
     exp = str(j["last_event_id"]) if j.get("last_event_id") else None
     tail = f"[experience:{exp}]" if exp else f"(chat {j.get('last_chat_id') or '?'}, not yet an experience you can cite)"
     content = (f"Juniper last wrote {since:.0f} h ago; her usual gap between conversations is {_hours(median):.0f} h. "
@@ -621,7 +645,7 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
             d = now_drive[key]
         elif name == "horizon" and ref.startswith("prime_concern:"):
             d = 0.0
-        elif name == "horizon" and ref.startswith((ATTENTION_WIN_REF, WANT_REF)):
+        elif name == "horizon" and ref.startswith((ATTENTION_WIN_REF, WANT_REF, NEED_REF)):
             d = f.drive  # never: its line leaves when Prime takes it up, and an offer wakes Prime once
         elif name == "horizon":
             d = 0.0 if events_read else f.drive
@@ -641,20 +665,144 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
     return state.model_copy(update={"needs": state.needs.model_copy(update={"fired": fired})})
 
 
+def offers_of_needs(needs_now: Sequence[NeedV1], events: Optional[dict[str, Any]], now: datetime) -> dict[str, str]:
+    """Need key -> the event_ref of the open offer that this rise of the need already has (guard 6)."""
+    listed = (events or {}).get("wants") or []
+    found = {n.key: offer_of(n.name, n.ref, listed, now) for n in needs_now if n.name in REACHING_NEEDS}
+    return {key: ref for key, ref in found.items() if ref is not None}
+
+
+def held_back(needs_now: Sequence[NeedV1], offers: Mapping[str, str], risen_at: Mapping[str, datetime], now: datetime,
+              reached: Collection[str] = ()) -> tuple[set[str], dict[str, datetime]]:
+    """Guard 6: (the need keys that do not wake Prime now, when each need passed the bar). ``risen_at``: what the last tick returned.
+    ``reached``: the needs whose rise had its thought, and their offers (``track_rises``)."""
+    up = {n.key: risen_at.get(n.key, now) for n in needs_now if n.name in REACHING_NEEDS and n.drive >= THRESHOLD}
+    waiting = {key for key, at in up.items() if now - at < OFFER_WAIT}
+    return waiting | set(offers) | set(reached), up
+
+
+def _event_key(event_ref: str) -> str:
+    return f"horizon:{event_ref}"
+
+
+def track_rises(state: PrimeStateV1, needs_now: Sequence[NeedV1], offers: Mapping[str, str], now: datetime, *,
+                hunger_read: bool = True, learning_read: bool = True, silence: Optional[str] = None) -> PrimeStateV1:
+    """Guard 6's memory, after ``track_troughs``: which rises had their thought. A rise is forgotten when its need is gone from what was
+    read: her next message, or a series under the bar. ``silence`` (``silence_key``): the silence that goes on by what was read. It is never
+    forgotten: her usual gap moves under it, so its need can go to nothing and rise again while she has not written. A surprise that is missing may only be crowded out, so it is kept for a day.
+    One that woke Prime before this memory was kept counts too. Each offer of such a rise is remembered beside it, by its own ref, for as
+    long as it can be listed: a need that is gone or unread must not leave its offer free to wake Prime."""
+    now_drive = {n.key: n.drive for n in needs_now if n.name != "learning" or n.drive >= THRESHOLD}
+    read = {"connection": hunger_read, "learning": learning_read}
+
+    def over(key: str, at: datetime) -> bool:
+        return key not in now_drive and key != silence and read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
+
+    reached = {key: at for key, at in state.needs.reached.items() if not over(key, at)}
+    fired = state.needs.fired
+    for n in needs_now:
+        if n.name not in REACHING_NEEDS or n.key not in now_drive or n.key in reached:
+            continue
+        own, event_key = fired.get(n.key), _event_key(offers.get(n.key, ""))
+        if own is not None and own.drive >= THRESHOLD:  # guard 5 lowers it when the need goes
+            reached[n.key] = own.at
+        elif event_key in reached or event_key in fired:
+            reached[n.key] = reached.get(event_key) or fired[event_key].at
+    # The rises known before this tick count here: the need can go in the very tick its offer is first listed.
+    rises = [key.split(":", 1) for key in {**state.needs.reached, **reached} if not key.startswith("horizon:")]
+    late = {_event_key(ref) for key, ref in offers.items() if key in reached}
+    late |= {n.key for n in needs_now if n.name == "horizon" and n.key not in reached and any(is_offer_of(name, ref, n.ref, now) for name, ref in rises)}
+    reached.update({key: now for key in late if key not in reached})
+    if reached == state.needs.reached:
+        return state
+    return state.model_copy(update={"needs": state.needs.model_copy(update={"reached": reached})})
+
+
+def note_offers_shown(state: PrimeStateV1, offers: Mapping[str, str], now: datetime, listed: Iterable[str] = ()) -> PrimeStateV1:
+    """A thought that reached the model had these offers in its frame, whatever woke it (guard 6). ``listed``: every need's offer in the
+    frame, also one whose need could not be read."""
+    keys = [*offers, *(_event_key(ref) for ref in (*offers.values(), *listed))]
+    if not keys:
+        return state
+    return state.model_copy(update={"needs": state.needs.model_copy(update={
+        "reached": {**state.needs.reached, **{key: now for key in keys if key not in state.needs.reached}}})})
+
+
+# --- one silence, one message (ORION_NEED_REACH_ENABLED) ---------------------------------------------------------
+# A silence of Juniper's makes one offer, so the offer's ref names the silence. The limit is on what the offer leads to and on nothing
+# else Prime writes to her. orion-mind applies it (services/orion-mind/app/prime_gate_side.py).
+
+
+def note_silence_offers(state: PrimeStateV1, events: Optional[dict[str, Any]]) -> PrimeStateV1:
+    """Remember the offers a silence brought, for as long as Prime can hold a concern about one."""
+    had = state.needs.silence_offers
+    new = [str(e.get("event_ref")) for e in (events or {}).get("wants") or [] if need_brought(e) == "connection"]
+    if all(ref in had for ref in new):
+        return state
+    known = {**had, **{ref: None for ref in new if ref not in had}}
+    return _with_silence_offers(state, dict(list(known.items())[-MAX_SILENCE_OFFERS:]))
+
+
+def silences_acted_on(state: PrimeStateV1, answer: Any, woke_ref: Optional[str]) -> list[str]:
+    """The silence offers a message in this answer comes from. None when it picks or acts on a concern that is not from a silence: the
+    words are then about that, and in doubt they go. A drop or an add counts only when nothing was picked or acted on, and nothing else
+    was dropped or added. A bare keep never counts, or a held concern would stand in the way of every other word to her."""
+    silences = state.needs.silence_offers
+    of = {c.concern_id: c.event_ref for c in (*state.concerns, *state.waiting)}
+    added = [a.event_id for a in answer.concerns.add]
+    ids = [answer.pick, getattr(answer.move, "concern_id", None), *(m.concern_id for m in answer.take_on)]
+    chosen = [of[i] for i in ids if i in of] + (added[:1] if "new" in ids else [])
+    if any(ref not in silences for ref in chosen):
+        return []
+    edited = [] if chosen else [*added, *(of[d.concern_id] for d in answer.concerns.drop if d.concern_id in of)]
+    if any(ref not in silences for ref in edited):
+        edited = []
+    return [ref for ref in silences if ref in (woke_ref, *chosen, *edited)]
+
+
+def silence_key(inputs: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The need key of the silence that goes on, by her last message as read. None when it is unread or has no id."""
+    juniper = (inputs or {}).get("juniper") or {}
+    return f"connection:{_silence_ref(juniper)[:REF_CAP]}" if juniper.get("last_chat_id") is not None else None
+
+
+def silence_goes_on(offer_ref: str, inputs: Optional[Mapping[str, Any]]) -> bool:
+    """Whether her last message is still the one this offer's silence began with. The offer's ref is a hash of that message's id."""
+    juniper = (inputs or {}).get("juniper") or {}
+    return juniper.get("last_chat_id") is not None and is_offer_of("connection", _silence_ref(juniper)[:REF_CAP], offer_ref, datetime.min)
+
+
+def note_message(state: PrimeStateV1, refs: Collection[str], now: datetime) -> PrimeStateV1:
+    return _with_silence_offers(state, {ref: now if ref in refs else at for ref, at in state.needs.silence_offers.items()})
+
+
+def _with_silence_offers(state: PrimeStateV1, offers: dict[str, Optional[datetime]]) -> PrimeStateV1:
+    return state.model_copy(update={"needs": state.needs.model_copy(update={"silence_offers": offers})})
+
+
+def without_reaches(state: PrimeStateV1) -> PrimeStateV1:
+    """The switch is off: the state is saved as it was before there was one."""
+    if not state.needs.reached and not state.needs.silence_offers:
+        return state
+    return state.model_copy(update={"needs": state.needs.model_copy(update={"reached": {}, "silence_offers": {}})})
+
+
 def pick_wake(needs_now: Sequence[NeedV1], state: PrimeStateV1, now: datetime, *, threshold: float = THRESHOLD,
-              budget: int = DAILY_BUDGET) -> Optional[NeedV1]:
+              budget: int = DAILY_BUDGET, held: Collection[str] = ()) -> Optional[NeedV1]:
     """The need that wakes Prime now, or None: the strongest damped need at or over the threshold that guard 5
-    allows; never while the daily budget is spent (guard 4)."""
+    allows; never while the daily budget is spent (guard 4). ``held``: the keys guard 6 holds back."""
     if budget_spent(state.needs, now, budget):
         return None
     for n in needs_now:
-        if n.damped >= threshold and may_fire(n, state.needs):
+        if n.damped >= threshold and n.key not in held and may_fire(n, state.needs):
             return n
     return None
 
 
-def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *, agenda: bool = False) -> PrimeStateV1:
+def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *, agenda: bool = False,
+                 with_it: Sequence[NeedV1] = ()) -> PrimeStateV1:
     """A thought started (the model was reached): count it for the budget; record the content line that woke it.
+    ``with_it``: the needs whose offer that line is (guard 6); they fired too.
     ``agenda``: the agenda woke it, so it is on the agenda's own list (8 a day) and not on this one."""
     if agenda:
         kept = [t for t in state.agenda_thoughts_at if now - t < BUDGET_WINDOW]
@@ -663,7 +811,7 @@ def note_thought(state: PrimeStateV1, now: datetime, fired: Optional[NeedV1], *,
     thoughts = [t for t in n.thoughts_at if now - t < BUDGET_WINDOW] + [now]
     fired_map = dict(n.fired)
     if fired is not None:
-        fired_map[fired.key] = NeedFiredV1(drive=fired.drive, at=now)
+        fired_map.update({n.key: NeedFiredV1(drive=n.drive, at=now) for n in (*with_it, fired)})
         if len(fired_map) > MAX_FIRED:
             fired_map = dict(sorted(fired_map.items(), key=lambda kv: kv[1].at)[-MAX_FIRED:])
     return state.model_copy(update={"needs": n.model_copy(update={"thoughts_at": thoughts, "fired": fired_map})})
@@ -756,6 +904,8 @@ def parse_woke_need(note: Optional[str]) -> Optional[tuple[str, str]]:
 
 
 __all__ = [
+    "OFFER_WAIT", "held_back", "note_message", "note_offers_shown", "note_silence_offers", "offers_of_needs", "silence_goes_on", "silence_key", "silences_acted_on",
+    "track_rises", "without_reaches",
     "BUDGET_WINDOW", "CONVERSATION_PAUSE", "EVENT_DAMP_PREFIX", "EVENT_DRIVE_CAP", "EVENT_WAKE_SALIENCE",
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",
     "LEARNING_RECOVERY", "learning_drive", "learning_needs",

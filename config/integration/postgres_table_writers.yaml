@@ -573,6 +573,12 @@ services:
     - name: public.integration_measure
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/integration_measure_store.py
+    # UPDATE only sets quiet_at, once: when a need that reached for a want is first read as no longer risen.
+    - name: public.orion_need_reach
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [quiet_at]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_want_offer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py
@@ -1155,6 +1161,7 @@ services:
     - public.orion_energy_hourly
     - public.orion_host_reach_census
     - public.orion_metacog
+    - public.orion_need_reach
     - public.orion_pursuit
     - public.orion_pursuit_moment
     - public.orion_pursuit_step

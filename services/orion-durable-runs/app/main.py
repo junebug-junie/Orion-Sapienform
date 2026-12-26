@@ -749,7 +749,7 @@ def _build_physiology():
             if _checkpointer_cm is None:
                 raise RuntimeError("no database pool yet")
             menu = await read_menu(_checkpointer_cm, market.families if market is not None else None,
-                                   now=datetime.now(timezone.utc), hours=24.0, limit=8)
+                                   now=datetime.now(timezone.utc), hours=24.0, limit=8, need_reach=s.need_reach_enabled)
             return menu_payload(menu, include_care=True)
 
         global needs_reader
@@ -1083,10 +1083,15 @@ async def lifespan(app: FastAPI):
         if _checkpointer_cm is None:
             logger.warning("want_life_not_started reason=no_db")
         else:
+            from app.needs_reader import read_learning
             from app.want_life import WantLifeLoop
 
+            reads: dict[str, Any] = {}
+            if _settings.need_reach_enabled:  # what Prime's own needs are read from
+                reads = {"need_inputs": lambda: hunger_inputs_body("prime", reader="need_reach"),
+                         "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
             want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
-                                     pursuits_start=lambda: pursuits is not None and pursuits.turns_start())
+                                     pursuits_start=lambda: pursuits is not None and pursuits.turns_start(), **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
             from app.pursuit_store import Pursuits
 
@@ -1873,7 +1878,7 @@ async def physiology_event_wants(hours: float = 24.0, limit: int = 8, care: int 
     if _checkpointer_cm is None:
         raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
     menu = await read_menu(_checkpointer_cm, market.families if market is not None else None,
-                           now=datetime.now(timezone.utc), hours=hours, limit=limit)
+                           now=datetime.now(timezone.utc), hours=hours, limit=limit, need_reach=_settings.need_reach_enabled)
     from app.event_wants_menu import menu_payload
 
     return menu_payload(menu, include_care=bool(care))
@@ -2556,7 +2561,8 @@ async def want_story(want_id: str, limit: int = 6000):
         raise HTTPException(422, "a want id looks like want_ + 12 hex characters")
     if _checkpointer_cm is None:
         raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
-    story = await read_story(_checkpointer_cm, want_id, limit=max(200, min(int(limit), 40_000)))
+    story = await read_story(_checkpointer_cm, want_id, limit=max(200, min(int(limit), 40_000)),
+                             need_reach=_settings.need_reach_enabled)
     if story is None:
         raise HTTPException(404, f"no want {want_id}")
     return story

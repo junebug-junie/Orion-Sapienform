@@ -48,7 +48,7 @@ def state(*looks):
 BEFORE = "a70da7a3169c19c2e833889d23946ad187ebf2493ad685eba1ea57a1879b6a6f"
 
 
-LATER = {"wants", "pursuits"}  # flags newer than BEFORE, left off: what Prime reads without them must still be the same words
+LATER = {"wants", "open_need", "need_wants", "pursuits"}  # flags newer than BEFORE, left off: what Prime reads without them must still be the same words
 
 
 def before():

@@ -7,11 +7,15 @@ One loop beside the link writers (app/experience_graph.py). Each pass, for each 
    app/attention_win_offers.py does. A funded offer becomes one ``orion_want_offer`` row, and only then does Prime's list show it
    (app/event_wants_menu.py). A deferred one is bid again on the next pass, so a row always means "offered".
 
+Between Orion's own plans and what touched a want, a need that rose may bring one held want Orion named for it, or come as an open need
+(``_needs_turn``; rules: orion/wants/needs.py; ORION_NEED_REACH_ENABLED, off by default). A funded one is one ``orion_need_reach`` row. The same step
+notes when a need went quiet. Its offers share the day's room with all the others.
+
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
-**One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, its plan included: Orion is on
-it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that waits quiets its want too, because its
-own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false nothing starts, so then it does not.
+**One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, not for its plan and not for a need
+that rose: Orion is on it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that waits quiets its
+want too, because its own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false nothing starts, so then it does not.
 
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
@@ -23,7 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 
 from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
 
@@ -34,8 +38,9 @@ from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
+from orion.wants import needs as wn
 from orion.wants import offers as wo
-from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, fold_story, held_wants, story_text
+from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, began_as, fold_story, held_wants, serves_in_force, story_text
 
 logger = logging.getLogger("orion-durable-runs.want_life")
 
@@ -147,7 +152,8 @@ TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
 PURSUIT_TABLE_SQL = "SELECT to_regclass('orion_pursuit') IS NOT NULL AS y"
-HELD_PURSUIT_SQL = "SELECT 1 AS y FROM orion_pursuit WHERE want_id = %(id)s AND state = ANY(%(live)s::text[]) AND (active_turn_id IS NOT NULL OR %(start)s) LIMIT 1"
+HELD_PURSUIT_SQL = "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[]) AND (active_turn_id IS NOT NULL OR %(start)s)"
+ALL_OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[]) OR offered_at > %(since)s"
 TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
 INSERT_TOUCH_SQL = """
@@ -165,6 +171,20 @@ SELECT min(created_at) AT TIME ZONE 'UTC' AS at FROM chat_history_log
 WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(plan_at)s::timestamptz AT TIME ZONE 'UTC')
   AND correlation_id IS DISTINCT FROM %(own_turn)s AND reply_turn_id IS DISTINCT FROM %(own_turn)s
 """
+
+NEED_READY_SQL = """
+SELECT to_regclass('orion_need_reach') IS NOT NULL AS there, coalesce(has_table_privilege(to_regclass('orion_need_reach')::oid, 'SELECT')
+    AND has_table_privilege(to_regclass('orion_need_reach')::oid, 'INSERT')
+    AND has_column_privilege(to_regclass('orion_need_reach')::oid, 'quiet_at', 'UPDATE'), false)
+  AND (SELECT count(*) = 2 FROM pg_attribute WHERE NOT attisdropped AND attrelid = to_regclass('orion_want_event')
+    AND attname IN ('serves', 'from_need')) AS y
+"""
+REACHES_SQL = "SELECT * FROM orion_need_reach"  # at most two rows a day, and a need's whole past says whether this rise is new
+INSERT_REACH_SQL = """
+INSERT INTO orion_need_reach (reach_id, need, need_ref, line, want_id, reached_at)
+VALUES (%(reach_id)s, %(need)s, %(need_ref)s, %(line)s, %(want_id)s, %(reached_at)s) ON CONFLICT DO NOTHING
+"""
+QUIET_SQL = "UPDATE orion_need_reach SET quiet_at = %(at)s WHERE reach_id = ANY(%(ids)s::text[]) AND quiet_at IS NULL"
 
 
 async def _rows(conn: Any, sql: str, **params: Any) -> list[dict]:
@@ -232,13 +252,20 @@ async def find_touches(conn: Any, want: HeldWant, events: list[dict], known: set
 
 
 class WantLifeLoop:
-    """``market_getter`` returns the process's Market or None: with none, touches are kept and nothing is offered."""
+    """``market_getter`` returns the process's Market or None: with none, touches are kept and nothing is offered. ``need_inputs``: the body of
+    GET /temporal-self/hunger, and ``learning`` that of GET /learning-progress; without the first no need reaches for a want."""
 
     def __init__(self, pool: Any, market_getter: Callable[[], Any], *, offers_enabled: bool = True, interval_sec: float = INTERVAL_SEC,
-                 pursuits_start: Callable[[], bool] = lambda: False,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 need_inputs: Optional[Callable[[], Awaitable[Any]]] = None,
+                 learning: Optional[Callable[[], Awaitable[Any]]] = None,
+                 pursuits_start: Callable[[], bool] = lambda: False) -> None:
         self.pool, self.market_getter, self.now = pool, market_getter, now
-        self.offers_enabled, self.interval_sec, self.pursuits_start = bool(offers_enabled), interval_sec, pursuits_start
+        self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
+        self.pursuits_start = pursuits_start
+        self.need_inputs, self.learning = need_inputs, learning
+        self.needs_state = "starting" if need_inputs is not None else "off"
+        self.need_totals = {"reached_with_a_want": 0, "reached_open": 0, "went_quiet": 0, "bids_not_funded": 0, "bid_again": 0}
         self.state = "starting"
         self.last: dict[str, Any] = {}
         self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0,
@@ -252,7 +279,7 @@ class WantLifeLoop:
         return {"state": self.state, "offers_enabled": self.offers_enabled, "interval_sec": self.interval_sec, "last": dict(self.last),
                 "since_boot": dict(self.totals), "errors": dict(self.errors), "marked_by_kind": dict(self.marked),
                 "camera_visits": {"stayed": sum(self.judged.values()), "too_brief": len(self.judged) - sum(self.judged.values())},
-                "links_refused": len(self.refused_links)}
+                "links_refused": len(self.refused_links), "needs": {"state": self.needs_state, "since_boot": dict(self.need_totals)}}
 
     def _error(self, where: str, exc: BaseException) -> None:
         # Type only: a database error's text can hold a row's words.
@@ -260,7 +287,21 @@ class WantLifeLoop:
         self.errors[key] = self.errors.get(key, 0) + 1
         logger.warning("want_life_error where=%s type=%s", where, type(exc).__name__)
 
+    def _needs_on(self) -> bool:
+        return self.offers_enabled and self.need_inputs is not None
+
+    async def _read_needs(self) -> tuple[Any, Any]:
+        """(hunger inputs, learning progress), each None when it could not be read. Read before the pass takes its own connection."""
+        async def one(where: str, read: Optional[Callable[[], Awaitable[Any]]]) -> Any:
+            try:
+                return await read() if read is not None else None
+            except Exception as exc:  # noqa: BLE001 -- one unread source gives no need, and never a quiet one
+                self._error(where, exc)
+                return None
+        return await one("need_inputs", self.need_inputs), await one("learning", self.learning)
+
     async def tick(self) -> None:
+        read = await self._read_needs() if self._needs_on() else None
         now = self.now()
         try:
             async with self.pool.connection() as conn:
@@ -282,18 +323,14 @@ class WantLifeLoop:
                 held = held_wants(events)
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
-                for want in sorted(held, key=lambda w: not w.wait_for):  # Orion's own plans first, while the day has room
-                    mine = [e for e in events if e["want_id"] == want.want_id]
-                    try:
-                        last["touches"] += await self._touch(conn, want, mine, now)
-                    except Exception as exc:  # noqa: BLE001 -- one want's read never stops the others
-                        self._error("touch", exc)
-                    try:
-                        made = await self._offer(conn, want.want_id, mine, now) if self.offers_enabled else None
-                        if made is not None:
-                            last["offers" if made else "not_funded"] += 1
-                    except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
-                        self._error("offer", exc)
+                reaches, known = await self._known_reaches(conn) if read is not None else (None, True)
+                # Orion's own plans first, while the day has room; then the needs; then what touched a want.
+                for want in (w for w in held if w.wait_for):
+                    await self._want_turn(conn, want, events, reaches, now, last, known=known)
+                if reaches is not None:
+                    reaches = await self._needs_turn(conn, *read, reaches, events, now, last)
+                for want in (w for w in held if not w.wait_for):
+                    await self._want_turn(conn, want, events, reaches, now, last, known=known)
         except Exception as exc:  # noqa: BLE001 -- a failed pass is counted, the service stays up
             self.state = "failing"
             self._error("pass", exc)
@@ -306,6 +343,72 @@ class WantLifeLoop:
         if last["touches"] or last["offers"] or last["not_funded"]:
             logger.info("want_life_pass %s", last)
 
+    async def _want_turn(self, conn: Any, want: HeldWant, events: list[dict], reaches: Optional[list[dict]], now: datetime,
+                         last: dict[str, Any], *, known: bool) -> None:
+        """``known``: whether what the needs offered could be read. If not, a want that a need may have brought today waits, or it could come
+        twice in a day. A plan for a moment Orion chose never waits for that."""
+        mine = [e for e in events if e["want_id"] == want.want_id]
+        may_offer = self.offers_enabled and (known or wo.has_a_moment(want) or not any(e.get("serves", True) for e in mine))
+        try:
+            last["touches"] += await self._touch(conn, want, mine, now)
+        except Exception as exc:  # noqa: BLE001 -- one want's read never stops the others
+            self._error("touch", exc)
+        try:
+            made = await self._offer(conn, want.want_id, mine, now, reaches or (), known=known) if may_offer else None
+            if made is not None:
+                last["offers" if made else "not_funded"] += 1
+        except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
+            self._error("offer", exc)
+
+    async def _known_reaches(self, conn: Any) -> tuple[Optional[list[dict]], bool]:
+        """(the rows of ``orion_need_reach``, or None when no need can reach in this pass; whether it is known what the needs offered). With
+        no table no need ever offered anything. A table that is there and can not be read costs the wants named for a need their turn, and the
+        others the two places a day that needs may have used (``_want_turn``, ``_offer``)."""
+        there = True
+        try:
+            ready = (await _rows(conn, NEED_READY_SQL))[0]
+            there = bool(ready["there"])
+            if ready["y"]:
+                return await _rows(conn, REACHES_SQL), True
+            if self.needs_state != "waiting_for_tables":
+                logger.warning("want_life_needs_waiting reason=manual_migration_orion_need_reach_v1.sql or its grants are not in place")
+            self.needs_state = "waiting_for_tables"
+        except Exception as exc:  # noqa: BLE001
+            self.needs_state = "failing"
+            self._error("need", exc)
+        return None, not there
+
+    async def _needs_turn(self, conn: Any, inputs: Any, learning: Any, reaches: list[dict], events: list[dict], now: datetime,
+                          last: dict[str, Any]) -> list[dict]:
+        """Notes which needs went quiet, and makes at most one offer for a need that rose. The rows as they are after it."""
+        try:
+            quiet = wn.gone_quiet(reaches, inputs, learning, now)
+            if quiet:
+                self.need_totals["went_quiet"] += (await conn.execute(QUIET_SQL, {"at": now, "ids": quiet})).rowcount
+                reaches = [{**r, "quiet_at": now} if r["reach_id"] in quiet else r for r in reaches]
+            in_a_turn = await self._in_a_turn(conn)
+            self.need_totals["bid_again"] += await self._bid_lost(conn, [
+                self._bid_reach(wn.reach_of(r), r["reached_at"]) for r in reaches
+                if r["quiet_at"] is None and now < r["reached_at"] + wo.OFFER_LIFE and r["want_id"] not in in_a_turn], now)
+            offers = await _rows(conn, ALL_OFFERS_SQL, ids=sorted({e["want_id"] for e in events}), since=now - wo.OFFER_LIFE)
+            reach = wn.due_reach(wn.risen(inputs, learning, now), held=held_wants(events, offers), reaches=reaches, offers=offers, now=now)
+            if reach is not None and reach.want_id in in_a_turn:
+                self.totals["quiet_for_pursuit"] += 1
+                reach = None  # the need waits for the turn to end
+            if reach is not None and await self._bid(self._bid_reach(reach, now), now):
+                await conn.execute(INSERT_REACH_SQL, reach.row(now))
+                reaches = [*reaches, {**reach.row(now), "quiet_at": None}]
+                self.need_totals["reached_with_a_want" if reach.want_id else "reached_open"] += 1
+                last["offers"] += 1
+            elif reach is not None:
+                self.need_totals["bids_not_funded"] += 1
+                last["not_funded"] += 1
+            self.needs_state = "running"
+        except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
+            self.needs_state = "failing"
+            self._error("need", exc)
+        return reaches
+
     async def _touch(self, conn: Any, want: HeldWant, events: list[dict], now: datetime) -> int:
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
@@ -315,28 +418,37 @@ class WantLifeLoop:
                 stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
         return stored
 
-    async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime) -> Optional[bool]:
-        """None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
-        if (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"] and await _rows(conn, HELD_PURSUIT_SQL, id=want_id, live=list(LIVE_STATES), start=self.pursuits_start()):
+    async def _in_a_turn(self, conn: Any) -> set[str]:
+        """The wants whose pursuit a turn holds now, or whose waiting pursuit starts its own next turn: neither their plan, a touch nor a need offers them."""
+        if not (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"]:
+            return set()
+        return {r["want_id"] for r in await _rows(conn, HELD_PURSUIT_SQL, live=list(LIVE_STATES), start=bool(self.pursuits_start()))}
+
+    async def _bid_lost(self, conn: Any, bids: Sequence[WantV1], now: datetime) -> int:
+        """Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
+        with its first window."""
+        there = {r["want_id"] for r in await _rows(conn, IN_LEDGER_SQL, ids=[b.want_id for b in bids])} if bids else set()
+        return sum([await self._bid(b, now) for b in bids if b.want_id not in there])
+
+    async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime,
+                     reaches: Sequence[Mapping[str, Any]] = (), *, known: bool = True) -> Optional[bool]:
+        """``reaches``: what needs brought; one of this want counts among its offers. Not ``known``: as many as they may bring count for the day. None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
+        if want_id in await self._in_a_turn(conn):
             self.totals["quiet_for_pursuit"] += 1
             return None
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
-        # Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
-        # with its first window.
-        open_ = [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE]
-        there = {r["want_id"] for r in await _rows(conn, IN_LEDGER_SQL, ids=[b.want_id for b in open_])} if open_ else set()
-        for bid in open_:
-            if bid.want_id not in there and await self._bid(bid, now):
-                self.totals["bid_again"] += 1
+        self.totals["bid_again"] += await self._bid_lost(
+            conn, [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE], now)
         [want] = held_wants(events, rows["offers"])
         chat_at = None
         if want.wait_for == WAIT_JUNIPER_CHAT:
             own_turn = next((e["turn_corr"] for e in events if e["event_id"] == want.plan_event_id), None)
             chat_at = (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=want.plan_at, own_turn=own_turn))[0]["at"]
-        offer = wo.due_offer(want, **rows, juniper_chat_at=chat_at, now=now)
+        offer = wo.due_offer(want, **{**rows, "offers": [*rows["offers"], *wn.as_offers(reaches)]}, juniper_chat_at=chat_at, now=now)
         if offer is None:
             return None
-        if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] >= wo.OFFERS_A_DAY:
+        needs_today = sum(r["reached_at"] > now - wo.OFFER_LIFE for r in reaches) if known else wn.NEED_OFFERS_A_DAY
+        if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] + needs_today >= wo.OFFERS_A_DAY:
             self.totals["held_by_day_cap"] += 1
             return None
         if not await self._bid(self._bid_want(want_id, offer.offer_id, now), now):
@@ -349,6 +461,12 @@ class WantLifeLoop:
         return event_want(source="want_touch", key=offer_id, family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2,
                           event_ref=wo.offer_ref(want_id, offer_id), salience=wo.SALIENCE, opened_at=offered_at,
                           latest=offered_at + wo.OFFER_LIFE, cost=ActCostV2(**no_slot_cost()))
+
+    @staticmethod
+    def _bid_reach(reach: wn.Reach, reached_at: datetime) -> WantV1:
+        return event_want(source="need_reach", key=reach.reach_id, family=reach.family, producer=wn.PRODUCER, verb="infer", tier=2,
+                          event_ref=reach.event_ref, salience=wo.SALIENCE, opened_at=reached_at, latest=reached_at + wo.OFFER_LIFE,
+                          cost=ActCostV2(**no_slot_cost()))
 
     async def _bid(self, bid: WantV1, now: datetime) -> bool:
         """Whether the market funded it."""
@@ -381,18 +499,26 @@ STORY_READS = {
       OR m.touch_id IN (SELECT touch_id FROM orion_want_touch_mark WHERE want_id = %(id)s)""",
     "offers": "SELECT * FROM orion_want_offer WHERE want_id = %(id)s",
 }
+# Only with ORION_NEED_REACH_ENABLED.
+NEED_STORY_READS = {
+    # The needs that brought it, and the open one it was said or held in answer to.
+    "reaches": """SELECT r.* FROM orion_need_reach r WHERE r.want_id = %(id)s
+      OR r.reach_id IN (SELECT from_need FROM orion_want_event WHERE want_id = %(id)s)""",
+    # The projects opened from it: its goals.
+    "projects": "SELECT project_id, title, status, opened_at FROM orion_project WHERE from_want_id = %(id)s",
+}
 
 
-async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS) -> Optional[dict[str, Any]]:
+async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS, need_reach: bool = False) -> Optional[dict[str, Any]]:
     """One want's story, or None when there is no such want. A table that could not be read is named in ``unread``, never shown as
-    "nothing happened"."""
+    "nothing happened". ``need_reach``: ORION_NEED_REACH_ENABLED. Off, the story is the one from before needs reached for wants."""
     rows: dict[str, list[dict]] = {}
     unread: list[str] = []
     async with pool.connection() as conn:
         events = await _rows(conn, "SELECT * FROM orion_want_event WHERE want_id = %(id)s", id=want_id)
         if not events:
             return None
-        for name, sql in (*STORY_READS.items(), ("acts", ACTS_SQL)):
+        for name, sql in (*STORY_READS.items(), ("acts", ACTS_SQL), *(NEED_STORY_READS.items() if need_reach else ())):
             try:
                 rows[name] = await _rows(conn, sql, id=want_id, goal=wo.goal_ref(want_id))
             except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
@@ -404,6 +530,7 @@ async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS) -> Op
         "want_id": want_id, "held": held is not None, "words": held.words if held else None,
         "held_at": as_time(held.held_at) if held else None, "about": list(held.about) if held else [],
         "wait_for": held.wait_for if held else None,
+        **({"serves": list(serves_in_force(events)), "began_as": began_as(events, rows["reaches"])} if need_reach else {}),
         "nothing_can_touch": NOTHING_CAN_TOUCH if held is not None and not held.touchable else None,
         "unread": unread, "lines": [{"at": x.at, "what": x.what, "text": x.text, "ref": x.ref} for x in lines],
         "text": story_text(lines, limit),

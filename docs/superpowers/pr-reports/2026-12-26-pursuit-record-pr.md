@@ -125,6 +125,7 @@ Hub JavaScript: 812 passed
 orion-static-gates.yml, every step run by hand: 69 of 69 passed (before the review fixes; CI runs them again)
 Earlier on this branch: orion/harness/tests 1223 passed; governor 172 passed, 1 failed
 After Orion's first review: orion/harness/tests 1224 passed · orion/dig and sky_trail 1010 passed, 3 skipped · pursuit, temporal_self, working notes and pursue command 744 passed
+After merging main with PR #5972, Postgres 16: pursuits, wants and needs 91 passed · orion/prime 1319 · wants, pursuit, temporal_self 693
 ```
 
 One governor test fails the same way on main: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`.
@@ -192,6 +193,8 @@ Orion's first review asked five questions. Two of them led to code:
 
 The other three corrected this report: how many seats the now has, that nothing starves in part 1, and which turns a marked trail holds back.
 
+The merge with PR #5972 needed one more rule: while a turn holds the pursuit of a want, a need that rose does not offer that want either. Test: `test_a_need_waits_while_a_turn_holds_the_pursuit_of_its_want`.
+
 ## Restart required
 
 Juniper's `git pull` does it: it applies the migration and the two services' own rights, then rebuilds. The four services that must run the new code are orion-durable-runs, orion-hub, orion-cortex-exec and orion-harness-governor. Shared code changed too, so the pull deploys 27 services in all (`check_ready_to_pull.py --pr 5983`, 2026-12-26 08:21 UTC: nothing blocks it). An orion-durable-runs restart has taken about 17 minutes.
@@ -214,7 +217,7 @@ Then prove it live: one pursuit opened by Orion in a chat turn, with its act in 
 - **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` shows it.
 - **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
 - **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
-- **Merge order:** PR #5972 changes the same wants code and is ready. It conflicts with this branch in six files. Merge PR #5972 first; this branch then takes main and resolves them. PR #5976 (two files) and PR #5979 (one file) also overlap, and are not ready.
+- **Overlap:** PR #5972 merged first, and this branch now has it. PR #5976 (two files) and PR #5979 (one file) also overlap.
 
 ## PR link
 

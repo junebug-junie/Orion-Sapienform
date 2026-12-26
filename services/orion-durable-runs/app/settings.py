@@ -492,6 +492,9 @@ class Settings(BaseSettings):
     # Start the next turn of a pursuit when a choice Orion stored is due (app/pursuit_turns.py; design 2026-12-25-orion-pursuit). Needs durable
     # admission. false + restart: no turn starts by itself, one that has not begun is cancelled, and every trail and choice stays.
     pursuit_enabled: bool = Field(True, alias="ORION_PURSUIT_ENABLED")
+    # A need that rises offers Prime a held want Orion named for it, or itself as an open need (orion/wants/needs.py; design
+    # 2026-12-25-need-reaches-want). Needs ORION_WANT_OFFERS_ENABLED; orion-mind has the same setting. false: nothing read, offered or stored.
+    need_reach_enabled: bool = Field(False, alias="ORION_NEED_REACH_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

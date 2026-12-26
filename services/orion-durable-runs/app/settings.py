@@ -489,6 +489,9 @@ class Settings(BaseSettings):
     # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
     # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
     want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
+    # A need that rises offers Prime a held want Orion named for it, or itself as an open need (orion/wants/needs.py; design
+    # 2026-12-25-need-reaches-want). Needs ORION_WANT_OFFERS_ENABLED; orion-mind has the same setting. false: nothing read, offered or stored.
+    need_reach_enabled: bool = Field(False, alias="ORION_NEED_REACH_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

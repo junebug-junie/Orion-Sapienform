@@ -2043,6 +2043,31 @@ wants with nothing to match, whose silence means nothing. `errors` counts by typ
 `marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
 Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
 
+### A need reaches for a want (2026-12-25, off)
+
+Design: docs/superpowers/specs/2026-12-25-need-reaches-want-design.md. Rules: `orion/wants/needs.py`; the loop is the one above. Switch:
+`ORION_NEED_REACH_ENABLED` (default `false`), here and in orion-mind; it also needs `ORION_WANT_OFFERS_ENABLED`. Switch
+orion-mind on first and off last: on alone, this service makes offers Prime never sees. Off, nothing is read, offered or stored, and an
+offer made before is on nobody's list.
+
+1. **A need rises** when connection, surprise or learning passes 0.5 by the rules of `orion/prime/hunger.py`, read through the function
+   behind `GET /temporal-self/hunger` and `GET /learning-progress` at `ORION_PHYSIOLOGY_PREDICTION_URL`.
+2. **It brings a want:** the held want Orion named for it (`dig want hold <id> --for connection`), the one offered longest ago. An offer
+   of family `want.touched`. A want that waits for a plan, or was offered in the last 24 hours, is not brought, and the need waits.
+3. **Or it is open:** no held want is named for it. An offer of family `need.open`, at most once a week for each need.
+4. **Room:** one offer for each rise, 2 a day over all needs, inside the 6 a day of all wants. Plans go first, then needs, then touches.
+   The need offered longest ago goes first. While `orion_need_reach` is there and can not be read (a grant is missing, or a read
+   failed), a pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6. Before the
+   table is there, plans and touches offer as if this switch were off.
+5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first seen as no longer risen, which can be later than when it became so: Juniper wrote again,
+   the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
+6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
+7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+
+`GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`orion/wants/evals/run_need_reach_replay.py`.
+
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
 
 Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Reader: `app/attention_win_offers.py`; rules:

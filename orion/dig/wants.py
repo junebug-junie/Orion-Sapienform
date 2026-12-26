@@ -25,6 +25,13 @@ The life of a want (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md):
 * ``want about|not-about <touch_id>``: Orion's own word on one touch. The newest one counts. ``want about <want_id>
   <record_ref>`` links a record nothing had linked.
 
+A need reaches for a want (docs/superpowers/specs/2026-12-25-need-reaches-want-design.md):
+
+* ``--for <need>[,<need>]`` on a new want or a hold: the needs Orion says it is for (WANT_NEEDS). ``--from-need <reach_id>``: the
+  open need it answers, checked against orion_need_reach.
+* ``wants --for <need>``: the active wants named for that need. ``want <id>`` starts with what the want began as when a need is part of
+  its story.
+
 None of these is sent until the live tables can take it (life_ready_sql), so nothing Orion says is lost to a missing column.
 * ``want <id>`` prints the story of a want that was ever held, touched or tried (orion/wants/story.py).
 
@@ -49,6 +56,7 @@ from orion.schemas.orion_want import (
     MAX_BECAUSE_CHARS,
     MAX_HELD,
     MAX_WORDS_CHARS,
+    REACH_ID_RE,
     ORION_WANT_CHANNEL,
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_CHANNEL,
@@ -59,6 +67,7 @@ from orion.schemas.orion_want import (
     WAIT_JUNIPER_CHAT,
     WAIT_NEXT_TOUCH,
     WANT_ID_RE,
+    WANT_NEEDS,
     OrionWantEventV1,
     OrionWantTouchMarkV1,
     new_want_id,
@@ -70,12 +79,14 @@ from orion.wants.story import (
     as_list as _list_value,
     as_time as _dt,
     StoryLine,
+    began_as,
     fold_story,
     fold_wants,
     held_wants,
     last_moved,
     line_text,
     open_try,
+    serves_in_force,
     stamp,
     unmarked_touches,
     wait_words,
@@ -85,6 +96,8 @@ TURN_ENV = "ORION_TURN_CORRELATION_ID"
 GRANT_HINT = "scripts/sql/2026-12-09_grant_orion_readonly_orion_want_event.sql"
 LIFE_HINT = ("services/orion-sql-db/manual_migration_orion_want_life_v1.sql, then "
              "scripts/sql/2026-12-24_grant_orion_readonly_orion_want_life.sql")
+NEED_HINT = ("services/orion-sql-db/manual_migration_orion_need_reach_v1.sql, then "
+             "scripts/sql/2026-12-25_grant_orion_readonly_orion_need_reach.sql")
 PUBLISH_TIMEOUT_SEC = 30.0
 CLOSE_TIMEOUT_SEC = 3.0
 MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
@@ -107,7 +120,9 @@ USAGE = (
     '       want still-open <want_id> --because "<how what came compares>"      (after it, when it is not met)\n'
     "       want about <touch_id>    want not-about <touch_id>    want about <want_id> <record_ref>\n"
     "       want refs <words>\n"
-    "       wants [<words>|held]"
+    '       --for <need>[,<need>] on a new want or a hold: which of your needs it is for (connection, surprise, learning)\n'
+    "       --from-need <reach_id> beside it: the open need this answers\n"
+    "       wants [<words>|held|--for <need>]"
 )
 
 _EVENT_COLS = ("event_id, want_id, action, words, because, status, at, turn_corr, supersedes_event_id, also_supersedes, "
@@ -171,6 +186,42 @@ def check_want_id(value: str) -> str:
     if not WANT_ID_RE.fullmatch(v):
         raise WantError(f"want id must look like want_<12 hex> (from `dig wants`), got {value!r}")
     return v
+
+
+def check_need(value: str) -> str:
+    v = str(value or "").strip()
+    if v not in WANT_NEEDS:
+        raise WantError(f"--for takes a need: {', '.join(WANT_NEEDS)} (commas between), got {quote(value, 80)!r}. If it was a word of your "
+                        "reason, put the reason in quotes.")
+    return v
+
+
+def split_needs(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
+    """Take ``--for <need>[,<need>]`` and ``--from-need <reach_id>`` out of the words, wherever they stand. A flag with a wrong value is
+    refused, never left in the reason: the want would be kept without the need Orion named."""
+    rest: list[str] = []
+    found: dict[str, Any] = {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if tok == "--for":
+            value = tokens[i] if i < len(tokens) else ""
+            i += 1
+            while value.rstrip().endswith(",") and i < len(tokens) and not tokens[i].startswith("--"):  # "connection, learning"
+                value += tokens[i]
+                i += 1
+            named = [check_need(x) for x in (value.strip().rstrip(",") or "").split(",")]
+            found["serves"] = list(dict.fromkeys([*found.get("serves", []), *named]))
+        elif tok == "--from-need":
+            value = tokens[i].strip() if i < len(tokens) else ""
+            i += 1
+            if not REACH_ID_RE.fullmatch(value):
+                raise WantError(f"--from-need takes the id of an open need (needreach_<12 hex>), got {quote(value, 80)!r}")
+            found["from_need"] = value
+        else:
+            rest.append(tok)
+    return rest, found
 
 
 _LIFE_VERBS = ("hold", "rest", "met", "wait", "try", "still-open", "about", "not-about", "refs")
@@ -253,7 +304,16 @@ def parse_until(text: str) -> str:
 
 
 def parse_want(args: list[str]) -> tuple[str, dict[str, Any]]:
-    """``want`` arguments -> (show|write|change|drop|hold|rest|met|wait|refs|mark, fields)."""
+    """``want`` arguments -> (show|write|change|drop|hold|rest|met|wait|refs|mark, fields). ``serves`` and ``from_need`` are among the
+    fields only when Orion gave them."""
+    args, needs = split_needs(args)
+    cmd, fields = _parse_want(args)
+    if needs and cmd not in ("write", "hold"):
+        raise WantError("only a new want or a hold says which need it is for: want hold <want_id> --for <need> --because \"<why>\"")
+    return cmd, {**fields, **needs}
+
+
+def _parse_want(args: list[str]) -> tuple[str, dict[str, Any]]:
     if not args:
         raise WantError(USAGE)
     if len(args) == 1 and WANT_ID_RE.fullmatch(args[0].strip()):
@@ -367,7 +427,7 @@ def show_sql(want_id: str) -> str:
     return f"""SELECT row_to_json(t) FROM (
   SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.turn_corr, e.supersedes_event_id,
          e.also_supersedes, e.stored_at, to_jsonb(e) -> 'about' AS about, to_jsonb(e) ->> 'wait_for' AS wait_for,
-         to_jsonb(e) ->> 'expect' AS expect,
+         to_jsonb(e) ->> 'expect' AS expect, to_jsonb(e) -> 'serves' AS serves, to_jsonb(e) ->> 'from_need' AS from_need,
          c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
          h.workflow, h.created_at AS trace_at
     FROM orion_want_event e
@@ -388,8 +448,19 @@ def held_events_sql() -> str:
             "(SELECT x.want_id FROM orion_want_event x WHERE x.action = 'held') ORDER BY e.stored_at, e.event_id")
 
 
+def served_events_sql(need: str) -> str:
+    """Every event of every want that ever named this need (serves_in_force decides which still do)."""
+    return ("SELECT row_to_json(e) FROM orion_want_event e WHERE e.want_id IN "
+            f"(SELECT x.want_id FROM orion_want_event x WHERE {_lit(check_need(need))} = ANY (x.serves)) ORDER BY e.stored_at, e.event_id")
+
+
+def reach_sql(reach_id: str) -> str:
+    return f"SELECT row_to_json(r) FROM orion_need_reach r WHERE r.reach_id = {_lit(reach_id)}"
+
+
 def life_sql(want_id: str) -> dict[str, str]:
-    """What happened to one want, one read per table: touches, Orion's marks on them, offers, acts, and projects."""
+    """What happened to one want, one read per table: touches, Orion's marks on them, offers, acts, projects, and the needs
+    that reached for it or that it answers."""
     wid = _lit(check_want_id(want_id))
     return {
         "touches": f"SELECT row_to_json(t) FROM orion_want_touch t WHERE t.want_id = {wid} ORDER BY t.touched_at",
@@ -402,6 +473,8 @@ def life_sql(want_id: str) -> dict[str, str]:
                  f"outcome_note FROM grammar_acts WHERE goal_ref = {_lit('want:' + check_want_id(want_id))} ORDER BY opened_at) t"),
         "projects": ("SELECT row_to_json(t) FROM (SELECT project_id, title, status, opened_at FROM orion_project "
                      f"WHERE from_want_id = {wid} ORDER BY opened_at) t"),
+        "reaches": (f"SELECT row_to_json(r) FROM orion_need_reach r WHERE r.want_id = {wid} OR r.reach_id IN "
+                    f"(SELECT to_jsonb(x) ->> 'from_need' FROM orion_want_event x WHERE x.want_id = {wid}) ORDER BY r.reached_at"),
     }
 
 
@@ -456,7 +529,8 @@ def record_sql(ref: str) -> str:
 
 # What the live tables can store. A want event of a new kind, sent before the migration, would be refused by the table after
 # dig had already published it. So each life command asks first, and says no while Orion can still say it later.
-LIFE_COLUMNS = {"events": {"about", "wait_for", "expect"}, "marks": {"touch_id", "want_id", "record_ref"}, "projects": {"from_want_id"}}
+LIFE_COLUMNS = {"events": {"about", "wait_for", "expect"}, "marks": {"touch_id", "want_id", "record_ref"}, "projects": {"from_want_id"},
+                "needs": {"serves", "from_need"}, "reaches": {"reach_id", "want_id"}}
 LIFE_ACTIONS = ("held", "rested", "waiting", "trying", "still_open", "met")
 
 
@@ -466,7 +540,7 @@ def life_ready_sql() -> str:
                 "AND a.attnum > 0 AND NOT a.attisdropped)")
 
     return (f"SELECT row_to_json(t) FROM (SELECT {cols('orion_want_event')} AS events, {cols('orion_want_touch_mark')} AS marks, "
-            f"{cols('orion_project')} AS projects, (SELECT string_agg(pg_get_constraintdef(c.oid), ' ') FROM pg_constraint c "
+            f"{cols('orion_project')} AS projects, {cols('orion_want_event')} AS needs, {cols('orion_need_reach')} AS reaches, (SELECT string_agg(pg_get_constraintdef(c.oid), ' ') FROM pg_constraint c "
             "WHERE c.conrelid = to_regclass('orion_want_event') AND c.contype = 'c') AS checks) t")
 
 
@@ -480,8 +554,9 @@ def require_life(runner: PsqlRunner, *parts: str) -> None:
     if "events" in parts:
         missing += [a for a in LIFE_ACTIONS if f"'{a}'" not in str(row.get("checks") or "")]
     if missing:
+        hint = NEED_HINT if all(m.startswith(("needs.", "reaches.")) for m in missing) else LIFE_HINT
         raise WantError("the tables for this are not in place yet, so it could not be kept. Nothing was sent and nothing is lost: "
-                        f"say it again once they are. Still missing: {', '.join(missing)} ({LIFE_HINT.split(',')[0]})")
+                        f"say it again once they are. Still missing: {', '.join(missing)} ({hint.split(',')[0]})")
 
 
 def mark_sql(mark_id: str) -> str:
@@ -494,7 +569,9 @@ def psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, Any]]:
     if code != 0:
         msg = " ".join(out.split())[:240] or f"psql exit {code}"
         absent = "permission denied" in out or "does not exist" in out
-        if absent and re.search(r"orion_want_(?:touch|offer)|from_want_id", out):
+        if absent and re.search(r"orion_need_reach|\bserves\b", out):
+            msg = f"{msg} (the needs of a want or their read grant are not in place yet: {NEED_HINT})"
+        elif absent and re.search(r"orion_want_(?:touch|offer)|from_want_id", out):
             msg = f"{msg} (the tables of a want's life or their read grant are not in place yet: {LIFE_HINT})"
         elif absent and "orion_want_event" in out:
             msg = f"{msg} (the wants table or its read grant is not in place yet: {GRANT_HINT})"
@@ -570,7 +647,7 @@ def wire_payload(event: Any) -> dict[str, Any]:
     """What goes on the bus. A field nobody set is left out: a writer from before that field refuses the whole event, and during a
     deploy an ordinary want would be lost."""
     out = event.model_dump(mode="json")
-    return {k: v for k, v in out.items() if not (k in ("about", "wait_for", "expect", "want_id", "record_ref") and v in (None, []))}
+    return {k: v for k, v in out.items() if not (k in ("about", "wait_for", "expect", "want_id", "record_ref", "serves", "from_need") and v in (None, []))}
 
 
 def _publish_bus(event: Any, channel: str = ORION_WANT_CHANNEL, kind: str = ORION_WANT_KIND) -> None:
@@ -660,11 +737,36 @@ def _unconfirmed(confirmed: bool) -> list[str]:
             f"table/grant is not in place: {GRANT_HINT}). Check with `dig wants` later."]
 
 
-def cmd_write(words: str, because: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
-              now: Optional[datetime] = None, turn_corr: Optional[str] = None,
+def _open_need(runner: PsqlRunner, reach_id: str) -> dict[str, Any]:
+    """The open need Orion answers. One that brought a want with it is not open: that want is its answer."""
+    rows = psql_rows(runner, reach_sql(reach_id))
+    if not rows:
+        raise WantError(f"no need {reach_id} on record. Nothing was sent. The id is the needreach_<12 hex> of the open need you were shown.")
+    if rows[0].get("want_id"):
+        raise WantError(f"{reach_id} was not an open need: it brought {rows[0]['want_id']} with it. Nothing was sent. "
+                        f"dig want {rows[0]['want_id']} has its story.")
+    return rows[0]
+
+
+def _need_lines(runner: PsqlRunner, serves: list[str], from_need: Optional[str]) -> list[str]:
+    """Checks that both can be stored, before anything is sent, and says them back."""
+    if not serves and not from_need:
+        return []
+    require_life(runner, *(("needs", "reaches") if from_need else ("needs",)))
+    lines = [f"for: {', '.join(serves)}, in your word. When needs may bring wants to you, that need can bring this one while you hold it."] \
+        if serves else []
+    if from_need:
+        r = _open_need(runner, from_need)
+        lines.append(f"it answers the need {r.get('need')} ({stamp(r.get('reached_at'))}): \"{quote(r.get('line'), 200)}\"")
+    return lines
+
+
+def cmd_write(words: str, because: str, runner: PsqlRunner, *, serves: Optional[list[str]] = None, from_need: Optional[str] = None,
+              publish: Optional[PublishFn] = None, now: Optional[datetime] = None, turn_corr: Optional[str] = None,
               sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], dict[str, Any]]:
     _check_text(words, because)
     corr = _require_turn(turn_corr)
+    need_lines = _need_lines(runner, serves or [], from_need)
     note = ""
     try:
         same = [r for r in psql_rows(runner, active_sql()) if same_words(r.get("words"), words)]
@@ -674,10 +776,12 @@ def cmd_write(words: str, because: str, runner: PsqlRunner, *, publish: Optional
         raise WantError(f"you already hold this want as {same[0]['want_id']} (since {stamp(same[0].get('first_at'))}). "
                         "Not saved again.")
     event = OrionWantEventV1(want_id=new_want_id(), action="spoke", words=words, because=because, status="active",
-                             at=now or datetime.now(timezone.utc), turn_corr=corr)
+                             at=now or datetime.now(timezone.utc), turn_corr=corr, serves=serves or [], from_need=from_need)
     confirmed, body = _save(event, runner, publish, sleep)
     lines = [f"saved {event.want_id}: \"{quote(words, 200)}\"",
-             f"from turn {corr}; read it back any time: python -P -m orion.dig want {event.want_id}"]
+             f"from turn {corr}; read it back any time: python -P -m orion.dig want {event.want_id}", *need_lines]
+    if serves:
+        lines.append(f'it is not held yet: python -P -m orion.dig want hold {event.want_id} --about <ref> --because "<why>"')
     if note:
         lines.append(note)
     return lines + _unconfirmed(confirmed), body
@@ -806,6 +910,7 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
     if len(f.get("expect") or "") > MAX_BECAUSE_CHARS:
         raise WantError(f"--expect is at most {MAX_BECAUSE_CHARS} characters ({len(f['expect'])} given)")
     require_life(runner, "events")
+    need_lines = _need_lines(runner, f.get("serves") or [], f.get("from_need"))
     head = _live_head(runner, want_id, verb)
     held = {h.want_id: h for h in _read_held(runner)}
     mine = held.get(want_id)
@@ -822,7 +927,7 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
         if missing:
             raise WantError(f"no record names {', '.join(missing)}, so nothing could ever touch the want by it. Not held. "
                             "Find the exact ref with: dig want refs <words>. Or hold it with no --about.")
-        extra["about"] = about
+        extra.update(about=about, serves=f.get("serves") or [], from_need=f.get("from_need"))
     elif verb in ("rest", "wait") and mine is None:
         raise WantError(f"{want_id} is not held" + (f", so there is nothing to rest" if verb == "rest" else
                         f"; hold it first: dig want hold {want_id} --about <ref> --because \"<why>\""))
@@ -852,6 +957,10 @@ def cmd_life(verb: str, f: dict[str, Any], runner: PsqlRunner, *, publish: Optio
             before = ", ".join(mine.about) or "nothing"
             lines.append(f"it was already held, about: {before}. This replaces that"
                          + (f", and ends its plan to wait for {wait_words(mine.wait_for)}." if mine.wait_for else "."))
+        lines += need_lines
+        if mine is not None and mine.serves and not event.serves:
+            lines.append(f"it was held for: {', '.join(mine.serves)}. This hold names no need, so only what you named when you first said "
+                         "it still counts. To name it again, hold it with --for.")
     elif verb == "rest":
         lines = [f"rested {said}. It is still wanted; it is not held."]
     elif verb == "wait":
@@ -962,10 +1071,29 @@ def cmd_held(runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[lis
     for h in held:
         lines.append(f"{h.want_id}  held {age(h.held_at, now)}  \"{quote(h.words, 160)}\"")
         lines.append("  about: " + (", ".join(h.about) if h.about else f"nothing. {NOTHING_CAN_TOUCH}"))
+        if h.serves:
+            lines.append(f"  for: {', '.join(h.serves)}")
         if h.wait_for:
             lines.append(f"  last plan (made {age(h.plan_at, now)}): wait for {wait_words(h.wait_for)}")
     return lines, {"held": [{"want_id": h.want_id, "node_ref": h.node_ref, "words": h.words, "about": list(h.about),
-                             "held_at": h.held_at, "wait_for": h.wait_for, "plan_at": h.plan_at} for h in held]}
+                             "serves": list(h.serves), "from_need": h.from_need, "held_at": h.held_at, "wait_for": h.wait_for, "plan_at": h.plan_at} for h in held]}
+
+
+def cmd_for(need: str, runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
+    """The active wants Orion named for one need, the held ones first."""
+    events, now = psql_rows(runner, served_events_sql(need)), now or datetime.now(timezone.utc)
+    held = {h.want_id for h in held_wants(events)}
+    rows = [{"want_id": w["want_id"], "words": w["current"].get("words"), "said_at": w["origin"].get("at"), "held": w["want_id"] in held,
+             "serves": list(serves_in_force(w["history"]))}
+            for w in fold_wants(events) if w["current"].get("status") == "active" and need in serves_in_force(w["history"])]
+    rows.sort(key=lambda r: not r["held"])  # stable: newest said first within each half
+    if not rows:
+        return [f"no active want is named for {need}. Only you name one: {_DIG} want hold <want_id> --for {need} --because \"<why>\", or say a "
+                f"new one: {_DIG} want \"<words>\" --because \"<why>\" --for {need}. {_DIG} wants lists them all."], {"need": need, "wants": []}
+    lines = [f"{len(rows)} active want(s) you named for {need}, held ones first" + (f"; the first {MAX_LIST}" if len(rows) > MAX_LIST else "")]
+    lines += [f"{r['want_id']}  {'held' if r['held'] else 'not held'}, said {age(r['said_at'], now)}  \"{quote(r['words'], 160)}\""
+              for r in rows[:MAX_LIST]]
+    return lines, {"need": need, "wants": rows}
 
 
 # --- reads -------------------------------------------------------------------------------------
@@ -1003,6 +1131,11 @@ def render_list(rows: list[dict[str, Any]], *, words: Optional[list[str]], now: 
 def cmd_list(args: list[str], runner: PsqlRunner, *, now: Optional[datetime] = None) -> tuple[list[str], dict[str, Any]]:
     if args == ["held"]:
         return cmd_held(runner, now=now)
+    if args and args[0] == "--for":
+        rest, needs = split_needs(args)
+        if rest or len(needs["serves"]) != 1:
+            raise WantError("wants --for takes one need: " + ", ".join(WANT_NEEDS))
+        return cmd_for(needs["serves"][0], runner, now=now)
     words = search_words(args) if args else None
     if args and not words:
         raise WantError("wants <words>: give plain words to look for")
@@ -1046,13 +1179,13 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
     """Held or not, what it is about, its plan, how long it has been quiet, and the story. Empty when the want was never
     held and nothing reached it, so an ordinary want reads as it always did."""
     unread = life.get("unread") or {}
-    rows = {k: life.get(k) or [] for k in ("touches", "marks", "offers", "acts", "projects")}
+    rows = {k: life.get(k) or [] for k in ("touches", "marks", "offers", "acts", "projects", "reaches")}
     was_held = any(e.get("action") == "held" for e in events)
     tried = any(e.get("action") in ("trying", "still_open") for e in events)
     if not was_held and not tried and not any(rows.values()):
         return []
     held = next(iter(held_wants(events, rows["offers"])), None)
-    story = fold_story(events, rows["touches"], rows["marks"], rows["offers"], rows["acts"])
+    story = fold_story(events, rows["touches"], rows["marks"], rows["offers"], rows["acts"], rows["reaches"], rows["projects"])
     lines = []
     if held is not None:
         lines.append(f"held since {stamp(held.held_at)}, about: {', '.join(held.about) or 'nothing. ' + NOTHING_CAN_TOUCH}")
@@ -1069,7 +1202,7 @@ def _life_lines(want_id: str, events: list[dict[str, Any]], life: dict[str, Any]
         lines.append("nothing has touched it yet")
     lines += _try_lines(want_id, events, story)
     for p in rows["projects"]:
-        lines.append(f"project opened from it: {p.get('project_id')} \"{quote(p.get('title'), 120)}\" ({p.get('status')})")
+        lines.append(f"the goal it became, a project opened from it: {p.get('project_id')} \"{quote(p.get('title'), 120)}\" ({p.get('status')})")
     lines += _unmarked_lines(rows, unread)  # before the story: a long answer is cut at its end
     lines.append("story (oldest first):")
     shown = story if len(story) <= MAX_STORY_LINES else [story[0], *story[-(MAX_STORY_LINES - 1):]]
@@ -1088,9 +1221,13 @@ def render_show(want_id: str, events: list[dict[str, Any]], *, now: datetime,
     if not folded:
         raise WantError(f"no want {want_id} (`dig wants` lists them; `dig wants <words>` finds dropped ones)")
     cur, first, events = folded[0]["current"], folded[0]["origin"], folded[0]["history"]
-    lines = [f"{want_id} {cur.get('status')}, said {stamp(first.get('at'))} ({age(first.get('at'), now)})",
+    began = began_as(events, (life or {}).get("reaches") or [])
+    lines = [f"It began as: {clip_words(began, 400)}"] if began else []
+    lines += [f"{want_id} {cur.get('status')}, said {stamp(first.get('at'))} ({age(first.get('at'), now)})",
              f"now: \"{quote(cur.get('words'))}\"",
              f"because: \"{quote(cur.get('because'))}\""]
+    if serves_in_force(events):
+        lines.append(f"for: {', '.join(serves_in_force(events))}, in your word")
     others = folded[0].get("other_heads") or []
     if others:
         # Two turns answered the same version at once. Say so; never show one branch as if it were the only one.
@@ -1166,7 +1303,7 @@ def run_want(args: list[str], runner: PsqlRunner, **kwargs: Any) -> tuple[str, l
         lines, full = cmd_life(cmd, f, runner, **kwargs)
         return f"want-{cmd}-{f['want_id']}", lines, full
     if cmd == "write":
-        lines, full = cmd_write(f["words"], f["because"], runner, **kwargs)
+        lines, full = cmd_write(f["words"], f["because"], runner, serves=f.get("serves"), from_need=f.get("from_need"), **kwargs)
     elif cmd == "change":
         lines, full = cmd_change(f["want_id"], f["words"], f["because"], runner, **kwargs)
     else:

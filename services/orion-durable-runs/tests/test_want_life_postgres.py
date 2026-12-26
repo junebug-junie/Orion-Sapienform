@@ -35,7 +35,7 @@ CREATE TABLE episode_memory (memory_id text PRIMARY KEY, episode_id text, channe
   created_at timestamptz, invalid_at timestamptz);
 CREATE TABLE episode_memory_referent (memory_id text, referent_key text, role text, node_id text);
 CREATE TABLE episode_memory_evidence (memory_id text, source_kind text, source_id text, verified boolean);
-CREATE TABLE orion_project (project_id text);
+CREATE TABLE orion_project (project_id text, title text, status text, opened_at timestamptz);
 DROP TABLE IF EXISTS vision_office_session;
 CREATE TABLE vision_office_session (session_id text PRIMARY KEY, stream_id text, status text, started_at timestamptz, ended_at timestamptz,
   who jsonb, unknown_people integer);
@@ -93,7 +93,7 @@ class World:
                 await conn.execute(s)
         await self.files("manual_migration_orion_want_v1.sql", "manual_migration_want_ledger_v1.sql")
         if life:
-            await self.files("manual_migration_orion_want_life_v1.sql")
+            await self.files("manual_migration_orion_want_life_v1.sql", "manual_migration_orion_need_reach_v1.sql")
 
     async def want(self, action, at, *, want_id=POND, words="a garden with a pond", about=(), wait_for=None, turn=""):
         self.n += 1

@@ -94,7 +94,8 @@
   }
 
   function sessionLine(sess) {
-    const bits = [sess.title || sess.id || "", sess.source || "", sess.running ? "running" : "ended"];
+    const state = sess.running_unknown ? "unknown" : (sess.running ? "running" : "ended");
+    const bits = [sess.title || sess.id || "", sess.source || "", state];
     if (sess.headless) bits.push("headless");
     if (sess.branch) bits.push(String(sess.branch));
     if (sess.worktree) bits.push(String(sess.worktree));

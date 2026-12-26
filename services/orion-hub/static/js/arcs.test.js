@@ -119,6 +119,23 @@ test("GitHub unread never prints a fake zero of PRs", () => {
   assert.doesNotMatch(list.textContent, /open sky/);
 });
 
+test("an unknown live state is not printed as ended", () => {
+  const doc = { createElement: el };
+  const list = el("div");
+  const pageBody = body();
+  pageBody.payload.arcs[0].session_running = false;
+  pageBody.payload.arcs[0].sessions = [{
+    title: "cursor chat", source: "cursor", running: false, running_unknown: true,
+    branch: "feat/x", worktree: "/wt/x", headless: false,
+  }];
+  pageBody.payload.main_arcs[0].session_running = false;
+  arcs.renderPage(doc, list, pageBody);
+  assert.match(list.textContent, /cursor chat/);
+  assert.match(list.textContent, /unknown/);
+  assert.doesNotMatch(list.textContent, /ended/);
+  assert.doesNotMatch(list.textContent, /session running/);
+});
+
 test("universe unread never prints a fake zero of sessions", () => {
   const doc = { createElement: el };
   const list = el("div");

@@ -46,7 +46,7 @@ One row per Denver day in `orion_dev_arc_roundup`.
 - spec path
 - how far along (below)
 - PRs: number, title, draft / open / merged, merge day if merged
-- sessions: title, Claude or Cursor, running or ended, headless or not, worktree, branch, linked PR numbers
+- sessions: title, Claude or Cursor, running / ended / unknown, headless or not, worktree, branch, linked PR numbers. Unknown means the map could not tell whether the session is still running; the page does not print ended for that.
 - done: merged PRs
 - left: draft PRs, open PRs, running sessions, or "no PR yet"
 

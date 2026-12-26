@@ -129,6 +129,29 @@ def test_main_arc_uses_filename_and_left():
     )
 
 
+def test_unknown_session_is_not_printed_as_ended():
+    payload = {
+        **PAYLOAD,
+        "sources": {"github": {"status": "ok"}, "universe": {"status": "ok"}},
+        "arcs": [{
+            **PAYLOAD["arcs"][0],
+            "session_running": False,
+            "sessions": [{
+                "title": "cursor chat", "source": "cursor", "running": False,
+                "running_unknown": True, "branch": "feat/x", "worktree": "/wt/x",
+                "headless": False,
+            }],
+        }],
+        "main_arcs": [{**PAYLOAD["main_arcs"][0], "session_running": False}],
+    }
+    text = "\n".join(render_lines(payload, written_at="2026-12-25T13:00:00Z",
+                                  stale=False, write_enabled=True))
+    assert "cursor chat" in text
+    assert "unknown" in text
+    assert "ended" not in text
+    assert "session running" not in text
+
+
 def test_arc_lists_pr_and_session_fields():
     payload = {
         **PAYLOAD,

@@ -6002,7 +6002,7 @@ Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write
 
 The card title is **Work in play**. Tile order: asks, chores, people, pages, projects, arcs, wants. The card sits to the right of Orion's projects. It re-reads the stored page from `GET /api/arcs` (`scripts/arcs_routes.py`; page: `static/js/arcs.js`) every 60s. It does not ask GitHub. `GET /api/arcs/{day}` returns that Denver day. Both routes take only loopback and Tailscale, the same check as the Sessions tab.
 
-A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
+A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. A session whose live state is `unknown` is printed as `unknown`, never as `ended`. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
 
 `dig arcs` reads the same row as `orion_readonly`. That read needs `scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql`, applied by hand after `services/orion-sql-db/manual_migration_orion_dev_arc_roundup_v1.sql`. Merging does not apply the grant.
 

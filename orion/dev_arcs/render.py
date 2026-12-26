@@ -51,7 +51,12 @@ def _pr_line(pr: dict[str, Any]) -> str:
 def _session_line(sess: dict[str, Any]) -> str:
     title = sess.get("title") or sess.get("id") or ""
     source = sess.get("source") or ""
-    running = "running" if sess.get("running") else "ended"
+    if sess.get("running_unknown"):
+        running = "unknown"
+    elif sess.get("running"):
+        running = "running"
+    else:
+        running = "ended"
     bits = [str(title), str(source), running]
     if sess.get("headless"):
         bits.append("headless")

@@ -238,6 +238,27 @@ def test_github_unread_payload_does_not_store_pr_shaped_status():
     assert "no PR yet" not in (page["main_arcs"][0].get("left") or [])
 
 
+def test_unknown_live_state_is_kept_and_is_not_session_running():
+    page = build_payload(
+        day="2026-12-25",
+        prs=[{
+            "number": 2, "title": "open mem", "state": "open", "draft": False,
+            "merged_at": None, "updated_at": "2026-12-25T12:00:00Z", "files": [SPEC_A],
+        }],
+        sessions=[{
+            "id": "s-unknown", "title": "cursor chat", "source": "cursor", "headless": False,
+            "running": False, "running_unknown": True, "worktree": "/wt/x", "branch": "feat/x",
+            "specs": [SPEC_A], "prs": [2], "last_at": "2026-12-25T14:00:00Z",
+        }],
+        sources={"github": {"status": "ok"}, "universe": {"status": "ok"}},
+    )
+    sess = page["arcs"][0]["sessions"][0]
+    assert sess["running"] is False
+    assert sess["running_unknown"] is True
+    assert page["arcs"][0]["session_running"] is False
+    assert "session running" not in str(page["arcs"][0]["left"])
+
+
 def test_universe_unread_payload_does_not_store_session_running_false():
     page = build_payload(
         day="2026-12-25",

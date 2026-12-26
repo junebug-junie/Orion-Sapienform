@@ -94,6 +94,8 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
     for sess in sessions:
         slim = {k: sess.get(k) for k in
                 ("id", "title", "source", "headless", "running", "worktree", "branch", "prs", "last_at")}
+        if sess.get("running_unknown"):
+            slim["running_unknown"] = True
         specs = spec_paths_of(list(sess.get("specs") or []))
         linked = [n for n in (sess.get("prs") or []) if isinstance(n, int)]
         joined: list[str] = []

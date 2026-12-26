@@ -87,7 +87,7 @@ def test_a_light_without_an_id_says_so_and_offers_near_ones(client, monkeypatch)
 
 
 def test_an_id_with_no_path_is_a_different_reason_and_an_unknown_id_is_404(client, monkeypatch):
-    monkeypatch.setattr(mr, "_rows", lambda sql, params: [] if "bus_tract" in sql else [dict(_row("gpu_wait", "c"), event_id="e")])
+    monkeypatch.setattr(mr, "_rows", lambda sql, params: [dict(_row("gpu_wait", "c"), event_id="e")] if "FROM temporal_self_event" in sql else [])
     got = client.get("/api/mind-view/replay/c").json()
     assert got["why_no_path"].startswith("no stored path") and got["beats"] == []
     monkeypatch.setattr(mr, "_rows", lambda sql, params: [])
@@ -263,6 +263,8 @@ def _exchange_db(n, with_path):
     def rows(sql, params, *_a):
         if "AS corr" in sql:
             return [{"corr": str(i), "last": NOW - i} for i in range(n)][:params["cap"]]
+        if "AS run" in sql:
+            return []
         if "FROM bus_tract" in sql:
             return [{"correlation_id": c, "steps": 3, "cut": False, "began": 1, "ended": 2} for c in params["ids"] if with_path(int(c))]
         return [_row("gpu_wait", c, occurred_at=datetime.fromtimestamp(NOW - int(c), tz=timezone.utc)) for c in params["ids"]]

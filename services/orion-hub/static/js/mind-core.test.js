@@ -6,6 +6,9 @@ const core = require('./mind-core.js');
 test('a busy feed does not hide a silent one', () => {
   assert.deepEqual(core.tally([{ status: 'running' }, { status: 'writer_not_seen' }, { status: 'running' }]), [['running', 2], ['writer_not_seen', 1]]);
 });
+test('live waits for a chat turn whose run is not stored yet', () => {
+  assert.deepEqual([{ steps: 3, settled: false }, { steps: 174, settled: true }, { steps: null, settled: true }].map(core.canPlay), [false, true, false]);
+});
 test('a box label drops rare kinds only when others speak, and never a silent one', () => {
   const f = (...s) => s.map((status) => ({ status }));
   assert.deepEqual(core.boxTally(f('running', 'rare', 'quiet', 'retired')), [['running', 1], ['quiet', 1]]);

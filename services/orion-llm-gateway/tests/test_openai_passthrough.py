@@ -99,14 +99,16 @@ class TestOpenAIPassthroughHTTP:
         assert configured_routes.calls[0]["holder"] == "http:openai/ai-town"
 
     def test_caller_header_that_matches_a_bus_holder_is_refused(
-        self, client: TestClient, configured_routes: Any
+        self, client: TestClient, configured_routes: Any, caplog: pytest.LogCaptureFixture
     ) -> None:
         response = client.post(
             "/v1/chat/completions",
-            headers={"X-Orion-Caller": "Orion-Mind"},
+            headers={"X-Orion-Caller": "Orion-Mind", "X-Orion-Correlation-Id": "turn-7"},
             json={"model": "quick", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4},
         )
         assert response.status_code == 400
+        assert ("passthrough_caller_refused door=http:openai caller=Orion-Mind route=quick corr=turn-7"
+                in caplog.text)
         assert configured_routes.calls == []
 
     def test_explicit_thinking_on_survives_fast_http_default(

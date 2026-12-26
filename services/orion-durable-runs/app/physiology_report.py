@@ -1356,10 +1356,12 @@ def fold_holder(holder: Optional[str], workflow: Optional[str] = None) -> str:
 
 #: Plain words for the gateway HTTP holders (same map as orion/physiology/heat_archaeology.py
 #: HOLDER_LABELS; orion-llm-gateway pool_placement.py names them). Exact keys only.
-#: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc.
+#: Keep the bare door label for unnamed calls. FCC chat sends X-Orion-Caller: fcc. Its words carry the
+#: name, so its row reads apart from the unnamed row and a borrowed ``fcc`` can be seen.
+#: Any other named caller misses this map on purpose and prints as its raw holder, one row per spelling.
 HOLDER_WORDS = {
     "http:anthropic": "harness turns",
-    "http:anthropic/fcc": "harness turns",
+    "http:anthropic/fcc": "harness turns (fcc)",
     "http:openai": "AI Town",
 }
 

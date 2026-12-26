@@ -321,14 +321,18 @@ class TestAnthropicPassthroughHTTP:
 
     @patch("app.passthrough_proxy.httpx.AsyncClient")
     def test_caller_header_that_matches_a_bus_holder_is_refused(
-        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         response = client.post(
             "/v1/messages",
-            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "cortex-exec"},
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "cortex-exec",
+                     "X-Orion-Correlation-Id": "turn-8"},
             json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
         )
         assert response.status_code == 400
+        assert ("passthrough_caller_refused door=http:anthropic caller=cortex-exec route=agent corr=turn-8"
+                in caplog.text)
         mock_client_cls.assert_not_called()
         assert configured_routes.calls == []
 

@@ -25,11 +25,22 @@ def routes(monkeypatch):
 @pytest.mark.parametrize("name", [
     "orion-mind", "cortex-exec", "vision-council", "Orion-Mind",
     "orion-topic-foundry", "orion-recall", "dream",
+    # The other spelling, and a dotted part of an organ (both live pool holders).
+    "mind", "orion-notify", "orion-hub.retro_commentary", "orion-hub.retro_watch", "orion-fcc", "LLMGateway",
 ])
 def test_holder_for_refuses_a_bus_holder_name(routes, name):
     req = _Req({passthrough_proxy.CALLER_HEADER: name})
     with pytest.raises(passthrough_proxy.CallerNameCollision):
         passthrough_proxy.holder_for(req, "quick", "http:openai")
+
+
+@pytest.mark.parametrize("name", [
+    "expecting-replay", "self-predicts-choices", "judge-lane-compare", "understanding-with-self",
+    "understanding-bench", "effort-probe", "claude-live-check", "my-script.v2", "ai-town",
+])
+def test_live_caller_names_stay_free(routes, name):
+    req = _Req({passthrough_proxy.CALLER_HEADER: name})
+    assert passthrough_proxy.holder_for(req, "quick", "http:openai") == f"http:openai/{name}"
 
 
 def test_holder_for_keeps_a_free_name(routes):

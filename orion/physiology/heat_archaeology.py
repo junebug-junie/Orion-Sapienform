@@ -104,7 +104,8 @@ CAVEATS = (
 )
 
 # Exact keys. Keep the bare door label for unnamed calls. FCC chat now sends
-# X-Orion-Caller: fcc, so http:anthropic/fcc is the same harness group.
+# X-Orion-Caller: fcc, so http:anthropic/fcc is the same harness group. Any other named caller
+# (http:openai/expecting-replay) misses this map on purpose and is its own group, one per spelling.
 HOLDER_LABELS = {
     "http:anthropic": "harness",
     "http:anthropic/fcc": "harness",

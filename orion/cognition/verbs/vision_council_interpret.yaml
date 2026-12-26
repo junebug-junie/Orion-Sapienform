@@ -2,9 +2,10 @@ name: vision_council_interpret
 label: Vision council interpret
 description: >
   One JSON completion for vision-council scene interpretation. The caller sends its
-  own system and user messages (options.caller_messages_verbatim) and names the lane
-  (metacog_perception). No recall, no identity injection. Pool shed is still the
-  caller's job: a refused gateway block comes back on the step result.
+  own system and user messages (options.caller_messages_verbatim), the route
+  (metacog_perception), and llm_lane chat, which makes the gateway keep that route.
+  No recall, no identity injection. Pool shed is still the caller's job: a refused
+  gateway block comes back on the step result.
 
 category: ExecutiveControl
 priority: low

@@ -27,7 +27,10 @@ from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 VERB = "vision_council_interpret"
 FIXTURE = Path(__file__).resolve().parents[3] / "orion/cognition/tests/fixtures/vision_council_cortex_replies.json"
 MODEL = "/models/gguf/served-model.gguf"
-COUNCIL_BUDGET_SEC = 90.0  # COUNCIL_LLM_TIMEOUT_SEC
+# What the council sends. Its own test (services/orion-vision-council/tests/test_llm_cortex_request.py)
+# fails when it sends anything else, so this file is written by hand, not by the update run.
+REQUEST_OPTIONS = json.loads(FIXTURE.with_name("vision_council_cortex_request_options.json").read_text())
+COUNCIL_BUDGET_SEC = REQUEST_OPTIONS["gateway_read_timeout_sec"]
 
 
 def _completion(text: str, finish_reason: str) -> dict:
@@ -51,14 +54,7 @@ GATEWAY = {
 
 def _reply(case: str) -> tuple[dict, dict]:
     messages = [{"role": "system", "content": "SYSTEM"}, {"role": "user", "content": "PROMPT"}]
-    options = {
-        "caller_messages_verbatim": True,
-        "llm_route": "metacog_perception",
-        "execution_lane": "background",
-        "return_json": True,
-        "max_tokens": 2048,
-        "gateway_read_timeout_sec": COUNCIL_BUDGET_SEC,
-    }
+    options = dict(REQUEST_OPTIONS)
     extra = {"mode": "brain", "options": options, "messages": messages, "recall": {"enabled": False}}
     answer = GATEWAY[case]
     chat = (
@@ -113,6 +109,10 @@ def test_the_stored_reply_is_what_exec_returns(case: str) -> None:
 def test_the_call_keeps_its_route_and_exec_outlives_the_gateway_budget() -> None:
     _, sent = _reply("served")
     assert sent["req"].route == "metacog_perception"
+    # Read by services/orion-llm-gateway/tests/test_lane_priority_ceiling.py: the gateway can still
+    # move a call off the route exec named, by lane.
+    assert sent["req"].options["llm_lane"] == "chat"
+    assert sent["req"].options["allow_chat_fallback"] is False
     assert sent["req"].options["gateway_read_timeout_sec"] == COUNCIL_BUDGET_SEC
     assert sent["timeout_sec"] > COUNCIL_BUDGET_SEC
 

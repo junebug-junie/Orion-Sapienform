@@ -555,7 +555,12 @@ class CouncilService:
         options.update(
             {
                 "llm_route": settings.COUNCIL_LLM_ROUTE,
-                "execution_lane": "background",
+                "execution_lane": "background",  # which exec container runs it
+                # Named, because exec would derive "background", and the gateway sends every
+                # call on that lane to metacog_background, which the heat reflex sheds. The
+                # chat lane keeps the caller's own route; it does not mean the chat GPU.
+                "llm_lane": "chat",
+                "allow_chat_fallback": False,
                 "caller_messages_verbatim": True,
                 "skip_brain_reply_context": True,
                 "skip_unified_beliefs": True,

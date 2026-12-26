@@ -45,7 +45,7 @@ on:
       - "services/orion-cortex-exec/app/llm_lane.py"
       - "orion/cognition/cortex_payload_extract.py"
       - "orion/cognition/verbs/vision_council_interpret.yaml"
-      - "orion/cognition/tests/fixtures/vision_council_cortex_replies.json"
+      - "orion/cognition/tests/fixtures/vision_council_cortex_*.json"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
   push:
     branches: [main]
@@ -87,7 +87,7 @@ on:
       - "services/orion-cortex-exec/app/llm_lane.py"
       - "orion/cognition/cortex_payload_extract.py"
       - "orion/cognition/verbs/vision_council_interpret.yaml"
-      - "orion/cognition/tests/fixtures/vision_council_cortex_replies.json"
+      - "orion/cognition/tests/fixtures/vision_council_cortex_*.json"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
 
 permissions:

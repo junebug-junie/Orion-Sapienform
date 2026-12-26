@@ -21,7 +21,8 @@ SERVICE = Path(__file__).resolve().parents[1]
 REPO = SERVICE.parents[1]
 # What cortex-exec really returns. services/orion-cortex-exec/tests/test_vision_council_reply_contract.py
 # runs the real plan and fails when these stop matching.
-REPLIES = json.loads((REPO / "orion/cognition/tests/fixtures/vision_council_cortex_replies.json").read_text())
+FIXTURES = REPO / "orion/cognition/tests/fixtures"
+REPLIES = json.loads((FIXTURES / "vision_council_cortex_replies.json").read_text())
 
 
 def _src():
@@ -90,6 +91,16 @@ async def test_main_interpretation_sends_a_verbatim_cortex_verb():
     assert messages[0]["role"] == "system"
     assert messages[1] == {"role": "user", "content": "PROMPT"}
     assert svc._rpc_bus.timeout_sec == 100.0
+
+
+@pytest.mark.asyncio
+async def test_the_options_are_the_ones_exec_and_the_gateway_are_tested_with():
+    svc = CouncilService()
+    svc._rpc_bus = FakeRpcBus(REPLIES["served"])
+    await svc._call_llm_raw("PROMPT", _src())
+    options = dict(svc._rpc_bus.envelope.payload["options"])
+    assert options.pop("structured_output_schema")
+    assert options == json.loads((FIXTURES / "vision_council_cortex_request_options.json").read_text())
 
 
 @pytest.mark.asyncio

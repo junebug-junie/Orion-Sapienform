@@ -43,7 +43,7 @@ def test_the_image_gets_every_file_the_map_reads():
 def test_the_page_gets_boxes_and_words_from_the_file(client):
     got = client.get("/api/mind-view/map").json()
     parts = {p["id"]: p for p in got["parts"]}
-    assert len(parts) == 19 and [s["id"] for s in parts["turn"]["steps"]] == [f"t{i}" for i in range(1, 11)]
+    assert len(parts) == 20 and [s["id"] for s in parts["turn"]["steps"]] == [f"t{i}" for i in range(1, 11)]
     assert "proposal" not in parts["expecting"] and "expectation_result" in {f["key"] for f in parts["expecting"]["feeds"]}
     assert {"from": "prime", "to": "t3", "what": "a head start", "state": "not_built", "built": False, "proof": None} in got["joins"]
     assert all(bool(j["proof"]) is j["built"] for j in got["joins"])

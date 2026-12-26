@@ -130,6 +130,8 @@ def test_the_flip_needs_live_written_verdicts_not_only_re_graded_history():
 
 
 def test_the_flip_preview_prints_the_failed_line_with_and_without_the_shadow_clause():
-    today, after = flip_label_preview("world:chat", 32, 1)
-    assert today == after[:-1] + "; shadow grade, my attention does not use it yet)"
-    assert after == "I wanted world:chat for 32 min; 1 act(s) served it, 0 landed: failed (none of my acts landed)"
+    in_shadow, no_cut, cut = flip_label_preview("world:chat", 32, 1)
+    head = "I wanted world:chat for 32 min; 1 act(s) served it, 0 landed: failed (none of my acts landed; "
+    assert in_shadow == head + "shadow grade, my attention does not use it yet)"
+    assert no_cut == head + "no attention cut was set as of this verdict)"
+    assert cut == head + "a 20% attention cut was set as of this verdict, and it fades)"

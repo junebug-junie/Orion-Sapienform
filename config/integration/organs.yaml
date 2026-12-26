@@ -370,12 +370,16 @@ organs:
     # Pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose, from inside any turn, with
     # `dig pursue`. orion-durable-runs keeps it (app/pursuit_store.py). Each open, pick-up, choice of what is next, and stop by Prime is
     # one act (orion/pursuit/acts.py) that closes at once. A stop by Juniper is hers, so it is no act of Orion's.
+    # The next turn (workflow pursuit.turn, app/pursuit_turns.py) starts by itself when a choice Orion stored is due. It has the usual run act,
+    # durable.pursuit, and reads the now as this organ (app/pursuit_now.py). A turn from a marked trail has the label pursuit-marked.
     # Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see what Orion has under way.
-    acts: [orion.pursuit]
+    acts: [orion.pursuit, durable.pursuit]
+    families: [durable.pursuit]
+    workflows: [pursuit.turn]
+    stance_workflows: [pursuit, pursuit-marked]
     # One pursuit_moment per moment. No magnitude: salience NULL, and nothing may rank how a pursuit goes.
     temporal_sources: [pursuit_moment]
-    reads_now: null
-    exempt_read: "Until part 2 of the build (the next turn, workflow pursuit.turn) no run belongs to this organ: every choice is made inside another organ's turn, and that turn reads the now as its own organ. So a read here would have no reader and its cite would be fake. Part 2 starts turns that read the now as organ pursuit and record what they used, and it must replace this line with reads_now."
+    reads_now: services/orion-durable-runs/app/pursuit_now.py
   rhythm:
     exempt_acts: "only measures how often things happen"
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
@@ -475,6 +479,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  durable.pursuit: {until: 2027-01-31, why: "the next turn of a pursuit, which starts by itself when a choice Orion stored is due (new 2026-12-26). They can use it once part 2 is deployed, and need not. On the date: if orion_pursuit_turn has a row with began_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no turn began, move the date (0 rows, 2026-12-26)"}
   orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}

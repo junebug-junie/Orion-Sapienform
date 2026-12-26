@@ -2,7 +2,7 @@
 
 * ``one``: one pursuit, one pass. Due and inside the budget: claim the turn, then submit its run. Else write what holds it.
 * ``begin``: called when the turn has its GPU seat, before the harness runs. It takes the pursuit for that turn and gives the prompt its trail.
-* ``PursuitTurnRunner``: the harness step of the workflow pursuit.turn. It calls ``begin``, then runs the turn.
+* ``PursuitTurnRunner``: the harness step of the workflow pursuit.turn. It calls ``begin``, shows Orion their now, then runs the turn.
 
 Only a stored choice starts a turn. A turn that ends with none leaves the pursuit paused. Every write is made under the lock of
 app/pursuit_store.py, and submits and cancels are sent after the commit. A crash between the two is mended by the next pass: the claim holds
@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable, Literal, Optional
 from zoneinfo import ZoneInfo
 
 from app.harness_step import TURN_NOT_RUN_ERRORS, HarnessTurnRefused
+from app.pursuit_now import PursuitNow, render
 from app.pursuit_store import LOCK_SQL, Pursuits, _insert, _rows
 from app.want_life import JUNIPER_CHAT_SQL
 from orion.pursuit.turn_prompt import fill, turn_prompt
@@ -334,8 +335,9 @@ class PursuitTurns:
 class PursuitTurnRunner:
     """``RunTurn`` for pursuit.turn. ``turns`` is None until the service has started: the attempt fails, and is tried again."""
 
-    def __init__(self, turns: Callable[[], Optional[PursuitTurns]], run_turn: Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]]) -> None:
-        self.turns, self.run_turn = turns, run_turn
+    def __init__(self, turns: Callable[[], Optional[PursuitTurns]], run_turn: Callable[[CuriosityTurnRequestV1], Awaitable[CuriosityTurnResultV1]],
+                 now: PursuitNow) -> None:
+        self.turns, self.run_turn, self.now = turns, run_turn, now
 
     async def __call__(self, request: CuriosityTurnRequestV1) -> CuriosityTurnResultV1:
         if (turns := self.turns()) is None:
@@ -347,7 +349,11 @@ class PursuitTurnRunner:
             return CuriosityTurnResultV1(run_id=request.run_id, correlation_id=request.correlation_id, ok=True,
                                          text=f"(Written by code: {begun.why}, so it was not run again.)")
         tag = PURSUIT_TURN_MARKED_TAG if begun.marked else PURSUIT_TURN_TAG
-        result = await self.run_turn(request.model_copy(update={"prompt": fill(request.prompt, begun.text), "source_tag": f"{tag}:{begun.pursuit_id}"}))
+        now = await self.now.read(request.run_id)
+        text = "\n\n".join(part for part in (begun.text, render(now)) if part)
+        result = await self.run_turn(request.model_copy(update={"prompt": fill(request.prompt, text), "source_tag": f"{tag}:{begun.pursuit_id}"}))
+        if now is not None and result.ok and result.text:
+            await self.now.close(request.run_id, now, result.text)
         if not result.ok and result.error in TURN_NOT_RUN_ERRORS:
             await turns.desk.turn_ended(PursuitTurnEndV1(turn_id=request.correlation_id, ran=False, note="the turn never reached Hub"))
         return result

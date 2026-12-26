@@ -230,12 +230,19 @@ def request(run, turn, prompt=PURSUIT_TRAIL_PLACEHOLDER):
     return CuriosityTurnRequestV1(run_id=run, correlation_id=turn, prompt=prompt, timeout_sec=600, source_tag="pursuit:x")
 
 
-def runner(w, got=None, **result):
+class NoNow:
+    """No now to show. A test never asks the real one: its port is the live service's on this host."""
+
+    async def read(self, run_id):
+        return None
+
+
+def runner(w, got=None, now=None, **result):
     async def turn(req):
         if got is not None:
             got.append(req)
         return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, **{"ok": True, "text": "done", **result})
-    return PursuitTurnRunner(lambda: w.turns, turn)
+    return PursuitTurnRunner(lambda: w.turns, turn, now or NoNow())
 
 
 @db

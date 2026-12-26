@@ -171,6 +171,20 @@ clocks:
       Census outreach decision, configured 10 s. decided_at defaults to now()
       on insert. A spoken outreach is a chat_turn, not this row.
 
+  orion-durable-runs.pursuit_turns:
+    organ: pursuit
+    band: 0
+    configured_sec: 15
+    configured_from: const:TICK_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Looks for a choice Orion stored in a pursuit that is due, every 15 s
+      (services/orion-durable-runs/app/pursuit_turns.py TICK_SEC). A pass that
+      finds nothing due writes no row, so orion_pursuit_turn holds the turns and
+      not the passes. Measure table UNVERIFIED.
+
   orion-mind.prime_tick:
     organ: prime
     band: 0

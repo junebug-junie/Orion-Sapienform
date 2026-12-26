@@ -232,6 +232,7 @@ WHO_WORDS: dict[str, str] = {
     "letter": "day letter",
     "intention": "carry turn for something I took on",
     "play": "game sitting",
+    "pursuit": "turn of something I pursue",
 }
 
 # A promise concern's ``text`` opens with this, then the turn's ``WHO_WORDS`` and " (" (``fold_turn_signals``).

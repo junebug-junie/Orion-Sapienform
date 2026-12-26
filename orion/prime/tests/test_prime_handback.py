@@ -412,6 +412,18 @@ def test_a_carry_turn_settles_its_concern_but_its_own_promises_open_no_concern()
     assert turns.turn_concerns_opened_at == [] and turns.no_bet_concern_ids == []
 
 
+def test_a_turn_of_a_pursuit_is_heard_and_its_promise_opens_no_concern_and_its_trail_settles_none():
+    """docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime: the work would go on outside the pursuit's own limits."""
+    held = "d8db9d7b1bba4cf7"
+    state, turns, [turn] = _fold(
+        PrimeStateV1(concerns=[_concern(held, event_ref="turn:a1")]), hb.PrimeTurnsStateV1(),
+        _ingress("s1", "orion_pursuit", f"This turn started by itself.\n> I said so in prime_concern:{held}"),
+        _finalize("s1", "I read the pond log. I'll look at the pump next.", promises=[{"offer": False, "quote": "I'll look at the pump next"}]))
+    assert turn.who == "pursuit" and turn.promise_refs and turn.opened_concern_id is None and "belongs to that pursuit" in turn.thread_refused
+    assert turn.settled_concern_ids == [] and [(c.concern_id, c.graded) for c in state.concerns] == [(held, None)] and not state.waiting
+    assert turns.turn_concerns_opened_at == []
+
+
 def test_a_carry_turn_settles_only_the_concern_its_prompt_starts_with():
     """A carry prompt starts with the concern it carries; another held concern's ref quoted further down (in the
     originating exchange) is a quote and settles nothing (#3644 review)."""

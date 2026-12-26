@@ -281,6 +281,7 @@ def _role_dsn(uri: str) -> str:
 
 
 from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
+from app.pursuit_now import PursuitNow
 from app.pursuit_turns import PursuitTurnRunner
 
 # release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
@@ -379,7 +380,7 @@ class AdmissionRuntime:
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),
             # The next turn of a pursuit (app/pursuit_turns.py). main.py sets pursuit_turns once the database pool is up.
             PURSUIT_TURN_WORKFLOW: build_pursuit_turn_graph(
-                PursuitTurnRunner(lambda: self.pursuit_turns, lambda request: runner._run_turn(request)), admission_deps, runner._checkpointer),
+                PursuitTurnRunner(lambda: self.pursuit_turns, lambda request: runner._run_turn(request), PursuitNow()), admission_deps, runner._checkpointer),
             # Session threads: Orion's hourly round-up turn (orion/schemas/session_roundup_run.py).
             SESSION_ROUNDUP_WORKFLOW: build_session_roundup_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer),

@@ -122,7 +122,7 @@ Rules:
 3. The stored current file `<slug>.md` is at most 8,000 bytes, metadata line included. A longer write is refused. The refusal names the cap.
 4. At most 200 pages. A write that would make page 201 is refused. Names that start with `.` are not pages.
 5. A page may contain `[[slug]]` links. The slug in a link uses the same pattern. A link to a missing slug is kept. Opening the page lists those missing slugs as missing. Swing 1 does not birth a page from a missing link.
-6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug and title.
+6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug, title, and open count.
 7. Writes take an exclusive lock on `wiki/.lock`.
 8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the title and the body before the write. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are slugs, not prose, and are not run through that matcher. If the denylist later grows, old version files stay. The next write of that page is refused until the new text is clean. Mesh-edge still loads the old versions.
 9. A title or body that is empty or only whitespace is refused.

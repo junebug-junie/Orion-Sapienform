@@ -116,6 +116,16 @@ A read-only subagent reviewed the first commit against the code. All nine materi
   - Fix: swing 5 loads every concept-page version into the guard.
   - Evidence: `orion/memory/mesh_edge.py` lines 67–70.
 
+## Orion's review, round 1
+
+- Juniper-spoke is now a live expression: `source='hub_orion'`, a non-empty prompt, and a `cockpit_turn_sighting` join. `turn_origin` and `user_id` are unused because they are NULL.
+- Archive survival now counts any Orion-turn open, so a page used in an unprompted turn does not archive. Graduation still needs Juniper-spoke opens.
+- Wiki mesh-edge uses verbatim and near-match. The block names `wiki` and the slug.
+- An unreadable wiki folder reuses the mesh-edge hold and names that cause.
+- Swing 1's record is `.opens.jsonl`. `wiki` prints open counts. No journal or bus line.
+- Personal-terms refusal names the line, not the hashed term. The list has 11 hashes.
+- A long `wiki` list writes the full result under `dig/`, which is backed up.
+
 ## Restart required
 
 ```text

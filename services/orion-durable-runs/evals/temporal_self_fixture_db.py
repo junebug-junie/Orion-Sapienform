@@ -126,8 +126,8 @@ def load_jsonl(path: Path) -> dict[str, list[dict]]:
 
 def statements(sql: str) -> list[str]:
     """Split a migration the way psql runs it: one statement at a time (so CREATE INDEX
-    CONCURRENTLY after COMMIT runs outside a transaction). Our migrations hold no ';' in strings."""
-    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    CONCURRENTLY after COMMIT runs outside a transaction). Our migrations hold no ';' and no ' --' in strings."""
+    body = "\n".join(line.split(" --")[0] for line in sql.splitlines() if not line.lstrip().startswith("--"))
     return [s.strip() for s in body.split(";") if s.strip()]
 
 

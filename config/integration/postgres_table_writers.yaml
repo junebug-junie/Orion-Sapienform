@@ -573,6 +573,12 @@ services:
     - name: public.integration_measure
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/integration_measure_store.py
+    # UPDATE only sets quiet_at, once: when a need that reached for a want is first read as no longer risen.
+    - name: public.orion_need_reach
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [quiet_at]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
     - name: public.orion_want_offer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py
@@ -580,6 +586,23 @@ services:
     - name: public.orion_want_touch
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
+    # Pursuits: only orion_pursuit and the mark on a trail read are ever updated. Moments and steps are insert-only.
+    - name: public.orion_pursuit
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_moment
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_step
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_pursuit_trail_read
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-durable-runs/app/pursuit_store.py
       primary_basis: migration REQUIRED-BY
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
@@ -1133,6 +1156,10 @@ services:
     - public.orion_energy_hourly
     - public.orion_host_reach_census
     - public.orion_metacog
+    - public.orion_need_reach
+    - public.orion_pursuit
+    - public.orion_pursuit_moment
+    - public.orion_pursuit_step
     - public.orion_turn_step
     - public.orion_want_event
     - public.orion_want_offer
@@ -1384,6 +1411,9 @@ services:
     - name: public.orion_day_correction
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/orion_day/corrections.py
+    - name: public.orion_dev_arc_roundup
+      privileges: [INSERT, UPDATE, SELECT, DELETE]
+      ref: services/orion-hub/scripts/arcs_roundup_loop.py
     - name: public.orion_letter_input
       privileges: [INSERT, SELECT]
       ref: services/orion-hub/scripts/intention_order.py
@@ -1424,6 +1454,9 @@ services:
     - name: public.orion_session_turn
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/session_roundup_loop.py
+    - name: public.orion_review_keepup_switch
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/review_keepup_routes.py
     - name: public.person
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py

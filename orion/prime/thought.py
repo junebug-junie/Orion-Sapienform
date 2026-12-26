@@ -75,7 +75,7 @@ from orion.prime.state import (
     new_id,
     track_record,
 )
-from orion.prime.wants import want_id_of, want_prompt
+from orion.prime.wants import is_need_offer, need_of, need_prompt, want_id_of, want_prompt
 from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
@@ -492,7 +492,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
                   stretch: bool = False, processes: bool = False, accept_threads: bool = False,
                   to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
-                  work_moves: Sequence[str] = (), wants: bool = False, act_track: bool = False) -> str:
+                  work_moves: Sequence[str] = (), wants: bool = False,
+                  open_need: bool = False, need_wants: bool = False, act_track: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -506,6 +507,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper.
     ``run_now``: Hub said a curiosity run can be asked for now (orion/prime/run_now.py).
     ``wants``: a want Orion holds is in the frame (``shows_want``); says how to decide on one (orion/prime/wants.py; needs ``take_on``).
+    ``open_need``, ``need_wants``: an open need, or a want that a need brought, is in the frame (``shows_needs``; needs ``take_on``).
     ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time.
     ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``).
     ``act_track``: HOW MY ACTS HAVE GONE is in the frame (ACT_CONSEQUENCE_READERS_LIVE); Prime may cite those ids."""
@@ -551,6 +553,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += decide.TAKE_ON_PROMPT if decide_in else TAKE_ON_PROMPT
     if take_on and wants:
         base += want_prompt(tells_juniper=to_juniper)
+    if take_on:
+        base += need_prompt(brings_want=wants and need_wants, open_need=open_need, tells_juniper=to_juniper)
     if to_juniper:
         base += TELL_JUNIPER_PROMPT
     if run_now:
@@ -801,6 +805,16 @@ def shows_want(state: PrimeStateV1, inputs: FrameInputs) -> bool:
     return any(want_id_of(r) is not None for r in refs)
 
 
+def shows_needs(state: PrimeStateV1, inputs: FrameInputs) -> dict[str, bool]:
+    """``system_prompt``'s two words about needs that reach for a want (orion/prime/wants.py): is an open one in this frame, as a concern or
+    as an event, and has one brought a want (or did a silence bring one that is a concern now)."""
+    listed = ((inputs.events or {}).get("wants") or []) if inputs.event_mode else []
+    refs = [c.event_ref for c in state.concerns] + [str(w.get("event_ref")) for w in listed]
+    return {"open_need": any(need_of(r) is not None for r in refs),
+            "need_wants": (any(is_need_offer(w) and want_id_of(w.get("event_ref")) is not None for w in listed)
+                           or any(want_id_of(c.event_ref) is not None and c.event_ref in state.needs.silence_offers for c in state.concerns))}
+
+
 def _event_lines(inputs: FrameInputs) -> list[str]:
     if inputs.events is None:
         return [f"(unavailable: {inputs.events_error or 'not read'})"]
@@ -921,8 +935,7 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
     dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
         # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
-        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording
-        # stays true for organ-cap-only drops after the served cap moves.
+        # is gone since 2026-12-22, so the default is only a fallback.
         served = int(_num((inputs.orion_now or {}).get("max_items")))
         effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)
         lines.append(f"({dropped} more were recorded and not shown: at most 2 per organ, {effective_cap} in all)")

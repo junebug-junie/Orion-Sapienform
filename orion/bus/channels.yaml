@@ -2656,7 +2656,7 @@ channels:
     # 2026-12-01 (act consequence bets Patch 2, #3953): optional failure_discount (0..0.8), stamped only when a
     # target's goal episodes keep failing (orion/attention/field_attention/goal_verdict.py); the key is omitted
     # when there is none. Consumer-first: the readers below must run the new schema before the producer deploys
-    # (extra="forbid"). goal_context ignores it while GOAL_FAILURE_DISCOUNT_SHADOW is on. priority is unchanged.
+    # (extra="forbid"). goal_context applies it now that GOAL_FAILURE_DISCOUNT_SHADOW is off. priority is unchanged.
     # Optional failure_discount_held_s: set only when the discount is a held value (the store read is failing).
     producer_services: ["orion-attention-runtime"]
     # orion-spark-concept-induction and orion-world-pulse added 2026-07-30 (SSP §6

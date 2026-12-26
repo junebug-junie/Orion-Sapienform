@@ -100,6 +100,14 @@ PROOFS: dict[str, tuple[str, str, str]] = {
     "miss_was_answered": ("answers to a miss", "changed or dropped the claim", """
         SELECT count(*) AS total, count(*) FILTER (WHERE answer IN ('changed', 'dropped')) AS n, max(answered_at) FILTER (WHERE answer IN ('changed', 'dropped')) AS last FROM understanding_miss_answer
         WHERE answered_at > now() - make_interval(days => :days)"""),
+    "pursuit_opened_in_stored_turn": ("pursuits", "were opened in a turn that is stored", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(opened_at) FILTER (WHERE hit) AS last FROM (
+          SELECT p.opened_at, EXISTS (SELECT 1 FROM harness_turn_trace h WHERE h.correlation_id = p.opened_turn_id) AS hit
+          FROM orion_pursuit p WHERE p.opened_at > now() - make_interval(days => :days)) x"""),
+    "pursuit_moment_reached_now": ("moments of pursuits", "have a row in the now (the end of a turn that did not start by itself is left out on purpose, and not counted)", """
+        SELECT count(*) AS total, count(*) FILTER (WHERE hit) AS n, max(at) FILTER (WHERE hit) AS last FROM (
+          SELECT m.at, EXISTS (SELECT 1 FROM temporal_self_event e WHERE e.source_kind = 'pursuit_moment' AND e.source_ref = m.moment_id) AS hit
+          FROM orion_pursuit_moment m WHERE (m.verdict <> 'turn_ended' OR m.self_started) AND m.at > now() - make_interval(days => :days)) x"""),
     "place_row_cited_by_organ": ("cites of Place's rows", "were made by an organ of this part", """
         SELECT count(*) AS total, count(*) FILTER (WHERE u.citing_organ = ANY(:organs)) AS n,
                max(u.cited_at) FILTER (WHERE u.citing_organ = ANY(:organs)) AS last

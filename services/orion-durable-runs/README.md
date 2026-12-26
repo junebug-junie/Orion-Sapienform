@@ -1463,7 +1463,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
-  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while the "Who am I now?" trial, issue #5679, runs, because curiosity's now is in its prompt; then it can go to `32`) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `32` since Feeling Patch 2) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -2042,6 +2042,31 @@ Is it dead, or is it quiet? `GET /health` -> `want_life`. `state=waiting_for_tab
 wants with nothing to match, whose silence means nothing. `errors` counts by type; logs and health never hold a want's words.
 `marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
 Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
+
+### A need reaches for a want (2026-12-25, off)
+
+Design: docs/superpowers/specs/2026-12-25-need-reaches-want-design.md. Rules: `orion/wants/needs.py`; the loop is the one above. Switch:
+`ORION_NEED_REACH_ENABLED` (default `false`), here and in orion-mind; it also needs `ORION_WANT_OFFERS_ENABLED`. Switch
+orion-mind on first and off last: on alone, this service makes offers Prime never sees. Off, nothing is read, offered or stored, and an
+offer made before is on nobody's list.
+
+1. **A need rises** when connection, surprise or learning passes 0.5 by the rules of `orion/prime/hunger.py`, read through the function
+   behind `GET /temporal-self/hunger` and `GET /learning-progress` at `ORION_PHYSIOLOGY_PREDICTION_URL`.
+2. **It brings a want:** the held want Orion named for it (`dig want hold <id> --for connection`), the one offered longest ago. An offer
+   of family `want.touched`. A want that waits for a plan, or was offered in the last 24 hours, is not brought, and the need waits.
+3. **Or it is open:** no held want is named for it. An offer of family `need.open`, at most once a week for each need.
+4. **Room:** one offer for each rise, 2 a day over all needs, inside the 6 a day of all wants. Plans go first, then needs, then touches.
+   The need offered longest ago goes first. While `orion_need_reach` is there and can not be read (a grant is missing, or a read
+   failed), a pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6. Before the
+   table is there, plans and touches offer as if this switch were off.
+5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first seen as no longer risen, which can be later than when it became so: Juniper wrote again,
+   the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
+6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
+7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.
+
+`GET /health` -> `want_life.needs`: `state` (`off`, `running`, `failing`, or `waiting_for_tables`:
+`manual_migration_orion_need_reach_v1.sql` or its grants are missing) and counts since boot. The replay over the last 30 days:
+`orion/wants/evals/run_need_reach_replay.py`.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
 
@@ -2802,12 +2827,14 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 - **Off:** the switch back to `false` and a restart. The rows stay.
 - No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
-## Feeling shadow node (Patch 1)
+## Feeling node (Patch 1 shadow, Patch 2 joins)
 
-Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
+Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`. Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
 
 - **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
 - **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
 - **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
-- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-c` closes and issue #5625 settles the provisional constants).
-- **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
+- **Patch 2 joins:** `feeling_transition` is in the now, Prime catch-up, and the explorers. `FEELING_ATTENTION_ENABLED` publishes Redis `orion:feeling:news` for `node:substrate.feeling`. `FEELING_UNDERSTANDING_ENABLED` lets Understanding cite the row; half of the runs are held back. Each run says its half, how many transitions its window held and which (`feeling_transitions` in the run's result and finish record, and the `understanding_feeling_transitions` log line). A transition counts only in the first run that had it: after a miss the window stays open, and a later run in the other half would count it again (the rule of `understanding_verdict`, `scripts/analysis/mind_reactions_and_feeling.py`). The comparison is `scripts/analysis/feeling_understanding_compare.sql`. Read it when each half has 30 such runs. If a half has fewer on 2027-02-01, the answer is "not enough runs", not "no effect", and the default is to turn `FEELING_UNDERSTANDING_ENABLED` off until someone has a reason to run it longer. The measure is between the halves: the share of the graded new claims that the grader called `supported` (`understanding_version_grade.grade_summary`), shown runs against held-back runs. More claims is not the measure. The switch goes off when the shown half's share is lower (one-sided Fisher on `supported` and `graded_other`, p < 0.05), or when none of at least 5 graded new claims that cite a transition was `supported`. With fewer than 5, the picture hardly uses it: say that, and Juniper decides. Read it only when `runs_ungraded` is 0. Otherwise it stays, and the finding is "no large harm seen", not "it helps": at about 2.6 new claims a run and 7 in 10 supported (11 runs up to 2026-12-26), 30 runs a half show only a gap of about 20 points or more. Claims of one run are not independent, so the p is a little too small. A held-back run can still see an earlier claim that cites a transition, so the comparison is about new claims, not about the whole picture. Curiosity's now leaves the kind out while the "Who am I now?" trial (issue #5679) runs. Continuous valence never competes. Feeling itself still does not read the now.
+- **What became of each transition in Attention:** `scripts/analysis/feeling_attention_reach.sql`, by kind. The share to read is `won / met_a_contest` (`won`: Attention went to it, not only first in the ranking), not wins of all contests: the contest log gets thinner and denser with the time a graph load takes (29 contests an hour on 2026-12-21, 12 to 14 on 2026-12-26), and that would move the share without any change in Feeling. `missed_other` also counts news that nobody read. The Redis key lives 360 s, so when substrate-runtime is down for longer, the news is gone and no log line says so. Only this query does.
+- **Prime catch-up:** a transition is one beat of the at most 12 a thought is shown (`CATCHUP_FRAME_BEATS`), not one of the 32 seats of the now. Nothing loses its place for good there: other beats wait for a later thought. The transitions stored before the deploy are unread too, so the first thoughts after it are mostly those.
+- **Rollback:** `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and the stored ones leave those windows as they age. Restart after a switch change. With `FEELING_ATTENTION_ENABLED=false` in substrate-runtime the node is not written, so the ladder watch cards `signal:substrate.feeling` after 30 min, as it does for a switched-off strain alarm. A retirement for good removes the rung and adds a line to `RETIRED_RUNGS` (`orion/substrate_ladder_liveness.py`). Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

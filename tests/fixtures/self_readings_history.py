@@ -107,6 +107,8 @@ def calm_rows(now: datetime = NOW) -> list[Row]:
     rows += _series("node:substrate.harness_closure", 60, lambda k: 0.65, now=now)
     # strain news: a trigger. A 0.0 every tick, one 1.0 row per news event (budgeted, rare).
     rows += _series("node:substrate.strain", 5, lambda k: 1.0 if k in _STRAIN_EVENTS else 0.0, now=now)
+    # feeling news: same trigger shape as strain news.
+    rows += _series("node:substrate.feeling", 5, lambda k: 1.0 if k in _STRAIN_EVENTS else 0.0, now=now)
     # forecast surprise (node:prediction.*, 2026-11-11): one write per scored outcome (~5 min),
     # ~60% exact 0.0, otherwise clip(z / 3) mostly below 0.55 (live replay shape).
     rows += _series("node:prediction.room", 5, lambda k: 0.0 if k % 5 < 3 else (k * 29 % 100) / 180.0, now=now)

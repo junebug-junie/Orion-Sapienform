@@ -184,7 +184,7 @@ def test_alarm_rungs_read_the_signal_table_only():
         sql = ll.freshness_sql(rung)
         assert "substrate_node_signal_history" in sql and "prediction_error" not in sql
     alarm_rungs = {n for n, r in names.items() if r.lane_value in ALARM_NODE_IDS}
-    assert len(alarm_rungs) == len(ALARM_NODE_IDS) == 4
+    assert len(alarm_rungs) == len(ALARM_NODE_IDS) == 5
 
 
 def test_an_alarm_quiet_past_its_limit_is_red_and_a_worst_seen_gap_is_not():

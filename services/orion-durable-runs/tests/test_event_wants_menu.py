@@ -427,19 +427,47 @@ def test_every_open_offer_of_a_held_want_is_one_line_after_the_ordinary_list_and
     assert menu.wants[:9] == menu_from_rows([*others, win], labels={}, gone=set(), families=FAMS, now=NOW, limit=8).wants
 
 
-def test_the_real_market_funds_an_offer_of_a_held_want_without_a_lane():
+def test_a_need_and_the_want_it_brought_are_lines_after_the_ordinary_list_and_only_when_switched_on():
+    """Off, or before the table is there, neither is on the list, and nothing else of the read is touched."""
+    from orion.schemas.orion_want import need_reach_id
+
+    want = "want_000000000001"
+    ids = need_reach_id("connection", "chat_history_log:1", want), need_reach_id("connection", "chat_history_log:2")
+    row = {"need_ref": "r", "line": "Juniper last wrote 30 h ago", "reached_at": NOW - timedelta(hours=1), "quiet_at": None}
+    reaches = [{**row, "reach_id": ids[0], "need": "connection", "want_id": want}, {**row, "reach_id": ids[1], "need": "connection", "want_id": None}]
+    refs = f"want:{want}:wantoffer_{ids[0][10:]}", f"need:connection:{ids[1]}"
+    said = f"As of {NOW - timedelta(hours=1):%Y-%m-%d %H:%M}Z, Juniper last wrote 30 h ago"
+    decisions = [_row("s", "world_pulse_read_seed:s1", net=0.1), *(_row(f, r, family=f, net=9.0, latest=NOW + timedelta(hours=9)) for f, r in
+                                                                 zip(("want.touched", "need.open"), refs))]
+    held = [{"event_id": f"wantev_00000000000{i}", "action": a, "want_id": want, "words": "a garden", "status": "active", "about": [], "at": NOW - timedelta(days=9 - i)}
+            for i, a in enumerate(("spoke", "held"), 1)]
+    base = {LATEST_EVENT_DECISIONS_SQL: decisions, "to_regclass('orion_want_offer')": [{"present": True}], "FROM orion_want_event WHERE want_id": held}
+
+    def seen(on, there=True, rows=reaches):
+        pool = _Pool({**base, "to_regclass('orion_need_reach')": [{"present": there}], "FROM orion_need_reach WHERE": rows})
+        return {w.event_ref: w.label for w in asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=1, need_reach=on)).wants}, pool
+
+    on, _ = seen(True)
+    assert list(on)[0] == "world_pulse_read_seed:s1" and on[refs[0]] == f"a garden | for a need: connection. {said}"
+    assert on[refs[1]] == f"{said} | no want you hold is for this" and len(on) == 3
+    off, pool = seen(False)
+    assert list(off) == ["world_pulse_read_seed:s1"] == list(seen(True, there=False)[0]) and not any("need_reach" in q for q, _ in pool.seen)
+    assert list(seen(True, rows=[{**r, "quiet_at": NOW} for r in reaches])[0]) == ["world_pulse_read_seed:s1"]
+
+
+@pytest.mark.parametrize("family,ref", [("want.touched", "want:want_000000000001:wantoffer_000000000001"), ("need.open", "need:connection:needreach_000000000001")])
+def test_the_real_market_funds_an_offer_of_a_held_want_or_of_an_open_need_without_a_lane(family, ref):
     from orion.physiology.appetite import no_slot_cost
     from orion.wants import offers as wo
 
-    history = [{"family": wo.FAMILY, "intensity": wo.SALIENCE, "graded": False}] * 40  # every earlier offer had the same number
+    history = [{"family": family, "intensity": wo.SALIENCE, "graded": False}] * 40  # every earlier offer had the same number
     pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
 
     async def publish(d):
         pass
 
     m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
-    want = WantV1(want_id="w", family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2, opened_at=NOW,
-                  event_ref="want:want_000000000001:wantoffer_000000000001", salience=wo.SALIENCE, cost=no_slot_cost(),
+    want = WantV1(want_id="w", family=family, producer=wo.PRODUCER, verb="infer", tier=2, opened_at=NOW, event_ref=ref, salience=wo.SALIENCE, cost=no_slot_cost(),
                   window={"latest": NOW + wo.OFFER_LIFE})
     d = asyncio.run(m.bid(want, NOW))
     assert (d.outcome, d.reason, d.value_basis, d.lane) == ("funded", "net_positive", "event_salience", None)

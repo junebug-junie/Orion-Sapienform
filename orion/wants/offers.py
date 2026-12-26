@@ -134,22 +134,22 @@ class Offer:
                 "label": self.label, "offered_at": offered_at}
 
 
-def _clip(text: Any, limit: int) -> str:
+def clip(text: Any, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
 def offer_label(words: str, touches: Sequence[Mapping[str, Any]], wait_for: Optional[str] = None, *, in_vain: bool = False) -> str:
     """The want's words, then the plan that came due or the newest thing that touched it. At most LABEL_CHARS."""
-    head = _clip(words, WORDS_CHARS)
+    head = clip(words, WORDS_CHARS)
     parts = [f"your plan came due: {'a week passed without ' if in_vain else ''}{wait_words(wait_for)}"] if wait_for else []
     if touches:
         more = f" (and {len(touches) - 1} more)" if len(touches) > 1 else ""
         said = "; touched by " if parts else "touched by "
         room = LABEL_CHARS - len(head) - len(" | ") - len("".join(parts)) - len(said) - len(more)
         if room >= 12:
-            parts.append(said + _clip(touches[-1].get("label") or touches[-1].get("kind"), room) + more)
-    return _clip(f"{head} | {''.join(parts)}", LABEL_CHARS)
+            parts.append(said + clip(touches[-1].get("label") or touches[-1].get("kind"), room) + more)
+    return clip(f"{head} | {''.join(parts)}", LABEL_CHARS)
 
 
 def plan_is_due(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> bool:
@@ -170,14 +170,18 @@ def _moment_came(want: HeldWant, new_touches: Sequence[Mapping[str, Any]], junip
     return False
 
 
+def has_a_moment(want: HeldWant) -> bool:
+    """Its plan is for a moment Orion chose, so an offer of the last day does not hold it back."""
+    return want.wait_for == WAIT_JUNIPER_CHAT or (want.wait_for or "").startswith(WAIT_AT_PREFIX)
+
+
 def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: Iterable[Mapping[str, Any]],
               offers: Iterable[Mapping[str, Any]], juniper_chat_at: Optional[datetime], now: datetime) -> Optional[Offer]:
     """The offer to make for one held want now, or None. ``want`` comes from ``held_wants(events, offers)``, so a plan an earlier
     offer answered is already gone. The id is the same until the offer is made, so a bid the market defers is the same want again."""
     mine = [o for o in offers if o["want_id"] == want.want_id]
     lately = [o for o in mine if now - as_time(o["offered_at"]) < OFFER_LIFE]
-    has_a_moment = want.wait_for == WAIT_JUNIPER_CHAT or (want.wait_for or "").startswith(WAIT_AT_PREFIX)
-    if lately and not has_a_moment:
+    if lately and not has_a_moment(want):
         return None
     if sum(o.get("reason") == "plan" for o in lately) >= PLAN_OFFERS_A_DAY:
         return None
@@ -204,5 +208,5 @@ def due_offer(want: HeldWant, *, touches: Iterable[Mapping[str, Any]], marks: It
                                    in_vain=reason == "plan" and not came))
 
 
-__all__ = ["FAMILY", "LABEL_CHARS", "OFFER_LIFE", "OUTSIDE_KINDS", "PRODUCER", "REF_PREFIX", "SALIENCE", "Offer", "Touch", "due_offer",
-           "fresh_facts", "fresh_visits", "goal_ref", "offer_label", "offer_ref", "plan_is_due", "same_fact", "self_made", "touch_id_for"]
+__all__ = ["FAMILY", "LABEL_CHARS", "OFFER_LIFE", "OUTSIDE_KINDS", "PRODUCER", "REF_PREFIX", "SALIENCE", "Offer", "Touch", "clip", "due_offer",
+           "fresh_facts", "fresh_visits", "goal_ref", "has_a_moment", "offer_label", "offer_ref", "plan_is_due", "same_fact", "self_made", "touch_id_for"]

@@ -271,6 +271,18 @@ async def test_a_pursuit_opened_in_a_take_on_names_primes_act(w):
 
 
 @db
+async def test_the_list_names_the_pursuits_whose_opening_words_followed_outside_content(w):
+    clean, web, unknown = [await w.open(f"m{n}", words=f"thing {n}") for n in range(3)]
+    now_open = await w.open("m9", words="still in its first turn")
+    await w.end("m0")
+    await w.end("m1", ["WebFetch"])
+    await w.end("m2", None)
+    await w.act("pick_up", "m3", pursuit_id=clean)
+    await w.end("m3", ["WebFetch"])         # a later turn does not change who wrote the opening words
+    assert set((await w.desk.listing()).marked) == {web, unknown, now_open}
+
+
+@db
 async def test_opens_at_once_cannot_all_take_the_last_place(w):
     for n in range(4):
         await w.open(f"o{n}", words=f"thing {n}")

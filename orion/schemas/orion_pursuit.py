@@ -330,6 +330,9 @@ class PursuitListV1(_Strict):
     resting: list[OrionPursuitV1]
     ended: list[OrionPursuitV1]
     turns_start_by_themselves: bool
+    # Pursuits whose opening words came from a turn that took in outside content, or whose end nobody has seen. A list leaves no mark on
+    # the turn that reads it, so dig does not print these words there. None: nobody said (an older service), so none are printed.
+    marked: Optional[list[str]] = None
 
 
 __all__ = [

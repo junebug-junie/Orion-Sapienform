@@ -301,9 +301,12 @@ class Pursuits:
             rows = [OrionPursuitV1.model_validate(r) for r in await _rows(
                 conn, "(SELECT * FROM orion_pursuit WHERE NOT state = ANY(%(e)s)) UNION ALL (SELECT * FROM orion_pursuit WHERE state = ANY(%(e)s)"
                       " ORDER BY ended_at DESC LIMIT %(n)s)", e=list(ENDED_STATES), n=ended)]
+            clean = {r["pursuit_id"] for r in await _rows(
+                conn, "SELECT pursuit_id FROM orion_pursuit_moment WHERE verdict = 'turn_ended' AND turn_no = 1 AND cardinality(outside_sources) = 0")}
         rows.sort(key=lambda p: p.state_at, reverse=True)
         return PursuitListV1(live=[p for p in rows if p.state in LIVE_STATES], resting=[p for p in rows if p.state in RESTING_STATES],
-                             ended=[p for p in rows if p.state in ENDED_STATES], turns_start_by_themselves=self.turns_start())
+                             ended=[p for p in rows if p.state in ENDED_STATES], turns_start_by_themselves=self.turns_start(),
+                             marked=[p.pursuit_id for p in rows if p.pursuit_id not in clean])
 
     # --- the end of a turn -------------------------------------------------------------------------------------------
 

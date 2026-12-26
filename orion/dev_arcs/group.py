@@ -44,7 +44,7 @@ def arc_status(prs: list[dict[str, Any]]) -> str:
 
 def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]], *,
           github_ok: bool = True, universe_ok: bool = True, cut: list[int] | None = None,
-          unread: list[int] | None = None, any_unread: int = 0) -> list[str]:
+          unread: list[int] | None = None, partial: int = 0) -> list[str]:
     left: list[str] = []
     if github_ok:
         for p in prs:
@@ -59,8 +59,11 @@ def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]], *,
     if github_ok:
         left.extend(f"PR #{n} file list cut" for n in cut or [])
         left.extend(f"PR #{n} file list unread" for n in unread or [])
-        if not prs and not cut and not unread:
-            left.append(f"no PR seen, {any_unread} PR file list(s) unread" if any_unread else "no PR yet")
+        if not cut and not unread and all(p.get("state") == "merged" for p in prs):
+            if partial:  # a list nobody linked here may still hold this spec: say so on the arc itself
+                left.append(("" if prs else "no PR seen, ") + f"{partial} PR file list(s) unread or cut")
+            elif not prs:
+                left.append("no PR yet")
     return left
 
 
@@ -127,11 +130,14 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
     built = []
     for spec, raw in arcs.items():
         # A session here links a PR whose file list was cut or unread: that PR may carry this spec, so do not
-        # deny it. With no PR at all, any unread file list may be the missing one.
+        # deny it. With no PR at all, any such file list may be the missing one. An arc whose read PRs are all
+        # merged stays landed when nothing links it to such a PR: `left` carries the doubt, so one flaky read
+        # does not push every finished arc back into the main arcs.
         cut = sorted({n for s in raw["sessions"] for n in (s.get("prs") or []) if n in cut_prs}) if universe_ok else []
         unread = sorted({n for s in raw["sessions"] for n in (s.get("prs") or []) if n in unread_prs}) if universe_ok else []
         status = arc_status(raw["prs"]) if github_ok else None
-        if (status in ("spec only", "landed") and (cut or unread)) or (status == "spec only" and unread_prs):
+        if (status in ("spec only", "landed") and (cut or unread)) or (
+                status == "spec only" and unread_prs | cut_prs):
             status = "unknown"
         running = any(s.get("running") for s in raw["sessions"]) if universe_ok else None
         built.append({
@@ -142,7 +148,7 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
             "sessions": raw["sessions"] if universe_ok else [],
             "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"] if github_ok else [],
             "left": _left(raw["prs"], raw["sessions"], github_ok=github_ok, universe_ok=universe_ok,
-                          cut=cut, unread=unread, any_unread=len(unread_prs)),
+                          cut=cut, unread=unread, partial=len(unread_prs | cut_prs)),
             "shared_with": raw["shared_with"],
         })
     inflight = [a for a in built if a["status"] != "landed" or a["session_running"]]

@@ -81,7 +81,7 @@ Hub writes Postgres on a clock, as session threads do. Dig reads with `ReadOnlyP
 
 ```text
 orion/dev_arcs/tests + orion/dig/tests/test_arcs_cmd.py + test_dig.py + test_paint.py + tests/test_agents_wiki.py
-  (rerun in review round 2, with tests/test_d1_swing4_role_sql.py and without test_paint.py) 104 passed
+  (rerun in review round 2, with tests/test_d1_swing4_role_sql.py and without test_paint.py) 105 passed
 services/orion-hub/tests/test_arcs_roundup_loop.py + test_arcs_routes.py + test_hub_home_layout.py
   32 passed
 node --test static/js/arcs.test.js static/js/hub-home.test.js
@@ -107,7 +107,7 @@ None. The page has no model output or scored behavior to measure.
 ## Docker/build/smoke checks
 
 ```text
-scripts/check_ready_to_pull.py --pr 5981: READY to pull at f56bc62c38, on main 2e26db2142. The pull applies the table, then Hub's four rights on it.
+scripts/check_ready_to_pull.py --pr 5981: READY to pull at c65bab1cf3, on main 2e26db2142. The pull applies the table, then Hub's four rights on it.
 UNVERIFIED: Hub was not rebuilt, the table was not created on the live database, and the grant was not applied. The live card and live `dig arcs` were not run.
 ```
 
@@ -170,6 +170,9 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 - Finding (same review): a failed file list left no log line; a failed write logged twice; a failed read at start logged nothing.
   - Fix: one `arcs_pr_files_unread` line per PR, and one `arcs_roundup_failed` per failure.
   - Evidence: `test_a_failed_tick_and_a_failed_start_read_each_log_once`
+- Finding (Orion, review 3): a `landed` arc hid an unread PR that no session linked, and a cut list did not count for `spec only`.
+  - Fix: a landed arc's "left" says how many file lists were unread or cut. A spec with no PR reads `unknown` beside either.
+  - Evidence: `test_a_landed_arc_says_when_an_unlinked_file_list_was_not_read_whole`
 - Finding (this keep-up run): the report said an orion-durable-runs restart takes 15-44 seconds. That is the build time in the deploy log, not the time until the service takes new work.
   - Fix: the outage is stated again below, with its evidence.
 

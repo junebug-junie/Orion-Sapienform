@@ -284,8 +284,26 @@ def test_an_unread_pr_keeps_other_arcs_from_reading_landed_or_no_pr_yet():
     page = build_payload(day="2026-12-25", prs=prs, sessions=sessions, sources=ok)
     by = {x["spec"]: x for x in page["arcs"]}
     assert (by[a]["status"], by[a]["left"]) == ("unknown", ["PR #2 file list unread"])
-    assert (by[b]["status"], by[b]["left"]) == ("unknown", ["no PR seen, 1 PR file list(s) unread"])
+    assert (by[b]["status"], by[b]["left"]) == ("unknown", ["no PR seen, 1 PR file list(s) unread or cut"])
     assert {m["spec"] for m in page["main_arcs"]} == {a, b}
+
+
+def test_a_landed_arc_says_when_an_unlinked_file_list_was_not_read_whole():
+    a, b = ("docs/superpowers/specs/a.md", "docs/superpowers/specs/b.md")
+    landed = {"number": 1, "title": "all", "state": "merged", "files": [a]}
+    session = {"id": "u", "title": "u", "running": False, "specs": [b], "prs": []}
+    for flag in ("files_unread", "files_cut"):
+        for universe in ("ok", "UNREAD"):
+            prs = [landed, {"number": 2, "title": "x", "state": "open", "files": [], flag: True}]
+            page = build_payload(day="2026-12-25", prs=prs, sessions=[session] if universe == "ok" else [],
+                                 sources={"github": {"status": "ok"}, "universe": {"status": universe}})
+            by = {x["spec"]: x for x in page["arcs"]}
+            assert (by[a]["status"], by[a]["left"]) == ("landed", ["1 PR file list(s) unread or cut"])
+            assert a not in {m["spec"] for m in page["main_arcs"]}
+            if universe == "ok":
+                assert by[b]["status"] == "unknown"
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    assert build_payload(day="2026-12-25", prs=[landed], sessions=[], sources=ok)["arcs"][0]["left"] == []
 
 
 def test_a_rate_limit_on_every_file_list_is_github_unread_and_stops_asking(monkeypatch):

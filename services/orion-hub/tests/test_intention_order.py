@@ -557,6 +557,15 @@ def test_a_take_on_with_no_chat_thread_runs_from_the_order_to_a_stored_letter_in
     assert stored[1] == source and stored[2] == f"intention:{CID}" and stored[3] == brief.quote_ref
 
 
+@pytest.mark.parametrize("for_need", [None, "connection"])
+def test_the_turn_of_a_want_a_silence_brought_is_told_it_is_no_order_to_write(for_need):
+    d, _ = _letter_desk(None, row=None)
+    ref = "want:want_0123456789ab:wantoffer_000000000001"
+    assert asyncio.run(d.order(order(event_ref=ref, concern_text="a town", for_need=for_need))).status == "submitted"
+    prompt = DurableRunRequestV1.model_validate(d.durable.submitted[0]).brief.prompt
+    assert ("no order to write to anyone" in prompt) is (for_need is not None)
+
+
 def test_a_general_order_with_no_pool_still_runs_and_a_resend_starts_nothing():
     no_pool = IntentionDesk(pool_provider=lambda: None, durable=Durable(), outreach_provider=lambda: None, clock=lambda: NOW)
     asked = order(event_ref="dream_day:2026-11-12#new0", concern_text="the fan")

@@ -126,8 +126,9 @@ Once a minute the producer reads each target's latest-ending non-void goal episo
 `field_goal_episode` (written by orion-sql-writer `app/field_goal_verdict.py`) and stamps
 `failure_discount` (0..0.8, halved per 72 h without a verdict) on that target's goals. It never
 changes `priority`. The key is left out when there is no discount, so an undiscounted goal is
-byte-identical to before. `orion/substrate/attention/goal_context.py` ignores the discount while
-`GOAL_FAILURE_DISCOUNT_SHADOW` is on (shipped on; 7 days of verdicts first).
+byte-identical to before. `orion/substrate/attention/goal_context.py` applies the discount
+(`GoalContext.priority = priority * (1 - failure_discount)`) now that
+`GOAL_FAILURE_DISCOUNT_SHADOW` is off (flipped after the issue #4107 check).
 
 Once per new goal episode (another target, or the 10-min gap) of a target with `now_evidence_kinds`, `app/goal_now.py` reads
 `GET /temporal-self/now?organ=field_goals` on orion-durable-runs (`ATTENTION_DURABLE_RUNS_URL`) and

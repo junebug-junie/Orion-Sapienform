@@ -308,21 +308,23 @@ def test_both_schema_registries_resolve_the_goal_with_the_new_field():
     assert model is FieldGoalProvenanceV1 and "failure_discount" in model.model_fields
 
 
-def test_goal_context_ignores_the_discount_in_shadow_and_applies_it_live(monkeypatch):
+def test_goal_context_applies_the_discount_live_and_can_still_ignore_it_in_shadow(monkeypatch):
     import orion.substrate.attention.goal_context as gc
 
     from orion.attention.field_attention import goal_verdict as gv
 
-    assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is True  # Patch 2 ships in shadow (7 days of verdicts first)
-    assert gv.GOAL_FAILURE_DISCOUNT_SHADOW is True  # one definition; the grader records it on each verdict
+    assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is False  # flipped live after the issue #4107 check
+    assert gv.GOAL_FAILURE_DISCOUNT_SHADOW is False  # one definition; the grader records it on each verdict
     store = gc.GoalContextStore()
     store.update_from_goal(_goal(failure_discount=0.5))
-    assert store.current().priority == pytest.approx(0.9)
-    store.update_from_goal(_goal(failure_discount=0.8))  # the cap, through the live path, still in shadow
+    assert store.current().priority == pytest.approx(0.45)
+    store.update_from_goal(_goal(failure_discount=0.8))  # the cap: 20% of the announcement priority remains
+    assert store.current().priority == pytest.approx(0.18)
+    store.update_from_goal(_goal())
     assert store.current().priority == pytest.approx(0.9)
 
-    monkeypatch.setattr(gc, "GOAL_FAILURE_DISCOUNT_SHADOW", False)
+    monkeypatch.setattr(gc, "GOAL_FAILURE_DISCOUNT_SHADOW", True)
     store.update_from_goal(_goal(failure_discount=0.5))
-    assert store.current().priority == pytest.approx(0.45)
-    store.update_from_goal(_goal())
+    assert store.current().priority == pytest.approx(0.9)
+    store.update_from_goal(_goal(failure_discount=0.8))
     assert store.current().priority == pytest.approx(0.9)

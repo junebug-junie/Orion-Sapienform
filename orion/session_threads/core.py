@@ -397,7 +397,7 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
             )
         if thread.get("judgment_retry_note"):
             out.append(str(thread["judgment_retry_note"]))
-        if thread.get("privacy_stop_note"):
+        if thread.get("privacy_stop_note") and thread.get("pr_state") not in PR_NOT_OPEN_STATES:
             out.append(str(thread["privacy_stop_note"]))
         if thread.get("ask_judgment_again"):
             out.append("[Hub] Your last review was posted without the judgment headings. Write them this "
@@ -985,7 +985,9 @@ def _visible_heading_lines(text: str) -> List[Tuple[int, str, str]]:
         if parts and not _in_spans(pos, starts, spans):
             out.append((i, parts[0], parts[1]))
         pos += len(line) + 1
-    return out
+    # A heading alone on its line is the real one. A line that repeats it with words after the colon is then text.
+    alone = {kind for _, kind, rest in out if not rest}
+    return [h for h in out if not h[2] or h[1] not in alone]
 
 
 def cut_review_section(text: str) -> Dict[str, Any]:
@@ -1010,16 +1012,19 @@ def cut_review_section(text: str) -> Dict[str, Any]:
     after_q = "\n".join([questions_h[0][2]] + lines[q_at + 1:]).strip() if q_at is not None else ""
     # No My questions: heading. A NO QUESTIONS line still means no questions.
     nq = (next((i for i, ln in enumerate(lines) if _NO_QUESTIONS_RE.match(ln)), None) if q_at is None else None)
+    # The words of each heading that stands once, before the next heading. A NO QUESTIONS line is not a judgment's words.
     bodies = {"means": "", "approve": ""}
+    for kind, found in (("means", means), ("approve", approve)):
+        if len(found) == 1:
+            idx, _, rest = found[0]
+            stops = [h[0] for h in heads if h[0] > idx] + ([nq] if nq is not None and nq > idx else [])
+            bodies[kind] = "\n".join([rest] + lines[idx + 1:min(stops, default=len(lines))]).strip()
     if has_judgment:
         start = min(means[0][0], approve[0][0])
         end = q_at if q_at is not None else len(lines)
         judgment = "\n".join(lines[start:end]).strip()
         # Each heading must have words after it, before the next heading.
-        # A NO QUESTIONS line is not the judgment's words.
-        for kind, (idx, _, rest) in (("means", means[0]), ("approve", approve[0])):
-            stops = [h[0] for h in heads if h[0] > idx] + ([nq] if nq is not None and nq > idx else [])
-            bodies[kind] = "\n".join([rest] + lines[idx + 1:min(stops, default=len(lines))]).strip()
+        for kind in ("means", "approve"):
             if not _has_words(bodies[kind]):
                 has_judgment = False
                 missing.append(JUDGMENT_MEANS if kind == "means" else JUDGMENT_APPROVE)
@@ -1385,16 +1390,18 @@ def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
         return ""
     receipt = (first.get("meta") or {}).get("public_receipt") or {}
     why = str(receipt.get("not_posted") or receipt.get("maybe_posted") or "")
+    # A 1/3 accepted without its judgment has none to give again.
+    give = "give it again" if (first.get("meta") or {}).get("has_judgment") else "give it"
     how = "may not have been posted" if receipt.get("maybe_posted") else "was not posted"
     if not why:
         why = "not recorded"
-        ask = "Hub did not record the cause. If you want your judgment on that page, give it again under the same two headings:"
+        ask = f"Hub did not record the cause. If you want your judgment on that page, {give} under the same two headings:"
     elif why.startswith(_WORDS_REFUSED):
-        ask = ("The check for private words stopped it. You may give the judgment again in other words, under the "
+        ask = ("The check for private words stopped it. You may give your judgment in other words, under the "
                "same two headings:")
     else:
-        ask = ("Your words were not the reason. If you want your judgment on that page, give it again in this review, "
-               "in the same words if you like, under the same two headings:")
+        ask = (f"Your words were not the reason. If you want your judgment on that page, {give} in this review, "
+               "under the same two headings. The same words are fine:")
     return f"[Hub] Review 1/3 {how} on the pull request ({why}). {ask}\n{JUDGMENT_MEANS}\n...\n{JUDGMENT_APPROVE}\n..."
 
 

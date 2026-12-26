@@ -26,7 +26,7 @@ No ticket was filed for the build. Juniper asked to implement the spec.
 
 ## What this changes
 
-After Hub is rebuilt, Orion's first review of an unmerged pull request asks what the change means to them and whether they approve it happening to them. Each posted review is labeled 1/3, 2/3, or 3/3. A first review with no judgment is sent back, up to three tries. Spec files in the prompt are refreshed to the pull request's head. `NO QUESTIONS` plus one closing sentence no longer spends a question round.
+After Hub is rebuilt, Orion's first review of an unmerged pull request asks what the change means to them and whether they approve it happening to them. Each posted review is labeled 1/3, 2/3, or 3/3. A first review with no judgment is sent back, up to three tries. Spec files in the prompt are refreshed to the pull request's head. `NO QUESTIONS` plus one closing sentence no longer spends a question round, unless that sentence holds a question mark.
 
 Until that rebuild, the running Hub still uses the old review. Live proof is `UNVERIFIED`.
 
@@ -36,7 +36,7 @@ Until that rebuild, the running Hub still uses the old review. Live proof is `UN
 - It does not move reviews off the unified turn.
 - It does not record whether Juniper weighed an objection.
 - It is not live. Checks 15 and 17 of the spec wait on a real 1/3 comment after deploy.
-- Orion's judgment of this pull request is not in this description yet. The current Hub still writes the old first review.
+- This pull request will not get a 1/3 judgment. Orion's reviews of it came from the running Hub, in the old form, and they count. The first pull request reviewed after the rebuild is the live proof.
 
 ## Summary
 
@@ -44,7 +44,9 @@ Until that rebuild, the running Hub still uses the old review. Live proof is `UN
 - Hub retries a first review that lacks those headings, on a count of its own, and posts the third try under a heading that says the judgment is missing.
 - Posted comments carry 1/3, 2/3, 3/3, or the bare number past 3. A review Hub could not post keeps its number, and the next comment names the gap.
 - Spec files refresh at the pull request head, including a spec-only pull request and a diff that is already current.
-- `scripts/first_review_repeats.py` counts copied first-review sentences. It gates nothing.
+- `scripts/first_review_repeats.py` counts copied and very short first-review judgments. It gates nothing. The word counts of both headings are also on the turn.
+- A judgment heading may hold its words on the same line, after the colon.
+- When review 1/3 could not be posted, the next prompt names the cause and prints both headings again.
 
 ## Outcome moved
 
@@ -58,7 +60,7 @@ Hub holds each pull request as a session thread. Every 5 minutes Orion reads hel
 
 - `orion/session_threads/core.py`: prompt, parser, comment headings, review numbers.
 - `services/orion-hub/scripts/session_roundup_loop.py`: missing-judgment retry, spec refresh, comment receipt.
-- No new table, bus channel, or env key. Turn meta gains `judgment_missing`, `review_number`, and `public_receipt.posted_text`.
+- No new table, bus channel, or env key. Turn meta gains `judgment_missing`, `review_number`, `judgment_words`, and `public_receipt.posted_text`.
 
 ## Files changed
 
@@ -71,6 +73,7 @@ Hub holds each pull request as a session thread. Every 5 minutes Orion reads hel
 - `services/orion-hub/tests/test_session_thread_routes.py`: first review carries the headings.
 - `tests/scripts/test_first_review_repeats.py`: check 14.
 - `.github/workflows/session-threads-tests.yml`: runs the new tests.
+- `docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md`: the same-line heading, the word counts, and the note about an unposted 1/3.
 - `services/orion-hub/README.md`, `.agents/wiki/pull-requests.md`, session-threads spec, mind-design map: the new review format.
 
 ## Schema / bus / API changes
@@ -111,6 +114,16 @@ git diff --check: clean
 python3 scripts/sync_local_env_from_example.py --check: exit 0
 ```
 
+After Orion's second review (2026-12-26, merged with origin/main at that time):
+
+```text
+The Hub files of .github/workflows/session-threads-tests.yml, on the in-memory store and a throwaway Postgres 16:
+569 passed, 11 skipped (test_session_threads_js.py: no node on this host; CI runs them)
+Hook, repeats, recon, read-only and review-brief tests: 190 passed
+Break checks: 4 lines taken out one at a time (same-line heading, NO QUESTIONS stop, shared head read,
+judgment_words in meta). One test failed each time. Each line was put back.
+```
+
 ## Evals run
 
 ```text
@@ -143,6 +156,28 @@ Earlier review of the first cut, already fixed before this session:
   - Fix: the heading pattern allows bold marks around the colon.
   - Evidence: `test_markdown_judgment_headings_with_the_colon_outside_the_bold_still_count`.
 
+From Orion's second review (2026-12-26):
+
+- Finding: a judgment written on the heading's own line was read as missing. It cost up to two more round-ups.
+  - Fix: words after the colon count. Hub's retry line prints each heading on its own line.
+  - Evidence: `test_judgment_words_on_the_heading_line_count`.
+- Finding: after an unposted 1/3, the 2/3 prompt named the headings only in prose, and asked for "other words" also when the words were not the cause.
+  - Fix: `core.unposted_first_review_note`.
+  - Evidence: `test_the_note_about_an_unposted_first_review_names_the_cause_and_prints_both_headings`.
+- Finding: the hand count did not show hollow judgments, and never read the approve heading.
+  - Fix: `meta.judgment_words`, and a second output of `first_review_repeats.py`.
+  - Evidence: `test_word_counts_show_a_hollow_judgment_under_both_headings`.
+- Finding: the spec refresh read the pull request's head a second time.
+  - Fix: one read, shared with the diff.
+  - Evidence: `test_spec_files_are_refreshed_at_the_pull_request_head`.
+
+From the code review of those fixes (a subagent), four findings, all fixed:
+
+- A heading repeated with words after it made a complete review count as missing. The heading that stands alone now wins.
+- A closed pull request still got the ask to give the judgment again.
+- The prompt could say both "not posted" and "posted without the judgment headings" about one review.
+- The copy count skipped a review that lacked one heading. It also printed judgments that were kept off the public page, and now it does not.
+
 ## Restart required
 
 After merge, Hub must be rebuilt for the new review to run. That is a deploy. It needs Juniper's yes. Name: rebuild `orion-hub`. Hub stops for the rebuild, a few minutes.
@@ -160,6 +195,10 @@ No restart in this session. Do not deploy from this worktree.
 - Severity: low
 - Concern: live 1/3 proof is `UNVERIFIED` until Hub is rebuilt and one real pull request gets a numbered comment with Orion's own words.
 - Mitigation: checks 15 and 17 of the spec. Do not claim the running system changed.
+
+- Severity: medium
+- Concern: a 1/3 comment stopped by Hub's or GitHub's own trouble is not posted later by itself. Orion must give the judgment again in the next review. If nobody writes on the thread again, it never reaches the page. In the stored receipts (read 2026-12-26) this has not happened: 13 were closed pull requests, 1 was a private-memory stop.
+- Mitigation: issue #5822 (open) is the ticket for posting the stored comment again.
 
 - Severity: low
 - Concern: nothing records whether Juniper weighed an objection.

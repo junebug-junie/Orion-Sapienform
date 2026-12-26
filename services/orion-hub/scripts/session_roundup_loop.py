@@ -1896,7 +1896,7 @@ class SessionRoundupLoop:
                               "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
             privacy_note = core.unposted_first_review_note(raw)
             asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
-                              and not (t.get("meta") or {}).get("requeued")
+                              and not (t.get("meta") or {}).get("requeued") and t.get("pr_comment_url")
                               for t in raw if t.get("speaker") == core.SPEAKER_ORION)
             numbered = bool(thread.get("pr_number")) and not post_merge
             out.append(({**thread, "answer_phase": phase, "question_rounds_used": used,

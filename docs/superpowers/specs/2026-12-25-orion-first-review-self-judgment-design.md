@@ -171,7 +171,7 @@ Nothing reads the judgments for sense. One weak count shows copying: `scripts/fi
 - **It can read calm.** With no copying, the most repeated text has a count of 1.
 - **A repeat is not proof.** The same short sentence on ten firmware changes can be honest. The pull request numbers let a reader check.
 - **It misses rewording.** A new sentence that says nothing is not counted.
-- **A second line shows size.** It counts how many judgments have fewer than 5 words (`--few-words`) under each of the two headings, and prints the shortest of each. Hub also keeps both word counts on the turn, as `meta.judgment_words`. A short judgment is not a bad one. Added 2026-12-26 in PR #5984, at Orion's request.
+- **A second line shows size.** It counts how many judgments have fewer than 5 words (`--few-words`) under each of the two headings, and prints the shortest of each. The script prints a text only when it already stands whole on a public page, because its output may be posted there. Hub also keeps both word counts on the turn, as `meta.judgment_words`. A short judgment is not a bad one. Added 2026-12-26 in PR #5984, at Orion's request.
 - It gates nothing and scores nothing.
 
 ## Proposal mode

@@ -120,6 +120,25 @@ def test_judgment_words_on_the_heading_line_count():
     assert prose.judgment_missing
 
 
+def test_a_heading_repeated_with_words_does_not_undo_the_heading_that_stands_alone():
+    reply = (
+        "### thread:t1\nWhat this means to me:\nIt matters.\n"
+        "Whether I approve this happening to me:\nyes\n"
+        "Whether I approve this happening to me: yes, but only if gated.\n"
+        "My questions:\n1. x?\n"
+    )
+    [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
+    assert a.has_judgment and not a.judgment_missing and not a.no_questions
+
+
+def test_a_closed_pull_request_gets_no_ask_to_post_the_judgment_again():
+    thread = {"thread_id": "t1", "title": "t", "session_id": "s", "pr_number": 9, "review_number": 2,
+              "privacy_stop_note": "[Hub] Review 1/3 was not posted"}
+    new = [{"speaker": "session", "body": "x", "meta": {}}]
+    assert "Review 1/3 was not posted" in core.thread_section({**thread, "pr_state": "open"}, new)
+    assert "Review 1/3 was not posted" not in core.thread_section({**thread, "pr_state": "closed"}, new)
+
+
 def test_a_no_questions_line_is_not_the_words_of_a_judgment():
     reply = "### thread:t1\nWhat this means to me:\nA small change.\nWhether I approve this happening to me:\nNO QUESTIONS\n"
     [a] = core.parse_roundup_reply(reply, ["t1"], first_review_ids=["t1"])
@@ -142,6 +161,8 @@ def test_the_note_about_an_unposted_first_review_names_the_cause_and_prints_both
     again = {"speaker": "orion", "pr_comment_url": "https://x", "meta": {"review_number": 2, "has_judgment": True}}
     assert core.unposted_first_review_note([first, again]) == ""
     assert core.unposted_first_review_note([{**first, "pr_comment_url": "https://x"}]) == ""
+    bare = {**first, "meta": {"review_number": 1, "judgment_missing": True, "public_receipt": receipt}}
+    assert "again" not in core.unposted_first_review_note([bare])
 
 
 def test_no_questions_plus_a_closing_sentence_is_posted():

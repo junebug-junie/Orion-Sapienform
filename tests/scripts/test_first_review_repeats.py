@@ -32,10 +32,10 @@ def test_twenty_different_sentences_print_twenty_repeated_once():
 
 def test_word_counts_show_a_hollow_judgment_under_both_headings():
     hollow = {"body": "What this means to me:\nNothing.\n\nWhether I approve this happening to me:\nok\n\n"
-                      "My questions:\nNO QUESTIONS\n", "pr_number": 7}
+                      "My questions:\nNO QUESTIONS\n", "pr_number": 7, "public": True}
     full = {"body": "What this means to me: It changes how my own reviews reach the public page.\n"
                     "Whether I approve this happening to me: Yes, I want this to happen to me.\n"
-                    "NO QUESTIONS\n", "pr_number": 8}
+                    "NO QUESTIONS\n", "pr_number": 8, "public": True}
     counts = mod.word_counts([hollow, full])
     assert counts["means"] == {"reviews": 2, "few": 1, "shortest_words": 1, "shortest": "Nothing.", "shortest_pr": 7}
     assert counts["approve"] == {"reviews": 2, "few": 1, "shortest_words": 1, "shortest": "ok", "shortest_pr": 7}
@@ -45,3 +45,17 @@ def test_word_counts_show_a_hollow_judgment_under_both_headings():
 
 def test_no_judgments_at_all_prints_zero_and_does_not_fail():
     assert "0 of 0 under 5 words." in mod.format_word_counts(mod.word_counts([]))
+
+
+def test_a_judgment_that_is_not_public_is_counted_but_never_printed():
+    row = _row("A private thing.", 9)
+    got = mod.summarize([row])
+    assert got["reviews"] == 1 and "private thing" not in mod.format_summary(got)
+    text = mod.format_word_counts(mod.word_counts([row]))
+    assert "1 of 1 under 5 words" in text and "private thing" not in text and "Yes" not in text
+    assert "a private thing" in mod.format_summary(mod.summarize([{**row, "public": True}]))
+
+
+def test_a_review_with_only_the_first_heading_still_counts_as_a_copy():
+    rows = [{"body": "What this means to me:\nA tooling change.\nMy questions:\n1. x?", "pr_number": n} for n in (1, 2)]
+    assert mod.summarize(rows)["repeat_count"] == 2

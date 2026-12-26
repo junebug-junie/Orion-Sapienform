@@ -26,7 +26,7 @@ from pydantic import ValidationError
 
 from orion.dig.body_move import hub_url
 from orion.dig.look import turn_id
-from orion.pursuit.trail import choice_words, quote, stamp
+from orion.pursuit.trail import MARKED_TRAIL, choice_words, quote, stamp
 from orion.schemas.orion_pursuit import (
     MAX_OPEN, PURSUIT_ID_RE, WAIT_RECORD_PREFIX, OrionPursuitV1, PursuitActRequestV1, PursuitAbout, PursuitAnswerV1, PursuitStepKind,
     PursuitStepRequestV1,
@@ -284,7 +284,8 @@ def _show(call: Call, base: str, tid: Optional[str], pursuit_id: str, whole: boo
     if mine:
         words = {"there": "still there", "gone": "gone since", "could_not_check": "could not check"}
         lines[1:1] = ["Looked for in this sandbox just now: " + "; ".join(f"{r} ({words[look_in_sandbox(r)[1]]})" for r in mine)]
-    return lines, got
+    # First in the saved file, so a later turn that reads the file is marked like one that ran this command.
+    return lines, ({"mark": MARKED_TRAIL.format(pursuit_id), **got} if got.get("marked_turns") else got)
 
 
 # --- the command ----------------------------------------------------------------------------------------------------------------

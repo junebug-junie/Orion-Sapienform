@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS orion_pursuit (
     about_ref         text,
     why               text NOT NULL,
     opened_by         text NOT NULL DEFAULT 'orion' CHECK (opened_by = 'orion'),   -- never Prime, Juniper or code. No proof against a helper that slipped
-                                                 -- past the hook: a chat turn's cockpit_turn_sighting steps show that (parent_tool_use_id)
+                                                 -- past the hook: the turn's steps in orion_turn_step show that (parent_tool_use_id)
     opened_turn_id    text NOT NULL,
     want_id           text,
     parent_act_id     text,

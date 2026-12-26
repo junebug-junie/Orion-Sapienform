@@ -16,6 +16,7 @@ Trust rules (enforced here, not left to the model):
   calls (``mcp__orion-reading__*``) are judged by their result: a bare queue
   receipt is Orion's own record; a receipt carrying an earlier read's summary
   or error text taints the turn.
+  A marked pursuit trail taints it too, whichever tool showed it.
 * Fixed fields only: ``- <where> | <action> | ok|failed[: outcome]``. Any other
   line is dropped and counted -- a structure check, not a word list. A leading
   time the model writes is accepted and removed: the model guesses the clock
@@ -105,6 +106,10 @@ _BASH_FETCH = re.compile(
     r"|\bgh\s+(?!auth\b)[a-z]\S*(?:\s+[a-z]\S*)?"
     r"|\bgit\s+(?:pull|fetch|clone)\b"
 )
+
+# What `dig pursue` prints on a pursuit's trail with words that followed outside content, and writes first in its saved file
+# (orion/pursuit/trail.py MARKED_TRAIL). Any tool can bring it in: the command, Read, cat.
+_MARKED_TRAIL = re.compile(r"MARKED TRAIL (pursuit_[0-9a-f]{12})")
 
 _SUSPICIOUS = (
     re.compile(r"\b(?:curl|wget)\b[^\n]*\|\s*(?:ba|z)?sh\b", re.I),
@@ -252,6 +257,7 @@ class OutsideContent:
                 name = self._pending.pop(str(block.get("tool_use_id") or ""), None)
                 if name is not None and outside_result(name, block.get("content")):
                     self._reasons.add(name)
+                self._reasons.update(f"trail:{pid}" for pid in _MARKED_TRAIL.findall(result_text(block.get("content"))))
 
     def reasons(self) -> list[str]:
         return sorted(self._reasons)

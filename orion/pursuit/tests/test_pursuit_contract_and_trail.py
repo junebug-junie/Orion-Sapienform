@@ -102,6 +102,15 @@ def test_no_next_steps_shows_no_list_and_a_closed_one_leaves_it():
     assert "3 older next steps are not shown" in many and many.index("> todo 8") < many.index("> todo 4")
 
 
+def test_a_marked_trail_says_so_first_and_one_opened_beside_helpers_says_that():
+    def text(sources):
+        return trail_text(pursuit(), [moment("opened"), moment("turn_ended", 1, said_by="code", outside_sources=sources)], [step(1)])
+
+    assert "MARKED TRAIL" not in text([]) and "Helpers ran" not in text([])
+    assert text(["WebFetch"]).splitlines()[1].startswith(f"MARKED TRAIL {PID}: turn 1 ") and "Helpers ran" not in text(["WebFetch"])
+    assert f"MARKED TRAIL {PID}" in text(None) and "Helpers ran in the turn that opened this" in text(["Agent"])
+
+
 def test_a_turn_is_marked_unless_its_end_says_none():
     def ends(sources):
         return [moment("opened"), moment("turn_ended", 9, said_by="code", outside_sources=sources)]

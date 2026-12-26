@@ -340,6 +340,10 @@ class Settings(BaseSettings):
     RECALL_LIVED_MEMORY_TIMEZONE: str = Field(
         default="America/Denver", validation_alias=AliasChoices("RECALL_LIVED_MEMORY_TIMEZONE")
     )
+    # Living memory (app/lived_marks.py): off = marks are recorded in the trace and change no order.
+    RECALL_LIVED_MEMORY_MARKS_STEER: bool = Field(
+        default=False, validation_alias=AliasChoices("RECALL_LIVED_MEMORY_MARKS_STEER")
+    )
     # The LLM gateway's bus intake (the rewrite's RPC). Must match orion-llm-gateway's own.
     CHANNEL_LLM_INTAKE: str = Field(
         default="orion:exec:request:LLMGatewayService", validation_alias=AliasChoices("CHANNEL_LLM_INTAKE")

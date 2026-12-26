@@ -28,6 +28,8 @@ MODEL_MAP = worker.MODEL_MAP
 
 # Kinds handled outside DEFAULT_ROUTE_MAP -> MODEL_MAP lookup in handle_envelope.
 SPECIAL_KINDS = {
+    "memory.use_reading.v1",  # app/living_memory_persist.py: checked against the stored rows first
+    "memory.hold.v1",
     "grammar.event.v1",  # dedicated grammar ledger path
 }
 

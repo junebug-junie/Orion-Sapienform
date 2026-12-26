@@ -37,6 +37,11 @@ The code half is ``scripts/check_integration_seam.py`` rule 7. Warning, never cr
 Visit writers: everybody who came on the office or laptop camera has a session, and every camera visit
 with a readable face has an answer about who it was, even "unclear". Warning, never critical.
 
+Sight unread: in two hours the cameras sent windows and no scene read was served, or at least half of
+vision-council's known asks got none (the council, orch, exec, the GPU pool or the model server is down or
+refusing). Critical: Orion does not see. Needs the cron role's read on ``bus_tract``, ``llm_call_usage`` and
+``vision_scene_inventory``.
+
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
 disk-threshold-watchdog and postgres-headroom-watch already use from host cron,
@@ -191,6 +196,17 @@ def read_visit_writers(conn) -> tuple[list[ll.VisitWriterResult], list[str]]:
             except Exception as exc:  # noqa: BLE001 - one must not hide the other
                 errors.append(f"{ll.VISIT_WRITER_KEY}:{name}: {exc.__class__.__name__}: {str(exc).strip()}")
     return results, errors
+
+
+def read_sight_unread(conn) -> tuple[Optional[ll.SightUnreadResult], list[str]]:
+    """Camera windows that no model read. A failed read is CANNOT CHECK, never green."""
+    with conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        try:
+            cur.execute(ll.SIGHT_UNREAD_SQL)
+            return ll.SightUnreadResult(*cur.fetchone()), []
+        except Exception as exc:  # noqa: BLE001 - must not hide the rungs
+            return None, [f"{ll.SIGHT_UNREAD_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 
 
 def read_detection_rates(
@@ -621,6 +637,8 @@ def build_report(args) -> ll.LadderReport:
                 report.cannot_check += act_errors
                 report.visit_writers, visit_errors = read_visit_writers(conn)
                 report.cannot_check += visit_errors
+                report.sight_unread, sight_errors = read_sight_unread(conn)
+                report.cannot_check += sight_errors
                 camera_fresh = {
                     r.rung.split(":", 1)[1]: not r.red
                     for r in report.rungs if r.rung.startswith("camera_input:")
@@ -754,6 +772,8 @@ def print_human(report: ll.LadderReport, verbose: bool = False) -> None:
             print(f"     {p.text}")
     for v in report.visit_writers:
         print(f"{'RED ' if v.red else ('ok  ' if v.green else 'note')}{v.summary()}")
+    if (s := report.sight_unread) is not None:
+        print(f"{'RED ' if s.red else ('ok  ' if s.green else 'note')}{s.summary()}")
     for name, retired_on, replaced_by in ll.RETIRED_RUNGS:
         print(f"retired {name} ({retired_on}): {replaced_by}")
     for d in report.detection_rates:

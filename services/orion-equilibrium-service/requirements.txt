@@ -7,6 +7,5 @@ pydantic-settings>=2.4.0
 # this service's falkor_client import: bus.redis still depends on it.
 redis==5.2.1
 PyYAML>=6.0.2
-SQLAlchemy>=2.0.36
 psycopg2-binary>=2.9.9
 requests==2.34.2

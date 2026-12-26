@@ -49,6 +49,7 @@ hunter: Hunter | None = None
 heartbeat: HeartbeatOnly | None = None
 _stop = asyncio.Event()
 _sweep_task: asyncio.Task[None] | None = None
+_resume_boot_task: asyncio.Task[None] | None = None
 _checkpointer_cm: Any = None
 # Run claims' own pool (session advisory locks held for a whole drive): see _open_claim_lock_pool.
 _claim_lock_pool: Any = None
@@ -337,6 +338,16 @@ def _sweep_saver(saver: Any) -> Any:
     if conn is None:
         return None
     return type(saver)(conn, serde=saver.serde)
+
+
+def _build_runner(saver: Any):
+    """The live runner. Its open-run list is always the Postgres one, on the checkpointer's pool: the in-memory list is
+    for tests, and here it would forget every unfinished run at a restart without saying so."""
+    from app.runner import DurableRunner
+    from orion.durable_runs.open_run_store import PostgresOpenRunStore
+
+    return DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                         pool_stats=_checkpoint_pool_stats, open_runs=PostgresOpenRunStore(_checkpointer_cm))
 
 
 def _build_situation(saver: Any):
@@ -882,7 +893,7 @@ def _build_personality():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
+    global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
     global living_memory, _living_memory_task
@@ -914,8 +925,11 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
-                               pool_stats=_checkpoint_pool_stats)
+        runner = _build_runner(saver)
+        # Refuse to start, before any run is driven, when the unadmitted open-run list is missing or this login cannot
+        # write it. Never fall back to a checkpoint walk.
+        await runner._open_runs.ensure_ready()
+        logger.info("durable_runs_open_run_list store=%s", type(runner._open_runs).__name__)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -926,13 +940,21 @@ async def lifespan(app: FastAPI):
             await admission.store.list_pending(limit=1)
             await admission.store.pending_outbox(limit=1)
             commissions = admission.commissions()
+            # GPU-booked unfinished work is durable_admission_runs.terminal IS NULL.
+            # Start reconcile now so a restart does not wait on the rest of lifespan.
+            _stop.clear()
+            _admission_task = asyncio.create_task(admission.run(_stop))
+        else:
+            _stop.clear()
         if _settings.resume_on_boot:
-            try:
-                counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
-            except Exception:  # noqa: BLE001
-                logger.exception("durable_runs_resume_on_boot_failed")
-        _stop.clear()
+            async def _resume_on_boot() -> None:
+                try:
+                    counts = await runner.resume_unfinished()
+                    logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
+                except Exception:  # noqa: BLE001
+                    logger.exception("durable_runs_resume_on_boot_failed")
+
+            _resume_boot_task = asyncio.create_task(_resume_on_boot(), name="durable-runs-resume-on-boot")
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
         # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
         # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
@@ -1094,7 +1116,6 @@ async def lifespan(app: FastAPI):
                 }
                 _core_pages_task = asyncio.create_task(run_folders_forever(list(core_pages.values()), _stop))
         if admission is not None:
-            _admission_task = asyncio.create_task(admission.run(_stop))
             if _settings.memory_episode_writer_enabled:
                 from app.episode_distill_reconcile import run_reconcile_loop
 
@@ -1317,6 +1338,10 @@ async def lifespan(app: FastAPI):
     finally:
         stall_task.cancel()
         _stop.set()
+        if _resume_boot_task is not None:
+            _resume_boot_task.cancel()
+            await asyncio.gather(_resume_boot_task, return_exceptions=True)
+            _resume_boot_task = None
         if _sweep_task is not None:
             _sweep_task.cancel()
         if checkpoint_prune is not None:
@@ -2713,8 +2738,8 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
-# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
-# takes longer; what it has read is kept, so asking again gets further.
+# Longest a caller waits for GET /runs/unfinished. The open-run list is short; a wait this long means the
+# list or a listed checkpoint could not be read.
 UNFINISHED_WAIT_SEC = 10.0
 
 
@@ -2727,7 +2752,7 @@ async def unfinished() -> dict[str, Any]:
     try:
         threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
     except asyncio.TimeoutError:
-        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+        raise HTTPException(503, "still reading unfinished runs: this does not say whether anything is unfinished; "
                                  "try again") from None
     return {
         "threads": [

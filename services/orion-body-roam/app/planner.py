@@ -185,6 +185,8 @@ class Planner:
                  new_id: Callable[[], str] = lambda: uuid.uuid4().hex) -> None:
         self.deps, self.cfg, self.places = deps, config, places
         self._now, self._mono, self._new_id = now, mono, new_id
+        # Attempts since start, in /health. Every step tries to save its place, so a failed one is tried again.
+        self.place_saves_ok = self.place_saves_failed = 0
 
     # ------------------------------------------------------------ helpers
     def _decision(self, roam: RoamView, *, intent: str, options: list[BodyRoamOptionV1], outcome: str, timings: dict[str, float],
@@ -296,7 +298,9 @@ class Planner:
                 save_from = self._mono()
                 await asyncio.wait_for(self.deps.save_place(seen.place), self.cfg.save_place_timeout_s)
                 timings["save_place"] = (self._mono() - save_from) * 1000.0
+                self.place_saves_ok += 1
             except Exception as exc:  # noqa: BLE001 - the place stays in memory; the store is told again next visit
+                self.place_saves_failed += 1
                 logger.warning("roam_place_not_saved place_id=%s err=%s", seen.place.place_id,
                                f"{type(exc).__name__}: {exc}"[:200])
 

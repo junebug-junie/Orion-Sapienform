@@ -1108,6 +1108,63 @@ def test_camera_input_rung_fires_within_one_cron_tick_of_the_2026_10_18_outage()
     assert ll.evaluate_rung(rung, None, _CAM0_FIRST_AFTER_GAP).red
 
 
+# ---------------------------------------------------------------- sight unread
+
+
+@pytest.mark.parametrize("asked, unread, windows, served, red, green", [
+    (40, 40, 1700, 0, True, False),    # cortex down: every window asks and none is read
+    (0, 0, 1700, 0, True, False),      # orch down with three cameras: bus_tract keeps none of the late asks
+    (10, 5, 1700, 5, True, False),
+    (40, 19, 1700, 21, False, False),  # about 2026-12-25's worst two hours: bad, not an outage, and no all-clear either
+    (40, 4, 1700, 36, False, True),
+    (9, 9, 1700, 3, False, False),     # too few to say
+    (0, 0, 1700, 50, False, False),    # before the council's rebuild: reads are served, asks go another way
+    (0, 0, 0, 0, False, False),        # dark cameras: the camera rungs say so
+])
+def test_sight_unread_is_red_on_an_outage_and_silent_on_too_few_asks(asked, unread, windows, served, red, green):
+    rep = ll.LadderReport(sight_unread=ll.SightUnreadResult(asked, unread, _SEEN if unread else None, windows, served))
+    assert rep.red is red and rep.red_keys() == (["sight_unread"] if red else [])
+    assert rep.green_keys() == (["sight_unread"] if green else [])
+    if red:
+        assert rep.severity() == "critical" and f"{served} scene reads served for {windows} camera windows" in rep.alert_message()
+        assert rep.to_dict()["sight_unread"]["served"] == served
+
+
+def test_cli_sight_unread_reads_the_councils_asks_and_a_failure_is_cannot_check():
+    cli = _load_cli()
+
+    class Cur(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            self.executed.append((sql, params))
+            if self.fail and "bus_tract" in sql:
+                raise RuntimeError("permission denied for table bus_tract")
+
+        def fetchone(self):
+            return (12, 12, _SEEN, 1700, 0)
+
+    result, errors = cli.read_sight_unread(SimpleNamespace(cursor=lambda: Cur()))
+    assert errors == [] and result.red and result.asked == 12
+    result, errors = cli.read_sight_unread(SimpleNamespace(cursor=lambda: Cur(fail=True)))
+    assert result is None and errors[0].startswith("sight_unread: RuntimeError")
+
+
+@pytest.mark.parametrize("unread", [0, 12])
+def test_the_report_runs_the_sight_unread_read(monkeypatch, unread):
+    cli = _load_cli()
+
+    class Cur(_ActsCursor):
+        def fetchone(self):
+            return (12, unread, _SEEN, 1700, 12 - unread) if self.executed[-1][0] == ll.SIGHT_UNREAD_SQL else (0, 0, None)
+
+    conn = SimpleNamespace(cursor=lambda: Cur(), set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    for name, value in (("read_freshness", ({}, [])), ("read_alarm_pe_absence", (None, [])), ("read_organ_acts", (None, [])),
+                        ("read_detection_rates", ([], []))):
+        monkeypatch.setattr(cli, name, lambda *a, value=value: value)
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    assert report.red_keys() == (["sight_unread"] if unread else []) and report.cannot_check == []
+
+
 # -------------------------------------------------------------- camera visits
 
 

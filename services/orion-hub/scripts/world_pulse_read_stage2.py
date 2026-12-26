@@ -198,6 +198,9 @@ def _reason_from_non_final_frame(frames: list[Any]) -> str:
         return "turn_error"
     if frame_type == "turn_deferred":
         reason = str(last.get("reason") or "").strip()
+        if last.get("disposition") == "refuse":
+            # Orion said no to this reading. Its own label, so the retry policy never asks again.
+            return f"turn_refused:{(reason or 'refuse')[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         if reason:
             return f"turn_deferred:{reason[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         return "turn_deferred"

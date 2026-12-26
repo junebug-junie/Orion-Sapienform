@@ -78,6 +78,9 @@ def test_live_non_transient_reasons_stay_terminal():
         # practice, but must not accidentally match if one ever is.
         "interrupted:process_restart",
         "interrupted:stale_timeout",
+        # Orion's own no is an answer. It is never asked again.
+        "turn_refused:I do not want to read this.",
+        "turn_refused:refuse",
     ]
     for reason in live_terminal:
         assert not is_transient_failure(reason), reason

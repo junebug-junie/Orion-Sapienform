@@ -188,6 +188,7 @@ def test_a_step_looks_asks_kev_steers_and_stores_the_decision():
     assert opts["left"].holds_target and opts["left"].things == ["door"] and opts["ahead"].things == ["chair"]
     assert opts["ahead"].novelty == 1.0  # the first view ever
     assert set(d.timings_ms) == {"fetch", "store", "detect", "caption", "embed", "save_place", "kev"}
+    assert (rig.svc.planner.place_saves_ok, rig.svc.planner.place_saves_failed) == (1, 0)
     # The detector got its word list plus the intent. Kev got the real state.
     assert rig.world.detect_prompts == [VOCAB + ["find the door"]]
     choice_body = [b for b in rig.world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]][0]
@@ -627,4 +628,5 @@ def test_a_place_that_was_not_stored_leaves_no_save_time_in_the_row():
     rig = run(go())
     (d,) = rig.decisions()
     assert "save_place" not in d.timings_ms and d.place_is_new is True
+    assert (rig.svc.planner.place_saves_ok, rig.svc.planner.place_saves_failed) == (0, 1)  # /health shows it
     assert len(rig.steers()) == 1  # it still steers

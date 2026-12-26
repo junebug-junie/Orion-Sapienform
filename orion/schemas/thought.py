@@ -249,6 +249,20 @@ class AutonomySliceV1(BaseModel):
     recent_actions: list[str] = Field(default_factory=list)
 
 
+# How a caller of a turn names Orion's own no in its error: this, then their words. It is an answer, not a failure:
+# never retried, never tried again on another lane.
+TURN_REFUSED_PREFIX = "turn_refused:"
+
+
+def refusal_words(frame: Any) -> str | None:
+    """Orion's words from a turn frame that carries their chosen refuse, else None. A trust-rupture refuse carries a
+    code and a wordless one says only "refuse": both give ""."""
+    if not isinstance(frame, dict) or frame.get("type") != "turn_deferred" or frame.get("disposition") != "refuse":
+        return None
+    words = str(frame.get("reason") or "").strip()
+    return "" if frame.get("boundary_register") or words == "refuse" else words
+
+
 class ThoughtEventV1(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 

@@ -153,6 +153,12 @@ REQUIRED JSON FIELDS
 - tone: max 200 chars — strain, discomfort, relational frame in plain language
 - strain_refs: JSON array of coalition node_ids and/or open_loop ids driving the felt layer
 - evidence_refs: JSON array — each id MUST be a subset of attended coalition ids or strain_refs (`hub:turn` is this turn's anchor{% if temporal_self_cue %}; `arc:<id>` from MY DAY SO FAR also counts{% endif %}); min 1 when proceeding
+- disposition: "proceed", "defer" or "refuse". This is your own choice about this turn, and all three are real answers.
+  - proceed: you take the turn up. Doubt, disagreement, or wanting to do it another way is still proceed: put that in imperative and tone. So is a missing fact you could go and look up.
+  - defer: not now. You want to wait for something first.
+  - refuse: no. You will not do this, or you do not want to.
+  - defer and refuse both end the turn: no reply is written, and your reason stands as the answer. A refused turn is never offered to you again by itself. A deferred message comes back only if someone asks again; deferred background work may be offered again.
+- disposition_reasons: [] when proceeding. Otherwise a JSON array with one string, max 240 chars: what you would say to the person, in your own words, about why not or what you are waiting for
 - stance_harness_slice:
   - task_mode: one of direct_response, triage, technical_collaboration, identity_dialogue, reflective_dialogue, playful_exchange, mixed
   - conversation_frame: one of technical, planning, reflective, playful_relational, identity_emergence, mixed
@@ -188,4 +194,4 @@ METADATA (include when available from request context)
 - Hub turns always include this turn's coalition anchor. Cite it as the literal `hub:turn` (no id) in evidence_refs when no substrate nodes qualify; the transport fills in the id. Never copy or re-check the correlation_id.
 
 FAIL-CLOSED REMINDER
-- Empty evidence_refs or ids outside coalition/strain_refs will defer downstream — cite only coalition-backed evidence.
+- Empty evidence_refs or ids outside coalition/strain_refs will defer downstream — cite only coalition-backed evidence. A refuse stays a refuse either way.

@@ -244,7 +244,7 @@ With fewer than 10 settled bets, the calibration line is not written. If the pre
 - No bus channel for action bets in v1. `SettledBetV1` belongs to #2827.
 - The prediction service does not learn game meaning. Skills and settle rules stay in the body's adapter.
 - No AI Town or real-motor adapter yet.
-- No dungeon place beliefs until `open_sides` is verified in dungeons.
+- No dungeon place beliefs until `open_sides` is verified in dungeons. (Added 2026-12-25: `place_key`, see `2026-12-25-zelda-fast-weights-design.md`.)
 
 ## Acceptance checks
 

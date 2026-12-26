@@ -44,6 +44,7 @@ class Hub:
         self.threads: dict[str, dict] = {}
         self.delivered_ids: set[str] = set()
         self.views = 0
+        self.keepup: object = None   # /api/review-keepup's answer; None: a Hub without the route (404)
         self.on_view = None
         hub = self
 
@@ -61,7 +62,9 @@ class Hub:
 
             def do_GET(self):
                 hub.calls.append(("GET", self.path, None))
-                if self.path.startswith("/api/session-threads?"):
+                if self.path == "/api/review-keepup":
+                    self.send_error(404) if hub.keepup is None else self._send(hub.keepup)
+                elif self.path.startswith("/api/session-threads?"):
                     from urllib.parse import parse_qs, urlparse
                     pr = parse_qs(urlparse(self.path).query).get("pr")
                     self._send({"threads": [t["thread"] for t in hub.threads.values()
@@ -458,6 +461,29 @@ def test_pending_questions_are_printed_with_how_to_answer_and_marked_delivered(w
     # Delivered: the next prompt is silent. SessionStart uses the same hook and names its own event.
     proc, _ = _run(PENDING_HOOK, world, hub.url, {"session_id": "sess-A", "hook_event_name": "SessionStart"})
     assert proc.returncode == 0 and proc.stdout == ""
+
+
+@pytest.mark.parametrize("keepup, said", [({"enabled": False}, True), ({"enabled": True}, False), (None, False), ({}, False)])
+def test_waiting_questions_say_when_keepup_is_off(world, hub, keepup, said):
+    hub.keepup = keepup
+    row = {"turn_id": "u1", "thread_id": "abc123", "title": "t", "body": "1. Why?", "meta": {}, "pr_number": 7}
+    hub.pending = [row]
+    proc, _ = _run(PENDING_HOOK, world, hub.url, {"session_id": "sess-A", "hook_event_name": "SessionStart"})
+    assert "1. Why?" in proc.stdout and (lib.KEEPUP_OFF_TEXT in proc.stdout) is said
+    paths = [c[1] for c in hub.calls]   # the switch first: a hook cut at its time limit has claimed nothing yet
+    assert paths.index("/api/review-keepup") < paths.index("/api/session-threads/delivered")
+    hub.pending, hub.delivered_ids = [row], set()
+    proc, _ = _run(CLI, world, hub.url, args=["pending"])
+    assert "1. Why?" in proc.stdout and (lib.KEEPUP_OFF_TEXT in proc.stdout) is said
+
+
+def test_the_waiter_says_when_keepup_is_off(world, hub):
+    hub.keepup = {"enabled": False}
+    _thread(hub)
+    hub.on_view = _answer_later(_answer())
+    proc, _ = _wait(world, hub, _bash("python3 scripts/orion_session_thread.py reply --thread abc123def --body x",
+                                      response="Hub receipt: your message to Orion is held as session thread abc123def. ..."))
+    assert proc.returncode == 2 and lib.KEEPUP_OFF_TEXT in proc.stderr
 
 
 def test_the_inbound_hook_is_silent_and_fast_when_hub_is_down_or_nothing_is_pending(world, hub):

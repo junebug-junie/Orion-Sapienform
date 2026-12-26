@@ -126,26 +126,64 @@ def _is_hub_404(exc: urllib.error.HTTPError) -> bool:
         return False
 
 
+def _say(line: str) -> None:
+    """To keepup.log and to stdout: cron keeps stdout in logs/orion-review-keepup.log of the primary checkout,
+    the folder Hub mounts, so the reason is not only in this user's home (Orion's round 2 on #5975, q3)."""
+    log(line)
+    print(f"{_now().isoformat(timespec='seconds')} {line}")
+
+
+def _last_answer_path() -> Path:
+    return STATE_DIR / "hub_switch_last.json"
+
+
+def _last_answer() -> bool | None:
+    """The last on or off Hub gave this script. None: never one. A file that does not parse reads as off."""
+    try:
+        value = json.loads(_last_answer_path().read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return False
+    return value.get("enabled") is True if isinstance(value, dict) else False
+
+
+def _remember_answer(value: bool) -> None:
+    if _last_answer() is value:
+        return
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _last_answer_path().with_suffix(".tmp")
+        tmp.write_text(json.dumps({"enabled": value, "since": _now().isoformat(timespec="seconds")}), encoding="utf-8")
+        tmp.replace(_last_answer_path())
+    except OSError as exc:
+        _say(f"hub_switch_not_remembered err={type(exc).__name__}")
+
+
 def hub_switch_allows() -> bool:
-    """Hub's More chat tools switch. Unreadable means off. A Hub built before the switch has no such route: its
-    own 404 (FastAPI's body) means on. Any other 404 is something in front of Hub, so it is unreadable."""
+    """Hub's More chat tools switch. Unreadable means off. A Hub without the route (its own 404, FastAPI's body)
+    keeps the last answer Hub gave: a rollback must not undo Juniper's off. No answer yet means on: that Hub was
+    built before the switch. Any other 404 is something in front of Hub, so it is unreadable."""
     try:
         resp = lib.request("GET", "/api/review-keepup", timeout=LIST_TIMEOUT_S)
     except urllib.error.HTTPError as exc:
         if exc.code == 404 and _is_hub_404(exc):
-            log("hub_switch_route_absent means=on")
-            return True
-        log(f"hub_switch_unreadable err=HTTPError:{exc.code}")
+            allowed = _last_answer() is not False
+            _say(f"hub_switch_route_absent means={'on' if allowed else 'off'}"
+                 + ("" if allowed else f" why=last_answer_was_off file={_last_answer_path()}"))
+            return allowed
+        _say(f"hub_switch_unreadable err=HTTPError:{exc.code}")
         return False
     except Exception as exc:  # noqa: BLE001 -- Hub down: start nothing this tick
-        log(f"hub_switch_unreadable err={type(exc).__name__}")
+        _say(f"hub_switch_unreadable err={type(exc).__name__}")
         return False
     value = resp.get("enabled") if isinstance(resp, dict) else None
     if not isinstance(value, bool):
-        log("hub_switch_unreadable err=bad_body")
+        _say("hub_switch_unreadable err=bad_body")
         return False
+    _remember_answer(value)
     if not value:
-        log("hub_switch_off")
+        _say("hub_switch_off")
     return value
 
 

@@ -561,7 +561,8 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
 - **Claude keep-up switch.** More chat tools holds "Claude filling in reviews". Off means
   `scripts/orion_review_keepup.py` starts no new run. On turns it back on. Stored in
   `orion_review_keepup_switch` (`manual_migration_orion_review_keepup_switch_v1.sql`).
-  `GET`/`POST /api/review-keepup`. No row means on.
+  `GET`/`POST /api/review-keepup`. No row means on. When the route is gone (Hub rolled back), the
+  cron keeps the last answer Hub gave it. Why a tick started nothing: `logs/orion-review-keepup.log`.
 
 The session side lives in the repo's `scripts/`:
 

@@ -285,6 +285,47 @@ def test_hub_without_the_switch_route_still_means_on(monkeypatch):
     assert "hub_switch_route_absent" in (ku.STATE_DIR / "keepup.log").read_text()
 
 
+NOT_FOUND = b'{"detail":"Not Found"}'
+
+
+def test_a_hub_rolled_back_to_before_the_switch_keeps_her_off(monkeypatch, capsys):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    assert ku.hub_switch_allows() is False
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is False
+    assert "hub_switch_route_absent means=off why=last_answer_was_off" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})   # Hub is back, she turned it on
+    assert ku.hub_switch_allows() is True
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is True
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"enabled": null}'])
+def test_a_broken_last_answer_reads_as_off_when_the_route_is_gone(monkeypatch, text):
+    ku._last_answer_path().write_text(text, encoding="utf-8")
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is False
+
+
+def test_an_unreadable_hub_does_not_change_the_last_answer(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})
+    assert ku.hub_switch_allows() is True
+    _answer_404(monkeypatch, b"<html>")
+    assert ku.hub_switch_allows() is False
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is True
+
+
+def test_the_reason_a_tick_was_stopped_is_on_stdout_too(monkeypatch, capsys):
+    # cron keeps stdout in logs/orion-review-keepup.log, in the folder Hub mounts; keepup.log is in a home folder.
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    assert ku.main([]) == 0
+    assert "hub_switch_off" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {})
+    assert ku.main([]) == 0
+    assert "hub_switch_unreadable err=bad_body" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("body", [b"<html>404 page not found</html>", b"", b'{"detail":"no such app"}', b"[]"])
 def test_a_404_that_is_not_hubs_own_starts_nothing(monkeypatch, body):
     _answer_404(monkeypatch, body)

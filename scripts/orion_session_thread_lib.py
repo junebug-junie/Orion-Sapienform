@@ -286,7 +286,20 @@ def receipt_line(resp: dict[str, Any]) -> str:
     return f"Hub receipt: your message to Orion is held as session thread {thread.get('thread_id')}. {tail} {after}"
 
 
-def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
+KEEPUP_OFF_TEXT = ("Juniper turned Claude keep-up off in Hub: no automatic Claude run will answer these questions. "
+                   "If this session does not answer them, they wait.")
+
+
+def keepup_is_off(*, timeout: float = 2.0) -> bool:
+    """True only when Hub says the keep-up switch is off. Cannot tell (Hub down, older Hub): False, say nothing."""
+    try:
+        resp = request("GET", "/api/review-keepup", timeout=timeout)
+    except Exception:  # noqa: BLE001 -- a hint, never a reason to hold back Orion's questions
+        return False
+    return isinstance(resp, dict) and resp.get("enabled") is False
+
+
+def pending_text(rows: list[dict[str, Any]], *, woke: bool = False, keepup_off: bool = False) -> str:
     """Orion's undelivered turns as context for a session. Orion's words are quoted, not orders.
 
     ``woke``: the session was woken for these (wait_for_orion_answer.py), so it acts now. Otherwise they
@@ -330,6 +343,8 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
                        f"{pr_arg} --body-file <file>  (Orion reads it at the next round-up"
                        + ("; --pr also posts it on the pull request)" if pr_arg else ")"))
     if any(has_questions(r) for r in rows):
+        if keepup_off:
+            out.append(KEEPUP_OFF_TEXT)
         out.append(("Do this now, without waiting to be asked. " if woke else
                     "Do this after Juniper's current request, unless she says otherwise. ") + CIRCLE_BACK_STEPS)
     return "\n".join(out)

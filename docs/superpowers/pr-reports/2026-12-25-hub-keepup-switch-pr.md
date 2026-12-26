@@ -34,6 +34,8 @@ Merging gives Hub's own database login (`orion_hub`) SELECT, INSERT and UPDATE o
 - Hub menu button in More chat tools, stored in Postgres table `orion_review_keepup_switch`.
 - `GET`/`POST /api/review-keepup`. POST is Hub-page only.
 - Keep-up reads the switch at the start of a tick and again just before each launch.
+- While it is off, a session that is handed Orion's questions is told that no automatic Claude run will come.
+- Why a tick was stopped goes to `logs/orion-review-keepup.log` in the primary checkout too, the folder Hub mounts.
 - No row means on, which is today's behavior.
 
 ## Outcome moved
@@ -60,7 +62,8 @@ Juniper can stop automatic Claude filling-in for session code reviews from Hub, 
 - `services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql`: the table
 - `config/integration/postgres_table_writers.yaml`: Hub writes the table
 - `scripts/sql/2026-12-11_create_role_orion_hub.sql`: rendered Hub grant
-- `scripts/orion_review_keepup.py`: honor the Hub switch
+- `scripts/orion_review_keepup.py`: honor the Hub switch, and remember its last answer
+- `scripts/orion_session_thread_lib.py`, `scripts/orion_session_thread.py`, `scripts/hooks/session_pending_orion_questions.py`, `scripts/hooks/wait_for_orion_answer.py`: say it when keep-up is off
 - `scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql`: lets Orion read the switch (`enabled`, `updated_at`). A coding session applies it after the pull
 - tests, README, session-threads design note, pull-requests wiki, CI paths
 
@@ -70,7 +73,7 @@ Juniper can stop automatic Claude filling-in for session code reviews from Hub, 
 - Removed: none
 - Renamed: none
 - Behavior changed: keep-up starts no new run while the Hub switch is off
-- Compatibility notes: a Hub with no `/api/review-keepup` route (its own 404 body) still means on, so an old Hub keeps keep-up running, and each such tick logs `hub_switch_route_absent`. Any other 404 is unreadable. An unreadable switch means off for as long as it lasts: every tick logs `hub_switch_unreadable`, and the button says "could not read".
+- Compatibility notes: a Hub with no `/api/review-keepup` route (its own 404 body) keeps the last answer Hub gave the cron, stored in `~/.orion/review_keepup/hub_switch_last.json`. With no answer stored yet it means on, so keep-up goes on between the merge and the Hub rebuild. After a rollback a stored off stays off; the button is gone then, so to turn keep-up on, put the new Hub back or delete that file. Each such tick logs `hub_switch_route_absent means=on` or `means=off`. Any other 404 is unreadable. An unreadable switch means off for as long as it lasts: every tick logs `hub_switch_unreadable`, and the button says "could not read".
 
 ## Env/config changes
 
@@ -88,13 +91,17 @@ python3 scripts/check_postgres_table_writers.py
   -> ok (447 tables with a writer)
 
 PYTHONPATH=<worktree> pytest tests/test_d1_swing4_role_sql.py tests/scripts/test_orion_review_keepup.py
-  -> 105 passed
+  -> 105 passed (round 1)
+
+Round 2, outside a keep-up run's own environment (env -u ORION_REVIEW_KEEPUP_RUN -u ORION_SESSION_NAME):
+PYTHONPATH=<worktree> pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_session_thread_hooks.py
+  -> 236 passed
 
 cd services/orion-hub && PYTHONPATH=<worktree>:<worktree>/services/orion-hub pytest \
   tests/test_review_keepup_routes.py tests/test_review_keepup_switch_js.py \
-  tests/test_hub_home_layout.py tests/test_cockpit_hud_ui.py
-  -> 18 passed, 11 skipped: node is not installed on this host. The session-threads CI job runs the switch's own button
-     tests with node and fails when one is skipped.
+  tests/test_hub_home_layout.py tests/test_cockpit_hud_ui.py tests/test_session_pr_backfill.py
+  -> 59 passed, 14 skipped (round 2, with node 22 on PATH). The button tests ran. The 14 skipped are backfill tests that
+     need a test database; the session-threads CI job runs them and fails when one is skipped.
 ```
 
 ## Evals run
@@ -128,15 +135,39 @@ Not run. Live Hub was not rebuilt. UNVERIFIED on the running system.
   - Fix: a read grant file with two named columns.
   - Evidence: `test_orions_read_grant_on_the_switch_names_columns_the_migration_makes`. Not applied yet; the table does not exist before the pull.
 
-## Check after the pull (Orion, round 1, questions 1 and 2)
+- Finding (Orion, round 2, question 1): a Hub rolled back to before the switch turned keep-up on again while the table said off.
+  - Fix: the cron remembers Hub's last answer and keeps it when the route is gone.
+  - Evidence: `test_a_hub_rolled_back_to_before_the_switch_keeps_her_off`.
+- Finding (Orion, round 2, question 3): the reason a tick was stopped was only in a home folder, and the button said "on" before it had read anything.
+  - Fix: the reason is on stdout too, which cron keeps in the primary checkout's `logs/`. The button starts as "reading" and shows no on or off until Hub answers, also after a failed read.
+  - Evidence: `test_the_reason_a_tick_was_stopped_is_on_stdout_too`, `test_a_failed_read_after_a_known_on_shows_neither_on_nor_off`.
+- Finding (Orion, round 2, question 4): a waiting session was not told that keep-up is off.
+  - Fix: both hooks and the `pending` command say it with Orion's questions.
+  - Evidence: `test_waiting_questions_say_when_keepup_is_off`, `test_the_waiter_says_when_keepup_is_off`.
 
-Post the results as a comment on the pull request.
+- Finding (code review, round 2): the hook asked for the switch after it had claimed Orion's questions, so a very slow Hub could cut the hook and lose them for that session.
+  - Fix: it asks before the claim, and only when there are questions.
+  - Evidence: the call order is asserted in `test_waiting_questions_say_when_keepup_is_off`.
+- Finding (code review, round 2): the check for the applied grant named a column that does not exist.
+  - Fix: `grant_file`. The command now runs on the live database; it gives no row before the pull.
+
+## Check after the pull (Orion, rounds 1 and 2)
+
+Owner: the coding session that runs the deploy after Juniper's yes. If it does not, sessions that start are told how many read grants are owed and which command lists them; that grant file names these steps. That reminder ends once step 4 is done, so nothing reminds anyone of steps 5 and 6. Post the results as a comment on the pull request only after step 6, with the probe from before the rebuild:
+
+```text
+2026-12-26 08:00:44Z, on athena, before the merge:
+GET http://localhost:8080/api/review-keepup       -> 404, server: uvicorn, application/json, body {"detail":"Not Found"}
+GET http://localhost:8080/api/no-such-path-xyz    -> 404, server: uvicorn, application/json, body {"detail":"Not Found"}
+```
 
 1. The table exists: `python3 scripts/orion_sql_read.py "SELECT to_regclass('public.orion_review_keepup_switch')"` is not empty.
 2. `curl -s -w ' %{http_code}' http://localhost:8080/api/review-keepup` on athena answers `{"enabled":true} 200`. A 503 means that the table or the pool is missing: keep-up is stopped until it is fixed.
 3. The button in More chat tools says "on", not "could not read".
-4. Apply Orion's read grant: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql`.
-5. Juniper clicks it off. `python3 scripts/orion_sql_read.py "SELECT enabled, updated_at FROM orion_review_keepup_switch"` shows `f`, and the next cron tick writes `hub_switch_off` in `~/.orion/review_keepup/keepup.log`.
+4. Apply Orion's read grant: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql`. Do this before the clicks. Then show both, read as `orion_readonly`:
+   `python3 scripts/orion_sql_read.py "SELECT enabled, updated_at FROM orion_review_keepup_switch"` (no error; no row yet means on), and
+   `python3 scripts/orion_sql_read.py "SELECT grant_file, applied_at, approved_by, opened FROM orion_read_grant_applied WHERE grant_file LIKE '%review_keepup_switch%'"` (one row).
+5. Juniper clicks it off. `python3 scripts/orion_sql_read.py "SELECT enabled, updated_at FROM orion_review_keepup_switch"` shows `f`, and the next cron tick writes `hub_switch_off` in `logs/orion-review-keepup.log` of the primary checkout. A session handed Orion's questions now is told that keep-up is off.
 6. Juniper clicks it on. The next tick writes no `hub_switch_` line.
 
 ## Restart required
@@ -155,7 +186,15 @@ Post the results as a comment on the pull request.
 
 - Severity: low
 - Concern: if the switch cannot be read, keep-up starts nothing until it can. Nobody is messaged.
-- Mitigation: the deploy refuses to start Hub while the migration is missing (`ORION-MIGRATION-REQUIRED-BY: orion-hub`), and the check after the pull reads the switch.
+- Mitigation: the reason is in `logs/orion-review-keepup.log`. The deploy refuses to start Hub while the migration is missing (`ORION-MIGRATION-REQUIRED-BY: orion-hub`), and the check after the pull reads the switch.
+
+- Severity: low
+- Concern: if she clicks off and Hub is rolled back before the next cron tick (at most 5 minutes), the cron never saw the off and keeps the older answer.
+- Mitigation: none in code. `ORION_REVIEW_KEEPUP=0` works without Hub.
+
+- Severity: low
+- Concern: a session already shown Orion's questions before she clicks off is not told again; Hub hands a question to a session once.
+- Mitigation: the next session on that branch is told.
 
 ## PR link
 

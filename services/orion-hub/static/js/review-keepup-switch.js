@@ -19,6 +19,13 @@
     btn.dataset.enabled = enabled ? "1" : "0";
   }
 
+  // Not known: no on or off is shown, in words or in aria-pressed.
+  function unknown(btn, words) {
+    btn.dataset.known = "0";
+    btn.removeAttribute("aria-pressed");
+    btn.textContent = "Claude filling in reviews: " + words;
+  }
+
   async function read(fetchFn) {
     const resp = await fetchFn("/api/review-keepup");
     if (!resp.ok) throw new Error("Hub answered " + resp.status);
@@ -47,8 +54,7 @@
       paint(btn, await read(fetchFn || global.fetch.bind(global)));
       btn.dataset.known = "1";
     } catch (e) {
-      btn.dataset.known = "0";
-      btn.textContent = "Claude filling in reviews: could not read";
+      unknown(btn, "could not read");
     }
     btn.disabled = false;
   }
@@ -59,7 +65,6 @@
     const btn = button(doc);
     if (!btn || btn.dataset.wired === "1") return;
     btn.dataset.wired = "1";
-    btn.dataset.enabled = btn.getAttribute("aria-pressed") === "false" ? "0" : "1";
     btn.addEventListener("click", async function (ev) {
       ev.stopPropagation();
       if (btn.dataset.known !== "1") {
@@ -72,8 +77,7 @@
         paint(btn, await write(fetchFn, next));
         btn.dataset.known = "1";
       } catch (e) {
-        btn.dataset.known = "0";
-        btn.textContent = "Claude filling in reviews: could not change";
+        unknown(btn, "could not change");
       }
       btn.disabled = false;
     });

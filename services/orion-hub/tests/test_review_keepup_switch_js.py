@@ -20,14 +20,20 @@ def test_the_menu_holds_the_button_and_the_page_loads_the_script():
     assert "/static/js/review-keepup-switch.js?v={{HUB_UI_ASSET_VERSION}}" in HTML
 
 
+def test_the_page_shows_no_on_or_off_before_hub_answers():
+    button = HTML.split('id="reviewKeepupButton"', 1)[1].split("</button>", 1)[0]
+    assert "aria-pressed" not in button
+    assert button.endswith("Claude filling in reviews: reading")
+
+
 def _node(script: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
     wrapped = (
-        "const btn = {dataset: {}, attrs: {'aria-pressed': 'true'}, disabled: false, textContent: '',"
+        "const btn = {dataset: {}, attrs: {}, disabled: false, textContent: 'Claude filling in reviews: reading',"
         " setAttribute(k, v) { this.attrs[k] = v; },"
-        " getAttribute(k) { return this.attrs[k]; },"
+        " removeAttribute(k) { delete this.attrs[k]; },"
         " addEventListener(k, f) { this._click = f; }};\n"
         "const more = {addEventListener(k, f) { this._click = f; }};\n"
         "const doc = {getElementById(id) {"
@@ -67,6 +73,24 @@ def test_click_turns_keepup_off_then_on():
     assert json.loads(got["calls"][2][2]) == {"enabled": True}
     assert got["calls"][1][3]["X-Requested-With"] == "orion-hub"
     assert got["calls"][1][3]["Content-Type"] == "application/json"
+
+
+def test_a_failed_read_after_a_known_on_shows_neither_on_nor_off():
+    got = _node("""
+      let up = true;
+      const fetchFn = async () => ({ok: up, status: 503, json: async () => ({enabled: true})});
+      const seen = [[btn.textContent, btn.attrs['aria-pressed'] || null]];
+      global.OrionReviewKeepupSwitch.wire(doc, fetchFn);
+      seen.push([btn.textContent, btn.attrs['aria-pressed'] || null]);
+      await new Promise((r) => setTimeout(r, 20));
+      seen.push([btn.textContent, btn.attrs['aria-pressed'] || null]);
+      up = false;
+      await global.OrionReviewKeepupSwitch.refresh(doc, fetchFn);
+      seen.push([btn.textContent, btn.attrs['aria-pressed'] || null]);
+      console.log(JSON.stringify(seen));
+    """)
+    name = "Claude filling in reviews: "
+    assert got == [[name + "reading", None], [name + "reading", None], [name + "on", "true"], [name + "could not read", None]]
 
 
 def test_an_answer_without_on_or_off_reads_as_could_not_read():

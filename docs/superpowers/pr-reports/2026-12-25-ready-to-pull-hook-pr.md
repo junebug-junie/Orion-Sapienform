@@ -204,6 +204,14 @@ A second review looked at the changes after Orion's first review, also by hand. 
 
 Two more reviews read these changes and the fixes of the round before. They found 12 things. All are fixed except one small one, under Risks. The two that mattered: the take-back command could take a column that main opens, and gh pr ready inside a quoted $(...) was not seen.
 
+## The deploy of 2026-12-26
+
+Juniper pulled 5a05f2a851 while one migration was still missing. orion-sql-writer was refused and five services were skipped. The check called that state a pull that is still to come, and a new pull would have started nothing. Worse, the session start said nothing, and the waiting session took its pull request for deployed.
+
+- The check says that the last deploy left them behind. It prints the fix, and then the command that starts them, with Juniper's yes.
+- The session start, the wait for a merge and Stop go on until those services run. A test replays that state, with a small migration of the same kind.
+- A read grant for Orion on a table that the same pull makes is a note now: a coding session applies it after the pull. It blocks only when a service needs it, or when its table is there already.
+
 ## Dropped from the first plan
 
 - Waking a session after the merge to say that everything is ready.

@@ -416,7 +416,11 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
         for rel, lacks in waiting.items():
             if any(rel in f for b in blockers for f in b["fix"]):
                 continue                                   # a service that needs the same file said it already
-            if pr:      # the standing yes is for merged files, so this is owed after the merge and refuses nothing now
+            tables = [(item.split(".")[1], ".".join(item.split(".")[1:])) for item in lacks]
+            if all(table in makes or column in makes for table, column in tables):        # nothing to grant on until the pull made it
+                notes.append(f"after the pull: Orion's read grant {rel} needs a table that this pull makes. It stops no service. A coding session "
+                             f"applies it then, under Juniper's standing yes: python3 scripts/apply_orion_readonly_grant.py {rel}")
+            elif pr:    # the standing yes is for merged files, so this is owed after the merge and refuses nothing now
                 notes.append(f"after the merge, before the pull: Orion's read grant {rel} is not live ({', '.join(lacks[:3])}). "
                              f"python3 scripts/apply_orion_readonly_grant.py {rel}")
             else:
@@ -589,7 +593,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     def left() -> float:
         return max(1.0, min(60.0, deadline - time.monotonic()))
     out = {"verdict": UNKNOWN, "pr": pr, "main": "", "head": head, "deployed": "", "at": time.time(), "services": [],
-           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "left_scan": "", "owed": [], "since": {}, "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
+           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "left_scan": "", "left_behind": [], "owed": [], "since": {}, "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
 
     waited = False
 
@@ -646,6 +650,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 out["unknown"].append(f"{head[:12]} does not merge cleanly into the newest main {main_sha[:12]} (or could not be fetched)")
                 return done()
             target = made
+        out["left_behind"] = pending if target == base else []
         idle = target == base and not pending                # nothing waits for a deploy; what Orion can read is still asked
         args = ["--base", base, "--pending", " ".join(pending), *(["--pr", pr] if pr else [])]
         try:
@@ -704,6 +709,17 @@ def listed(blockers: list[dict]) -> str:
                      for line in [f"- {', '.join(dict.fromkeys(names))}: {what}{age(what)}", *[f"    fix: {f}" for f in fix]])
 
 
+def finish_text(v: dict) -> str:
+    """The last deploy failed for some services and nothing newer is on main. A git pull with nothing new deploys nothing."""
+    if not v.get("left_behind"):
+        return ""
+    return (f"The last deploy ({v['deployed'][:12]}) left these behind: {', '.join(v['left_behind'])}. A git pull with nothing new does not start them. "
+            + ("Once that is cleared" if v["blockers"] or v["unknown"] else "Start them")
+            + ", with Juniper's yes:\n"
+            '    ORION_DEPLOY_ASK="<these services, what stops, how long>" scripts/rebuild_services_from_git_diff.sh '
+            f'--services "{" ".join(v["left_behind"])}"')
+
+
 def left_text(rows: list[dict]) -> str:
     """Orion can read these from a file version that nothing holds. Said to a person: taking it back is a live write."""
     return "\n".join(line for r in rows for line in [
@@ -733,9 +749,15 @@ def text(v: dict) -> str:
         head = "ADDS NO BLOCKER, but main has one"
     elif v["verdict"] == READY and not v["services"]:        # no service gate ran, so do not sound as if one passed
         head = "NOTHING TO DEPLOY"
-    out = [f"{head}: {what}, deployed {v['deployed'][:12]}. {len(v['services'])} service(s) would be deployed."]
+    behind = finish_text(v)
+    if behind and v["verdict"] == READY:
+        head = "READY to finish the last deploy"
+    out = [f"{head}: {what}, deployed {v['deployed'][:12]}. " + (f"The last deploy left {len(v['services'])} service(s) behind." if behind
+                                                                 else f"{len(v['services'])} service(s) would be deployed.")]
     if v["blockers"]:
-        out += ["Before the pull:", listed(v["blockers"])]
+        out += ["Before they can start:" if behind else "Before the pull:", listed(v["blockers"])]
+    if behind:
+        out.append(behind)
     if v["held"]:
         out.append("Skipped because of these: " + ", ".join(sorted(v["held"])))
     out += [f"Not checked: {u}" for u in v["unknown"]]

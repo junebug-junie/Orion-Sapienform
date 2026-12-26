@@ -459,6 +459,23 @@ def test_a_read_grant_for_orion_waits_for_the_merge_and_then_counts(world):
     assert world.check()[0] == 0
 
 
+def test_a_read_grant_on_a_table_the_pull_makes_waits_for_the_pull(world):
+    rel = "scripts/sql/2026-12-26_grant_orion_readonly_marks.sql"
+    world.push("feat", {MIGRATION: ADDITIVE, rel: "GRANT SELECT (id) ON public.marks TO orion_readonly;\n", **reads("public.marks")}, 7)
+    said = f"after the pull: Orion's read grant {rel} needs a table that this pull makes. It stops no service. A coding session applies it then"
+    out = world.hook("PreToolUse", "gh pr ready 7")[1]["hookSpecificOutput"]
+    assert "permissionDecision" not in out and said in out["additionalContext"]
+    world.merge("feat")
+    rc, v = world.check()
+    assert rc == 0 and said in " ".join(v["notes"])
+    # A column on a table that is there already does not wait for the pull.
+    world.push("main", {rel: "GRANT SELECT (id) ON public.marks TO orion_readonly;\nGRANT SELECT (id) ON public.base TO orion_readonly;\n"})
+    assert [b["id"] for b in world.check()[1]["blockers"]] == [f"Orion's read access:grant:{rel}"]
+    # A view that a service reads is in the way as before.
+    world.push("main", {**reads("public.marks", VIEW), **view_file()})
+    assert f"orion-hub:view:{VIEW}" in [b["id"] for b in world.check()[1]["blockers"]]
+
+
 def test_an_answer_from_before_never_lets_gh_pr_ready_through(world):
     """Orion's review of PR #5969, question 8: the gate looks again, whatever is saved and whoever holds the job."""
     head = world.push("feat", {**reads(VIEW), **view_file()}, 7)
@@ -786,6 +803,36 @@ def test_a_merge_that_would_be_refused_wakes_one_session(world):
     # Or its hour is over.
     claim.write_text(json.dumps({"session_id": "s2", "pid": 0, "until": time.time() - 1}))
     assert _wait(world, "s3", head, 9)[0] == 2
+
+
+def test_services_that_the_last_deploy_left_behind_are_not_finished(world):
+    """2026-12-26: a pull with a migration that it refuses. main and the deployed commit are the same, and six services did not start."""
+    head = world.push("feat", {MIGRATION: ADDITIVE + "ALTER TABLE base DROP CONSTRAINT IF EXISTS base_ck;\n", "services/orion-hub/app.py": "x = 1\n"}, 7)
+    world.merge("feat")
+    sh(world.primary, "pull", "-q", "--ff-only", "origin", "main")
+    now = sh(world.primary, "rev-parse", "HEAD")
+    state = lambda pending: world.write(world.tmp, {".orion/post_pull_deployed_head": f"{now}\npending={pending}\n"})  # noqa: E731
+    state("orion-hub orion-mind")
+    finish = 'scripts/rebuild_services_from_git_diff.sh --services "orion-hub orion-mind"'
+    assert "The last deploy left services behind: orion-hub, orion-mind and was not checked yet" in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    # The waiter does not take the pull request for deployed, and wakes its session with the fix and then the command.
+    rc, said = _wait(world, "s1", head)
+    assert rc == 2 and said.startswith("The last deploy did not start all of the merged work.") and said.index(MIGRATION) < said.index(finish)
+    r = subprocess.run([sys.executable, str(world.primary / "scripts/check_ready_to_pull.py"), "--fresh"], env=world.env, capture_output=True, text=True)
+    assert r.returncode == 1 and "The last deploy left 2 service(s) behind." in r.stdout and "Before they can start:" in r.stdout
+    assert "would be deployed" not in r.stdout and "Before the pull" not in r.stdout and r.stdout.index(MIGRATION) < r.stdout.index(finish)
+    assert finish in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    assert finish in world.hook("Stop")[1]["reason"]
+    # The migration is in. They still have to be started, and nobody has let go of the job.
+    world.sql("CREATE TABLE marks (id bigint, note text)")
+    r = subprocess.run([sys.executable, str(world.primary / "scripts/check_ready_to_pull.py"), "--fresh"], env=world.env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.startswith("READY to finish the last deploy") and finish in r.stdout
+    assert finish in world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    assert finish in world.hook("Stop")[1]["reason"] and (world.state / "ready_to_pull/claim.json").exists()
+    # Started: silence, and the job is over.
+    state("")
+    assert world.hook("SessionStart")[1] is None and world.hook("Stop")[1] is None
+    assert not (world.state / "ready_to_pull/claim.json").exists() and _wait(world, "s1", head) == (0, "\n")
 
 
 def test_a_merge_that_would_deploy_wakes_nobody_and_ends_the_job(world):

@@ -251,6 +251,9 @@ def merged_text(v: dict) -> str:
     reads_only = all(b["service"] == "Orion's read access" for b in v["blockers"])
     would = ("something that belongs to it is not live yet" if reads_only else "the pull would not deploy all of it") if v["blockers"] else "whether the pull would deploy all of it COULD NOT BE CHECKED"
     what = _rtp().listed(v["blockers"]) if v["blockers"] else "Cause: " + " ".join(v["unknown"])
+    if behind := _rtp().finish_text(v):
+        return ("The last deploy did not start all of the merged work.\n" + (what + "\n" if v["blockers"] or v["unknown"] else "") + behind + "\n"
+                "You have this job; no other session is on it. Apply what you may, and bring Juniper the prompts for the rest, now.")
     return (f"Merged work is waiting for Juniper's git pull, and {would} (main {v['main'][:12]}).\n{what}\n"
             "You have this job for every merged pull request, not only your own; no other session is on it. Apply what you may. "
             "Bring Juniper the prompts for what needs her yes, now. Then run python3 scripts/check_ready_to_pull.py --fresh on the "
@@ -296,7 +299,7 @@ def gate(payload: dict, where: str) -> dict | None:
             if v["already_on_main"]:
                 said.append(f"PR #{number} adds no blocker. But the next pull is blocked by work that is already on main:\n"
                             + _rtp().listed(v["already_on_main"]))
-            said += [f"PR #{number}: {n}" for n in v.get("notes") or [] if n.startswith(("after the merge", "the pull will not apply", "this pull request changes the deploy's own"))]
+            said += [f"PR #{number}: {n}" for n in v.get("notes") or [] if n.startswith(("after the merge", "after the pull", "the pull will not apply", "this pull request changes the deploy's own"))]
             continue
         # Only Juniper waives, at a prompt, with the blockers in front of her. The variable alone proves nothing.
         if c["waived"] and not unattended() and payload.get("permission_mode") != "bypassPermissions":
@@ -415,15 +418,15 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                     note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": ["closed, not merged"]}, session, prs=[pr])
                     if rows := run_check("--fresh").get("left_over"):
                         return 2, f"PR #{pr} was closed, not merged.\n{rtp.left_text(rows)}"
-        main_now, live = rtp.git(primary, "rev-parse", "origin/main"), rtp.deployed(primary)[0]
+        main_now, (live, behind) = rtp.git(primary, "rev-parse", "origin/main"), rtp.deployed(primary)
         rows = {pr: _json(_owner_file(pr)) for pr in locks}
-        if seen != (main_now, live, rows):  # otherwise nothing can have changed
-            seen, merged = (main_now, live, rows), []
+        if seen != (main_now, live, behind, rows):  # otherwise nothing can have changed
+            seen, merged = (main_now, live, behind, rows), []
             for pr, row in rows.items():
                 head = str(row.get("head") or "")
                 if row.get("session_id") != session or not head:
                     drop(pr)                # another session took it over, or it is a draft again
-                elif rtp.git(primary, "merge-base", "--is-ancestor", head, live) is not None:
+                elif not behind and rtp.git(primary, "merge-base", "--is-ancestor", head, live) is not None:
                     drop(pr)                # deployed
                     _owner_file(pr).unlink(missing_ok=True)
                 elif rtp.git(primary, "merge-base", "--is-ancestor", head, "origin/main") is not None:
@@ -432,14 +435,14 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
         if merged and _json(rtp.state_dir() / "claim.json").get("woke") != [session, main_now] and claim(session, me):
             v = run_check()
             unknown += v["verdict"] == "unknown"
-            if v["verdict"] == "ready":
+            if v["verdict"] == "ready" and not v.get("left_behind"):
                 release(session)
                 for pr in merged:
                     drop(pr)
                     _owner_file(pr).unlink(missing_ok=True)
                 merged, seen = [], None
                 continue
-            if v["verdict"] == "blocked" or unknown >= 3:
+            if v["verdict"] == "blocked" or v.get("left_behind") or unknown >= 3:
                 claim(session, me, woke=[session, v.get("main") or main_now])
                 note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
@@ -461,14 +464,16 @@ def stop(payload: dict, session: str) -> dict | None:
                           f"PR #{row['pr']} is marked ready, but git pull would not deploy it:\n{rtp.listed(v['blockers'])}"))
     if holder() == session:
         v, now = rtp.read_verdict(), rtp.git(primary, "rev-parse", "origin/main", timeout=3) or ""
-        done = v.get("main") and rtp.git(primary, "merge-base", "--is-ancestor", v["main"], rtp.deployed(primary)[0], timeout=3) is not None
-        if done or v.get("verdict") == "ready" and v.get("main") == now:
+        live, behind = rtp.deployed(primary)
+        done = not behind and v.get("main") and rtp.git(primary, "merge-base", "--is-ancestor", v["main"], live, timeout=3) is not None
+        if done or v.get("verdict") == "ready" and v.get("main") == now and not (behind and live == now):
             release(session)
         elif v:
             claim(session)                 # still at work: the hour starts again
-            what = rtp.listed(v["blockers"]) if v["blockers"] else "- not checked: " + " ".join(v.get("unknown") or ["main moved since the last check"])
-            found.append((f"main:{now}:" + ",".join(sorted(b["id"] for b in v["blockers"])),
-                          f"you have the job of clearing the next pull, and main {now[:12]} is not ready:\n{what}"))
+            what = rtp.listed(v["blockers"]) if v["blockers"] else "- not checked: " + " ".join(v.get("unknown") or ["main or the deploy moved since the last check"])
+            what = "\n".join(filter(None, [what if v["blockers"] or v.get("unknown") or not v.get("left_behind") else "", rtp.finish_text(v)]))
+            found.append((f"main:{now}:" + ",".join(sorted(b["id"] for b in v["blockers"])) + "".join(f"|{s}" for s in v.get("left_behind") or []),
+                          f"you have the job of clearing the next pull, and main {now[:12]} is not {'all deployed' if v.get('left_behind') else 'ready'}:\n{what}"))
     told_file = rtp.state_dir() / f"told-{re.sub(r'[^A-Za-z0-9-]', '', session)}.json"
     told = _json(told_file).get("told") or []
     new = [(k, t) for k, t in found if k not in told]
@@ -483,33 +488,35 @@ def stop(payload: dict, session: str) -> dict | None:
 def session_start() -> str:
     rtp = _rtp()
     primary = rtp.primary_root(SCRIPTS)
-    live, main = rtp.deployed(primary)[0], rtp.git(primary, "rev-parse", "origin/main", timeout=3)
+    (live, behind), main = rtp.deployed(primary), rtp.git(primary, "rev-parse", "origin/main", timeout=3)
     v = rtp.read_verdict()
     left = rtp.left_text(v["left_over"]) if v.get("left_over") else ""
     if owed := v.get("owed"):               # one line: there can be many
         since = time.strftime("%Y-%m-%d", time.gmtime(min(b["since"] for b in owed)))
         left += ("\n" if left else "") + (f"{len(owed)} read grant(s) for Orion were merged before the last deploy and were still not live at the last check "
                                           f"(seen since {since}). python3 scripts/check_ready_to_pull.py --fresh lists them, each with its command.")
-    if not main or not live or live == main:
+    if not main or not live or live == main and not behind:
         return left
-    if v.get("main") != main or v.get("deployed") != live:
+    if v.get("main") != main or v.get("deployed") != live or (v.get("key") or [[]])[-1] != behind:
         stamp = rtp.state_dir() / "start-check.stamp"       # many sessions can start at once
         if not stamp.exists() or time.time() - stamp.stat().st_mtime > 600:
             stamp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             stamp.touch()
             subprocess.Popen([sys.executable, str(CHECKER)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
-        return "Merged work waits for Juniper's git pull and was not checked yet. python3 scripts/check_ready_to_pull.py says whether it would all deploy."
+        return ("The last deploy left services behind: " + ", ".join(behind) if live == main else "Merged work waits for Juniper's git pull") + (
+            " and was not checked yet. python3 scripts/check_ready_to_pull.py says what is missing.")
+    finish = rtp.finish_text(v)
     if v.get("verdict") == "ready":
-        return left
+        return "\n".join(filter(None, [finish, left]))
     if not v["blockers"]:
         return (f"Merged work waits for Juniper's git pull, and it COULD NOT BE CHECKED whether it would all deploy. Cause: {' '.join(v['unknown'])}"
-                + (f"\n{left}" if left else ""))
-    what = rtp.listed(v["blockers"])
+                + "".join(f"\n{t}" for t in (finish, left) if t))
+    what = rtp.listed(v["blockers"]) + (f"\n{finish}" if finish else "")
     who = holder()
     end = (f"Session {who} is on it." if who else "No live session is on it. If Juniper wants it done here, take it: "
            f"python3 {Path(__file__).resolve()} --claim")
-    return f"Juniper's next git pull would not deploy everything (main {main[:12]}):\n{what}\n{end}" + (f"\n{left}" if left else "")
+    return (f"The last deploy did not start everything (main {main[:12]})" if finish else f"Juniper's next git pull would not deploy everything (main {main[:12]})") + f":\n{what}\n{end}" + (f"\n{left}" if left else "")
 
 
 def main() -> int:

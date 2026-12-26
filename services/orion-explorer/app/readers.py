@@ -46,7 +46,7 @@ SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observatio
 NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS
 THING_KINDS = frozenset({"referent", "want", "project", "prior", "reading_concept", "act", "organ", "energy_hour", "scout_look",
-                         "graph_node"})
+                         "graph_node", "pursuit"})
 OPENABLE = CHRONICLE_KINDS | THING_KINDS
 SAME_REF = {"promise": "act", "temporal_self_event": None}   # None: the id is itself a ref
 

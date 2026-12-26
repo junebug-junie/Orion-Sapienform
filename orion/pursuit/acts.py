@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import Optional
 
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act, stable_act_id
+from orion.grammar.output_used_families import act_signal_for
 from orion.schemas.grammar import ActV1, GrammarEventV1
 from orion.schemas.orion_pursuit import PURSUIT_ACTOR, OrionPursuitMomentV1, pursuit_ref
 
@@ -38,8 +39,8 @@ def act_id_for(moment_id: str) -> str:
 def build_pursuit_act(moment: OrionPursuitMomentV1, *, want_id: Optional[str] = None, parent_act_id: Optional[str] = None) -> ActV1:
     """Only the opening names the want: every later act would fill the want's own story with one pursuit."""
     opening = moment.verdict == "opened"
-    return build_act(actor=PURSUIT_ACTOR, verb=ACT_VERB, key=moment.moment_id, signal_id="artifact_produced", horizon_sec=HORIZON_SEC,
-                     basis=BASIS, object_ref=pursuit_ref(moment.pursuit_id),
+    return build_act(actor=PURSUIT_ACTOR, verb=ACT_VERB, key=moment.moment_id,
+                     **act_signal_for(ACT_VERB, PURSUIT_ACTOR, horizon_sec=HORIZON_SEC, basis=BASIS), object_ref=pursuit_ref(moment.pursuit_id),
                      goal_ref=f"want:{want_id}" if opening and want_id else None, parent_act_id=parent_act_id if opening else None)
 
 

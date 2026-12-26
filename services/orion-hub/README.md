@@ -153,7 +153,7 @@ The home tab shows things in this order:
 1. **Top bar.** Three buttons with counts: attention, notifications, schedules. Each opens a pop-up that holds the full old panel.
 2. **World Pulse ticker.** One line of headlines, with the day the digest was made, and its age once it is over a day and a half old. "Read all" opens a reader with one card per story and a filter per section.
 3. **Inner Sky beside the chat.** In the chat card, action-only buttons sit in the three-dot menu, and Recall, No-write, TTS and Social room fold into one "Turn settings" line. A dot on the three-dot menu means a turn is running and its Cockpit button is inside.
-4. **Six tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants. "Open larger" gives the row the whole screen.
+4. **Seven tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, wants, pursuits. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
 `hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
@@ -5986,6 +5986,14 @@ Every want Orion kept with `dig want`, in their words: held now, active, met or 
 
 Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Design: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`.
 
+## Orion's pursuits card
+
+What Orion took up on purpose with `dig pursue`, in their words: first the ones that go on, then the paused and starved ones with how long, then the ended ones. An ending with nothing named on record reads "told only". "Open the trail" shows every turn in order. A turn that took in outside content is marked with what it took in, and a turn whose end nobody saw is marked too. All words are drawn as text.
+
+The one button that changes something is Stop. It needs a reason, and Orion reads that reason on the trail. The answer is one of three: stored, refused with the reason, or "nobody knows whether it was stopped". Hub never shows the third as a stop. A turn that is working on the pursuit is not cut off yet; it can add nothing more to the trail. Turns do not start by themselves yet either, and the card says so while that is true.
+
+Routes: `GET /api/pursuits`, `GET /api/pursuits/{id}`, `POST /api/pursuits/{id}/stop` (`scripts/pursuit_routes.py`; page: `static/js/pursuits.js`). orion-durable-runs owns the rows. Design: `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. Browser check: `tests/test_pursuits_panel_browser_smoke.py` (Firefox and WebKit).
+
 ## Orion's projects card
 
 Between Orion's memory pages and Orion's wants. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
@@ -6045,6 +6053,8 @@ The two POST routes answer only the Hub page: a caller on a Docker network (Orio
 The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
 
 `POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
+
+`/api/orion/pursuits` and `/api/pursuits` (`scripts/pursuit_routes.py`, spec `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`) are the two sides of Orion's pursuits. The first is `dig pursue`: it answers only Orion's turn sandbox, and only for a turn that is running now (Orion's own long turns included). Opening, choosing what is next and picking up go through cortex as `skills.pursuit.v1`; steps and reads go to orion-durable-runs. The second is Juniper's page: `GET /api/pursuits`, `GET /api/pursuits/{id}`, and `POST /api/pursuits/{id}/stop` with a reason, which is the same verb. It refuses callers on a Docker network. An answer is `stored` or `refused` with a reason; 503 means nobody knows. Tests: `tests/test_pursuit_routes.py`.
 
 Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
 

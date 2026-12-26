@@ -21,6 +21,8 @@ VERDICT_SEVERITY: dict[str, str] = {
     "miscalibrated": "amber",
     "unreliable": "amber",
     "abandoned": "amber",
+    # pursuit_moment: a due turn got no place for a day. The house held Orion back; Orion did not choose it
+    "starved": "amber",
     # intention_close (integration patch 7a): a promise Prime took on was not carried
     "not_produced": "amber",
 }
@@ -60,6 +62,8 @@ VERDICT_NORMAL = frozenset({
     "on", "off",
     # camera_answer: the picture held the answer, or it did not. Neither is breakage; a look that failed leaves no row
     "answered", "cannot_tell",
+    # pursuit_moment: what Orion chose, and what followed. Letting go, pausing and being stopped are endings, not breakage
+    "opened", "picked_up", "turn_ended", "waiting", "paused", "finished", "let_go", "stopped",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.

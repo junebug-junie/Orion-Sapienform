@@ -257,3 +257,13 @@ def test_the_census_counts_a_service_that_speaks_once():
 
 def test_a_program_name_after_a_colon_is_still_its_service():
     assert mm.place(mm.load_map(), "orion:gpu_pool:actuate:request", "orion-mesh-guardian:gpu-watch")[0] == mm.SHARED
+
+
+def test_pursuing_is_built_only_where_part_one_carries_it(repo):
+    """docs/superpowers/specs/2026-12-25-orion-pursuit-design.md: turns that start by themselves, and Prime's side, come with part 2."""
+    state = {(j[0], j[1]): j[3:] for j in repo["raw"]["joins"] if "pursuing" in j[:2]}
+    assert state == {("t6", "pursuing"): ["built", "pursuit_opened_in_stored_turn"], ("pursuing", "now"): ["built", "pursuit_moment_reached_now"],
+                     ("prime", "pursuing"): ["not_built"], ("pursuing", "acting"): ["not_built"], ("acting", "pursuing"): ["not_built"]}
+    assert "proposal" not in repo["raw"]["parts"]["pursuing"]
+    # A turn's end is left out of the now on purpose. Counted, it would read as a row that got lost.
+    assert "m.verdict <> 'turn_ended' OR m.self_started" in mm.PROOFS["pursuit_moment_reached_now"][2]

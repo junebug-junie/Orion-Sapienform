@@ -502,6 +502,9 @@ services:
     - name: public.durable_resource_events
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/durable_runs/registry_store.py
+    - name: public.durable_runner_open_runs
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: orion/durable_runs/open_run_store.py
     - name: public.episode_distill_run
       privileges: [INSERT, SELECT]
       ref: orion/memory/episode/store.py

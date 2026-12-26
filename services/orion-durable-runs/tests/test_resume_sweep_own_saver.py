@@ -1,12 +1,8 @@
-"""The resume sweep reads checkpoints on its own saver, so a slow sweep never blocks a status read.
+"""The resume sweep opens unfinished ids from the short list. It does not list checkpoint threads.
 
-Live 2026-12-02: LangGraph's AsyncPostgresSaver takes one asyncio.Lock per saver for every call and `alist`
-keeps it until the listing ends. The sweep's `alist(None)` over 84.5k checkpoints ran 3-5 min every 120 s, and
-every `GET /runs/<id>` (`aget_state`) waited behind it: Hub's 15 s reads timed out (31 short outages in 3 h),
-and a granted GPU hold was not heartbeated within its 90 s TTL and was taken back three times.
-
-The sweep no longer lists every checkpoint (issue #5219), but its first pass still reads one per thread. The fake
-saver below models that lock: `alist` holds it while it yields, `aget_tuple` holds it for its read.
+Live 2026-12-02: the sweep's `alist(None)` held the saver lock for minutes and status reads waited.
+Issue #5219 listed newest ids only. Issue #5903 killed the thread walk: discovery is
+`durable_runner_open_runs` (`terminal IS NULL`), then `aget_state` by run id.
 """
 
 from __future__ import annotations
@@ -71,50 +67,22 @@ async def _seed(saver, thread_ids):
         await saver.aput(cfg, empty_checkpoint(), {"source": "input", "step": -1}, {})
 
 
-def test_a_status_read_finishes_while_the_sweep_is_mid_read(monkeypatch) -> None:
+def test_listing_does_not_open_checkpoint_threads_that_are_not_on_the_list(monkeypatch) -> None:
+    """Seeded saves that never went through start_run are not unfinished work. The sweep must not open them."""
     async def scenario():
         main = _LockedSaver()
         await _seed(main, ["run-a", "run-b"])
-        gate = asyncio.Event()
-        sweep = _LockedSaver(storage_from=main, gate=gate)
-        runner = _runner(monkeypatch, main, sweep)
-        listing = asyncio.create_task(runner.unfinished_threads())
-        for _ in range(50):          # let the sweep take its lock and stop mid-read
-            await asyncio.sleep(0)
-        assert sweep.lock.locked() and not listing.done()
-        # The status read Hub makes (aget_state -> aget_tuple on the shared saver) does not wait for the sweep.
-        tup = await asyncio.wait_for(main.aget_tuple({"configurable": {"thread_id": "run-a"}}), timeout=1.0)
-        assert tup is not None
-        gate.set()
-        await asyncio.wait_for(listing, timeout=5.0)
-        return main, sweep
-
-    main, sweep = asyncio.run(scenario())
-    assert sweep.listed == 1 and main.listed == 0   # the listing ran on the sweep's saver only,
-    assert sweep.read == 2                           # and so did its one read per thread
-
-
-def test_on_one_shared_saver_the_same_read_waits_for_the_sweep(monkeypatch) -> None:
-    """The live failure, reproduced: with no sweep saver the sweep holds the shared lock and the read
-    cannot finish until it lets go. Keeps the test above honest (the fake lock really blocks)."""
-    async def scenario():
-        gate = asyncio.Event()
-        main = _LockedSaver(gate=gate)
-        await _seed(main, ["run-a", "run-b"])
         runner = _runner(monkeypatch, main)
-        listing = asyncio.create_task(runner.unfinished_threads())
-        for _ in range(50):
-            await asyncio.sleep(0)
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(main.aget_tuple({"configurable": {"thread_id": "run-a"}}), timeout=0.2)
-        gate.set()
-        await asyncio.wait_for(listing, timeout=5.0)
+        listed = await runner.unfinished_threads()
+        assert listed == []
+        assert main.listed == 0
+        assert main.read == 0
 
     asyncio.run(scenario())
 
 
 def test_runs_unfinished_says_it_cannot_say_instead_of_waiting_or_answering_empty(monkeypatch) -> None:
-    """Orion, PR #5757 r2 Q4: that read decides whether a restart is safe. A cold sweep that outlasts the limit, or a
+    """Orion, PR #5757 r2 Q4: that read decides whether a restart is safe. A list read that outlasts the limit, or a
     runner that never started, is a 503, never an empty list."""
     from fastapi import HTTPException
 
@@ -122,9 +90,15 @@ def test_runs_unfinished_says_it_cannot_say_instead_of_waiting_or_answering_empt
 
     async def scenario():
         main = _LockedSaver()
-        await _seed(main, ["run-a"])
+        runner = _runner(monkeypatch, main)
         gate = asyncio.Event()
-        runner = _runner(monkeypatch, main, _LockedSaver(storage_from=main, gate=gate))
+        real = runner._open_runs.list_unfinished
+
+        async def blocked():
+            await gate.wait()
+            return await real()
+
+        runner._open_runs.list_unfinished = blocked
         monkeypatch.setattr(main_mod, "runner", runner)
         monkeypatch.setattr(main_mod, "UNFINISHED_WAIT_SEC", 0.05)
         sweep = asyncio.create_task(runner.unfinished_threads())

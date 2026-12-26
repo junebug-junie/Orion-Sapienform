@@ -104,6 +104,9 @@ async def with_database(scenario):
         await saver.setup()
         store = DurableRunRegistryStore(pool)
         await store.setup()
+        async with pool.connection() as conn:
+            mig = ROOT / "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
+            await conn.execute(mig.read_text(), prepare=False)
         await scenario(pool, saver, store)
 
 

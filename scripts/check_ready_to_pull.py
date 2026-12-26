@@ -510,6 +510,8 @@ def listed(blockers: list[dict]) -> str:
 def text(v: dict) -> str:
     what = f"PR #{v['pr']} at {v['head'][:12]}, merged into main {v['main'][:12]}" if v["pr"] else f"main {v['main'][:12]}"
     head = {READY: "READY to pull", BLOCKED: "BLOCKED", UNKNOWN: "COULD NOT CHECK"}[v["verdict"]]
+    if v["verdict"] == READY and v["already_on_main"]:
+        head = "ADDS NO BLOCKER, but main has one"
     out = [f"{head}: {what}, deployed {v['deployed'][:12]}. {len(v['services'])} service(s) would be deployed."]
     if v["blockers"]:
         out += ["Before the pull:", listed(v["blockers"])]

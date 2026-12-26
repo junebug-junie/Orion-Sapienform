@@ -866,6 +866,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
         lines = log.read_text().splitlines()
         assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt", "juniper_prompt"]
+        lines = [ln for ln in lines if "not merged yet" not in ln]      # that one was looked at above
         assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")

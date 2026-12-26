@@ -215,7 +215,8 @@ def refusal(v: dict, pr: int) -> str:
         return (f"PR #{pr} stays a draft: could not check whether Juniper's next git pull would deploy it. "
                 + " ".join(v["unknown"]) + end)
     more = "".join(f"\nNot checked: {u}" for u in v["unknown"])
-    return (f"PR #{pr} stays a draft: it needs {len(v['blockers'])} thing(s) that git pull will not do, and they are not live yet.\n"
+    count = len({b["what"] for b in v["blockers"]})
+    return (f"PR #{pr} stays a draft: it needs {count} thing(s) that git pull will not do and that are not live yet.\n"
             + rtp.listed(v["blockers"]) + more + "\nApply what you may. For each write to the live database, get Juniper's yes now, "
             "not after the merge." + end)
 

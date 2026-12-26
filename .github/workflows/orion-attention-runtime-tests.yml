@@ -8,6 +8,8 @@ on:
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
       - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
       - 'orion/grammar/act_ledger.py'
       - 'config/goals/**'
       - 'orion/schemas/**'
@@ -24,6 +26,8 @@ on:
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
       - 'orion/substrate/attention/goal_context.py'
+      - 'services/orion-substrate-runtime/app/goal_context_listener.py'
+      - 'services/orion-substrate-runtime/tests/test_goal_context_listener.py'
       - 'orion/grammar/act_ledger.py'
       - 'config/goals/**'
       - 'orion/schemas/**'
@@ -85,6 +89,8 @@ jobs:
           tests/test_attention_world_first_field_frame.py
           tests/test_attention_frame_rollup.py
           orion/attention/tests/test_goal_verdict.py
+      - name: Goal context listener logs the held priority
+        run: PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q services/orion-substrate-runtime/tests/test_goal_context_listener.py
       - name: Goal gate (world goals unlock readonly fetch/recall)
         run: >-
           python -m pytest -q orion/autonomy/tests/test_capability_policy.py

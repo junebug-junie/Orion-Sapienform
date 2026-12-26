@@ -229,7 +229,8 @@ No new ledger, no new store, no new status words.
 - **Shadow first.** Patch 2b writes verdicts and the `goal_episode` events only. The discount stays
   off until 7 days of verdicts show the completed/failed split per target. Expected split: UNKNOWN
   today. If more than 90% of episodes read `completed`, the bind rule is still too loose, and the
-  discount does not ship.
+  discount does not ship. Shadow ended 2026-12-25: see
+  `docs/superpowers/specs/2026-12-25-goal-failure-discount-flip-design.md`.
 - **Read the now back (closes the loop in the grammar; review Q8).** The goal producer reads
   `GET /temporal-self/now` for `goal_episode` events, and `record_use`s what it reads. It does NOT touch
   `priority` (Q10): that is the field's measurement (`orion-attention-runtime/app/worker.py:408`,

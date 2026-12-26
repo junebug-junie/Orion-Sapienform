@@ -158,6 +158,61 @@ async def test_handle_bus_message_malformed_payload_is_noop(monkeypatch) -> None
 
 
 @pytest.mark.asyncio
+async def test_handle_bus_message_logs_held_priority_after_the_discount(caplog) -> None:
+    import logging
+
+    from app.goal_context_listener import _handle_bus_message
+    from app.settings import Settings
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+    from orion.substrate.attention.goal_context import clear_active_goal, get_active_goal
+
+    clear_active_goal()
+    goal = _sample_field_goal(priority=0.9).model_copy(update={"failure_discount": 0.5})
+    envelope = BaseEnvelope(
+        kind="memory.field_goals.proposed.v1",
+        source=ServiceRef(name="orion-attention-runtime"),
+        correlation_id=str(uuid4()),
+        payload=goal.model_dump(mode="json"),
+    )
+    bus = MagicMock()
+    bus.codec.decode.return_value = MagicMock(ok=True, envelope=envelope, error=None)
+
+    caplog.set_level(logging.INFO, logger="orion.substrate.runtime.goal_context_listener")
+    settings = Settings(POSTGRES_URI="postgresql://orion:orion@localhost:5432/orion")
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
+
+    held = get_active_goal()
+    assert held is not None
+    assert held.priority == pytest.approx(0.45)
+    assert "goal_context updated" in caplog.text
+    assert "priority=0.900" in caplog.text
+    assert "goal_context held" in caplog.text
+    assert "announcement_priority=0.900" in caplog.text
+    assert "held_priority=0.450" in caplog.text
+    assert "failure_discount=0.5" in caplog.text
+    assert f"held_artifact_id={goal.artifact_id} " in caplog.text
+    assert "discount_held_s=None" in caplog.text
+
+    # A held (stale) discount read is visible on the line.
+    caplog.clear()
+    stale = goal.model_copy(update={"failure_discount_held_s": 3600.0})
+    bus.codec.decode.return_value.envelope = envelope.model_copy(update={"payload": stale.model_dump(mode="json")})
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
+    assert "discount_held_s=3600.0" in caplog.text
+
+    # An announcement that is not adopted: the line names the older goal still held.
+    caplog.clear()
+    other = _sample_field_goal(priority=0.3).model_copy(
+        update={"artifact_id": "artifact-other", "proposal_status": "completed"}
+    )
+    bus.codec.decode.return_value.envelope = envelope.model_copy(update={"payload": other.model_dump(mode="json")})
+    await _handle_bus_message(bus, {"data": b"ignored"}, settings=settings)
+    assert "goal_context held artifact_id=artifact-other " in caplog.text
+    assert f"held_artifact_id={goal.artifact_id} held_priority=0.450" in caplog.text
+    clear_active_goal()
+
+
+@pytest.mark.asyncio
 async def test_run_goal_context_listener_returns_when_bus_disabled() -> None:
     from app.goal_context_listener import run_goal_context_listener
     from app.settings import Settings

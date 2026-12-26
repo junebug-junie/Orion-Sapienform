@@ -281,7 +281,7 @@ def test_verdicts_record_their_rule_and_only_current_rule_rows_feed_the_discount
         sess.commit()
         eps = _by_start(sess)
         assert {e.verdict_rule for e in eps.values()} == {GOAL_VERDICT_RULE}
-        assert eps["11-30 20:40"].verdict_detail_json["discount_shadow"] is GOAL_FAILURE_DISCOUNT_SHADOW is True
+        assert eps["11-30 20:40"].verdict_detail_json["discount_shadow"] is GOAL_FAILURE_DISCOUNT_SHADOW is False
         assert _store_rows(sess) == [("world:chat", 0.8)]
 
         # The rule changes: the three stored verdicts are now of an old rule.

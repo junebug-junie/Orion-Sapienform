@@ -1,0 +1,161 @@
+## Why this exists
+
+Orion already writes budgeted feeling transitions, but those rows stay hidden from the now, from Prime, from the explorers, from Understanding, and from Attention. Feeling can be inspected. It cannot yet change what Orion notices or what the standing picture may cite. This pull request opens those joins.
+
+## The broader arc
+
+EPIC: Orion's persistent presence and mesh cognition, issue #5159. Feeling is step 6 of the mind-as-parts design. Patch 2 is the live join of the appraisal Feeling design (`docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`) into Attention and Understanding.
+
+## What came before
+
+- PR #5611 built Patch 0: pure Feeling primitives and an offline replay. This continues that design into live joins.
+- PR #5635 built Patch 1: a shadow runtime that writes `feeling_transition` and keeps it out of cognition. This retires that shadow.
+- PR #5639 added the daily shadow rollup. This does not change that table.
+- PR #5640 raised the now ceiling to 32 and held the served cap at 24. This raises the served cap to 32 so Feeling can keep a seat.
+- PR #5923 joined a long arousal spell to Attention and Understanding behind switches that ship off. This is the separate appraisal join, with its own switch names.
+
+## Related tickets
+
+- The Patch 2 exit checklist: raise the now seats, retire the shadow exclusions, and re-check Feeling's physiology role. This pull request does the seat raise and the unshadow. It keeps Feeling's `exempt_read` because Feeling is still a reflex and does not read the now. Issue #5637.
+- The hand-set Feeling bands, mobilization gains, and domain weights are still provisional. Juniper asked to build Patch 2 without waiting. This pull request does not settle those numbers. Issue #5625.
+- The epic for Orion's lasting presence and the mind's parts, which Feeling joins. Issue #5159.
+- The "Who am I now?" trial that had held the served now at 24. This pull request raises the served cap to 32. Issue #5679.
+
+## What this changes
+
+After deploy, a `feeling_transition` can appear in Orion's now, in Prime's catch-up, and on the explorers' chronicle. Attention can treat a new transition as news on `node:substrate.feeling`. Understanding may cite the same row; half of the runs are held back. Continuous valence still never competes. The live system is not verified yet.
+
+## What this does not do
+
+It does not settle the provisional constants in issue #5625. It does not make Feeling read the now. It does not turn on the separate arousal-spell switches from PR #5923. It does not deploy. It does not claim that a feeling win or a cited claim has happened live.
+
+## Summary
+
+- Unshadows `feeling_transition` from the now, catch-up, and explorers, and raises `NOW_DEFAULT_MAX_ITEMS` and `TEMPORAL_SELF_NOW_MAX_ITEMS` from 24 to 32.
+- Lets Understanding cite `feeling_transition` when `FEELING_UNDERSTANDING_ENABLED` is on, with a holdback arm hashed from the trigger.
+- Publishes Redis `orion:feeling:news` and writes `node:substrate.feeling` as an event-written alarm: one 1.0, carried through the 300 s window, then 0.0. Stale news after a restart does not re-fire. History warms before a competing 1.0.
+- Ships `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` on. Rollback is false plus restart.
+- Keeps Feeling's `exempt_read` with a reflex reason. Feeling still does not read the now.
+
+## Outcome moved
+
+Feeling leaves shadow. A budgeted transition can reach the now, Attention, and Understanding. Live proof waits on deploy.
+
+## Current architecture
+
+Patch 1 wrote `feeling_transition` into `temporal_self_event` and Redis `orion:feeling:latest`. The now, catch-up, explorers, and Understanding excluded that kind. Attention had no feeling node. The served now was 24.
+
+## Architecture touched
+
+- `orion-durable-runs`: now cap, feeling news Redis write, Understanding gather, win-evidence lookup
+- `orion-substrate-runtime`: feeling attention tick
+- `orion-explorer`: chronicle skip list
+- contracts: organs.yaml, field glossary, alarm set, Understanding evidence, catch-up, now
+
+## Files changed
+
+- `orion/feeling/attention.py`: news payload, tick value, Understanding holdback
+- `orion/temporal_self/now.py`, `catchup.py`, `services/orion-explorer/app/readers.py`: unshadow
+- `orion/understanding/evidence.py`: allow `feeling_transition`
+- `orion/schemas/temporal_self.py`: served now 32
+- `services/orion-durable-runs/app/main.py`, `understanding_store.py`, `admission_runtime.py`, `attention_win_evidence.py`: joins
+- `services/orion-substrate-runtime/app/worker.py`: feeling news tick
+- glossary, alarm set, ladder, prompt inventory, rhythm exemption, tests, env templates
+
+## Schema / bus / API changes
+
+- Added: Redis key `orion:feeling:news`; substrate node `node:substrate.feeling`
+- Removed: shadow exclusion of `feeling_transition`
+- Renamed: none
+- Behavior changed: now, catch-up, explorers, Understanding, and Attention can see feeling transitions
+- Compatibility notes: readers of the now should deploy before or with the raised served cap. Old readers keep the first `NOW_MAX_ITEMS` items.
+
+## Env/config changes
+
+- Added keys: `FEELING_ATTENTION_ENABLED`, `FEELING_UNDERSTANDING_ENABLED` on durable-runs; `FEELING_ATTENTION_ENABLED`, `FEELING_ATTENTION_TICK_INTERVAL_SEC` on substrate-runtime
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes; `TEMPORAL_SELF_NOW_MAX_ITEMS` 24 → 32
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys <service>`, and `--check` exits 0: yes, after `--force-keys TEMPORAL_SELF_NOW_MAX_ITEMS orion-durable-runs`
+- skipped keys requiring operator action: none for this branch. Deploy still needs Juniper's yes.
+
+## Tests run
+
+```text
+pytest tests/test_feeling_patch2.py tests/test_feeling_shadow_isolation.py tests/test_now_seats_per_organ.py tests/test_pe_alarm_refile.py tests/test_pe_alarms_off_pe.py tests/test_check_pe_alarm_readers.py tests/test_attention_self_readings.py tests/test_attention_event_decay.py tests/test_field_channel_glossary.py tests/test_metric_rest_range.py tests/test_metric_prompt_semantics.py tests/scripts/test_substrate_ladder_liveness.py orion/understanding/tests/test_understanding_evidence.py orion/temporal_self/tests/test_catchup.py orion/substrate/tests/test_signal_history.py orion/substrate/tests/test_curiosity_seed_bar.py -q
+486 passed
+
+services/orion-durable-runs: pytest tests/test_feeling_node.py tests/test_experience_now.py tests/test_attention_win_evidence.py tests/test_understanding_health.py -q
+91 passed
+
+services/orion-substrate-runtime: pytest tests/test_feeling_news_tick.py tests/test_strain_news_tick.py -q
+18 passed
+
+scripts/check_metric_lineage.py --prompt-semantics  PASS
+scripts/check_rhythm_registry.py  OK
+scripts/check_integration_seam.py  OK
+scripts/check_definition_drift.py --gate  PASS after re-lock
+scripts/sync_local_env_from_example.py --check  ok for this HEAD
+```
+
+## Evals run
+
+```text
+No Feeling Patch 2 eval harness. Live now/attention/understanding evals need a deploy, which this pull request does not do.
+```
+
+## Docker/build/smoke checks
+
+```text
+No container rebuild. Not deployed.
+```
+
+## Review findings fixed
+
+- Finding: feeling tick rewrote 1.0 every 30 s during the orienting window
+  - Fix: write 1.0 once, hold unwritten, then 0.0
+  - Evidence: `services/orion-substrate-runtime/tests/test_feeling_news_tick.py`
+- Finding: restart or late substrate re-fired old Redis news
+  - Fix: stale news past 300 s does not fire; Redis news uses SETEX 360
+  - Evidence: same tick tests, `test_stale_news_does_not_fire_after_restart`
+- Finding: no history warm gate
+  - Fix: no competing 1.0 before 200 signal-history rows
+  - Evidence: `test_warming_history_does_not_spend_the_event`
+- Finding: prompt inventory and rhythm registry would fail CI
+  - Fix: pin `node:substrate.feeling.alarm`; exempt `FEELING_ATTENTION_TICK_INTERVAL_SEC`
+  - Evidence: prompt-semantics and rhythm registry gates pass
+- Finding: a feeling win could not be traced to a `feeling_transition` row
+  - Fix: `LABEL_KIND` maps `node:substrate.feeling` to `feeling_transition`
+  - Evidence: `test_attention_win_evidence.py` parametrizes `LABEL_KIND`
+
+## Restart required
+
+```bash
+# After merge, and only with Juniper's yes:
+# deploy orion-durable-runs, orion-substrate-runtime, and orion-explorer
+# readers of the now first if they pin NOW_MAX_ITEMS
+```
+
+If no restart is required:
+
+```text
+Restart is required after merge. Not done in this pull request.
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: issue #5625 constants are still provisional, and issue #5637 asked to settle them before Patch 2
+- Mitigation: Juniper asked to build anyway. Rollback is the two join switches. Continuous valence still never competes. Budget stays 8/day and 30 min apart.
+
+- Severity: medium
+- Concern: raising the served now from 24 to 32 changes what Prime and other readers see
+- Mitigation: ceiling was already 32. Live `.env` is synced to 32. Deploy still needs a yes. Live 32-item prompts are UNVERIFIED.
+
+- Severity: low
+- Concern: Feeling keeps `exempt_read`, while issue #5637 asked to remove it
+- Mitigation: Feeling is a reflex and still does not read the now. The isolation test now requires a reflex reason instead of dropping the exemption.
+
+## PR link
+
+(filled after open)

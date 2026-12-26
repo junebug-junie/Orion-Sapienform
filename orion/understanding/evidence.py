@@ -89,6 +89,8 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "expectation_result": _LABEL,  # one settled guess of Orion's own (orion-prediction): what I expected, and what came of it
     "experiment_result": _LABEL,
     "rest_transition": EvidenceRule("template", ("host", "from", "to")),
+    # Feeling Patch 2: the now label already carries kind, valence, activation and causes. No region words.
+    "feeling_transition": EvidenceRule("template", ("kind", "valence", "activation")),
 }
 ALLOWED_KINDS: frozenset[str] = frozenset(EVIDENCE_RULES)
 
@@ -103,7 +105,6 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # To allow it: EvidenceRule("template", ("verdict", "day")), like its sibling "chore".
     "letter_chore",
     "dream_hypothesis",  # blind experiment join key: never cited
-    "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
     "camera_answer",  # the same: allow it as EvidenceRule("template", ("question", "answer")) once a live row was read

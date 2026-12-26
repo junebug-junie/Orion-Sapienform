@@ -435,15 +435,15 @@ organs:
     reads_now: orion/chores/now_read.py
   feeling:
     exempt_acts: "Orion does not choose to feel. It works out a state from readings"
-    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Feeling Patch 2 (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Deterministic interoceptive/appraisal reducer running inside orion-durable-runs on the temporal_self.update
     # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
     # rows to temporal_self_event (source_table='feeling', readable by orion_readonly). No magnitude: salience NULL.
-    # Shadow-only in Patch 1: feeling_transition is excluded from GET /temporal-self/now and Prime catch-up until
-    # Patch 2 (after issue #5625 settles provisional constants).
+    # feeling_transition is in the now, catch-up, explorers, Understanding and Attention. Feeling itself still
+    # does not read the now: it is a reflex over stored readings, like body.
     temporal_sources: [feeling_transition]
     reads_now: null
-    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after issue #5625)"
+    exempt_read: "a reflex organ: Feeling reduces stored physiology, acts, chat turn-change and arousal. Mixing other organs' now items into that reduction would corrupt the appraisal. Other organs read feeling_transition from their own now."
   understanding:
     owed_acts: "writes what recent events mean, and no act row is written for it yet. Nothing holds it back since the attention winner test closed on 2026-12-24: it needs its own run_act_family (services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run

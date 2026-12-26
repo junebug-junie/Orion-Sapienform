@@ -397,6 +397,7 @@ services:
     - public.orion_project
     - public.orion_project_step
     - public.orion_want_event
+    - public.orion_want_touch_mark
     - public.person
     - public.person_fact
     - public.physiology_state
@@ -570,6 +571,14 @@ services:
     - name: public.integration_measure
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/integration_measure_store.py
+    - name: public.orion_want_offer
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
+    - name: public.orion_want_touch
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/want_life.py
+      primary_basis: migration REQUIRED-BY
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py
@@ -1124,6 +1133,9 @@ services:
     - public.orion_metacog
     - public.orion_turn_step
     - public.orion_want_event
+    - public.orion_want_offer
+    - public.orion_want_touch
+    - public.orion_want_touch_mark
     - public.person_link
     - public.personality_choice
     - public.prediction_effect_estimate
@@ -2265,6 +2277,10 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/orion_want.py
       primary_basis: only writer
+    - name: public.orion_want_touch_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/orion_want.py
+      primary_basis: migration REQUIRED-BY
     - name: public.person_link
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/person_record.py

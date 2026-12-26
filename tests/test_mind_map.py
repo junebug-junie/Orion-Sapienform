@@ -194,6 +194,28 @@ def test_a_pause_after_a_recorder_restart_says_so():
     assert [b["restart"] for b in out["beats"] if b.get("hole")] == [True, False]
 
 
+def test_two_ids_of_one_exchange_are_played_in_one_order_of_time():
+    """A chat turn and the run that answered it overlap: the turn asks, the run works, the turn stores."""
+    turn = [{"start": 0.0, "end": 2.0, "step_count": 2, "steps": [_step(0, "orion:thought:request"), _step(2000, "orion:thought:request")]},
+            {"start": 90.0, "end": 95.0, "step_count": 1, "closed_by": "shutdown", "steps": [_step(5000, "orion:harness:verdict:artifact")]}]
+    run = {"start": 1.0, "end": 91.0, "step_count": 2, "steps": [_step(0, "orion:harness:run:step"), _step(90000, "orion:harness:run:result")]}
+    later = {"start": 400.0, "end": 401.0, "step_count": 1, "steps": [_step(0, "orion:thought:request")]}
+    out = mm.shape_replay(mm.load_map(REPO), [*turn, run, later])
+    assert [(b.get("hole") or b["target"], b["t"]) for b in out["beats"]] == [
+        ("t3", 0.0), ("t6", 1.0), ("t3", 2.0), ("t10", 91.0), ("t8", 95.0), ("pause", 95.0), ("t3", 400.0)]
+    assert out["beats"][5]["seconds"] == 305.0 and out["beats"][5]["restart"] is True
+    assert (out["began"], out["ended"], out["counts"]["stored"]) == (0.0, 401.0, 6)
+
+
+def test_a_cut_in_a_run_stands_before_what_the_turn_did_meanwhile():
+    """Seen live 2026-12-25 on all four capped turns: the red band was drawn after the reply had been stored."""
+    run = {"start": 0.0, "end": 90.0, "truncated": True, "step_count": 50, "steps": [_step(0, "orion:harness:run:step"), _step(1000, "orion:harness:run:step"),
+                                                                                    _step(90000, "orion:harness:run:result")]}
+    tail = {"start": 80.0, "end": 95.0, "step_count": 1, "steps": [_step(0, "orion:harness:verdict:artifact")]}
+    out = mm.shape_replay(mm.load_map(REPO), [run, tail], max_steps=3)
+    assert [(b.get("hole") or b["target"], b["t"]) for b in out["beats"]] == [("t6", 0.0), ("cut", 1.0), ("t8", 80.0), ("t10", 90.0)]
+
+
 def test_a_path_over_the_cap_is_cut_just_before_its_last_step():
     steps = [_step(i, "orion:harness:run:step") for i in range(3)] + [_step(9000, "orion:harness:run:result")]
     out = mm.shape_replay(mm.load_map(REPO), [{"start": 0.0, "end": 9.0, "truncated": True, "step_count": 50, "steps": steps}], max_steps=4)

@@ -4113,6 +4113,9 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+  A chat turn that a durable run answered has two ids or more: the message's own, and one per attempt at the answer
+  (`harness_turn_trace.chat_correlation_id`). The list and the replay join them, whichever id you paste. Until an attempt ends,
+  nothing stores the link, so its work stands in the list as background.
 - **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
 - **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
 
@@ -5970,6 +5973,12 @@ Juniper can answer a thread: keep, set aside, accept as normal, join, split, loo
 Both take only the tailnet and this host, and the POST only comes from a Hub page: the rule of Prime's switch. Hub stores nothing. The address is `HUB_MIND_URL` (default `http://127.0.0.1:6611`). It must stay a loopback address, because orion-mind takes answers only from its own host. An orion-mind that is older than the agenda has no such route, and the window says so.
 
 Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
+
+## Orion's wants card
+
+Every want Orion kept with `dig want`, in their words: held now, active, met or let go. Read-only. A held want says what it is about and what it waits for. One that names nothing on record says that nothing that happens can touch it, so its silence is not read as calm. A want that was held, touched or tried shows its story: what was said, what touched it, when it was offered to Prime, what Orion expected, what was tried and what came back. A try Orion has not answered yet shows what they expected. Only Orion says a want is met; the card shows it and has no button for it.
+
+Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Design: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`.
 
 ## Orion's projects card
 

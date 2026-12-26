@@ -19,6 +19,7 @@ import logging
 from typing import Any, Mapping
 
 from orion.gpu_pool.config import PoolConfig
+from orion.gpu_pool.discovery import swapped_in_backend
 from orion.llm.routes import BACKGROUND_LLM_ROUTES, LLM_ROUTE_DISPLAY_ORDER, SYSTEM_LLM_ROUTES
 
 logger = logging.getLogger("orion.gpu_pool.route_view")
@@ -93,12 +94,14 @@ def _unknown_entry(route_id: str, *, served_by: str | None = None, upstream: str
 
 
 def _entry(route_id: str, *, cfg: PoolConfig, role: str, status: str, discovered: dict[str, Any] | None,
-           checked_at: str | None, gate_open: bool | None = None) -> dict[str, Any]:
+           checked_at: str | None, gate_open: bool | None = None,
+           profiles: Mapping[str, Any] | None = None) -> dict[str, Any]:
     live = status == "up" and discovered is not None
+    swapped = swapped_in_backend(profiles or {}, role, discovered.get("profile_name")) if live else None
     return {
         "id": route_id,
         "served_by": f"{cfg.role_host(role)}-worker-{role}",  # the same label the pool puts on a grant
-        "backend": cfg.roles[role].backend,
+        "backend": swapped or cfg.roles[role].backend,
         "status": status,
         "latency_ms": None,
         "last_checked_at": checked_at,
@@ -125,9 +128,11 @@ def _entry(route_id: str, *, cfg: PoolConfig, role: str, status: str, discovered
     }
 
 
-def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = None) -> dict[str, Any]:
+def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = None,
+                     profiles: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """``{"source", "routes": [...]}`` from pool state. ``cfg`` defaults to the config the pool sent
-    with the state; the gateway passes its own copy.
+    with the state; the gateway passes its own copy. ``profiles`` (config/llm_profiles.yaml) lets the view name the
+    engine of a swapped-in model; without it the engine shown is the role's usual one.
 
     With no state every route is ``unknown`` (``source=gpu_pool_unavailable``). With state but no
     config (a broadcast frame, or an old pool) the same: without the route -> class -> role table
@@ -175,18 +180,18 @@ def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = N
             lent = all(bool((cards.get(c) or {}).get("lent")) for c in cfg.roles["chat"].cards)
             status = ("up" if up("chat") else missing("chat")) if lent else "operator_closed"
             routes.append(_entry(route_id, cfg=cfg, role="chat", status=status, discovered=roles.get("chat"),
-                                 checked_at=checked("chat"), gate_open=lent))
+                                 checked_at=checked("chat"), gate_open=lent, profiles=profiles))
             continue
         if route_id == "agent-burst" and "agent-gpu2" in cfg.roles:
             status = "up" if up("agent-gpu2") else missing("agent-gpu2")
             routes.append(_entry(route_id, cfg=cfg, role="agent-gpu2", status=status,
-                                 discovered=roles.get("agent-gpu2"), checked_at=checked("agent-gpu2")))
+                                 discovered=roles.get("agent-gpu2"), checked_at=checked("agent-gpu2"), profiles=profiles))
             continue
         candidates = cfg.classes[work_class].roles
         chosen = next((r for r in candidates if up(r) and _role_serves_class(cfg, work_class, r, cards)), None)
         role = chosen or candidates[0]
         routes.append(_entry(route_id, cfg=cfg, role=role, status="up" if chosen else missing(role),
-                             discovered=roles.get(role), checked_at=checked(role)))
+                             discovered=roles.get(role), checked_at=checked(role), profiles=profiles))
     return {"source": SOURCE_POOL, "routes": routes}
 
 

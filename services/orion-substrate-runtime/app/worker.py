@@ -2668,8 +2668,10 @@ class BiometricsSubstrateWorker:
                 logger.warning("substrate_feeling_news_event_record_failed (pending retry)")
             return
         if seen and seen != last_id:
-            # Stale news or still warming: remember the id so it is not fired later.
+            # Stale news or still warming: remember the id so it is not fired later. Its row stands; Attention never gets it.
             self._feeling_last_seen_id = seen
+            logger.info("substrate_feeling_news_dropped transition_id=%s reason=%s history_rows=%d needed=%d",
+                        seen, "warming" if warming and value == EVENT_VALUE else "stale", n, DEFAULT_MIN_READINGS)
         hold = last_at is not None and (now - last_at).total_seconds() < EVENT_ORIENTING_WINDOW_SEC
         if hold:
             return

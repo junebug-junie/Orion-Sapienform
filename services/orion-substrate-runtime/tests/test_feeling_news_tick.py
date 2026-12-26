@@ -104,9 +104,24 @@ def test_news_that_came_while_the_service_was_down_still_fires(monkeypatch):
     assert [x["value"] for x in w.writes] == [1.0] and len(w.recorded) == 1
 
 
-def test_warming_history_does_not_spend_the_event(monkeypatch):
+def test_warming_history_drops_the_transition_and_names_it(monkeypatch, caplog):
     monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
     w = _worker(history_rows=10, news=_news())
-    w._feeling_attention_tick()
-    assert [x["value"] for x in w.writes] == [0.0]
+    with caplog.at_level("INFO"):
+        w._feeling_attention_tick()
+        w._feeling_attention_tick()
+    assert {x["value"] for x in w.writes} == {0.0}
     assert w.recorded == []
+    [said] = [r.getMessage() for r in caplog.records if "substrate_feeling_news_dropped" in r.getMessage()]
+    assert "transition_id=feeling_tx:onset:1 reason=warming history_rows=10" in said
+
+
+def test_a_restart_does_not_warm_again(monkeypatch):
+    """The count is read from the stored history, so a new process with a warm table fires on its first tick."""
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    asked = []
+    w = _worker(news=_news())
+    w._store.count_alarm_signal_history = lambda node_id, since: asked.append(_now() - since) or 200
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [1.0]
+    assert asked[0] >= timedelta(days=6, hours=23)

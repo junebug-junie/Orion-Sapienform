@@ -107,7 +107,7 @@ scripts/sync_local_env_from_example.py --check  ok for this HEAD
 ```text
 services/orion-dream/evals/test_dream_carry_now_eval.py: 3 passed (32 items: 8172 of 9500 characters)
 orion/prime/evals/run_prime_frame_eval.py: PASS (32 items: 16889 of 18000 characters)
-scripts/analysis/replay_feeling.py --days 5 --tz America/Denver --skip-ref-check: 41 transitions, 0 stagnation, 13 onsets dropped by the cap
+scripts/analysis/replay_feeling.py --days 5 --tz America/Denver --skip-ref-check: 41 transitions, 0 stagnation, 12 onsets dropped by the cap
 No Feeling Patch 2 eval harness. Live now/attention/understanding evals need a deploy, which this pull request does not do.
 ```
 
@@ -170,6 +170,10 @@ Restart is required after merge. Not done in this pull request.
 
 ## Risks / concerns
 
+- Severity: low
+- Concern: the first transitions after the deploy never reach Attention. The node needs 200 stored readings first, and the sampler stores one about every 133 s, so that is about 7.4 h
+- Mitigation: the log names each dropped transition (`substrate_feeling_news_dropped`). The count comes from the stored history, so a restart does not start it again
+
 - Severity: medium
 - Concern: issue #5625 constants are still provisional, and issue #5637 asked to settle them before Patch 2
 - Mitigation: Juniper asked to build anyway. `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` turn off those two joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and stored ones age out. Continuous valence still never competes. Budget stays 8/day and 30 min apart.
@@ -191,15 +195,15 @@ Restart is required after merge. Not done in this pull request.
 - Mitigation: Feeling is a reflex and still does not read the now. The isolation test now requires a reflex reason instead of dropping the exemption.
 
 - Severity: medium
-- Concern: `stagnation` has never fired live. A 5-day replay finds 0 spells of 4 h at valence -0.20 or lower, so nothing in this patch keeps a chronic state in view
+- Concern: `stagnation` has never fired live. A replay finds no spell of 4 h at valence -0.20 or lower: the longest is 1.31 h in 5 days and 3.35 h in 14 days. So nothing in this patch keeps a chronic state in view
 - Mitigation: none here. The thresholds belong to issue #5625
 
 - Severity: medium
-- Concern: the daily cap is reached on most days, and it goes by arrival. The same replay drops 13 onsets in 5 days
+- Concern: the daily cap is reached on most days, and it goes by arrival. The same 5-day replay blocks 52 transitions at the cap: 18 recovered, 12 onset, 9 valence_up, 8 valence_shift, 5 escalation. (The live rollup's `suppressed_by_cap` counts blocked ticks, not transitions.)
 - Mitigation: none here. The budget also belongs to issue #5625
 
 - Severity: medium
-- Concern: `recovered` competes at the same 1.0 as `escalation`. In a replay of 2026-12-21 to 2026-12-26, feeling took a contest from another winner 3 times, and all 3 were `recovered` (once from `world:chat`). A strain alarm has no recovery event
+- Concern: `recovered` competes at the same 1.0 as `escalation`. In a replay of the stored contests from 2026-12-21 to 2026-12-26 (none are stored from 12-24 18:20Z to 12-26 04:10Z, issue #5919), feeling took a contest from another winner 3 times, and all 3 were `recovered` (once from `world:chat`). A strain alarm has no recovery event
 - Mitigation: the approved spec lists `recovered` among the news, so it stays. Read the live wins by kind after one week. If it still takes contests from others, stop publishing it to Attention
 
 - Severity: low

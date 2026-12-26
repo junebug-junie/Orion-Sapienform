@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS orion_pursuit (
     about             text NOT NULL CHECK (about IN ('thing', 'question', 'make')),
     about_ref         text,
     why               text NOT NULL,
-    opened_by         text NOT NULL DEFAULT 'orion' CHECK (opened_by = 'orion'),
+    opened_by         text NOT NULL DEFAULT 'orion' CHECK (opened_by = 'orion'),   -- never Prime, Juniper or code. No proof against a helper that slipped
+                                                 -- past the hook: the turn's steps in orion_turn_step show that (parent_tool_use_id)
     opened_turn_id    text NOT NULL,
     want_id           text,
     parent_act_id     text,
@@ -28,7 +29,7 @@ CREATE TABLE IF NOT EXISTS orion_pursuit (
     next_because      text,
     wake_at           timestamptz,
     wait_ref          text,
-    due_seen_at       timestamptz,               -- when the loop first saw the choice due. Starving is counted from here
+    due_seen_at       timestamptz,               -- when the loop first saw the choice due. Starving is counted from here (part 2 of the build; nothing sets it before)
     turn_no           integer NOT NULL DEFAULT 1 CHECK (turn_no >= 1),
     turns_in_row      integer NOT NULL DEFAULT 0 CHECK (turns_in_row >= 0),
     active_turn_id    text,                      -- the turn that holds it now

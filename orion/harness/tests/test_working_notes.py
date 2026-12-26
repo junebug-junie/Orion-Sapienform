@@ -122,6 +122,15 @@ def test_taint_ignores_inside_work(step: dict[str, Any]) -> None:
     assert wn.outside_content_reasons([step]) == []
 
 
+def test_a_marked_pursuit_trail_taints_whatever_tool_showed_it() -> None:
+    pid = "pursuit_0123456789ab"
+    for step in (_tool_step("Bash", command=f"python -P -m orion.dig pursue show {pid}"), _tool_step("Read", file_path=f"/mnt/orion-fcc/dig/x/pursue-{pid}-1.json")):
+        assert wn.outside_content_reasons([step, _result_step(f'{{\n "mark": "MARKED TRAIL {pid}",')]) == [f"trail:{pid}"]
+        assert wn.outside_content_reasons([step, _result_step(f"PURSUIT {pid}: open, turn 2")]) == []
+    # Reading the code that writes the mark is not reading a trail.
+    assert wn.outside_content_reasons([_tool_step("Read", file_path="orion/pursuit/trail.py"), _result_step('MARKED_TRAIL = "MARKED TRAIL {}"')]) == []
+
+
 READ = "mcp__orion-reading__recommend_reading"
 
 

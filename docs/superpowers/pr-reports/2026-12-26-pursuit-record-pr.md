@@ -21,7 +21,7 @@ Juniper gave the build yes for the whole design on 2026-12-26. Part 1 should be 
 ## Related tickets
 
 - Curiosity is not shown pursuits yet, because the "Who am I now?" trial must not get a new source halfway through. That trial's rule is still being decided (issue #5679).
-- A live check that a resumed session records whether the command line tool really continued it is still owed. The working-notes fix reads the same record, so it leans on that check for turns that are not chat (issue #5468).
+- The working-notes fix reads the motor's record of whether a session was resumed. That record is now proven live: of 1,514 rows, 0 say "fresh" while the tool reported another session, and 44 first tries at a resume were continued (read 2026-12-26 09:15 UTC, issue #5468).
 
 No ticket exists for the working-notes fault. It is fixed here instead of filed.
 
@@ -124,6 +124,7 @@ Hub: turn end, routes, layout, sky page, and every test that uses live_turns: 29
 Hub JavaScript: 812 passed
 orion-static-gates.yml, every step run by hand: 69 of 69 passed (before the review fixes; CI runs them again)
 Earlier on this branch: orion/harness/tests 1223 passed; governor 172 passed, 1 failed
+After Orion's first review: orion/harness/tests 1224 passed · orion/dig and sky_trail 1010 passed, 3 skipped · pursuit, temporal_self, working notes and pursue command 744 passed
 ```
 
 One governor test fails the same way on main: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`.
@@ -180,6 +181,17 @@ CI found two more, in checks that were not run by hand:
   - Fix: `services/orion-explorer/app/readers.py` can open it. It shows the pursuit's links, never its words.
   - Evidence: `services/orion-explorer/tests/test_readers.py` passes.
 
+Orion's first review asked five questions. Two of them led to code:
+
+- Finding: the saved file of a marked trail lost its mark. In chat, the command itself did not hold back that turn's working notes either.
+  - Fix: a marked trail says `MARKED TRAIL <id>` near its top, and its saved file begins with it. The harness marks any turn whose tool result shows that line.
+  - Evidence: tests in `test_working_notes.py`, `test_pursuit_cmd.py` and `test_pursuit_contract_and_trail.py`.
+- Finding: nothing told a reader that a helper might have opened a pursuit.
+  - Fix: the trail says when helpers ran in the turn that opened it, and where to check.
+  - Evidence: a test in `test_pursuit_contract_and_trail.py`.
+
+The other three corrected this report: how many seats the now has, that nothing starves in part 1, and which turns a marked trail holds back.
+
 ## Restart required
 
 Juniper's `git pull` does it: it applies the migration and the two services' own rights, then rebuilds. The four services that must run the new code are orion-durable-runs, orion-hub, orion-cortex-exec and orion-harness-governor. Shared code changed too, so the pull deploys 27 services in all (`check_ready_to_pull.py --pr 5983`, 2026-12-26 08:21 UTC: nothing blocks it). An orion-durable-runs restart has taken about 17 minutes.
@@ -194,11 +206,12 @@ Then prove it live: one pursuit opened by Orion in a chat turn, with its act in 
 
 ## Risks / concerns
 
-- **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that saw a marked trail cannot open another pursuit. The risk is lower, not gone.
-- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway.
+- **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that holds a pursuit with a marked trail cannot open another one. A turn that only opened the trail to read it can, and then the new pursuit is marked too. The risk is lower, not gone.
+- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway. The row itself cannot say that a helper wrote it: `opened_by` only says that Prime, Juniper and code never open one. The turn's steps can: in `orion_turn_step` a helper's step carries `parent_tool_use_id`. In the 3 days to 2026-12-26 09:22 UTC, all 18 turns that started a helper have such steps. A new `claude` started from a shell shows there only as that shell command. The trail says when helpers ran in the turn that opened it.
 - **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** Port 8121 answers there (checked 2026-12-26), and these routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
-- **Severity: low. A saved trail loses its mark.** `dig pursue show` also writes a results file. A later turn that opens that file is not marked.
-- **Severity: low. The now is full.** 24 organs now compete for 24 seats. When Prime pins rows, up to 3 organs can miss a first seat.
+- **Severity: low. Part of a saved trail can be read without its mark.** The results file of `dig pursue show` now begins with the mark, and a turn that reads it with any tool is marked. A turn that picks out one field and skips the first line is not.
+- **Severity: low. The now is nearly full.** 25 organs can take a seat, and a reader never sees its own, so 24 compete. The repo serves 24 seats: when Prime pins 3 rows, 3 organs can miss a first seat. The live service serves 32 since 2026-12-26 06:18 UTC, and there every organ keeps one. PR #5976 makes 32 the repo's value too. When only one seat is left for pursuits, the newest moment is the one shown.
+- **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` shows it.
 - **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
 - **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
 - **Merge order:** PR #5972 changes the same wants code and is ready. It conflicts with this branch in six files. Merge PR #5972 first; this branch then takes main and resolves them. PR #5976 (two files) and PR #5979 (one file) also overlap, and are not ready.

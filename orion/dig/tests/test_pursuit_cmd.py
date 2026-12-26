@@ -174,6 +174,12 @@ def test_show_in_a_turn_is_kept_and_outside_one_is_not():
                         ("GET", f"http://hub.test:8080/api/pursuits/{PID}", None)]
 
 
+@pytest.mark.parametrize("turns, first", [([1], "mark"), ([], "pursuit")])
+def test_the_saved_file_of_a_marked_trail_begins_with_the_mark(turns, first):
+    _, _, full = run(["show", PID], Hub({"pursuit": {"pursuit_id": PID}, "marked_turns": turns, "text": "PURSUIT"}))
+    assert next(iter(full)) == first and (full.get("mark") == f"MARKED TRAIL {PID}") == bool(turns)
+
+
 @pytest.mark.parametrize("answer", [http(503, "down"), TimeoutError(), {}, []])
 def test_a_failed_look_is_not_an_empty_one(answer):
     for args in ([], ["show", PID]):

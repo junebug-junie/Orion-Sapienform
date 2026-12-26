@@ -34,6 +34,7 @@ from orion.llm.call_usage import STREAM_HEAD_BYTES
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 
 from . import call_usage_emit, grammar_emit, lane_door
+from .caller_names import caller_name_collides
 from .ctx_overflow import is_context_overflow
 from .fast_thinking import GPU3_WORK_CLASSES, with_gpu3_route_defaults
 from .pool_placement import (
@@ -76,6 +77,18 @@ CALLER_HEADER = "x-orion-caller"
 _CALLER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
+class CallerNameCollision(ValueError):
+    """X-Orion-Caller matched a real bus/service holder."""
+
+
+def refuse_caller(exc: CallerNameCollision, *, default: str, route_key: str, correlation_id: Optional[str]) -> str:
+    """Log one refused caller name and return the client's message. Without the line, a service that
+    names itself on this door loses its calls and the server shows nothing."""
+    logger.warning("passthrough_caller_refused door=%s caller=%s route=%s corr=%s",
+                   default, exc, route_key, correlation_id or "-")
+    return f"X-Orion-Caller {exc} matches a bus holder"
+
+
 def _operator_holder(request: Request, route_key: str) -> Optional[str]:
     raw = (request.headers.get(OPERATOR_HOLDER_HEADER) or "").strip()
     if not raw or not _OPERATOR_HOLDER_RE.fullmatch(raw):
@@ -93,6 +106,8 @@ def holder_for(request: Request, route_key: str, default: str) -> str:
         return named
     caller = (request.headers.get(CALLER_HEADER) or "").strip()
     if caller and _CALLER_RE.fullmatch(caller):
+        if caller_name_collides(caller):
+            raise CallerNameCollision(caller)
         return f"{default}/{caller}"
     return default
 

@@ -1047,6 +1047,34 @@ def _cooldown_write_engine(captured: dict):
 
 
 
+def test_a_code_refused_row_still_spends_its_seed_ref(monkeypatch) -> None:
+    """A refused reverie_question row still spends its refs for the lapse window.
+
+    load_reverie_seed_state reads every row in that window and does not filter refused_reason.
+    """
+    store = _fresh_store()
+    seen: list[str] = []
+
+    def fake_rows(sql, params=None):
+        seen.append(sql)
+        if "FROM reverie_question q" in sql:
+            return [{
+                "seed_kind": "rehearse",
+                "seed_refs": ["chat_turn:c9"],
+                "thread_key": "rehearse:chat_turn:c9",
+                "thread_id": "t1",
+                "created_at": datetime(2026, 12, 22, 21, 19, tzinfo=timezone.utc),
+                "thread_status": "open",
+            }]
+        return []
+
+    monkeypatch.setattr(store, "_rows", fake_rows)
+    state = store.load_reverie_seed_state(14)
+    assert "chat_turn:c9" in state["spent_refs"]
+    spent_sql = next(s for s in seen if "FROM reverie_question q" in s)
+    assert "refused_reason" not in spent_sql
+
+
 def test_visual_context_preserves_full_producer_evidence_bound():
     from orion.schemas.reverie import MAX_EVIDENCE_REFS
     from orion.schemas.reverie_visual import ReverieVisualContextV1

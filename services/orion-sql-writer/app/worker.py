@@ -244,6 +244,7 @@ from orion.schemas.bus_traffic import BUS_TRACT_BATCH_KIND, BusTractBatchV1, Bus
 from orion.schemas.mind_atlas import MIND_ATLAS_BATCH_KIND, MindAtlasBatchV1
 from app.tract_persist import write_tract_batch
 from app.mind_atlas_persist import write_mind_atlas_batch
+from app import living_memory_persist
 from orion.schemas.heartbeat_seat_rollup import HeartbeatSeatRollupV1
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 from orion.schemas.telemetry.dream import DreamRequest, DreamResultV1
@@ -3127,6 +3128,15 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                 payload,
                 str(exc),
             )
+        return
+
+    # Living memory: checked against the stored recall list and the stored reply before it is kept.
+    if env.kind in living_memory_persist.KINDS:
+        try:
+            await asyncio.to_thread(living_memory_persist.write, env.kind, payload)
+        except Exception as exc:
+            logger.exception("living memory write failed kind=%s", env.kind)
+            await asyncio.to_thread(_write_fallback, env.kind, str(env.correlation_id or ""), payload, str(exc))
         return
 
     # Free roam (2026-12-25): one planner decision -> body_roam_decision. No ack: the planner keeps no outbox.

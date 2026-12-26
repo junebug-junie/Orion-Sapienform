@@ -297,7 +297,9 @@ visited" is a count of complete episodes in the ledger.
    (2026-07-23) comes up, about 56 episodes from the start. Until then the hop says "no lived
    record" honestly; `lived_record` is refused for those weeks.
 6. **Opening the gate.** Default: closed. Opening means a reviewed PR that adds a reader to the
-   partition allowlist. Juniper's call.
+   partition allowlist. Juniper's call. **Opened 2026-12-25 (issue #4546):** recall may read the
+   named self ledgers through ``services/orion-recall/app/self_ledger.py``. Cite/read,
+   query-matched, at most a few lines per turn. Not a dump of every hop into every chat. Read-only.
 
 ## Proposed schema / API changes
 
@@ -325,7 +327,8 @@ Patch 2: `services/orion-durable-runs/app/reminiscence_graph.py`, `reminiscence_
 ## Non-goals
 
 - No recall, memory card, journal, curiosity queue, self-concept or personality write (decision 2).
-- No hop text in any normal turn's context. The brief line is unchanged.
+- No hop text in any normal turn's context. The brief line is unchanged. After issue #4546, recall
+  may cite a hop when the query matches it; it still does not paste every hop into every turn.
 - No write in the past export. The dig stays read-only on code.
 - No judgement of whether a hop is true beyond its refs. Ref checks prove a cited thing exists
   where the label says; they do not prove the sentence about it.

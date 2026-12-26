@@ -799,12 +799,14 @@ def _build_subprocess_env(
     if max_output_tokens:
         # This turn's own cap on one reply, thinking included; _fcc_context_env sets the default only when unset.
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(int(max_output_tokens))
-    from orion.harness.fcc_warm_relay import CORRELATION_HEADER
+    from orion.harness.fcc_warm_relay import CALLER_HEADER, CALLER_NAME, CORRELATION_HEADER
     from orion.llm.resource_lease import GPU_LEASE_HEADER, encode_gpu_lease_header
-    # Never inherit another run's lease or turn id; preserve unrelated custom headers.
-    ours = {GPU_LEASE_HEADER.lower(), CORRELATION_HEADER.lower()}
+    # Never inherit another run's lease, turn id, or caller name; preserve unrelated custom headers.
+    ours = {GPU_LEASE_HEADER.lower(), CORRELATION_HEADER.lower(), CALLER_HEADER.lower()}
     headers = [line for line in env.get("ANTHROPIC_CUSTOM_HEADERS", "").splitlines()
                if line.partition(":")[0].strip().lower() not in ours]
+    # Anthropic-door chat is named `fcc` (issue #4260). Warm slots get the same name from the relay.
+    headers.append(f"{CALLER_HEADER}: {CALLER_NAME}")
     corr = str(correlation_id or "").strip()
     if corr and "\n" not in corr and "\r" not in corr:
         # The turn's id on every model call: the gateway's per-call token ledger joins on it.
@@ -818,10 +820,7 @@ def _build_subprocess_env(
         # The run's GPU pool hold. The gateway attaches every call to it, so the run's own
         # calls never queue behind the hold that reserves their slot.
         headers.append(f"{GPU_LEASE_HEADER}: {encode_gpu_lease_header(gpu_lease)}")
-    if headers:
-        env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(headers)
-    else:
-        env.pop("ANTHROPIC_CUSTOM_HEADERS", None)
+    env["ANTHROPIC_CUSTOM_HEADERS"] = "\n".join(headers)
     if gpu_lease is not None:
         # FCC's external proxy has no header-forwarding contract. Send this
         # protected request directly to the existing Anthropic Gateway route.

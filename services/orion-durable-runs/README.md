@@ -838,7 +838,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
   `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
   never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
-  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]` or `[rb:]` (`cited`: a passing mention counts, the threads list does not). `cited: 0` does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]`, `[rb:]` or `#number` (`cited`: mentioned at least once, which is not the same as told; the threads list does not count, and neither does "PR 5914" without the `#`). `cited` below `shown`, zero or not, does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --
@@ -2651,6 +2651,12 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Which memories a reply used (living memory, build 1)
+
+`app/living_memory_loop.py`, every 5 minutes: takes up to 4 of Juniper's answered chats that are at least 10 minutes old and unread, and asks a local model (verb `memory_use_reading_v1`, route `memory_distill`, gpu1) which of the memories that turn was offered the reply used. Up to 4 decoys (memories this talk never showed) are mixed in, so false claims are counted on every reading. The reading goes out on `orion:memory:use_reading`; orion-sql-writer checks it against the stored list and reply, then writes `memory_use_reading` and `memory_mark`. At most 60 model calls in 24 hours, whatever they end in. It asks nothing while a turn runs. A failed call (no seat, heat, a timeout) ends the look; that reply is asked about again later, with longer waits. An answer of the wrong shape three times is stored as `unreadable`. A reading that is not in the table an hour later is sent again without a new call. After 12 tries of any kind a reply is given up until the next restart and named in `/health` as `given_up`.
+
+After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28) of chats, oldest first. State: `/health` → `living_memory`. Figures: `python -m orion.living_memory.report`. Off: `LIVING_MEMORY_READINGS_ENABLED=false` and restart.
 
 ## Understanding shadow (Step 1a)
 

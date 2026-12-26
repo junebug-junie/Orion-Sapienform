@@ -1047,17 +1047,13 @@ async def lost_bet_reader(spent: set[str]) -> list[ReverieSeedV1]:
 
 
 async def rehearse_reader(spent: set[str]) -> list[ReverieSeedV1]:
-    """Open promises (via promise_view) + Juniper's last turn -> one rehearse seed."""
-    from orion.grammar.promise_view import fetch_promise_view
-
+    """Juniper's last turn -> one rehearse seed. Does not load open promises (issue #4598)."""
     from .store import load_rehearse_last_turn
 
     if not settings.reverie_rehearse_enabled:
         return []
     turn = await asyncio.to_thread(load_rehearse_last_turn)
-    view = await asyncio.to_thread(fetch_promise_view, None, "reverie:rehearse", open_too=True)
-    promises = [{"act_id": p.id, "quote": p.quote} for p in (view.open_promises if view else [])]
-    return rehearse_seeds(promises, turn, spent_refs=spent)
+    return rehearse_seeds(turn, spent_refs=spent)
 
 
 async def body_change_reader(spent: set[str]) -> list[ReverieSeedV1]:

@@ -9,8 +9,8 @@ carried. A rename records which earlier names it ``replaces``, so a replaced nam
 when a part drifts in and out, and never lands on the other half of a split organ. Names apply to
 the live body only: putting today's names on a past body would read the present into the past.
 
-Partitioned from recall: only ``orion/body_atlas`` and ``orion/dig`` read the ledger
-(``tests/test_organ_names_partition.py``, in the repo-wide static gates, enforces it).
+The partition gate is ``tests/test_organ_names_partition.py``. Issue #4546 opened recall's
+named reader (``services/orion-recall/app/self_ledger.py``) to cite matching lines.
 """
 from __future__ import annotations
 

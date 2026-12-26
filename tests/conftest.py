@@ -14,6 +14,9 @@ from uuid import uuid4
 import pytest
 
 os.environ["SELF_MONITOR_ACT_GATE_ENABLED"] = "false"
+# Issue #4546: recall's production default reads the live self ledgers. A unit test
+# must not open that directory. Tests that need a ledger set their own tmp path.
+os.environ["RECALL_SELF_LEDGER_DIR"] = "/nonexistent/orion-recall-self-ledgers"
 # The deploy scripts refuse inside a Claude session that did not ask Juniper
 # (scripts/hooks/deploy_permission_gate.py). Tests run them against fake repos, so a test run
 # started by Claude must look the same as one in CI. The gate's own tests set it back.

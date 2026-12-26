@@ -31,3 +31,5 @@ class OrionProjectV1(BaseModel):
     idea_id: Optional[str] = None
     close_note: Optional[str] = None
     close_corr: Optional[str] = None
+    # The want this project came from (life of a want, 2026-12-24). The writer keeps a stored value when it arrives empty.
+    from_want_id: Optional[str] = None

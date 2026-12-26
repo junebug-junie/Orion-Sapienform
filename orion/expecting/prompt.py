@@ -62,6 +62,8 @@ class Guess:
     why: str = ""
     claim_ids: tuple[str, ...] = ()
     contradicts: bool = False  # the reason ends on the opposite direction
+    from_reason: bool = False  # it left its word out, and the end of its reason was read instead
+    unread: bool = False  # nothing readable was said about this thing. It stands as "as usual", but nobody said so
 
     def plain(self) -> dict[str, Any]:
         return {"word": self.word, "why": self.why, "claim_ids": list(self.claim_ids), "contradicts": self.contradicts}
@@ -70,11 +72,18 @@ class Guess:
 @dataclass(frozen=True)
 class Guesses:
     by_key: Mapping[str, Guess] = field(default_factory=dict)  # item key -> guess, for every thing on the menu
-    unread: int = 0  # answers that could not be read, or were left out
 
     @property
     def contradicting(self) -> int:
         return sum(g.contradicts for g in self.by_key.values())
+
+    @property
+    def unread(self) -> int:
+        return sum(g.unread for g in self.by_key.values())
+
+    @property
+    def from_reason(self) -> int:
+        return sum(g.from_reason for g in self.by_key.values())
 
     def settled(self) -> "Guesses":
         """What still contradicts itself says nothing. It keeps its reason, so the fault can be read back."""
@@ -117,12 +126,25 @@ def direction_of(why: str) -> int:
     return 1 if found[-1]["way"].lower() == "more" else -1
 
 
+_ENDING = re.compile(r"\bso (?:(?P<much>much )?(?P<way>more|less) likely(?: than usual)?|as likely as usual)\W*$", re.I)
+
+
+def _word_of(why: str) -> str:
+    """For an answer that left its word out: the ending the prompt asks for, and nothing looser, because this becomes the guess.
+    Empty when the reason ends any other way."""
+    end = _ENDING.search(why)
+    return f"{end['much'] or ''}{end['way'] or AS_USUAL}".lower() if end else ""
+
+
 def _side(word: str) -> int:
     return (WORD_ODDS[word] > 1) - (WORD_ODDS[word] < 1)
 
 
 def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequence[UnderstandingClaimV1] = ()) -> Guesses:
-    """One guess for each thing on the menu. A thing left out, or with a word nobody offered, is "as usual" and counted as unread."""
+    """One guess for each thing on the menu. A thing left out, or with a word nobody offered, is "as usual" and counted as unread.
+
+    An answer with no word at all is read from its reason, which has to end on its direction. The 9B left out all eight words in its
+    first live comparison (2026-12-25)."""
     raw = str(text or "")
     try:
         root: Any = json.loads(raw)
@@ -140,17 +162,20 @@ def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequ
         handle = re.fullmatch(r"\W*X(\d+)\W*", str(row.get("thing") or ""), re.I)
         word = " ".join(re.sub(r"[_\W]+", " ", str(row.get("word") or "").lower()).split()).removesuffix(" likely")
         word = AS_USUAL if word in ("usual", "same as usual") else word
+        why = " ".join(str(row.get("why") or "").split())
+        missing = not word
+        word = word or _word_of(why)
         if handle is None or not 1 <= int(handle[1]) <= len(items) or word not in WORDS:
             continue
         key = items[int(handle[1]) - 1].key
-        why = " ".join(str(row.get("why") or "").split())
         named = re.findall(r"\bP(\d+)\b", json.dumps(row.get("claims") or []), re.I)
         ids = tuple(dict.fromkeys(claims[int(n) - 1].claim_id for n in named if 1 <= int(n) <= len(claims)))
-        # The first answer about a thing counts. The end of a long reason is what the check reads, so it is read before the cut.
-        out.setdefault(key, Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0))  # type: ignore[arg-type]
+        # The first answer about a thing counts, but a word that was said counts before one read from a reason. The end of a long reason is what the check reads, so it is read before the cut.
+        if key not in out or (out[key].from_reason and not missing):
+            out[key] = Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0, missing)  # type: ignore[arg-type]
     if not out:
         raise GuessReplyError("no guess could be read")
-    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out))
+    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL, unread=True)) for i in items})
 
 
 def better(first: Guesses, second: Guesses) -> Guesses:
@@ -178,7 +203,9 @@ def choose(guesses: Guesses, items: Sequence[ExpectationMenuItemV1], roots: Mapp
 
 def rows_to_place(keys: Sequence[str], items: Sequence[ExpectationMenuItemV1], with_picture: Guesses, without: Optional[Guesses], *,
                   run_id: str, version_id: str, roots: Mapping[str, str], at: datetime) -> list[MindExpectationV1]:
-    """The chosen guesses and, for the same things, what the model said without the picture. The comparison may be "as usual"."""
+    """The chosen guesses and, for the same things, what the model said without the picture. The comparison may be "as usual".
+
+    A comparison that said nothing readable about a thing gives no row: silence is not "as usual"."""
     item_of = {i.key: i for i in items}
     out = []
     for key in keys:
@@ -186,6 +213,8 @@ def rows_to_place(keys: Sequence[str], items: Sequence[ExpectationMenuItemV1], w
             if said is None:
                 continue
             guess, item = said.by_key[key], item_of[key]
+            if guess.unread:
+                continue
             ids = list(guess.claim_ids) if shown else []
             out.append(MindExpectationV1(
                 expectation_id=expectation_id(run_id, key, shown), version_id=version_id, run_id=run_id, with_picture=shown, claim_ids=ids,

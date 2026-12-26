@@ -185,6 +185,18 @@ from orion.schemas.orion_project_shelf import (
     OrionProjectIdeaV1,
 )
 from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryUseReadingV1
+from orion.schemas.orion_pursuit import (
+    OrionPursuitMomentV1,
+    OrionPursuitStepV1,
+    OrionPursuitV1,
+    PursuitActRequestV1,
+    PursuitAnswerV1,
+    PursuitListV1,
+    PursuitStepRequestV1,
+    PursuitTrailReadV1,
+    PursuitTrailV1,
+    PursuitTurnEndV1,
+)
 from orion.schemas.orion_want import (
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_KIND,
@@ -1941,6 +1953,17 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MemoryHoldV1": MemoryHoldV1,
     # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
+    # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
+    "PursuitActRequestV1": PursuitActRequestV1,
+    "PursuitStepRequestV1": PursuitStepRequestV1,
+    "PursuitTurnEndV1": PursuitTurnEndV1,
+    "PursuitTrailReadV1": PursuitTrailReadV1,
+    "PursuitAnswerV1": PursuitAnswerV1,
+    "OrionPursuitV1": OrionPursuitV1,
+    "OrionPursuitMomentV1": OrionPursuitMomentV1,
+    "OrionPursuitStepV1": OrionPursuitStepV1,
+    "PursuitTrailV1": PursuitTrailV1,
+    "PursuitListV1": PursuitListV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -2779,6 +2802,17 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "MemoryUseReadingV1": SchemaRegistration(model=MemoryUseReadingV1, kind=MEMORY_USE_KIND),
     "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
+    # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
+    "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),
+    "PursuitStepRequestV1": SchemaRegistration(model=PursuitStepRequestV1, kind="orion.pursuit.step.request.v1"),
+    "PursuitTurnEndV1": SchemaRegistration(model=PursuitTurnEndV1, kind="orion.pursuit.turn_end.v1"),
+    "PursuitTrailReadV1": SchemaRegistration(model=PursuitTrailReadV1, kind="orion.pursuit.trail_read.v1"),
+    "PursuitAnswerV1": SchemaRegistration(model=PursuitAnswerV1, kind="orion.pursuit.answer.v1"),
+    "OrionPursuitV1": SchemaRegistration(model=OrionPursuitV1, kind="orion.pursuit.v1"),
+    "OrionPursuitMomentV1": SchemaRegistration(model=OrionPursuitMomentV1, kind="orion.pursuit.moment.v1"),
+    "OrionPursuitStepV1": SchemaRegistration(model=OrionPursuitStepV1, kind="orion.pursuit.step.v1"),
+    "PursuitTrailV1": SchemaRegistration(model=PursuitTrailV1, kind="orion.pursuit.trail.v1"),
+    "PursuitListV1": SchemaRegistration(model=PursuitListV1, kind="orion.pursuit.list.v1"),
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),

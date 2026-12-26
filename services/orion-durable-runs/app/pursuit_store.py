@@ -51,10 +51,11 @@ CHAT_KINDS = ("chat", "chat_turn", "turn")
 
 LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('orion_pursuit'))"
 WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = %(want_id)s"
+# A take-on's turn runs under the id of its attempt, which only its run.started event names. The request's own correlation_id is another id.
 TAKE_ON_SQL = """
-SELECT request->'brief'->>'prime_act_id' AS act_id FROM durable_admission_runs
-WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s
-  AND (request->>'correlation_id' = %(turn)s OR %(turn)s LIKE run_id || ':%%') LIMIT 2
+SELECT DISTINCT r.request->'brief'->>'prime_act_id' AS act_id FROM durable_admission_runs r JOIN durable_resource_events e USING (run_id)
+WHERE r.terminal IS NULL AND r.request->>'workflow' = %(workflow)s AND e.event = 'run.started'
+  AND e.payload->'detail'->>'step_correlation_id' = %(turn)s LIMIT 2
 """
 JUNIPER_SAID_SQL = """
 SELECT 1 AS y FROM chat_history_log WHERE (correlation_id = ANY(%(ids)s::text[]) OR id = ANY(%(ids)s::text[]) OR reply_turn_id = ANY(%(ids)s::text[]))

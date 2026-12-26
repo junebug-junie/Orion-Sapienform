@@ -1433,6 +1433,15 @@ async def startup_event():
             except Exception as exc:
                 logger.warning("embodiment_panel_cache_start_failed error=%s", exc)
 
+            # A pursuit whose turn ended with no choice of what is next is paused, and its trail is marked when the turn read
+            # outside content. Both need the turn's end, which only Hub sees (scripts/pursuit_turn_end.py).
+            try:
+                from orion.hub import live_turns as _live_turns
+                from scripts.pursuit_turn_end import TurnEndReporter as _TurnEndReporter
+
+                _live_turns.on_ended(_TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL))
+            except Exception:
+                logger.warning("pursuit_turn_end_not_wired", exc_info=True)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
             # off; wiring it here changes no behavior while off -- every entry

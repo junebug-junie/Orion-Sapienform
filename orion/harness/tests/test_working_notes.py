@@ -451,7 +451,9 @@ def test_fold_caps_stored_lines_to_the_prompt_budget() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resumed_turn_is_held_back(bus: Any) -> None:
+async def test_a_durable_chat_turn_is_not_taken_for_a_resumed_one(bus: Any) -> None:
+    """Every durable chat turn has a resume key, and the motor never resumes a chat reply (fcc_motor: spawn path only). Reading the key
+    alone as "resumed" held back every chat note from 2026-12-24, when durable chat went live."""
     prompts: list[str] = []
     published: list[dict[str, Any]] = []
     req = _request("c1").model_copy(update={"resume_key": "rk-1"})
@@ -465,7 +467,7 @@ async def test_resumed_turn_is_held_back(bus: Any) -> None:
     ):
         await HarnessRunner(bus, fcc_runner=_motor(prompts, write=GOOD, steps=[])).run(req)
     hop = [p for p in published if p["step"].get("_cockpit") == COCKPIT_WORKING_NOTES_MARKER][0]
-    assert hop["step"]["tainted_by"] == ["resume"]
+    assert hop["step"]["tainted_by"] == []
     assert hop["index"] == -1  # a marker, never counted as a motor step
 
 

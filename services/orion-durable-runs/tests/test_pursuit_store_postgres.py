@@ -25,6 +25,8 @@ DROP TABLE IF EXISTS chat_history_log;
 CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text);
 DROP TABLE IF EXISTS durable_admission_runs;
 CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, request jsonb, terminal text);
+DROP TABLE IF EXISTS durable_resource_events;
+CREATE TABLE durable_resource_events (entry_id text PRIMARY KEY, run_id text, event text, payload jsonb);
 CREATE TABLE orion_project (project_id text);
 ALTER TABLE grammar_acts ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 """
@@ -256,11 +258,16 @@ async def test_a_turn_nobody_reported_ends_after_hours_and_counts_as_marked(w):
 
 @db
 async def test_a_pursuit_opened_in_a_take_on_names_primes_act(w):
-    act = "act_" + "2" * 24
-    await w.sql("INSERT INTO durable_admission_runs VALUES ('intention-x', jsonb_build_object('workflow', 'intention.carry', 'correlation_id', 'corr-x',"
-                " 'brief', jsonb_build_object('prime_act_id', %s::text)), NULL)", act)
-    await w.open("corr-x")
+    # The shape of a live row (read 2026-12-26): the turn runs under the attempt's id, not the request's correlation_id.
+    act, request_corr, turn = "act_" + "2" * 24, "97503a55-d421-5f7d-aa8a-1eb6fd77d6d8", "0ab7124a-2b00-5263-93dd-893c5f95caa5"
+    await w.sql("INSERT INTO durable_admission_runs VALUES ('intention-4ae6ca29bff325f9', jsonb_build_object('workflow', 'intention.carry',"
+                " 'correlation_id', %s::text, 'brief', jsonb_build_object('prime_act_id', %s::text)), NULL)", request_corr, act)
+    await w.sql("INSERT INTO durable_resource_events VALUES ('e1', 'intention-4ae6ca29bff325f9', 'run.started',"
+                " jsonb_build_object('detail', jsonb_build_object('step_correlation_id', %s::text)))", turn)
+    await w.open(turn)
     assert w.sent[0].act.parent_act_id == act
+    await w.open("another-turn", words="something else")
+    assert w.sent[-1].act.parent_act_id is None
 
 
 @db

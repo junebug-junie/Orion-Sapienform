@@ -73,7 +73,7 @@ Juniper can stop automatic Claude filling-in for session code reviews from Hub, 
 - Removed: none
 - Renamed: none
 - Behavior changed: keep-up starts no new run while the Hub switch is off
-- Compatibility notes: a Hub with no `/api/review-keepup` route (its own 404 body) keeps the last answer Hub gave the cron, stored in `~/.orion/review_keepup/hub_switch_last.json`. With no answer stored yet it means on, so keep-up goes on between the merge and the Hub rebuild. After a rollback a stored off stays off; the button is gone then, so to turn keep-up on, put the new Hub back or delete that file. Each such tick logs `hub_switch_route_absent means=on` or `means=off`. Any other 404 is unreadable. An unreadable switch means off for as long as it lasts: every tick logs `hub_switch_unreadable`, and the button says "could not read".
+- Compatibility notes: a Hub with no `/api/review-keepup` route (its own 404 body) keeps the last answer Hub gave the cron, stored in `~/.orion/review_keepup/hub_switch_last.json`. With no answer stored yet it means on, so keep-up goes on between the merge and the Hub rebuild. After a rollback a stored off stays off; the button is gone then, so to turn keep-up on, put the new Hub back or delete that file. Each such tick logs `hub_switch_route_absent means=on|off state=file_on|file_off|file_missing|file_broken hub_last_answered=<time>`. The answer has no age limit on purpose: an old off is still Juniper's off. Any other 404 is unreadable. An unreadable switch means off for as long as it lasts: every tick logs `hub_switch_unreadable`, and the button says "could not read".
 
 ## Env/config changes
 
@@ -96,6 +96,9 @@ PYTHONPATH=<worktree> pytest tests/test_d1_swing4_role_sql.py tests/scripts/test
 Round 2, outside a keep-up run's own environment (env -u ORION_REVIEW_KEEPUP_RUN -u ORION_SESSION_NAME):
 PYTHONPATH=<worktree> pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_session_thread_hooks.py
   -> 236 passed
+
+Round 3, the same command:
+  -> 238 passed
 
 cd services/orion-hub && PYTHONPATH=<worktree>:<worktree>/services/orion-hub pytest \
   tests/test_review_keepup_routes.py tests/test_review_keepup_switch_js.py \
@@ -151,9 +154,21 @@ Not run. Live Hub was not rebuilt. UNVERIFIED on the running system.
 - Finding (code review, round 2): the check for the applied grant named a column that does not exist.
   - Fix: `grant_file`. The command now runs on the live database; it gives no row before the pull.
 
-## Check after the pull (Orion, rounds 1 and 2)
+- Finding (Orion, round 3, question 1): the log line did not say which stored state decided, and a broken file was logged as an "off" from Hub.
+  - Fix: the line names the state of the file and when Hub last answered. The time moves with every answer, and the next answer repairs a broken file.
+  - Evidence: `test_a_broken_last_answer_reads_as_off_and_says_the_file_is_broken`, `test_the_last_answer_time_moves_with_every_answer`.
+- Finding (Orion, round 3, question 2): a session was not told that `gh pr ready` stays refused while nobody answers.
+  - Fix: the keep-up-off sentence says it.
+  - Evidence: `KEEPUP_OFF_TEXT` in `scripts/orion_session_thread_lib.py`, asserted in both hook tests.
+- Finding (Orion, round 3, question 3): if the two clicks never happened, no comment would have been posted.
+  - Fix: the steps now ask for a comment after step 4 in every case, naming the clicks as not done.
+- Finding (code review, round 3): two overlapping ticks shared one temporary file when they stored Hub's answer.
+  - Fix: each process has its own temporary file.
+  - Evidence: `test_two_ticks_that_write_the_last_answer_at_once_do_not_collide`.
 
-Owner: the coding session that runs the deploy after Juniper's yes. If it does not, sessions that start are told how many read grants are owed and which command lists them; that grant file names these steps. That reminder ends once step 4 is done, so nothing reminds anyone of steps 5 and 6. Post the results as a comment on the pull request only after step 6, with the probe from before the rebuild:
+## Check after the pull (Orion, rounds 1 to 3)
+
+Owner: the coding session that runs the deploy after Juniper's yes. If it does not, sessions that start are told how many read grants are owed and which command lists them; that grant file names these steps. That reminder ends once step 4 is done, so nothing reminds anyone of steps 5 and 6. Post a comment on the pull request right after step 4, whether or not the clicks were made. It holds the results of steps 1 to 4 and the probe below, and says "clicks not done: turning it off is UNVERIFIED live" if so. After steps 5 and 6, post a second comment with their results. No comment on the pull request after the pull means that this check was not run. The probe from before the rebuild:
 
 ```text
 2026-12-26 08:00:44Z, on athena, before the merge:
@@ -195,6 +210,15 @@ GET http://localhost:8080/api/no-such-path-xyz    -> 404, server: uvicorn, appli
 - Severity: low
 - Concern: a session already shown Orion's questions before she clicks off is not told again; Hub hands a question to a session once.
 - Mitigation: the next session on that branch is told.
+
+- Severity: medium
+- Concern: while the switch is off, a pull request whose first questions from Orion no session answers stays a draft with no time limit. The draft gate's 24 h release covers only an Orion who never answered. Nobody is messaged.
+- Mitigation: a session that is handed the questions is told so. No page counts these pull requests. This read lists every pull request where Orion's first questions have no answer, merged and closed ones too. Only those that are also in `gh pr list --draft` are stuck:
+  `python3 scripts/orion_sql_read.py "SELECT t.pr_number, t.thread_id, f.asked FROM orion_session_thread t JOIN LATERAL (SELECT min(seq) AS seq, min(created_at) AS asked FROM orion_session_turn o WHERE o.thread_id = t.thread_id AND o.speaker = 'orion' AND NOT (o.meta ?| array['no_questions','closing_note','requeued'])) f ON f.seq IS NOT NULL WHERE t.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM orion_session_turn s WHERE s.thread_id = t.thread_id AND s.speaker = 'session' AND s.seq > f.seq AND NOT (s.meta ?| array['spec','waiver'])) ORDER BY f.asked"`
+
+- Severity: low
+- Concern: nothing reports "grant applied, but the switch has no row N days later". No row is also the normal state when Juniper never needed the switch, so it would not prove a missed check.
+- Mitigation: the comment after step 4 is the record.
 
 ## PR link
 

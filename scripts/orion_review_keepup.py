@@ -137,24 +137,26 @@ def _last_answer_path() -> Path:
     return STATE_DIR / "hub_switch_last.json"
 
 
-def _last_answer() -> bool | None:
-    """The last on or off Hub gave this script. None: never one. A file that does not parse reads as off."""
+def _last_answer() -> tuple[str, str]:
+    """(state, seen): the last on or off Hub gave this script, and when Hub last gave it. The state is file_on,
+    file_off, file_missing (Hub never answered) or file_broken (no answer can be read from it)."""
     try:
         value = json.loads(_last_answer_path().read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return None
+        return "file_missing", ""
     except (OSError, ValueError):
-        return False
-    return value.get("enabled") is True if isinstance(value, dict) else False
+        return "file_broken", ""
+    if not isinstance(value, dict) or not isinstance(value.get("enabled"), bool):
+        return "file_broken", ""
+    return ("file_on" if value["enabled"] else "file_off"), str(value.get("seen") or "")
 
 
 def _remember_answer(value: bool) -> None:
-    if _last_answer() is value:
-        return
+    """Written at every answer, so ``seen`` is Hub's last answer and a broken file is repaired."""
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = _last_answer_path().with_suffix(".tmp")
-        tmp.write_text(json.dumps({"enabled": value, "since": _now().isoformat(timespec="seconds")}), encoding="utf-8")
+        tmp = _last_answer_path().with_suffix(f".{os.getpid()}.tmp")   # two ticks can write at once
+        tmp.write_text(json.dumps({"enabled": value, "seen": _now().isoformat(timespec="seconds")}), encoding="utf-8")
         tmp.replace(_last_answer_path())
     except OSError as exc:
         _say(f"hub_switch_not_remembered err={type(exc).__name__}")
@@ -162,15 +164,17 @@ def _remember_answer(value: bool) -> None:
 
 def hub_switch_allows() -> bool:
     """Hub's More chat tools switch. Unreadable means off. A Hub without the route (its own 404, FastAPI's body)
-    keeps the last answer Hub gave: a rollback must not undo Juniper's off. No answer yet means on: that Hub was
-    built before the switch. Any other 404 is something in front of Hub, so it is unreadable."""
+    keeps the last answer Hub gave, however old: a rollback must not undo Juniper's off. The log line names the
+    file's state and when Hub last answered. No file means on: that Hub was built before the switch. A broken file
+    means off. Any other 404 is something in front of Hub, so it is unreadable."""
     try:
         resp = lib.request("GET", "/api/review-keepup", timeout=LIST_TIMEOUT_S)
     except urllib.error.HTTPError as exc:
         if exc.code == 404 and _is_hub_404(exc):
-            allowed = _last_answer() is not False
-            _say(f"hub_switch_route_absent means={'on' if allowed else 'off'}"
-                 + ("" if allowed else f" why=last_answer_was_off file={_last_answer_path()}"))
+            state, seen = _last_answer()
+            allowed = state in ("file_on", "file_missing")
+            _say(f"hub_switch_route_absent means={'on' if allowed else 'off'} state={state}"
+                 f" hub_last_answered={seen or 'unknown'} file={_last_answer_path()}")
             return allowed
         _say(f"hub_switch_unreadable err=HTTPError:{exc.code}")
         return False

@@ -282,29 +282,59 @@ def _answer_404(monkeypatch, body: bytes):
 def test_hub_without_the_switch_route_still_means_on(monkeypatch):
     _answer_404(monkeypatch, b'{"detail":"Not Found"}')   # what the live Hub answered on 2026-12-26
     assert ku.hub_switch_allows() is True
-    assert "hub_switch_route_absent" in (ku.STATE_DIR / "keepup.log").read_text()
+    assert "hub_switch_route_absent means=on state=file_missing hub_last_answered=unknown" in (
+        ku.STATE_DIR / "keepup.log").read_text()
 
 
 NOT_FOUND = b'{"detail":"Not Found"}'
 
 
 def test_a_hub_rolled_back_to_before_the_switch_keeps_her_off(monkeypatch, capsys):
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    seen = NOW.isoformat(timespec="seconds")
     monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
     assert ku.hub_switch_allows() is False
     _answer_404(monkeypatch, NOT_FOUND)
     assert ku.hub_switch_allows() is False
-    assert "hub_switch_route_absent means=off why=last_answer_was_off" in capsys.readouterr().out
+    assert f"hub_switch_route_absent means=off state=file_off hub_last_answered={seen}" in capsys.readouterr().out
     monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})   # Hub is back, she turned it on
     assert ku.hub_switch_allows() is True
     _answer_404(monkeypatch, NOT_FOUND)
     assert ku.hub_switch_allows() is True
+    assert f"means=on state=file_on hub_last_answered={seen}" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("text", ["", "{", "[]", '{"enabled": null}'])
-def test_a_broken_last_answer_reads_as_off_when_the_route_is_gone(monkeypatch, text):
+def test_a_broken_last_answer_reads_as_off_and_says_the_file_is_broken(monkeypatch, capsys, text):
     ku._last_answer_path().write_text(text, encoding="utf-8")
     _answer_404(monkeypatch, NOT_FOUND)
     assert ku.hub_switch_allows() is False
+    assert "means=off state=file_broken hub_last_answered=unknown" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})   # the next answer repairs it
+    assert ku.hub_switch_allows() is False
+    assert ku._last_answer()[0] == "file_off"
+
+
+def test_the_last_answer_time_moves_with_every_answer(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    for at in (NOW, NOW + timedelta(days=3)):
+        monkeypatch.setattr(ku, "_now", lambda at=at: at)
+        ku.hub_switch_allows()
+        assert ku._last_answer() == ("file_off", at.isoformat(timespec="seconds"))
+
+
+def test_two_ticks_that_write_the_last_answer_at_once_do_not_collide(monkeypatch, capsys):
+    real, pid = Path.replace, os.getpid()
+
+    def other_tick_first(self, target):
+        monkeypatch.setattr(Path, "replace", real)
+        monkeypatch.setattr(ku.os, "getpid", lambda: pid + 1)
+        ku._remember_answer(True)
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", other_tick_first)
+    ku._remember_answer(False)
+    assert "hub_switch_not_remembered" not in capsys.readouterr().out
+    assert ku._last_answer()[0] == "file_off"
 
 
 def test_an_unreadable_hub_does_not_change_the_last_answer(monkeypatch):

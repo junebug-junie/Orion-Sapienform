@@ -287,7 +287,8 @@ def receipt_line(resp: dict[str, Any]) -> str:
 
 
 KEEPUP_OFF_TEXT = ("Juniper turned Claude keep-up off in Hub: no automatic Claude run will answer these questions. "
-                   "If this session does not answer them, they wait.")
+                   "If this session does not answer them, they wait. Until a session has answered Orion's first "
+                   "questions on a pull request, `gh pr ready` is refused, however long that takes.")
 
 
 def keepup_is_off(*, timeout: float = 2.0) -> bool:

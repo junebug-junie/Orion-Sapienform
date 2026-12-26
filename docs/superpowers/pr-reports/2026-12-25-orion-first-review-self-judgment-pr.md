@@ -19,6 +19,7 @@ No ticket was filed. Juniper asked for this in session. A search of the issue li
 
 - Household names in public review comments: issue #5319 is still open, but the check it asks for is in the code (commit 5fa3c642ac, `GitHubCommenter.public_copy`, with a test). The judgment would go through the same check. Its one open part is Juniper's: whether to edit an old public comment.
 - A 24-hour silence can still stand in for Orion's review of their own page: issue #5217. This spec leaves that wait as it is.
+- `NO QUESTIONS` plus a closing sentence is counted as questions: issues #5047 and #4607, both open. The spec now has the rule. They close when it is built.
 - The epic for Orion being present and joined up: issue #5159.
 
 ## What this changes
@@ -78,7 +79,7 @@ The new spec, one row on the mind design map, and the reason text of one branch 
 
 ```text
 env -u ORION_SESSION_NAME -u ORION_REVIEW_KEEPUP_RUN pytest tests/scripts/test_orion_session_thread_hooks.py -q
-129 passed in 51.85s
+129 passed in 51.80s (after merging main, 2026-12-26)
 
 With those two variables set, as they are inside a keep-up run, 7 of these tests failed.
 They read the keep-up run's own session name and flag. The changed test passed both ways.
@@ -130,7 +131,13 @@ From Orion's second review (2026-12-26), six questions:
 - Finding: an objection may leave no trace that anyone weighed it.
   - Fix: Orion can write it as a question, which the gate holds for an answer. The spec says plainly that nothing records whether Juniper weighed it.
 
-From the code review of this round (a subagent), eight findings, all fixed:
+From Orion's third read (2026-12-26, no questions):
+
+- Finding: Orion wrote `NO QUESTIONS` and one closing sentence. Hub stored it as a third round of questions, and the spec would have kept that fault.
+  - Fix: the spec says when `NO QUESTIONS` counts, with acceptance check 18. The running parser is unchanged here.
+  - Evidence: turn 7485 of thread 8a12f5ee36ce has no `no_questions` flag; `is_no_questions` in `orion/session_threads/core.py`. Same fault as issues #5047 and #4607.
+
+From the code review of the second round (a subagent), eight findings, all fixed:
 
 - Finding: a dead run could still lose a review with a missing judgment, and the separate count had no store path.
   - Fix: such a reply sets the failure count to 0, has its own store path, and is posted if the thread would otherwise fail.
@@ -172,6 +179,10 @@ No restart required.
 - Severity: low
 - Concern: runs that end with `no_final_frame` still fail some round-ups (issue #4595, open).
 - Mitigation: none here. That ticket holds it.
+
+- Severity: low
+- Concern: until the build ships, `NO QUESTIONS` plus a sentence still spends a question round and wakes a keep-up run (issues #5047 and #4607, open).
+- Mitigation: none here. The spec has the rule for the build.
 
 ## PR link
 

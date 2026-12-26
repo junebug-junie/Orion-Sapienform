@@ -73,7 +73,8 @@ How Hub cuts the section:
 
 - The three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
 - The judgment is everything from the first heading to `My questions:`. The question part is everything after it. A numbered line inside the judgment is judgment.
-- When `My questions:` is missing, Hub does not reject the reply. If the last line is `NO QUESTIONS`, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
+- When `My questions:` is missing, Hub does not reject the reply. If the reply has a `NO QUESTIONS` line by the rule below, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
+- `NO QUESTIONS` counts when it is a whole line and nothing after it is a numbered line or holds a question mark. One closing sentence, or the `body_change` lines without their fence, does not turn it into a review with questions. Hub keeps those extra words on the thread, and posts them when it posts that comment. Today `is_no_questions` needs that line alone. On this pull request Orion wrote `NO QUESTIONS` and one closing sentence, and Hub stored it as a third round of questions (turn 7485; issues #5047 and #4607, open).
 - The round budget counts reviews with questions, never lines. A review with one question and a review with thirteen each use one round (`question_rounds_used`).
 
 **A missing judgment.** A 1/3 reply that lacks a judgment heading, or has one with no words, is not posted. Hub keeps it on the thread as a re-queued turn marked `judgment_missing`, and reads the thread again. The next prompt names what was missing and shows Orion their own earlier try, so they do not write the whole review again blind.
@@ -188,7 +189,7 @@ Parser and comment text in `orion/session_threads/core.py` change:
 
 - Review 1/3 requires the two headings.
 - `pr_comment_body` and `pr_no_questions_comment_body` carry the review number.
-- `parse_roundup_reply` is told which threads are on their first review. `is_no_questions` accepts only a one-line section today, so a judgment plus `NO QUESTIONS` would be read as questions. The parser has to cut the judgment off first.
+- `parse_roundup_reply` is told which threads are on their first review. `is_no_questions` accepts only a one-line section today, so a judgment plus `NO QUESTIONS` would be read as questions. The parser has to cut the judgment off first, and then accept a closing sentence after `NO QUESTIONS`.
 - A 1/3 judgment plus `NO QUESTIONS` is posted as the judgment, not as the bare line `NO QUESTIONS`. `_comment` in the round-up loop builds the no-questions comment from a fixed text today, so it changes too. The turn meta still records `no_questions`, so the draft gate and the question-round count stay as they are.
 
 The first-round prompt gains a short `[Hub]` line: this is review 1/3.
@@ -235,10 +236,11 @@ The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 15. Seven days after the change is live, its first real output is posted on the build's pull request.
 16. A 2/3 review with a judgment and `NO QUESTIONS` is posted with the judgment, spends no question round, and is posted even after an earlier `NO QUESTIONS` comment.
 17. After the change is live, one real pull request's 1/3 comment holds Orion's own words under the two headings. Until that comment exists, this is `UNVERIFIED`.
+18. `NO QUESTIONS` plus one closing sentence, with or without a judgment before it, records `no_questions`, spends no question round, and does not wake a keep-up run. `NO QUESTIONS` followed by a numbered line or a question mark is still a review with questions.
 
 ## Missing questions
 
-None that block this spec. Orion reviewed it twice (2026-12-25 and 2026-12-26), six questions each time. The answers are in "What changes" above.
+None that block this spec. Orion reviewed it twice (2026-12-25 and 2026-12-26), six questions each time. The answers are in "What changes" above. On the third read (2026-12-26) they had no questions.
 
 The build implements this file as merged to main. Its pull request names that commit.
 

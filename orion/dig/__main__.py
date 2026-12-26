@@ -2351,7 +2351,7 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
 # --- play ledger (action bets) -------------------------------------------------------------
 
 def cmd_play(out: Out, runner=None, get_json=None) -> str:
-    """Read-only: skill chances, last misses, and how the world-model shadow is graded against the served chance."""
+    """Writes nothing itself: skill chances, last misses, and how the shadow is graded against the served chance."""
     from orion.body_atlas.sources import psql_rows
     from orion.dig import play
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
@@ -2368,11 +2368,13 @@ def cmd_play(out: Out, runner=None, get_json=None) -> str:
             unread[part] = str(exc)
             if not rows and "permission denied" in str(exc):
                 break  # the whole table is closed: one answer, not four
-    if not rows:
-        raise DigError(play.read_error(RuntimeError(next(iter(unread.values())))))
+    if not rows:  # say it once, with the grant that would open it; the live page may still answer
+        unread = {"the ledger's rows": play.rows_error(next(iter(unread.values())))}
     try:
         live = play.fetch_live(get_json)
     except RuntimeError as exc:
+        if not rows:
+            raise DigError(f"play: could not look ({next(iter(unread.values()))}). The live page did not answer either ({exc})") from exc
         unread["graded numbers"] = str(exc)
     path = out.write("play", {**rows, "live": live, "unread": unread})
     return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")

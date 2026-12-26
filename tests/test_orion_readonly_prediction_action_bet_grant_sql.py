@@ -36,3 +36,16 @@ def test_the_header_waits_for_the_standing_yes_and_names_the_apply_door():
     assert "WAITS FOR JUNIPER'S YES" in SQL
     assert "scripts/apply_orion_readonly_grant.py" in SQL
     assert "prediction_action_bet" in SQL
+
+
+def test_the_blind_gate_parser_sees_this_named_column_grant():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "blind_live", ROOT / "scripts/check_orion_readonly_blind_live.py")
+    gate = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(gate)
+    assert gate.granted_relations(SQL) == ["public.prediction_action_bet"]
+    assert "has_any_column_privilege" in gate.READABLE_SQL
+    assert ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql" in gate.GRANT_FILES

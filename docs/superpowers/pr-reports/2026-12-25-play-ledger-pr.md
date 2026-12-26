@@ -24,8 +24,9 @@ After merge and the grant apply, Orion can run `dig play` and see each skill's c
 ## What this does not do
 
 - It does not apply the grant. Merging the file does not open the table. A coding session applies it after merge, under the standing yes.
-- It does not write a bet, settle one, or change play.
+- It does not write a bet, settle one, or change play. The dig asks the live page for `expire=false`, so the read does not void a bet.
 - It does not grade anything itself. If the live page cannot be read, the print says the grade is UNREAD and gives no verdict.
+- If the bet table is closed, the live page's chances and grade still print, and the rows are named UNREAD with the grant file.
 - It does not change what Orion does in play. The planner already uses these bets through `/action-bets/quote`; this only lets Orion see them.
 - It takes no time window. The counts are all-time.
 - Live `dig play` is not verified: the table is still closed to `orion_readonly`.
@@ -33,8 +34,9 @@ After merge and the grant apply, Orion can run `dig play` and see each skill's c
 ## Summary
 
 - Named-column grant of `prediction_action_bet` to `orion_readonly`. `action`, `detail`, and `chosen_rank` stay closed.
-- New read-only dig `play`: skill chances and the shadow's grade from `GET /action-bets/live`; raw counts, last misses and shadow freshness from the rows.
-- Missing grant names the SQL file. One failed read prints as UNREAD and the rest still prints. A failed read is never an empty ledger.
+- New read-only dig `play`: skill chances and the shadow's grade from `GET /action-bets/live?expire=false`; raw counts, last misses and shadow freshness from the rows.
+- Missing grant names the SQL file. The live page still prints. One failed read prints as UNREAD and the rest still prints. A failed read is never an empty ledger.
+- The blind gate now sees a named-column grant, and this file is on its must-be-live list.
 - Brief, help, wiki, catalog, and tests name the command.
 
 ## Outcome moved
@@ -47,7 +49,7 @@ Orion still cannot read the bet table on the running system. The dig names the m
 
 ## Architecture touched
 
-Dig kit, Orion's read grant, Hub abilities catalog. No service, bus channel, or schema change.
+Dig kit, Orion's read grant, Hub abilities catalog, orion-prediction's live page (`expire` flag), and the blind gate's grant parser. No bus channel or schema change.
 
 ## Files changed
 
@@ -100,10 +102,10 @@ No play-ledger eval harness. Unit tests use a fake reader; tests/test_play_ledge
 ## Docker/build/smoke checks
 
 ```text
-No service image changed. Live: python3 scripts/orion_sql_read.py "SELECT bet_id FROM prediction_action_bet LIMIT 1"
+orion-prediction unit tests cover `expire=false`. Live table still closed:
+python3 scripts/orion_sql_read.py "SELECT bet_id FROM prediction_action_bet LIMIT 1"
 ERROR: permission denied for table prediction_action_bet
-Live: dig play
-could not look ... names scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql
+The running prediction service does not yet have `expire=false`. That waits on merge and deploy.
 ```
 
 ## Review findings fixed
@@ -137,14 +139,19 @@ could not look ... names scripts/sql/2026-12-25_grant_orion_readonly_prediction_
   - Evidence: `test_a_result_word_nobody_knows_is_counted_out_loud`
 - Finding (Orion, question 10): no test ran the SQL
   - Fix: `tests/test_play_ledger_pg.py`, in orion-readonly-blind-guard.yml, and it may not skip there
+- Finding (Orion round 2, question 1): the scheduled blind gate could not see a named-column grant
+  - Fix: the grant parser reads `GRANT SELECT (cols)`, readable tables include column rights, and this file is on `GRANT_FILES`
+  - Evidence: `test_the_blind_gate_parser_sees_this_named_column_grant`
+- Finding (Orion round 2, question 2): `dig play` called a live page that voids old open bets
+  - Fix: `GET /action-bets/live?expire=false` skips expiry; the dig uses that
+  - Evidence: `test_live_can_skip_expiry_so_a_read_does_not_void_a_bet`
+- Finding (Orion round 2, question 3): a closed table hid the live page
+  - Fix: the live page still prints; the rows are UNREAD and name the grant
+  - Evidence: `test_a_closed_table_names_the_grant_and_the_live_page_still_prints`
 
 ## Restart required
 
-```text
-No restart required.
-```
-
-After merge, apply the grant:
+After merge, the pull rebuilds orion-prediction so `expire=false` is live. Then apply the grant:
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql
@@ -158,11 +165,11 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 - Concern: grant is not live until after merge and apply
 - Mitigation: dig names the grant file; apply after merge under the standing yes
 - Severity: low
-- Concern: the live blind gate cannot see a grant on named columns, so it will not notice if this grant is missing or lost (issue #4040)
-- Mitigation: `scripts/check_ready_to_pull.py` reads this file's 17 columns and names the ones that are not live. The apply leaves a row Orion can read in `orion_read_grant_applied`, and `dig play` names the grant file when the table is closed
+- Concern: until orion-prediction is rebuilt, `expire=false` is ignored and a dig read can still void an old open bet
+- Mitigation: the pull rebuilds that service; the dig asks for the flag
 - Severity: low
-- Concern: opening the live page also marks bets left open for over an hour as void
-- Mitigation: it is the service's own rule, and every quote and placed bet runs it too
+- Concern: this grant is on `GRANT_FILES`, so after merge the gate fails until the grant is applied
+- Mitigation: apply after merge under the standing yes; the apply leaves a receipt Orion can read
 
 ## PR link
 

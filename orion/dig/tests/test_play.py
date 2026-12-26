@@ -129,7 +129,7 @@ def test_the_skills_named_as_shadowed_are_the_ones_the_world_model_scores():
 
 def test_an_unread_live_page_is_named_and_leaves_no_verdict():
     text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=_no_page)
-    assert "UNREAD graded numbers: http://orion-athena-prediction:8132/action-bets/live: OSError: connection refused" in text
+    assert "UNREAD graded numbers: http://orion-athena-prediction:8132/action-bets/live?expire=false: OSError: connection refused" in text
     assert "the grade is UNREAD" in text and "than the served chance" not in text
     assert "traverse: worked 2372 of 2491 settled tries." in text
 
@@ -208,16 +208,28 @@ def test_void_only_ledger_is_not_empty():
     assert "no settled success or failure yet" in text
 
 
-def test_missing_grant_names_the_grant_file_not_an_empty_answer():
-    runner = Runner(fail="ERROR:  permission denied for table prediction_action_bet")
-    with pytest.raises(dig.DigError, match="2026-12-25_grant_orion_readonly_prediction_action_bet"):
-        dig.cmd_play(dig.Out("t"), runner=runner, get_json=_no_page)
-    assert len(runner.seen) == 1
+DENIED = "ERROR:  permission denied for table prediction_action_bet"
 
 
-def test_every_read_failing_says_could_not_look():
-    with pytest.raises(dig.DigError, match="could not look"):
-        dig.cmd_play(dig.Out("t"), runner=Runner(fail="ERROR:  timeout"), get_json=lambda url: _page())
+def test_a_closed_table_names_the_grant_and_the_live_page_still_prints():
+    runner = Runner(fail=DENIED)
+    text = _play(runner)
+    assert len(runner.seen) == 1 and text.count("UNREAD") == 1  # one answer, not four
+    assert "UNREAD the ledger's rows: " in text and "2026-12-25_grant_orion_readonly_prediction_action_bet.sql" in text
+    assert "traverse: chance about 90 in 100." in text and "worse than the served chance" in text
+    assert "No play bets" not in text and "Last misses:" not in text and "worked" not in text.lower()
+
+
+def test_every_read_failing_still_prints_the_live_page():
+    text = _play(Runner(fail="ERROR:  timeout"))
+    assert "UNREAD the ledger's rows: " in text and "timeout" in text and "The grant that would open it" not in text
+    assert "traverse: chance about 90 in 100." in text
+
+
+def test_neither_source_answering_says_could_not_look_and_why():
+    with pytest.raises(dig.DigError, match="could not look") as caught:
+        dig.cmd_play(dig.Out("t"), runner=Runner(fail=DENIED), get_json=_no_page)
+    assert play.GRANT_FILE in str(caught.value) and "connection refused" in str(caught.value)
 
 
 def test_the_saved_file_keeps_the_rows_and_drops_what_the_grant_leaves_closed():
@@ -239,6 +251,17 @@ def test_main_routes_play(monkeypatch):
     monkeypatch.setattr(dig, "cmd_play", lambda out: seen.setdefault("ok", True) or "ok")
     assert dig.main(["play"]) == 0
     assert seen["ok"] is True
+
+
+def test_the_live_fetch_asks_the_page_not_to_expire_bets():
+    seen = []
+
+    def get(url):
+        seen.append(url)
+        return _page()
+
+    dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=get)
+    assert seen == ["http://orion-athena-prediction:8132/action-bets/live?expire=false"]
 
 
 def test_brief_names_play():

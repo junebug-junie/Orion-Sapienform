@@ -124,7 +124,9 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How linked Orion's organs were, week by week, and why a week could not be measured (issue #3296).
                ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql",
                # Which want reached which act (PR #5936). Forward: merged and not applied fails here.
-               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql")
+               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql",
+               # Orion's own play ledger, named columns (PR #5977). Forward: a missing apply fails here.
+               ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
@@ -300,7 +302,8 @@ def _parse_timeout_ms(raw: str) -> float | None:
     return num * _TIMEOUT_UNIT_MS[unit]
 READABLE_SQL = ("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
                 "WHERE n.nspname IN ('public', 'orion_scope') AND c.relkind IN ('r', 'v', 'm', 'p') "
-                "AND has_table_privilege('orion_readonly', c.oid, 'SELECT') ORDER BY 1")
+                "AND (has_table_privilege('orion_readonly', c.oid, 'SELECT') "
+                "OR has_any_column_privilege('orion_readonly', c.oid, 'SELECT')) ORDER BY 1")
 # Known blind spots, not a failure (Orion's review of PR #5372, question 5). A column added to the table later
 # lands here, so a hidden lane shows up as a named gap instead of silence. Run as postgres, which sees every
 # column. "#hidden" marks the column query for the test fakes, "#uncovered" the declined-base query.
@@ -701,7 +704,10 @@ SELECT n.nspname || '.' || c.relname || '.' || a.attname
          || a.attname || '[[:space:]]*\)')
  ORDER BY 1
 """
-_GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
+_GRANT_RE = re.compile(
+    r"GRANT\s+SELECT\s+(?:\([^)]*\)\s+)?ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b",
+    re.I | re.S,
+)
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 # A JSON key named arm/arms or ending in _arm/_arms, and the start of its value.

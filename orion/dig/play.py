@@ -3,15 +3,14 @@
 Two sources, each named in the print:
 
 - The graded numbers (each skill's chance, and whether the world-model shadow is better or worse than the served
-  chance) are orion-prediction's own, from GET /action-bets/live. This file grades nothing: a second grader would be a
-  second answer (Orion's review of PR #5977, questions 3 and 5). That page also marks bets left open for over an hour
-  as void, as every quote and every placed bet does.
+  chance) are orion-prediction's own, from GET /action-bets/live?expire=false. This file grades nothing: a second grader
+  would be a second answer (Orion's review of PR #5977, questions 3 and 5). expire=false keeps the read from voiding a bet.
 - The rows (raw counts, last misses, how fresh the shadow is) are read from ``prediction_action_bet`` as
   ``orion_readonly``. The table is closed until
   ``scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql`` is applied.
 
-The dig writes nothing itself. A missing grant names that file. A part that failed is printed as UNREAD, and a failed
-read is never an empty ledger.
+The dig writes nothing itself. A missing grant names that file, and the live page still prints. A part that failed is
+printed as UNREAD, and a failed read is never an empty ledger. Only when both sources fail is there no print.
 """
 from __future__ import annotations
 
@@ -98,7 +97,7 @@ def _page_problem(page: Any) -> str:
 
 def fetch_live(get: Callable[[str], Any] | None = None) -> dict[str, Any]:
     """The graded numbers from the live page. Raises RuntimeError with a plain reason."""
-    url = f"{prediction_url()}/action-bets/live"
+    url = f"{prediction_url()}/action-bets/live?expire=false"
     try:
         page = (get or _get_json)(url)
         if problem := _page_problem(page):
@@ -171,8 +170,8 @@ def _skill_lines(skills: list[dict[str, Any]] | None, live: dict[str, Any] | Non
                 cite = f" [newest of these: {_ref(newest)}]"
         lines.append(f"  {skill}: {'; '.join(parts) or 'chance unread'}.{cite}")
     if graded:
-        lines.append("  The chance is the live page's number, and the one to quote: many tries at one place count as one. "
-                     "\"Worked\" counts every try.")
+        lines.append("  The chance is the live page's number, and the one to quote: many tries at one place count as one."
+                     + (' "Worked" counts every try.' if raw else ""))
     return lines
 
 
@@ -248,8 +247,8 @@ def render(rows: dict[str, list[dict[str, Any]]], live: dict[str, Any] | None, u
     return lines
 
 
-def read_error(exc: Exception) -> str:
-    text = str(exc)
+def rows_error(text: str) -> str:
+    """Why none of the rows could be read, with the grant file when the table is closed."""
     if "prediction_action_bet" in text and ("permission denied" in text or "GRANT SELECT" in text):
-        return (f"play: could not look ({text}). The grant that would open it is {GRANT_FILE}")
-    return f"play: could not look ({text})"
+        return f"{text}. The grant that would open it is {GRANT_FILE}"
+    return text

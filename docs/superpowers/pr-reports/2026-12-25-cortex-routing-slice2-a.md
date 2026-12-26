@@ -174,6 +174,9 @@ Not run. Live hop UNVERIFIED. No deploy.
 - Finding (Orion, round 2, question 6): two failure shapes were untested.
   - Fix: orch's real replies for a missing verb and a silent exec are stored and read by the council's tests. CI refuses to rewrite the stored replies.
   - Evidence: `test_vision_council_orch_refusals.py`.
+- Finding (code review): the standing check missed answers that came back after the council gave up, and the text wrongly said an old exec sends a stub prompt.
+  - Fix: a `late_or_no_reply` column; the sentence is corrected.
+  - Evidence: the query runs against topic foundry's same hop.
 
 ## Pass mark after the rebuild
 
@@ -208,11 +211,11 @@ python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d,
 
 ## Standing check: windows that went unread
 
-Not only for the first day. An unread window leaves a `bus_tract` row under the window's own `correlation_id`, kept 180 days. An orch that refuses, or does not answer, shows as `never_reached_gateway`. A failure exec saw also leaves its reason in `cognition_traces`.
-An old exec does not fail: it runs orch's plan on another route, with a stub prompt. That shows as the verb on another route (first query above).
+Not only for the first day. An unread window leaves a `bus_tract` row under the window's own `correlation_id`, kept 180 days. An orch that refuses, or does not answer, shows as `never_reached_gateway`. An answer that came after the council stopped waiting shows as `late_or_no_reply`. A reply cut short, or one that did not parse, came in time, so it is not counted here: it is only in the council's log. A failure exec saw also leaves its reason in `cognition_traces`.
+An old exec does not fail: it runs orch's plan on another route. That shows as the verb on another route (first query above).
 
 ```bash
-python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, steps from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) asked, count(*) filter (where not steps @> '[{\"organ\":\"cortex-exec\",\"channel\":\"orion:exec:request:LLMGatewayService\"}]') never_reached_gateway, count(*) filter (where not steps @> '[{\"organ\":\"llm-gateway\",\"channel\":\"orion:llm:call:usage\"}]') no_model_call from t group by 1 order by 1"
+python3 scripts/orion_sql_read.py "with t as (select segment_started_at::date d, steps, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'channel'='orion:cortex:request') a, (select min((s->>'offset_ms')::int) from jsonb_array_elements(steps) s where s->>'organ'='cortex-orch' and s->>'channel' like 'orion:cortex:result%') e from bus_tract where segment_started_at>now()-interval '3 days' and steps @> '[{\"organ\":\"vision-council\",\"channel\":\"orion:cortex:request\"}]') select d, count(*) asked, count(*) filter (where not steps @> '[{\"organ\":\"cortex-exec\",\"channel\":\"orion:exec:request:LLMGatewayService\"}]') never_reached_gateway, count(*) filter (where not steps @> '[{\"organ\":\"llm-gateway\",\"channel\":\"orion:llm:call:usage\"}]') no_model_call, count(*) filter (where coalesce(e-a,999999)>100000) late_or_no_reply from t group by 1 order by 1"
 python3 scripts/orion_sql_read.py "select timestamp::date d, coalesce(s->>'error','') reason, count(*) from cognition_traces, json_array_elements(steps) s where verb='vision_council_interpret' and metadata->>'status'<>'success' and timestamp>now()-interval '3 days' group by 1,2 order by 1,3 desc"
 ```
 

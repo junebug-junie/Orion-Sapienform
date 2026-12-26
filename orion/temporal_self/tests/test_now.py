@@ -697,6 +697,26 @@ def test_pinned_rows_come_first_outside_the_organ_cap_and_inside_the_total():
     assert sum(1 for i in now.items if i.organ == "chat") <= 2 + 2
 
 
+def test_on_path_only_prime_may_pin_past_three(monkeypatch):
+    """Track-record ids pin into Prime's now. Other readers keep the old cap of 3."""
+    import orion.act_consequence as ac
+
+    monkeypatch.setattr(ac, "ACT_CONSEQUENCE_READERS_LIVE", True)
+    rows = []
+    for organ_kind in ("reverie_chain", "curiosity_run", "reading_turn", "prediction_surprise", "dream_cycle",
+                       "vision_percept", "gpu_wait", "metacog_observation", "memory_episode", "chat_turn"):
+        for j in range(3):
+            rows.append(row(f"{organ_kind}:{j}", organ_kind, sal=round(0.1 * j + 0.01 * len(rows), 3)))
+    pins = [row(f"chat_turn:p{i}", "chat_turn", at=T - timedelta(days=2)) for i in range(5)]
+    prime = build_now(rows, "prime", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG,
+                      pinned=pins, max_items=12)
+    other = build_now(rows, "reverie", since=T - timedelta(hours=1), as_of=T, shown_id="s", registry=REG,
+                      pinned=pins, max_items=12)
+    assert [i.event_id for i in prime.items][:5] == [f"chat_turn:p{i}" for i in range(5)]
+    assert [i.event_id for i in other.items][:3] == [f"chat_turn:p{i}" for i in range(3)]
+    assert "chat_turn:p3" not in [i.event_id for i in other.items]
+
+
 def test_no_pins_is_exactly_the_old_now():
     rows = [row("reading_turn:b", "reading_turn", sal=0.1), row("chat_turn:c", "chat_turn")]
     a = build_now(rows, "prime", since=T - timedelta(hours=6), as_of=T, shown_id="s", registry=REG)

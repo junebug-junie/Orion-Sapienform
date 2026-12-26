@@ -46,7 +46,8 @@ FAMS, _ = load_families(REPO_ROOT / "config/physiology/families.yaml")
 MIGRATIONS = ["manual_migration_episode_memory_v1.sql", "manual_migration_episode_memory_temporal_v1.sql",
               "manual_migration_referent_alias_v1.sql",
               *(f"manual_migration_orion_project_v{n}.sql" for n in range(1, 8)), "manual_migration_vision_office_session_v1.sql",
-              "manual_migration_act_downstream_use_v1.sql", "manual_migration_orion_want_v1.sql", "manual_migration_want_ledger_v1.sql", "manual_migration_orion_want_life_v1.sql"]
+              "manual_migration_act_downstream_use_v1.sql", "manual_migration_orion_want_v1.sql", "manual_migration_want_ledger_v1.sql", "manual_migration_orion_want_life_v1.sql",
+              "manual_migration_orion_need_reach_v1.sql"]
 # The two tables an act is graded into, in their live shape (as services/orion-sql-writer/tests/test_act_ledger_integration.py has them).
 GRADES = """
 DROP TABLE IF EXISTS substrate_action_outcomes;
@@ -105,6 +106,8 @@ class Body:
 
 class Life:
     """The services around one want. Only the turn that speaks and the model that answers are written here."""
+
+    need_reach = False
 
     async def start(self, pool):
         self.pool = pool
@@ -249,7 +252,7 @@ class Life:
 
     async def story(self):
         """The route's story, and dig's own page: they must say the same."""
-        got = await read_story(self.pool, self.want)
+        got = await read_story(self.pool, self.want, need_reach=self.need_reach)
         lines, full = dig.cmd_show(self.want, self)
         assert got["unread"] == [] and full["unread"] == {}
         for x in got["lines"]:

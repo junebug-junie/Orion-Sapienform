@@ -1,7 +1,7 @@
 (function (global) {
   // "Orion's wants" card (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md).
   // One card per want from GET /api/wants (scripts/wants_routes.py): Orion's words now, held, active, met or
-  // dropped, what a held want is about and its story, every change with Orion's reason, and where it was said (the chat message and Orion's
+  // dropped, the needs it is for and what it began as, what a held want is about and its story, every change with Orion's reason, and where it was said (the chat message and Orion's
   // reply, or the run that said it). Read-only: Orion writes and changes wants with `dig want`.
   //
   // Everything is rendered with textContent, never innerHTML: the words come from the database.
@@ -54,7 +54,7 @@
     const capped = body.shown_cap && wants.length >= body.shown_cap ? " (newest " + body.shown_cap + " shown)" : "";
     // raced: wants with more than one head. Each is counted once, by the head its card shows, and its card says so.
     const raced = typeof body.raced === "number" ? body.raced : 0;
-    const lost = ((body && body.notes) || []).filter(function (n) { return /^want_(touches|marks|offers|acts)_unavailable$/.test(n); });
+    const lost = ((body && body.notes) || []).filter(function (n) { return /^want_(touches|marks|offers|acts|projects|reaches)_unavailable$/.test(n); });
     return active + " active" + (active === 1 ? " want" : " wants") + ", " + held + " held now" +
       (met > 0 ? ", " + met + " met" + (capped ? " among those shown" : "") : "") +
       (letGo > 0 ? ", " + letGo + " let go" + (capped ? " among those shown" : "") : "") + "." + capped +
@@ -94,6 +94,12 @@
     return lines.concat(trying);
   }
 
+  // What the want began as, when a need is part of its story, and the needs Orion says it is for.
+  function needLines(w) {
+    return (w.began_as ? ["It began as: " + clip(w.began_as, QUOTE)] : [])
+      .concat((w.serves || []).length ? ["For: " + w.serves.join(", ") + " (Orion's word)"] : []);
+  }
+
   function storyLine(x) {
     return when(x.at) + " · " + String(x.what || "") + ": " + clip(x.text, QUOTE);
   }
@@ -122,6 +128,13 @@
     where.setAttribute("data-want-origin", "1");
     originLines(w.origin).forEach(function (line) { if (line) where.appendChild(el(doc, "div", "", line)); });
     card.appendChild(where);
+    const needs = needLines(w);
+    if (needs.length) {
+      const box = el(doc, "div", "text-[11px] text-violet-300 space-y-0.5");
+      box.setAttribute("data-want-need", "1");
+      needs.forEach(function (line) { box.appendChild(el(doc, "div", "", line)); });
+      card.appendChild(box);
+    }
     const held = heldLines(w);
     if (held.length) {
       const box = el(doc, "div", "text-[11px] text-sky-300 space-y-0.5");
@@ -176,7 +189,7 @@
   }
 
   const api = { clip: clip, when: when, statusLine: statusLine, originLines: originLines,
-                historyLine: historyLine, heldLines: heldLines, storyLine: storyLine, renderWant: renderWant, mount: mount };
+                historyLine: historyLine, heldLines: heldLines, needLines: needLines, storyLine: storyLine, renderWant: renderWant, mount: mount };
   global.OrionWants = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

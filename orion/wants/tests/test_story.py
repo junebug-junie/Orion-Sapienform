@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from orion.wants.story import fold_story, held_wants, last_moved, open_try, story_text, unmarked_touches
+from orion.wants.story import (
+    began_as, fold_story, held_wants, last_moved, open_try, serves_in_force, story_text, unmarked_touches,
+)
 
 T = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
 W, W2 = "want_aaaaaaaaaaaa", "want_bbbbbbbbbbbb"
@@ -149,3 +151,54 @@ def test_a_link_is_in_the_story_until_its_touch_row_is():
     whats = [x.what for x in fold_story(LIFE, [touch], [link], [], [])]
     assert whats[-1] == "touched" and "linked" not in whats
     assert [t["touch_id"] for t in unmarked_touches([touch, other], [link])] == [other["touch_id"]]
+
+
+# --- needs (design 2026-12-25-need-reaches-want) -------------------------------------------------
+
+def reach(n, *, want=W, quiet=None, need="connection"):
+    return {"reach_id": f"needreach_{n:012x}", "need": need, "need_ref": f"r{n}", "line": f"a long\nquiet {n}", "want_id": want,
+            "reached_at": T + timedelta(minutes=n), "quiet_at": quiet and T + timedelta(minutes=quiet)}
+
+
+def test_the_newest_hold_says_what_a_want_is_for_and_the_first_saying_when_it_names_none():
+    said = ev(1, "spoke", serves=["learning"])
+    assert serves_in_force([said]) == ("learning",) and serves_in_force(LIFE) == ()
+    named = [said, ev(2, "held", serves="{surprise,connection}")]  # Postgres's text form; read in one order
+    assert serves_in_force(named) == ("connection", "surprise")
+    assert held_wants(named)[0].serves == ("connection", "surprise")
+    assert serves_in_force(named + [ev(3, "held", serves=[])]) == ("learning",)
+    assert serves_in_force(named + [ev(3, "rested")]) == ("connection", "surprise")  # put back, still for the same needs
+    # Newest by Postgres's clock, not by the turn's.
+    assert serves_in_force([said, ev(2, "held", minutes=50, serves=["surprise"]), ev(3, "held", minutes=5, serves=["connection"])]) == (
+        "connection",)
+
+
+def test_the_open_need_a_want_answers_is_on_the_held_want():
+    born = [ev(1, "spoke", from_need="needreach_00000000000a"), ev(2, "held")]
+    assert held_wants(born)[0].from_need == "needreach_00000000000a"
+    assert held_wants(LIFE)[0].from_need is None and held_wants(LIFE)[0].serves == ()
+
+
+def test_what_a_want_began_as_never_puts_the_need_before_a_want_that_was_there_first():
+    open_need = {**reach(0, want=None), "reach_id": "needreach_00000000000a"}
+    born = [ev(1, "spoke", from_need="needreach_00000000000a")]
+    assert began_as(born, [reach(9), open_need]) == 'the need connection (2026-12-24 12:00Z): "a long quiet 0"'
+    assert "needreach_00000000000a" in began_as(born) and "could not be read" in began_as(born)
+    assert began_as(LIFE) is None
+    assert began_as(LIFE, [reach(9), reach(5)]) == (
+        'a want said 2026-12-24 12:01Z. Later the need connection reached for it (2026-12-24 12:05Z): "a long quiet 5"')
+    held_for = [ev(1, "spoke"), ev(8, "held", from_need="needreach_000000000005")]
+    assert "It was held later for the need connection (2026-12-24 12:05Z)" in began_as(held_for, [reach(5, want=None)])
+
+
+def test_the_story_runs_from_the_need_to_the_act_to_the_goal_and_a_need_going_quiet_is_only_a_time():
+    events = [ev(1, "spoke", from_need="needreach_000000000000", serves=["connection"]), ev(2, "held", serves=["connection"])]
+    goal = {"project_id": "proj_1", "title": "My town", "status": "active", "opened_at": T + timedelta(minutes=30)}
+    rows = fold_story(events, [], [], [], [ACT], [reach(10, quiet=50), reach(0, want=None)], [goal])
+    assert [x.what for x in rows] == ["need", "said", "held", "need", "tried", "goal", "came back", "need quiet"]
+    assert "was open, and no held want was for it" in rows[0].text and "reached for this want, which was offered to Prime" in rows[3].text
+    assert rows[1].text.endswith('for connection; because "why 1"')
+    assert rows[-1].text == "connection: the need was seen to be quiet 2026-12-24 12:50Z" and "because" not in rows[-1].text
+    assert rows[5].text == 'the project "My town" was opened from it (active)' and rows[5].ref == "proj_1"
+    # A need is not something that happened to the want: it does not end the quiet.
+    assert last_moved(fold_story(LIFE, reaches=[reach(10, quiet=50)])) is None

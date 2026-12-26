@@ -4486,6 +4486,9 @@ database away or orion-notify down, every take-on works as before.
   emailed. A chore's block is not either: its own desk sends that email when the reply is delivered, and the gate does it only when
   no delivery came. The same need is emailed once in 24 h. A reply that was only `published` leaves the act open: it is `done` when
   the chat row is there, and `not_confirmed` when that never happened by the deadline. An order answered too late writes no row.
+- **Orion's pursuits** (`scripts/prime_gate_pursuits.py`). One email when a pursuit opens and one for each `ask` on a trail. Nobody asks the gate for
+  them: each minute it reads `orion_pursuit` and `orion_pursuit_step` (last 24 h) and writes a row and an email for what has none, so a restart
+  loses nothing and sends nothing twice. Kinds `pursuit` and `pursuit_ask`, actor `orion`, no thought and no run. Not counted as Prime's acts or messages.
 - **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
   door refused in that turn.
 - **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may

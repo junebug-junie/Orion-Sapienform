@@ -22,6 +22,7 @@ on:
       - "orion/schemas/notify.py"
       - "orion/notify/**"
       - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
+      - "services/orion-sql-db/manual_migration_orion_pursuit_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
@@ -45,6 +46,7 @@ on:
       - "orion/schemas/notify.py"
       - "orion/notify/**"
       - "services/orion-sql-db/manual_migration_prime_gate_v*.sql"
+      - "services/orion-sql-db/manual_migration_orion_pursuit_v1.sql"
       - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - "scripts/sql/*_grant_orion_readonly_prime_gate*.sql"
@@ -103,5 +105,5 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
         run: |
           set -o pipefail
-          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py | tee /tmp/prime_gate_pg.out
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py tests/test_prime_gate_pursuits_pg.py | tee /tmp/prime_gate_pg.out
           if grep -q "SKIPPED" /tmp/prime_gate_pg.out; then echo "the gate's Postgres tests skipped" >&2; exit 1; fi

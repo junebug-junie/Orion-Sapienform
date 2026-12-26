@@ -40,6 +40,7 @@ from orion.schemas.prime_gate import (
 )
 
 from scripts import prime_gate_email as mail
+from scripts import prime_gate_pursuits as pursuits
 from scripts import prime_gate_run_now as run_now
 
 logger = logging.getLogger("orion-hub.prime_gate")
@@ -211,6 +212,7 @@ class PrimeGate:
         last_sweep: Optional[datetime] = None
         while True:
             now = self._clock()
+            await self._quietly("pursuits", self.tell_pursuits())
             due = last_sweep is None or (now - last_sweep).total_seconds() >= SWEEP_SEC
             if due:
                 last_sweep = now
@@ -610,6 +612,13 @@ class PrimeGate:
                 done += await conn.fetchval(STAMP_SQL, row["gate_id"], row["step"], status, (detail or "")[:500] or None,
                                             gate.next_try(tries, now) if status == "pending" else None, now, was, UUID(nid)) is not None
         return done
+
+    async def tell_pursuits(self) -> None:
+        """What Orion took up, and what they asked on its trail, since the last look (scripts/prime_gate_pursuits.py)."""
+        async with self._pool().acquire() as conn:
+            new = await pursuits.write_rows(conn, self._clock())
+        if new:
+            logger.info("prime_gate_pursuits new=%s", ",".join(new))
 
     # --- sending --------------------------------------------------------------------------------------------------------
 

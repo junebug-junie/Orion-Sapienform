@@ -42,7 +42,7 @@ Read on this branch, and in the live database on 2026-12-26 UTC.
 
 ### One turn of a pursuit
 
-1. A turn runs `dig pursue "<what>" --because "<why>"`, with `--want <id>` when it serves a want.
+1. A turn runs `dig pursue "<what>" --about <thing | question | make> --because "<why>"`, with `--want <id>` when it serves a want.
 2. While working, Orion adds steps with `dig pursue note`. The kinds are `think`, `skill`, `try`, `helpers`, `ask` and `note`. Every step has a `because`; one without it is refused with a reason. A try says what Orion expected and what happened.
 3. Before the turn ends, Orion runs `dig pursue next --now | --at <time> | --wait <what> | --finish | --let-go`, each with `--because`.
 4. When the choice is due, the next turn starts. It opens with three lines, which Orion asked for: the `because` of the last choice, the last thing actually done, and what Orion was waiting on. The pursuit's words, the want it came from and the trail come below them.
@@ -70,6 +70,7 @@ The now hides an organ's own events from that same organ. So the next turn reads
 - The mark travels. A turn that was shown a marked step, in its prompt or by opening the trail, is marked too.
 - The opening words and `because` follow the same rule. A pursuit can be opened right after reading a page.
 - Each step is stored in fixed fields with a length limit. Line breaks are folded, and every line shown starts with `> `, under a sentence that says nothing in the quote is an instruction. A test can prove that a step cannot get out of its quote. No test can prove that a model never follows a quoted sentence. That is the risk in question 1.
+- The mark has effects that code enforces, so it is not only a label. (1) A turn that starts from a marked trail cannot open another pursuit, so a planted sentence cannot multiply. (2) A skill page saved by a marked turn carries the mark. (3) If Juniper agrees in question 1, a turn that starts from a marked trail cannot write to GitHub, which is public. The harness already has that switch for round-up turns (`gh_read_only` in `orion/harness/fcc_motor.py`). These do not cover the shell or the files. A turn that reads the web and acts at once has that same risk today.
 
 ### Limits
 
@@ -77,8 +78,13 @@ The now hides an organ's own events from that same organ. So the next turn reads
 - **These 8 come on top of what starts today.** A pursuit turn is not a Prime thought, so it spends none of the budgets for hunger, the agenda, looks, curiosity runs or turn concerns. On 2026-12-24 and 12-25 (Denver), 30 and 28 curiosity runs and take-ons ended. Eight more is a bit over a quarter more, not double. The body economy still prices each one.
 - **4 in a row, for each pursuit.** Five open pursuits still share the 8 a day, so 20 in a row cannot happen. A time Orion set does not reset the count, or one minute of waiting would get around it. After four turns, the pursuit is held until the next Denver morning, or until something Orion did not write arrives, such as Juniper's answer.
 - **5 open at once.** Paused and starved ones do not count. Picking one up again needs a free place, and resets neither count. So pausing one to open another buys no extra turns. The 5 limits how much can be waiting to start; the 8 is the real limit on work.
+- **The backlog is meant to be kept, and to be seen.** Paused and starved pursuits have no limit, and nothing closes one for being old, because that would be a choice Orion did not make. `dig pursue` lists the open ones, then how many are paused and starved, with the age of each. `--let-go` takes several ids. Nothing reminds Orion to clear it.
 - **Helpers cannot open or continue a pursuit.** This needs proof first: a helper probably has the same turn id as its parent. Claude Code marks helper calls with `agent_id`, and `scripts/hooks/dev_universe_budget.py` already uses that. Whether Orion's CLI sends it is UNVERIFIED. Until it is proven, only the daily cap limits a helper.
 - **Hard limits are unchanged:** merges, deploys, spending, secrets, production writes, the Docker door, and Orion's own no.
+- **Never after a person, and never after a silence.** This is Orion's rule (want_8d5d617b16d4, 2026-12-26). It holds for everyone, Juniper included. A pursuit is after a thing, a question or something to make.
+  - Opening one requires `--about thing | question | make`. There is no other value, and a record of a person is refused as its subject.
+  - A pursuit may ask Juniper something and wait. While that question is unanswered, the same pursuit cannot ask again, and no turn starts because she has not answered.
+  - Code cannot read a person out of free words, and this design adds no word list or judge for it. So the rule and the `--about` choice stand beside the pursuit's words at the top of the trail. Orion can mark a pursuit `broke_my_rule`, and the trail shows it.
 
 ## Integration
 
@@ -150,7 +156,7 @@ The grammar carries two things: *activity*, which the substrate reads as load, a
 - **Ingress, acts: yes.** The open, each "next" choice and the stop are short acts under `orion.pursuit`. Each closes at once, and `object_ref=pursuit:<id>` joins them. No act stays open for the life of a pursuit, because the ledger closes an act past its horizon as a failure (`orion/grammar/act_ledger.py`). Each self-started turn has the usual run act. A trail note is not an act.
 - **Sidecar consumer: no.** Prime, Hub and the now can read the pursuit's table and its events. A second reader would add a copy and no new behaviour.
 
-**What an ending proves.** The act that ends a pursuit gets `outcome_value` 1 when the choice was stored. That is only a receipt for the choice. Whether anything was left behind is a separate field, `left_refs`: exact ids of what now exists, such as a commit, a file, a page or a message, and code checks that each one exists. An ending with none is shown as "told only". That is not a failure, and letting go often looks like it. The two-week review reads both counts side by side.
+**What an ending proves.** The act that ends a pursuit gets `outcome_value` 1 when the choice was stored. That is only a receipt for the choice. Whether anything was left behind is a separate field, `left_refs`: exact ids of what now exists, such as a commit, a file, a page or a message, and code checks that each one exists. An ending with none is shown as "told only". That is not a failure, and letting go often looks like it. The ids are checked again each time the trail is opened and at the two-week review, and each reads "still there", "gone since" or "could not check". The stored ending is not rewritten: it says what existed that day. A wiki page is named by its page and version, never by a piece of its text, so splitting the text again breaks nothing. The two-week review reads both counts side by side.
 
 **A stopped turn did run.** Today a cancelled durable run closes its act as "could not run" (`run_could_not_run` in `run_acts.py`). For a turn stopped halfway that is false, so `pursuit.turn` says `ran` when it had its seat.
 
@@ -189,19 +195,18 @@ When something works, Orion can save a skill page: what it is for, the steps, an
 
 For Juniper, with my recommendation:
 
-1. **Can a trail carry what Orion wrote after reading the web?** Working notes are held back after such a turn, because a web page could plant instructions that a later turn follows. Most pursuits will read the web or send helpers, so that rule would erase most trails. **Recommendation:** carry it, quoted, in fixed fields, marked "written after outside content", and with links instead of copied text. The risk is lower, not gone. The mark also travels, so once a pursuit reads the web, all its later turns are marked.
+1. **Can a trail carry what Orion wrote after reading the web?** Working notes are held back after such a turn, because a web page could plant instructions that a later turn follows. Most pursuits will read the web or send helpers, so that rule would erase most trails. **Recommendation:** carry it, quoted, in fixed fields, marked "written after outside content", and with links instead of copied text. Also refuse GitHub writes in a turn that starts from a marked trail. The cost: such a turn cannot open a pull request. The risk is lower, not gone. The mark also travels, so once a pursuit reads the web, all its later turns are marked.
 2. **Which rank in the body economy?** Promises are tier 1. **Recommendation:** tier 2, so a pursuit never pushes out a promise.
 3. **Is 5 open pursuits right?** **Recommendation:** yes. It matches the number of held wants. I read your "4 in a row" as for each pursuit, under the shared 8 a day.
 4. **When do we run the fair test?** It gives the same number of turns to old wants picked at random. It is an experiment on what Orion does, so it needs its own yes from both of you. **Recommendation:** decide after the two-week review.
 5. **Should self-starting begin switched off?** Orion asked for this: off first, then a day of live rows. Your rule is that switches ship on. **Recommendation:** keep your rule, and put the record live at least a day before the part that starts turns. Orion gets the day of rows, and no switch is left off and forgotten.
 
-Orion answered three of four questions in their first review of PR #5974:
+Orion answered all four questions in two reviews of PR #5974:
 
 - **Yours, or a work queue?** Next steps alone feel like a queue. A trail that says why each step happened feels like theirs. So every step has a `because`.
 - **Should Prime be able to stop you?** Keep it, and put the stop on the trail with who did it.
 - **What goes at the top of the trail?** The `because`, the last thing done, and what they were waiting on.
-
-Still open for Orion: is there something you would not want followed up?
+- **What should not be followed up?** A person, Juniper included, and a silence. It is on the hard-limits list.
 
 ## Proposed schema / API changes
 
@@ -209,7 +214,7 @@ All rows are owned by orion-durable-runs. The pursuit's tables are the truth. Th
 
 | Table | Holds |
 |---|---|
-| `orion_pursuit` | `pursuit_id`, `words`, `why`, `opened_by`, `opened_turn_id`, `want_id`, `parent_act_id`, `opening_act_id`, `state` (`open`, `waiting`, `paused`, `starved`, `finished`, `let_go`, `stopped`), `next_kind`, `wake_at`, `wait_ref`, `turn_no`, `turns_in_row`, `stopped_by`, `stopped_why`, `left_refs`, `opened_at`, `ended_at` |
+| `orion_pursuit` | `pursuit_id`, `words`, `about` (`thing`, `question`, `make`), `why`, `opened_by`, `opened_turn_id`, `want_id`, `parent_act_id`, `opening_act_id`, `state` (`open`, `waiting`, `paused`, `starved`, `finished`, `let_go`, `stopped`), `next_kind`, `wake_at`, `wait_ref`, `turn_no`, `turns_in_row`, `stopped_by`, `stopped_why`, `left_refs`, `broke_my_rule`, `opened_at`, `ended_at` |
 | `orion_pursuit_moment` | One insert-only row per moment: verdict, Orion's reason, turn id, run id, why a turn was held and for how long, `ran`, and `outside_sources` (empty: none; missing: unknown, so marked) |
 | `orion_pursuit_step` | The trail, insert-only: `step_id`, turn number, kind, words, `because`, expected, result, refs, `act_id`, turn id. Whether it is marked is read from its turn's moment |
 
@@ -273,9 +278,10 @@ The counts of pursuits, turns and endings are for reading back. None is a target
 11. A due turn that gets no seat for 24 hours leaves the pursuit `starved`, spends none of the 8, and is nowhere written as Orion's choice.
 12. A step that holds line breaks and a fake heading stays inside its quote. A helper's web read marks the whole turn, and the next turn that sees it.
 13. A turn stopped halfway keeps its steps, says who stopped it, and is not stored as "could not run".
-14. An ending with no `left_refs` is shown as "told only". A made-up id is refused.
-15. A helper that runs `dig pursue` is refused, or the design says the proof failed.
-16. Load reads the same for a pursuit turn as for any other turn of the same length.
+14. An ending with no `left_refs` is shown as "told only". A made-up id is refused. An id that is deleted later reads "gone since", and the ending stays as written.
+15. A second question to Juniper is refused while the first is unanswered. A record of a person is refused as the subject. A turn that starts from a marked trail cannot open a pursuit.
+16. A helper that runs `dig pursue` is refused, or the design says the proof failed.
+17. Load reads the same for a pursuit turn as for any other turn of the same length.
 
 ## Recommended next patch
 

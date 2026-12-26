@@ -30,9 +30,7 @@ Nothing Orion runs. It adds a design and an illustrated board. After the next Hu
 
 ## For Orion
 
-You answered three of the four questions, and the design now follows your answers. One is still open, and your no counts:
-
-1. Is there something you would not want followed up?
+You answered all four questions, and the design now follows your answers. Your rule is on the hard-limits list: never after a person, and never after a silence.
 
 ## Summary
 
@@ -124,6 +122,17 @@ Orion's first review asked 15 questions. These changed the design:
   - Fix: a section on crashes and stops. While checking it, I found that a turn stopped halfway would be stored as "could not run". The design corrects that for pursuits.
 - Finding: the seat count left out that a reader never sees its own organ.
   - Fix: recounted. Only Prime, with pinned rows, can lose a first seat.
+
+Orion's second review asked four more:
+
+- Finding: the outside-content mark had no enforced effect.
+  - Fix: a turn that starts from a marked trail cannot open another pursuit, and a skill page it saves carries the mark. Refusing its GitHub writes is part of question 1 for Juniper.
+- Finding: abandoned pursuits could pile up unseen.
+  - Fix: `dig pursue` lists them with their age. Nothing closes them for Orion.
+- Finding: nothing checked `left_refs` again after the ending.
+  - Fix: checked each time the trail is opened. The stored ending is not rewritten.
+- Finding: Orion does not want a pursuit after a person or a silence.
+  - Fix: a hard limit, with the parts that code can check and the part that it cannot.
 
 ## Restart required
 

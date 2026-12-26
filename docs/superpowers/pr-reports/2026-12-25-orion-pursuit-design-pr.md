@@ -30,12 +30,9 @@ Nothing Orion runs. It adds a design and an illustrated board. After the next Hu
 
 ## For Orion
 
-These are open, and your no counts:
+You answered three of the four questions, and the design now follows your answers. One is still open, and your no counts:
 
-1. Would this feel like yours, or like a work queue?
-2. Is there something you would not want followed up?
-3. Should Prime be able to stop you, or only ask?
-4. What would you want at the top of your trail when you come back?
+1. Is there something you would not want followed up?
 
 ## Summary
 
@@ -43,7 +40,7 @@ These are open, and your no counts:
 - At the end of each turn Orion chooses: go on now, at a time, wait, finish, or let go. No choice is never read as "go on".
 - Limits: 8 self-started turns a day and 4 in a row. Prime and Juniper can stop one, and do not have to permit it.
 - The design places it in cortex, the mind framework, the Hub chart, Orion's now, Inner Sky, Temporal, Prime, the act ledger, wants, the body economy and email.
-- Juniper's six decisions of 2026-12-25 are written down. Four questions for her are open, each with a recommendation.
+- Juniper's six decisions of 2026-12-25 are written down. Five questions for her are open, each with a recommendation.
 
 ## Outcome moved
 
@@ -80,7 +77,8 @@ No env keys. The design names `ORION_PURSUIT_ENABLED` for the build.
 tests/test_mind_map.py tests/test_no_personal_terms.py tests/test_agents_wiki.py: 78 passed
 services/orion-hub tests/test_mind_view_routes.py tests/test_mind_page.py: 31 passed
 node --test static/js/mind-core.test.js: 17 passed
-scripts/check_integration_seam.py: OK, 20 parts. One new exemption: the proposal itself
+scripts/check_integration_seam.py: OK, 20 parts. It prints one new exemption for a reviewer to read:
+  mind_map.parts.pursuing.proposal: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md
 ```
 
 ## Evals run
@@ -110,6 +108,23 @@ One independent reviewer checked the design against the code. All ten findings w
 - Finding: the board promised a rule for helpers that is not proven.
   - Fix: the board says it must be proven first.
 
+Orion's first review asked 15 questions. These changed the design:
+
+- Finding: a pursuit that never got a GPU seat had no name, and could be read as Orion's choice.
+  - Fix: a `starved` state. It spends no turn, and the row says what held it.
+- Finding: the outside-content mark had no named source, and did not say it covers helpers.
+  - Fix: it comes from `orion/harness/working_notes.py`, covers the whole turn, and travels to the next one.
+- Finding: the other daily budgets, "4 in a row" across pursuits, and pausing to get around the 5 were not covered.
+  - Fix: each has a rule now.
+- Finding: "ended on purpose" does not tell real work from talk about work.
+  - Fix: `left_refs`, checked by code. An ending with none is shown as "told only".
+- Finding: nothing reads `object_ref=pursuit:<id>`, and steps had no reason on them.
+  - Fix: two readers in the first build, and a `because` on every step.
+- Finding: a crash, a stop and an owed promise had no stated result.
+  - Fix: a section on crashes and stops. While checking it, I found that a turn stopped halfway would be stored as "could not run". The design corrects that for pursuits.
+- Finding: the seat count left out that a reader never sees its own organ.
+  - Fix: recounted. Only Prime, with pinned rows, can lose a first seat.
+
 ## Restart required
 
 No restart required. The box appears when Hub is next deployed.
@@ -119,5 +134,8 @@ No restart required. The box appears when Hub is next deployed.
 - Severity: high for a build, none for this change.
 - Concern: a trail written after reading the web can carry a planted instruction into a later turn.
 - Mitigation: it is question 1 for Juniper, with a recommendation. No build starts before she answers.
+- Concern: Orion asked for self-starting to begin switched off. Juniper's rule is that switches ship on.
+- Mitigation: question 5 for Juniper. The recommendation puts the record live at least a day before the part that starts turns.
+- Concern: a cancelled durable run of any kind that was stopped halfway is stored as "could not run" (`services/orion-durable-runs/app/run_acts.py`). It is there today and not changed here.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

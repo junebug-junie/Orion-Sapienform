@@ -78,6 +78,12 @@ A throwaway run of the current code with the test file's fakes showed:
   threads off, 3 waiting rows: no question minted, reason backlog_waiting
   threads back on, 3 rows 15 days old: all 3 lapsed on the first poll, then a question minted
   unreadable count: note "focus cap reached (3 of 3 in 24 h)"
+  dice due, 2 of 3 sent, nothing waiting, slot free: the dice are dealt
+  dice due, 2 of 3 sent, 1 waiting, slot free: the waiting question is sent, no dice
+  dice due, 2 of 3 sent, 1 waiting, slot full: the dice are dealt
+  dice due, 2 of 3 sent, 3 waiting, slot full: no dice
+  dice due, 3 of 3 sent, 1 waiting: no dice
+  dice due, 2 of 3 sent, 2 waiting but refused by Hub in the last 15 min, slot free: the dice are dealt
 ```
 
 ## Evals run
@@ -105,8 +111,8 @@ No restart required.
 - Mitigation: the design forbids that dump.
 
 - Severity: medium
-- Concern: waiting questions take free cap room before a dice question can be dealt, and a full list pauses dice. The build would likely lower the number of dice questions during the dice trial.
-- Mitigation: none in this design. Juniper can time the build around the trial.
+- Concern: waiting questions take free cap room before a dice question can be dealt, and a full list pauses dice. Live during the dice trial, the build would often cost the dice their one daily turn.
+- Mitigation: the spec says the build goes live after the trial, not before 2027-01-09 04:21Z. If the dice are kept after it, they need a kept daily place first. That is not in this patch.
 
 - Severity: low
 - Concern: drift in waited questions is not measured. The dig will see the question's age, but nothing checks whether it uses it.
@@ -145,6 +151,25 @@ No restart required.
 - Finding: is oldest first right?
   - Fix: kept, with reasons. The dig is told when the question was asked.
   - Evidence: 47 re-offered questions, median wait 18 h, longest 82 h.
+
+### Orion's second review
+
+- Finding: what is stored when the count is unreadable?
+  - Fix: already in the spec since e227f13f84. Added what each display shows for that row.
+  - Evidence: `routed_words` in `orion/reverie/questions.py`, `renderQuestion` in `reverie-tab.js`, `sweep_waiting_reverie_questions` in `store.py`.
+- Finding: the 18 h and 82 h figures cannot be seen in the waiting rows.
+  - Fix: the spec says they are finished slot waits, not cap waits, and holds the query.
+  - Evidence: rerun 2026-12-26 13:31Z: 47 rows, median 18.0 h, longest 81.9 h.
+- Finding: is a pause of 3 the intended dice gate?
+  - Fix: no, not during the trial. New section "The dice trial": the build goes live after it.
+  - Evidence: a throwaway run of today's code with the test fakes, six cases.
+- Finding (own check): "about 6 questions a day" counted refused and empty ones.
+  - Fix: about 5 accepted a day, 37 in 7 days.
+  - Evidence: live `reverie_question` rows read 2026-12-26.
+
+- Finding (subagent review of this amendment): the dice also have their own wait gate, and the pause change reaches dice when threads are off.
+  - Fix: both added to the spec, and all six probe results listed under Tests run.
+  - Evidence: `dice_due` in `reverie_dice.py`, `focus_paused` in `reverie.py`.
 
 ## PR link
 

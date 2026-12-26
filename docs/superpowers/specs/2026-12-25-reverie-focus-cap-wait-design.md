@@ -33,7 +33,7 @@ What the code does today:
 3. Patch 3 waiting is only for a full slot. `is_slot_full_refusal` in `services/orion-thought/app/reverie_threads.py` says the cap is not "early", so the question does not wait.
 4. If Hub itself refuses for the cap, a waiting re-offer already stays waiting and retries after 900 s. The mint path does not.
 5. When 3 accepted focus-bound questions are `offer_status = waiting`, new focus-bound seeds pause. No model call. Pool kinds (`body_change`, `contradiction`) still mint. `ORION_REVERIE_WAITING_BACKLOG_MAX` default 3. The pause does not check whether threads are on (`focus_paused` in `_run`).
-6. Dice is not dealt when the 24 h focus cap has no room (`_dice_turn`). Other focus kinds still mint until 3 questions wait.
+6. Dice has three gates already. It is not dealt when the 24 h focus cap has no room (`_dice_turn`), not dealt while 3 questions wait (`dice = not focus_paused and ...` in `_run`), and not dealt while a dice question itself waits or for 24 h after a hand was dealt or sent (`dice_due`). Also, a poll that re-offers a waiting question ends there, before dice is considered. Other focus kinds still mint until 3 questions wait.
 7. A waiting question older than 14 days lapses. The lapse note says it waited for the focus slot. Re-offer sends the oldest waiting question when the slot is free and the 24 h cap has room. No model call.
 8. Hub's reverie tab and the day letter already say "waiting for the focus slot" when `offer_status` is `waiting`. Lapse words say "waited for the focus slot, lapsed". A cap hit today reads as "kept, not sent".
 9. The loop is `run_reverie_worker`. It runs one poll, then sleeps `ORION_REVERIE_INTERVAL_SEC` (60 s; the live `.env` says 60). Polls never overlap. A poll that asks the model can take up to `STANCE_REACT_TIMEOUT_SEC` (360 s).
@@ -61,10 +61,10 @@ Behavior change, mint path, only when threads are on and the seed is focus-bound
 
 - Cap reached: store `offer_status = waiting`, route note `waiting to be offered again: the daily cap is reached`.
 - Hub refuses a fresh mint for the cap: same wait. Today that refusal does not wait. The exact words are in "The cap refusal contract" below.
-- Unreadable 24 h count: still does not route, and does not wait. The count is unknown, so the question is not treated as a known cap hit. It gets its own note: `focus count unreadable, not routed`. This holds with threads on or off. `focus cap reached (N of M in 24 h)` is written only when a count was read (threads off).
+- Unreadable 24 h count: still does not route, and does not wait. The count is unknown, so the question is not treated as a known cap hit. It gets its own note: `focus count unreadable, not routed`. This holds with threads on or off. `focus cap reached (N of M in 24 h)` is written only when a count was read (threads off). `offer_status` stays empty, so nothing re-offers the row and the pause does not count it. The day letter shows "kept, not sent", and Hub's reverie tab shows the note itself.
 - Routing off (`ORION_REVERIE_FOCUS_MAX_PER_DAY=0`): still does not wait. That is a switch, not a delay.
 - Threads off: keep today's "kept, not sent". Waiting needs the re-offer poll.
-- Dice: still not dealt while the 24 h cap has no room. A waiting cap hit already occupies the pause once 3 wait.
+- Dice: no change of its own. With threads on, its gates all stay. With threads off, the pause no longer blocks dice either. But cap waits would crowd the dice out, so the build goes live after the dice trial ends. See "The dice trial" below.
 
 Re-offer path: already keeps waiting when Hub refuses for the cap. Leave that.
 
@@ -103,17 +103,43 @@ Once the slot is free and the 24 h cap has room:
 - After Hub refused that same question: up to 900 s (`REOFFER_RETRY_SEC`) plus one poll. Other waiting questions do not share that delay. Thought's own cap or slot check does not start it. A restart clears it.
 - The offer itself times out after 10 s and counts as a try.
 
-The poll is not the real wait. The slot and the cap are. Of the 47 re-offered questions so far, the median waited 18 h and the longest 82 h. The hard end is the 14-day lapse.
+The poll is not the real wait. The slot and the cap are. The hard end is the 14-day lapse.
+
+Past waits, read 2026-12-26: 47 questions were turned away for a full slot and later reached curiosity. From written to sent (`routed_at - created_at`), the median was 18.0 h and the longest 81.9 h. These are finished waits. Such a row is now `offer_status = sent`, so it is not in a count of `waiting` rows. No row in the table is `lapsed` or `dropped`, and 2 still wait. No cap hit has ever waited, so this does not measure how long a cap wait will take.
+
+```sql
+SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY h) AS median_h, max(h) AS max_h, count(*)
+FROM (SELECT extract(epoch FROM routed_at - created_at) / 3600 AS h
+      FROM reverie_question WHERE route_note LIKE '%re-offered%') x
+```
 
 ### Why oldest first
 
 - The list is short. It holds about 3 questions, and the cap lets up to 3 through a day. When it is full, a new question waits about 1 day at 3 a day, or 1.5 days at the 2 a day of the last week.
-- It will often be full. The last 7 days made about 6 focus-bound questions a day, and at most 3 can go.
+- It will often be full. The last 7 days made about 5 accepted focus-bound questions a day (37 in all), and at most 3 can go.
 - Newest first would leave the oldest ones stuck until day 14. They would keep holding places in the pause of 3, and block new questions while they sit there.
 - Waited questions still get dug. In the last 30 days, 31 waited questions were explored and 1 was set aside. This shows no large harm from waiting. It does not measure drift.
 - The cost is real: with a full list, a question asked today goes behind up to 3 older ones.
 
 The answer to drift is to let the dig see the question's age, and set it aside if the moment has passed. A run can already set a focus aside.
+
+### The dice trial
+
+Juniper's dice design gives the dice 1 of the 3 daily turns for 14 days (`docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md`, "Who gets the 3 turns"). Losing that turn is not intended, and this build would often take it:
+
+| Dice due, 2 of 3 sent today | What the poll does |
+|---|---|
+| Nothing waiting, slot free | deals the dice |
+| 1 waiting, slot free | sends the waiting question; no dice |
+| 1 waiting, slot full | deals the dice; if that leaves a question, it waits, and no new hand is dealt until 24 h after it is sent |
+| 3 waiting, slot full | neither |
+
+These rows come from a run of today's code with test fakes. Today only slot-full waits do this. After the build, cap hits wait too, and about 5 accepted questions a day compete for 3 places. So the list would rarely be empty, and the dice would often lose their turn. How often is not measured.
+
+The trial needs its daily hand to be judged at all. So:
+
+- **The build goes live after the trial.** The first hand was dealt 2026-12-26 04:21Z, so the last can be dealt before 2027-01-09 04:21Z (`CANARY_DAYS`). Writing and reviewing the build can happen before that. The cost of holding it is that cap hits keep being lost until then, as today.
+- **If Juniper keeps the dice after the trial, or wants this live sooner,** the dice need a kept place first: one of the 3 daily places held for a due hand, and the hand exempt from the pause. That is not in this patch.
 
 ## Proposal mode
 
@@ -186,4 +212,4 @@ One patch, after Juniper's yes to build:
 
 Stop after that patch. Do not raise the cap in the same change.
 
-Deploy needs Juniper's yes, and names `orion-thought` and `orion-hub`: the display words and the refusal constant are in both. No schema migrate.
+Deploy not before 2027-01-09 04:21Z ("The dice trial"). Deploy needs Juniper's yes, and names `orion-thought` and `orion-hub`: the display words and the refusal constant are in both. No schema migrate.

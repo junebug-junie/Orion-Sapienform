@@ -1277,6 +1277,52 @@ def test_commission_work_answers_prime_and_is_never_resolved_by_a_semantic_verb(
     assert out.metadata["skill_result"]["reason"].startswith("origin_not_allowed") and len(sent) == 1
 
 
+def test_pursuit_verb_stores_for_a_running_turn_and_waits_for_no_recall_and_no_chat_stance(monkeypatch):
+    """skills.pursuit.v1 (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md)."""
+    from app.exec_ctx import build_exec_ctx
+    from app.executor import _plan_request_from_step_ctx, brain_reply_context_skipped
+    from orion.cognition.plan_loader import build_plan_for_verb
+    from orion.cognition.verb_activation import is_active, refresh_verb_activation_cache
+    from orion.core.verbs.registry import registry
+    from orion.pursuit import verb as pv
+    from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+    from orion.schemas.orion_pursuit import PURSUIT_SKILL
+
+    assert registry.get(PURSUIT_SKILL) is verb_adapters.PursuitVerb
+    refresh_verb_activation_cache()
+    assert is_active(PURSUIT_SKILL, node_name="athena") and PURSUIT_SKILL not in capability_bridge._SEMANTIC_VERB_TO_SKILL.values()
+    says = [{"status": "stored", "pursuit_id": "pursuit_0123456789ab", "state": "open", "summary": "Opened."}]
+    sent = []
+
+    def post(url, body, timeout):
+        sent.append(url)
+        if isinstance(says[0], BaseException):
+            raise says[0]
+        return says[0]
+
+    monkeypatch.setattr(pv.forward, "__kwdefaults__", {**pv.forward.__kwdefaults__, "post": post})
+    act = {"op": "open", "turn_id": "turn-1", "words": "find the leak", "about": "question", "because": "it drips"}
+    options = {"skip_brain_reply_context": True}
+
+    def run(**metadata):
+        req = PlanExecutionRequest(
+            plan=build_plan_for_verb(PURSUIT_SKILL, mode="brain"),
+            args=PlanExecutionArgs(request_id="r", trigger_source="cortex-orch", extra={"mode": "brain", "options": options}),
+            context={"metadata": {"skill_args": {"act": act}, **metadata}, "options": options})
+        ctx = build_exec_ctx(payload_context=req.context, req=req, trace_id="t", parent_event_id=None, corr_id="c")
+        assert brain_reply_context_skipped(PURSUIT_SKILL, ctx, options)
+        step = _plan_request_from_step_ctx(req.plan.steps[0], ctx, "c")
+        return asyncio.run(verb_adapters.PursuitVerb().execute(VerbContext(meta={}), step))[0]
+
+    out = run(utterance_origin="orion")
+    assert out.ok and out.metadata["skill_result"]["answer"]["pursuit_id"] == "pursuit_0123456789ab" and sent[0].endswith("/pursuits/acts")
+    out = run()
+    assert not out.ok and out.status == "refused" and len(sent) == 1
+    says[0] = TimeoutError()
+    out = run(utterance_origin="orion")
+    assert not out.ok and out.status == "unknown" and out.metadata["skill_result"]["answer"] is None
+
+
 def test_a_commissioned_look_waits_for_no_recall_and_no_chat_stance():
     """orion-mind waits 20 s; the recall that the plan runner makes by default may take 60 s (issue #5158)."""
     from datetime import datetime, timezone

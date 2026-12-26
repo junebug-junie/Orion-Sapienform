@@ -89,6 +89,15 @@ on:
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # a pursuit: the store on Postgres (tests/test_pursuit_*_postgres.py), its contract, a helper's refusal, a turn's end
+      - "orion/pursuit/**"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_helper_pursuit_refusal.py"
+      - "orion/hub/live_turns.py"
+      - "services/orion-hub/scripts/pursuit_*.py"
+      - "services/orion-hub/tests/test_pursuit_*.py"
+      - "services/orion-sql-db/manual_migration_orion_pursuit*.sql"
       # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
       - "orion/wants/**"
       - "orion/dig/wants.py"
@@ -395,6 +404,15 @@ on:
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # a pursuit: the store on Postgres (tests/test_pursuit_*_postgres.py), its contract, a helper's refusal, a turn's end
+      - "orion/pursuit/**"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_helper_pursuit_refusal.py"
+      - "orion/hub/live_turns.py"
+      - "services/orion-hub/scripts/pursuit_*.py"
+      - "services/orion-hub/tests/test_pursuit_*.py"
+      - "services/orion-sql-db/manual_migration_orion_pursuit*.sql"
       # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
       - "orion/wants/**"
       - "orion/dig/wants.py"
@@ -504,6 +522,12 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m pytest -q -p no:cacheprovider orion/attention/tests/test_win_offers.py orion/attention/tests/test_win_report.py
+      - name: A pursuit's contract and trail, a helper may only read, and a turn's end reaches the trail (pure)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider orion/pursuit/tests orion/fcc/tests/test_helper_pursuit_refusal.py
+          cd services/orion-hub && python -m pytest -q -p no:cacheprovider tests/test_pursuit_turn_end.py tests/test_pursuit_routes.py
       - name: The working context's formula and its replay (pure)
         env:
           PYTHONPATH: ${{ github.workspace }}

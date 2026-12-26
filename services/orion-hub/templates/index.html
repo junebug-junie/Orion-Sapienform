@@ -774,7 +774,7 @@
       </div>
       </div>
 
-      <!-- Six tiles, one open deck (2026-12-22, tidier home). The cards and their ids are the old ones; hub-home.js
+      <!-- Seven tiles, one open deck (2026-12-22, tidier home). The cards and their ids are the old ones; hub-home.js
            picks the deck and fills each tile from what the card's own module wrote. --> 
       <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
         <div class="hub-tiles">
@@ -784,6 +784,7 @@
           <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
           <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="pursuits" aria-pressed="false"><span class="hub-tile__top"><span>Orion's pursuits</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">going on</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
         </div>
         <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
           <div class="hub-deck-bar">
@@ -870,6 +871,16 @@
           <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
         <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- Orion's pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose with
+           `dig pursue`, from GET /api/pursuits (scripts/pursuit_routes.py), and each one's trail. Juniper can stop one,
+           with a reason. Everything else is Orion's to choose. Wired by static/js/pursuits.js. -->
+<div id="pursuitsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">Orion's pursuits</h2>
+          <span id="pursuitsStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="pursuitsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
         </div>
       </section>
@@ -5250,6 +5261,7 @@
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/projects.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/wants.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/pursuits.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

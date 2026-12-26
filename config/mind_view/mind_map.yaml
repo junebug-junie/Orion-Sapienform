@@ -56,10 +56,13 @@ parts:
   pursuing:
     title: Pursuing
     ask: What am I going after, and do I go on?
-    holds: What Orion took up on purpose, from any turn, and the trail of what was tried. Prime can stop it and does not have to permit it.
+    holds: What Orion took up on purpose, from any turn, and the trail of what was tried. Nobody has to permit it. Juniper can stop one.
     pos: [8.4, 6.6, -1.4]
     size: [2.4, 1.1, 1.6]
-    proposal: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md
+    organs: [pursuit]
+    tables:
+      orion_pursuit_step: {at: at, label: kind}
+    note: A light is one moment of a pursuit, or one step Orion wrote on its trail. A turn that ended shows only when it started by itself. A quiet box can hold paused pursuits. Hub's card lists them.
 
   understanding:
     title: Understanding
@@ -254,10 +257,10 @@ joins:
   - [prime, t3, a head start, not_built]
   - [prime, acting, work it ordered or asked for, built, act_with_prime_parent]
   - [prime, pursuing, sees it and can stop it, not_built]
-  - [t6, pursuing, any turn can open one, not_built]
+  - [t6, pursuing, any turn can open one, built, pursuit_opened_in_stored_turn]
   - [pursuing, acting, the next turn, not_built]
   - [acting, pursuing, what came of it, not_built]
-  - [pursuing, now, each moment, not_built]
+  - [pursuing, now, each moment, built, pursuit_moment_reached_now]
   - [acting, now, what came of it, built, outcome_names_act]
   - [acting, expecting, outcomes to check, built, guess_about_act]
   - [understanding, expecting, claims to test, built, claim_became_guess]

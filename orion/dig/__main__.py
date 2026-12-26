@@ -112,6 +112,8 @@ path of a file with the full result; read only what you need from that file.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
+                         turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -2772,6 +2774,18 @@ def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
+    """`pursue`: take something up on purpose, keep its trail, say what is next (orion/dig/pursuit.py)."""
+    from orion.dig import pursuit
+
+    try:
+        slug, lines, full = pursuit.pursue(args, **kwargs)
+    except pursuit.PursuitError as exc:
+        raise DigError(f"pursue: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`fading`, `hold`, `letgo`: what is getting hard to reach, and what Orion keeps (orion/dig/holding.py)."""
     from orion.dig import holding
@@ -2960,6 +2974,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "pursue":
+            text = cmd_pursue(a, out)
         elif ns.command in ("fading", "hold", "letgo"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:

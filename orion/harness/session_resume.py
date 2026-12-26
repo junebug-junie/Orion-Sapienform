@@ -100,6 +100,7 @@ def continuation_record(
     resumes: int | None = None,
     plan_session_id: str | None = None,
     drives: int | None = None,
+    carry_chars: int | None = None,
 ) -> dict[str, Any]:
     """Whether the CLI continued the session this attempt asked for.
 
@@ -118,6 +119,11 @@ def continuation_record(
     only the second process matching the first process's id.
     ``result_is_error`` is true or false only
     when the result event says so. Omitted, and no result event, are null.
+    ``carry_chars`` is the length of the digest of a killed attempt that was put
+    in this attempt's prompt: 0 is "none", null is "not said" (a cut, or a row
+    from before the field). With ``reason`` it says why a turn was marked with
+    "resume" (runner._started_fresh): a reason that starts with resumed_after_,
+    or a digest. ``transcript_missing`` alone does not say whether one was carried.
     A missing or blank id is stored as None. A chat turn has no resume key,
     so the motor writes no record, including when chat resumes a held final.
     A cut stores the key and leaves the ids and the generation null. That
@@ -155,6 +161,7 @@ def continuation_record(
         "resumes": _count(resumes),
         "plan_session_id": _id(plan_session_id),
         "drives": _count(drives),
+        "carry_chars": _count(carry_chars),
     }
 
 
@@ -179,7 +186,7 @@ def stored_continuation(raw: object) -> dict[str, Any] | None:
     flag = raw.get("result_is_error")
     if flag is not None and flag is not True and flag is not False:
         return None
-    for key in ("generation", "resumes", "drives"):
+    for key in ("generation", "resumes", "drives", "carry_chars"):
         value = raw.get(key)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             return None
@@ -194,6 +201,7 @@ def stored_continuation(raw: object) -> dict[str, Any] | None:
         resumes=raw.get("resumes"),
         plan_session_id=raw.get("plan_session_id"),
         drives=raw.get("drives"),
+        carry_chars=raw.get("carry_chars"),
     )
 
 

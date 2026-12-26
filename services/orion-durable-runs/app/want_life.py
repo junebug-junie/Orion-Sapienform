@@ -13,6 +13,11 @@ notes when a need went quiet. Its offers share the day's room with all the other
 
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
+**One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, not for its plan and not for a need
+that rose: Orion is on it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that only waits does not quiet its want:
+no turn starts by itself yet, so the want's own plan is the one timer that works. When a due pursuit starts its next turn (part 2 of the
+design), a waiting one quiets its want too, and this query changes with it.
+
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
 
@@ -30,6 +35,7 @@ from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTabl
 from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want
 from orion.schemas.grammar import ActCostV2
+from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
@@ -146,6 +152,8 @@ JOIN (SELECT DISTINCT ON (touch_id) touch_id, about_this FROM orion_want_touch_m
 TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[])"
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
+PURSUIT_TABLE_SQL = "SELECT to_regclass('orion_pursuit') IS NOT NULL AS y"
+HELD_PURSUIT_SQL = "SELECT want_id FROM orion_pursuit WHERE want_id IS NOT NULL AND state = ANY(%(live)s::text[]) AND active_turn_id IS NOT NULL"
 ALL_OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[]) OR offered_at > %(since)s"
 TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
@@ -259,7 +267,8 @@ class WantLifeLoop:
         self.need_totals = {"reached_with_a_want": 0, "reached_open": 0, "went_quiet": 0, "bids_not_funded": 0, "bid_again": 0}
         self.state = "starting"
         self.last: dict[str, Any] = {}
-        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0}
+        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0,
+                       "quiet_for_pursuit": 0}
         self.errors: dict[str, int] = {}
         self.judged: dict[str, bool] = {}  # camera visit -> somebody unknown stayed; a closed visit never changes
         self.refused_links: set[str] = set()
@@ -376,11 +385,15 @@ class WantLifeLoop:
             if quiet:
                 self.need_totals["went_quiet"] += (await conn.execute(QUIET_SQL, {"at": now, "ids": quiet})).rowcount
                 reaches = [{**r, "quiet_at": now} if r["reach_id"] in quiet else r for r in reaches]
+            in_a_turn = await self._in_a_turn(conn)
             self.need_totals["bid_again"] += await self._bid_lost(conn, [
                 self._bid_reach(wn.reach_of(r), r["reached_at"]) for r in reaches
-                if r["quiet_at"] is None and now < r["reached_at"] + wo.OFFER_LIFE], now)
+                if r["quiet_at"] is None and now < r["reached_at"] + wo.OFFER_LIFE and r["want_id"] not in in_a_turn], now)
             offers = await _rows(conn, ALL_OFFERS_SQL, ids=sorted({e["want_id"] for e in events}), since=now - wo.OFFER_LIFE)
             reach = wn.due_reach(wn.risen(inputs, learning, now), held=held_wants(events, offers), reaches=reaches, offers=offers, now=now)
+            if reach is not None and reach.want_id in in_a_turn:
+                self.totals["quiet_for_pursuit"] += 1
+                reach = None  # the need waits for the turn to end
             if reach is not None and await self._bid(self._bid_reach(reach, now), now):
                 await conn.execute(INSERT_REACH_SQL, reach.row(now))
                 reaches = [*reaches, {**reach.row(now), "quiet_at": None}]
@@ -404,6 +417,13 @@ class WantLifeLoop:
                 stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
         return stored
 
+    @staticmethod
+    async def _in_a_turn(conn: Any) -> set[str]:
+        """The wants whose pursuit a turn holds now: Orion is on them, so neither their plan, a touch nor a need offers them."""
+        if not (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"]:
+            return set()
+        return {r["want_id"] for r in await _rows(conn, HELD_PURSUIT_SQL, live=list(LIVE_STATES))}
+
     async def _bid_lost(self, conn: Any, bids: Sequence[WantV1], now: datetime) -> int:
         """Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
         with its first window."""
@@ -413,6 +433,9 @@ class WantLifeLoop:
     async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime,
                      reaches: Sequence[Mapping[str, Any]] = (), *, known: bool = True) -> Optional[bool]:
         """``reaches``: what needs brought; one of this want counts among its offers. Not ``known``: as many as they may bring count for the day. None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
+        if want_id in await self._in_a_turn(conn):
+            self.totals["quiet_for_pursuit"] += 1
+            return None
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
         self.totals["bid_again"] += await self._bid_lost(
             conn, [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE], now)

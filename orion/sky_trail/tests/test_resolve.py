@@ -261,7 +261,7 @@ def test_hub_read_of_a_table_orion_cannot_read_says_hub_only():
     ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
           "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
     db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
-                 ("has_table_privilege('orion_readonly'", rows({"ro": False})),
+                 ("has_column_privilege('orion_readonly'", rows({"ro": False})),
                  ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
     d = _go("experience:metacog_observation:metacog_1", db)
     assert d.status.detail == "turn took 94 s"

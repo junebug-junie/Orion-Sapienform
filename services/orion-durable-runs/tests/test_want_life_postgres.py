@@ -446,6 +446,30 @@ def test_an_offer_whose_decision_was_lost_is_bid_again_until_prime_can_see_it():
     run(go)
 
 
+@pytest.mark.parametrize("after", ["waiting", "paused"])
+def test_a_want_is_quiet_while_a_turn_holds_its_pursuit_and_speaks_again_after_that_turn(after):
+    """One timer (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Wants). What came meanwhile is kept, not lost. A pursuit that
+    only waits starts no turn yet, so it must not silence the plan of its want."""
+    async def go(w):
+        await w.held()
+        await w.held(WALL, at=T)
+        await w.want("waiting", T + H, wait_for="at:2026-12-20T15:00:00+00:00")
+        await w.files("manual_migration_orion_pursuit_v1.sql")
+        await w.sql("INSERT INTO orion_pursuit (pursuit_id, words, about, why, opened_turn_id, want_id, opening_act_id, state, next_kind, opened_at,"
+                    " state_at, active_turn_id) VALUES ('pursuit_aaaaaaaaaaaa', 'w', 'question', 'b', 't', %s, 'act_1', 'open', NULL, %s, %s, 't')", POND, T, T)
+        await w.talk("pond-talk", T + 2 * H)
+        for state, at in (("open", 4), ("waiting", 5)):
+            await w.sql("UPDATE orion_pursuit SET state = %s, next_kind = 'now'", state)
+            await w.tick(T + at * H)
+            assert [r["want_id"] for r in await w.sql("SELECT want_id FROM orion_want_offer")] == [WALL]     # the other want is not held back
+        assert "episode:pond-talk" in await w.touches() and w.loop.health()["since_boot"]["quiet_for_pursuit"] == 2
+        await w.sql("UPDATE orion_pursuit SET state = %s, active_turn_id = NULL", after)
+        await w.tick(T + 6 * H)
+        [offer] = await w.sql("SELECT * FROM orion_want_offer WHERE want_id = %s", POND)
+        assert offer["reason"] == "plan" and len(offer["touch_ids"]) == 1
+    run(go)
+
+
 def test_a_lost_offer_past_its_day_is_not_bid_again():
     async def go(w):
         await w.held()

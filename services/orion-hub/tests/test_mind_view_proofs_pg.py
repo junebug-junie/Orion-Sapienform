@@ -29,6 +29,9 @@ TABLES = {
     "experience_use": "event_id text, citing_organ text, cited_at timestamptz",
     "mind_expectation": "act_id text, claim_ids text[], placed_at timestamptz",
     "understanding_miss_answer": "answer text, answered_at timestamptz",
+    "harness_turn_trace": "correlation_id text",
+    "orion_pursuit": "opened_turn_id text, opened_at timestamptz",
+    "orion_pursuit_moment": "moment_id text, verdict text, self_started boolean, at timestamptz",
 }
 
 
@@ -70,6 +73,12 @@ CASES = {
                             ("mind_expectation", {"claim_ids": ["c"], "placed_at": 1})], 1, 3, None),
     # Orion may say that the miss was bad luck or that the link was wrong. The claim then stays, so the picture was not corrected.
     "miss_was_answered": ([("understanding_miss_answer", {"answer": a, "answered_at": 1}) for a in ("changed", "dropped", "bad_luck", "wrong_link", "disputed", "not_answered")], 2, 6, None),
+    "pursuit_opened_in_stored_turn": ([("harness_turn_trace", {"correlation_id": "t1"}), ("orion_pursuit", {"opened_turn_id": "t1", "opened_at": 1}),
+                                       ("orion_pursuit", {"opened_turn_id": "gone", "opened_at": 1}), ("orion_pursuit", {"opened_turn_id": "t1", "opened_at": 40})], 1, 2, None),
+    # A turn's end that nobody started by itself is not sent to the now, so it is not counted as missing there.
+    "pursuit_moment_reached_now": ([*(("orion_pursuit_moment", {"moment_id": m, "verdict": v, "self_started": s, "at": 1})
+                                      for m, v, s in (("m1", "opened", False), ("m2", "paused", False), ("m3", "turn_ended", False), ("m4", "turn_ended", True))),
+                                    _sky("pursuit_moment", 1, source_ref="m1"), _sky("pursuit_moment", 1, source_ref="m4"), _sky("other", 1, source_ref="m2")], 2, 3, None),
     "place_row_cited_by_organ": ([_sky("presence_transition", 1, event_id="e1"), _sky("chat_turn", 1, event_id="e2"),
                                   *(("experience_use", {"event_id": e, "citing_organ": o, "cited_at": 1}) for e, o in (("e1", "curiosity"), ("e1", "stranger"), ("e2", "curiosity")))], 1, 2, None),
 }

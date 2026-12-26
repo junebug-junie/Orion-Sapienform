@@ -25,7 +25,7 @@ SHA = "ab" * 32
 def test_the_brief_ends_with_the_paint_sentence_at_the_measured_length():
     assert DIG_BRIEF_LINE.endswith(PAINT_SENTENCE)
     assert len(PAINT_SENTENCE) == 136
-    assert len(DIG_BRIEF_LINE) == 1491
+    assert len(DIG_BRIEF_LINE) == 1536      # 1491 + the pursue pointer, 2026-12-26
     assert MAX_BRIEF_CHARS == 1540
 
 

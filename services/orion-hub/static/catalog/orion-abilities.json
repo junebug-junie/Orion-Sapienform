@@ -538,6 +538,16 @@
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"
         },
         {
+          "id": "dig-pursue",
+          "title": "Take something up, and go on with it later",
+          "description": "Orion can take up a thing, a question or something to make, and go on with it over several turns, with a trail of what they tried and why. Only Orion opens one, never about a person. Read them, or stop one, on Hub's \"Orion's pursuits\" card. Turns do not start by themselves yet.",
+          "message": "Is there something you would like to take up and go on with over a few turns?",
+          "hint": "(dig: `python -P -m orion.dig pursue \"<what>\" --about thing|question|make --because \"<why>\"` / `pursue note`, `pursue next`, `pursue pick-up <id>`, `pursue show <id>` / `pursue` lists them / `pursue help`)",
+          "keywords": ["pursue", "pursuit", "go on", "continue", "trail", "project", "try"],
+          "covers": {"dig": ["pursue"]},
+          "source": "orion/dig/__main__.py:cmd_pursue; orion/dig/pursuit.py"
+        },
+        {
           "id": "dig-mind-now",
           "title": "What is your mind doing right now?",
           "description": "Orion lists what their processes are doing: Prime's state, how many looks the explorers and sentinels took in the last 24 hours, and the findings that wait for Prime. Findings about the same thing form a thread. Each thread says why it is ready, or what it waits for. A part that cannot be read says so.",

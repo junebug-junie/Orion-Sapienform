@@ -238,7 +238,7 @@ def test_the_hunger_read_the_relief_read_and_the_rule_hold_the_same_road():
 
         await put("p:1", "prediction_surprise", {}, 3.0)
         before = await both(False)
-        assert before == (["p:1"], [3.0], {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0})
+        assert before == (["p:1"], [3.0], {"not_surprisal": 0, "own_thought": 0, "own_pursuit": 0, "output_used": 0, "sentinel": 0})
         for i, (name, extra) in enumerate(payloads.items()):
             await put(name, "exploration_finding", {"surprise_kind": "surprisal"} | extra, 9.0 + i)
         closed = await both(False)

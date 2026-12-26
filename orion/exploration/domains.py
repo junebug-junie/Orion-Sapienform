@@ -10,7 +10,7 @@ DOMAIN_OF = {
     **dict.fromkeys(("memory_episode", "referent", "graph_node", "chat_turn", "day_letter", "dream_day", "dream_cycle"), "memory"),
     **dict.fromkeys(("embodied_action", "embodied_body_event", "embodied_roam", "energy_hour", "gpu_wait", "body_binding", "rest_transition",
                      "prediction_surprise", "visual_deferral"), "body"),
-    **dict.fromkeys(("want", "orion_want", "project", "project_step", "reverie_question", "intention_close", "goal_episode"),
+    **dict.fromkeys(("want", "orion_want", "pursuit", "pursuit_moment", "project", "project_step", "reverie_question", "intention_close", "goal_episode"),
                     "intention"),
 }
 

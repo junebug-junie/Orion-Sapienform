@@ -372,7 +372,8 @@ class Settings(BaseSettings):
     # the look. Nothing sends the verb while PRIME_LOOK_ENABLED is false in orion-mind.
     prime_look_council_url: str = Field("http://orion-athena-vision-council:8000", alias="PRIME_LOOK_COUNCIL_URL")
     # skills.exploration.commission_work.v1: orion-durable-runs, which starts the run (POST /exploration/commissions). Nothing sends the verb
-    # while PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED are false in orion-mind.
+    # while PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED are false in orion-mind. skills.pursuit.v1 uses the same address
+    # and limit (POST /pursuits/acts), and is always on.
     commission_work_runs_url: str = Field("http://orion-athena-durable-runs:8121", alias="COMMISSION_WORK_RUNS_URL")
     commission_work_timeout_sec: float = Field(8.0, alias="COMMISSION_WORK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).

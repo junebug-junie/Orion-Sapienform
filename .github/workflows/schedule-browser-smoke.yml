@@ -12,6 +12,8 @@ on:
       - "orion/person_model/**"
       - "orion/schemas/memory_episode.py"
       - "orion/schemas/memory_event.py"
+      - "orion/schemas/orion_pursuit.py"
+      - "orion/schemas/orion_want.py"
       - "orion/schemas/person_model.py"
       - "orion/__init__.py"
       - "orion/schemas/__init__.py"
@@ -146,7 +148,7 @@ jobs:
           cache: "on"
           cache-dependency-path: .github/workflows/schedule-browser-smoke.yml
       - name: Install Playwright and pytest
-        run: python -m pip install playwright==1.66.0 pytest   # playwright pinned: a new build can scroll differently
+        run: python -m pip install playwright==1.66.0 pytest pydantic   # playwright pinned: a new build can scroll differently
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -167,3 +169,8 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_gpu_pool_panel_browser_smoke.py -k debug_lanes | tee debug_lanes.out
           if grep -q "SKIPPED" debug_lanes.out; then echo "debug lanes smoke skipped -- playwright missing" >&2; exit 1; fi
+      - name: Orion's pursuits card in ${{ matrix.browser }} (words stay text, a stop is never claimed)
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_pursuits_panel_browser_smoke.py -k ${{ matrix.browser }} | tee pursuits_smoke.out
+          if grep -q "SKIPPED" pursuits_smoke.out; then echo "pursuits smoke skipped -- playwright missing" >&2; exit 1; fi

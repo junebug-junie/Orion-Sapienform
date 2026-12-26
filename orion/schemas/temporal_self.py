@@ -232,6 +232,12 @@ TemporalSourceKind = Literal[
     # do not use that list. It does not answer 422.
     # An older Hub 422s the order; Prime retries.
     "chore",
+    # Pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md), organ pursuit: one moment of something Orion took up on
+    # purpose (opened, picked_up, waiting, paused, starved, finished, let_go, stopped; turn_ended only for a turn that started by
+    # itself). Not named "pursuit": every kind is also a graph node, and that name is the lasting one. Experience only (no arc folds
+    # it). ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction)
+    # before orion-durable-runs writes the first one.
+    "pursuit_moment",
     # One moment of a fix picked from a written daily letter (orion/chores/letter_chore.py): offered, refused, taken,
     # review, nothing_to_fix, blocked, unclear, never_ran. Hub inserts the row (source_table hub). Experience only, no
     # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,

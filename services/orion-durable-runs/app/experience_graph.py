@@ -215,6 +215,39 @@ WHERE w.action = 'held' AND w.at > %(lo)s AND w.at <= %(hi)s
 """, needs="""
 SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('orion_want_event') AND attname = 'about' AND NOT attisdropped) AS y
 """),
+    # A pursuit has one lasting node. Its moments in the diary point at it, and it points at the want it serves, the chat turns that
+    # worked on it and the records it left behind. What brought it about (a take-on's act) points at it. A file, a commit or a page it left has no row
+    # here, so it stays on the trail and is no link. A turn counts once, at its first moment (with "who came first" decided over all rows, not only
+    # the ones in this pass). A chat turn's row can be stored after the moment, so the link is known from the later of the two.
+    LinkWriter("pursuit", """
+WITH turn AS (SELECT DISTINCT ON (pursuit_id, turn_id) pursuit_id, turn_id, moment_id, at FROM orion_pursuit_moment
+  WHERE turn_id IS NOT NULL ORDER BY pursuit_id, turn_id, at, moment_id)
+SELECT 'pursuit_moment:' || m.moment_id AS from_ref, 'pursuit:' || m.pursuit_id AS to_ref, 'about' AS kind,
+  'orion_pursuit_moment:' || m.moment_id AS evidence_ref, m.at AS observed_at
+FROM orion_pursuit_moment m WHERE (m.verdict <> 'turn_ended' OR m.self_started) AND m.at > %(lo)s AND m.at <= %(hi)s
+UNION ALL
+SELECT 'pursuit:' || p.pursuit_id, 'orion_want:' || n.event_id, 'about', 'orion_pursuit:' || p.pursuit_id, p.opened_at
+FROM orion_pursuit p CROSS JOIN LATERAL (SELECT event_id FROM orion_want_event w WHERE w.want_id = p.want_id
+  ORDER BY (w.action = 'spoke') DESC, w.at, w.event_id LIMIT 1) n
+WHERE p.opened_at > %(lo)s AND p.opened_at <= %(hi)s
+UNION ALL
+SELECT 'act:' || p.parent_act_id, 'pursuit:' || p.pursuit_id, 'caused', 'orion_pursuit:' || p.pursuit_id, p.opened_at
+FROM orion_pursuit p WHERE p.parent_act_id IS NOT NULL AND p.opened_at > %(lo)s AND p.opened_at <= %(hi)s
+UNION ALL
+SELECT 'pursuit:' || t.pursuit_id, 'chat_turn:' || c.id, 'cites', 'orion_pursuit_moment:' || t.moment_id,
+  greatest(t.at, c.created_at AT TIME ZONE 'UTC')
+FROM turn t CROSS JOIN LATERAL (SELECT id, created_at FROM chat_history_log c
+  WHERE c.correlation_id = t.turn_id OR c.reply_turn_id = t.turn_id ORDER BY c.created_at, c.id LIMIT 1) c
+WHERE t.at > %(lo)s AND t.at <= %(hi)s
+UNION ALL
+SELECT 'pursuit:' || m.pursuit_id, l->>'ref', 'caused', 'orion_pursuit_moment:' || m.moment_id, m.at
+FROM orion_pursuit_moment m CROSS JOIN LATERAL jsonb_array_elements(m.left_refs) l
+WHERE m.verdict IN ('finished', 'let_go') AND l->>'status' = 'there' AND l->>'checked_by' = 'orion-durable-runs'
+  AND split_part(l->>'ref', ':', 1) <> 'step' AND l->>'ref' <> 'pursuit:' || m.pursuit_id AND m.at > %(lo)s AND m.at <= %(hi)s
+""", needs="""
+SELECT to_regclass('orion_pursuit') IS NOT NULL AND to_regclass('orion_pursuit_moment') IS NOT NULL
+  AND to_regclass('orion_want_event') IS NOT NULL AS y
+"""),
 )
 _skips_told: set[str] = set()
 

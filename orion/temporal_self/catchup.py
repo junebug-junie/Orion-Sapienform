@@ -58,6 +58,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
+    # Something Orion took up on purpose: opened, gone on with, paused, starved, ended. A record of the now, never an offer to Prime.
+    "pursuit_moment",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

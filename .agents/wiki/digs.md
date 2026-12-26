@@ -49,7 +49,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
-| Attention and wants | `attention`, `want`, `wants` |
+| Attention, wants and pursuits | `attention`, `want`, `wants`, `pursue` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
 | Pull requests as body changes | `field-note`, `field-notes`, `review-brief`, `review-briefs` |
@@ -68,11 +68,12 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `notes append`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `notes append`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.
 - `dream-day` leaves the receipt that proves Orion read the day before a dream.
+- `pursue` opens a pursuit, adds a step or says what is next. With no words, or with a pursuit to show, it only reads. In a turn, opening a trail leaves a mark on that turn. A helper agent can read a pursuit and cannot write to one.
 - `body move` drives the car, only in a chat with Juniper after she arms it.
 - `body` may also save new organ ids. Code writes those, not Orion.
 

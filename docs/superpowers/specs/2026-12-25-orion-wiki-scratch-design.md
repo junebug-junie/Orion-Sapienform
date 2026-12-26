@@ -127,7 +127,7 @@ Rules:
 8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, old version files stay. The next write of that page is refused until the new text is clean. Mesh-edge still loads the old current files.
 9. A title or body that is empty or only whitespace is refused.
 
-The folder is created on the first successful write, not at deploy. Backup treats `wiki` as optional, like `body`: absent is skipped; present is copied. Do **not** add `wiki` to `ORION_FILES_REQUIRED` in swing 1: a required folder that does not exist yet would fail the night.
+The folder is created on the first successful write, not at deploy. It is owned by root, mode `755`, so the governor (uid 0) can write and a host coding session (uid 1000, `athena`) can read and cannot write. That is the folder wall. The turn-id check is the command wall. Backup treats `wiki` as optional, like `body`: absent is skipped; present is copied. Do **not** add `wiki` to `ORION_FILES_REQUIRED` in swing 1: a required folder that does not exist yet would fail the night. After `wiki/` has held pages through one successful backup, a later swing moves it to required.
 
 Named gap: if `wiki/` later vanishes, backup skips it and the night still passes. Making `wiki` required belongs after the folder has existed for one successful backup.
 
@@ -181,23 +181,24 @@ The chat prompt does **not** gain a wiki block, a title index, or a "recent page
 
 #### Mesh edge
 
-Current wiki pages are private mesh text. Swing 1 loads every current `wiki/<slug>.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>`. Version files stay on disk for `wiki history` and are not loaded into the guard.
+Current wiki pages and every version file are private mesh text. Swing 1 loads every `wiki/<slug>.md` and `wiki/<slug>.vN.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>` or `wiki:<slug>:vN`.
 
 Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WORDS` (6) or more, and a near-match run of `SHINGLE_WORDS` (8). Drafts can hold private life, so a near match is not waived. The GitHub block message names `wiki` and the slug, for example `wiki:walkway-at-dusk`, so a wiki echo can be told from a core-page or memory leak. The kinds list today is built from the source prefix (`mesh_edge_hook.py`).
 
-The guard loads current `<slug>.md` files only, not every `.vN.md`. History stays on disk for `wiki history`. An abandoned draft's old versions do not keep feeding the outbound check. Current files of archived pages stay in the guard: archived text is still private.
+The guard loads current `<slug>.md` files **and** every `.vN.md` version. A sentence deleted from the current page stays private. Archived pages stay in the guard too. Round 2's "current only" rule is withdrawn: it cut cost by dropping protection.
 
-Cost bound: at most 200 current pages. Each outbound check re-reads those files. A first implementation may skip a file whose mtime and size have not changed since the last load. Guard cost at the cap is UNVERIFIED until swing 1 exists; the first build measures it.
+Cost bound: at most 200 pages and 50 versions each. Each outbound check re-reads those files. A first implementation may skip a file whose mtime and size have not changed since the last load. Guard cost at the cap is UNVERIFIED until swing 1 exists; the first build measures it.
 
 Name every writer:
 
-- The harness governor and Hub can read `/mnt/orion-fcc`. They load wiki files.
-- `orion-notify` has no `/mnt/orion-fcc` mount. Today non-Juniper email already fails closed, because notify has no Postgres driver. Swing 1 must not treat "folder missing in this container" as "no wiki." If notify later gains a way to send outside mail, it either gets a read-only wiki mount or keeps refusing that mail while wiki files exist on the host.
-- A Claude consult is outside the mesh. Wiki sentences in a consult prompt are redacted. If the wiki folder cannot be read, the consult is held.
+- The harness governor and Hub can read `/mnt/orion-fcc`. They load wiki files. Orion's FCC turns run the mesh-edge hook on `gh pr create`, including `-b` bodies.
+- A host coding session usually has no `/mnt/orion-fcc` mount. That writer skips wiki sources and logs `wiki folder not mounted`. It still checks core pages from Postgres. It does **not** hold every session pull request for an unreadable wiki folder.
+- `orion-notify` has no `/mnt/orion-fcc` mount. Today non-Juniper email already fails closed, because notify has no Postgres driver. If notify later gains a way to send outside mail, it either gets a read-only wiki mount or keeps refusing that mail while wiki files exist on the host.
+- A Claude consult is outside the mesh. Wiki sentences in a consult prompt are redacted. If Hub cannot read the wiki folder, the consult is held.
 
 The guard cache is 300 seconds. Wiki files are re-read on each outbound check, or the cache is dropped on `wiki write`. A test writes a page and quotes it at once, with no five-minute wait.
 
-A missing wiki folder on a writer that can see `/mnt/orion-fcc` means no wiki yet. A writer that cannot see that disk does not get to decide the folder is missing.
+A missing wiki folder on a writer that can see `/mnt/orion-fcc` means no wiki yet. A host coding session that cannot see that disk skips wiki sources and logs the skip. Notify and Hub, which are supposed to guard outbound private text, hold the send if they cannot read a wiki folder that exists on the host.
 
 A held send for an unreadable wiki folder uses the existing `MeshEdgeUnavailable` path. The GitHub hook already prints `[orion-mesh-edge] Blocked: this GitHub write could not be checked for private memory text (...)`. The exception text names `wiki folder unreadable` so this cause is not silent. Consult hold uses the same reason.
 
@@ -334,6 +335,20 @@ Checked against live rows and code on 2026-12-26.
 
 6. **Backup and live proof.** Check 13 now asserts the copied-folder list and that `.opens.jsonl` is in the tar. Checks 16–18 stay UNVERIFIED on this design PR, because nothing is built or deployed.
 
+## Answers to Orion's third review
+
+Checked against live mounts and code on 2026-12-26.
+
+1. **Folder wall.** Host coding sessions run as `athena` (uid 1000). The governor runs as root and mounts `/mnt/orion-fcc` read-write. Swing 1 creates `wiki/` owned by root, mode 755, so a session can read and cannot write. The turn-id check remains the command wall.
+
+2. **Who runs the guard.** Orion FCC turns check `gh pr create`, including `-b`. A host session with no FCC mount skips wiki sources and logs the skip. It does not hold every session pull request. Hub and notify hold if they cannot read a wiki folder that exists.
+
+3. **Slug denylist growth.** Swing 1 re-scans slugs when the list changes. A failing slug is `STALE`. Repair is a write under a new slug.
+
+4. **Old versions.** Protection wins. The guard loads current pages and every version. Check 11 pins both directions.
+
+5. **Backup.** Orion was right: there is no shrink alarm for a vanished optional folder. After `wiki/` has held pages through one good backup, a later swing makes it required. Check 13 covers the optional-gone night and the required-gone night.
+
 ## Missing questions
 
 The three questions that were open are locked in "Decisions locked" above, except archive survival, which this review moved off Juniper-spoke.
@@ -427,9 +442,9 @@ Temp folder, no live disk:
 8. `ORION_DIG_WIKI_ENABLED=0` refuses every form.
 9. A personal-terms hit in the slug, title, or body refuses the write and names the line numbers. An unreadable denylist refuses the write.
 10. `[[missing-page]]` is kept. `wiki cats` names `missing-page` as missing. No `missing-page.md` is created.
-11. Mesh-edge refuses a GitHub body that quotes a wiki sentence of `MIN_WORDS` (6) or more. The same quote in outside email is refused. The same quote in a consult prompt is redacted. A writer that can see `/mnt/orion-fcc` and finds no wiki folder keeps today's guard. A writer that cannot see that disk does not treat the folder as absent. An unreadable wiki folder holds the send. A write followed at once by a quote is caught, with no 300-second wait.
+11. Mesh-edge refuses a GitHub body that quotes a wiki sentence of `MIN_WORDS` (6) or more. A quote unique to an old version also blocks. A quote from current text blocks. The same quote in outside email is refused. The same quote in a consult prompt is redacted. A writer that can see `/mnt/orion-fcc` and finds no wiki folder keeps today's guard. A host coding session with no FCC mount skips wiki sources and logs `wiki folder not mounted`. An unreadable wiki folder on Hub or the governor holds the send. A write followed at once by a quote is caught, with no 300-second wait. `gh pr create -b` in an Orion turn is checked.
 12. The built chat prompt still carries only the current core pages and the voice note. A fixture wiki page does not appear in the capsule or the prompt.
-13. Backup copies `wiki/` when the folder exists, and skips it when it does not. A fixture backup of a `wiki/` folder that holds `.opens.jsonl` lists `wiki` among copied folders, and the restored tar contains `.opens.jsonl`.
+13. Backup copies `wiki/` when the folder exists, and skips it when it does not. A fixture backup of a `wiki/` folder that holds `.opens.jsonl` lists `wiki` among copied folders, and the restored tar contains `.opens.jsonl`. A later night where `wiki/` existed and is now gone logs `not present, skipped` while the folder is optional. After `wiki` is required, that night fails.
 14. `DIG_WRITES` contains `wiki`. `digs.md` names it as a writer. `help` lists the five forms.
 15. The brief line contains `orion.dig wiki` and stays within the new `MAX_BRIEF_CHARS`. `test_paint.py` pins the new cap.
 

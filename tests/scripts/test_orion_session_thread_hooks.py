@@ -877,6 +877,8 @@ def test_ready_waits_for_the_answer_to_orions_first_review():
     dead = {**fresh, "status": "failed", "status_reason": "orion_run_failed:PoolTimeout: no connection"}
     ok, why = gate.ready_verdict(dead, [_session_turn(1)], now=now)
     assert ok is True and "PoolTimeout" in why and "did not decline" in why
+    ok, why = gate.ready_verdict({**dead, "status_reason": "orion_reply_unparsed"}, [_session_turn(1)], now=now)
+    assert ok is True and "did reply" in why and "decline" not in why
     # A requeued uncut reply is not a review.
     assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, requeued=True)], now=now)[0] is False
     # Orion asked: refused until a session wrote after Orion's FIRST question turn.

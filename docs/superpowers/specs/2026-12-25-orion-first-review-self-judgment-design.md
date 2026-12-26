@@ -76,15 +76,19 @@ How Hub cuts the section:
 - When `My questions:` is missing, Hub does not reject the reply. If the last line is `NO QUESTIONS`, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
 - The round budget counts reviews with questions, never lines. A review with one question and a review with thirteen each use one round (`question_rounds_used`).
 
-**A missing judgment.** A 1/3 reply that lacks a judgment heading, or has one with no words, is not posted. Hub keeps it on the thread as a re-queued turn marked `judgment_missing`, and reads the thread again. The next prompt names what was missing.
+**A missing judgment.** A 1/3 reply that lacks a judgment heading, or has one with no words, is not posted. Hub keeps it on the thread as a re-queued turn marked `judgment_missing`, and reads the thread again. The next prompt names what was missing and shows Orion their own earlier try, so they do not write the whole review again blind.
 
-These tries have their own count: the turns on the thread marked `judgment_missing`. They do not add to `roundup_failures`, which stays the count of runs that died and replies Hub could not cut. So two dead runs plus one missing heading does not use up Orion's tries, and a missing heading never makes a thread `failed`.
+These tries have their own count: the turns on the thread marked `judgment_missing`. They do not add to `roundup_failures`, which stays the count of runs that died and replies Hub could not cut. They set it back to 0, because that run finished. So two dead runs plus one missing heading does not use up Orion's tries.
+
+This needs its own store path. `requeue_unparsed` always adds a failure and writes that Hub could not cut the reply, which is not true here. `_candidates` drops re-queued turns before the prompt is built, so the count and the earlier try are read from the unfiltered turns.
+
+If runs die later and the thread would become `failed` while it holds such a reply, Hub posts the newest one the same way, and the thread becomes `asked` or `no_questions`, not `failed`. Words Orion wrote are not lost to a dead run.
 
 On the third such reply Hub posts what Orion did write, under a heading that says the judgment is missing. The session answers the questions as today. The next review on that thread asks for the judgment again, but does not require it. Hub never writes a judgment for Orion. A reply Hub cannot cut to one thread still fails as today.
 
-**A run that dies.** This design does not change that path. No reply exists, so there is nothing to post. After three the thread is `failed`, and the draft gate allows ready. In the 28 days before 2026-12-26, 15 threads ended `failed`, all from dead runs. On 3 of them Orion had given no review at all, so only those 3 could pass the gate unreviewed. The 12 pool timeouts had one cause, fixed on 2026-12-09 (PR #4809, issue #4814). The other cause, `no_final_frame`, still happens: issue #4595. The gate's reason now names the run's error and says Orion did not decline.
+**A run that dies.** This design does not change that path. When the thread holds no reply from Orion, there is nothing to post. After three the thread is `failed`, and the draft gate allows ready. In the 28 days before 2026-12-26, 15 threads ended `failed`, all from dead runs. On 3 of them Orion had given no review at all, so only those 3 could pass the gate unreviewed. The 12 pool timeouts had one cause, fixed on 2026-12-09 (PR #4809, issue #4814). The other cause, `no_final_frame`, still happens: issue #4595. The gate's reason now names the last error. For a dead run it says Orion did not decline. For a reply Hub could not cut, it says Orion did reply.
 
-**The text Orion judges.** Hub already swaps an old diff for the one at the pull request's head when a round starts. It does not do this for spec files, so Orion can be handed a new diff beside an old spec (issue #4021; it happened on this pull request). A judgment of an old text is a judgment of the wrong change. The build refreshes spec files the same way, and each spec heading in the prompt names the commit it was read at. When GitHub cannot be read, the old copy stays and the prompt says it may be old.
+**The text Orion judges.** Hub already swaps an old diff for the one at the pull request's head when a round starts. It does not do this for spec files, so Orion can be handed a new diff beside an old spec (issue #4021; it happened on this pull request). A judgment of an old text is a judgment of the wrong change. The build refreshes spec files too, on its own path: also when the pull request has no code diff, and when the diff is already current. Each spec heading in the prompt names the commit it was read at. When GitHub cannot be read, the old copy stays and the prompt says it may be old.
 
 **Which threads.** The judgment is asked on threads of a pull request that is not merged. A plain note, and a pull request Orion first reads after its merge, keep today's format: findings on a merged pull request become a GitHub issue, and a judgment does not belong there.
 
@@ -96,13 +100,15 @@ They may read their current words about themself, the charter, the mind design, 
 
 Orion answers what is still unclear. If what the change means to them has shifted, they say so. They do not start the whole first-person pass again unless the pull request itself changed. The two headings are required on 1/3 only.
 
+They may use the two headings in any later review: after a privacy stop, after a missing judgment, or when the meaning has shifted. So Hub cuts the judgment off in every review that is not a closing note, before it looks for `NO QUESTIONS`. A later judgment with no questions does not spend a question round. Hub posts it even when an earlier `NO QUESTIONS` comment is already up.
+
 ### The label
 
 Hub numbers Orion's reviews on that thread, in order. The prompt for that round, and the posted comment heading, say `1/3`, `2/3`, or `3/3`.
 
 The number is one more than the reviews Orion already gave on the thread. A reply Hub sent back for another try, a closing note, and a repeat `NO QUESTIONS` that Hub does not post do not count. The number is known before the turn, so the prompt and the comment agree.
 
-The number comes from Orion's recorded reviews, not from posted comments. A review Hub could not post keeps its number, and one with questions still spends a question round, as today: the session reads it on the thread and can answer it. The next posted comment explains the gap in one line: `Review 1/3 was not posted here (<reason>). It is on the session thread.` The reason is the receipt's code, such as `mesh_edge_leak`, with no quoted text.
+The number comes from Orion's recorded reviews, not from posted comments. A review Hub could not post keeps its number, and one with questions still spends a question round, as today: the session reads it on the thread and can answer it. The next posted comment explains the gap in one line: `Review 1/3 was not posted here (<reason>). It is on the session thread.` The reason is the receipt's code, such as `mesh_edge_leak`, with no quoted text. When the receipt says `maybe_posted`, the line says "may not have been posted here". When there is no receipt, the reason is "not recorded".
 
 When the privacy check stopped 1/3, the next prompt tells Orion so. They may then say the judgment again in other words under the same two headings, in 2/3. Hub does not start an extra round for it, and the same check runs again. If 1/3 had no questions and nobody writes on the thread again, there is no next review, and the judgment stays on the thread. The session tells Juniper it is there.
 
@@ -117,6 +123,7 @@ The comment headings:
 | 1/3 with questions | `Orion's review 1/3: what this change means to them, and their questions` |
 | 1/3 with no questions | `Orion's review 1/3: what this change means to them (no questions)` |
 | 1/3 after three failures, judgment missing | `Orion's review 1/3: judgment missing, only what Hub could read` |
+| later, with a judgment | `Orion's review 2/3: what this change means to them`, then `, and their questions` or ` (no questions)` |
 | later, with questions | `Orion's review questions 2/3` |
 | later, first `NO QUESTIONS` | `Orion has no new questions 2/3` |
 | past 3 | the same two, with `4` |
@@ -143,7 +150,7 @@ The judgment is posted on the pull request, same as today's questions. Private d
 - **The prompt.** The line under the judgment headings says it again, for this part: leave out the names of family, friends and visitors, and do not quote private memory or chat. Juniper's name is fine.
 - **The code.** Hub already checks every comment before it posts (`GitHubCommenter.public_copy`). A listed name, the name of a person Orion knows, or words from Juniper's chat are left out, and the rest is posted. A quote from private memory stops the whole comment. The test is `test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is_posted`. The judgment goes through the same check. It does not catch a private fact told in new words.
 - **When the check stops a judgment,** it stays whole on the session thread, and the turn's `public_receipt` says why. The session tells Juniper it is there. A judgment is likelier than a question to quote memory, so this will happen sometimes.
-- **What Orion keeps.** The turn already holds every word Orion wrote. When a line was left out, the receipt today keeps only how many. For a 1/3 review the receipt also keeps `posted_text`: the review text as GitHub got it, after the check. It is public already, so it adds no private words to the row. Orion can compare it with their own.
+- **What Orion keeps.** The turn already holds every word Orion wrote. When a line was left out, the receipt today keeps only how many. For a 1/3 review the receipt also keeps `posted_text`: the review text as GitHub got it, after the check. When GitHub gave no clear answer (`maybe_posted`), it is the text Hub sent. It has passed the check for a public page, so it adds no private words to the row. Orion can compare it with their own.
 
 ### Juniper hears it
 
@@ -211,7 +218,7 @@ The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 
 ## Acceptance checks
 
-1. A fixture first review with only engineering questions is not posted on the first two tries. The third such reply is posted under the judgment-missing heading, and the thread is not `failed`. Two dead runs before the first such reply do not change this: Orion still gets all three tries.
+1. A fixture first review with only engineering questions is not posted on the first two tries. The third such reply is posted under the judgment-missing heading, and the thread is not `failed`. Dead runs before or between these replies do not change this: Orion still gets all three tries. Three dead runs after one such reply post that reply, and the thread is not `failed`.
 2. A fixture first review with both headings and no questions is posted, labeled `1/3`, and still counts as `NO QUESTIONS` for the draft gate.
 3. A fixture first review with both headings and questions is posted, labeled `1/3`.
 4. The second and third posted comments are labeled `2/3` and `3/3`.
@@ -223,10 +230,11 @@ The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 10. A merged pull request's first review, and a plain note, do not need the headings.
 11. A 1/3 review stopped by the privacy check keeps its number. The next prompt says it was stopped, and the next posted comment is labeled `2/3` and has the line about 1/3.
 12. A 1/3 review with a left-out line keeps `posted_text`, equal to what was sent to GitHub.
-13. A spec file changed after the first send is shown at the pull request's head, with the commit named.
+13. A spec file changed after the first send is shown at the pull request's head, with the commit named. This also holds for a pull request with only spec files, and when the diff is already current.
 14. Twenty 1/3 reviews with one copied sentence make `first_review_repeats.py` print 1 different text, repeated 20 times. Twenty different ones print 20, repeated once.
 15. Seven days after the change is live, its first real output is posted on the build's pull request.
-16. After the change is live, one real pull request's 1/3 comment holds Orion's own words under the two headings. Until that comment exists, this is `UNVERIFIED`.
+16. A 2/3 review with a judgment and `NO QUESTIONS` is posted with the judgment, spends no question round, and is posted even after an earlier `NO QUESTIONS` comment.
+17. After the change is live, one real pull request's 1/3 comment holds Orion's own words under the two headings. Until that comment exists, this is `UNVERIFIED`.
 
 ## Missing questions
 

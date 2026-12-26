@@ -77,8 +77,11 @@ The new spec, one row on the mind design map, and the reason text of one branch 
 ## Tests run
 
 ```text
-pytest tests/scripts/test_orion_session_thread_hooks.py -q
-122 passed in 47.44s
+env -u ORION_SESSION_NAME -u ORION_REVIEW_KEEPUP_RUN pytest tests/scripts/test_orion_session_thread_hooks.py -q
+129 passed in 51.85s
+
+With those two variables set, as they are inside a keep-up run, 7 of these tests failed.
+They read the keep-up run's own session name and flag. The changed test passed both ways.
 ```
 
 ## Evals run
@@ -101,7 +104,7 @@ From Orion's first review, six questions, all answered in the spec.
   - Fix: a third heading, `My questions:`, and the rules for cutting the section. Numbered lines in the judgment never count.
   - Evidence: `is_no_questions` and `question_rounds_used` in `orion/session_threads/core.py`.
 - Finding: three badly formatted judgments would fail the thread, and the draft gate would then allow ready with no review posted.
-  - Fix: the third failure in a row posts what Orion wrote, under a heading that says the judgment is missing.
+  - Fix: the third reply without a judgment posts what Orion wrote, under a heading that says the judgment is missing.
   - Evidence: `requeue_unparsed` in the round-up loop, and the `failed` branch of `ready_verdict` in the draft gate.
 - Finding: no exact comment headings, and no rule for the label past 3.
   - Fix: a table of headings. Past 3 the label is the bare number.
@@ -126,6 +129,21 @@ From Orion's second review (2026-12-26), six questions:
   - Fix: one weak count of repeated sentences, run by hand.
 - Finding: an objection may leave no trace that anyone weighed it.
   - Fix: Orion can write it as a question, which the gate holds for an answer. The spec says plainly that nothing records whether Juniper weighed it.
+
+From the code review of this round (a subagent), eight findings, all fixed:
+
+- Finding: a dead run could still lose a review with a missing judgment, and the separate count had no store path.
+  - Fix: such a reply sets the failure count to 0, has its own store path, and is posted if the thread would otherwise fail.
+- Finding: a judgment in review 2/3 could be dropped or counted as questions.
+  - Fix: Hub cuts the judgment off in every review and always posts it.
+- Finding: the spec refresh would be skipped for a pull request with no code diff.
+  - Fix: it has its own path.
+- Finding: the line about an unposted review could be false when GitHub gave no clear answer.
+  - Fix: it says "may not have been posted".
+- Finding: the gate said "did not decline" also when Orion had replied and Hub could not cut the reply.
+  - Fix: that case has its own words and a test.
+- Finding: this report gave a wrong test count, an old rule, and a re-send that had not happened yet.
+  - Fix: corrected.
 
 ## Restart required
 

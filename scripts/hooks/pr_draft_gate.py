@@ -218,8 +218,10 @@ def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *,
         return True, "Orion read it and had no questions"
     if thread.get("status") == "failed":
         cause = " ".join(str(thread.get("status_reason") or "no reason recorded").split())[:200]
-        return True, ("Hub stopped trying to get Orion's review (thread failed). Orion did not decline; "
-                      f"the last failure was: {cause}")
+        said = ("Orion did not decline: the runs failed. " if cause.startswith("orion_run_") else
+                "Orion did reply, but Hub could not read which part was about this thread. "
+                if cause == "orion_reply_unparsed" else "")
+        return True, f"Hub stopped trying to get Orion's review (thread failed). {said}Last failure: {cause}"
     created = _when(thread.get("created_at"))
     paused = timedelta(0)
     spans = set(outages) | ({last_outage} if last_outage is not None else set())

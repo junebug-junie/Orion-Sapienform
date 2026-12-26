@@ -99,14 +99,14 @@ def test_a_want_act_in_the_window_gets_a_seat_in_a_full_now():
     # other organ is busy and scored, for each reader that is not organ wants itself.
     from datetime import timedelta
 
-    from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_PER_ORGAN
     from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS, build_now
 
     reg = load_organs()
-    # Feeling is held out of every now until its shadow ends (orion-durable-runs app/main.py), so it takes no seat. With organ pursuit
-    # (2026-12-26) exactly 24 organs compete for a reader's 24 seats: the next organ that emits fails here, and needs a decision.
+    # A kind held out of every now (SHADOW_NOW_EXCLUDED_KINDS) takes no seat. build_now below runs at the cap the repo ships. An organ added
+    # past that cap fails here, and needs a decision: raise the cap, or leave one out.
     emitting = [o for o in reg.organs if set(reg.kinds_of(o)) - SHADOW_NOW_EXCLUDED_KINDS]
-    assert "wants" in emitting and NOW_MAX_ITEMS >= len(emitting)
+    assert "wants" in emitting and NOW_DEFAULT_MAX_ITEMS >= len(emitting) - 1     # a reader never sees its own organ
     rows = []
     for organ in emitting:
         if organ == "wants":

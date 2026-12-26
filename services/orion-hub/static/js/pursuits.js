@@ -55,8 +55,14 @@
     return "no choice";
   }
 
-  function badge(p) {
+  // A choice whose time has passed. Nothing in the store changes at that moment, so the card has to say it.
+  function isDue(p, now) {
+    return p.state === "waiting" && !p.active_turn_id && !!p.wake_at && new Date(p.wake_at).getTime() <= now;
+  }
+
+  function badge(p, now) {
     if (p.active_turn_id && ENDED.indexOf(p.state) < 0) return "Working on it";
+    if (isDue(p, now)) return "Due";
     return { open: "Open", waiting: "Waiting", paused: "Paused", starved: "Starved", finished: "Finished", let_go: "Let go",
              stopped: "Stopped" }[p.state] || String(p.state || "?");
   }
@@ -72,6 +78,8 @@
       " on " + when(p.ended_at) + ": “" + fold(p.stopped_why) + "”";
     const held = p.active_turn_id ? "A turn has been working on it for " + age(p.active_since, now) + ". " : "";
     if (p.state === "waiting") return held + "Orion chose to " + choice(p.next_kind, p.wake_at, p.wait_ref) + ", because “" + fold(p.next_because) + "”." +
+      (p.active_turn_id ? "" : " Waiting for " + since + (isDue(p, now) ? ", due since " + when(p.wake_at) : p.wake_at ? ", not due yet" : "") + ".") +
+      (startsAlone || p.active_turn_id || p.next_kind !== "wait" ? "" : " Nothing checks yet whether that has come.") +
       (startsAlone ? "" : " Turns do not start by themselves yet, so this waits until a later turn picks it up.");
     return held + "Orion has not said yet what is next.";
   }
@@ -215,7 +223,7 @@
     card.setAttribute("data-pursuit-state", String(p.state || ""));
     const head = el(doc, "div", "flex items-start justify-between gap-2");
     head.appendChild(quote(doc, "", p.words, "min-w-0 break-words text-sm font-semibold text-gray-100"));
-    head.appendChild(el(doc, "span", "shrink-0 text-[11px] " + (over ? "text-gray-400" : p.state === "starved" ? "text-amber-300" : p.state === "paused" ? "text-gray-300" : "text-emerald-300"), badge(p)));
+    head.appendChild(el(doc, "span", "shrink-0 text-[11px] " + (over ? "text-gray-400" : p.state === "starved" || isDue(p, ctx.now) ? "text-amber-300" : p.state === "paused" ? "text-gray-300" : "text-emerald-300"), badge(p, ctx.now)));
     card.appendChild(head);
     card.appendChild(quote(doc, "Because", p.why, "text-[11px] text-gray-400"));
     const state = el(doc, "div", "text-[11px] text-sky-300 break-words", stateLine(p, ctx.startsAlone, ctx.now));

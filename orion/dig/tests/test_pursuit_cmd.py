@@ -202,6 +202,19 @@ def test_the_list_says_open_then_paused_and_starved_with_ages():
     assert f"  > words of {PID} # heading" in lines
 
 
+@pytest.mark.parametrize("over,said", [
+    ({"next_kind": "now", "wake_at": "2026-12-23T12:00:00Z"}, "go on now. Waiting for 3 days, due since 2026-12-23 12:00 UTC"),
+    ({"next_kind": "at", "wake_at": "2026-12-26T11:00:00Z"}, "come back at 2026-12-26 11:00 UTC. Waiting for 3 days, due since 2026-12-26 11:00 UTC"),
+    ({"next_kind": "at", "wake_at": "2026-12-27T11:00:00Z"}, "come back at 2026-12-27 11:00 UTC. Waiting for 3 days, not due yet"),
+    ({"next_kind": "wait", "wait_ref": "juniper_chat"}, "Waiting for 3 days. Nothing checks yet whether that has come"),
+    ({"next_kind": "now", "wake_at": "2026-12-23T12:00:00Z", "active_turn_id": "t2"}, "a turn is on it now"),
+])
+def test_a_choice_whose_time_has_passed_says_so(over, said):
+    _, lines, _ = run([], Hub({"live": [row(PID, "waiting", **over)], "resting": [], "ended": [], "turns_start_by_themselves": False, "marked": []}))
+    line = next(x for x in lines if x.startswith(PID))
+    assert line.endswith(said) and ("due since" in line) is ("due since" in said)
+
+
 @pytest.mark.parametrize("start,said", [(False, "0 paused, none can starve while turns do not start by themselves."), (True, "0 paused, 0 starved.")])
 def test_a_zero_is_only_said_of_starving_when_something_could_starve(start, said):
     _, lines, _ = run([], Hub({"live": [], "resting": [], "ended": [], "turns_start_by_themselves": start, "marked": []}))

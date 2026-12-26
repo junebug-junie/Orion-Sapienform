@@ -38,6 +38,7 @@ async def choose(config, attempt):
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route='metacog_background', options={'max_tokens': 256, 'purpose': 'retro_goal',
                 'skip_spark_candidate_publish': True,
+                'structured_output_method': 'json_object_only',
                 'chat_template_kwargs': {'enable_thinking': False}})
         envelope = BaseEnvelope(kind='llm.chat.request',
             source=ServiceRef(name='orion-hub-retro', version='1', node=config.NODE_NAME),

@@ -299,7 +299,10 @@ def salience_of(mag: Optional[float], at: datetime, history: Iterable[tuple[date
 
 # --------------------------------------------------------------------------- labels
 
-_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+# The same words as sources.WANT_ACTION_WORDS (tests/test_orion_want_source.py checks it).
+_WANT_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting", "held": "I am holding a want",
+               "rested": "I put a want back", "waiting": "I made a plan for a want", "met": "A want of mine came true",
+               "trying": "I am trying for a want", "still_open": "I tried, and this want is still open"}
 
 _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     # Never the experiment arm (#3458): the three-arm curiosity test (#3183) and the dream/control hypothesis

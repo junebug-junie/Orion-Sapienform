@@ -30,7 +30,8 @@ from orion.schemas.temporal_self import (
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
-from orion.prime.hunger import SENTINEL_COUNTS_SQL
+from orion.prime.hunger import (HUNGER_COUNTS_SQL, HUNGER_HELD_OUTPUT_USED, HUNGER_OUTCOME, HUNGER_OWN_THOUGHT, HUNGER_USED_SQL,
+                                SENTINEL_COUNTS_SQL)
 from orion.temporal_self.now import stored_payload_surprise
 from orion.temporal_self.sentinel_guard import FINDING_KIND, refusal
 from orion.vision.room_visit import OPEN_VISITS_SQL, current_visits, label_open_company
@@ -98,6 +99,9 @@ _REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FRO
 # 10-minute wait. Only a fuller copy replaces a shorter one, so "(1 not saved)" is taken back and nothing is lost.
 _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sitting'"
             " AND (EXCLUDED.payload_json->>'not_saved')::int < (temporal_self_event.payload_json->>'not_saved')::int))")
+# The third kind: Juniper took back a name correction. Only that way round: a stored withdrawal never turns into a correction again.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'name_correction'"
+            " AND EXCLUDED.payload_json->>'withdrawn_at' IS NOT NULL AND temporal_self_event.payload_json->>'withdrawn_at' IS NULL))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
@@ -121,7 +125,7 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
-  related_refs = CASE WHEN temporal_self_event.source_kind = 'choice_sitting' AND {_W} THEN EXCLUDED.related_refs
+  related_refs = CASE WHEN temporal_self_event.source_kind IN ('choice_sitting', 'name_correction') AND {_W} THEN EXCLUDED.related_refs
     ELSE temporal_self_event.related_refs END,
   payload_json = CASE WHEN {_W} THEN {_P}
     WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
@@ -134,7 +138,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# Two exceptions. choice_sitting: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Three exceptions. choice_sitting and name_correction: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:
@@ -530,29 +534,14 @@ WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 # (orion.prime.hunger.pick_surprises); %(scan)s only bounds the read. skipped: rows in the window that carry surprise
 # but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
 # coalesce: a row with no surprise_kind key must read FALSE, not NULL, or NOT (...) drops it from the skipped count.
-_HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
-                   " OR coalesce(e.payload_json->>'surprise_kind', '') = 'surprisal')")
-# orion.prime.hunger.is_own_thought_act: Prime's own thought act (action_outcome act:infer by prime) never wakes it.
-_HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
-                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
-                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
-# orion.prime.hunger.is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
-# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
-_HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
-                            " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
-                            " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
-                            " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+# The rule itself is orion.prime.hunger HUNGER_COUNTS_SQL and HUNGER_USED_SQL: app/relief_store.py reads the same text.
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
-  AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  AND NOT {_HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}
-  -- Code-expanded cites do not count as attending to this surprise (headline + Prime hunger refuse all
-  -- CODE_CITE_MARKS, #4186): a stance arc cite ('...|arc:<id>', #4097) and a reverie seed cite ('...|seed:<ref>',
-  -- #4090). output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
-  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
-                  AND {sql_model_cite("u.citing_ref")})
+  AND e.source_kind <> ALL(%(own)s) AND {HUNGER_COUNTS_SQL}
+  -- output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
+  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id AND {HUNGER_USED_SQL})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(scan)s
 """
@@ -560,13 +549,13 @@ LIMIT %(scan)s
 # and the row's independent true; relief_store SURPRISE_SQL holds the same condition. sentinel: the ones held back.
 # Skip counts for the log line (Orion's review of #4086, question 6): rows that carry surprise but are not outcome
 # surprisals, and Prime's own thought act's outcome surprisals (after the act-surprise switch they are 'surprisal'
-# rows dropped by NOT _HUNGER_OWN_THOUGHT; before it they are KL rows inside the first count).
+# rows dropped by NOT HUNGER_OWN_THOUGHT; before it they are KL rows inside the first count).
 HUNGER_SKIPPED_SQL = f"""
-SELECT count(*) FILTER (WHERE NOT {_HUNGER_OUTCOME}) AS not_surprisal,
-  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought,
-  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT} AND {_HUNGER_HELD_OUTPUT_USED})
+SELECT count(*) FILTER (WHERE NOT {HUNGER_OUTCOME}) AS not_surprisal,
+  count(*) FILTER (WHERE {HUNGER_OUTCOME} AND {HUNGER_OWN_THOUGHT}) AS own_thought,
+  count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND {HUNGER_HELD_OUTPUT_USED})
     AS output_used,
-  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {SENTINEL_COUNTS_SQL}) AS sentinel
+  count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {SENTINEL_COUNTS_SQL}) AS sentinel
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats IS NOT NULL
   AND e.source_kind <> ALL(%(own)s)

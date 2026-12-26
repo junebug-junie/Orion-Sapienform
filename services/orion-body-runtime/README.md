@@ -34,7 +34,7 @@ Spec: `docs/superpowers/specs/2026-12-08-body-car-phase3-perception-spec.md` §3
   - `device_down`: Retina did not answer, the ring is empty or stale, or the thread crashed.
   - `late_pair` / `uncalibrated` / `witnessed`: what Retina answered. `motion_observed` is set only with `witnessed`; every other reason keeps it null, never false.
   - `applied_at` is the time telemetry first showed the command applied. Without it (a `timeout`), the send time is used; `witness.anchor` says which.
-- **Network.** Both containers join the `orion-body-net` bridge network, created by this compose file. Deploy this service first; then `orion-body-retina` can join. No port is published.
+- **Network.** Both containers join the `orion-body-net` bridge network, created by this compose file. Deploy this service first; then `orion-body-retina` can join. This service publishes no port. Retina publishes its HTTP on the Pi's Tailscale address (port 8733) for the roam planner and the Hub panel; the runtime itself keeps using `orion-body-net`.
 - Until `ORION_BODY_WITNESS_MIN_STRENGTH` is set from the labeled attended pairs (issue #4744), every witnessed drive reads `uncalibrated` with `motion_observed` null.
 
 ## Orion sessions (Phase 6)
@@ -81,7 +81,7 @@ A completed move that nobody witnessed (`motion_observed` null) never ends the l
 
 A refusal at steps 1 to 3 is a `rejected` outcome with reason `admission:<word>`. It spends no move, opens no act and sends nothing to the Uno. `too_soon` and `rc_proof_stale` carry `retry_after_s`. A gate refusal keeps the `gate:` prefix and also spends nothing. An admitted move logs `motion admitted action_id=orion-...`, spends one move, and its first outcome row carries both traverse acts (`traverse_acts`, built by `orion/grammar/body_act_build.py`); orion-sql-writer opens them with that row. Every outcome row of an Orion action carries `source=orion`, `who=orion`, `why` and `orion_session_id`.
 
-**Speeds.** Only from the one shared table (`orion/embodiment/body_motion_table.py`, wrapped by `app/motion_table.py`): `low` is 40, `medium` is 60, `ttl_ms` is the request's `duration_ms` (200 to 1000). No request field, model or env key supplies a speed.
+**Speeds.** Only from the one shared table (`orion/embodiment/body_motion_table.py`, wrapped by `app/motion_table.py`): `low` is 110, `medium` is 150 (raised from 40 and 60 on 2026-12-25: the old values did not visibly move the car; the new ones are UNVERIFIED on the car), `ttl_ms` is the request's `duration_ms` (200 to 1000). No request field, model or env key supplies a speed. On a v2.0 Uno (cap 120) `medium` is refused, not cut.
 
 **RC demonstrations.** Inside an armed session, each RC drive is stored as one outcome row: `action_id rc-<lease_id>-<n>`, `source=rc`, `status=completed`, `reason=rc_demonstration`, `demo_kind` `arm_proof` (the proof wiggle) or `drive`, and `applied_trace` (`[t_ms, left, right]` per `mode=rc` line, then the rest sample). The trace is cut at 30 s or 599 samples and the row then says `trace_truncated`. State shows `RC_TEACH` while one is recorded. A demonstration never spends a move and opens no act. A label set with `--label` goes to the next drive or nudge only, as `human_label` with `label_by`; the arm-proof row never takes it. Link loss mid-drive gives `failed` / `serial_disconnect` with the partial trace. A nudge inside a session also carries `orion_session_id`.
 
@@ -97,15 +97,88 @@ A refusal at steps 1 to 3 is a `rejected` outcome with reason `admission:<word>`
 
 Roll back: do not arm (instant), or set `ORION_BODY_ORION_COMMAND_ENABLED=0` and restart the daemon.
 
+## Free roam (2026-12-25)
+
+Spec: `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. Code: `app/roam.py`, wired into `app/runtime.py`. Shapes: `orion/schemas/physical_body_roam.py`.
+
+Orion drives the car by themselves, from the camera, while a **roam window** is open. Juniper opens the window from the Hub panel or at the Pi. Nobody has to stand at the car. RC still wins in the firmware, and that is the safety layer (the waiver is in `docs/hardware/orion-body-wiring.md` section 5).
+
+**The window.** `open_window` mints a lease `window:<who>:<uuid>`. It is live at once, with no RC proof. It has a length (1 to 240 minutes; the Pi CLI's default is 30) and a speed ceiling (default 200, or the firmware cap when that is lower; never above the cap). It does not idle out. One window or one armed session at a time. An armed `session:` lease keeps every Phase 6 rule and refuses a roam (`session_lease_no_roam`). Inside a window:
+
+- Orion's single moves (`body.traverse`) need no fresh RC line and wait 1 s between moves, not 3. `medium` is allowed without the witness calibration; the limit is the window's speed ceiling.
+- RC drives are still recorded as demonstrations. RC, a failed move or a link fault do not close the window. Only `close_window`, its end time, a lost link, a Uno reset or e-stop do.
+
+**A roam.** A `start` on `orion:physical_body:roam:request` names the window's `lease_id`, an intent and a reason. The loop then runs about four times a second:
+
+1. Read Retina's `/nav` answer (polled on its own thread while a window is open): nine free-floor numbers and the view shift.
+2. `reflex(state, seen, paces)` decides the two motor speeds. It is a pure function. Open floor: drive at the pace speed. Less floor ahead: slower, and turn toward the freest side (a turn only slows the inner wheel). Floor ahead under 0.25: no forward motion, turn in place until it is over 0.40. No frame newer than 0.5 s, or `floor_seen` false: stop and hold. Motors on and the view still for 1.5 s: stuck, so back up 0.6 s and spin 0.6 s.
+3. Send one `m` line with a 600 ms TTL and a new `seq`. The next line replaces it in the firmware with no stop between. If the loop hangs, the TTL stops the car.
+
+A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`hold`, `slow`, `cruise`, `fast`) and how long it holds. The newest steer wins; an expired one is dropped. One asked for more than 3 s before it arrives is refused (`request_stale`) and leaves the steer in force alone, so the Pi and athena clocks must agree to within that. A steer never carries a speed, and the reflex still stops for a wall.
+
+**Paces.** `slow` 110, `cruise` 150, `fast` 200 (`ROAM_PACE_SPEEDS` in the shared table), each cut to the window ceiling. **Learning:** when a pace speed shows no view shift for 1 s on open floor, the Pi raises that pace's floor by 15 for the rest of that roam, at most two steps above its stored value in one roam and never above the ceiling. Past that, stillness is stuck, not too slow. The raised floor is stored in SQLite (`meta` rows `roam_floor:<pace>`) only after the camera saw the car move at it for four ticks running, so the next roam starts from it. A car held off the floor, or pinned against a thing, shows no shift at any speed: its floors rise for that roam, the roam ends `stuck`, and nothing is stored. `roam forget` clears what is stored. Each raise is a `learned` event on the segment.
+
+**How a roam ends.** Always with a `stop` line, a last segment and a status with `phase=ended`. It never resumes by itself.
+
+| reason | when |
+|---|---|
+| `rc_takeover` | a `mode=rc` telemetry line (the sticks) |
+| `stopped_by_juniper` / `stopped_by_orion` | a stop from the panel or the Pi / from Orion |
+| `window_closed` / `window_expired` | the window was closed / ran out |
+| `time_up` | the roam's own `max_seconds` (default 600) |
+| `stuck` | three escapes inside 60 s. Turning in place for 4 s with no rise in the free floor ahead counts as one |
+| `camera_blind` | no usable frame for 5 s, or motors on with no measured view shift for 3 s (the stuck rule cannot see then) |
+| `bus_lost` | nothing reached the bus for 10 s, or a request listener was off the bus for 3 s (a STOP could not arrive). A listener that hears nothing from Redis for 6 s, not even an answer to its ping every 2 s, counts as off |
+| `link_lost` / `uno_session_changed` / `estop` | the serial link, a Uno reset, the e-stop |
+| `fault` | a Uno fault bit, a refused or unanswered motor line, a loop error |
+| `runtime_restart` | the daemon is stopping, or it died in the middle of the roam and the next start closed it (below) |
+
+**Her hand holds.** No E_STOP is fitted, so the remote and STOP are the stops Juniper has. After a roam ends `rc_takeover` or `stopped_by_juniper` (and after any STOP from the panel), a roam start by Orion is refused `held_after_<reason>`. A roam start of hers, or a new window, clears it. Orion's single moves in the window are held the same way (`admission:held_after_<reason>`); a jog of hers clears it too. A stop also cancels a start, jog or open_window that was still waiting for the loop when it arrived (`stop_arrived_first`). A stop or close_window the Pi cannot read as a valid request (a field from a newer Hub) still stops the car. Her roam stop ends the running roam whichever roam id it names.
+
+**Juniper decides.** The hold after STOP or a remote takeover goes beyond the spec text. The spec says only that the sticks and STOP end the roam, and that "a roam Orion stopped is not restarted for them". The hold was added in code review because no E_STOP is fitted: without it Orion could drive again 3 s after she let go of the stick. If she wants Orion free to start again by themself, remove `Lease.orion_hold` (`app/session.py`) and its three readers.
+
+**A roam cut by a crash.** While a roam runs, the store keeps one small record of it (`meta` row `open_roam`), written at the start and with each segment, never more often. The last segment clears it in the same transaction. When the daemon starts and the record is still there, it queues one closing segment: `roam_ended_reason=runtime_restart`, an empty trace, `driven_share` 0, `started_at` = `ended_at` = the last stored moment, and one event `end_not_observed`. So up to 30 s of driving before the crash is not in the record, and the segment says the end was not seen. This holds when the process dies. A power cut is weaker: the store does not force each write to the SD card (`synchronous=NORMAL`), so the last writes can be lost, and then the ending can be missing or say `runtime_restart` for a roam that had just ended.
+
+**What is stored.** One `PhysicalBodyRoamSegmentV1` per 30 s of roam (and one at the end), through the same outbox and durable ack as outcomes (event id `pbr-<segment_id>`). It holds a trace of about four samples a second (`[t_ms, left, right, ahead_pct, shift_x10, phase]`; -1 means no fresh frame or shift not measured), the events and the steer decision ids. `PhysicalBodyRoamStatusV1` goes out about once a second while a window is open, and at once on a phase change. Status lines are never stored and never enter the outbox. `left` / `right` on it are what the motors were last told: the roam's speeds, or those of a jog or single move while it is in flight.
+
+**Operator ops** (`orion:physical_body:operator_request`, answered on `orion:physical_body:operator_reply`): `open_window`, `close_window` (ends the window; with no window it ends the session armed at the car, live or waiting for its stick proof, as `ended_by_operator`, motors stopped first; with neither it answers `no_window`), `stop` (always writes a stop line; never dropped from the inbox; the panel repeats it under one `request_id` until it is answered, and each copy only adds a stop line and a reply), `jog` (one move at any speed up to the window's speed ceiling, 100 ms to 5 s; it ends with the window, stored as an `attended_operator` outcome with `via:roam_window`; long jogs re-send the line, with no stop between), `label` (re-sends the stored terminal outcome with her label; `labelled_at` is when she asked, so the later of two labels can be told apart), `talk` (records the mic for N seconds and sends the clip to Hub like `app.cli talk`; needs `ORION_BODY_TALK_ENABLED`; the reply means the clip was sent, not that Orion answered).
+
+**At the Pi** (inside the container, e.g. `docker exec orion-orion-body-runtime python -m app.cli roam-status`):
+
+```bash
+python -m app.cli window open --minutes 60 --ceiling 200
+python -m app.cli roam start --intent "look around the room" --why "first roam" --seconds 300
+python -m app.cli roam-status
+python -m app.cli roam stop
+python -m app.cli window close
+python -m app.cli roam forget      # clear the learned pace floors (--pace slow: only that one)
+```
+
+| env key | default | meaning |
+|---|---|---|
+| `ORION_BODY_ROAM_ENABLED` | `1` | `0` refuses `open_window`, every roam start and every jog (`roam_disabled`). Phase 6 sessions are not touched. |
+
+**Deploy order on Hermes.** Nothing here was run on the Pi; all of it is UNVERIFIED there.
+
+1. sql-writer and the migration on athena first (PR B), so segments have a table and get acked.
+2. `orion-body-runtime` on Hermes (it creates `orion-body-net`). This stops the daemon for the length of a rebuild; an armed session ends `runtime_restart`.
+3. `orion-body-retina` on Hermes (`/nav`, `/frame.jpg`, port 8733 on Tailscale). The camera is closed while it rebuilds.
+4. Flash firmware v2.1 (`firmware/orion-body-uno/README.md`). Stop the daemon first: it owns the port. Until this is done the car is capped at 120 and `open_window` with a ceiling above 120 is refused.
+5. Check: `roam-status` shows `speed_cap: 255`, `roam_enabled: true`, and `nav.free` with nine numbers. Open a window, start a roam with the wheels off the ground first.
+
+**Roll back.** Close the window (instant). Or set `ORION_BODY_ROAM_ENABLED=0` and restart the daemon. Firmware v2.1 can stay: the old runtime never asks for more than 120.
+
 ## Firmware
 
-`firmware/orion-body-uno/orion_body_uno_v2/` (protocol v2). Reflash after merging: the daemon refuses motion on v1.x.
+`firmware/orion-body-uno/orion_body_uno_v2/` (protocol v2). The daemon refuses motion on v1.x.
+
+The build decides the speed cap. v2.0 clamps at 120, v2.1 at 255. The daemon reads the build from the Uno's hello reply (`fw=`) and never sends a v2.0 Uno a speed above 120: the request is refused (`gate:range`, `admission:above_speed_ceiling`, or `ceiling_above_firmware_cap` on a window). So the new runtime is safe on the old firmware, only slow. Flash v2.1 to get the roam speeds: `firmware/orion-body-uno/README.md`. `status` and `roam-status` print `speed_cap`.
 
 ## Attended nudge (operator present, wheels clear)
 
 ```bash
 cd services/orion-body-runtime
-./attended_nudge.sh --left 40 --right 40 --ttl-ms 200 --i-am-present
+./attended_nudge.sh --left 110 --right 110 --ttl-ms 200 --i-am-present
 ```
 
 This runs `docker exec … app.cli nudge`. It talks to the daemon over `/run/orion-body/control.sock`, so the daemon keeps the port. The nudge prints the terminal outcome as JSON and appends one line to `/data/body_drive_log.jsonl`. On the bus the drive shows as `HUB_MANUAL` / `hub_lease` with lease id `attended:<who>:<correlation_id>`. That is the human manual lease until the Hub lease ships. Attended only until the E_STOP latch is fitted (issue #4449).
@@ -137,6 +210,8 @@ Audio devices are card NUMBERS (`ORION_BODY_AUDIO_CARD` play, `ORION_BODY_AUDIO_
 orion-hub subscribes to both channels and serves `GET /api/physical-body/state`. That route applies the freshness rule in `orion/embodiment/physical_body_freshness.py`: `never_published` / `live` (≤12 s) / `stale` (≤60 s) / `unreachable`. Old values are kept and never zeroed.
 
 ## Tests
+
+Free roam: `tests/test_roam_reflex.py` (the pure reflex) and `tests/test_roam.py` (window, loop, every end reason, steer, segments, learning, jog, label, talk, CLI), on the same firmware-core rig.
 
 ```bash
 cd services/orion-body-runtime && PYTHONPATH=. pytest tests -q

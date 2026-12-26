@@ -102,7 +102,7 @@ channels:
   - name: "orion:cortex:request"
     kind: "request"
     schema_id: "CortexClientRequest"
-    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream"]
+    producer_services: ["orion-hub", "orion-cortex-gateway", "orion-actions", "orion-memory-consolidation", "orion-cortex-exec", "orion-durable-runs", "orion-dream", "orion-vision-council"]
     consumer_services: ["orion-cortex-orch"]
     single_consumer: true
     stability: "experimental"
@@ -120,7 +120,7 @@ channels:
     kind: "result"
     schema_id: "CortexClientResult"
     producer_services: ["orion-cortex-orch"]
-    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream"]
+    consumer_services: ["orion-hub", "orion-cortex-gateway", "orion-durable-runs", "orion-dream", "orion-vision-council"]
     stability: "experimental"
     since: "2026-01-08"
 
@@ -194,7 +194,8 @@ channels:
   - name: "orion:cortex:exec:request:background"
     kind: "request"
     schema_id: "CortexExecRequestPayload"
-    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here.
+    # orion-mind (issue #5158): a thought of Prime asks for skills.exploration.commission_look.v1 here, and for
+    # skills.exploration.commission_work.v1 (issue #5159, step 7b; off by default).
     producer_services: ["orion-cortex-orch", "orion-actions", "orion-harness-governor", "orion-hardware-watch", "orion-mind"]
     consumer_services: ["orion-cortex-exec"]
     single_consumer: true
@@ -4064,6 +4065,70 @@ channels:
     since: "2026-12-08"
     description: "Durable ack from orion-sql-writer to the Hermes outbox (body car Phase 4 §4.2). Published after the Postgres commit of an embodied_action / embodied_body_event row, and again on conflict, so a republished row always earns a fresh ack. event_ids are outbox ids (pbs-<hex> for state, pbo-<action_id>-<status> for outcomes); rejected maps an id to its dead-letter reason, and a rejected id is acked too so the Pi stops retrying."
 
+  # --- Free roam (spec 2026-12-25-body-car-free-roam-and-operator-panel-spec.md). New channels only:
+  # the state and outcome shapes above are untouched, so no reader has to be rebuilt first. ---
+  - name: "orion:physical_body:operator_request"
+    kind: "event"
+    schema_id: "PhysicalBodyOperatorRequestV1"
+    message_kind: "physical_body.operator_request.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One thing Juniper asks the car for from the Hub embodiment panel: open or close a roam window, stop now, one jog by her hand (the only message that names raw speeds), a label for a past move, or a car-mic talk clip. Hub publishes it only from a route her own browser can call. The answer is a PhysicalBodyOperatorReplyV1 with the same request_id. Pub/sub: a request sent while the runtime is down is lost and the panel shows no answer. Only stop is sent again: every 0.5 s with the same request_id until the car answers or 10 s pass."
+
+  - name: "orion:physical_body:operator_reply"
+    kind: "event"
+    schema_id: "PhysicalBodyOperatorReplyV1"
+    message_kind: "physical_body.operator_reply.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "The Pi's answer to one operator request: ok, or a refusal with a reason word. open_window answers with the lease id, jog with the action id of the move."
+
+  - name: "orion:physical_body:roam:request"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamRequestV1"
+    message_kind: "physical_body.roam_request.v1"
+    producer_services: ["orion-cortex-exec", "orion-hub", "orion-body-roam"]
+    consumer_services: ["orion-body-runtime"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "Start, stop, re-aim or steer a roam. start / stop / set_intent are chosen acts: Orion's come from the cortex verb skills.body.roam.v1, Juniper's from the Hub panel. steer is the planner's advice (a bias from -1 to 1, a pace word and a short life) and is not an act. No speed travels here: the Pi turns pace words into speeds under the window's ceiling. The answer is the next PhysicalBodyRoamStatusV1 carrying the same request_id."
+
+  - name: "orion:physical_body:roam:status"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamStatusV1"
+    message_kind: "physical_body.roam_status.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-hub", "orion-body-roam", "orion-cortex-exec"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "What the roam is doing now: window lease, phase (cruising, avoiding, escaping, holding), what the motors were told, the free floor per camera sector, the camera shift that says whether the car is moving, the steer in force. About once a second while a window is open, and at once on a change. Not stored. Also the answer to a roam request (request_id, accepted, refuse_reason)."
+
+  - name: "orion:physical_body:roam:segment"
+    kind: "event"
+    schema_id: "PhysicalBodyRoamSegmentV1"
+    message_kind: "physical_body.roam_segment.v1"
+    producer_services: ["orion-body-runtime"]
+    consumer_services: ["orion-sql-writer", "orion-body-roam"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One stretch of roaming, at most about 30 s: the motor trace, what the camera reflex saw, stuck and escape events, and on the last one why the roam ended. From the Pi outbox; orion-sql-writer stores it in embodied_roam_segment and acks on orion:physical_body:stored with event id pbr-<segment_id>. This is the record of the drive and the training row."
+
+  - name: "orion:body_roam:decision"
+    kind: "event"
+    schema_id: "BodyRoamDecisionV1"
+    message_kind: "body_roam.decision.v1"
+    producer_services: ["orion-body-roam"]
+    consumer_services: ["orion-sql-writer", "orion-hub"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One look-and-choose step of the roam planner: the frame it looked at, the caption, the remembered place, the options it put to Kev, what Kev chose, and the steer that went to the Pi. A step with no model answer is stored too (chosen_by reflex_only, with the reason), and sends no steer. Stored in body_roam_decision."
+
   # --- Self-study semantic enrichment (dev-tooling-adjacent, not yet a live
   # consumer-facing cognition capability) ---
   # General reading: Pub/Sub RPC receipt follows Postgres commit.
@@ -4540,8 +4605,29 @@ channels:
     since: "2026-12-18"
     description: "One choosing turn's record: what was shown, the order, the pick or nothing, and whether the turn changed a row. sql-writer inserts orion_project_choice."
 
+  # Living memory, build 1 (docs/superpowers/specs/2026-12-24-living-memory-design.md).
+  - name: "orion:memory:use_reading"
+    kind: "event"
+    schema_id: "MemoryUseReadingV1"
+    message_kind: "memory.use_reading.v1"
+    producer_services: ["orion-durable-runs"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "One finished chat reply, read once by a local model: which of the memories recall offered it did it use, with the reply's own words, and which decoys (memories recall did not show) were wrongly claimed. sql-writer checks it against the stored recall list and the stored reply, then writes memory_use_reading and memory_mark."
+
+  - name: "orion:dig:memory_hold"
+    kind: "event"
+    schema_id: "MemoryHoldV1"
+    message_kind: "memory.hold.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-25"
+    description: "Orion keeps one memory from fading, or lets it go again, in their own words (dig hold / dig letgo). sql-writer appends it to memory_hold_event (insert-only)."
+
   # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). dig want
-  # publishes one event per spoke / changed / dropped; sql-writer appends it to orion_want_event.
+  # publishes one event per spoke / changed / dropped / held / rested / waiting / trying / still_open / met; sql-writer appends it to orion_want_event.
   - name: "orion:dig:want"
     kind: "event"
     schema_id: "OrionWantEventV1"
@@ -4550,4 +4636,15 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-12-09"
-    description: "One act on one of Orion's wants, in Orion's words: spoke, changed, or dropped, with the turn it ran in. Insert-only mirror; dig wants and Hub read Postgres."
+    description: "One act on one of Orion's wants, in Orion's words: spoke, changed, dropped, held (with what it is about), rested, waiting (with what it waits for), trying (with what Orion expects), still_open or met, with the turn it ran in. Insert-only mirror; dig wants and Hub read Postgres."
+
+  # Life of a want (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md): dig want about|not-about.
+  - name: "orion:dig:want:touch"
+    kind: "event"
+    schema_id: "OrionWantTouchMarkV1"
+    message_kind: "orion.want.touch_mark.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "Orion's own word on one touch of a want they hold: it is about this want, or it is not. With want_id and record_ref it links a record nothing had linked, and orion-durable-runs makes the touch row from it. sql-writer appends orion_want_touch_mark; the newest mark of a touch counts, and a touch marked not about it never brings the want to Prime."

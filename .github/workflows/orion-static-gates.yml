@@ -93,11 +93,16 @@ jobs:
       - name: Randomized experiments and open columns are written down
         run: python -m pytest tests/test_blind_registry.py -q -p no:cacheprovider
 
+      # Issue #4641: an HTTP caller may not take a service's name. A new service can land without touching the
+      # gateway, so the list is checked on every pull request.
+      - name: Every service name is refused as an HTTP caller name
+        run: python -m pytest tests/test_caller_names_cover_services.py -q -p no:cacheprovider
+
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
       - name: Body car move verb has no caller yet
-        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py tests/test_body_roam_verb_has_one_caller.py -q -p no:cacheprovider
 
       # Issue #3944: outreach timed on the served forecast would train its own trigger. A new reader must be explained.
       - name: Reachable forecast readers are explained

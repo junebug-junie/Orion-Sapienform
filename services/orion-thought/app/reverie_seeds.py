@@ -1,4 +1,4 @@
-"""Reveries that ask: the quiet gate, the six seed builders, and the seed picker.
+"""Reveries that ask: the quiet gate, the seed builders, and the seed picker.
 
 Spec: docs/superpowers/specs/2026-11-18-reverie-questions-design.md ("The quiet gate", "Seeds").
 
@@ -14,11 +14,13 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   worker (not this pure gate): when focus-kind ``waiting_count`` is at or above ``max_waiting``, only
   focus-bound seeds pause (``backlog_waiting``); pool-bound kinds (body_change, contradiction) still
   mint. The waiting re-offer path still runs first and does not call the model.
-* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (open thread with Juniper), body change
+* **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (Juniper's last turn), body change
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
-  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
-* **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie.
+  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent, including a code-refused row. A lane refusal
+  writes no row, so it does not spend the ref.
+* **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie. The dice
+  (app/reverie_dice.py) are not in this rotation: they have one daily turn of their own, for 14 days.
 """
 
 from __future__ import annotations
@@ -27,9 +29,10 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
+from orion.reverie.questions import WORD as _WORD, is_near_duplicate
 from orion.schemas.agenda import THREAD_REF, AgendaThreadV1, PrimeAgendaV1
 from orion.schemas.reverie import (
     MAX_REVERIE_SEED_MATERIAL_CHARS,
@@ -45,6 +48,8 @@ MAX_TICK_AGE_SEC = 300.0
 # A stretch with no winner in this window starts at its edge (bounds the "rows since" read).
 STRETCH_LOOKBACK = timedelta(hours=24)
 MAX_LANE_REFUSALS = 3
+# A memory that was the "newest" half of an old-memory reverie rests this long before it is used so again.
+FAR_MEMORY_ANCHOR_REST_DAYS = 3
 
 GATE_OPEN = "open"
 
@@ -145,14 +150,15 @@ OLDEST_TICK_SQL = "SELECT min(generated_at) AS oldest_tick_at FROM substrate_att
 
 
 def kinds_by_least_recent(last_used: Mapping[str, datetime | None]) -> list[str]:
-    """Seed kinds, least recently used first. Never used comes first; ties keep REVERIE_SEED_KINDS order."""
+    """Seed kinds, least recently used first. Never used comes first; ties keep REVERIE_SEED_KINDS order.
+    The dice are not in the rotation: app/reverie_dice.py gives them one turn a day."""
     epoch = datetime.min.replace(tzinfo=timezone.utc)
 
     def key(kind: str) -> tuple[datetime, int]:
         at = last_used.get(kind)
         return (at if at is not None else epoch, REVERIE_SEED_KINDS.index(kind))
 
-    return sorted(REVERIE_SEED_KINDS, key=key)
+    return sorted((k for k in REVERIE_SEED_KINDS if k != "dice"), key=key)
 
 
 def pick_seed(
@@ -370,7 +376,7 @@ class LivedDoc:
     created_at: datetime | None
 
 
-def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str]) -> LivedDoc | None:
+def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str], skip: Collection[str] = ()) -> LivedDoc | None:
     """The newest live memory that has a vector: what Orion most recently kept is "now" for this seed.
     Orion's own first-person memories (``episode_memory``) come first; a stance or person fact (Juniper's
     words) anchors only when no episode memory has a vector. (Smoke 2026-11-24: the newest record overall
@@ -379,7 +385,7 @@ def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str]) -> LivedDo
     Spec deviation (documented): the spec's anchor is "the most salient item in the now". The now's items
     are temporal-self events, not lived memories, and have no vector in this index; embedding one would
     put a vector-host call on every reverie. The newest kept memory is the simplest honest stand-in."""
-    pool = [d for d in docs.values() if d.doc_id in with_vectors]
+    pool = [d for d in docs.values() if d.doc_id in with_vectors and d.doc_id not in skip]
     own = [d for d in pool if d.doc_id.startswith("episode_memory:")]
     pool = own or pool
     if not pool:
@@ -394,11 +400,13 @@ def far_memory_seed(
     *,
     band: tuple[int, int],
     spent_refs: set[str],
+    rested_anchors: Collection[str] = (),
 ) -> ReverieSeedV1 | None:
-    """Anchor = newest live memory; partner = from centered-cosine ranks ``band`` (inclusive, rank 1 =
-    nearest), among LIVE docs only, not spent; the oldest such memory wins (far in time, near in theme)."""
+    """Anchor = newest live memory not in ``rested_anchors`` (used as the newest one in the last
+    FAR_MEMORY_ANCHOR_REST_DAYS; before 2026-12-25 one memory anchored 10 reveries); partner = from
+    centered-cosine ranks ``band`` (inclusive, rank 1 = nearest), among LIVE docs only, not spent; the oldest such memory wins (far in time, near in theme)."""
     live_vectors = {k: v for k, v in vectors.items() if k in docs}
-    anchor = pick_anchor(docs, set(live_vectors))
+    anchor = pick_anchor(docs, set(live_vectors), rested_anchors)
     if anchor is None:
         return None
     ranked = centered_cosine_ranks(anchor.doc_id, live_vectors)
@@ -423,8 +431,9 @@ def far_memory_seed(
 
 
 # --- rehearse (Patch 2) ----------------------------------------------------------------------------
-# Open thread with Juniper in a quiet stretch (she has already been away for the idle gate). NOT arrival
-# timing: Patch 0 found hour-of-week prediction is chance. Material = open promises + last Juniper turn.
+# Juniper's last turn, in a quiet stretch (she has already been away for the idle gate). NOT arrival
+# timing: Patch 0 found hour-of-week prediction is chance. Open promises are not loaded (issue #4598,
+# Juniper 2026-12-25). Prime may take one on (orion/prime/handback.py); not every promise gets that.
 
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE  # noqa: E402 -- after stdlib imports above
 
@@ -438,48 +447,31 @@ LIMIT 1
 
 
 def rehearse_seeds(
-    promises: Iterable[Mapping[str, Any]],
     last_turn: Mapping[str, Any] | None,
     *,
     spent_refs: set[str],
 ) -> list[ReverieSeedV1]:
-    """One seed for the open thread with Juniper: open promises and/or her last turn's topic.
+    """One seed from Juniper's last turn. Open promises are not material here (issue #4598).
 
-    ``promises`` rows are already resolved (``act_id``, ``quote``) by the live reader via
-    ``fetch_promise_view`` — this builder does not join the ledger. Skips when both sides are empty
-    or every ref is spent. Quiet stretch already means she has been away; this is rehearsal for the
-    next talk, not a prediction of when she arrives.
+    Skips when there is no last turn, or its ref is spent. Quiet stretch already means she has
+    been away; this is rehearsal for the next talk, not a prediction of when she arrives.
     """
-    refs: list[str] = []
-    lines: list[str] = []
-    for p in promises:
-        act_id = str(p.get("act_id") or p.get("id") or "").strip()
-        quote = " ".join(str(p.get("quote") or "").split())
-        if not act_id or not quote:
-            continue
-        ref = f"promise:{act_id}"
-        if ref in spent_refs:
-            continue
-        refs.append(ref)
-        lines.append(f'Open promise I have not kept yet ([act:{act_id}]): "{_clip(quote, 240)}"')
     turn = last_turn or {}
     corr = str(turn.get("correlation_id") or "").strip()
     prompt = " ".join(str(turn.get("prompt") or "").split())
-    if corr and prompt:
-        ref = f"chat_turn:{corr}"
-        if ref not in spent_refs:
-            refs.append(ref)
-            when = turn.get("created_at")
-            when_s = when.isoformat() if isinstance(when, datetime) else "recently"
-            lines.append(f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}")
-    if not refs or not lines:
+    if not corr or not prompt:
         return []
+    ref = f"chat_turn:{corr}"
+    if ref in spent_refs:
+        return []
+    when = turn.get("created_at")
+    when_s = when.isoformat() if isinstance(when, datetime) else "recently"
     material = (
-        "We left a thread open. Quiet stretch: she has been away. What should I find out before we talk "
-        "again?\n" + "\n".join(lines)
+        "Juniper's last turn is below. Quiet stretch: she has been away. What should I find out "
+        "before we talk again?\n"
+        f"Juniper's last turn ({when_s}): {_clip(prompt, 400)}"
     )
-    thread_key = f"rehearse:{refs[0]}"
-    return [_seed("rehearse", material, refs[:MAX_REVERIE_SEED_REFS], thread_key)]
+    return [_seed("rehearse", material, [ref], f"rehearse:{ref}")]
 
 
 # --- body change (Patch 2) -------------------------------------------------------------------------
@@ -675,28 +667,6 @@ def agenda_thread_seeds(
 
 
 # --- spent refs and threads ------------------------------------------------------------------------
-
-_WORD = re.compile(r"[a-z0-9']+")
-# The reverie organ's own deterministic "says nothing new" matcher (chain.py is_repeat_thought, retired
-# with the chain; calibrated live 2026-10-16 on 2,963 consecutive reverie pairs: word-set Jaccard p50
-# 0.36, p90 0.53). 0.6 only catches near-restatements. No word lists.
-NEAR_DUPLICATE_JACCARD = 0.6
-# When one voice is much shorter, Jaccard against a long definition almost never hits 0.6 (a 30-word
-# cue wholly inside a 171-word definition scores ~0.18). Containment catches that restatement shape.
-NEAR_DUPLICATE_CONTAINMENT = 0.85
-
-
-def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICATE_JACCARD) -> bool:
-    a = set(_WORD.findall((text or "").lower()))
-    b = set(_WORD.findall((other or "").lower()))
-    if not a or not b:
-        return False
-    inter = len(a & b)
-    if inter / len(a | b) >= threshold:
-        return True
-    smaller = a if len(a) <= len(b) else b
-    return inter / len(smaller) >= NEAR_DUPLICATE_CONTAINMENT
-
 
 def thread_id_for(thread_key: str, recent: Mapping[str, str]) -> str | None:
     """The thread a seed continues: ``recent`` maps thread_key -> thread_id of reverie rows inside the

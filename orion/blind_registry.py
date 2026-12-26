@@ -116,6 +116,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         "Whether a winning thought was offered to Orion. The last four are empty for a held-back win.",
     ),
     Experiment(
+        "prime_picture_holdback",
+        ("services/orion-durable-runs/app/understanding_picture.py:PictureDesk.__init__",),
+        {"prime_picture_arm": ("arm",)},
+        {},
+        "Whether Prime read the standing picture in this thought or its last reading (PR #5924, built off). Orion's login has no right to the "
+        "table at all. A hint is left: a shown picture makes the prompt longer, and llm_call_usage and bus_tract show sizes.",
+    ),
+    Experiment(
         "now_shuffle",
         ("services/orion-durable-runs/app/main.py:temporal_self_now",),
         {},
@@ -238,6 +246,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
         "orion/curiosity/self_question_pool.py:pick_question",
         "orion/embodiment/resolver.py:resolve_destination",
+        "services/orion-thought/app/reverie_dice.py:deal_hand",
         "services/orion-dream/app/story.py:story_material",
         "services/orion-vision-retina/app/sources.py:MockFrameSource.read",
     ),
@@ -245,6 +254,10 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "is an experiment: move it up.": (
         "orion/reasoning/calibration_profiles.py:InMemoryCalibrationProfileStore._sampling_bucket",
         "services/orion-cortex-exec/app/endogenous_runtime.py:EndogenousRuntimeAdoptionService._sampled_in",
+    ),
+    "The order of notes on a sheet an outside reader marks. The decoys are picked by fit, not drawn. Orion is given nothing "
+    "from it.": (
+        "orion/living_memory/reading.py:make_sheet",
     ),
     "A model picks its next token, or a training set is split in two.": (
         "orion/training/chatgpt_qlora/dataset.py:_stable_bucket",

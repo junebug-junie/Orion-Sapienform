@@ -200,7 +200,7 @@ def test_build_models_list_payload_lists_every_pool_route(configured_routes: Any
     assert ids == sorted(["chat", "harness", "agent", "metacog", "metacog_background", "quick",
                           "quick_background", "agent-burst", "chat-burst", "memory_distill", "agent-deep", "deep.thinker.v1",
                           "metacog_turn", "quick_turn", "quick_embodied", "metacog_perception", "prime",
-                          "prime_starved", "prime_consent", "retro_watch", "judge", "understanding_judge", "operator", "operator_chat", "operator_agent",
+                          "prime_starved", "prime_consent", "retro_watch", "judge", "understanding_judge", "commission", "operator", "operator_chat", "operator_agent",
                           "operator_agent_gpu2", "operator_agent_deep", "operator_metacog", "operator_fast"])
     # Placement is per call, so no static served_by claim.
     assert all(entry["served_by"] is None for entry in payload["data"])
@@ -318,6 +318,23 @@ class TestAnthropicPassthroughHTTP:
         )
         assert response.status_code == 200
         assert configured_routes.calls[0]["holder"] == "http:anthropic/my-script"
+
+    @patch("app.passthrough_proxy.httpx.AsyncClient")
+    def test_caller_header_that_matches_a_bus_holder_is_refused(
+        self, mock_client_cls: MagicMock, client: TestClient, configured_routes: Any,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        response = client.post(
+            "/v1/messages",
+            headers={"anthropic-version": "2023-06-01", "X-Orion-Caller": "cortex-exec",
+                     "X-Orion-Correlation-Id": "turn-8"},
+            json={"model": "llamacpp/agent", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]},
+        )
+        assert response.status_code == 400
+        assert ("passthrough_caller_refused door=http:anthropic caller=cortex-exec route=agent corr=turn-8"
+                in caplog.text)
+        mock_client_cls.assert_not_called()
+        assert configured_routes.calls == []
 
     @pytest.mark.parametrize("content", [1, {"text": "invalid block container"}])
     def test_invalid_hook_context_never_takes_a_lease(

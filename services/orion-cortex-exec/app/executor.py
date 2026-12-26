@@ -470,6 +470,10 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name == "curiosity_compactor_digest_v1":
         return 3000, requested, "curiosity_compactor_digest_budget"
 
+    # The supervisor asks for 6000 in options, which are not read here: without this the default (512) applies.
+    if step.verb_name == "curiosity_hop_reading":
+        return 6000, requested, "curiosity_hop_reading_budget"
+
     # Orion's standing picture (orion/understanding): up to 8 claims, each with what it expects and what ends it, and up to 6
     # answers to guesses that went wrong. A reply that is cut off is lost whole.
     if step.verb_name == "mind_understanding_v1":
@@ -478,6 +482,13 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     # Its grader, and the guesses made from it (orion/expecting): the budget they were benchmarked and replayed with.
     if step.verb_name in {"understanding_grade_v1", "mind_expecting_v1"}:
         return 1600, requested, "understanding_budget"
+
+    # Which memories a reply used (orion/living_memory/reading.py): a short list of quotes.
+    if step.verb_name == "memory_use_reading_v1":
+        return 700, requested, "memory_use_reading_budget"
+    # Work Prime commissions (orion/exploration/investigation.py, orion/curiosity/replica/review.py): one small JSON object.
+    if step.verb_name in {"investigate_thread", "review_finding"}:
+        return 1200, requested, "commission_budget"
 
     if step.verb_name == "chat_history_compactor_digest_v1":
         return int(settings.llm_chat_general_max_tokens), requested, "settings.llm_chat_general_max_tokens_chat_history_compactor_digest"
@@ -1785,13 +1796,24 @@ def _verbatim_option(ctx: Dict[str, Any], key: str) -> Any:
 # turn, no topic text) to the GPU and the caller would score or store it as an
 # answer. Each verb here has a .j2 that starts with the "Unused when
 # options.caller_messages_verbatim" comment; a test keeps the two lists equal.
-VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn"})
+VERBATIM_ONLY_VERBS = frozenset({"memory_turn_classify", "topic_foundry_extract", "attention_win_match", "self_now_turn", "vision_council_interpret"})
 
 
 def require_caller_messages_verbatim(verb_name: Any, ctx: Dict[str, Any]) -> None:
     """Fail the hop before any gateway call when a verbatim-only verb lost its flag."""
     if str(verb_name or "") in VERBATIM_ONLY_VERBS and not _caller_messages_verbatim(ctx):
         raise ValueError(f"verbatim_flag_missing:{verb_name}")
+
+
+# Verbs whose template holds nothing but ``metadata.commission_prompt`` (issue #5159, step 7b). Without it the model would be asked with the guardrail line
+# alone, and what it says could be read as an answer.
+METADATA_PROMPT_VERBS = frozenset({"investigate_thread", "review_finding"})
+
+
+def require_metadata_prompt(verb_name: Any, prompt: Any) -> None:
+    """Fail the hop before any gateway call when the caller's prompt did not arrive."""
+    if str(verb_name or "") in METADATA_PROMPT_VERBS and not str(prompt or "").strip():
+        raise ValueError(f"commission_prompt_missing:{verb_name}")
 
 
 def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
@@ -2442,6 +2464,8 @@ def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional
         return "chat"
     if verb_name in {"town_forecast", "town_add_event"}:
         return "quick_background"
+    if verb_name == "vision_council_interpret":
+        return "metacog_perception"
     if verb_name in FAST_SINGLE_PASS_CHAT_VERBS or verb_name == "introspect_spark":
         return "quick"
     if verb_name == "memory_graph_suggest":
@@ -4561,6 +4585,7 @@ async def call_step_services(
                         len(memory_digest),
                     )
                 require_caller_messages_verbatim(step.verb_name, ctx)
+                require_metadata_prompt(step.verb_name, prompt)
                 if _caller_messages_verbatim(ctx):
                     messages_payload = _verbatim_caller_messages(ctx.get("messages"))
                 else:
@@ -5245,8 +5270,12 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         # would change the classify logprobs and the topic JSON.
         "memory_turn_classify",
         "topic_foundry_extract",
+        "vision_council_interpret",
         # An explorer's model pick (issue #5619): a start and a list of options, from metadata.
         "explore_next_step",
+        # An investigation's step and a replicant's review (issue #5159, step 7b): the whole prompt comes from metadata.
+        "investigate_thread",
+        "review_finding",
     }
 )
 

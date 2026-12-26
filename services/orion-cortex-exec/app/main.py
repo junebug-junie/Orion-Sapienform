@@ -30,11 +30,12 @@ from orion.core.bus.rpc_degraded import (
 from orion.core.bus.rpc_health_publish import rpc_health_publish_loop
 from orion.core.verbs import VerbRequestV1, VerbResultV1, VerbEffectV1, VerbRuntime
 
+from orion.prime.look_verb import without_words
 from orion.schemas.cortex.exec import CortexExecResultPayload
 from orion.schemas.cortex.schemas import PlanExecutionRequest, PlanExecutionResult
 from orion.schemas.platform import CoreEventV1
 from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
-from orion.cognition.cortex_payload_extract import looks_like_error_text
+from orion.cognition.cortex_payload_extract import cortex_payload_truncated, looks_like_error_text
 from orion.schemas.metacognitive_trace import MetacognitiveTraceEnvelope, MetacognitiveTraceV1
 from orion.observability.otel_ids import valid_trace_id
 from orion.substrate.appraisal.contract import REPAIR_PRESSURE_CONTRACT_METADATA_KEY
@@ -164,6 +165,9 @@ def build_cognition_trace_metadata(
         "reasoning_present": reasoning_present,
         "thinking_present": thinking_present,
         "final_text_present": bool((res.final_text or "").strip()),
+        # The model ran out of tokens. The status stays "success": the caller decides whether a cut answer is
+        # usable (vision-council throws it away), so a reader of the trace needs this to tell.
+        "cut_short": cortex_payload_truncated({"steps": [{"result": s.result} for s in steps]}),
         "canonical_final_step_name": last_step,
         "canonical_thought_source": thought_source,
         "session_id": extra.get("session_id") or extra.get("sessionId") or (ctx or {}).get("session_id"),
@@ -202,7 +206,7 @@ async def _publish_cognition_trace_for_plan_result(
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
         final_text=res.final_text,
-        steps=res.steps,
+        steps=without_words(res.steps),  # what a camera showed Prime stays out of the trace
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,

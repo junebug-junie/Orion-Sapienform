@@ -215,7 +215,11 @@ count), or an env key the code reads (`os.getenv`, `os.environ[...]`). Most hub 
 on a shared model) counts only for a service whose code reads that field: importing the model is
 not calling it. The host is matched to a part like any container name (`orion-athena-notify`,
 `notify` are orion-notify). A host that matches no part (`127.0.0.1`, a tailscale address, an
-outside site, an RDF namespace) is listed under `unmatched["declared_url"]`, never guessed. Each
+outside site, an RDF namespace) is listed under `unmatched["declared_url"]`, never guessed.
+A `None` unmatched name or evidence label is shown as `"(none)"` so the sort cannot crash
+(issue #4596). Postgres CSV for the body map is read from stdout only; a row whose field
+count does not match the header raises with the parsed fields clipped, and the psql process
+runs with `LC_ALL=C.utf8`. Each
 callee adds one unit, split over its callers by `log(1 + N / df)` (df = callees the same module
 names), so a service a dozen call (orion-notify) cannot glue them into one organ.
 *Redis:* a call `<handle>.<verb>(KEY, ...)`. A handle is bound from a Redis constructor
@@ -332,7 +336,7 @@ in through `World`, so the check runs the same in tests, the eval and the dig CL
 - **Body diff:** the first hop of a day saves a snapshot (part -> status, multi-part organs -> members);
   the next day's read matches organs by member overlap (Jaccard >= 0.5, the organ-name carry rule)
   and says which changed members, which are new, and which are gone (split or merged).
-- **Partition:** `reminiscence.jsonl`, `reminiscence_body.jsonl`, and `reminiscence_gaps.jsonl` join `tests/test_organ_names_partition.py`.
+- **Partition:** `reminiscence.jsonl`, `reminiscence_body.jsonl`, and `reminiscence_gaps.jsonl` join `tests/test_organ_names_partition.py`. Issue #4546 opened that gate to recall: `services/orion-recall/app/self_ledger.py` cites query-matched lines.
 - **Eval:** `evals/run_reminiscence_source_truth_eval.py` (reviewed hops on a frozen fixture world, label
   truth against an independent oracle, five mutations must each be caught; `--live` re-resolves every
   stored ref in the real ledger).

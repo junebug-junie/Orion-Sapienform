@@ -1,4 +1,5 @@
-// Orion body Uno firmware v2.0 — FlySky RC + Pi protocol v2.
+// Orion body Uno firmware v2.1 — FlySky RC + Pi protocol v2.
+// v2.1 (2026-12-25): Pi speed cap 255 (was 120). Full RC stick 180 (was 120).
 // ELEGOO Smart Robot Car V4.0 / TB6612. Hermes /dev/ttyUSB0, 115200 8N1.
 //
 // All protocol and arbitration rules live in orion_body_proto.h (shared with
@@ -156,8 +157,8 @@ void loop() {
   if (!rcLost) {
     if (THROTTLE_REVERSE) throttle = -throttle;
     if (STEERING_REVERSE) steering = -steering;
-    throttle = map(throttle, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
-    steering = map(steering, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
+    throttle = map(throttle, -255, 255, -obp::RC_MAX_SPEED, obp::RC_MAX_SPEED);
+    steering = map(steering, -255, 255, -obp::RC_MAX_SPEED, obp::RC_MAX_SPEED);
   }
   wdt_reset();
   pollSerial();

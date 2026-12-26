@@ -37,6 +37,7 @@ async def latest(pool: Any, now: datetime) -> Optional[dict[str, Any]]:
             return None
         graded = {r["version_id"]: r for r in await _all(conn, GRADES_SQL, {"since": version["created_at"] - timedelta(seconds=1)})}
         [read] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
+    version.pop("stored_at", None)  # for the chronicle only (Step 1b)
     guesses, unread = await _guesses_of(pool, version["version_id"])
     at = version["created_at"]
     return {**version, "expectation_ids": guesses, **({"expectations_unread": unread} if unread else {}), "claims": [c.model_dump(mode="json") for c in claims],

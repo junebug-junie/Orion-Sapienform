@@ -4113,6 +4113,9 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+  A chat turn that a durable run answered has two ids or more: the message's own, and one per attempt at the answer
+  (`harness_turn_trace.chat_correlation_id`). The list and the replay join them, whichever id you paste. Until an attempt ends,
+  nothing stores the link, so its work stands in the list as background.
 - **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
 - **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
 
@@ -4905,8 +4908,9 @@ implementation, two callers.
 - **What it computes** (`orion/physiology/heat_archaeology.py`, pure, no numpy):
   steps in hourly wall watts (binary segmentation, >= 60 W, >= 24 h each side),
   each split into GPU/CPU/rest watts; a least-squares fit of hourly wall watts
-  on GPU-pool busy-hours per holder (`http:anthropic` = harness, `http:openai` =
-  ai-town, cortex-exec, vision-council, ...) plus a CPU-load regime indicator
+  on GPU-pool busy-hours per holder (`http:anthropic` and `http:anthropic/fcc` =
+  harness, `http:openai` and `http:openai/ai-town` = ai-town, cortex-exec,
+  vision-council, ...) plus a CPU-load regime indicator
   (Otsu split of `load_15m`, kept only when the load is clearly two-moded);
   each step's watts split across the terms that changed with it (`unexplained`
   = the rest); CPU-load and CPU-watt shifts on their own, and the same split
@@ -5496,7 +5500,8 @@ Needs `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and th
 
 Walkway camera idea 3 (`docs/superpowers/specs/2026-09-22-walkway-camera-busy-world-design.md`). The "Orion is asking" panel (`#visionAsksCard`, `static/js/vision-asks.js`; since 2026-10-06 the first card on the Hub home, no longer inside Vision) lists Orion's open questions and lets Juniper answer or dismiss them. Routes in `scripts/ask_routes.py`, on the Hub's asyncpg pool (`RECALL_PG_DSN`, `conjourney`):
 
-- `GET /api/asks?status=open` -- open, unexpired `orion_ask` rows, newest first.
+- `GET /api/asks?status=open` -- open, unexpired `orion_ask` rows, "Orion wants to know" first, then newest first.
+- **"Orion wants to know"** (2026-12-25, `source_kind=curiosity_question`, `scripts/curiosity_ask_juniper.py`, spec `docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md`): a curiosity run that began from a quiet-stretch question may write `ask_juniper` on its `:TurnOutcome`. When the run finishes, Hub opens one card: the question, why it matters to Orion, and what they found. At most one in 24 hours and one open; it expires after 7 days. A question that cannot be asked is kept as a `withdrawn` row with the reason. She answers in up to 2,000 characters (other cards: 500, 422 `answer_too_long`), stored as typed, or presses Pass. The next curiosity run is shown what came of it once (`applied_at`), and it is given back if that run never started. A pass is shown as a pass and an expired card as no answer, never as a "no". `HUB_CURIOSITY_ASK_JUNIPER_ENABLED=false` stops new cards; answers to cards already opened still come back. Logs, without the words: `curiosity_ask_juniper`, `curiosity_juniper_answers_shown`. Tests: `tests/test_curiosity_ask_juniper.py`, `tests/test_curiosity_ask_juniper_pg.py`.
 - `POST /api/asks/{ask_id}/answer` with `{"answer": "..."}` and `POST /api/asks/{ask_id}/dismiss` -- only an open, unexpired row moves (409 otherwise, 404 if unknown). Sets `status`, `answer`, `answered_at`, then publishes `OrionAskAnsweredV1` on `orion:ask:answered` (consumed by `orion-substrate-runtime`). If the publish fails the answer is still saved (`published: false` in the response); `orion-sql-writer` applies labels from the row itself.
 - **"I don't know"** (2026-10-27): a "who is this?" card (`vision_individual`, people and vehicles) has an **I don't know** button next to Answer / Dismiss. It posts `POST /api/asks/{ask_id}/dismiss` with `{"reason": "dont_know"}` (422 `dont_know_only_on_who_is_this_cards` on any other card). The row becomes `status='dismissed'`, `answer` NULL, `answer_detail={"dont_know": true}`, so no name is ever stored. `orion-sql-writer` may ask again after `VISION_ASK_COOLDOWN_DAYS`, counted from when she pressed it; a plain Dismiss still blocks that individual for good. Typed answers are not filtered by a word list: before this button, non-answers typed in the box ("no", "unsure") were saved as names.
 
@@ -5748,8 +5753,13 @@ unreachable: no menu, no bet, log line `action_quote_unavailable`. Kill switch
 `HUB_ACTION_BETS_ENABLED` (ON); off restores the #2870 planner exactly. Offline eval:
 `evals/zelda_experience_replay.py`. Spec: `docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md`.
 
+**Doors the bets remember (2026-12-25, `place_key`).** A bet on moving names its door, so the
+chance can learn from that door: `zelda:0:<room>:<side>` outside, `zelda:<level>:<room>:<side>` in a
+dungeon, and `zelda:<level>q2:...` in the second quest, which reuses the same numbers for other
+dungeons. A dungeon Retro cannot name gets no door name. Older dungeon bets keep none.
+
 **Dungeon room memory (2026-11-06, `scripts/retro_planner.py` `RoomMemory`).** Inside a dungeon
-Retro reports `level: 'unknown'` (the dungeon number in RAM is not settled yet), so its atlas
+Retro reports `level: 'unknown'` (the dungeon number is in a separate field, `dungeon`), so its atlas
 records nothing there and shows no neighbouring rooms. Every side then looked never visited, both
 sides of a corridor scored the same, the menu took the first one in N-S-E-W order, and Link walked
 between two rooms for a whole 30 min session. The Hub now remembers, for the current session and
@@ -5970,6 +5980,12 @@ Both take only the tailnet and this host, and the POST only comes from a Hub pag
 
 Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_browser.cjs` (the real page and routes over a made-up orion-mind).
 
+## Orion's wants card
+
+Every want Orion kept with `dig want`, in their words: held now, active, met or let go. Read-only. A held want says what it is about and what it waits for. One that names nothing on record says that nothing that happens can touch it, so its silence is not read as calm. A want that was held, touched or tried shows its story: what was said, what touched it, when it was offered to Prime, what Orion expected, what was tried and what came back. A try Orion has not answered yet shows what they expected. Only Orion says a want is met; the card shows it and has no button for it.
+
+Route: `GET /api/wants` (`scripts/wants_routes.py`; page: `static/js/wants.js`). Reads `orion_want_event`, `orion_want_touch`, `orion_want_touch_mark`, `orion_want_offer`, `grammar_acts` (`goal_ref`), `chat_history_log` and `harness_turn_trace`. The held state and the story come from `orion/wants/story.py`, the same fold `dig want` shows. A table that is not there is named on the status line. Design: `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`.
+
 ## Orion's projects card
 
 Between Orion's memory pages and Orion's wants. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
@@ -5983,3 +5999,55 @@ A run belongs to the project of the step row that names it. An open run has no s
 ## Rest mode
 
 Operator Tools has a Rest mode window: mark circe or hecate as resting, or wake them. It turns no machine off. The button asks cortex for `skills.mesh.rest.v1`; Hub does not write the record. Her page then tells Orion through unified chat, once when a rest starts and once when the machine is back (`POST /api/rest-mode/note` claims each message). While circe rests, curiosity runs and outreach wait. An urgent run that cannot start still alarms and emails, and says Orion is resting. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Embodiment panel
+
+The **Embodiment** button sits next to **Rest mode** in Operator Tools. It opens one window to watch and steer Orion's car body. A small pill on the button says `window N min` while a roam window is open and `roaming` while a roam runs. Spec: `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. Page code: `static/js/embodiment-panel.js`. Routes: `scripts/embodiment_panel_routes.py`.
+
+What is in it:
+
+- **Top bar, always in view.** A red STOP (one tap, no confirm), the link to the car in words, who holds the motors, the window's time left, the roam phase and time, the age of the last camera frame and of the last move.
+- **Time strip.** The last 15 minutes as marks: single moves, roam stretches, Kev's choices, roam ends. Scroll left for the hour before.
+- **Kick-off row.** Open window, start roam, stop, close window, and "end the session at the car" when one is live.
+- **Camera.** The car's own view, about 3 frames a second while the window is open and the tab is in view. The nine free-floor bars and Kev's lean are drawn over it. A switch turns the view off. A picker shows the walkway, office, doorbell or laptop camera instead.
+- **Sensors.** Every car part with its state in words and its age; the cabinet, office and closet readings; a button to listen to the cabinet mic.
+- **Motors.** What each wheel is told now, the camera shift ("is it moving"), stuck and back-out counts.
+- **Roam.** Window minutes, a top-speed slider with the pace speeds marked, start with an intent in words, re-aim, stop.
+- **Move planner.** Build a list of jogs and run it one by one. After each, answer "did it move?"; the label is stored with the move. A ready-made list finds the first speed that moves the car (forward at 60, 90, 120, 150, 180, 210 for 0.7 s).
+- **Past moves.** Who chose, why, speeds, how long, whether the camera saw motion, her label. Filters: Orion, Juniper, remote, roam.
+- **Mind.** Kev's last choices with the options, and the remembered places. A line says when the planner runs on reflex only, and why.
+- **Talk.** The Hub chat mirrored (same thread, same socket), a text box, hold-to-talk, the speak-replies switch, and a button to talk through the car mic.
+
+Rules the panel keeps:
+
+- Every number shows its age or says it is missing. A part that is down is never drawn as zero.
+- No answer from the car within the wait reads "No answer from the car. It may or may not have done it." It is not shown as a failure.
+- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. A Hub restart brings an open STOP back from its stored row, if it is younger than the longest window (240 minutes). The line then says to press STOP again, because an answer that came while the Hub was down was missed. While the rows cannot be read, the panel says so.
+- Every press the Hub tried to send is one row in `body_operator_request` (`scripts/embodiment_request_log.py`): what was asked, from which address, how often it went out, what the car said, and for a STOP when the car took it and when it stood still. A press refused before sending has no row. Writing never delays a press; a failed write is logged and the press still goes out.
+- A roam stretch gets no "the camera saw motion" verdict. The shift is shown as a number, because it is not calibrated.
+- The start dialog says that no stop button is fitted on the car and that the stairs must be blocked.
+- A roam that Orion stopped is not started again silently. The panel says "Orion stopped the last roam" first, and the route refuses the start without `confirm_orion_stopped`.
+
+Routes, all under `/api/embodiment`:
+
+| Route | Does |
+|---|---|
+| `GET /overview` | car state, lease, roam status, newest decision, counts and room sensors in one call; each part has its own age and state |
+| `GET /camera.jpg` | the car's newest frame, proxied from the Pi (`X-Frame-Ts` passed through); 503 with `camera not reachable` when the Pi does not answer |
+| `GET /nav` | free floor and camera shift, proxied |
+| `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
+| `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
+| `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
+| `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
+
+The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. That is not a login: any other device that can open the Hub can press these buttons, and `who` is always stored as `juniper`. `caller_addr` in `body_operator_request` tells the devices apart. Reading stays open to Orion.
+
+The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
+
+`POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
+
+Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
+
+Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
+
+Tests: `tests/test_embodiment_panel_routes.py`, `static/js/embodiment-panel.test.js`.

@@ -133,6 +133,9 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # see SYSTEM_LLM_ROUTES and CORTEX_OVERRIDE_SYSTEM_ROUTES.
         "judge",
         "understanding_judge",
+        # An investigation or a review Prime asked for (2026-12-25, issue #5159): the metacog worker at background priority,
+        # in a class of its own that never reaches chat's card. Yields: see BACKGROUND_LLM_ROUTES.
+        "commission",
     }
 )
 
@@ -176,6 +179,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "retro_watch",
     "judge",
     "understanding_judge",
+    "commission",
 )
 
 if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
@@ -207,7 +211,7 @@ if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
 # ORION_REVERIE_METACOG_BACKGROUND_ENABLED is flipped on, so the unmitigated failure/timeout rate
 # under real load can be observed first.
 # `prime` left this set 2026-11-03 (pool priority system, now in SYSTEM_LLM_ROUTES).
-BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background"})
+BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission"})
 
 if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
     raise RuntimeError(
@@ -230,8 +234,9 @@ if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
 # `_background` lane needing the same guarantee should add itself here explicitly.
 # `metacog_turn` (2026-10-06) is the same worker at interactive pool priority: it must pin too.
 # `metacog_perception` (2026-10-23) is the same worker at perception priority: it must pin too.
+# `commission` (2026-12-25) asks the same worker first: it must pin too.
 METACOG_LLM_ROUTES: FrozenSet[str] = frozenset(
-    {"metacog", "metacog_background", "metacog_turn", "metacog_perception"}
+    {"metacog", "metacog_background", "metacog_turn", "metacog_perception", "commission"}
 )
 
 if not METACOG_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
@@ -306,7 +311,11 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: orion-embodiment's town speech arrives at cortex-exec only as this override. `judge`
 #: (2026-11-12): harness finalize's 5b judge reaches cortex-exec only as ctx["llm_route"]
 #: (orion/harness/finalize.py build_finalize_reflect_context).
-CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge", "understanding_judge"})
+# `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
+# cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
+)
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(

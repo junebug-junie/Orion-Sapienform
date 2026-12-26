@@ -122,12 +122,16 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How Orion's readings are compared with their beliefs: counts and labels, no words (issue #5752).
                ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql",
                # How linked Orion's organs were, week by week, and why a week could not be measured (issue #3296).
-               ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql")
+               ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql",
+               # Which want reached which act (PR #5936). Forward: merged and not applied fails here.
+               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
+# The want-to-act file is left out too: it needs Juniper's own yes, and a raw psql line would go round it.
 # The bus-fallback grant and the Layer 2 grant stay in the line. They do not revoke those tables.
-_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
+_NOT_BY_PASTE = ("2026-12-11_blind_turn_record_arm_keys.sql", "2026-12-25_orion_scope_want_act_reach.sql")
+_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name not in _NOT_BY_PASTE)
 APPLY = " ; ".join(f"docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)
 APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: deploy Hub first, then "
@@ -1219,6 +1223,10 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         return 0
     for _, text in found:
         print(f"FAIL {text}")
+    for f in GRANT_FILES:
+        if f.name != _NOT_BY_PASTE[0] and any(k == "grant_missing" and f"({f.name})" in t for k, t in found):
+            print(f"apply: python3 scripts/apply_orion_readonly_grant.py {f.relative_to(ROOT)} "
+                  "(if it refuses the file, Juniper must say yes first: ask her with --ask-juniper, as the file's header or the refusal says)")
     print(f"fix: {APPLY}")
     print(APPLY_NOTE)
     return 1

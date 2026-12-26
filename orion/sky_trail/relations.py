@@ -35,12 +35,14 @@ SCOPED_VIEWS = frozenset({
     "vision_visit_belief",  # issue #5788: who a visit was; no name before its camera passed (scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql)
     "vision_belief_check",  # issue #5788: a sitting's cards; name and time only once answered (same file)
     "vision_naming_answer",  # issue #5374: camera-naming answers (scripts/sql/2026-12-18_grant_orion_readonly_vision_naming.sql)
+    "curiosity_question_ask",  # PR #5929: Orion's questions for Juniper and her answers (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql)
     "orion_day_correction",  # issue #5519: letter corrections, named columns only (scripts/sql/2026-12-19_grant_orion_readonly_orion_day_correction.sql)
     "act_links",  # Layer A4: 90-day act-to-act links view for orion_readonly
     "model_call_budget_event",  # Step 7a: shared model-call counter events view for orion_readonly
     "model_call_budget_refusal",  # issue #5620: which model calls were refused, and why
     "reading_comparison",  # issue #5711: how readings were compared with beliefs; times and counts, no words
     "model_call_budget_status",  # Step 7a: shared model-call counter status view for orion_readonly
+    "want_act_reach",  # consult f020d6796ee3: which want reached which act, and by which key (scripts/sql/2026-12-25_orion_scope_want_act_reach.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

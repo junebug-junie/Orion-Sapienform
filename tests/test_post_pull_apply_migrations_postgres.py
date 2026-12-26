@@ -120,7 +120,7 @@ def scratch(tmp_path, pg):
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
                  ["remote", "add", "origin", str(origin)]):
         subprocess.run(["git", "-C", str(repo), *args], check=True)
-    (repo / ".gitignore").write_text("__pycache__/\n")
+    (repo / ".gitignore").write_text("__pycache__/\nlogs/\n")
 
     shim = tmp_path / "bin"
     shim.mkdir()
@@ -778,9 +778,25 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         monkeypatch.setattr(door, "_session_command", lambda: None)
         monkeypatch.setattr(door.os, "isatty", lambda fd: False)
         assert apply(beyond + "-- nobody\n", "--ask-juniper") == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
-        monkeypatch.setattr(door, "her_yes", lambda rel: ("", "yes to the prompt: lets the reader role in too"))
+        monkeypatch.setattr(door, "her_yes", lambda *_: ("", "yes to the prompt: lets the reader role in too"))
         assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
         assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt"]
+        # The same door for a file that is on an open pull request and not on main: applied, and its version recorded.
+        # A blind column stays closed on that path too.
+        def unmerged(sql):
+            (hub.repo / rel).write_text(sql)
+            git = lambda *a: subprocess.run(["git", "-c", "user.email=t@example.com", "-c", "user.name=T", *a], cwd=hub.repo,  # noqa: E731
+                                            check=True, capture_output=True, text=True).stdout.strip()
+            git("add", rel)
+            head = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "a pull request")
+            with monkeypatch.context() as m:
+                m.setattr(door, "_pr_head", lambda *_: (head, ""))
+                return door.main([str(hub.repo / rel), "--ask-juniper", "--pr", "7"])
+        assert unmerged("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- not merged\n") == 0
+        assert recorded()[-1] == (rel, door._local_blob(hub.repo / rel), "juniper_prompt")
+        assert "not merged yet, pull request #7" in log.read_text().splitlines()[-1]
+        assert unmerged("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;\n") not in (0, door.OPEN_AFTER_COMMIT)
+        assert not reads("pp_probe_a")
         opens = ("CREATE FUNCTION public.pp_open() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
                  "EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; RETURN NULL; END $$; ")
         for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
@@ -849,7 +865,8 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         assert apply(f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};", "--ask-juniper") == 0
         _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
         lines = log.read_text().splitlines()
-        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt"]
+        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt", "juniper_prompt"]
+        lines = [ln for ln in lines if "not merged yet" not in ln]      # that one was looked at above
         assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")

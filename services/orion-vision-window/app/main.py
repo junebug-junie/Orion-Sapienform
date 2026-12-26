@@ -26,6 +26,7 @@ from orion.schemas.vision import (
     VisionWindowResultPayload,
 )
 
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 from .projection import (
     build_window_payload,
     is_caption_only,
@@ -339,6 +340,11 @@ class WindowService:
             logger.warning(f"[WINDOW] Invalid artifact payload: {e}")
             return
         sk = stream_key_from_artifact(payload)
+        # The body car's own view: orion-body-roam already reads it, and what is in it changes because Orion
+        # drives. It is not a room, so no window, scene inventory, presence or person crop comes from it.
+        if sk == BODY_CAR_STREAM_ID:
+            logger.debug(f"[WINDOW] body_car_artifact skip artifact={payload.artifact_id}")
+            return
         logger.debug(f"[WINDOW] ingest accepted stream={sk} artifact={payload.artifact_id}")
         self._m_ingest += 1
         async with self._buffer_lock:

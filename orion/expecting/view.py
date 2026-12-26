@@ -1,7 +1,7 @@
 """Orion's claims as lines a reader can show: what each one expects, by when, and how its guesses went. Pure: no database, no clock.
 
-Design: docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5 "Reach Prime". Prime's thought section and the Prime block are
-built elsewhere; they give the claims and the guesses, and get lines back.
+Design: docs/superpowers/specs/2026-12-24-expecting-loop-design.md, part 5 "Reach Prime". The picture's own text (orion/understanding/picture.py)
+gives the claims and the guesses, and puts what it gets back behind each claim.
 
 A claim is a mapping with claim_id and claim_text, and may have expects, expect_by and ends_when (a claim stored before 2026-12-25 has
 none). A guess is one row of mind_expectation, with its result joined when it has one: root_claim_ids, usual_n, weight, result, item_text,
@@ -37,6 +37,7 @@ class Tally:
 class ViewLine:
     text: str
     claim_id: str
+    notes: str = ""  # the same line without the claim: orion/understanding/picture.py puts it behind its own words for the claim
     refs: tuple[str, ...] = ()  # event ids that stand in the text as [experience:<id>], so a reader can cite them
 
 
@@ -117,7 +118,7 @@ def claim_line(claim: Mapping[str, Any], t: Tally, *, now: datetime, cause: str 
     if t.last_miss is not None:
         parts.append(miss_words(t.last_miss, cause))
         refs = (str(t.last_miss["event_id"]),) if t.last_miss.get("event_id") else ()
-    return ViewLine(" | ".join(parts), str(claim["claim_id"]), refs)
+    return ViewLine(" | ".join(parts), str(claim["claim_id"]), " | ".join(parts[1:]), refs)
 
 
 def soonest(claims: Iterable[Mapping[str, Any]], now: datetime, limit: int) -> list[Mapping[str, Any]]:

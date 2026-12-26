@@ -79,6 +79,10 @@ LABEL_LOST_SQL = """
 SELECT source_kind, count(*) AS n FROM temporal_self_event
 WHERE ingested_at > %(since)s AND source_kind = ANY(%(kinds)s) AND btrim(coalesce(label, '')) = '' GROUP BY 1
 """
+# created_at has no time zone there; it is UTC. A restart forgets what was told, and each one sent the same collapse again (4 times on 2026-12-25).
+TOLD_SQL = """
+SELECT DISTINCT dedupe_key FROM notify_requests WHERE dedupe_key = ANY(%(keys)s) AND created_at > %(since)s
+"""
 LAST_GOOD_SQL = """
 SELECT (SELECT max(created_at) FROM understanding_version v WHERE NOT EXISTS (
           SELECT 1 FROM understanding_version_grade g WHERE g.version_id = v.version_id AND g.thrown_out)) AS version_at,
@@ -363,11 +367,24 @@ class UnderstandingHealth:
         """Sends each alert once. Returns how many were sent."""
         now, sent = self.now(), 0
         self.told = {k: t for k, t in self.told.items() if now - t < 2 * DAY}
-        for key, title, text in alerts_of(await self.report()):
-            if key not in self.told and await self.notify(title, text, key):
+        alerts = alerts_of(await self.report())
+        before = await self._told_before([a[0] for a in alerts if a[0] not in self.told], now)
+        for key, title, text in alerts:
+            if key not in self.told and key not in before and await self.notify(title, text, key):
                 self.told[key] = now
                 sent += 1
         return sent
+
+    async def _told_before(self, keys: list[str], now: datetime) -> set[str]:
+        """Sent by an earlier process. When that cannot be read the alert goes out: twice is better than never."""
+        if not keys:
+            return set()
+        try:
+            async with self.pool.connection() as conn:
+                return {r["dedupe_key"] for r in await _all(conn, TOLD_SQL, {"keys": keys, "since": (now - 2 * DAY).astimezone(timezone.utc).replace(tzinfo=None)})}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("understanding_alerts_told_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+            return set()
 
     async def check_failed(self, exc: Exception) -> None:
         """A check that cannot read its tables sends no alert at all, so that is an alert of its own."""
@@ -375,7 +392,7 @@ class UnderstandingHealth:
         self.failed_checks += 1
         now = self.now()
         key = f"understanding:check_failed:{now:%Y-%m-%d}"
-        if self.failed_checks >= FAILED_CHECKS_ALERT and key not in self.told and await self.notify(
+        if self.failed_checks >= FAILED_CHECKS_ALERT and key not in self.told and key not in await self._told_before([key], now) and await self.notify(
                 "Nobody is watching Orion's standing picture",
                 f"The last {self.failed_checks} checks of it failed, so no other alert about it can come. Last error: {self.last_error}", key):
             self.told[key] = now

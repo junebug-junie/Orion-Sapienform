@@ -6,8 +6,8 @@ walkway / office / doorbell / carbon streams run app.main and never import
 this module.
 
 What happens, in order:
-1. A capture thread keeps the C920 open (640x480 MJPEG) and puts ~5 frames a
-   second into an in-memory ring of the last 3 s. Ring frames are decoded
+1. A capture thread keeps the C920 open (640x480 MJPEG) and puts about ten
+   frames a second (ORION_BODY_RETINA_FPS) into an in-memory ring of the last 3 s. Ring frames are decoded
    numpy arrays in RAM. They are never written to disk, never uploaded and
    never announced. No idle frame leaves this process (Juniper's D2).
 2. GET /health reports the ring (enabled, newest frame age, frame count,
@@ -29,11 +29,23 @@ What happens, in order:
    duration_ms + 5 s, at most 6 s). /witness uses the pin when there is one,
    else the ring as in step 3.
 
-ORION_BODY_CAMERA_ENABLED=0 keeps the camera closed: /health says
-enabled=false, /witness answers policy_off, /look answers 409.
+6. Free roam (spec 2026-12-25). The capture thread also runs the camera
+   reflex (app/floor_nav.py) on every frame and keeps the answer.
+   GET /nav returns it: {ts, frame_age_ms, free (nine sectors, 0..1),
+   shift_px, floor_seen}. The body runtime polls it while a roam window is
+   open and drives from it.
+   GET /frame.jpg returns the newest ring frame as a JPEG, with its time in
+   the X-Frame-Ts header. The roam planner and the Hub panel fetch it. This
+   is the one way a frame leaves the Pi without a drive or a look: on
+   request, over Tailscale only, never stored here.
 
-The HTTP surface publishes no port: it is reachable only on the orion-body-net
-bridge network on Hermes, shared with orion-body-runtime.
+ORION_BODY_CAMERA_ENABLED=0 keeps the camera closed: /health says
+enabled=false, /witness answers policy_off, /look, /nav and /frame.jpg
+answer 409.
+
+The HTTP surface is reachable on the orion-body-net bridge network on Hermes
+(orion-body-runtime uses that), and on the Pi's Tailscale address, port 8733
+(compose ORION_BODY_RETINA_BIND). Never on the LAN.
 """
 
 from __future__ import annotations
@@ -51,12 +63,13 @@ from typing import Any, Awaitable, Callable, Optional
 import cv2
 import numpy as np
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from loguru import logger
 
 from orion.schemas.vision import VisionFramePointerPayload
 
 from .envelopes import make_frame_pointer_envelope
+from .floor_nav import FloorNav
 from .frame_store import PerceptUploadError, upload_bytes
 from .motion_witness import witness_pair
 
@@ -154,9 +167,13 @@ class RingCapture:
         fps: float = 5.0,
         reconnect_s: float = 5.0,
         clock: Callable[[], float] = time.time,
+        on_frame: Optional[Callable[[float, np.ndarray], Any]] = None,
     ) -> None:
         self.ring = ring
         self.opener = opener
+        # Called with (ts, frame) after each frame is in the ring, on this thread (the camera reflex).
+        self.on_frame = on_frame
+        self.on_frame_error: Optional[str] = None
         self.period = 1.0 / max(float(fps), 0.1)
         self.reconnect_s = float(reconnect_s)
         self.clock = clock
@@ -202,9 +219,16 @@ class RingCapture:
             self.last_error = "camera read returned no frame"
             self._release()
             return False
-        self.ring.push(self.clock(), frame)
+        ts = self.clock()
+        self.ring.push(ts, frame)
         self.frames_total += 1
         self.last_error = None
+        if self.on_frame is not None:
+            try:
+                self.on_frame(ts, frame)
+                self.on_frame_error = None
+            except Exception as exc:  # noqa: BLE001 - a reflex error must not stop the ring
+                self.on_frame_error = f"{type(exc).__name__}: {exc}"
         return True
 
     def _run(self) -> None:
@@ -358,7 +382,11 @@ class BodyRingService:
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
         capture: Optional[RingCapture] = None,
+        nav: Optional[FloorNav] = None,
     ) -> None:
+        self.nav = nav
+        self._jpeg_lock = threading.Lock()
+        self._jpeg: Optional[tuple[float, bytes]] = None
         self.enabled = bool(enabled)
         self.ring = ring
         self.camera_id = camera_id
@@ -388,7 +416,35 @@ class BodyRingService:
             "witness_threshold": self.strength_threshold,
             "pins": len(self.pins.live(self.clock())) if self.enabled else 0,
             "pin_slots": self.pins.slots,
+            # Free roam: the camera reflex. nav_compute_ms is what one frame cost on the capture thread.
+            "nav": self.nav is not None and self.enabled,
+            "nav_compute_ms": (self.nav.latest() or {}).get("compute_ms") if self.nav is not None else None,
+            "nav_error": self.capture.on_frame_error if self.capture else None,
         }
+
+    def nav_answer(self) -> Optional[dict[str, Any]]:
+        """The newest camera reflex answer plus the age of its frame, or None when there is none yet.
+        The caller judges the age: an old answer is "blind", never "clear"."""
+        if not self.enabled or self.nav is None:
+            return None
+        n = self.nav.latest()
+        if n is None:
+            return None
+        n["frame_age_ms"] = int(max(0.0, self.clock() - float(n["ts"])) * 1000)
+        return n
+
+    def newest_jpeg(self) -> Optional[tuple[float, bytes]]:
+        """(frame time, JPEG bytes) of the newest ring frame, or None when the ring is empty or stale.
+        Encoded once per frame, however many callers ask."""
+        if not self.enabled:
+            return None
+        newest = self.ring.newest()
+        if newest is None or self.clock() - newest.ts > DEVICE_DOWN_AGE_S:
+            return None
+        with self._jpeg_lock:
+            if self._jpeg is None or self._jpeg[0] != newest.ts:
+                self._jpeg = (newest.ts, encode_jpeg(newest.frame, self.jpeg_quality))
+            return self._jpeg
 
     def pin(self, action_id: str, at: float, kind: str, duration_ms: Optional[int] = None) -> dict[str, Any]:
         """Hold the newest ring frame at or before `at` as this action's before
@@ -573,6 +629,28 @@ def create_app(service: BodyRingService, *, upload: Uploader, announce: Announce
             return bad
         return service.pin(action_id, at, kind, duration_ms)
 
+    off = {"error": "camera off by policy (ORION_BODY_CAMERA_ENABLED=0)"}
+
+    @app.get("/nav")
+    async def nav():
+        if not service.enabled:
+            return JSONResponse(off, status_code=409)
+        answer = service.nav_answer()   # a cache read: the capture thread did the work
+        if answer is None:
+            return JSONResponse({"error": "no camera reflex answer yet"}, status_code=503)
+        return answer
+
+    @app.get("/frame.jpg")
+    async def frame_jpg():
+        if not service.enabled:
+            return JSONResponse(off, status_code=409)
+        got = await asyncio.to_thread(service.newest_jpeg)
+        if got is None:
+            return JSONResponse({"error": "no fresh ring frame"}, status_code=503)
+        ts, jpeg = got
+        return Response(content=jpeg, media_type="image/jpeg",
+                        headers={"X-Frame-Ts": f"{ts:.3f}", "Cache-Control": "no-store"})
+
     @app.post("/look")
     async def look():
         if not service.enabled:
@@ -616,13 +694,15 @@ def build_from_env() -> FastAPI:
     fps = float(s.RETINA_FPS)
     ring = FrameRing(seconds=s.RETINA_BODY_RING_SECONDS, fps=fps)
     capture = None
+    nav = FloorNav() if enabled else None
     if enabled:
         w, h = s.RETINA_WIDTH or 640, s.RETINA_HEIGHT or 480
         capture = RingCapture(ring, lambda: open_c920(s.RETINA_SOURCE, w, h, fps), fps=fps,
-                              reconnect_s=s.SOURCE_RECONNECT_SECONDS)
+                              reconnect_s=s.SOURCE_RECONNECT_SECONDS, on_frame=nav.update)
     service = BodyRingService(
         enabled=enabled, ring=ring, camera_id=s.RETINA_CAMERA_ID, stream_id=s.RETINA_STREAM_ID,
         jpeg_quality=s.JPEG_QUALITY, strength_threshold=s.ORION_BODY_WITNESS_MIN_STRENGTH, capture=capture,
+        nav=nav,
     )
     bus = OrionBusAsync(url=s.ORION_BUS_URL, enforce_catalog=s.ORION_BUS_ENFORCE_CATALOG)
 

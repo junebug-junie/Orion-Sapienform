@@ -251,7 +251,7 @@ def test_lazy_picker_reads_a_kind_only_when_needed_and_survives_a_failing_reader
         calls.append("far_memory")
         return []
 
-    seed = asyncio.run(r.pick_seed_lazily({}, {"absence": boom, "lost_bet": bets, "far_memory": far}, set()))
+    seed = asyncio.run(r.pick_seed_lazily(s.kinds_by_least_recent({}), {"absence": boom, "lost_bet": bets, "far_memory": far}, set()))
     assert seed.kind == "lost_bet" and calls == ["absence", "lost_bet"]
 
 
@@ -326,7 +326,7 @@ def test_plan_request_is_the_reverie_question_verb_on_the_agent_lane_with_seed_a
     assert req.plan.verb_name == "reverie_question"
     assert req.args.extra["llm_route"] == "agent" and req.args.extra["execution_lane"] == "agent"
     assert set(req.context) == {"seed_kind", "seed_material", "seed_refs", "seed_evidence", "user_message",
-                                "mode", "orion_now", "chat_template_kwargs", "max_tokens"}
+                                "mode", "orion_now", "chat_template_kwargs", "structured_output_method", "max_tokens"}
     assert req.plan.metadata["recall_enabled_default"] == "false"
 
 
@@ -545,7 +545,7 @@ def test_waiting_backlog_still_continues_pool_kind_thread(clean_state, monkeypat
         return "self_question:anatomy.reverie.body_change.x", "minted"
 
     async def read_threads_stub(deps):
-        book = clean_state.ThreadBook(continuation=cont)
+        book = clean_state.ThreadBook(continuations=[cont])
         return book
 
     monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
@@ -584,7 +584,7 @@ def test_waiting_backlog_halts_focus_kind_continuation(clean_state, monkeypatch)
         return []
 
     async def read_threads_stub(deps):
-        return clean_state.ThreadBook(continuation=cont)
+        return clean_state.ThreadBook(continuations=[cont])
 
     monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
     deps = dataclasses.replace(

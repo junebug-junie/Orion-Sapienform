@@ -52,6 +52,8 @@ protected_paths:
   - {glob: "services/orion-durable-runs/app/cooling_act.py", organ: "choice (binding bid site: the cooling world act)"}
   # 2026-12-16, attention winner design patch 3: an offer to Prime binds here (only a funded offer reaches Prime's list).
   - {glob: "services/orion-durable-runs/app/attention_win_offers.py", organ: "choice (binding bid site: attention winners offered to Prime)"}
+  # 2026-12-24, the life of a want: an offer of a held want binds here (only a funded offer reaches Prime's list).
+  - {glob: "services/orion-durable-runs/app/want_life.py", organ: "choice (binding bid site: held wants offered to Prime)"}
   # 2026-11-07, Patch D for hub.outreach: every Hub door that composes a message binds here, listed below as bidder.
   - {glob: "services/orion-hub/scripts/outreach_bind.py", organ: "choice (Patch D bid site: Hub outreach binds)"}
   # 2026-11-13, attention patch 4b: every camera ask bids here before its card opens, listed below as bidder.
@@ -171,6 +173,10 @@ readers:
     role: bidder
     reason: "An explorer's model pick BINDS (issue #5619, explore.step) -- only a funded bid runs one small call (orion.physiology.binding names the producer). After the bid it also obeys pick_refusal (orion/exploration/rules.py), which refuses unless the body in Prime's saved presence is engaged or idle."
     note: "2026-12-22, already the Patch D shape (stricter: any deferral and no answer keep code's step)"
+  - module: services/orion-durable-runs/app/commission_calls.py
+    role: bidder
+    reason: "A model call of an investigation or a review Prime asked for BINDS (issue #5159 step 7b, explore.investigation) -- only a funded bid runs it (orion.physiology.binding names the producer). Before the bid it also obeys pick_refusal (orion/exploration/rules.py), as an explorer's pick does."
+    note: "2026-12-24, already the Patch D shape (stricter: any deferral and no answer make the run wait)"
   - module: orion/exploration/rules.py
     role: bidder
     reason: "pick_refusal, the rule for an explorer's model pick (issue #5707) -- no pick unless the body in Prime's saved presence reads engaged or idle. Strained, unknown, blank and any new word are a no. Read by orion-explorer before it asks and by orion-durable-runs after the bid. The pick is optional, and code's step stands without it."
@@ -223,6 +229,10 @@ readers:
     role: bidder
     reason: "posts the attention.win event want for a winner of Orion's attention (half held back by a coin) and stores the decision. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again until its 2 h window ends; it never reaches Prime unfunded."
     note: 2026-12-16, docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md patch 3
+  - module: services/orion-durable-runs/app/want_life.py
+    role: bidder
+    reason: "posts the want.touched event want for a want Orion holds, when a new record touched it or its plan came due, and stores a funded offer. Reads no price, heat or regulation state: its imports are the no-slot cost and the event-want builder. A deferred offer is bid again on the next pass; it never reaches Prime unfunded."
+    note: 2026-12-24, docs/superpowers/specs/2026-12-24-life-of-a-want-design.md
 
   # --- display: reads the state, gates nothing. ---
   - module: scripts/check_priority_one_scale.py
@@ -406,9 +416,15 @@ readers:
   - module: scripts/analysis/body_economy_binding_replay.py
     role: display
     reason: "read-only Patch D replay: re-bids each real run of a binding family with the live Choice code and app.run_bids.bind_verdict; reports holds and extra delay. Gates nothing"
+  - module: scripts/analysis/prime_picture_holdback.py
+    role: display
+    reason: "read-only comparison of what Prime picked with and without the standing picture; imports only the separator of an option key. Gates nothing"
   - module: scripts/analysis/outreach_binding_replay.py
     role: display
     reason: "read-only Patch D replay for hub.outreach: re-bids each real outreach compose attempt with the live Choice code and orion.physiology.binding.bind_verdict; reports holds per door. Gates nothing"
+  - module: docs/superpowers/evidence/2026-12-25-prime-reading-rebuild/rebuild_check.py
+    role: display
+    reason: "offline check of whether Prime's old readings can be rebuilt: loads the family list only, to build the prompts of today's code. Reads no live body state, gates nothing"
   - module: orion/feeling/evidence.py
     role: display
     reason: "Feeling Patch 0 pure evidence extractor (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): translates operational arousal and lane bind states into embodied Feeling evidence; offline only, gates nothing"

@@ -7,7 +7,7 @@ from typing import Optional
 from contextlib import asynccontextmanager
 from dataclasses import replace
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from loguru import logger
 
@@ -15,6 +15,7 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, ChatRequestPayload, LLMMessage
+from orion.schemas.prime_look import LOOK_PATH, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.vision import (
     VisionWindowPayload,
     VisionEventPayload,
@@ -63,6 +64,7 @@ from .caption_policy import (
     parse_caption_streams,
     window_for_council,
 )
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 from .llm_reply import (
     completion_finish_reason,
     extract_chat_result_text as _extract_chat_result_text,
@@ -89,6 +91,7 @@ def _model_used_from_reply(payload) -> str | None:
         raw = payload.get("raw")
         value = raw.get("model") if isinstance(raw, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
+from .prime_look import PrimeLooker
 from .settings import Settings
 
 settings = Settings()
@@ -286,6 +289,12 @@ class CouncilService:
                 payload = env.payload
         except Exception as e:
             logger.error(f"[COUNCIL] Invalid payload: {e}")
+            return
+
+        # The body car's own view: orion-body-roam already reads it, and what is
+        # in it changes because Orion drives. No model call, no event, no percept.
+        if stream_key_from_window(payload) == BODY_CAR_STREAM_ID:
+            logger.debug(f"[COUNCIL] body_car_window skip window_id={payload.window_id}")
             return
 
         # Captions leave the council's input for streams not in
@@ -594,6 +603,7 @@ class CouncilService:
 
 
 service = CouncilService()
+prime_looker = PrimeLooker(settings)
 heartbeat_chassis: HeartbeatOnly | None = None
 
 
@@ -655,6 +665,18 @@ async def debug_last_interpretation():
 async def debug_recent_interpretations(limit: int = 10):
     limit = min(max(1, limit), _MAX_DEBUG_INTERPRETATIONS)
     return {"interpretations": service._recent_interpretations[-limit:]}
+
+
+def _looks_are_on() -> None:
+    if not settings.PRIME_LOOK_ENABLED:
+        raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-vision-council")
+
+
+@app.post(LOOK_PATH, response_model=PrimeLookResultV1, dependencies=[Depends(_looks_are_on)])
+async def prime_look(ask: PrimeLookAskV1) -> PrimeLookResultV1:
+    """One question Prime asked a camera (app/prime_look.py). Asked by the cortex verb skills.perception.prime_look.v1 only, which checks
+    that Prime's own thought sent it. Always 200 with what became of it: a look that failed is an answer too. 404 while PRIME_LOOK_ENABLED is false."""
+    return await prime_looker.answer(service._rpc_bus, ask)
 
 
 @app.post("/debug/foveal-probe")

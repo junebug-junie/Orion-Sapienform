@@ -36,6 +36,7 @@ PICK_BODIES: frozenset[ArousalLevel] = frozenset({"engaged", "idle"})
 # must also store the closing time of the comparison of modes before the first context-led look.
 REPLAY_PASSED = False
 CONTEXT_LED_WAITS = "context_led_waits_for_the_replay"
+ONLY_PRIME_INVESTIGATES = "only_prime_asks_for_an_investigation"
 # A closing time stored before the first context-led look, by a trial, that leaves less than the whole comparison: its arms would be
 # readable while it runs. Only the database's owner can remove the row. A second comparison needs its own window name, here and in both views.
 MODE_TEST_TOO_SHORT = "mode_test_window_closes_too_early"
@@ -177,7 +178,8 @@ def why_refused(request: ExplorationRequestV1, parent: Optional[ExplorationWorkV
     if mode == "context_led" and not replay_passed:
         return CONTEXT_LED_WAITS
     if request.kind == "investigator":
-        return "investigations_are_not_built"
+        # An explorer can not start one. Prime asks for it, and orion-explorer's app/investigations.py keeps its row without asking here.
+        return ONLY_PRIME_INVESTIGATES
     admitted = [w for w in chain if w.state != "refused"]
     if parent is not None:
         if parent.depth + 1 > limits.depth:
@@ -199,6 +201,6 @@ def public_work(work: Mapping[str, Any], hidden: Iterable[str], *, hide: bool) -
 
 
 __all__ = [
-    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
+    "ASKED_FOR", "CONTEXT_LED_WAITS", "ChainLimits", "DIRECTION_REF", "DOMAINS", "MODE_TEST_TOO_SHORT", "ONLY_PRIME_INVESTIGATES", "PICK_ACTIVATIONS", "PICK_BODIES", "REPLAY_PASSED", "Start", "db_time_left", "draw_mode", "due_domains",
     "full_pass_days", "held_down", "mode_shares", "pick_refusal", "pick_start", "public_work", "waited", "why_refused",
 ]

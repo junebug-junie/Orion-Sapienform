@@ -97,7 +97,7 @@ jobs:
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
       - name: Body car move verb has no caller yet
-        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py tests/test_body_roam_verb_has_one_caller.py -q -p no:cacheprovider
 
       # Issue #3944: outreach timed on the served forecast would train its own trigger. A new reader must be explained.
       - name: Reachable forecast readers are explained

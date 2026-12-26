@@ -8415,6 +8415,8 @@ document.addEventListener("DOMContentLoaded", () => {
       headerRow.appendChild(msgActions);
     }
     conversationDiv.appendChild(div);
+    // Other panels that mirror the thread listen for this (embodiment-panel.js). They read #conversation again.
+    document.dispatchEvent(new CustomEvent('orion-hub-chat-message', { detail: { sender } }));
     if (sender === 'Orion') {
       pinLiveClaudeTraceToMessage(meta, div);
     }
@@ -12763,6 +12765,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (chatInput) chatInput.value = draft;
       await sent;
     },
+    // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
+    startTalking: () => startRecording(),
+    stopTalking: () => stopRecording(),
   };
 
   // --- Audio ---

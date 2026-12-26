@@ -1040,3 +1040,20 @@ def test_motor_boot_lived_summary_for_an_old_capsule_without_the_trace():
     thought = _live_thought().model_copy(update={"grounding_capsule": GroundingCapsuleV1(identity_summary=["x"])})
     assert motor_boot_lived_summary(thought) == {"carrier": "capsule", "reason": "trace_absent"}
     assert motor_boot_lived_summary(None) == {"carrier": "none"}
+
+
+def test_the_ingress_hop_says_when_the_harness_may_resume_a_session():
+    """temporal_self's name_told reads raw.may_resume. The harness resumes on a resume key, never for a reply Juniper typed."""
+    from types import SimpleNamespace
+
+    from orion.harness.runner import is_chat_reply_request
+    from orion.hub.turn_orchestrator import _cockpit_ingress_payload
+
+    def raw(payload, origin):
+        assert is_chat_reply_request(SimpleNamespace(utterance_origin=origin)) == (origin == "juniper")
+        return _cockpit_ingress_payload(user_message="hi", session_id="s", payload=payload, utterance_origin=origin)
+
+    for origin in ("orion", None):
+        assert raw({"resume_key": "run-1:x"}, origin)["may_resume"] is True
+    assert "may_resume" not in raw({"resume_key": "chat-1:chat"}, "juniper")
+    assert "may_resume" not in raw({}, "orion")

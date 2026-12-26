@@ -1,0 +1,122 @@
+{
+ "about": "Made-up replies of a picture model to a made-up room. No real room and no person is described. 'want' is what a look must make of each.",
+ "replies": [
+  {
+   "want": "answered",
+   "text": "ANSWER: A red box stands on the middle shelf."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: Three. Two are on the shelf and one is on the floor."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: No."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: None"
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: 0"
+  },
+  {
+   "want": "answered",
+   "text": "Answer: The door is open."
+  },
+  {
+   "want": "answered",
+   "text": "**ANSWER:** The lamp is off, but the picture is too dark to tell its colour."
+  },
+  {
+   "want": "answered",
+   "text": "<think>The user asks for a count.</think>ANSWER: Two boxes."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: A person stands next to the shelf."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: Error: is written in red on a screen."
+  },
+  {
+   "want": "cannot_tell",
+   "text": "CANNOT TELL: the shelf is outside the picture."
+  },
+  {
+   "want": "cannot_tell",
+   "text": "Cannot tell: The picture is too dark."
+  },
+  {
+   "want": "cannot_tell",
+   "text": "**CANNOT TELL:** a chair is in front of it."
+  },
+  {
+   "want": "cannot_tell",
+   "text": "CANNOT TELL:"
+  },
+  {
+   "want": "cannot_tell",
+   "text": "ANSWER: CANNOT TELL: the shelf is in shadow."
+  },
+  {
+   "want": "failed",
+   "text": ""
+  },
+  {
+   "want": "failed",
+   "text": "   \n"
+  },
+  {
+   "want": "failed",
+   "text": "..."
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER:"
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: <answer>"
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: [your answer here]"
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: N/A"
+  },
+  {
+   "want": "failed",
+   "text": "[Error: the pool gave no seat]"
+  },
+  {
+   "want": "failed",
+   "text": "<think>The user asks for"
+  },
+  {
+   "want": "failed",
+   "text": "A red box stands on the shelf."
+  },
+  {
+   "want": "cannot_tell",
+   "text": "ANSWER: I cannot tell from this picture."
+  },
+  {
+   "want": "answered",
+   "text": "ANSWER: I can not tell the two mugs apart, but there are two."
+  },
+  {
+   "want": "failed",
+   "text": "From this picture I can not tell."
+  },
+  {
+   "want": "failed",
+   "text": "ANSWER: A red box stands on the middle",
+   "finish": "length"
+  }
+ ]
+}

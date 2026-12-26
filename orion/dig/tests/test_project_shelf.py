@@ -24,13 +24,16 @@ def _idea(**over):
 
 
 class ShelfPsql:
-    def __init__(self, ideas=None, projects=None, choices=None, wants=None):
+    def __init__(self, ideas=None, projects=None, choices=None, wants=None, ready=True):
         self.ideas = ideas or []
         self.projects = projects or []
         self.choices = choices or []
         self.wants = wants or []
+        self.ready = ready
 
     def run(self, sql, flags):
+        if "pg_get_constraintdef" in sql:
+            return json.dumps({"projects": ["project_id", "from_want_id"] if self.ready else ["project_id"]}) + "\n", 0
         if "orion_project_idea" in sql:
             rows = self.ideas
         elif "orion_project_choice" in sql:
@@ -140,3 +143,43 @@ def test_start_opens_one_project_from_a_complete_card(tmp_path: Path, monkeypatc
     assert len(ideas) == 1 and ideas[0].started_corr == "turn-9"
     assert any("started from idea" in line for line in lines)
     assert body["idea_marked"] is True
+
+
+WANT = "want_aaaaaaaaaaaa"
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "wall_up", lambda *_a, **_k: True)
+    monkeypatch.setenv(pr.PROJECTS_ROOT_ENV, str(tmp_path / "projects"))
+    return tmp_path
+
+
+def test_a_project_opened_straight_from_a_want_stores_it(live):
+    sent = []
+    run = lambda *args, wants: pr.run("open", list(args), ShelfPsql(wants=wants), live, publish=sent.append)  # noqa: E731
+    lines, body = run("My", "town", "--why", "it is ours", "--from", WANT, wants=[{"want_id": WANT}])
+    assert (sent[0].title, sent[0].why, sent[0].from_want_id) == ("My town", "it is ours", WANT)
+    assert f"from want: {WANT}" in lines and body["from_want_id"] == WANT
+    with pytest.raises(pr.ProjectError, match="no want"):
+        run("t", "--why", "w", "--from", WANT, wants=[])
+    for bad in (["--from"], ["--from", "want_nope"]):
+        with pytest.raises(pr.ProjectError, match="--from must be a want id"):
+            pr.parse_subcommand(["open", "t", "--why", "w", *bad])
+    # The bare word in a why is a word, as it was before.
+    run("t", "--why", "start", "--from", "scratch", wants=[])
+    assert (sent[1].why, sent[1].from_want_id) == ("start --from scratch", None) and len(sent) == 2
+
+
+def test_a_project_started_from_an_idea_keeps_the_ideas_want(live):
+    sent = []
+    pr.run("start", [IDEA], ShelfPsql(ideas=[_idea(from_want_id=WANT)]), live, publish=sent.append)
+    assert sent[0].from_want_id == WANT and sent[0].idea_id == IDEA
+
+
+def test_a_project_from_a_want_is_refused_until_the_want_can_be_stored(live):
+    sent = []
+    with pytest.raises(pr.ProjectError, match="Nothing was sent.*from_want_id"):
+        pr.run("open", ["My", "town", "--why", "it is ours", "--from", WANT],
+               ShelfPsql(wants=[{"want_id": WANT}], ready=False), live, publish=sent.append)
+    assert sent == []

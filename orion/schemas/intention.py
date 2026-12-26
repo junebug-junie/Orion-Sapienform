@@ -143,6 +143,9 @@ class IntentionOrderV1(_Model):
     # What the concern says (PrimeConcernV1.text). Sent for ``own_choice`` only: Hub has no other way to know it, and an
     # older orion-hub answers 422 to an unknown key.
     concern_text: Optional[str] = Field(default=None, max_length=1000)
+    # The need that brought the want this order is about (orion/prime/wants.py). Sent only for a want a silence of Juniper's brought, while
+    # ORION_NEED_REACH_ENABLED is on. An older orion-hub answers 422 to it, which Prime retries: deploy orion-hub first.
+    for_need: Optional[Literal["connection"]] = None
     # Hub starts no run after this. Without it an order stuck in Hub could start one after Prime had closed the take-on and
     # read "no such run" as the end of it. Sent with every order: an older orion-hub answers 422, which Prime retries.
     start_by: Optional[AwareDatetime] = None

@@ -8063,6 +8063,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const panel = finalizeLiveClaudeTrace(corr, document, messageEl, {
         harness_step_count: meta.harnessStepCount,
+        attempt: meta.attempt,
         attempt_correlation_id: meta.attemptCorrelationId,
       });
       if (panel) addHarnessButton(messageEl, panel);
@@ -12241,6 +12242,7 @@ document.addEventListener("DOMContentLoaded", () => {
               provider: d.provider || (d.raw && d.raw.metadata ? d.raw.metadata.provider : null),
               correlationId: d.correlation_id,
               attemptCorrelationId: d.attempt_correlation_id || null,
+              attempt: d.attempt,
               harnessStepCount: d.harness_step_count,
               trace_linkage: d.trace_linkage,
               turnId: d.turn_id || d.turnId || d.correlation_id,

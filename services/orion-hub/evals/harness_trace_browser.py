@@ -2,7 +2,7 @@
 
 The real index.html, app.js and style.css in headless Chromium, with /api/* answered here and a mock chat websocket:
 no Hub, bus or database. Frames have the shape HarnessStepRelay sends. It checks a click on a long Bash step, an
-Agent's child steps under the Agent, the line for lost steps, and the same card behind the reply's Harness button.
+Agent's child steps under the Agent, the line for lost steps, a dropped socket, and the same card behind the reply's Harness button.
 
     python services/orion-hub/evals/harness_trace_browser.py     # exit 0 on pass, 1 on any failed check
 """
@@ -84,14 +84,14 @@ def run() -> int:
         card = f"#claude-live-{CORR}"
         page.wait_for_function("(s) => document.querySelectorAll(s).length === 4", arg=f"{card} .agent-live-trace__step")
 
-        def looks_right(root: str, where: str) -> None:
+        def looks_right(root: str, where: str, numbers: list) -> None:
             top = page.locator(f"{root} .agent-live-trace__steps > *")
             texts = [t.strip() for t in top.locator("> .agent-live-trace__step-line").all_inner_texts()]
-            check([t.split(" ", 1)[0] for t in texts] == ["#0", "#1", "#5"], f"{where}: top rows carry the motor's numbers ({texts})")
+            check([t.split(" ", 1)[0] for t in texts] == numbers, f"{where}: top rows carry the motor's numbers ({texts})")
             notes = page.locator(f"{root} .agent-live-trace__note").all_inner_texts()
             check("Steps #3 to #4 are not in this card (2 steps)." in notes, f"{where}: the lost steps are named ({notes})")
             child = page.locator(f"{root} .agent-live-trace__children .agent-live-trace__step-line").all_inner_texts()
-            check(len(child) == 1 and child[0].startswith("#2 "), f"{where}: the Agent's child sits under it ({child})")
+            check(bool(child) and child[0].startswith("#2 "), f"{where}: the Agent's child sits under it ({child})")
             bash = top.nth(0)
             body = bash.locator("> .agent-live-trace__step-detail")
             before = body.is_visible()
@@ -100,17 +100,32 @@ def run() -> int:
             bash.locator("> .agent-live-trace__step-line").click()
             check(not body.is_visible(), f"{where}: a second click closes it")
 
-        looks_right(card, "live card")
+        looks_right(card, "live card", ["#0", "#1", "#5"])
+
+        # The socket drops mid-turn; #6 goes to nobody. The page connects again and the same card goes on.
+        sockets[-1].close()
+        for _ in range(100):
+            if len(sockets) > 1:
+                break
+            page.wait_for_timeout(100)
+        check(len(sockets) > 1, "the page connects again after the socket drops")
+        frame({"kind": "claude_step", "mode": "orion", "correlation_id": CORR, "step_index": 7,
+               "step": _blocks("tool_progress", tool_name="Agent", parent_tool_use_id="a1")})
+        page.wait_for_function("(s) => document.querySelectorAll(s).length === 5", arg=f"{card} .agent-live-trace__step")
+        notes = page.locator(f"{card} .agent-live-trace__note").all_inner_texts()
+        child = page.locator(f"{card} .agent-live-trace__children .agent-live-trace__step-line").all_inner_texts()
+        check("Step #6 is not in this card." in notes and len(child) == 2 and child[1].startswith("#7 "),
+              f"after a reconnect the earlier steps stay, the lost one is named and a child still nests ({notes}, {child})")
         frame({"type": "final", "correlation_id": CORR, "mode": "orion", "llm_response": "The lease is fine.",
-               "finalize_ran": True, "harness_step_count": 8})
+               "finalize_ran": True, "harness_step_count": 10})
         button = page.locator('#conversation button[aria-label="Open FCC harness trace"]')
         button.wait_for(state="attached")
         check(page.locator(f"#conversation {card}").count() == 0, "the card leaves the thread when the reply lands")
         button.evaluate("(b) => b.click()")
         page.locator("#chatMessageExpandModalBody .agent-live-trace").wait_for(state="visible")
-        looks_right("#chatMessageExpandModalBody", "Harness button")
+        looks_right("#chatMessageExpandModalBody", "Harness button", ["#0", "#1", "#5"])
         notes = page.locator("#chatMessageExpandModalBody .agent-live-trace__note").all_inner_texts()
-        check("Steps #6 to #7 are not in this card (2 steps)." in notes, f"steps lost at the end are named ({notes})")
+        check("Steps #8 to #9 are not in this card (2 steps)." in notes, f"steps lost at the end are named ({notes})")
         check(not errors, f"no page errors ({errors})")
         browser.close()
     print(f"{len(failures)} failed")

@@ -87,6 +87,10 @@
         parts.push(clip(block.text));
         return;
       }
+      if (blockType === 'thinking' && block.thinking) {
+        parts.push(`thinking (${String(block.thinking).length} chars): ${clip(block.thinking, 120)}`);
+        return;
+      }
       if (blockType === 'tool_use') {
         parts.push(formatToolInput(block.name, block.input));
         return;
@@ -200,6 +204,10 @@
       const blockType = String(block.type || '').trim();
       if (blockType === 'text' && block.text) {
         parts.push(String(block.text));
+        return;
+      }
+      if (blockType === 'thinking' && block.thinking) {
+        parts.push(String(block.thinking));
         return;
       }
       if (blockType === 'tool_use') {
@@ -333,6 +341,12 @@
       : `Steps #${from} to #${to} are not in this card (${count} steps).`;
   }
 
+  function runAgainText(attempt) {
+    return attempt
+      ? `Attempt ${attempt}: steps count from #0 again.`
+      : 'The turn ran again: steps count from #0 again.';
+  }
+
   // The row number is the motor's own step_index, the one orion_turn_step stores, so it can be quoted.
   // Steps can be lost on the way here (a full relay queue, a socket that was down, a page loaded
   // mid-turn): say which numbers are missing. A new attempt at the same message counts from #0 again.
@@ -343,10 +357,9 @@
     const attemptId = String(frame.attempt_correlation_id || '');
     let next = panel._nextIndex || 0;
     const newAttempt = panel._attemptId !== undefined && panel._attemptId !== attemptId;
-    if (newAttempt || (stepIndex === 0 && next > 0)) {
-      appendNote(host, newAttempt && frame.attempt
-        ? `Attempt ${frame.attempt}: steps count from #0 again.`
-        : 'The turn ran again: steps count from #0 again.', doc);
+    // Within one run the numbers only rise, so a lower one is a rerun, also when its #0 was lost.
+    if (newAttempt || stepIndex < next) {
+      appendNote(host, runAgainText(newAttempt && frame.attempt), doc);
       next = 0;
     }
     if (stepIndex > next) appendNote(host, missingText(next, stepIndex - 1), doc);
@@ -441,7 +454,7 @@
     place.settle();
   }
 
-  // finalFrame: the reply's harness_step_count and attempt_correlation_id, to name steps lost at the end.
+  // finalFrame: the reply's harness_step_count, attempt and attempt_correlation_id, to name steps lost at the end.
   function finalizeLiveClaudeTrace(correlationId, doc, beforeEl, finalFrame) {
     if (!correlationId) return null;
     const root = doc || (typeof document !== 'undefined' ? document : null);
@@ -456,6 +469,7 @@
     if (host && Number.isInteger(total) && panel._nextIndex !== undefined) {
       const sameAttempt = panel._attemptId === String(finalFrame.attempt_correlation_id || '');
       const next = sameAttempt ? panel._nextIndex : 0;
+      if (!sameAttempt) appendNote(host, runAgainText(finalFrame.attempt), doc);
       if (total > next) appendNote(host, missingText(next, total - 1), doc);
       panel._nextIndex = Math.max(next, total);
       panel._attemptId = String(finalFrame.attempt_correlation_id || '');

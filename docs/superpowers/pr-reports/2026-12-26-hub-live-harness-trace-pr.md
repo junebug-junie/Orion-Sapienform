@@ -23,14 +23,16 @@ On Hub chat, each live harness step is still a one-line summary. A click opens t
 
 ## What this does not do
 
-It does not store full steps in Postgres. It does not change the running-now modal, Cockpit, or the Sessions tab. It does not read Claude or Cursor coding-session transcripts. It does not rebuild Hub. It does not show the new card on the live system.
+It does not store full steps in Postgres: `orion_turn_step` already keeps each step, cut at 4,096 characters per string. It does not change the running-now modal, Cockpit, or the Sessions tab. It does not read Claude or Cursor coding-session transcripts. It does not rebuild Hub. It does not show the new card on the live system.
 
 ## Summary
 
 - Live harness rows stay one line; a click opens the full step body.
 - Agent/Task children nest under the parent, including `parent_tool_use_id` and `task_*` frames.
 - The Harness modal rebinds clicks on the cloned card, and Copy reads the clone's text.
-- Node tests run the real JS against a fake DOM.
+- A row's number is the motor's `step_index`, the one `orion_turn_step` stores. The card names steps that did not arrive, in the middle or at the end, and marks a new attempt.
+- A thinking step opens to its text. One opened step is capped at 100,000 characters.
+- Node tests run the real JS against a fake DOM. A browser smoke runs the real page in CI.
 
 ## Outcome moved
 
@@ -75,8 +77,8 @@ Hub chat UI only: `agent-claude-trace.js`, `app.js` Harness modal open/Copy, CSS
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree>:<worktree>/services/orion-hub \
   /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
-  tests/test_agent_claude_trace_js.py tests/test_hub_ui_layout_pass.py tests/test_session_threads_js.py -q
-51 passed
+  tests/test_agent_claude_trace_js.py tests/test_hub_ui_layout_pass.py tests/test_session_threads_js.py tests/test_cockpit_hud_ui.py -q
+74 passed (needs node on PATH; without it the node tests skip)
 ```
 
 Mutation checks before rebase: removing the click-open toggle failed the Bash expand test; skipping parent lookup failed the nest test.
@@ -84,7 +86,9 @@ Mutation checks before rebase: removing the click-open toggle failed the Bash ex
 ## Evals run
 
 ```text
-No eval run. Hub has browser evals that count `.agent-live-trace__step` (consult_fold_browser.py). Nested children still match that selector. The live Hub was not rebuilt, so the browser path is UNVERIFIED.
+python services/orion-hub/evals/harness_trace_browser.py   # Chromium, real page, mocked socket: 15 checks pass
+python services/orion-hub/evals/consult_fold_browser.py    # Chromium: no failed check
+The running Hub was not rebuilt, so the card on the live system is UNVERIFIED.
 ```
 
 ## Docker/build/smoke checks
@@ -108,6 +112,16 @@ No Docker build. This is Hub static JS/CSS. Live Hub still serves main.
   - Fix: build/clone nodes first, then set Copy text from those nodes.
   - Evidence: `openChatMessageExpandModal` now maps `built`; layout test asserts `built.map((n) => n.textContent`.
 
+- Finding (Orion): `#N` was the arrival count, so it moved after a lost frame.
+  - Fix: use the frame's `step_index`; name the gap, a lost tail and a new attempt.
+  - Evidence: node tests for each; removing each line turns its test red.
+- Finding (Orion): no browser test and no length cap.
+  - Fix: `evals/harness_trace_browser.py` in `schedule-browser-smoke.yml`; 100,000-character cap.
+- Finding (code review): a thinking step opened to the word "assistant".
+  - Fix: show the thinking text.
+- Finding (code review): a reply from an attempt the page never saw, and a rerun that lost its #0, were not marked.
+  - Fix: both now get the "steps count from #0 again" line.
+
 ## Restart required
 
 ```text
@@ -118,7 +132,10 @@ No restart for this draft. After merge, the normal pull. Live Hub has not been r
 
 - Severity: medium
 - Concern: full step text can include file contents and command output. The motor already redacts secrets before publish; the card writes with `textContent`.
-- Mitigation: no `innerHTML`; click opens one step at a time.
+- Mitigation: no `innerHTML`; click opens one step at a time. Hub has no login: anyone on the LAN or the tailnet who can open Hub can read a step. Redaction catches known secret values, passwords in URLs and `PASSWORD=`. It does not catch an unknown key in a file.
+- Severity: low
+- Concern: after a page reload the finished card is gone. The stored steps in `orion_turn_step` are not read back, and they cut each string at 4,096 characters, so they can be shorter than the card.
+- Mitigation: none in this PR.
 - Severity: low
 - Concern: live Hub was not rebuilt, so browser behavior is UNVERIFIED.
 - Mitigation: prove after merge and the normal pull: open a live turn, click a long Bash step, confirm an Agent child's rows sit under the parent.

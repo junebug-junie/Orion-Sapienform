@@ -455,3 +455,31 @@ def test_a_huge_step_body_is_cut_and_says_by_how_much() -> None:
     )
     assert out["end"].endswith("x…(+7 chars)")
     assert out["length"] == 100000 + len("…(+7 chars)")
+
+
+def test_a_reply_from_an_attempt_this_page_never_saw_says_so() -> None:
+    out = _numbers("""say(0, {attempt: 1, attempt_correlation_id: "a1"});
+        let card = api.finalizeLiveClaudeTrace("corr-n", doc, {}, {harness_step_count: 6, attempt: 2, attempt_correlation_id: "a2"});""")
+    assert out["rows"] == ["#0 s", "Attempt 2: steps count from #0 again.",
+                           "Steps #0 to #5 are not in this card (6 steps)."]
+
+
+def test_a_rerun_of_the_same_attempt_that_lost_its_first_step_is_named() -> None:
+    out = _numbers("let card; say(0); say(1); say(2); say(1);")
+    assert out["rows"] == ["#0 s", "#1 s", "#2 s", "The turn ran again: steps count from #0 again.",
+                           "Step #0 is not in this card.", "#1 s"]
+
+
+def test_a_thinking_step_opens_to_the_thinking_not_the_word_assistant() -> None:
+    thought = "The lease row is stale because " + "the renewal never ran. " * 12
+    out = _node(
+        f"""
+        api.appendLiveClaudeStep("corr-think", {{ type: "assistant", raw: {{ type: "assistant", message: {{ content: [
+          {{ type: "thinking", thinking: {json.dumps(thought)} }} ] }} }} }}, doc);
+        const panel = doc.getElementById("claude-live-corr-think");
+        return {{ line: panel.querySelector(".agent-live-trace__step-line").textContent,
+          detail: panel.querySelector(".agent-live-trace__step-detail").textContent }};
+        """
+    )
+    assert out["line"].startswith(f"#0 thinking ({len(thought)} chars): The lease row")
+    assert out["detail"] == thought

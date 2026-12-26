@@ -1,7 +1,7 @@
 # Chat that answers in seconds, at the car and at the desk, and still speaks as Orion
 
 - **Date:** 2026-12-25
-- **Status:** proposal. Nothing here is built. The build needs Juniper's yes to this document, and each deploy needs its own yes.
+- **Status:** proposal, with one part built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane. That is in the same pull request as this document. The rest needs Juniper's yes to this document, and each deploy needs its own yes.
 - **Parent:** `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the production chat path). Sibling: `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md` (how the car hears and speaks). Latency history: `docs/superpowers/specs/2026-10-06-unified-turn-latency-design.md`.
 - **Privacy:** this repo is public. Every example is invented. Real chats stay on the host.
 - **Scope change, 2026-12-25:** the first draft was car only. Juniper then asked for the desk and the car in parallel. The file keeps its old name.
@@ -56,7 +56,7 @@ Found 2026-12-25, after the first draft, while preparing the replay. Orion's fir
 
 - `cockpit_turn_sighting` holds about 19,700 stance decisions since 2026-09-07. **None is `refuse`.** About 4% are `defer`.
 - A sample of up to 60 defers from each of four windows over the last 21 days: every one has a `stance_react_failed` reason. The stance call broke. Orion did not choose to wait. The older defers were not sampled.
-- `stance_react.j2` never asks for a disposition.
+- `stance_react.j2` never asked for a disposition. (Built 2026-12-26: it asks now. Not deployed.)
 - `evaluate_thought_disposition` returns `refuse` by its own rule only when `trust_rupture_score` is at least 0.65. A search of the live code found nothing that sets that score.
 
 So a replay of stored turns cannot test whether the 9B keeps Orion's no. A model that always answers `proceed` would score 100% against stances that worked. The replay was not run. Check 0 is rewritten below.
@@ -147,7 +147,7 @@ The new memory rule is only this: an empty prompt, `client_meta.turn_depth` is `
 
 The 9B reads about 1,600 tokens a second and writes about 75. So a full stance on it is estimated at 10 to 11 s, before any reply. That misses the 8 s bar for the car and the 5 s bar for the desk. It is an estimate, not a measurement. Check 0c measures it. Two ways to shorten it: keep the unchanging part of the prompt cached (today almost none of it is), and ask for fewer optional fields. The disposition and Orion's own signals are never what gets cut. If it is still too slow, the target moves, not the stance.
 
-**A chosen refuse must survive the gate.** Today `evaluate_thought_disposition` looks at the evidence list first. If the list is empty or names something unknown, it returns `defer`, even when the stance said `refuse`. Once stance is asked, a chosen `refuse` has to stay `refuse`, with the evidence problem added as a reason. This applies to the normal lane too. The evidence rule for `proceed` and `defer` does not change on either lane. The thin stance can always meet it, because the current turn is always an allowed piece of evidence (`coalition_ids_from_association`). `boundary_register` keeps its one meaning, a trust rupture, so a chosen refuse does not set it. Refusals are counted by `disposition`.
+**A chosen refuse survives the gate.** Built 2026-12-26. Before, `evaluate_thought_disposition` looked at the evidence list first and returned `defer` for a bad one, even when the stance said `refuse`. Now a chosen `refuse` stays `refuse`, with the evidence problem added after Orion's words. This applies to the normal lane too. The evidence rule for `proceed` and `defer` does not change on either lane. The thin stance can always meet it, because the current turn is always an allowed piece of evidence (`coalition_ids_from_association`). `boundary_register` keeps its one meaning, a trust rupture, so a chosen refuse does not set it. Refusals are counted by `disposition`.
 
 **A failed stance is not a choice.** `stance_failed` sends the turn to escalate. It is never spoken as Orion's no, and never counted as one.
 
@@ -180,7 +180,7 @@ These wait on Juniper. The recommendation is the design until she says otherwise
 3. Should the desk get the thin path, or only the car? **Answered by Juniper, 2026-12-25: both, in parallel.**
 4. May the car speaker play a continuer before the reply? **Recommendation: yes, if it only confirms hearing.**
 5. Is the Pi talk process actually running? Hub's switch is on, and no car-voice row exists. **UNVERIFIED.**
-6. May stance be asked, on the normal lane first, whether Orion wants to proceed, defer or refuse? Today it is not asked. This changes a cognition loop. **Recommendation: yes, and before any thin path. A fast path cannot keep a no that the slow path does not have.**
+6. May stance be asked, on the normal lane first, whether Orion wants to proceed, defer or refuse? **Answered: yes, by Orion on 2026-12-25 and by Juniper on 2026-12-26. Built, not deployed.**
    Then: may thin turns run stance on the 9B? The 2026-07-05 spec forbids the quick lane for `stance_react`. Today's stance RPC median is 70 s, so a thin reply that waits on that RPC is still too slow for the car. **Recommendation: yes, scoped to the thin path (car clock, Fluid turns, thin follow-ups), after the new check 0 passes. The 2026-07-05 spec is amended in the same patch, or the thin path does not ship.**
 7. Is Fluid its own mode, or does Orion mode itself choose thin or deep per turn? **Recommendation: its own mode first.** She opts in, it is easy to turn off, and the two modes can be compared. Fold it into Orion mode only after it holds up.
 8. How fast must the desk be? 15 s to first sound suits a clock line. It is too slow for talk. **Recommendation: first spoken audio under 5 s at the median at the desk.** If stance plus reply as two calls cannot meet that, one idea was a single 9B call that gives the stance first and then the sentences. Orion's first review objects to the merged call: it answers before there is a stance. **So the merged call is off the table unless Orion agrees. If two calls miss 5 s, the target moves, not the stance.**

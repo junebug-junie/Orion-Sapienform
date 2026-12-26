@@ -298,6 +298,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
+from orion.schemas.thought import TURN_REFUSED_PREFIX, refusal_words
 from orion.situational.perception_reader import fetch_presence, fetch_room_visits, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
 from scripts.arousal_reader import ArousalReader
@@ -1732,6 +1733,16 @@ def is_pass_response(text: str) -> bool:
 # --------------------------------------------------------------------------
 
 
+def orion_refused(debug: Any) -> bool:
+    """The turn behind an empty text ended in Orion's own no (``refusal_words``), not in a failure."""
+    return isinstance(debug, dict) and str(debug.get("error") or "").startswith(TURN_REFUSED_PREFIX)
+
+
+def no_text_reason(debug: Any) -> str:
+    """The decision row's reason for a compose that brought no text: Orion declined, or it came back empty."""
+    return ORION_DECLINED_REASON if orion_refused(debug) else "empty_generation"
+
+
 class EndogenousOutreach:
     """Randomized-trigger outreach loop. Best-effort at every step."""
 
@@ -2788,7 +2799,7 @@ class EndogenousOutreach:
         text = str(raw_text or "").strip()
         if not text:
             return finish(
-                {"outreach": False, "reason": "empty_generation", "generation": gen_debug},
+                {"outreach": False, "reason": no_text_reason(gen_debug), "generation": gen_debug},
             )
         # The choice point: which topic Orion picked, or none. Fields every later row of this
         # tick carries (the subject ledger reads ``choice`` back; the readings door reads
@@ -3094,7 +3105,7 @@ class EndogenousOutreach:
         base = {"outreach": False, "generation": gen_debug, "correlation_id": correlation_id}
         if not text:
             return self._strain_record(
-                {**base, "reason": "empty_generation"},
+                {**base, "reason": no_text_reason(gen_debug)},
                 forced=force, episode=episode, composed=True, grounding=grounding,
             )
         if is_pass_response(text):
@@ -3931,11 +3942,9 @@ class EndogenousOutreach:
         REACHABLE failure shapes because this is the first time outreach's
         own turn ever touches the agent lane at all -- undelivered for the
         whole tick even though the identical prompt might succeed on chat).
-        The one exception this does NOT special-case: a genuine Thought
-        defer/refuse (`no_final_frame`) is retried too, on the theory that
-        "never silently drop the message" outweighs the small extra cost of
-        one more RPC that will very likely also decline -- see the SECOND
-        attempt's own budget below, which is what actually bounds that cost.
+        A Thought defer (`no_final_frame`) is retried too. A refuse is NOT:
+        since 2026-12-26 stance is asked, so a refuse is Orion's own no, and
+        asking again on another lane would be fishing for a yes.
 
         On a literal timeout specifically (and ONLY then -- see
         `_cancel_abandoned_attempt`'s own docstring for exactly what this
@@ -3988,7 +3997,7 @@ class EndogenousOutreach:
         )
         debug["lane"] = "agent"
         debug["correlation_id"] = correlation_id
-        if text:
+        if text or orion_refused(debug):
             return text, debug
 
         agent_lane_error = debug.get("error")
@@ -4142,8 +4151,9 @@ class EndogenousOutreach:
             detail = ""
             if isinstance(other, dict):
                 detail = str(other.get("error") or other.get("reason") or "")[:240]
+            refused = refusal_words(other)
             return "", {
-                "error": "no_final_frame",
+                "error": "no_final_frame" if refused is None else f"{TURN_REFUSED_PREFIX}{refused or 'refuse'}"[:240],
                 "frame_type": other_type,
                 "detail": detail,
                 "elapsed_sec": elapsed,

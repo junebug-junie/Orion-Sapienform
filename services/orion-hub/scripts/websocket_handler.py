@@ -79,6 +79,7 @@ from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
 from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
+from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
 from orion.cognition.verb_activation import is_active
 
@@ -633,12 +634,14 @@ def extract_unified_turn_final_text(frames: list[dict]) -> Optional[str]:
     so this scans for `type == "final"` rather than trusting frames[-1].
     A frame list with no "final" frame (turn_deferred/turn_error/
     turn_degraded-only, or empty) yields None, same as "nothing to speak".
+    One exception: when Orion refused the turn and said why, those words are
+    their answer, so they are returned (and spoken, and kept in the history).
     """
     for frame in frames:
         if frame.get("type") == "final":
             text = frame.get("llm_response")
             return text if isinstance(text, str) and text.strip() else None
-    return None
+    return refusal_words(frames[-1]) or None if frames else None
 
 
 # Strong references to fire-and-forget TTS synthesis tasks. Review finding,

@@ -91,6 +91,13 @@ def test_urgent_stance_unavailable_fails_the_turn_with_its_reason() -> None:
     assert result.debug["frame_type"] == "turn_error"
 
 
+def test_a_refuse_reaches_durable_runs_as_orions_no() -> None:
+    frames = [{"type": "turn_deferred", "correlation_id": "abc123def456", "disposition": "refuse",
+               "reason": "I do not want to dig there."}]
+    result, _ = _drive(_request(urgent=None), frames)
+    assert not result.ok and result.error == "turn_refused:I do not want to dig there."
+
+
 def test_non_urgent_no_final_frame_debug_is_unchanged() -> None:
     frames = [{"type": "turn_deferred", "correlation_id": "abc123def456", "reason": "stale"}]
     result, _ = _drive(_request(urgent=None), frames)

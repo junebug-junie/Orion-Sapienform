@@ -10965,6 +10965,19 @@ document.addEventListener("DOMContentLoaded", () => {
     return entry.status === 'down' || entry.status === 'resting' || entry.status === 'not_configured';
   }
 
+  // A turn that ended at the stance. Orion chose no and said why: their words, not a system error. A trust-rupture refuse carries a code, not words.
+  function showDeferredTurn(d) {
+    if (d.disposition === 'refuse' && !d.boundary_register && d.reason && d.reason !== 'refuse') {
+      appendMessage('Orion', d.reason);
+      return;
+    }
+    appendMessage(
+      'System',
+      restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
+      'text-yellow-400',
+    );
+  }
+
   // The pool refuses with shed:host_resting while the model's machine is powered down on purpose (Rest mode).
   function restingTurnText(reason) {
     return String(reason || '').includes('host_resting')
@@ -12165,16 +12178,7 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'turn_deferred') {
             noteTurnProblem(d, 'deferred');
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
-            // Orion chose no and said why: their words, not a system error. A trust-rupture refuse carries a code, not words.
-            if (d.disposition === 'refuse' && !d.boundary_register && d.reason && d.reason !== 'refuse') {
-              appendMessage('Orion', d.reason);
-              return;
-            }
-            appendMessage(
-              'System',
-              restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,
-              'text-yellow-400',
-            );
+            showDeferredTurn(d);
             return;
           }
           if (d.type === 'turn_degraded') {
@@ -12729,6 +12733,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 attachments: d.attachments || null,
               });
               syncSocialInspectionFromRouteDebug(d.routing_debug);
+            } else if (d.type === 'turn_deferred') {
+              showDeferredTurn(d);
             } else if (d.error) {
               appendMessage('System', d.error, 'text-red-400');
             } else {

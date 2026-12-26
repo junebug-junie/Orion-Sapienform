@@ -91,11 +91,12 @@ class FailureOutcome:
 
 
 def is_refused_before_work(reason: str | None) -> bool:
-    """True when ``reason`` names a turn that did no reading (refund its slot)."""
+    """True when ``reason`` names a turn that did no reading (refund its slot). Orion's own no (``turn_refused:``)
+    keeps the debit: the refund also starts the GPU backoff, which would hold every other article."""
     if not reason:
         return False
     text = str(reason).strip()
-    return text == "turn_deferred" or text.startswith(("turn_deferred:", "turn_refused:"))
+    return text == "turn_deferred" or text.startswith("turn_deferred:")
 
 
 def is_capacity_deferral(reason: str | None) -> bool:

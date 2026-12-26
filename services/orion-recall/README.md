@@ -122,6 +122,8 @@ make check-env-compose-parity SERVICE=orion-recall
 | `RECALL_BUS_REPLY_DEFAULT` | `orion:exec:result:RecallService` | RPC reply prefix |
 | `RECALL_BUS_TELEMETRY` | `orion:recall:telemetry` | recall.decision.v1 |
 | `RECALL_RABBIT_CONCURRENT_HANDLERS` | `false` | When `true`, run multiple RPC handlers concurrently (less head-of-line blocking). |
+| `RECALL_SELF_LEDGER_DIR` | `/mnt/orion-fcc/self` | Named self ledgers recall may cite (issue #4546). Mounted read-only. |
+| `RECALL_SELF_LEDGER_MAX_LINES` | `3` | Cap on query-matched self-ledger lines per turn. `0` silences the lane. |
 
 ### RDF / GraphDB
 

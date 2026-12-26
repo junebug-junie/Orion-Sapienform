@@ -63,9 +63,11 @@ on:
       - "services/orion-notify/tests/test_email_mesh_edge.py"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_self_ledger.py"
       - "services/orion-recall/tests/test_recall_policy_harness.py"
       - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
+      - "tests/test_organ_names_partition.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
   push:
     branches: [main]
@@ -89,9 +91,11 @@ on:
       - "orion/memory/evals/**"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_self_ledger.py"
       - "services/orion-recall/tests/test_recall_policy_harness.py"
       - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
+      - "tests/test_organ_names_partition.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
 
 # A newer push to the same PR makes the older run pointless: cancel it.
@@ -155,7 +159,7 @@ jobs:
         working-directory: services/orion-recall
         run: |
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
-            tests/test_compose_code_mount_read_only.py
+            tests/test_compose_code_mount_read_only.py tests/test_self_ledger.py
       - name: Memory scoreboard fixture eval (issue #3536)
         working-directory: services/orion-recall
         run: |

@@ -170,6 +170,7 @@ def test_refused_before_work_classifier_against_live_reasons():
         None,
         "",
         "turn_deferredX",
+        "turn_refused:I do not want to read this.",
         "turn_error:fcc_stream_stalled",
         "turn_error:bus_unavailable",
         "turn_error:context_overflow",

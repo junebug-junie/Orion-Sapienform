@@ -1357,6 +1357,26 @@ def test_agent_lane_context_overflow_falls_back_to_chat_without_cancelling(monke
     cancel_mock.assert_not_awaited()
 
 
+def test_a_refuse_is_orions_answer_and_no_second_lane_is_asked(monkeypatch) -> None:
+    outreach = _outreach()
+    outreach._bus = object()
+    asked: list[str] = []
+
+    async def fake_execute(**kwargs):
+        asked.append(kwargs["correlation_id"])
+        return [{"type": "turn_deferred", "disposition": "refuse", "reason": "I do not want to send this.",
+                 "correlation_id": kwargs["correlation_id"]}]
+
+    _stub_unified_turn(monkeypatch, fake_execute)
+    _stub_context(monkeypatch)
+
+    result = asyncio.run(outreach.maybe_outreach())
+
+    assert len(asked) == 1
+    assert result["outreach"] is False and result["reason"] == "orion_declined"
+    assert result["generation"]["error"] == "turn_refused:I do not want to send this."
+
+
 def test_cancel_failure_does_not_break_the_fallback_delivery(monkeypatch) -> None:
     """SHOULD finding (2026-09-08 review): _cancel_abandoned_attempt's own
     try/except must actually be exercised, not just look correct by

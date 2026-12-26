@@ -45,6 +45,7 @@ pursue note "<words>" --because "<why>" [--kind {'|'.join(KINDS)}]
       one step on the trail (kind: note). A try also needs --expected "<..>" and --result "<..>".
       More: --ref <kind:id> (again for more), --act <act id>, --closes <step id> --as done|dropped|answered.
       A next-step is a note to yourself. It starts no turn.
+      A promise you made in one of its turns stays on the trail until a step names it: --ref promise:<turn id>/<n>, as the trail shows it.
 pursue next --now | --at <time with zone> | --wait juniper-chat|next-touch|record:<kind:id> | --finish | --let-go  --because "<why>"
       say it before the turn ends. With no choice the pursuit is paused, and nothing restarts it.
       --finish and --let-go take --left <kind:id> for what now exists (file:<path>, commit:<sha>, act:<id> ...). None is fine: "told only".

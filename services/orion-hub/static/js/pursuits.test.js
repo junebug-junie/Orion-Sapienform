@@ -148,6 +148,14 @@ test('a step cannot leave its quote, and a try with nothing behind it says so', 
   assert.match(box.textContent, /Orion's own account\. Nothing on record backs it\./);
 });
 
+test('owed promises are shown as quotes, and one list nobody could read is not an empty one', () => {
+  const draw = (promises) => pursuits.renderTrail({ createElement: el }, { pursuit: P(), marked_turns: [], moments: [M()], steps: [S()], promises });
+  const box = draw({ read: true, owed: [{ ref: 'promise:t1/0', turn_no: 1, quote: "I'll count\n<b>frogs</b>", ended: true }], unlisted: [2] });
+  assert.match(box.textContent, /nothing on record says it was kept:Turn 1, its time is over: I'll count <b>frogs<\/b>No list of promises is stored for turn 2, so nobody knows/);
+  assert.match(draw({ read: false, owed: [], unlisted: [] }).textContent, /could not be read just now/);
+  for (const none of [undefined, null, { read: true, owed: [], unlisted: [] }]) assert.equal(byAttr(draw(none), 'data-pursuit-promises').length, 0);
+});
+
 test('a trail that did not load does not read as empty', async () => {
   const p = page({ '/api/pursuits': list({ live: [P()] }), [URL1]: [503, {}] });
   await settle();

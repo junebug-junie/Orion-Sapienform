@@ -15,10 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_experience_now_postgres import pytestmark, with_db  # noqa: E402, F401
 from test_pursuit_store_postgres import T, World  # noqa: E402
 
+from app.admitted_graph import AdmissionDeps  # noqa: E402
 from app.harness_step import HarnessTurnRefused  # noqa: E402
 from app.pursuit_turns import DAY_HELD, END_GRACE, ROW_HELD, PursuitTurnRunner, PursuitTurns  # noqa: E402
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
-from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER  # noqa: E402
+from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER, PURSUIT_TURN_STEP_KEY  # noqa: E402
 
 
 class Runs:
@@ -265,6 +266,42 @@ async def test_a_second_try_gets_the_trail_again_is_marked_and_does_not_run_once
     assert (await w.state(pid)).state == "waiting"
     await w.pass_()
     assert len(w.runs.sent) == 2
+
+
+@db
+async def test_in_the_real_graph_a_failed_try_is_tried_again_with_the_trail_and_the_run_completes(w):
+    """The runner as the step of build_pursuit_turn_graph, with the request the claim stored."""
+    from langgraph.checkpoint.memory import InMemorySaver
+    from test_harness_smoke_graph import CFG, World as Seat, _resume_after_backoff
+
+    from app.harness_smoke_graph import build_pursuit_turn_graph
+
+    pid = await w.chosen()
+    await w.pass_()
+    row = await w.row(pid)
+
+    class PursuitSeat(Seat):
+        async def turn(self, req):
+            await w.step(req.correlation_id, words=f"try {len(self.turns) + 1}")
+            if self.turns:
+                await w.act("next", req.correlation_id, next="finish")
+            return await super().turn(req)
+
+        def graph(self, saver):
+            deps = AdmissionDeps(self.register, self.lease, self.execute, self.release, self.event, now=lambda: self.now, max_attempts=3,
+                                 retry_base_seconds=10.0)
+            return build_pursuit_turn_graph(PursuitTurnRunner(lambda: w.turns, self.turn, NoNow()), deps, saver)
+
+    seat, saver = PursuitSeat(replies=[ConnectionError("rpc"), "the gap is closed"]), InMemorySaver()
+    seat.grant()
+    first = await seat.graph(saver).ainvoke({**row["request"], "attempt": 0}, CFG)
+    assert first["status"] == "retrying" and (await w.state(pid)).state == "open"
+    done = await _resume_after_backoff(seat, saver)
+    assert done["status"] == "completed" and done["steps"][PURSUIT_TURN_STEP_KEY]["text"] == "the gap is closed"
+    a, b = seat.turns
+    assert (a.source_tag, b.source_tag) == (f"pursuit:{pid}", f"pursuit-marked:{pid}") and a.correlation_id != b.correlation_id
+    assert "> try 1" not in a.prompt and "> try 1" in b.prompt and PURSUIT_TRAIL_PLACEHOLDER not in a.prompt + b.prompt
+    assert (await w.row(pid))["turn_ids"] == [a.correlation_id, b.correlation_id] and (await w.state(pid)).state == "finished"
 
 
 @db

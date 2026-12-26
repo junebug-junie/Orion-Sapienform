@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
 
@@ -37,7 +38,8 @@ from orion.pursuit.trail import marked_turns, open_question, trail_text
 from orion.schemas.intention import INTENTION_CARRY_WORKFLOW
 from orion.schemas.orion_pursuit import (
     ENDED_STATES, LIVE_STATES, MAX_OPEN, RESTING_STATES, WAIT_RECORD_PREFIX, OrionPursuitMomentV1, OrionPursuitStepV1, OrionPursuitV1,
-    PursuitActRequestV1, PursuitAnswerV1, PursuitLeftRefV1, PursuitListV1, PursuitStepRequestV1, PursuitTrailV1, PursuitTurnEndV1,
+    PursuitActRequestV1, PursuitAnswerV1, PursuitLeftRefV1, PursuitListV1, PursuitOwedPromiseV1, PursuitPromisesV1, PursuitStepRequestV1,
+    PursuitTrailV1, PursuitTurnEndV1,
     names_a_person, new_pursuit_id,
 )
 from orion.schemas.orion_want import WAIT_NEXT_TOUCH
@@ -316,8 +318,10 @@ class Pursuits:
         if turn_id:
             await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
                                " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, bool(marked), self.now()))
-        text = trail_text(p, moments, steps, left_now=left_now, promises=await self._promises(conn, moments, steps), **({"limit": 10**9} if whole else {}))
-        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text)
+        owed = await self._promises(conn, moments, steps)
+        text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
+        return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text,
+                              promises=PursuitPromisesV1(owed=[PursuitOwedPromiseV1(**asdict(x)) for x in owed.owed], unlisted=list(owed.unlisted), read=owed.read))
 
     async def _promises(self, conn: Any, moments: Sequence[OrionPursuitMomentV1], steps: Sequence[OrionPursuitStepV1]) -> TurnPromises:
         turns = ended_turns(moments)

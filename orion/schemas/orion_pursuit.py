@@ -361,6 +361,22 @@ class OrionPursuitStepV1(_Strict):
     at: datetime
 
 
+class PursuitOwedPromiseV1(_Strict):
+    ref: str                            # promise:<turn id>/<place in its list>
+    turn_no: int
+    quote: str
+    ended: bool = False                 # its act closed and nobody saw it kept
+
+
+class PursuitPromisesV1(_Strict):
+    """What Orion promised in the turns of a pursuit and is still owed (orion/pursuit/promises.py). ``unlisted``: turns with no stored list, so
+    nobody knows. ``read`` False: it could not be read, which is not "nothing is owed"."""
+
+    owed: list[PursuitOwedPromiseV1] = Field(default_factory=list)
+    unlisted: list[int] = Field(default_factory=list)
+    read: bool = True
+
+
 class PursuitTrailV1(_Strict):
     """One pursuit whole: GET /pursuits/{id}. ``marked_turns``: turns written after outside content, or whose end nobody saw."""
 
@@ -369,6 +385,7 @@ class PursuitTrailV1(_Strict):
     steps: list[OrionPursuitStepV1]
     marked_turns: list[int]
     left_now: list[PursuitLeftRefV1] = Field(default_factory=list)
+    promises: Optional[PursuitPromisesV1] = None    # the same as the text says. None: an orion-durable-runs that does not send them yet
     text: str
 
 
@@ -385,7 +402,8 @@ class PursuitListV1(_Strict):
 __all__ = [
     "BECAUSE_CHARS", "ENDED_STATES", "LIVE_STATES", "LeftStatus", "MAX_LEFT_REFS", "MAX_OPEN", "MAX_REFS", "OrionPursuitMomentV1",
     "OrionPursuitStepV1", "OrionPursuitV1", "PERSON_REF_RE", "PURSUIT_ACTOR", "PURSUIT_ID_RE", "PURSUIT_ORGAN", "PURSUIT_SKILL",
-    "PursuitActRequestV1", "PursuitAnswerV1", "PursuitLeftRefV1", "PursuitListV1", "PursuitStepRequestV1", "PursuitTrailReadV1",
+    "PursuitActRequestV1", "PursuitAnswerV1", "PursuitLeftRefV1", "PursuitListV1", "PursuitOwedPromiseV1", "PursuitPromisesV1",
+    "PursuitStepRequestV1", "PursuitTrailReadV1",
     "PursuitTrailV1", "PursuitTurnBriefV1", "PursuitTurnEndV1", "OrionPursuitTurnV1", "PURSUIT_FAMILY", "PURSUIT_SESSION_ID",
     "PURSUIT_TRAIL_PLACEHOLDER", "PURSUIT_TURN_MARKED_TAG", "PURSUIT_TURN_STEP_KEY", "PURSUIT_TURN_TAG", "PURSUIT_TURN_TIMEOUT_SEC",
     "PURSUIT_TURN_WORKFLOW", "pursuit_turn_run_id", "RESTING_STATES", "STEP_CHARS", "STEP_ID_RE", "WAIT_RECORD_PREFIX", "WORDS_CHARS",

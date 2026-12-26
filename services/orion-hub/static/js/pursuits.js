@@ -152,6 +152,24 @@
     return "Written after outside content: " + end.outside_sources.map(fold).join(", ");
   }
 
+  // What Orion promised in its turns and nothing says was kept. No answer is not "nothing is owed", and the words say which it is.
+  function promisesNode(doc, p) {
+    if (!p || (p.read !== false && !(p.owed || []).length && !(p.unlisted || []).length)) return null;
+    const box = el(doc, "div", "space-y-1");
+    box.setAttribute("data-pursuit-promises", String((p.owed || []).length));
+    if (p.read === false) {
+      box.appendChild(el(doc, "div", "text-[11px] text-amber-300", "What Orion promised in its turns could not be read just now."));
+      return box;
+    }
+    if ((p.owed || []).length) box.appendChild(el(doc, "div", "text-[11px] text-gray-300", "Orion promised this in its turns, and nothing on record says it was kept:"));
+    (p.owed || []).forEach(function (o) {
+      box.appendChild(quote(doc, "Turn " + o.turn_no + (o.ended ? ", its time is over:" : ":"), o.quote, "text-[11px] text-gray-100"));
+    });
+    if ((p.unlisted || []).length) box.appendChild(el(doc, "div", "text-[10px] text-gray-400",
+      "No list of promises is stored for turn " + p.unlisted.join(", ") + ", so nobody knows whether Orion promised something there."));
+    return box;
+  }
+
   function renderTrail(doc, t) {
     const box = el(doc, "div", "space-y-2 border-t border-gray-700 pt-2");
     box.setAttribute("data-pursuit-trail", String((t.pursuit || {}).pursuit_id || ""));
@@ -162,6 +180,8 @@
       left.setAttribute("data-pursuit-left-now", "1");
       box.appendChild(left);
     }
+    const owed = promisesNode(doc, t.promises);
+    if (owed) box.appendChild(owed);
     const turns = new Map();
     const at = function (n) { if (!turns.has(n)) turns.set(n, []); return turns.get(n); };
     const time = function (x) { return new Date(x.at || "").getTime() || 0; };

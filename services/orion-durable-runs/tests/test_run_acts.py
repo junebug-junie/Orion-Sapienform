@@ -232,6 +232,19 @@ def test_emitter_closes_only_runs_that_were_granted_and_only_on_a_real_terminal(
     assert event.act.outcome.value == 1.0 and event.act.cost.seconds == 60.0
 
 
+@pytest.mark.parametrize("workflow,line,started,ran", [("pursuit.turn", None, True, None), ("pursuit.turn", None, False, False),
+                                                       ("curiosity.investigate", "investigate", True, False)])
+def test_a_pursuits_turn_stopped_halfway_does_not_say_it_could_not_run(workflow, line, started, ran):
+    """It ran: its trail has the steps. One stopped before it began did not, and no other family changes."""
+    class Store:
+        async def first_event(self, run_id, event):
+            return ("granted:L1:1", T0) if event == "run.resource_granted" else ("started", T0) if started and event == "run.started" else None
+    emitter, sent = _emitter(Store())
+    assert asyncio.run(emitter.on_terminal(_state(workflow, line, last_error=None), "cancelled")) is True
+    [(_, _, event, _)] = sent
+    assert event.act.outcome.value == 0.0 and event.act.outcome.ran is ran and event.act.outcome.note.startswith("cancelled")
+
+
 def test_emitter_off_publishes_nothing_and_never_raises():
     emitter, sent = _emitter(_Store(("g", T0)), enabled=False)
     assert asyncio.run(emitter.on_grant(_state(), {"entry_id": "g", "generated_at": T0.isoformat()})) is False

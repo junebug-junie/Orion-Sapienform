@@ -387,6 +387,8 @@ async def test_a_promise_of_its_turns_stays_owed_on_the_trail_also_after_a_stop(
     assert "[promise:t1/1] turn 1" in text and "> I'll count the frogs tonight." in text and "[promise:t1/2]" in text and "paint" not in text
 
     await w.act("pick_up", "t2", pursuit_id=pid)
+    sent = (await w.desk.trail(pid)).promises                 # what Juniper's page draws, the same list as the text
+    assert sent.read and [(o.ref, o.turn_no) for o in sent.owed] == [("promise:t1/1", 1), ("promise:t1/2", 1)] and sent.owed[0].quote == "I'll count the frogs tonight."
     assert "not on record" in (await w.step("t2", refs=["promise:t1/7"])).reason
     assert "not on record" in (await w.step("t2", refs=["promise:t1/0"])).reason       # an offer is no promise
     assert (await w.step("t2", words="counted 4 frogs", refs=["promise:t1/1"])).status == "stored"

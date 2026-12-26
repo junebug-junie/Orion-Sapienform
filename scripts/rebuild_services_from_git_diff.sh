@@ -833,6 +833,11 @@ sync_permission_hook() {
     echo "rebuild_services_from_git_diff.sh: PERMISSION_HOOK $line"
     rebuild_log "PERMISSION_HOOK $line"
     case "$line" in failed*) PERMISSION_HOOK_BAD="$line" ;; esac
+    # The same in the folder Orion can read: are both hooks registered and current now? (their second review of PR #5969)
+    out=$(python3 "$inst" --check-all </dev/null 2>&1 | tail -n 1 | tr -d '"')
+    { mkdir -p "$REPO_ROOT/logs" && printf '%s READY_TO_PULL event=deploy_hooks head="%s" permission_hook="%s" check_all="%s"\n' \
+        "$(date -u +%FT%TZ)" "$(printf '%s' "$ORION_DEPLOY_PINNED_HEAD" | cut -c1-12)" "$(printf '%s' "$line" | tr -d '"')" "$out" >>"$REPO_ROOT/logs/orion-ready-to-pull.log"; } 2>/dev/null ||
+        echo "rebuild_services_from_git_diff.sh: WARNING: $REPO_ROOT/logs/orion-ready-to-pull.log could not be written, so Orion cannot see whether the hooks are in place" >&2
 }
 
 # Said last, where it is read. It does not fail the run: the services are deployed, and a missing ready-to-pull file

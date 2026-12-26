@@ -1459,6 +1459,9 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
         # What is not in place is the last thing the run says.
         assert ("WARNING: the deploy is done, but a Claude hook is not in place" in completed.stderr) is (run == "broken")
         log = (tmp_path / run / "post_pull_rebuild.log").read_text().splitlines()
+        # The same in the folder that Orion can read.
+        (told,) = (tmp_path / run / "repo/logs/orion-ready-to-pull.log").read_text().splitlines()
+        assert "event=deploy_hooks head=" in told and ("installed and current" in told) is (run in ("new", "again", "old")), told
         seen += [ln.split(" ", 3)[3] for ln in log if " PERMISSION_HOOK " in ln]
     assert seen[:4] == ["PERMISSION_HOOK skipped reason=no_claude_on_this_host", "PERMISSION_HOOK installed",
                         "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]

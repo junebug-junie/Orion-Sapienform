@@ -186,7 +186,6 @@ def world(tmp_path: Path, server: dict):
         w.write(w.primary, {f"services/{n}/.env": f'PG_DSN=postgresql://{n.replace("-", "_")}:p@db/x\nLIST=["a"]\n'
                             for n in ("orion-hub", "orion-mind", "orion-body-roam")})
         w.write(tmp_path, {".orion/post_pull_deployed_head": sh(w.primary, "rev-parse", "HEAD") + "\npending=\n"})
-        (w.primary / "logs").mkdir()
         w.sql("CREATE ROLE orion_readonly")
         yield w
     finally:
@@ -294,7 +293,7 @@ def test_only_juniper_waives_and_the_waiver_says_what_was_skipped(world):
     assert "event=asked" in log.read_text() and "event=waived" not in log.read_text()
     # It ran, so she said yes.
     assert world.hook("PostToolUse", waive)[0] == 0
-    line = log.read_text().splitlines()[-1]
+    line = log.read_text().splitlines()[-2]                               # after it comes the end of the wait for the merge
     assert line[:4].isdigit() and "event=waived pr=7" in line and head in line and f'"orion-hub:view:{VIEW}"' in line and 'session="s1"' in line
     # Nobody to ask: no waiver. A variable in the session's own environment is not one either.
     for more in ({"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"}, {"ORION_REVIEW_KEEPUP_RUN": "1"}):
@@ -496,7 +495,7 @@ def test_a_view_left_open_by_a_closed_pull_request_is_named(world):
     assert rc == 2 and said.startswith("PR #7 was closed, not merged.\nLeft open:")
     gh.write_text(known + "exit 1\n")                                    # GitHub is silent: said, not guessed
     v = world.check("--fresh")[1]
-    assert v["left_over"] == [] and "GitHub did not list" in " ".join(v["notes"])
+    assert v["left_over"] == [] and v["left_scan"].startswith("COULD NOT CHECK") and "GitHub did not list" in v["left_scan"]
     gh.write_text(listed)
     world.sql(f"REVOKE SELECT ON {VIEW} FROM orion_readonly")
     assert world.check("--fresh")[1]["left_over"] == []
@@ -523,6 +522,94 @@ def test_what_main_opens_is_never_called_left_open(world):
     world.sql(sql)
     assert world.check("--fresh")[1]["left_over"] == []                                        # the advice works, and main's grant is still there
     world.sql("DO $$ BEGIN IF NOT has_column_privilege('orion_readonly', 'base', 'note', 'SELECT') THEN RAISE 'too much'; END IF; END $$")
+
+
+def test_a_session_that_could_write_ends_the_check(world):
+    """The option is what makes it read-only. Without it, or with a caller that replaces it, nothing goes on."""
+    tree, code = str(world.primary), str(world.primary / "scripts/check_ready_to_pull.py")
+    inside = [sys.executable, code, "--inside", tree, "--code", tree, "--primary", tree, "--base", "HEAD", "--only", ""]
+    read_only = {**world.env, "PGOPTIONS": "-c default_transaction_read_only=on"}
+    assert subprocess.run(inside, env=read_only, capture_output=True, text=True, cwd=tree).returncode == 0
+    r = subprocess.run(inside, env=world.env, capture_output=True, text=True, cwd=tree)
+    assert r.returncode == 1 and r.stderr.strip() == "a database session that could write was opened, so the check was stopped"
+    replaces = ("import sys; sys.path.insert(0, 'scripts'); import check_ready_to_pull as c, psycopg2, os; c.stop_unless_read_only(); e = os.environ\n"
+                "psycopg2.connect(host=e['ORION_PG_HOST'], port=e['ORION_PG_PORT'], user=e['ORION_PG_USER'], password=e['ORION_PG_PASSWORD'], "
+                "dbname=e['ORION_PG_DB'], options='-c statement_timeout=5000'); print('went on')")
+    r = subprocess.run([sys.executable, "-c", replaces], env=read_only, capture_output=True, text=True, cwd=tree)
+    assert r.returncode == 1 and "could write" in r.stderr and "went on" not in r.stdout
+    # The whole way: the session is told that nothing was checked.
+    checker = world.primary / "scripts/check_ready_to_pull.py"
+    checker.write_text(checker.read_text().replace('env["PGOPTIONS"] = ', 'env["GONE"] = '))
+    world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    said = world.ready()
+    assert said.startswith("COULD NOT CHECK PR #7") and "a database session that could write was opened" in said
+
+
+def test_a_python_without_the_packages_refuses_and_says_which(world):
+    """No .venv in the primary checkout, and a python3 with nothing installed."""
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(world.tmp / "bare")], check=True)
+    world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    r = subprocess.run([str(world.tmp / "bare/bin/python"), str(world.primary / "scripts/hooks/ready_to_pull.py")], env=world.env, text=True, cwd=world.primary,
+                       capture_output=True, input=json.dumps({"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": str(world.primary),
+                                                              "tool_name": "Bash", "tool_input": {"command": "gh pr ready 7"}}))
+    said = json.loads(r.stdout)["hookSpecificOutput"]
+    assert said["permissionDecision"] == "deny" and said["permissionDecisionReason"].startswith("COULD NOT CHECK PR #7")
+    assert "No module named 'yaml'" in said["permissionDecisionReason"]
+
+
+def test_a_log_that_cannot_be_written_is_said(world):
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    assert "NOT written" not in world.ready() and (world.primary / "logs/orion-ready-to-pull.log").is_file()        # it made the folder
+    shutil.rmtree(world.primary / "logs")
+    (world.primary / "logs").write_text("in the way")
+    assert "The log that Orion reads was NOT written" in world.ready()
+
+
+def test_the_scan_says_what_it_started_from(world):
+    said = world.check("--fresh")[1]["left_scan"]
+    assert said.startswith("COULD NOT CHECK what is left open") and "could not be read" in said
+    world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())
+    said = world.check("--fresh")[1]["left_scan"]
+    assert said.startswith("COULD NOT CHECK") and "has no rows" in said
+    world.sql("INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/a.sql', 'one', 'standing_yes', 'public.gone (id)')")
+    assert world.check("--fresh")[1]["left_scan"] == "Left open from a closed pull request: nothing, from 1 applied version(s) read."
+
+
+def test_an_old_blocker_says_since_when_and_an_older_grant_stays_named(world):
+    old = "scripts/sql/2026-12-24_old.sql"
+    world.push("main", {old: "GRANT SELECT (note) ON public.base TO orion_readonly;\n"})
+    sh(world.primary, "fetch", "-q", "origin", "main")
+    sh(world.primary, "merge", "-q", "--ff-only", "origin/main")
+    world.write(world.tmp, {".orion/post_pull_deployed_head": sh(world.primary, "rev-parse", "HEAD") + "\npending=\n"})       # deployed, never applied
+    world.push("main", {**reads(VIEW), **view_file()})
+    rc, v = world.check("--fresh")
+    assert rc == 1 and [b["id"] for b in v["owed"]] == [f"owed:{old}"] and "Orion's read access" not in {b["service"] for b in v["blockers"]}
+    saved = world.state / "ready_to_pull/main.json"
+    two_days = time.time() - 2 * 86400 - 60
+    saved.write_text(json.dumps({**v, "since": dict.fromkeys(v["since"], two_days)}))
+    assert world.check("--fresh", ORION_PG_PORT="1")[0] == 2                      # a run that could not tell forgets nothing
+    assert world.check("--fresh")[1]["blockers"][0]["since"] == two_days
+    said = world.hook("SessionStart")[1]["hookSpecificOutput"]["additionalContext"]
+    assert ", 2 day(s))" in said and "1 read grant(s) for Orion were merged before the last deploy" in said
+    world.push("feat", {"services/orion-mind/app.py": "x = 1\n", "services/orion-hub/app.py": "x = 1\n"}, 7)
+    assert ", 2 day(s))" in world.hook("PreToolUse", "gh pr ready 7")[1]["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_check_that_ran_out_of_time_leaves_a_line(world):
+    world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    slow = world.primary / ".venv/bin/python"
+    slow.parent.mkdir(parents=True)
+    slow.write_text("#!/bin/sh\nexec sleep 20\n")
+    slow.chmod(0o755)
+    assert world.check("--pr", "7", "--limit", "3")[0] == 2
+    assert 'event=hit_limit pr="7" limit_s=3.0' in (world.primary / "logs/orion-ready-to-pull.log").read_text()
+
+
+def test_a_wait_that_ends_without_a_merge_leaves_a_line(world):
+    world.push("feat", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    assert world.hook("PostToolUse", "gh pr ready 7", ORION_READY_WATCH_S="0.5") == (0, None, "")
+    said = (world.primary / "logs/orion-ready-to-pull.log").read_text()
+    assert "event=wait_ended prs=[7]" in said and "the waiting time is over, and no merge was seen" in said
 
 
 # ---- after the merge

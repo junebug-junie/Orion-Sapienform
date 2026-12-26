@@ -63,6 +63,28 @@ RULES = re.compile(r"scripts/(rebuild_affected_services|apply_post_pull_migratio
                    r"|orion/(postgres/.*|sql_migration_drift)\.py")
 
 
+def stop_unless_read_only() -> None:
+    """Each connection this process opens is asked whether it can write, before anything uses it. One that can ends the
+    process, whatever options its caller gave (options= in connect() replaces PGOPTIONS)."""
+    try:
+        import psycopg2
+    except ImportError:
+        return                                             # then nothing can connect, and each caller says so
+    connect = psycopg2.connect
+
+    def checked(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        with conn.cursor() as cur:
+            cur.execute("SHOW transaction_read_only")
+            answer = cur.fetchone()[0]
+        conn.rollback()
+        if answer != "on":
+            conn.close()
+            raise SystemExit("a database session that could write was opened, so the check was stopped")
+        return conn
+    psycopg2.connect = checked
+
+
 # ---- in its own process: the imports come from code (the newest main), and tree is only read
 
 def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], only: list[str] | None, pr: str) -> dict:
@@ -76,7 +98,9 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     import rebuild_affected_services as planner
     import yaml
 
+    stop_unless_read_only()
     drift = migrate.drift
+    migrate.psql_prefix = lambda *_a, **_k: ["false"]      # the deploy writes with psql. Here that command does nothing
     blockers: list[dict] = []
     unknown: list[str] = []
     pull_does: list[str] = []
@@ -239,6 +263,8 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
         notes.append("the pull's own grants are switched off")
     pull_grants = not any("switched off" in n for n in notes)
     opened: list[list] = []
+    owed: list[dict] = []           # read grants merged before the last deploy that are still not live
+    rows_read: int | None = None    # how many applied versions the left-over scan started from
     waiting: dict[str, list[str]] = {}
     try:
         applied: dict[str, str] | None = None
@@ -251,6 +277,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                     applied = {f: blob for f, blob, _ in rows}               # the newest row of a file wins
                     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")
                     if cur.fetchone() and not pr:
+                        rows_read = len(rows)
                         # What main's own files let Orion read. Anything else that an applied version opened, and that is
                         # still open, belongs to nobody but that version.
                         sql_files = sorted((tree / "scripts" / "sql").glob("*.sql"))
@@ -275,11 +302,14 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
                                 opened.append([f, blob, [[t, view, cols] for t, (view, cols) in left.items()],
                                                sorted({t for t, _c in main_opens} & set(left))])
             # Files that only let Orion read. The pull leaves them to a coding session.
-            if any(re.fullmatch(r"scripts/sql/[^/]+\.sql", c) for c in changed):
+            if not pr or any(re.fullmatch(r"scripts/sql/[^/]+\.sql", c) for c in changed):
                 for rel, lacks in sorted(grants.readonly_waiting(tree, conn).items()):
                     if rel in changed and only is None and not (
                             pr and (code / rel).is_file() and (code / rel).read_bytes() == (tree / rel).read_bytes()):
                         waiting[rel] = lacks               # with --pr: not a file that main has as it is here
+                    elif not pr and rel not in changed:
+                        owed.append({"id": f"owed:{rel}", "service": "Orion's read access", "what": f"{rel} was merged before the last "
+                                     f"deploy and is still not live: Orion cannot read {', '.join(lacks[:3])}", "fix": view_fix(tree / rel)[-1:]})
         for service in services:
             entry = (reg.get("services") or {}).get(service) or {}
             role = str(entry.get("current_role") or "")
@@ -399,7 +429,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     down = sorted({b["service"] for b in blockers})
     held = {s: why for s in services if s not in down for why in [planner.blocked_by_predecessor(s, down, order, services)] if why}
     return {"services": services, "blockers": blockers, "unknown": unknown, "pull_does": pull_does, "notes": notes, "held": held,
-            "applied": opened, "same_version": sorted(set(same))}
+            "applied": opened, "rows_read": rows_read, "owed": owed, "same_version": sorted(set(same))}
 
 
 # ---- outside: the tree, the cache and the words
@@ -511,13 +541,17 @@ def left_over(primary: Path, applied: list[list], deadline: float) -> tuple[list
         heads = {}
     if not heads:
         return [], ["GitHub did not list the open pull requests, so a read grant that nothing holds any more could not be told"]
-    held: set[tuple[str, str]] = set()
+    in_prs: set[str] = set()
     for number, head in heads.items():
         if ask_git("cat-file", "-e", f"{head}^{{commit}}") is None:
             ask_git("fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{number}/head")
             if ask_git("cat-file", "-e", f"{head}^{{commit}}") is None:
                 return [], [f"PR #{number} could not be fetched, so a read grant that nothing holds any more could not be told"]
-        held |= {(rel, blob) for rel, blob, *_ in applied if ask_git("rev-parse", "-q", "--verify", f"{head}:{rel}") == blob}
+        listing = ask_git("ls-tree", "-r", head, "--", "scripts")            # one call for each pull request, however many rows
+        if listing is None:
+            return [], [f"the files of PR #{number} could not be listed, so a read grant that nothing holds any more could not be told"]
+        in_prs |= set(listing.splitlines())
+    held = {(ln.split("\t", 1)[1], ln.split()[2]) for ln in in_prs}
     found = []
     for rel, blob, left, shared in applied:
         if (rel, blob) in held:
@@ -549,11 +583,21 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
     def left() -> float:
         return max(1.0, min(60.0, deadline - time.monotonic()))
     out = {"verdict": UNKNOWN, "pr": pr, "main": "", "head": head, "deployed": "", "at": time.time(), "services": [],
-           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
+           "blockers": [], "already_on_main": [], "unknown": [], "left_over": [], "left_scan": "", "owed": [], "since": {}, "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
+
+    waited = False
 
     def done() -> dict:
         out["seconds"] = round(limit - (deadline - time.monotonic()), 1)
         out["verdict"] = BLOCKED if out["blockers"] else UNKNOWN if out["unknown"] else READY
+        # Since when main has each of these. A run that could not tell forgets nothing.
+        old, now = read_verdict().get("since") or {}, time.time()
+        for b in out["already_on_main"] if pr else [*out["blockers"], *out["owed"]]:
+            b["since"] = old.get(b["id"]) or (None if pr else now)
+        if not pr:
+            out["since"] = {**(old if out["unknown"] else {}), **{b["id"]: b["since"] for b in [*out["blockers"], *out["owed"]]}}
+        if out["unknown"] and (waited or time.monotonic() > deadline - 1):
+            record(primary, "hit_limit", pr=pr, limit_s=limit, seconds=out["seconds"], cause=" ".join(out["unknown"])[:300])
         save(verdict_file(pr), out)
         return out
 
@@ -573,6 +617,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 break
             except BlockingIOError:
                 if time.monotonic() > deadline - 60:
+                    waited = True
                     out["unknown"].append("another check is still running")
                     return done()
                 time.sleep(1)
@@ -602,7 +647,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                     tree_of(primary, target, deadline) if target != main_sha else contextlib.nullcontext(None)) as other:
                 tree = other or code
                 found = ask(primary, code, tree, [*args, *(["--only", ""] if idle else [])], deadline)
-                for k in ("services", "unknown", "pull_does", "notes", "held", "same_version"):
+                for k in ("services", "unknown", "pull_does", "notes", "held", "same_version", "owed"):
                     out[k] = found[k]
                 blockers = found["blockers"]
                 # "orion-x: ..." could not be checked for one service. The others (no database) hold for every service.
@@ -626,7 +671,11 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 out["blockers"] += [b for b in blockers if (b["id"], b["what"]) not in known]
             if not pr:
                 out["left_over"], more = left_over(primary, found["applied"], deadline)
-                out["notes"] += more
+                n = found["rows_read"]
+                if not n:                                    # an empty table proves nothing about what is open
+                    more = ["orion_read_grant_applied has no rows" if n == 0 else "orion_read_grant_applied or Orion's login could not be read"]
+                out["left_scan"] = (f"COULD NOT CHECK what is left open from a closed pull request ({n or 0} applied version(s) read): {more[0]}" if more
+                                    else f"Left open from a closed pull request: {len(out['left_over']) or 'nothing'}, from {n} applied version(s) read.")
         except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
             out["unknown"].append(f"the check did not finish: {' '.join(str(exc).split())[:300]}")
         return done()
@@ -636,8 +685,15 @@ def listed(blockers: list[dict]) -> str:
     who: dict[tuple, list[str]] = {}
     for b in blockers:                                       # one migration can stop four services: say it once
         who.setdefault((b["what"], tuple(b["fix"])), []).append(b["service"])
+    since = {b["what"]: b["since"] for b in blockers if b.get("since")}
+
+    def age(what: str) -> str:
+        if what not in since:
+            return ""
+        days = int((time.time() - since[what]) // 86400)
+        return f" (seen since {time.strftime('%Y-%m-%d %H:%MZ', time.gmtime(since[what]))}{f', {days} day(s)' if days else ''})"
     return "\n".join(line for (what, fix), names in who.items()
-                     for line in [f"- {', '.join(dict.fromkeys(names))}: {what}", *[f"    fix: {f}" for f in fix]])
+                     for line in [f"- {', '.join(dict.fromkeys(names))}: {what}{age(what)}", *[f"    fix: {f}" for f in fix]])
 
 
 def left_text(rows: list[dict]) -> str:
@@ -648,14 +704,18 @@ def left_text(rows: list[dict]) -> str:
         *[f"    {f}" for f in r["fix"]]])
 
 
-def record(primary: Path, event: str, **fields) -> None:
-    """One line where Orion can read it: Hub mounts this folder. No command, no question to Juniper, no value of a setting."""
+def record(primary: Path, event: str, **fields) -> str:
+    """"" or, when the line could not be written, a sentence for whoever is there to read it. One line where Orion can read it: Hub mounts this folder. No command, no question to Juniper, no value of a setting."""
     line = " ".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "READY_TO_PULL", f"event={event}",
                      *(f"{k}={json.dumps(v, ensure_ascii=False)}" for k, v in fields.items())])
-    with contextlib.suppress(OSError):
-        if (primary / "logs").is_dir():
-            with open(primary / "logs" / "orion-ready-to-pull.log", "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+    path = primary / "logs" / "orion-ready-to-pull.log"
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:
+        return f"The log that Orion reads was NOT written ({path}: {exc.strerror}). Tell Juniper."
+    return ""
 
 
 def text(v: dict) -> str:
@@ -675,6 +735,10 @@ def text(v: dict) -> str:
         out += ["Already on main, not from this pull request (it still stops the pull):", listed(v["already_on_main"])]
     if v.get("same_version"):
         out.append("Live from this version of their file: " + ", ".join(v["same_version"]))
+    if v.get("owed"):
+        out += ["Owed since before the last deploy (it stops no service):", listed(v["owed"])]
+    if v.get("left_scan"):
+        out.append(v["left_scan"])
     if v.get("left_over"):
         out.append(left_text(v["left_over"]))
     if v["pull_does"]:

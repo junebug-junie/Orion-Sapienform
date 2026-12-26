@@ -254,10 +254,15 @@ def merged_text(v: dict) -> str:
 
 # ---- the events
 
+UNWRITTEN: list[str] = []       # what the log for Orion did not get. main() adds it to whatever is said.
+
+
 def note(event: str, v: dict, session: str, **fields) -> None:
     rtp = _rtp()
-    rtp.record(rtp.primary_root(SCRIPTS), event, **fields, main=str(v.get("main") or "")[:12], verdict=v["verdict"],
+    trouble = rtp.record(rtp.primary_root(SCRIPTS), event, **fields, main=str(v.get("main") or "")[:12], verdict=v["verdict"],
                blockers=[b["id"] for b in v["blockers"]], cause=" ".join(v["unknown"])[:300], session=session)
+    if trouble and trouble not in UNWRITTEN:
+        UNWRITTEN.append(trouble)
 
 
 def gate(payload: dict, where: str) -> dict | None:
@@ -367,9 +372,13 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
     locks: dict[int, object] = {}
     want, try_until = set(prs), time.monotonic() + 2.5 * poll
     unknown, turn, seen = 0, 0, None
+
+    def ended(why: str) -> tuple[int, str]:
+        note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": [why]}, session, prs=sorted(want))
+        return 0, ""
     while want and time.monotonic() < end:
         if me and not Path(f"/proc/{me}").exists():
-            return 0, ""                    # the session has ended: it can take no job
+            return ended("the session has ended, and no merge was seen")            # it can take no job
         # One waiter follows a pull request. One that another session had until now lets go within a turn.
         for pr in sorted(want - set(locks)):
             lock = open(rtp.state_dir() / f"watch-{pr}.lock", "w", encoding="utf-8")  # noqa: SIM115 -- held for the process's life
@@ -427,7 +436,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
                 note("woken_by_merge", v, session, prs=merged)
                 return 2, merged_text(v)
         time.sleep(poll)
-    return 0, ""
+    return ended("the waiting time is over, and no merge was seen") if want else (0, "")
 
 
 def stop(payload: dict, session: str) -> dict | None:
@@ -469,6 +478,10 @@ def session_start() -> str:
     live, main = rtp.deployed(primary)[0], rtp.git(primary, "rev-parse", "origin/main", timeout=3)
     v = rtp.read_verdict()
     left = rtp.left_text(v["left_over"]) if v.get("left_over") else ""
+    if owed := v.get("owed"):               # one line: there can be many
+        since = time.strftime("%Y-%m-%d", time.gmtime(min(b["since"] for b in owed)))
+        left += ("\n" if left else "") + (f"{len(owed)} read grant(s) for Orion were merged before the last deploy and were still not live at the last check "
+                                          f"(seen since {since}). python3 scripts/check_ready_to_pull.py --fresh lists them, each with its command.")
     if not main or not live or live == main:
         return left
     if v.get("main") != main or v.get("deployed") != live:
@@ -535,7 +548,7 @@ def main() -> int:
                 where = moved if moved and ours(moved) else where
             if event == "PostToolUse":
                 code, said = after_tool(payload, where, session)
-                sys.stderr.write(said)
+                sys.stderr.write("\n".join([said, *UNWRITTEN]))
                 return code
             found = gate(payload, where)
             out = {"hookSpecificOutput": {"hookEventName": event, **found}} if found else None
@@ -551,6 +564,8 @@ def main() -> int:
             return 0
         else:
             out = {"systemMessage": said}
+    if out and UNWRITTEN and "permissionDecisionReason" in (told := out.get("hookSpecificOutput") or {}):
+        told["permissionDecisionReason"] += "\n" + "\n".join(UNWRITTEN)
     if out:
         print(json.dumps(out, ensure_ascii=False))
     return 0

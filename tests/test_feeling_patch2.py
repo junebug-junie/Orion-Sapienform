@@ -69,6 +69,27 @@ def test_understanding_may_cite_a_feeling_transition_with_its_fields():
     got = evidence_text(event)
     assert got.readable
     assert "valence=-0.38" in got.text
+    # The model reads the now label, causes and all. The rule's fields only say what the row must hold.
+    caused = {**event, "payload_json": {**event["payload_json"], "causes": ["need_rising:surprise"]}}
+    assert "need_rising:surprise" in evidence_text(caused).text
+    # A missing coordinate can never support a claim, whatever the stored label says.
+    hole = evidence_text({**event, "payload_json": {**event["payload_json"], "valence": None}})
+    assert not hole.readable and hole.reason == "fields_missing"
+
+
+def test_a_win_finds_the_transition_that_fired_not_an_older_one():
+    """The lookup takes the newest row in its look-back. Nothing newer than the row that fired can exist while its 1.0
+    can still win (the minimum gap), and that row is still inside the look-back."""
+    from datetime import timedelta
+
+    from orion.attention.sustained import EVENT_ORIENTING_WINDOW_SEC
+    from orion.feeling.news import MIN_GAP
+
+    win_evidence = (REPO / "services/orion-durable-runs/app/attention_win_evidence.py").read_text()
+    assert "\nLOOK_BACK = timedelta(minutes=30)\n" in win_evidence
+    # News up to one window old may fire, and the 1.0 may win for one window more.
+    oldest_win = timedelta(seconds=2 * EVENT_ORIENTING_WINDOW_SEC)
+    assert oldest_win < MIN_GAP and oldest_win < timedelta(minutes=30)
 
 
 def test_understanding_holdback_is_half_by_trigger():

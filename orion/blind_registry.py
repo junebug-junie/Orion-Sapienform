@@ -198,7 +198,7 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
     OpenExperiment(
         "feeling_transition_understanding",
         ("orion/feeling/attention.py:feeling_transition_arm",),
-        "a public hash of understanding_version.trigger_ref",
+        "a public hash of understanding_version.trigger_ref, and the understanding_feeling_transitions line in the log of orion-durable-runs",
         "On by default (FEELING_UNDERSTANDING_ENABLED). Half of the Understanding runs may cite a feeling_transition. "
         "Orion can read the trigger, so they can work out the half. The comparison does not take Orion as blind.",
     ),

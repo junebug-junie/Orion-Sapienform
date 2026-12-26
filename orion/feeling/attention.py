@@ -62,6 +62,15 @@ def parse_news(raw: object) -> Optional[dict[str, Any]]:
         return None
 
 
+def already_fired(news: Optional[Mapping[str, Any]], last_event_at: Optional[datetime]) -> bool:
+    """Was this news already spent before a restart? Only the recorded 1.0 survives one, not the transition id.
+
+    The 1.0 is recorded after its transition, and the next transition comes at least FEELING_NEWS_MIN_GAP_SEC later,
+    so news no newer than the last recorded 1.0 is the news that made it (or older)."""
+    at = _parse_at((news or {}).get("at"))
+    return at is not None and last_event_at is not None and at <= last_event_at
+
+
 def _parse_at(value: object) -> Optional[datetime]:
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)

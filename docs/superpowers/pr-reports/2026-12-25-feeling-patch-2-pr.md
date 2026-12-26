@@ -34,7 +34,7 @@ It does not settle the provisional constants in issue #5625. It does not make Fe
 - Unshadows `feeling_transition` from the now, catch-up, and explorers, and raises `NOW_DEFAULT_MAX_ITEMS` and `TEMPORAL_SELF_NOW_MAX_ITEMS` from 24 to 32.
 - Lets Understanding cite `feeling_transition` when `FEELING_UNDERSTANDING_ENABLED` is on, with a holdback arm hashed from the trigger.
 - Publishes Redis `orion:feeling:news` and writes `node:substrate.feeling` as an event-written alarm: one 1.0, carried through the 300 s window, then 0.0. Stale news after a restart does not re-fire. History warms before a competing 1.0.
-- Ships `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` on. Rollback is false plus restart.
+- Ships `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` on. Rollback is false plus restart. The now, catch-up and explorers follow `FEELING_SHADOW_ENABLED`, which stops new rows.
 - Keeps Feeling's `exempt_read` with a reflex reason. Feeling still does not read the now.
 
 ## Outcome moved
@@ -116,8 +116,14 @@ No container rebuild. Not deployed.
   - Fix: write 1.0 once, hold unwritten, then 0.0
   - Evidence: `services/orion-substrate-runtime/tests/test_feeling_news_tick.py`
 - Finding: restart or late substrate re-fired old Redis news
-  - Fix: stale news past 300 s does not fire; Redis news uses SETEX 360
-  - Evidence: same tick tests, `test_stale_news_does_not_fire_after_restart`
+  - Fix: stale news past 300 s does not fire; Redis news uses SETEX 360. This first fix missed news younger than 300 s (Orion's review, question 5). Now news no newer than the last recorded 1.0 counts as already fired.
+  - Evidence: same tick tests, `test_stale_news_does_not_fire_after_restart` and `test_restart_inside_the_window_does_not_fire_the_same_transition_twice` (it fails without the fix)
+- Finding (Orion's review, question 8): no run stored its half, and a held-back run could not say whether it had anything to hold back
+  - Fix: each run's result and one log line hold `arm`, `in_window` and `seated`. The README states when to read the comparison: 30 runs per half with a transition in the window, or "not enough runs" on 2027-02-01.
+  - Evidence: `test_a_run_counts_the_feeling_transitions_in_its_window_in_both_halves`, on a real Postgres
+- Finding (Orion's review, question 12): nothing proved that the lockstep test still catches one surface that hides feeling again
+  - Fix: `test_one_surface_alone_is_caught` hides it on each of the four surfaces in turn and expects the failure
+  - Evidence: `tests/test_feeling_shadow_isolation.py`
 - Finding: no history warm gate
   - Fix: no competing 1.0 before 200 signal-history rows
   - Evidence: `test_warming_history_does_not_spend_the_event`
@@ -146,7 +152,7 @@ Restart is required after merge. Not done in this pull request.
 
 - Severity: medium
 - Concern: issue #5625 constants are still provisional, and issue #5637 asked to settle them before Patch 2
-- Mitigation: Juniper asked to build anyway. Rollback is the two join switches. Continuous valence still never competes. Budget stays 8/day and 30 min apart.
+- Mitigation: Juniper asked to build anyway. `FEELING_ATTENTION_ENABLED` and `FEELING_UNDERSTANDING_ENABLED` turn off those two joins. The now, catch-up and explorers have no switch of their own: `FEELING_SHADOW_ENABLED=false` stops new rows, and stored ones age out. Continuous valence still never competes. Budget stays 8/day and 30 min apart.
 
 - Severity: medium
 - Concern: raising the served now from 24 to 32 changes what Prime and other readers see
@@ -155,6 +161,22 @@ Restart is required after merge. Not done in this pull request.
 - Severity: low
 - Concern: Feeling keeps `exempt_read`, while issue #5637 asked to remove it
 - Mitigation: Feeling is a reflex and still does not read the now. The isolation test now requires a reflex reason instead of dropping the exemption.
+
+- Severity: medium
+- Concern: `stagnation` has never fired live. A 5-day replay finds 0 spells of 4 h at valence -0.20 or lower, so nothing in this patch keeps a chronic state in view
+- Mitigation: none here. The thresholds belong to issue #5625
+
+- Severity: medium
+- Concern: the daily cap is reached on most days, and it goes by arrival. The same replay drops 13 onsets in 5 days
+- Mitigation: none here. The budget also belongs to issue #5625
+
+- Severity: low
+- Concern: one strain cause can fire both the strain and the feeling alarm. 2 of 40 shadow transitions came within 300 s of a strain 1.0
+- Mitigation: a contest has one winner and does not add scores. In the replay strain won the one contest where both stood
+
+- Severity: low
+- Concern: with `FEELING_ATTENTION_ENABLED=false` the ladder watch cards `signal:substrate.feeling` after 30 min
+- Mitigation: documented in the README. A switched-off strain alarm does the same
 
 ## PR link
 

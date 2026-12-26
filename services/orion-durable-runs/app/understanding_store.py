@@ -278,10 +278,15 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
         kinds = set(ALLOWED_KINDS)
         from orion.feeling.attention import KIND as FEELING_TRANSITION_KIND, feeling_transition_arm
-        show_feeling = bool(feeling_transitions) and feeling_transition_arm(brief.trigger_ref) == "shown"
-        if not show_feeling:
+        if not feeling_transitions:
             kinds.discard(FEELING_TRANSITION_KIND)
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(kinds)})
+        transitions: Optional[dict[str, Any]] = None
+        if feeling_transitions:  # counted in both halves: a run with none in its window says nothing about showing them
+            transitions = {"arm": feeling_transition_arm(brief.trigger_ref),
+                           "in_window": sum(r["source_kind"] == FEELING_TRANSITION_KIND for r in rows)}
+            if transitions["arm"] != "shown":
+                rows = [r for r in rows if r["source_kind"] != FEELING_TRANSITION_KIND]
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
         felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
@@ -347,6 +352,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             **({"told": told} if told else {}),
             **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"]),
                             "seated": [e.event_id for e in got.events if e.event_id in pinned], "displaced": displaced}} if felt is not None else {}),
+            **({"feeling_transitions": {**transitions, "seated": sum(e.source_kind == FEELING_TRANSITION_KIND for e in got.events)}}
+               if transitions is not None else {}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

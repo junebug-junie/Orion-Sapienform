@@ -75,6 +75,24 @@ def test_stale_news_does_not_fire_after_restart(monkeypatch):
     assert w.recorded == []
 
 
+def test_restart_inside_the_window_does_not_fire_the_same_transition_twice(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    news = _news(at=_now() - timedelta(seconds=100))
+    w = _worker(news=news, event_times=[_now() - timedelta(seconds=80)])  # fired, then the service restarted
+    w._feeling_attention_tick()
+    assert w.writes == [] and w.recorded == []  # the graph still carries the first 1.0
+    w._feeling_last_event_at -= timedelta(seconds=300)
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [0.0] and w.recorded == []
+
+
+def test_news_that_came_while_the_service_was_down_still_fires(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    w = _worker(news=_news(at=_now() - timedelta(seconds=60)), event_times=[_now() - timedelta(minutes=45)])
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [1.0] and len(w.recorded) == 1
+
+
 def test_warming_history_does_not_spend_the_event(monkeypatch):
     monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
     w = _worker(history_rows=10, news=_news())

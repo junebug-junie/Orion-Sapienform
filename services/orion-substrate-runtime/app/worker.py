@@ -2614,6 +2614,7 @@ class BiometricsSubstrateWorker:
             FEELING_NEWS_REDIS_KEY,
             FEELING_NODE_ID,
             REST_VALUE,
+            already_fired,
             parse_news,
             tick_value,
         )
@@ -2631,7 +2632,7 @@ class BiometricsSubstrateWorker:
                     self._settings.orion_bus_url, socket_timeout=2.0, socket_connect_timeout=2.0
                 )
                 self._feeling_redis = client
-            raw = client.get(FEELING_NEWS_REDIS_KEY)
+            news = parse_news(client.get(FEELING_NEWS_REDIS_KEY))
         except Exception as exc:  # noqa: BLE001
             self._feeling_redis = None
             logger.warning("substrate_feeling_news_read_failed err=%s", exc)
@@ -2642,9 +2643,11 @@ class BiometricsSubstrateWorker:
             )
             if times:
                 self._feeling_last_event_at = max(times)
+                if already_fired(news, self._feeling_last_event_at):
+                    # One transition orients once: a restart inside its window must not write a second 1.0.
+                    self._feeling_last_seen_id = str(news["transition_id"])
             self._feeling_seeded = True
         n = self._store.count_alarm_signal_history(node_id=FEELING_NODE_ID, since=now - WINDOW_7D)
-        news = parse_news(raw)
         last_id = getattr(self, "_feeling_last_seen_id", None)
         last_at = getattr(self, "_feeling_last_event_at", None)
         value, seen = tick_value(news, last_seen_id=last_id, last_event_at=last_at, now=now)

@@ -20,6 +20,7 @@ from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, 
 
 from app import understanding_store as store_mod
 from app.understanding_shadow import grades as latest_grades
+from orion.feeling.attention import feeling_transition_arm
 from orion.feeling.shift import understanding_arm
 from orion.schemas.understanding import UnderstandingRunBriefV1
 
@@ -82,6 +83,30 @@ def test_off_reads_no_spell_and_a_held_back_run_gets_the_same_prompt_byte_for_by
         held = await gathered(pool, HELD, now)
         assert held["shown"]["prompt"].encode() == off["shown"]["prompt"].encode() and "told" not in held
         assert held["feeling"] == {"arm": "held_back", "event_ids": [OPEN], "seated": [], "displaced": []}
+    asyncio.run(with_database(scenario))
+
+
+def test_a_run_counts_the_feeling_transitions_in_its_window_in_both_halves():
+    """FEELING_UNDERSTANDING_ENABLED: the held-back half must say there was something to hold back, or it has no denominator."""
+    async def scenario(pool, saver, store):
+        now = now_utc()
+        await make_tables(pool)
+        await add_turn(pool, "t", at=now - 5 * MINUTE)
+        await add_event(pool, "feeling_transition:x", "feeling_transition", "feeling onset", at=now - 10 * MINUTE,
+                        payload_json={"kind": "onset", "valence": -0.55, "activation": 0.21, "causes": ["need_rising:horizon"]})
+        words = "feeling onset: valence=-0.55, activation=0.21 (need_rising:horizon)"
+        by_arm = {feeling_transition_arm(f"chat_turn:{i}"): f"chat_turn:{i}" for i in range(50)}
+
+        async def got(trigger, on=True):
+            brief = UnderstandingRunBriefV1.model_validate({"understanding": "mind.understanding", "trigger_kind": "chat_turn",
+                                                            "trigger_ref": trigger, "trigger_at": now.isoformat(), "timeout_sec": 60})
+            return await store_mod.gather_run(pool, bus().redis.get, brief, "run", now=now, feeling_transitions=on)
+
+        shown, held, off = await got(by_arm["shown"]), await got(by_arm["held_back"]), await got(by_arm["shown"], on=False)
+        assert shown["feeling_transitions"] == {"arm": "shown", "in_window": 1, "seated": 1} and words in shown["shown"]["prompt"]
+        assert held["feeling_transitions"] == {"arm": "held_back", "in_window": 1, "seated": 0}
+        assert "feeling_transition" not in held["counts"]["seen_by_kind"] and "feeling_transitions" not in off
+        assert held["shown"]["prompt"] == off["shown"]["prompt"] and words not in off["shown"]["prompt"]
     asyncio.run(with_database(scenario))
 
 

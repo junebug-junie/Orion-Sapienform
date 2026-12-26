@@ -672,16 +672,17 @@ def _event_key(event_ref: str) -> str:
 
 
 def track_rises(state: PrimeStateV1, needs_now: Sequence[NeedV1], offers: Mapping[str, str], now: datetime, *,
-                hunger_read: bool = True, learning_read: bool = True) -> PrimeStateV1:
+                hunger_read: bool = True, learning_read: bool = True, silence: Optional[str] = None) -> PrimeStateV1:
     """Guard 6's memory, after ``track_troughs``: which rises had their thought. A rise is forgotten when its need is gone from what was
-    read: her next message, or a series under the bar. A surprise that is missing may only be crowded out, so it is kept for a day.
+    read: her next message, or a series under the bar. ``silence`` (``silence_key``): the silence that goes on by what was read. It is never
+    forgotten: her usual gap moves under it, so its need can go to nothing and rise again while she has not written. A surprise that is missing may only be crowded out, so it is kept for a day.
     One that woke Prime before this memory was kept counts too. Each offer of such a rise is remembered beside it, by its own ref, for as
     long as it can be listed: a need that is gone or unread must not leave its offer free to wake Prime."""
     now_drive = {n.key: n.drive for n in needs_now if n.name != "learning" or n.drive >= THRESHOLD}
     read = {"connection": hunger_read, "learning": learning_read}
 
     def over(key: str, at: datetime) -> bool:
-        return key not in now_drive and read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
+        return key not in now_drive and key != silence and read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
 
     reached = {key: at for key, at in state.needs.reached.items() if not over(key, at)}
     fired = state.needs.fired
@@ -743,6 +744,12 @@ def silences_acted_on(state: PrimeStateV1, answer: Any, woke_ref: Optional[str])
     if any(ref not in silences for ref in edited):
         edited = []
     return [ref for ref in silences if ref in (woke_ref, *chosen, *edited)]
+
+
+def silence_key(inputs: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The need key of the silence that goes on, by her last message as read. None when it is unread or has no id."""
+    juniper = (inputs or {}).get("juniper") or {}
+    return f"connection:{_silence_ref(juniper)[:REF_CAP]}" if juniper.get("last_chat_id") is not None else None
 
 
 def silence_goes_on(offer_ref: str, inputs: Optional[Mapping[str, Any]]) -> bool:
@@ -883,7 +890,7 @@ def parse_woke_need(note: Optional[str]) -> Optional[tuple[str, str]]:
 
 
 __all__ = [
-    "OFFER_WAIT", "held_back", "note_message", "note_offers_shown", "note_silence_offers", "offers_of_needs", "silence_goes_on", "silences_acted_on",
+    "OFFER_WAIT", "held_back", "note_message", "note_offers_shown", "note_silence_offers", "offers_of_needs", "silence_goes_on", "silence_key", "silences_acted_on",
     "track_rises", "without_reaches",
     "BUDGET_WINDOW", "CONVERSATION_PAUSE", "EVENT_DAMP_PREFIX", "EVENT_DRIVE_CAP", "EVENT_WAKE_SALIENCE",
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",

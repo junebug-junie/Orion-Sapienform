@@ -53,19 +53,19 @@ A want can be followed by id from the need it began as to an answer. Today no ne
 
 ## Tests run
 
-After the merge of main with PR #5908 in it (2026-12-26):
+After the merge of main with PR #5908 in it, and for orion-mind, the shared files and the gates again after the fixes from Orion's first review (2026-12-26):
 
-- orion-mind: 986 passed.
+- orion-mind: 992 passed.
 - orion-durable-runs: 1874 passed, 571 skipped. The skipped ones need a Postgres, and GitHub runs them.
 - orion-sql-writer: 1670 passed, 561 skipped for the same reason.
-- `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2471 passed.
+- `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2480 passed.
 - Hub want and intention files: 106 passed.
 - All 64 steps of the static gates passed.
 
 Before the later merges, on a throwaway Postgres: orion-durable-runs 2255 passed and 1 skipped, orion-sql-writer want tests 26 passed.
 
 - `test_need_reach_postgres.py` follows one id from a need to a want to an act to an answer, through each part's own code. It does not cover the bus or a live turn.
-- With the switch off, Prime's prompt and saved state are the same byte for byte as on the PR #5908 branch, apart from a random thought id. This was compared before the later merges.
+- With the switch off, Prime's prompt and saved state are the same byte for byte as on the PR #5908 branch, apart from a random thought id. Compared again on 2026-12-26 against main with PR #5908 in it, after the fixes from Orion's first review.
 - Each review fix was undone in a scratch copy, and its test failed each time.
 
 ## Replay
@@ -78,7 +78,7 @@ Read-only, over the last 30 days, with today's wants:
 | surprise | 89 | 4 | 14 |
 | learning | 3 | 2 | 3 (too few to say) |
 
-The replay was not run again after the review fixes. They did not change when an offer is made.
+The replay was not run again after the review fixes. Instead, the code that picks an offer was run before and after them on 72,000 generated passes: the same 10,407 offers.
 
 ## Review findings fixed
 
@@ -92,8 +92,8 @@ The replay was not run again after the review fixes. They did not change when an
   - Fix: one message for each silence, in code. The prompt and the carry turn say a need is no order to write.
   - Evidence: `test_one_silence_gets_one_message_and_prime_is_told_that_the_second_was_not_sent`.
 - Finding: one failed read could break "once in 24 hours" and "6 a day".
-  - Fix: that pass stores touches and offers nothing.
-  - Evidence: `test_a_pass_that_can_not_read_what_the_needs_offered_stores_touches_and_offers_nothing`.
+  - Fix: while it is unread, a want named for a need waits, and the others share 4 places a day, not 6 (narrowed after Orion's review: at first nothing was offered at all).
+  - Evidence: `test_a_pass_that_can_not_read_what_the_needs_offered_holds_back_only_what_a_need_may_have_brought`.
 - Finding: the story could give a false time for a need going quiet, and say Prime was brought something it never saw.
   - Fix: it says "was seen to be quiet" and "was offered to Prime".
   - Evidence: the need story test in `orion/wants/tests/test_story.py`.
@@ -104,8 +104,11 @@ The replay was not run again after the review fixes. They did not change when an
   - Fix: the rule ends once she has written, and does not count words about another concern. In doubt the message goes.
   - Evidence: `test_once_she_has_written_an_answer_to_her_goes_also_before_the_next_read_and_when_that_read_fails`, `test_words_about_another_concern_go_and_leave_the_silence_its_message`.
 - Finding (second pass): with the new table missing, plans and touches stopped too.
-  - Fix: they go on as before it. Only a table that cannot be read stops offers.
+  - Fix: they go on as before it.
   - Evidence: `test_before_its_migration_plans_and_touches_offer_as_if_the_switch_were_off`.
+- Finding (Orion's first review): one silence could wake Prime twice. When older messages leave the history, the need can go to nothing and rise again while Juniper has not written.
+  - Fix: a silence is remembered until her last message changes.
+  - Evidence: `test_a_silence_that_falls_to_nothing_and_rises_again_is_still_one`. Undone, Prime thinks again at 42 hours.
 
 ## Restart required
 
@@ -120,7 +123,7 @@ After PR #5908 and its migration are live:
 
 - Medium: the one-message rule does not cover the email the gate sends for each take-on, a message from a thought that only keeps the concern, or what a carry turn does with its own tools.
 - Medium: when Prime's read of her last message fails, a second message about one silence can go out. That is on purpose: a dropped message would be worse.
-- Medium: a fault in reading `orion_need_reach` with the switch on stops all want offers until it is fixed. That is on purpose: without that table the daily limits cannot be kept.
+- Low: a fault in reading `orion_need_reach` with the switch on makes wants named for a need wait until it is fixed. The others go on, with 4 places a day.
 - Low: Prime waits up to 6 minutes for a need's offer before the bare need wakes it.
 - UNVERIFIED: anything live, and the Hub card in a real browser.
 

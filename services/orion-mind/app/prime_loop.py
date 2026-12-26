@@ -1437,7 +1437,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             self.state = hg.note_silence_offers(self.state, events)
             self.state = hg.track_rises(self.state, self._needs, self._need_offers, now,
                                         hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
-                                        learning_read=self._learning is not None and self._learning_error is None)
+                                        learning_read=self._learning is not None and self._learning_error is None,
+                                        silence=hg.silence_key(self._hunger_inputs))
             held, self._risen_at = hg.held_back(self._needs, self._need_offers, self._risen_at, now, self.state.needs.reached)
         else:
             self.state = hg.without_reaches(self.state)

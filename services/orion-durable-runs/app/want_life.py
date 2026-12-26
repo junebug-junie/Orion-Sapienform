@@ -314,15 +314,13 @@ class WantLifeLoop:
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
                 reaches, known = await self._known_reaches(conn) if read is not None else (None, True)
-                # With what the needs offered unread, a want could be offered twice in a day or past the day's cap: nothing is offered.
-                may_offer = self.offers_enabled and known
                 # Orion's own plans first, while the day has room; then the needs; then what touched a want.
                 for want in (w for w in held if w.wait_for):
-                    await self._want_turn(conn, want, events, reaches, now, last, may_offer=may_offer)
+                    await self._want_turn(conn, want, events, reaches, now, last, known=known)
                 if reaches is not None:
                     reaches = await self._needs_turn(conn, *read, reaches, events, now, last)
                 for want in (w for w in held if not w.wait_for):
-                    await self._want_turn(conn, want, events, reaches, now, last, may_offer=may_offer)
+                    await self._want_turn(conn, want, events, reaches, now, last, known=known)
         except Exception as exc:  # noqa: BLE001 -- a failed pass is counted, the service stays up
             self.state = "failing"
             self._error("pass", exc)
@@ -336,14 +334,17 @@ class WantLifeLoop:
             logger.info("want_life_pass %s", last)
 
     async def _want_turn(self, conn: Any, want: HeldWant, events: list[dict], reaches: Optional[list[dict]], now: datetime,
-                         last: dict[str, Any], *, may_offer: bool) -> None:
+                         last: dict[str, Any], *, known: bool) -> None:
+        """``known``: whether what the needs offered could be read. If not, a want that a need may have brought today waits, or it could come
+        twice in a day. A plan for a moment Orion chose never waits for that."""
         mine = [e for e in events if e["want_id"] == want.want_id]
+        may_offer = self.offers_enabled and (known or wo.has_a_moment(want) or not any(e.get("serves", True) for e in mine))
         try:
             last["touches"] += await self._touch(conn, want, mine, now)
         except Exception as exc:  # noqa: BLE001 -- one want's read never stops the others
             self._error("touch", exc)
         try:
-            made = await self._offer(conn, want.want_id, mine, now, reaches or ()) if may_offer else None
+            made = await self._offer(conn, want.want_id, mine, now, reaches or (), known=known) if may_offer else None
             if made is not None:
                 last["offers" if made else "not_funded"] += 1
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
@@ -351,7 +352,8 @@ class WantLifeLoop:
 
     async def _known_reaches(self, conn: Any) -> tuple[Optional[list[dict]], bool]:
         """(the rows of ``orion_need_reach``, or None when no need can reach in this pass; whether it is known what the needs offered). With
-        no table no need ever offered anything, so the other offers go on. A table that is there and can not be read stops them."""
+        no table no need ever offered anything. A table that is there and can not be read costs the wants named for a need their turn, and the
+        others the two places a day that needs may have used (``_want_turn``, ``_offer``)."""
         there = True
         try:
             ready = (await _rows(conn, NEED_READY_SQL))[0]
@@ -409,8 +411,8 @@ class WantLifeLoop:
         return sum([await self._bid(b, now) for b in bids if b.want_id not in there])
 
     async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime,
-                     reaches: Sequence[Mapping[str, Any]] = ()) -> Optional[bool]:
-        """``reaches``: what needs brought; one of this want counts among its offers. None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
+                     reaches: Sequence[Mapping[str, Any]] = (), *, known: bool = True) -> Optional[bool]:
+        """``reaches``: what needs brought; one of this want counts among its offers. Not ``known``: as many as they may bring count for the day. None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
         self.totals["bid_again"] += await self._bid_lost(
             conn, [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE], now)
@@ -422,7 +424,7 @@ class WantLifeLoop:
         offer = wo.due_offer(want, **{**rows, "offers": [*rows["offers"], *wn.as_offers(reaches)]}, juniper_chat_at=chat_at, now=now)
         if offer is None:
             return None
-        needs_today = sum(r["reached_at"] > now - wo.OFFER_LIFE for r in reaches)
+        needs_today = sum(r["reached_at"] > now - wo.OFFER_LIFE for r in reaches) if known else wn.NEED_OFFERS_A_DAY
         if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] + needs_today >= wo.OFFERS_A_DAY:
             self.totals["held_by_day_cap"] += 1
             return None

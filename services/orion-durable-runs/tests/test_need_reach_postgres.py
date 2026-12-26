@@ -241,34 +241,43 @@ async def switched_off_with_all_offers(w):
     assert w.market.bids == [] and await w.reaches() == []
 
 
-def test_a_pass_that_can_not_read_what_the_needs_offered_stores_touches_and_offers_nothing(monkeypatch):
-    """A want a need brought today would else come a second time, for a touch, and the day's cap would not hold. A plan waits too."""
+def test_a_pass_that_can_not_read_what_the_needs_offered_holds_back_only_what_a_need_may_have_brought(monkeypatch):
+    """A want a need brought today would else come a second time, for a touch. A plan for a moment Orion chose comes, and so does a want no
+    need can bring, while the day has room beside the two offers the needs may have made."""
     async def go(w):
+        free = [f"want_{i:012x}" for i in range(1, 6)]
         await w.named()
-        await w.held(want_id=WALL, words="paint the wall")
+        for i in (WALL, *free):
+            await w.held(want_id=i, words="paint the wall")
         await w.want("waiting", T + M, want_id=WALL, wait_for=f"at:{(T + 14 * H).isoformat()}", turn="corr-plan")
         await w.tick(T + 13 * H)
+        assert [b.event_ref.split(":")[1] for b in w.market.bids] == [POND]
         await w.talk("pond-talk", T + 14 * H)
         with monkeypatch.context() as broken:
             broken.setattr(want_life, "REACHES_SQL", "SELECT 1 / 0")
-            w.now = T + 15 * H
-            await w.loop.tick()
-        assert w.loop.errors == {"need:DivisionByZero": 1} and w.loop.state == "running" and len(w.market.bids) == 1
-        assert set(await w.touches()) == {"episode:pond-talk"} and await w.sql("SELECT * FROM orion_want_offer") == []
+            for m in (0, 5):
+                w.now = T + 15 * H + m * M
+                await w.loop.tick()
+        came = [b.event_ref.split(":")[1] for b in w.market.bids][1:]
+        assert w.loop.errors == {"need:DivisionByZero": 2} and w.loop.state == "running" and set(await w.touches()) == {"episode:pond-talk"}
+        assert came[0] == WALL and len(came) == 4 and set(came[1:]) < set(free)      # 4 and the 2 the needs may have made are the day's 6
         w.loop.errors.clear()
-        await w.tick(T + 15 * H + M)                                                # read again: the plan comes, the brought want does not
-        assert [b.event_ref.split(":")[1] for b in w.market.bids] == [POND, WALL]
+        await w.tick(T + 15 * H + 10 * M)                                           # read again: one need offer was made, so one place is left
+        came = [b.event_ref.split(":")[1] for b in w.market.bids][1:]
+        assert len(came) == 5 and len(set(came)) == 5 and POND not in came
     run(go)
 
 
-def test_a_table_the_role_may_not_use_stops_offers_as_a_failed_read_does(monkeypatch):
+def test_a_table_the_role_may_not_use_costs_only_the_wants_named_for_a_need_their_turn(monkeypatch):
     async def go(w):
         await w.named()
+        await w.held(want_id=WALL, words="paint the wall")
         await w.talk("pond-talk", T + H)
         with monkeypatch.context() as denied:                                        # a missing grant: there, and not ready
             denied.setattr(want_life, "NEED_READY_SQL", want_life.NEED_READY_SQL.replace("'INSERT'", "'INSERT') AND NOT has_table_privilege('orion_need_reach', 'SELECT'"))
             await w.tick(T + 2 * H)
-        assert w.market.bids == [] and set(await w.touches()) == {"episode:pond-talk"} and w.loop.needs_state == "waiting_for_tables"
+        assert [b.event_ref.split(":")[1] for b in w.market.bids] == [WALL]
+        assert set(await w.touches()) == {"episode:pond-talk"} and w.loop.needs_state == "waiting_for_tables"
     run(go)
 
 

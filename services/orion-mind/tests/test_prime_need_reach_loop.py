@@ -4,7 +4,7 @@ the letter, whatever orion-durable-runs offers. Fake bus, model, Hub and durable
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -125,7 +125,15 @@ def silent():
     return {"organ": "prime", "surprises": [], "juniper": {"message_times": [t.isoformat() for t in times], "last_chat_id": "m1", "last_prompt": "p"}}
 
 
-def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unread=False):
+def forget_the_short_gaps(page, now):
+    """The read holds only so many days. The older half of her gaps leaves it 30 hours into the silence, and what stays is 42 hours each: the need
+    goes to nothing and comes back at 1.0 after 42 hours, and she has not written."""
+    left = [T0 - timedelta(hours=42 * k) for k in range(21)]
+    old = [left[-1] - timedelta(hours=5 * k) for k in range(1, 21)]
+    page["juniper"]["message_times"] = [t.isoformat() for t in (left if now >= T0 + timedelta(hours=30) else left + old)]
+
+
+def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unread=False, moving=False, blind=()):
     """Prime's own loop over 56 hours of silence, a tick each 10 minutes, with the offer orion-durable-runs' own rule makes. Its thoughts:
     [(hours of silence, note)]."""
     page, offered, thoughts = silent(), [], []
@@ -139,6 +147,8 @@ def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unre
         def get_json(url):
             now = rt.clock_box["now"]
             if url == HUNGER_URL:
+                if blind and T0 + timedelta(hours=blind[0]) <= now < T0 + timedelta(hours=blind[1]):
+                    raise OSError("the read froze")
                 return page
             if url == EVENTS_URL:
                 if unread and thoughts and now < T0 + timedelta(hours=54):
@@ -153,6 +163,8 @@ def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unre
     rt, passed = begin(), None
     for k in range(6 * 20, 6 * 56):
         now = T0 + timedelta(minutes=10 * k)
+        if moving:
+            forget_the_short_gaps(page, now)
         rose = risen(page, None, now)
         passed = passed or (now if rose else None)
         if passed and not offered and now >= passed + timedelta(minutes=late):
@@ -178,6 +190,21 @@ def test_one_silence_from_the_bar_to_the_top_is_one_thought(case):
     thoughts, ref = a_whole_silence(**case)
     assert len(thoughts) == 1, [h for h, _ in thoughts]
     assert 24 < thoughts[0][0] < 25 and (ref in thoughts[0][1]) is ("late" not in case)
+
+
+@pytest.mark.parametrize("case", [{}, {"answered": True}, {"answered": True, "restart": True}, {"late": 60, "answered": True, "blind": (26, 29), "restart": True},
+                                  {"answered": True, "blind": (29, 43)}, {"late": 60, "blind": (29, 43), "restart": True, "unread": True}], ids=str)
+def test_a_silence_that_falls_to_nothing_and_rises_again_is_still_one(case):
+    """Her usual gap moves under the silence, while the offer comes late, the need goes unread for a while and Prime restarts (Orion's review of
+    PR #5972, question 3)."""
+    page = silent()
+    drives = []
+    for h in (21, 29, 31, 41, 43):
+        forget_the_short_gaps(page, T0 + timedelta(hours=h))
+        drives.append(connection_drive([datetime.fromisoformat(t) for t in page["juniper"]["message_times"]], T0 + timedelta(hours=h)))
+    assert drives == [0.5, 0.5, 0.0, 0.0, 1.0]
+    thoughts, _ = a_whole_silence(moving=True, **case)
+    assert len(thoughts) == 1, [h for h, _ in thoughts]
 
 
 def test_a_list_that_goes_unread_before_the_thought_leaves_the_known_offer_standing():

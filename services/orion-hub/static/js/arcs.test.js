@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const arcs = require("./arcs.js");
+const home = require("./hub-home.js");
 
 const HOSTILE = '<img src=x onerror="alert(1)">';
 const SPEC = "docs/superpowers/specs/2026-12-24-living-memory-design.md";
@@ -70,8 +71,11 @@ function body(over) {
 test("status line counts in-flight main arcs, never a fake zero on a failed load", () => {
   assert.equal(arcs.statusLine(null, "Could not load work in play."), "Could not load work in play.");
   assert.equal(arcs.statusLine({ notes: ["no_page_yet"] }), "No work-in-play page yet.");
-  assert.equal(arcs.statusLine({ stale: true, day: "2026-12-24", payload: { main_arcs: [{}, {}] } }),
-    "2 arcs in play. Page is stale: 2026-12-24.");
+  assert.equal(arcs.statusLine({
+    stale: true, day: "2026-12-24",
+    sources: { github: { status: "ok" }, universe: { status: "ok" } },
+    payload: { main_arcs: [{}, {}] },
+  }), "2 arcs in play. Page is stale: 2026-12-24.");
 });
 
 test("a fresh page starts with the in-flight count and names when it was written", () => {
@@ -108,8 +112,42 @@ test("GitHub unread never prints a fake zero of PRs", () => {
   arcs.renderPage(doc, list, unread);
   assert.match(list.textContent, /UNREAD/);
   assert.match(list.textContent, /github down/);
+  assert.match(list.textContent, /PRs UNREAD/);
   assert.doesNotMatch(list.textContent, /0 PRs/);
   assert.doesNotMatch(list.textContent, /no PR yet/);
+  assert.doesNotMatch(list.textContent, /PR #2/);
+  assert.doesNotMatch(list.textContent, /open sky/);
+});
+
+test("universe unread never prints a fake zero of sessions", () => {
+  const doc = { createElement: el };
+  const list = el("div");
+  const unread = body();
+  unread.sources = { github: { status: "ok" }, universe: { status: "UNREAD", reason: "map down" } };
+  unread.payload.sources = unread.sources;
+  arcs.renderPage(doc, list, unread);
+  assert.match(list.textContent, /UNREAD/);
+  assert.match(list.textContent, /map down/);
+  assert.match(list.textContent, /sessions UNREAD/);
+  assert.doesNotMatch(list.textContent, /0 sessions/);
+  assert.doesNotMatch(list.textContent, /sky work/);
+});
+
+test("an UNREAD empty page never says 0 arcs in play or paints the tile as 0", () => {
+  const unread = body({
+    sources: { github: { status: "UNREAD", reason: "github down" }, universe: { status: "ok" } },
+    payload: {
+      day: "2026-12-25", main_arcs: [], arcs: [],
+      no_spec: { prs: [], sessions: [] }, unmatched_sessions: [], cuts: [],
+    },
+  });
+  unread.payload.sources = unread.sources;
+  const line = arcs.statusLine(unread);
+  assert.doesNotMatch(line, /0 arcs in play/);
+  assert.match(line, /UNREAD/);
+  assert.equal(home.tileCount("arcs", line, 0), "–");
+  assert.equal(arcs.statusLine(body({ payload: { main_arcs: [] } })),
+    "0 arcs in play. Written 2026-12-25T13:00:00Z.");
 });
 
 test("mount reads the stored daily page and keeps the last list on a failed refresh", async () => {

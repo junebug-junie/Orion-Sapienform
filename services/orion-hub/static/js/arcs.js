@@ -47,6 +47,19 @@
     return n + (n === 1 ? " arc" : " arcs") + " in play.";
   }
 
+  function unreadStatus(body) {
+    const sources = sourcesOf(body);
+    const github = sourceUnread(sources, "github");
+    const universe = sourceUnread(sources, "universe");
+    const parts = [];
+    if (github.unread) parts.push(("github UNREAD " + github.reason).trim());
+    if (universe.unread) parts.push(("universe UNREAD " + universe.reason).trim());
+    let line = parts.join(". ") + ".";
+    if (body.stale) line += " Page is stale: " + String(body.day || "") + ".";
+    else if (body.written_at) line += " Written " + String(body.written_at) + ".";
+    return line;
+  }
+
   function statusLine(body, fail) {
     if (!body) return fail || "Could not load work in play.";
     const notes = body.notes || [];
@@ -54,6 +67,10 @@
       return "The work-in-play table is not set up yet.";
     }
     if (notes.indexOf("no_page_yet") >= 0) return "No work-in-play page yet.";
+    const sources = sourcesOf(body);
+    if (sourceUnread(sources, "github").unread || sourceUnread(sources, "universe").unread) {
+      return unreadStatus(body);
+    }
     const n = (((body.payload || {}).main_arcs) || []).length;
     const head = countLine(n);
     if (body.stale) return head + " Page is stale: " + String(body.day || "") + ".";

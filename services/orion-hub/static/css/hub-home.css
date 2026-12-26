@@ -134,15 +134,15 @@ body.hub-pop-open { overflow: hidden; }
 .hub-deck-body[data-deck="pages"] > #memoryPagesCard, .hub-deck-body[data-deck="projects"] > #projectsCard, .hub-deck-body[data-deck="arcs"] > #arcsCard, .hub-deck-body[data-deck="wants"] > #wantsCard { display: block; padding: 0; background: none; box-shadow: none; }
 .hub-deck-bar { position: absolute; top: 0; right: 0; z-index: 1; display: flex; gap: 6px; }
 .hub-deck-body > :not(.hub-deck-bar) > :first-child { flex-wrap: wrap; justify-content: flex-start; gap: 4px 14px; min-height: 36px; padding-right: 14rem; }
-:is(#visionAsksList, #peopleList, #projectsList, #arcsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none !important; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }
-:is(#visionAsksList, #peopleList, #projectsList, #arcsList, #wantsList) > * { flex: 0 0 min(22rem, 88%); max-height: 28rem; overflow-y: auto; margin: 0 !important; scroll-snap-align: start; }
+:is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: flex; align-items: flex-start; gap: 14px; margin-top: 12px; padding-bottom: 8px; max-height: none !important; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x proximity; scrollbar-width: thin; scrollbar-color: #374151 transparent; }
+:is(#visionAsksList, #peopleList, #projectsList, #wantsList) > * { flex: 0 0 min(22rem, 88%); max-height: 28rem; overflow-y: auto; margin: 0 !important; scroll-snap-align: start; }
 /* a photo question keeps its Send in sight; vision-asks.js caps the list for its old upright shape, hence !important above */
 #visionAsksList > * { max-height: none; }
 .hub-decks.is-large { position: fixed; inset: 0; z-index: 45; overflow: auto; border-radius: 0; padding: 1.25rem max(18px, calc((100vw - 80rem) / 2)) 18px; }
 .hub-decks.is-large .hub-tiles, .hub-decks.is-large #hubDeckPrev, .hub-decks.is-large #hubDeckNext { display: none; }
-.hub-decks.is-large :is(#visionAsksList, #peopleList, #projectsList, #arcsList, #wantsList) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); overflow: visible; }
+.hub-decks.is-large :is(#visionAsksList, #peopleList, #projectsList, #wantsList) { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); overflow: visible; }
 .hub-decks.is-large #visionAsksList { grid-template-columns: repeat(auto-fill, minmax(min(100%, 34rem), 1fr)); }
-.hub-decks.is-large :is(#visionAsksList, #peopleList, #projectsList, #arcsList, #wantsList) > * { max-height: none; }
+.hub-decks.is-large :is(#visionAsksList, #peopleList, #projectsList, #wantsList) > * { max-height: none; }
 .hub-decks.is-large #visionAsksList img { max-height: 24rem !important; }
 
 /* Orion's Vision */

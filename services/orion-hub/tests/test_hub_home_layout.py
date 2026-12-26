@@ -56,4 +56,8 @@ def test_assets_are_linked_with_the_cache_busting_version():
     assert HTML.index("/static/js/projects.js") < HTML.index("/static/js/arcs.js") < HTML.index("/static/js/wants.js")
     css = (HUB / "static" / "css" / "hub-home.css").read_text(encoding="utf-8")
     assert '[data-deck="arcs"] > #arcsCard' in css
-    assert "#arcsList" in css
+    rails = re.findall(r":is\(#visionAsksList[^)]*\)", css)
+    assert rails, "deck card rail selector missing"
+    for rail in rails:
+        assert "#arcsList" not in rail
+        assert "#projectsList" in rail

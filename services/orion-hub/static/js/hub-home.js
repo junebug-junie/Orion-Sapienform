@@ -8,7 +8,7 @@
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
-  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up/i;
+  const NOT_LOADED = /loading|could not|can't reach|did not load|went wrong|not set up|unread|no work-in-play page yet/i;
 
   function leadingNumber(text) {
     const m = /^\s*(\d+)/.exec(String(text || ""));

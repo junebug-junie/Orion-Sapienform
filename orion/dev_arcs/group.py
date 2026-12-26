@@ -43,7 +43,7 @@ def arc_status(prs: list[dict[str, Any]]) -> str:
 
 
 def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]], *,
-          github_ok: bool = True, universe_ok: bool = True) -> list[str]:
+          github_ok: bool = True, universe_ok: bool = True, cut: list[int] | None = None) -> list[str]:
     left: list[str] = []
     if github_ok:
         for p in prs:
@@ -56,7 +56,9 @@ def _left(prs: list[dict[str, Any]], sessions: list[dict[str, Any]], *,
             if s.get("running"):
                 left.append(f"session running: {s.get('title') or s.get('id')}")
     if github_ok and not prs:
-        left.append("no PR yet")
+        left.extend(f"PR #{n} file list cut" for n in cut or [])
+        if not cut:
+            left.append("no PR yet")
     return left
 
 
@@ -116,9 +118,14 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
 
     github_ok = _source_ok(sources, "github")
     universe_ok = _source_ok(sources, "universe")
+    cut_prs = {int(p["number"]) for p in prs if p.get("files_cut")}
     built = []
     for spec, raw in arcs.items():
+        # A session here links a PR whose file list was cut: that PR may carry this spec, so do not deny it.
+        cut = sorted({n for s in raw["sessions"] for n in (s.get("prs") or []) if n in cut_prs}) if universe_ok else []
         status = arc_status(raw["prs"]) if github_ok else None
+        if status == "spec only" and cut:
+            status = "unknown"
         running = any(s.get("running") for s in raw["sessions"]) if universe_ok else None
         built.append({
             "spec": spec,
@@ -127,7 +134,7 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
             "prs": raw["prs"] if github_ok else [],
             "sessions": raw["sessions"] if universe_ok else [],
             "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"] if github_ok else [],
-            "left": _left(raw["prs"], raw["sessions"], github_ok=github_ok, universe_ok=universe_ok),
+            "left": _left(raw["prs"], raw["sessions"], github_ok=github_ok, universe_ok=universe_ok, cut=cut),
             "shared_with": raw["shared_with"],
         })
     inflight = [a for a in built if a["status"] != "landed" or a["session_running"]]

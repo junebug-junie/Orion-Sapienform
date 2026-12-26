@@ -81,11 +81,11 @@ Hub writes Postgres on a clock, as session threads do. Dig reads with `ReadOnlyP
 
 ```text
 orion/dev_arcs/tests + orion/dig/tests/test_arcs_cmd.py + test_dig.py + test_paint.py + tests/test_agents_wiki.py
-  114 passed
+  119 passed
 services/orion-hub/tests/test_arcs_roundup_loop.py + test_arcs_routes.py + test_hub_home_layout.py
-  23 passed
+  27 passed
 node --test static/js/arcs.test.js static/js/hub-home.test.js
-  19 passed
+  20 passed
 python3 scripts/sync_local_env_from_example.py --check
   exit 0
 python3 scripts/check_env_template_parity.py
@@ -129,8 +129,14 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
   - Fix: one `arcs_roundup_table_missing` line, then a quiet look every minute until the table exists.
   - Evidence: `test_missing_table_logs_one_line_then_writes_once_the_table_exists`
 - Finding (Orion, review 1): one PR with 1,000 changed files made every PR UNREAD.
-  - Fix: that PR keeps its first 1,000 files and is marked "file list cut". The other PRs are read as usual.
+  - Fix: the cap is now 3,000, GitHub's own limit. Past it, that PR keeps its first 3,000 files and is marked "file list cut". The other PRs are read as usual.
   - Evidence: `test_one_pr_with_a_huge_file_list_is_marked_cut_and_the_rest_are_read`
+- Finding (code review of the fix): an arc said "no PR yet" while its session linked a PR with a cut file list.
+  - Fix: such an arc reads `unknown`, with "PR #N file list cut".
+  - Evidence: `test_an_arc_whose_session_links_a_cut_pr_does_not_deny_that_pr`
+- Finding (code review of the fix): today asked for by date, with no page, skipped the "cannot see the switch" line.
+  - Fix: it now reads the same as the newest page.
+  - Evidence: `test_a_past_day_is_a_past_day_not_stale`
 - Finding (CI): Hub's database role file did not list the new table, so two role tests failed.
   - Fix: `scripts/sql/2026-12-11_create_role_orion_hub.sql` written again from the registry with the repo's renderer.
   - Evidence: `tests/test_d1_swing4_role_sql.py`

@@ -156,7 +156,7 @@ Payload shape (JSON in `payload`):
 - A PR that changes two specs appears on both arcs, and each arc names the other.
 - GitHub down: the page stores `UNREAD` for PRs, still lists sessions that could be read, and does not say "0 PRs".
 - Universe down: `UNREAD` for sessions; PRs still group by spec.
-- One PR with 1,000 or more changed files: its first 1,000 files are used and the PR is marked "file list cut". The other PRs are not touched.
+- One PR with 3,000 or more changed files (GitHub's own limit): its first 3,000 files are used and the PR is marked "file list cut". The other PRs are not touched. A spec whose session links that PR reads `unknown`, not `spec only` or "no PR yet".
 - The daily write is switched off: the card says so. `dig arcs` cannot see Hub's switch from an Orion turn, so it says it cannot see whether the write is off, and that no page does not mean nothing is in play.
 - Hub card tile order is asks, chores, people, pages, projects, arcs, wants.
 - `GET /api/arcs` from a LAN address is 403. Loopback and Tailscale succeed.

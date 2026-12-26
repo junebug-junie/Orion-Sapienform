@@ -112,7 +112,7 @@ def cmd_arcs(args: list[str], runner: PsqlRunner) -> tuple[list[str], dict]:
     row = _read_row(runner, sql)
     write_enabled = _write_enabled()
     if row is None:
-        if args:
+        if args and str(args[0]).strip() != denver_today():
             lines = [f"no work-in-play page stored for {str(args[0]).strip()}"]
         else:
             lines = render_lines({}, written_at=None, stale=False, write_enabled=write_enabled)

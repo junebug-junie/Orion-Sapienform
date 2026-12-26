@@ -3,9 +3,10 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+import asyncpg
 import pytest
 
-from orion.dev_arcs.store import PRUNE_SQL
+from orion.dev_arcs.store import PRUNE_SQL, is_missing_table
 
 # Patch this module object, not the dotted name: other Hub tests drop scripts.* from sys.modules, and
 # a patch by name then lands on a fresh copy while this file runs the old one (and asks real GitHub).
@@ -268,7 +269,7 @@ class MissingTablePool(FakePool):
 
     async def fetchrow(self, sql, *args):
         if self.missing:
-            raise RuntimeError('relation "orion_dev_arc_roundup" does not exist')
+            raise asyncpg.exceptions.UndefinedTableError('relation "orion_dev_arc_roundup" does not exist')
         return await super().fetchrow(sql, *args)
 
 
@@ -298,6 +299,13 @@ def test_missing_table_logs_one_line_then_writes_once_the_table_exists(monkeypat
     assert "Traceback" not in caplog.text
     assert gathered["n"] == 1
     assert _denver_today() in pool.rows
+
+
+def test_only_a_missing_table_counts_as_a_missing_table():
+    exc = asyncpg.exceptions
+    assert is_missing_table(exc.UndefinedTableError('relation "orion_dev_arc_roundup" does not exist'))
+    assert not is_missing_table(exc.UndefinedColumnError('column "x" of relation "orion_dev_arc_roundup" does not exist'))
+    assert not is_missing_table(exc.InsufficientPrivilegeError("permission denied for table orion_dev_arc_roundup"))
 
 
 def test_another_read_error_still_raises():

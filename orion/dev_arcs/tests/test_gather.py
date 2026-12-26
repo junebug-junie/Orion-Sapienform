@@ -201,7 +201,7 @@ def test_one_pr_with_a_huge_file_list_is_marked_cut_and_the_rest_are_read(monkey
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     prs = asyncio.run(list_prs(repo="o/r", token="tok", now=datetime(2026, 12, 25, 15, tzinfo=timezone.utc)))
-    assert len(pages) == 10
+    assert len(pages) == 30
     ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
     page = build_payload(day="2026-12-25", prs=prs, sessions=[], sources=ok)
     assert [p["number"] for p in page["arcs"][0]["prs"]] == [2]
@@ -209,6 +209,20 @@ def test_one_pr_with_a_huge_file_list_is_marked_cut_and_the_rest_are_read(monkey
     lines = render_lines(page, written_at=None, stale=False, write_enabled=True)
     assert any("PR #1" in ln and "file list cut" in ln for ln in lines)
     assert not any("PR #2" in ln and "file list cut" in ln for ln in lines)
+
+
+def test_an_arc_whose_session_links_a_cut_pr_does_not_deny_that_pr():
+    spec = "docs/superpowers/specs/2026-12-24-living-memory-design.md"
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    pr = {"number": 1, "title": "huge", "state": "open", "files": ["data/x.txt"], "files_cut": True}
+    session = {"id": "s", "title": "t", "running": False, "specs": [spec], "prs": [1]}
+    arc = build_payload(day="2026-12-25", prs=[pr], sessions=[session], sources=ok)["arcs"][0]
+    assert arc["status"] == "unknown"
+    assert arc["left"] == ["PR #1 file list cut"]
+    whole = {k: v for k, v in pr.items() if k != "files_cut"}
+    arc = build_payload(day="2026-12-25", prs=[whole], sessions=[session], sources=ok)["arcs"][0]
+    assert arc["status"] == "spec only"
+    assert arc["left"] == ["no PR yet"]
 
 
 def test_list_prs_http_error_raises(monkeypatch):

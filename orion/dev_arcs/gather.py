@@ -9,7 +9,7 @@ from orion.dev_arcs.group import merged_cutoff, spec_paths_of
 GITHUB_API = "https://api.github.com"
 _PER_PAGE = 100
 _MAX_LIST_PAGES = 50
-_MAX_FILE_PAGES = 10
+_MAX_FILE_PAGES = 30  # GitHub lists at most 3,000 files per PR
 _PROMPT_KEYS = (
     "first_prompt",
     "last_prompt",

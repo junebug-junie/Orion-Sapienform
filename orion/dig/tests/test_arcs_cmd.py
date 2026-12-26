@@ -93,6 +93,9 @@ def test_a_past_day_is_a_past_day_not_stale(monkeypatch):
     assert not any("STALE" in ln or "cannot see" in ln for ln in lines)
     lines, _ = cmd_arcs(["2026-01-02"], Fake(None))
     assert lines == ["no work-in-play page stored for 2026-01-02"]
+    # Today asked for by date reads as the newest page does.
+    lines, _ = cmd_arcs([denver_today()], Fake(None))
+    assert "does not mean nothing is in play" in lines[1]
 
 
 def test_read_failure_is_could_not_look():

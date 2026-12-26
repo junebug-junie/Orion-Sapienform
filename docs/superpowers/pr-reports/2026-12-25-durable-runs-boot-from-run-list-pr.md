@@ -32,7 +32,7 @@ Live boot time is UNVERIFIED until Juniper deploys. Tests prove the discovery ch
 - It does not delete finished checkpoint threads. Prune stays dry-run.
 - It does not implement the SQL filter suggested on issue #5903.
 - It does not drop an unfinished GPU-booked run. Those still resume from `durable_admission_runs` where `terminal IS NULL`.
-- An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. Live `GET /runs/unfinished` was empty on 2026-12-25. Check it again before deploy.
+- An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. No such run has existed since at least 2026-09-27: every caller books through admission. See "Who uses the unadmitted path".
 - Live `Application startup complete` under 15 seconds needs a restart, which needs Juniper's yes.
 
 ## Summary
@@ -44,6 +44,21 @@ Live boot time is UNVERIFIED until Juniper deploys. Tests prove the discovery ch
 - The 15k checkpoint scan is gone as the discovery method. There is no fallback walk.
 - Direct Postgres write, same as `durable_admission_runs`. Boot resume cannot wait on the bus, and this service already writes its run registry that way.
 - New rights for `orion_durable_runs`: SELECT, INSERT, UPDATE on `public.durable_runner_open_runs`. After merge, the pull grants those from the registry. `orion_readonly` gets named columns `run_id`, `workflow`, `started_at`, `terminal` after merge. Do not apply that grant unmerged.
+
+- One driver per run id: a start and a pickup claim the id first. A request that lands during a pickup is kept until the pickup is done.
+- A run that cannot be read or listed is refused with a `failed` event. A finished run whose mark fails is reported once and never driven again.
+- Boot refuses, before any run is driven, when the list is missing or this login cannot write it. The live runner always gets the Postgres list.
+
+## Who uses the unadmitted path
+
+Nobody today. `DurableRunRequestV1` refuses a request without admission for every workflow except `curiosity.investigate` and `self_sense_eval`. Hub sends both with admission while `HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED=true`, which is the live value. `durable_run_workflow` is a view over the admission table, so every run it shows is admitted.
+
+```text
+python3 scripts/orion_sql_read.py "select s.workflow, count(distinct s.run_id) runs, min(s.generated_at), max(s.generated_at) from substrate_durable_run_state s left join durable_admission_runs a on a.run_id=s.run_id where a.run_id is null group by 1"
+situation.update | 80 | 2026-10-07 | 2026-12-26 03:42Z      (its own writer; never resumed by this sweep)
+```
+
+The table starts at 2026-09-27 04:01Z. A run appears there after its first step, so this cannot show a run in its first minutes.
 
 ## Outcome moved
 
@@ -112,12 +127,10 @@ Live, read only, 2026-12-25 / 2026-12-26 UTC, current running container:
 ## Tests run
 
 ```text
-cd services/orion-durable-runs && PYTHONPATH=<worktree> pytest tests -q
-1877 passed, 552 skipped, 14 warnings in 103.05s
-(after merge of origin/main; Postgres cases skipped here because ORION_ADMISSION_TEST_DSN is unset; CI sets it)
+ORION_ADMISSION_TEST_DSN=<throwaway local Postgres 16> PYTHONPATH=<worktree> pytest services/orion-durable-runs/tests -q
+2460 passed, 3 skipped, 32 warnings in 407.84s    (2026-12-26, after merging origin/main)
 
-pytest tests/test_boot_from_run_list.py -q
-7 passed in 3.83s
+CI, "durable-runs — graph resume + contracts", at f903e8ce81 (the head Orion reviewed): 2428 passed, 1 skipped
 
 python3 scripts/sync_local_env_from_example.py --check
 ok
@@ -159,13 +172,25 @@ No live restart. Live boot time UNVERIFIED.
   - Fix: construct a real `AdmissionRuntime` and call `reconcile()`; the runner sweep still does not open the admitted id.
   - Evidence: `test_in_flight_admitted_run_still_resumes_from_the_admission_list`
 
+Second review, 2026-12-26, after Orion's questions (code review in a subagent):
+
+- Finding: a sweep between the insert and the drive drove the run with no input, and the real start then stopped. The run was lost.
+  - Fix: `DurableRunner._claims`. Evidence: `test_a_sweep_between_the_insert_and_the_drive_leaves_the_new_run_alone`
+- Finding: a failed `mark_terminal` reported `completed` twice, and at the next sweep it stopped the resume of every other run.
+  - Fix: `_mark_ended` and `_mark_if_ended` never raise. Evidence: `test_a_finished_run_whose_mark_fails_is_reported_once_and_never_driven_again`
+- Finding: a listed run killed before its first save was driven with no input at every sweep, for hours.
+  - Fix: one `abandoned` event with `never_saved`. Evidence: `test_a_listed_run_with_no_save_ends_once_with_a_receipt`
+- Finding: a request that met a pickup's claim was dropped, even when that pickup ended the run.
+  - Fix: `_asked_again`. Evidence: `test_a_request_that_lands_while_its_unsaved_run_is_being_ended_still_runs`
+- Finding: a database outage at the first read refused the run with no event.
+  - Fix: `run_state_not_read`. Evidence: `test_a_run_that_cannot_be_read_or_listed_is_refused_with_a_failed_event`
+
 Leftover minor review notes, not material to the boot wait:
 
 - leftover `_sweep_checkpointer` / `_sweep_saver` wiring after the walk was killed
 - `SELF_DRIVEN_WORKFLOWS` is unused by the sweep; a temporal-self test still imports it
 - `GET /runs/unfinished` `checkpoint_ts` is now `started_at`
-- no missing-table boot test without a Postgres DSN
-- `MemoryOpenRunStore` if the saver has no `conn` (test path)
+- if the save after the last step fails, a run reports `completed`, then `failed`, then `completed` on the resume. This was so before this change.
 
 ## Restart required
 
@@ -193,21 +218,24 @@ After merge, apply Orion's named-column read grant (standing yes, not before mer
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_durable_runner_open_runs.sql
+python3 scripts/check_orion_readonly_blind_live.py --grants
 ```
+
+Paste both outputs here after they run. NOT RUN yet: the table does not exist before the merge.
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: an unadmitted run started on the old code and killed by the deploy restart would not be on the new table.
-- Mitigation: live `GET /runs/unfinished` was empty. Check again before deploy. GPU-booked runs are not on this table.
+- Mitigation: no caller uses that path (see "Who uses the unadmitted path"). Check `GET /runs/unfinished` and that query again before deploy. If either shows one, wait for it to end.
 
 - Severity: medium
 - Concern: live boot under 15 seconds is UNVERIFIED until restart.
 - Mitigation: tests prove boot does not open finished or admitted threads.
 
 - Severity: low
-- Concern: Postgres tests skipped locally (`ORION_ADMISSION_TEST_DSN` unset). CI runs them.
-- Mitigation: CI workflow includes the new migration path.
+- Concern: the sweep line no longer says how many checkpoint threads are kept.
+- Mitigation: the hourly `checkpoint_prune` line (`threads=`) and `/health` (`checkpoint_prune.last.totals.threads`) still do: 15,748 at 03:26Z on 2026-12-26. Applying prune is issue #3374.
 
 - Severity: low
 - Concern: PR #5950 also touches `orion-durable-runs` `main.py`, the role file, and the writer registry. Merge order may need a keep-both merge.

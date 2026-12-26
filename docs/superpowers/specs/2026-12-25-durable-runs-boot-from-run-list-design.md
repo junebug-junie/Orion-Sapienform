@@ -53,7 +53,7 @@ Two resume paths today:
 None block the build.
 
 1. Live boot under 15 seconds needs a restart. That needs Juniper's yes. Tests prove the discovery change. Live time stays UNVERIFIED until she deploys.
-2. An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. Live unfinished unadmitted count is 0 at this reading. Check `GET /runs/unfinished` again before deploy.
+2. An unadmitted run started on the old code and killed by the deploy restart would not be on the new table. No one-time seed: a seed is the 15-minute walk again, for a path no caller has used since at least 2026-09-27 (every request books through admission). Check `GET /runs/unfinished` again before deploy.
 3. Hunter still starts at the end of `lifespan`, because its subscriptions include situation, temporal-self, personality, presence and agenda, which are built later. Starting it earlier would drop those events. Once the checkpoint walk is gone, the rest of lifespan took about 1 second on the 21:57Z boot. Admission starts as soon as its store is open, before that remaining setup.
 
 ## Proposed schema / API changes
@@ -77,7 +77,7 @@ No new env key. No new bus channel. `GET /runs/unfinished` keeps its JSON shape.
 
 ### Boot order
 
-1. Open the checkpointer and the admission store (fail if `durable_admission_runs` is missing, as today). Also fail if `durable_runner_open_runs` is missing.
+1. Open the checkpointer and the admission store (fail if `durable_admission_runs` is missing, as today). Before that, fail if `durable_runner_open_runs` is missing or this login cannot write it.
 2. Do **not** await a checkpoint sweep.
 3. Start admission reconcile as soon as the store is open, so GPU-booked unfinished work resumes from `list_pending`.
 4. Resume unadmitted unfinished work from `durable_runner_open_runs` in a background task, not on the lifespan wait.
@@ -153,7 +153,7 @@ This changes a cognition loop: how unfinished durable work is found after restar
 - **Data.** New table `durable_runner_open_runs`: run id, workflow, start time, terminal. No prompts, no checkpoint blobs. Existing checkpoint rows are not deleted. `durable_admission_runs` is unchanged.
 - **Privacy.** Orion and Juniper have no privacy boundary. The new columns hold no prompt text. `durable_admission_runs.request` stays closed to `orion_readonly`.
 - **Trace.** Boot log no longer waits on `durable_runs_resume_on_boot` with `threads` in the tens of thousands. Resume still logs `durable_run_resume` with `run=` and `checkpoint_missing=`. `GET /runs/unfinished` still lists unadmitted unfinished ids. Admission still resumes `terminal IS NULL` rows. Tests count `aget_tuple` calls.
-- **Danger.** If `start_run` failed to insert, a later crash would hide that unadmitted run. The insert is before the drive, and a missing table fails boot. If the first deploy happens while an unadmitted run started on old code is in flight, that run would not be on the new list. Live unfinished unadmitted count is 0 now; check again before deploy. GPU-booked runs are not on this table and are not affected.
+- **Danger.** If `start_run` cannot insert, the run is refused with a `failed` event. The insert is before the drive, and a missing table or a missing write right fails boot. The port is open during resume, so a start and a pickup claim the run id first: one driver per id. If the first deploy happens while an unadmitted run started on old code is in flight, that run would not be on the new list. Live unfinished unadmitted count is 0 now; check again before deploy. GPU-booked runs are not on this table and are not affected.
 - **Rollback.** Revert the commit and redeploy. The new table can stay; old code would ignore it and walk checkpoints again. Do not drop the table without a yes. Prune stays dry-run either way.
 
 ## Cortex

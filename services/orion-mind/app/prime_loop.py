@@ -414,6 +414,35 @@ _PG_CONNECT_TIMEOUT_SEC = 3
 _PG_STATEMENT_TIMEOUT_MS = 2000
 
 
+def _act_track_bundle(dsn: str) -> dict[str, Any]:
+    """Read-only citing counts, last goal episode, and recent action_outcome / goal_episode ids."""
+    from datetime import datetime, timedelta, timezone
+
+    from orion.act_consequence import (CITING_BY_ACTOR_SQL, GOAL_EPISODE_SQL, TRACK_EVENTS_SQL,
+                                       citing_sql_params)
+    from orion.integration.organs import load_organs
+
+    import psycopg2
+    import psycopg2.extras
+
+    as_of = datetime.now(timezone.utc)
+    lo = as_of - timedelta(days=14)
+    conn = psycopg2.connect(dsn, connect_timeout=_PG_CONNECT_TIMEOUT_SEC,
+                            options=f"-c statement_timeout={_PG_STATEMENT_TIMEOUT_MS}")
+    try:
+        conn.set_session(readonly=True, autocommit=True)
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(CITING_BY_ACTOR_SQL, citing_sql_params(load_organs(), lo=lo, as_of=as_of))
+            citing = [dict(r) for r in cur.fetchall()]
+            cur.execute(GOAL_EPISODE_SQL)
+            goal = cur.fetchone()
+            cur.execute(TRACK_EVENTS_SQL, {"lo": lo, "as_of": as_of})
+            events = [dict(r) for r in cur.fetchall()]
+        return {"citing": citing, "goal": dict(goal) if goal else None, "events": events}
+    finally:
+        conn.close()
+
+
 def _attention_schema_row(dsn: str) -> Optional[dict[str, Any]]:
     """The newest substrate_attention_self_model row ({generated_at, self_model_json}) or None; raises on failure."""
     import psycopg2  # inside: a missing driver degrades to an unread line, not a dead loop
@@ -674,6 +703,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         _schema_dsn = str(getattr(settings, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or "").strip()
         self.read_attention_schema_row: Callable[[], Optional[dict[str, Any]]] = (
             lambda: _attention_schema_row(_schema_dsn))
+        self.read_act_track_bundle: Callable[[], dict[str, Any]] = (
+            lambda: _act_track_bundle(_schema_dsn) if _schema_dsn else {"citing": [], "goal": None, "events": []})
         # Active projects for the concern opener. Same DSN as the attention schema (conjourney).
         # Injectable so a test never opens a socket. Empty DSN reads as no projects.
         self.read_active_projects: Callable[[], list[dict[str, Any]]] = (
@@ -2514,6 +2545,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                           unread=self._hunger_error if self._hunger_inputs is None else None,
                                           learning_unread=(self._learning_error if self._learning_on()
                                                            and self._learning is None else None))
+        from orion.act_consequence import readers_live
+        self._act_track_ids = None
+        if readers_live():
+            # Before the now read: the track-record ids pin into the now, so citing them is valid.
+            line, ids = await self._read_act_track_record(now)
+            inputs.act_track_record = line
+            inputs.act_track_ids = ids
+            self._act_track_ids = ids
         # The move check depends on the cheap pending-focus read (#3366). Curiosity's runs arrive through the now
         # (integration patch 3): the frame no longer reads Hub's curiosity dashboard. Both reads run at once.
         (focus_pending, focus_unread), orion_now, inputs.told_juniper, inputs.run_now = await asyncio.gather(
@@ -2560,6 +2599,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         reply = await self._ask_model(self._with_look(system_prompt(receptors, events=inputs.event_mode,
                                                     organ_replies=shows_organ_replies(inputs),
                                                     take_on=inputs.take_on, experiences=shows_now(inputs),
+                                                    act_track=bool(inputs.act_track_record),
                                                     needs=inputs.needs is not None,
                                                     evidence_clock=inputs.evidence_clock,
                                                     contest=self._contest_on(),
@@ -2642,6 +2682,62 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                 logger.warning("prime_attention_schema_unread reason=%s", why)
         self._line_facts = al.line_facts(row, now=now, read_error=why)
         return al.attention_schema_line(row, now=now, read_error=why)
+
+    async def _read_act_track_record(self, now: datetime) -> tuple[Optional[str], Optional[list[str]]]:
+        """Patch 3 line. Called only while the switch is on. A failed read leaves the section out."""
+        from orion.act_consequence import (families_from_faculties, goal_from_row, readers_by_actor,
+                                           track_record_line)
+        from orion.grammar.output_used_families import load_output_used_actors
+
+        try:
+            bundle = await asyncio.to_thread(self.read_act_track_bundle)
+        except Exception as exc:  # noqa: BLE001 -- the line never fails a thought
+            logger.warning("prime_act_track_unread reason=%s", f"{type(exc).__name__}: {str(exc)[:120]}")
+            return None, None
+        # Read the published view. Do not call gate.begin: that clears the probe batch.
+        try:
+            view = self.gate._read_view(now)
+        except Exception as exc:  # noqa: BLE001 -- a failed view leaves rates unread
+            logger.warning("prime_act_track_view_unread reason=%s", f"{type(exc).__name__}: {str(exc)[:120]}")
+            view = None
+        faculties = view.faculties if view is not None and getattr(view, "known", False) else {}
+        readers = readers_by_actor(bundle.get("citing") or [])
+        families = families_from_faculties(
+            faculties, readers, prefer_actors=sorted(load_output_used_actors()))
+        events = bundle.get("events") or []
+        ids: list[str] = []
+        for fam in families:
+            for ev in events:
+                payload = ev.get("payload_json") or {}
+                if isinstance(payload, str):
+                    continue
+                if str(ev.get("source_kind")) == "action_outcome" and str(payload.get("target_id") or "") == fam["actor"]:
+                    fam["event_id"] = ev.get("event_id")
+                    ids.append(str(ev["event_id"]))
+                    break
+        goal = goal_from_row(bundle.get("goal"))
+        goal_row = bundle.get("goal") or {}
+        goal_target = str(goal_row.get("field_target_id") or "")
+        goal_episode = str(goal_row.get("episode_id") or "")
+        for ev in events:
+            if str(ev.get("source_kind")) != "goal_episode":
+                continue
+            payload = ev.get("payload_json") or {}
+            if isinstance(payload, str):
+                continue
+            same_target = goal_target and str(payload.get("field_target_id") or "") == goal_target
+            same_episode = goal_episode and goal_episode in str(ev.get("event_id") or "")
+            if not (same_target or same_episode or not goal_target):
+                continue
+            if goal is None:
+                goal = {"target": "a goal", "open": False}
+            goal["event_id"] = ev.get("event_id")
+            ids.append(str(ev["event_id"]))
+            break
+        line = track_record_line(families=families, goal=goal)
+        if not line:
+            return None, None
+        return line, ids or None
 
     async def _post_thought_attention(self) -> None:
         """Store what this thought was woken by and what its line named. A failure is logged, never raised: the thought
@@ -2846,9 +2942,13 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         since = self._now_since()
         if since is not None:
             params["since"] = since
-        from orion.temporal_self.now import NOW_MAX_PINNED
+        from orion.act_consequence import now_pin_cap
 
-        include = ",".join([i for i in (*self._look_pins(), *(n.experience_id for n in self._shown_needs)) if i][:NOW_MAX_PINNED])
+        look_ids = [i for i in self._look_pins() if i]
+        hunger_ids = [i for i in (n.experience_id for n in self._shown_needs) if i]
+        track_ids = [str(x).strip() for x in (getattr(self, "_act_track_ids", None) or []) if str(x).strip()]
+        pinned = list(dict.fromkeys([*look_ids, *hunger_ids, *track_ids]))[:now_pin_cap()]
+        include = ",".join(pinned)
         if include:
             params["include"] = include
         # #3783: what Prime holds, so rows about a held concern rank first. Repeated ``held=`` keys (refs may hold

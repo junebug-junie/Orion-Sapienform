@@ -2111,9 +2111,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset()))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
-    from orion.temporal_self.now import NOW_MAX_PINNED
+    from orion.act_consequence import now_pin_cap
 
-    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:NOW_MAX_PINNED]
+    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:now_pin_cap()]
     pinned = await _now_read(store.by_id(pin_ids, own_kinds=excluded_kinds)) if pin_ids else []
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
@@ -2266,8 +2266,12 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
+    from orion.act_consequence import (citing_for_actor, citing_gate_note, citing_organs_by_actor, readers_live,
+                                       use_drop_rows_from_closes)
+    from orion.grammar.output_used_families import load_output_used_actors
     from orion.integration.organs import load_organs
-    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, pick_surprises
+    from orion.prime.hunger import (OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, is_held_output_used_act,
+                                    pick_surprises)
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
@@ -2283,6 +2287,36 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS), sentinel_road=_settings.sentinel_hunger_road))
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
+    use_drops: list = []
+    citing_map: dict = {}
+    if readers_live():
+        # Fails closed: without the citing counts every output_used act stays held and no drop is reported. The other
+        # surprises and Juniper's messages must not go down with this read.
+        close_rows: list = []
+        try:
+            citing_rows, close_rows = await store.act_citing_and_drops(as_of=as_of)
+            citing_map = citing_organs_by_actor(citing_rows)
+            logger.info("temporal_self_hunger_citing_gate organ=%s reader=%s %s", organ, reader, " ".join(
+                f"{actor}={citing_gate_note(citing_map.get(actor))}"
+                for actor in sorted(load_output_used_actors() | set(citing_map))))
+        except Exception as exc:  # noqa: BLE001
+            citing_map, close_rows = {}, []
+            logger.warning("temporal_self_hunger_citing_gate_unread organ=%s reader=%s err=%s: %s (output_used stays held)",
+                           organ, reader, type(exc).__name__, str(exc)[:200])
+        kept = []
+        held_n = int(skipped.get("output_used") or 0)
+        for r in rows:
+            payload = r.get("payload_json") or {}
+            if isinstance(payload, str):
+                payload = {}
+            actor = str(payload.get("target_id") or "")
+            if is_held_output_used_act(r["source_kind"], payload, citing=citing_for_actor(citing_map, actor)):
+                held_n += 1
+                continue
+            kept.append(r)
+        rows = kept
+        skipped["output_used"] = held_n
+        use_drops = use_drop_rows_from_closes(close_rows, as_of=as_of, citing=citing_map)
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
                 "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
@@ -2297,13 +2331,19 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
+            **({"signal_id": (r.get("payload_json") or {}).get("signal_id")}
+               if readers_live() and isinstance(r.get("payload_json"), dict)
+               and (r.get("payload_json") or {}).get("signal_id") else {}),
+            **({"verdict": r.get("verdict")}
+               if readers_live() and r.get("verdict") else {})}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,
                  "last_prompt": " ".join(str((last or {}).get("prompt") or "").split())[:HUNGER_PROMPT_CAP],
                  "last_event_id": last_event},
         sentinel_hunger_road=_settings.sentinel_hunger_road,
+        use_drops=use_drops,
     )
     return body.model_dump(mode="json")
 

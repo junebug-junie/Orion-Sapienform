@@ -1713,6 +1713,7 @@ services:
     dsn_env_keys: [MIND_PG_DSN]
     superuser_dsn: false
     reads:
+    - public.act_downstream_use
     - public.chat_history_log
     - public.chat_turn_path
     - public.curiosity_focus_request
@@ -1720,7 +1721,9 @@ services:
     - public.curiosity_run_outcomes
     - public.episode_memory
     - public.episode_memory_referent
+    - public.experience_use
     - public.exploration_work
+    - public.field_goal_episode
     - public.grammar_acts
     - public.harness_turn_trace
     - public.journal_entries

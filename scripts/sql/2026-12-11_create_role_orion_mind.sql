@@ -73,6 +73,7 @@ SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 GRANT CONNECT ON DATABASE conjourney TO orion_mind;
 GRANT USAGE ON SCHEMA public TO orion_mind;
 
+GRANT SELECT ON public.act_downstream_use TO orion_mind;
 GRANT SELECT ON public.chat_history_log TO orion_mind;
 GRANT SELECT ON public.chat_turn_path TO orion_mind;
 GRANT SELECT ON public.curiosity_focus_request TO orion_mind;
@@ -80,7 +81,9 @@ GRANT SELECT ON public.curiosity_offer_plans TO orion_mind;
 GRANT SELECT ON public.curiosity_run_outcomes TO orion_mind;
 GRANT SELECT ON public.episode_memory TO orion_mind;
 GRANT SELECT ON public.episode_memory_referent TO orion_mind;
+GRANT SELECT ON public.experience_use TO orion_mind;
 GRANT SELECT ON public.exploration_work TO orion_mind;
+GRANT SELECT ON public.field_goal_episode TO orion_mind;
 GRANT SELECT ON public.grammar_acts TO orion_mind;
 GRANT SELECT ON public.harness_turn_trace TO orion_mind;
 GRANT SELECT ON public.journal_entries TO orion_mind;
@@ -96,7 +99,7 @@ GRANT SELECT ON public.temporal_self_event TO orion_mind;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.chat_turn_path, public.curiosity_focus_request, public.curiosity_offer_plans, public.curiosity_run_outcomes, public.episode_memory, public.episode_memory_referent, public.exploration_work, public.grammar_acts, public.harness_turn_trace, public.journal_entries, public.memory_cards, public.orion_project, public.orion_project_choice, public.orion_project_idea, public.orion_project_session, public.orion_project_step, public.substrate_attention_self_model, public.temporal_self_event FROM orion_mind;
+--   REVOKE ALL ON public.act_downstream_use, public.chat_history_log, public.chat_turn_path, public.curiosity_focus_request, public.curiosity_offer_plans, public.curiosity_run_outcomes, public.episode_memory, public.episode_memory_referent, public.experience_use, public.exploration_work, public.field_goal_episode, public.grammar_acts, public.harness_turn_trace, public.journal_entries, public.memory_cards, public.orion_project, public.orion_project_choice, public.orion_project_idea, public.orion_project_session, public.orion_project_step, public.substrate_attention_self_model, public.temporal_self_event FROM orion_mind;
 --   REVOKE USAGE ON SCHEMA public FROM orion_mind;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_mind;
 --   DROP ROLE orion_mind;

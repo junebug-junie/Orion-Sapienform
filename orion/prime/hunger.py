@@ -99,6 +99,7 @@ from typing import Any, Iterable, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.act_consequence import ACT_CONSEQUENCE_READERS_LIVE
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
 from orion.prime.wants import WANT_FAMILY, WANT_REF, plan_came_due, want_id_of
@@ -326,7 +327,8 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 # them holds more than 70% of the cites. Today every credited use comes from one site, the chat stance's day
 # citations (#4295), so a use of an act whose family is priced near the 0.01 floor would score ~4.6 nats and wake
 # Prime on a single reader's habit (Orion's review of #4263, round 2, question 3). Counted in the log line
-# (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate.
+# (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate, and only while
+# ACT_CONSEQUENCE_READERS_LIVE is True (orion/act_consequence.py; ships False). While the switch is off the hold stays.
 # Fails closed (Orion's review of #4263, round 3, question 4): an act row whose payload names no signal is held too.
 # Every act close since the act-surprise switch carries signal_id (the column is in substrate_action_outcomes' dedup
 # key, and the action_outcome reader copies it), so only a row from an unknown path lacks it; holding it means an
@@ -336,12 +338,18 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 HELD_ACT_SIGNAL = "output_used"
 
 
-def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
+def is_held_output_used_act(source_kind: Any, payload: Any, *,
+                           citing: Optional[dict[str, Any]] = None,
+                           live: Optional[bool] = None) -> bool:
     if str(source_kind or "") != "action_outcome" or not isinstance(payload, dict):
         return False
-    if payload.get("signal_id") == HELD_ACT_SIGNAL:
-        return True
-    return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
+    held_signal = (payload.get("signal_id") == HELD_ACT_SIGNAL
+                   or (str(payload.get("dispatch_kind") or "").startswith("act:")
+                       and not payload.get("signal_id")))
+    if not held_signal:
+        return False
+    from orion.act_consequence import hold_output_used
+    return hold_output_used(live=live, citing=citing)
 
 
 # An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
@@ -365,11 +373,18 @@ HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
-HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
-                           " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
-                           " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
-                           " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+_HUNGER_HELD_OUTPUT_USED_SQL = ("(e.source_kind = 'action_outcome'"
+                                " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                                " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                                " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), hunger SQL still holds. When the switch is on,
+# SQL lets those rows through and is_held_output_used_act applies the citing-organ gate.
+HUNGER_HELD_OUTPUT_USED = "FALSE" if ACT_CONSEQUENCE_READERS_LIVE else _HUNGER_HELD_OUTPUT_USED_SQL
 HUNGER_COUNTS_SQL = f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}"
+# Relief still holds output_used even if the switch flips: the learner is not a Patch 3 hunger reader.
+HUNGER_COUNTS_SQL_RELIEF = (
+    f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {_HUNGER_HELD_OUTPUT_USED_SQL} AND {SENTINEL_COUNTS_SQL}"
+)
 # Which use ends a surprise's pull (alias u). A cite that code expanded does not: a stance arc cite ('...|arc:<id>', #4097) and a
 # reverie seed cite ('...|seed:<ref>', #4090), #4186. A cite by any organ does, Understanding's too.
 HUNGER_USED_SQL = sql_model_cite("u.citing_ref")
@@ -444,7 +459,17 @@ def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = Fa
         head = f"{s.get('organ') or '?'}: "
         tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
                 f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
-        extra = "; nobody has used it yet"
+        from orion.act_consequence import readers_live
+        verdict = str(s.get("verdict") or "")
+        if readers_live() and str(s.get("signal_id") or "") == HELD_ACT_SIGNAL:
+            if verdict.endswith("true") or s.get("claim_upheld") is True:
+                extra = "; this output was used"
+            elif verdict.endswith("false") or s.get("claim_upheld") is False:
+                extra = "; this output was not used"
+            else:
+                extra = "; nobody has used it yet"
+        else:
+            extra = "; nobody has used it yet"
         cite = f" [experience:{s['event_id']}]"
         # What gives way when the line is too long (compute_needs cuts content at CONTENT_CAP): first the stock
         # "nobody has used it yet", then the label, then the explanation; never the cite. The cite is bookkeeping
@@ -549,13 +574,16 @@ def damp_factor(needs: PrimeNeedsStateV1, key: str, now: datetime) -> float:
 def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str, Any]], *,
                   taken_on: Iterable[str] = (), horizon_of: Optional[Any] = None,
                   events: Optional[dict[str, Any]] = None, evidence_clock: bool = False,
-                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False) -> list[NeedV1]:
+                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False,
+                  readers_live: Optional[bool] = None) -> list[NeedV1]:
     """Every need with drive above 0, strongest (damped) first. ``inputs``: the durable-runs hunger read
     (TemporalHungerInputsV1 as a dict; None = unread). ``events``: the funded event wants Prime read this tick.
     ``learning``: the orion-prediction GET /learning-progress read (None = unread). ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
+    from orion.act_consequence import use_drop_needs
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
-           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning)]
+           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning),
+           *use_drop_needs((inputs or {}).get("use_drops") or [], live=readers_live)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)

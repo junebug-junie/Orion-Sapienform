@@ -328,7 +328,8 @@ the self-inquiry seed picker, each act producer's open call (per family, Patch 1
   The measurable counters are `say -> juniper_replied` (110 acts/7 d, 62%) and
   `ask -> juniper_answered` (74 acts/7 d, 80%). Alarm when either falls by a two-proportion test
   p < 0.05 over 14 days while the cite rate rises. `promise_kept` joins at n >= 100. The check is in
-  the Patch 4 roundup line.
+  the Patch 4 roundup line. The cite rate there is the used share of graded `output_used` acts, the acts that are
+  paid for being cited, not all cites over all self-events (Orion's review of PR #5979, question 8).
 - Danger 2: the goal discount starves a goal that matters but is hard (chat when Juniper is away).
   Floor 0.2 (discount <= 0.8), cleared by one `completed`, halved after 72 h with no verdict. With ~7
   episodes a day, 3 failed verdicts within 14 days; verdicts lag episodes by hours to 3 days (Q3).
@@ -339,6 +340,8 @@ the self-inquiry seed picker, each act producer's open call (per family, Patch 1
   shows a bare rate: it always names who used it ("reverie used my world-pulse readings 4%; no other
   organ did"), so a reader's habit reads as that reader's habit, not as Orion's track record (Q2).
   Integration patch 7 (7a/7b) adds readers.
+  Live 2026-12-26, 14 days, the two actors that bet `output_used`: `dream.cycle` 6 citing organs, largest 47%;
+  `thought.painting` 4 organs, largest 43%. The gate would be open for both.
   `settled_by` for a resolver-graded use is "world", not Juniper (fixed in #3994).
 - Rollback: per family, remove it from `config/grammar/output_used_families.yaml`.
   `FIELD_GOAL_FAILURE_DISCOUNT_ENABLED=false` stops the producer discount. Emptying
@@ -370,6 +373,9 @@ the self-inquiry seed picker, each act producer's open call (per family, Patch 1
 4. After Patch 2: `field_goal_episode` rows with a verdict exist, and both `completed` and `failed`
    appear. The goal producer's `record_use` rows for `goal_episode` exist. A failed target carries a
    `failure_discount` > 0 in a live announcement, with its `priority` unchanged.
+4b. The week-over-week used-rate drop only sees a collapse at today's volume: about 29 painting closes a week at 20%
+   used gives 86% power for a drop to 0%, 44% for 5%, 19% for 10%. `dream.cycle` has about 6 such closes a week,
+   so its drop test is close to blind (9% power even for a drop to 0%). No drop reported is not "still used".
 5. After Patch 3: Prime's frame shows the track-record line with its readers named, and at least one Prime thought cites an
    `action_outcome` or `goal_episode` event within 7 days (today: 7 Prime cites a week, total).
 6. Integration rate (`experience_use` share) does not fall. The new organ adds reads.

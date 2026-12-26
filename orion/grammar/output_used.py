@@ -34,6 +34,7 @@ from typing import Any, Mapping, Optional
 
 from sqlalchemy import text
 
+from orion.grammar.output_used_families import act_output_kinds  # noqa: F401 -- act_ledger imports it from here
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
 from orion.schemas.grammar import ActOutcomeV1
 from orion.schemas.temporal_self import ARC_CITE_MARK, sql_not_seed_cite
@@ -65,40 +66,6 @@ NO_OUTPUT_NOTE = "no_output: producer reported nothing made"
 USE_PATH_EXPERIENCE = "experience"
 USE_PATH_EXPERIENCE_ARC = "experience_arc"
 USE_PATH_DOWNSTREAM = "downstream"
-
-
-@dataclass(frozen=True)
-class ActOutputKinds:
-    """Arrays the due query joins on: (actor, organ) and (actor, experience kind) pairs from the registry."""
-
-    actors: tuple[str, ...]
-    organs: tuple[str, ...]
-    kind_actors: tuple[str, ...]
-    kinds: tuple[str, ...]
-
-    def params(self) -> dict[str, list[str]]:
-        return {"actors": list(self.actors), "organs": list(self.organs),
-                "kind_actors": list(self.kind_actors), "kinds": list(self.kinds)}
-
-
-def act_output_kinds(organs: Mapping[str, Any], organ_of: Mapping[str, str]) -> ActOutputKinds:
-    """From the organ registry (``OrganRegistry.raw``, organ name -> its entry, and ``organ_of``): each act
-    actor (an organ's ``families`` entry) -> its organ, and -> each experience kind of that organ. An actor
-    no organ lists has no experience link path (downstream only)."""
-    actors: list[str] = []
-    actor_organs: list[str] = []
-    kind_actors: list[str] = []
-    kinds: list[str] = []
-    for organ, spec in sorted((organs or {}).items()):
-        # An act's own grade row (action_outcome, the prediction organ's kind) is never its output.
-        organ_kinds = sorted(k for k, o in organ_of.items() if o == organ and k != "action_outcome")
-        for actor in (spec or {}).get("families") or []:
-            actors.append(str(actor))
-            actor_organs.append(str(organ))
-            for kind in organ_kinds:
-                kind_actors.append(str(actor))
-                kinds.append(kind)
-    return ActOutputKinds(tuple(actors), tuple(actor_organs), tuple(kind_actors), tuple(kinds))
 
 
 def producer_close_note(note: str) -> str:

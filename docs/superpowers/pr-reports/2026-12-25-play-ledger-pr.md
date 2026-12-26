@@ -159,7 +159,7 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 - Mitigation: dig names the grant file; apply after merge under the standing yes
 - Severity: low
 - Concern: the live blind gate cannot see a grant on named columns, so it will not notice if this grant is missing or lost (issue #4040)
-- Mitigation: the apply leaves a row Orion can read in `orion_read_grant_applied`, and `dig play` names the grant file when the table is closed
+- Mitigation: `scripts/check_ready_to_pull.py` reads this file's 17 columns and names the ones that are not live. The apply leaves a row Orion can read in `orion_read_grant_applied`, and `dig play` names the grant file when the table is closed
 - Severity: low
 - Concern: opening the live page also marks bets left open for over an hour as void
 - Mitigation: it is the service's own rule, and every quote and placed bet runs it too

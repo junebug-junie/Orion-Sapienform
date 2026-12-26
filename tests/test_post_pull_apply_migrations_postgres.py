@@ -120,7 +120,7 @@ def scratch(tmp_path, pg):
     for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@t"], ["config", "user.name", "t"],
                  ["remote", "add", "origin", str(origin)]):
         subprocess.run(["git", "-C", str(repo), *args], check=True)
-    (repo / ".gitignore").write_text("__pycache__/\n")
+    (repo / ".gitignore").write_text("__pycache__/\nlogs/\n")
 
     shim = tmp_path / "bin"
     shim.mkdir()

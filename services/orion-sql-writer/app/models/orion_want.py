@@ -1,12 +1,17 @@
 """Postgres mirror of Orion's wants (issue #4693).
 
-``python -P -m orion.dig want ...`` publishes one ``OrionWantEventV1`` per act (spoke, changed, dropped)
-on ``orion:dig:want``. This writer appends it to ``orion_want_event`` (insert-only: a redelivered event
-is a duplicate key and is skipped). Table: services/orion-sql-db/manual_migration_orion_want_v1.sql.
+``python -P -m orion.dig want ...`` publishes one ``OrionWantEventV1`` per act (spoke, changed, dropped, held,
+rested, waiting, trying, still_open, met) on ``orion:dig:want``. This writer appends it to ``orion_want_event`` (insert-only: a redelivered event
+is a duplicate key and is skipped). Table: services/orion-sql-db/manual_migration_orion_want_v1.sql,
+widened by manual_migration_orion_want_life_v1.sql. An older event has no ``about`` or ``wait_for`` and is stored with none.
+
+``want about|not-about <touch_id>`` publishes one ``OrionWantTouchMarkV1`` on ``orion:dig:want:touch``; it is appended
+to ``orion_want_touch_mark`` the same way (the newest mark of a touch counts). The touches themselves
+(``orion_want_touch``) and the offers (``orion_want_offer``) are written by orion-durable-runs, not here.
 """
 from __future__ import annotations
 
-from sqlalchemy import Column, DateTime, Index, String, Text, text
+from sqlalchemy import Boolean, Column, DateTime, Index, String, Text, text
 from sqlalchemy.dialects.postgresql import ARRAY
 
 from app.db import Base
@@ -30,11 +35,39 @@ class OrionWantEventSQL(Base):
     # stored last (one clock), not the one whose turn clock read later.
     stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()"))
 
+    # held only: exact refs of what the want is about. waiting only: what it waits for.
+    about = Column(ARRAY(Text), nullable=False, server_default=text("'{}'"))
+    wait_for = Column(Text, nullable=True)
+    # trying only: what Orion expects to come of it.
+    expect = Column(Text, nullable=True)
+
     __table_args__ = (
         Index("idx_orion_want_event_want", "want_id", "at"),
         Index("idx_orion_want_event_at", "at"),
         Index("idx_orion_want_event_turn", "turn_corr"),
     )
+
+
+class OrionWantTouchMarkSQL(Base):
+    __tablename__ = "orion_want_touch_mark"
+
+    mark_id = Column(String, primary_key=True)
+    touch_id = Column(String, nullable=False)
+    about_this = Column(Boolean, nullable=False)
+    # Only on a link Orion made to a record nothing had linked; touch_id is then the id of the touch it becomes.
+    want_id = Column(String, nullable=True)
+    record_ref = Column(String, nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False)
+    turn_corr = Column(String, nullable=False)
+    # Postgres's clock at insert, never sent by the writer.
+    stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+
+    __table_args__ = (Index("idx_orion_want_touch_mark_touch", "touch_id", "stored_at"),)
+
+
+def orion_want_touch_mark_row(mark) -> dict:
+    return dict(mark_id=mark.mark_id, touch_id=mark.touch_id, about_this=mark.about_this, at=mark.at,
+                turn_corr=mark.turn_corr, want_id=mark.want_id, record_ref=mark.record_ref)
 
 
 def orion_want_event_row(event) -> dict:
@@ -51,4 +84,7 @@ def orion_want_event_row(event) -> dict:
         turn_corr=as_json.get("turn_corr") or "",
         supersedes_event_id=as_json.get("supersedes_event_id"),
         also_supersedes=list(as_json.get("also_supersedes") or []),
+        about=list(as_json.get("about") or []),
+        wait_for=as_json.get("wait_for"),
+        expect=as_json.get("expect"),
     )

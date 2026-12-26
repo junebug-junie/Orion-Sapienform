@@ -156,7 +156,8 @@ def dig_help_cap() -> int:
     # 6650 -> 6800 (2026-12-18): `project idea|scope|start|end|choose|choices` added one line (issue #5273; help is at 6754).
     # 6800 -> 7100 (2026-12-18): `paint` added two lines (spec 2026-12-18-orion-paints-from-a-turn-design.md; help is at 6965).
     # 7100 -> 7200 (2026-12-25): `body roam` added one line (free roam spec 2026-12-25; help was at 7064 before it, 7168 with it).
-    return 7200
+    # 7200 -> 7400 (2026-12-25): holding a want added two lines (spec 2026-12-24-life-of-a-want-design.md).
+    return 7400
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

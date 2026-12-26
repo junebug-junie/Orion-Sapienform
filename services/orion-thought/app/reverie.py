@@ -313,6 +313,8 @@ def build_question_plan_request(
         "chat_template_kwargs": {"enable_thinking": seed.kind == "dice"},
         "max_tokens": REVERIE_DICE_MAX_TOKENS if seed.kind == "dice" else REVERIE_QUESTION_MAX_TOKENS,
     }
+    if seed.kind != "dice":   # the dice canary (reverie_dice.py, 14 days) keeps the request it was tried with
+        context["structured_output_method"] = "json_object_only"
     if orion_now:
         context["orion_now"] = orion_now
     if thread is not None:

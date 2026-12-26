@@ -1,0 +1,401 @@
+"""What touches the wants Orion holds, and the offers to Prime (design docs/superpowers/specs/2026-12-24-life-of-a-want-design.md).
+
+One loop beside the link writers (app/experience_graph.py). Each pass, for each held want:
+
+1. finds the new records at its anchors by exact id and stores each as one ``orion_want_touch`` row (``find_touches``);
+2. when something new touched it or its plan came due (rules: orion/wants/offers.py), bids for one offer in the market, as
+   app/attention_win_offers.py does. A funded offer becomes one ``orion_want_offer`` row, and only then does Prime's list show it
+   (app/event_wants_menu.py). A deferred one is bid again on the next pass, so a row always means "offered".
+
+A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
+
+Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
+and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
+
+Logs and /health carry counts and error types only: a want's words can name people.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTable
+
+from orion.physiology.appetite import no_slot_cost
+from orion.physiology.event_wants import event_want
+from orion.schemas.grammar import ActCostV2
+from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
+from orion.schemas.physiology_want import WantV1
+from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
+from orion.wants import offers as wo
+from orion.wants.story import NOTHING_CAN_TOUCH, HeldWant, as_time, fold_story, held_wants, story_text
+
+logger = logging.getLogger("orion-durable-runs.want_life")
+
+INTERVAL_SEC = 300.0  # a plan for Juniper's next chat turn should reach Prime while she may still be there
+LOOKBACK = timedelta(days=4)  # by arrival, the link writers' own: what the last pass missed is found again
+VISIT_CHAIN = timedelta(days=1)  # how far before the hold a visit is followed, to see that it began before it
+# A camera visit counts only when somebody unknown stayed: the head count that needs an unknown person held for this many windows in a
+# row. The visit row alone can not say so: its count needs two windows, which may be hours apart. Live 2026-12-24: of 9 closed visits
+# with somebody unknown, all by head count alone, 5 pass and 4 do not.
+STEADY_WINDOWS = 3
+WINDOW_GAP_SEC = 60
+BID_TIMEOUT_SEC = 10.0
+STATEMENT_TIMEOUT_MS = 20_000
+STORY_CHARS = 6000
+# What Prime is not shown must not reach Prime as a touch either (orion/temporal_self/now.py).
+NOT_FOR_PRIME = sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get("prime", frozenset()))
+
+READY_SQL = """
+SELECT (SELECT coalesce(bool_and(coalesce(has_table_privilege(to_regclass(t)::oid, p), false)), false) FROM (VALUES
+     ('orion_want_touch', 'SELECT'), ('orion_want_touch', 'INSERT'), ('orion_want_offer', 'SELECT'), ('orion_want_offer', 'INSERT'),
+     ('orion_want_touch_mark', 'SELECT')) v(t, p))
+   AND (SELECT count(*) = 4 FROM pg_attribute WHERE NOT attisdropped AND (
+     (attrelid = to_regclass('orion_want_event') AND attname IN ('about', 'expect'))
+     OR (attrelid = to_regclass('orion_want_touch_mark') AND attname IN ('want_id', 'record_ref')))) AS y
+"""
+# Every event of every want that was ever held: held_wants decides which still are.
+HELD_EVENTS_SQL = """
+SELECT * FROM orion_want_event e WHERE e.at <= %(at)s
+  AND e.want_id IN (SELECT x.want_id FROM orion_want_event x WHERE x.action = 'held' AND x.at <= %(at)s)
+"""
+# One row per conversation (or dream) that began after the hold and has a memory of an anchor. When it was lived, not when it was
+# written down: a memory is stored hours later. The conversation the want was said in, or held in, is never one.
+CONVERSATIONS_SQL = """
+WITH hit AS (
+  SELECT m.episode_id, bool_or(m.channel = 'chat') AS chat, min(m.channel) AS channel,
+    (array_agg(coalesce(k.ref, r.referent_key) ORDER BY m.occurred_at, m.memory_id))[1] AS anchor_ref,
+    (array_agg(m.statement ORDER BY m.occurred_at, m.memory_id))[1] AS statement
+  FROM episode_memory_referent r JOIN episode_memory m USING (memory_id)
+  LEFT JOIN LATERAL (SELECT 'referent:' || r.node_id AS ref WHERE 'referent:' || r.node_id = ANY(%(anchors)s::text[])) k ON true
+  WHERE r.node_id IS NOT NULL AND (r.referent_key = ANY(%(anchors)s::text[]) OR k.ref IS NOT NULL)
+    AND m.invalid_at IS NULL AND m.episode_id IS NOT NULL AND m.created_at > %(held_at)s
+  GROUP BY m.episode_id),
+lived AS (
+  SELECT m.episode_id, least(min(coalesce(m.occurred_at, m.created_at)), min(c.created_at AT TIME ZONE 'UTC')) AS began,
+    coalesce(bool_or(c.correlation_id = ANY(%(said_in)s::text[]) OR c.reply_turn_id = ANY(%(said_in)s::text[])), false) AS own
+  FROM episode_memory m
+  LEFT JOIN episode_memory_evidence v ON v.memory_id = m.memory_id AND v.source_kind IN ('chat_prompt', 'chat_response')
+  LEFT JOIN chat_history_log c ON c.id = v.source_id
+  WHERE m.episode_id IN (SELECT episode_id FROM hit) GROUP BY m.episode_id)
+SELECT hit.*, lived.began FROM hit JOIN lived USING (episode_id) WHERE lived.began > %(held_at)s AND NOT lived.own
+"""
+DIARY_SQL = """
+SELECT e.event_id, e.occurred_at, e.source_kind, e.subject_ref, e.label, e.verdict, e.payload_json, b.occurred_at AS base_at
+FROM temporal_self_event e LEFT JOIN temporal_self_event b ON b.event_id = split_part(e.event_id, ':at:', 1)
+WHERE e.ingested_at > %(since)s AND e.subject_ref = ANY(%(anchors)s::text[]) AND NOT (e.source_kind = ANY(%(hidden)s::text[]))
+"""
+VISITS_SQL = """
+SELECT event_id, occurred_at, source_kind, label, verdict, payload_json FROM temporal_self_event
+WHERE source_kind = 'office_session' AND occurred_at > %(since)s
+  AND CASE WHEN payload_json->>'unknown_people' ~ '^[0-9]{1,6}$' THEN (payload_json->>'unknown_people')::int > 0 ELSE false END
+"""
+# Closed visits only, so an answer is final. heads: the fewest people in view that need somebody unknown among them.
+STEADY_SQL = """
+WITH s AS (
+  SELECT session_id, stream_id, started_at, ended_at,  -- with no readable peak nobody can say how many heads are one too many: no touch
+    greatest(1, CASE WHEN who->>'peak_people' ~ '^[0-9]{1,6}$' THEN (who->>'peak_people')::int END - unknown_people + 1) AS heads
+  FROM vision_office_session WHERE session_id = ANY(%(ids)s::text[]) AND status = 'closed' AND who->>'peak_people' ~ '^[0-9]{1,6}$'),
+w AS (
+  SELECT s.session_id, i.observed_at, i.window_id,
+    CASE WHEN i.counts->>'person' ~ '^[0-9]{1,6}$' THEN (i.counts->>'person')::int ELSE 0 END >= s.heads AS there,
+    i.observed_at - lag(i.observed_at) OVER o > make_interval(secs => %(gap)s) AS gap
+  FROM s JOIN vision_scene_inventory i ON i.stream_id = s.stream_id AND i.observed_at BETWEEN s.started_at AND s.ended_at
+  WINDOW o AS (PARTITION BY s.session_id ORDER BY i.observed_at, i.window_id)),
+r AS (SELECT *, count(*) FILTER (WHERE NOT there OR gap) OVER (PARTITION BY session_id ORDER BY observed_at, window_id) AS run FROM w)
+SELECT session_id, max(n) >= %(windows)s AS steady
+FROM (SELECT session_id, count(*) FILTER (WHERE there) AS n FROM r GROUP BY session_id, run) x GROUP BY session_id
+"""
+CITES_SQL = """
+SELECT DISTINCT ON (e.from_ref) e.from_ref, e.to_ref, e.observed_at, t.source_kind, t.label, t.verdict, t.payload_json
+FROM experience_edge e LEFT JOIN temporal_self_event t ON t.event_id = e.from_ref
+WHERE e.kind = 'cites' AND e.to_ref = ANY(%(nodes)s::text[]) AND e.observed_at > %(held_at)s
+  AND NOT (e.from_ref LIKE 'orion_want:%%') AND NOT (coalesce(t.source_kind, '') = ANY(%(hidden)s::text[]))
+ORDER BY e.from_ref, e.observed_at
+"""
+ACTS_SQL = """
+SELECT act_id, actor, verb, object_ref, outcome_value, outcome_note, opened_at, closed_at FROM grammar_acts WHERE goal_ref = %(goal)s
+"""
+LINKS_SQL = """
+SELECT DISTINCT ON (m.touch_id) m.touch_id, m.want_id, m.record_ref, m.at, t.source_kind, t.label, t.verdict, t.payload_json,
+  e.statement, a.actor, a.verb, coalesce(t.occurred_at, e.lived, a.closed_at, a.opened_at, m.at) AS touched_at
+FROM orion_want_touch_mark m
+LEFT JOIN temporal_self_event t ON t.event_id = m.record_ref
+LEFT JOIN LATERAL (SELECT statement, coalesce(occurred_at, created_at) AS lived FROM episode_memory
+  WHERE m.record_ref LIKE 'episode:%%' AND episode_id = substr(m.record_ref, 9) AND invalid_at IS NULL
+  ORDER BY 2, memory_id LIMIT 1) e ON true
+LEFT JOIN LATERAL (SELECT actor, verb, opened_at, closed_at FROM grammar_acts
+  WHERE m.record_ref LIKE 'act:%%' AND act_id = substr(m.record_ref, 5) LIMIT 1) a ON true
+WHERE m.want_id IS NOT NULL AND m.record_ref IS NOT NULL AND EXISTS (SELECT 1 FROM orion_want_event w WHERE w.want_id = m.want_id)
+  AND NOT EXISTS (SELECT 1 FROM orion_want_touch x WHERE x.want_id = m.want_id AND x.record_ref = m.record_ref)
+ORDER BY m.touch_id, m.stored_at
+"""
+# How often a match was right, by kind, from Orion's newest mark on each touch. Kinds are never added up: the camera is the weak one.
+MARKED_SQL = """
+SELECT t.kind, count(*) AS marked, count(*) FILTER (WHERE m.about_this) AS about FROM orion_want_touch t
+JOIN (SELECT DISTINCT ON (touch_id) touch_id, about_this FROM orion_want_touch_mark ORDER BY touch_id, stored_at DESC, at DESC, mark_id DESC) m
+  USING (touch_id) WHERE t.kind <> 'link' GROUP BY t.kind
+"""
+TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[])"
+MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
+OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
+TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
+IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
+INSERT_TOUCH_SQL = """
+INSERT INTO orion_want_touch (touch_id, want_id, record_ref, anchor_ref, kind, label, touched_at)
+VALUES (%(touch_id)s, %(want_id)s, %(record_ref)s, %(anchor_ref)s, %(kind)s, %(label)s, %(touched_at)s) ON CONFLICT DO NOTHING
+"""
+INSERT_OFFER_SQL = """
+INSERT INTO orion_want_offer (offer_id, want_id, reason, touch_ids, label, offered_at)
+VALUES (%(offer_id)s, %(want_id)s, %(reason)s, %(touch_ids)s, %(label)s, %(offered_at)s) ON CONFLICT DO NOTHING
+"""
+# Juniper's own turns (as temporal_self_store.HUNGER_JUNIPER_SQL reads them). A turn's row is stored after the turn, so the turn the
+# plan was made in is stored after the plan: it is left out by its id. A retried turn runs under an id of its own (``reply_turn_id``).
+JUNIPER_CHAT_SQL = """
+SELECT min(created_at) AT TIME ZONE 'UTC' AS at FROM chat_history_log
+WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(plan_at)s::timestamptz AT TIME ZONE 'UTC')
+  AND correlation_id IS DISTINCT FROM %(own_turn)s AND reply_turn_id IS DISTINCT FROM %(own_turn)s
+"""
+
+
+async def _rows(conn: Any, sql: str, **params: Any) -> list[dict]:
+    return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
+
+
+def _event_label(r: dict, fallback: str) -> str:
+    return now_label(r["source_kind"], r["label"], r["verdict"], r["payload_json"] or {}) if r["source_kind"] else fallback
+
+
+async def _steady(conn: Any, visits: list[dict], judged: dict[str, bool]) -> list[dict]:
+    """The visits where somebody unknown really stayed (STEADY_SQL). A visit whose windows are not there to read is not one."""
+    ask = [i for i in (r["event_id"].split(":", 1)[1] for r in visits) if i not in judged]
+    if ask:
+        for r in await _rows(conn, STEADY_SQL, ids=ask, gap=WINDOW_GAP_SEC, windows=STEADY_WINDOWS):
+            judged[r["session_id"]] = bool(r["steady"])
+    return [r for r in visits if judged.get(r["event_id"].split(":", 1)[1])]
+
+
+async def store_links(conn: Any, refused: set[str]) -> int:
+    """A touch for each link Orion drew. One whose touch id is not the id of that want and record is never stored: its mark would
+    not be found by the touch. ``refused`` collects those ids."""
+    stored = 0
+    for r in await _rows(conn, LINKS_SQL):
+        if r["touch_id"] != wo.touch_id_for(r["want_id"], r["record_ref"]):
+            refused.add(r["touch_id"])
+            continue
+        # A kind Prime is not shown: the link is kept, its words are not, for an offer can show them.
+        label = r["record_ref"] if r["source_kind"] in NOT_FOR_PRIME else _event_label(r, r["statement"] or " ".join(x for x in (r["actor"], r["verb"]) if x) or r["record_ref"])
+        t = wo.Touch(r["want_id"], r["record_ref"], wo.goal_ref(r["want_id"]), "link", " ".join(label.split())[:300], r["touched_at"])
+        stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
+    return stored
+
+
+async def find_touches(conn: Any, want: HeldWant, events: list[dict], known: set[str], now: datetime,
+                       judged: Optional[dict[str, bool]] = None) -> list[wo.Touch]:
+    """Every record at one held want's anchors, by exact id, since it was held. ``events``: the want's own. ``known``: the record
+    refs already stored as its touches. ``judged``: camera visits already looked at, and whether somebody unknown stayed."""
+    anchors, out = list(want.about), {}
+
+    def add(ref: str, anchor: str, kind: str, label: str, at: datetime) -> None:
+        out.setdefault(ref, wo.Touch(want.want_id, ref, anchor, kind, " ".join(label.split())[:300], at))
+
+    said_in = [str(e["turn_corr"]) for e in events if e["action"] in ("spoke", "held") and e["turn_corr"]]
+    if anchors:
+        for r in await _rows(conn, CONVERSATIONS_SQL, anchors=anchors, held_at=want.held_at, said_in=said_in):
+            kind = "conversation" if r["chat"] else str(r["channel"] or "conversation")
+            add(f"episode:{r['episode_id']}", r["anchor_ref"], kind, f"a {kind}: {r['statement']}", r["began"])
+        diary = await _rows(conn, DIARY_SQL, anchors=anchors, since=now - LOOKBACK, hidden=NOT_FOR_PRIME)
+        for r in wo.fresh_facts(diary, want.held_at):
+            add(wo.same_fact(r["event_id"]), r["subject_ref"], "diary", _event_label(r, ""), r["occurred_at"])
+    if UNKNOWN_PERSON_REF in anchors:
+        seen = await _steady(conn, await _rows(conn, VISITS_SQL, since=want.held_at - VISIT_CHAIN), {} if judged is None else judged)
+        for r in wo.fresh_visits(seen, want.held_at, known):
+            add(r["event_id"], UNKNOWN_PERSON_REF, "camera", _event_label(r, ""), r["occurred_at"])
+    nodes = [f"orion_want:{e['event_id']}" for e in events]
+    for r in await _rows(conn, CITES_SQL, nodes=nodes, held_at=want.held_at, hidden=NOT_FOR_PRIME):
+        add(r["from_ref"], r["to_ref"], "cite", "cited by " + _event_label(r, r["from_ref"]), r["observed_at"])
+    for r in await _rows(conn, ACTS_SQL, goal=wo.goal_ref(want.want_id)):
+        if r["closed_at"] is not None and r["closed_at"] > want.held_at:
+            how = r["outcome_note"] or (f"outcome {r['outcome_value']}" if r["outcome_value"] is not None else "closed with no result")
+            add(f"act:{r['act_id']}", wo.goal_ref(want.want_id), "act", f"an act for it came back: {r['actor']} {r['verb']}, {how}",
+                r["closed_at"])
+    return [t for ref, t in out.items() if ref not in known]
+
+
+class WantLifeLoop:
+    """``market_getter`` returns the process's Market or None: with none, touches are kept and nothing is offered."""
+
+    def __init__(self, pool: Any, market_getter: Callable[[], Any], *, offers_enabled: bool = True, interval_sec: float = INTERVAL_SEC,
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+        self.pool, self.market_getter, self.now = pool, market_getter, now
+        self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
+        self.state = "starting"
+        self.last: dict[str, Any] = {}
+        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0}
+        self.errors: dict[str, int] = {}
+        self.judged: dict[str, bool] = {}  # camera visit -> somebody unknown stayed; a closed visit never changes
+        self.refused_links: set[str] = set()
+        self.marked: dict[str, dict[str, int]] = {}
+
+    def health(self) -> dict[str, Any]:
+        return {"state": self.state, "offers_enabled": self.offers_enabled, "interval_sec": self.interval_sec, "last": dict(self.last),
+                "since_boot": dict(self.totals), "errors": dict(self.errors), "marked_by_kind": dict(self.marked),
+                "camera_visits": {"stayed": sum(self.judged.values()), "too_brief": len(self.judged) - sum(self.judged.values())},
+                "links_refused": len(self.refused_links)}
+
+    def _error(self, where: str, exc: BaseException) -> None:
+        # Type only: a database error's text can hold a row's words.
+        key = f"{where}:{type(exc).__name__}"
+        self.errors[key] = self.errors.get(key, 0) + 1
+        logger.warning("want_life_error where=%s type=%s", where, type(exc).__name__)
+
+    async def tick(self) -> None:
+        now = self.now()
+        try:
+            async with self.pool.connection() as conn:
+                ready = bool((await _rows(conn, READY_SQL))[0]["y"])
+                if not ready:
+                    if self.state != "waiting_for_tables":
+                        logger.warning("want_life_waiting reason=manual_migration_orion_want_life_v1.sql or its grants are not in place")
+                    self.state = "waiting_for_tables"
+                    return
+                links = 0
+                try:
+                    async with conn.transaction():
+                        await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                        links = await store_links(conn, self.refused_links)
+                        self.marked = {r["kind"]: {"marked": r["marked"], "about": r["about"]} for r in await _rows(conn, MARKED_SQL)}
+                except Exception as exc:  # noqa: BLE001 -- a link waits for the next pass
+                    self._error("link", exc)
+                events = await _rows(conn, HELD_EVENTS_SQL, at=now)
+                held = held_wants(events)
+                last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
+                        "touches": links, "offers": 0, "not_funded": 0}
+                for want in sorted(held, key=lambda w: not w.wait_for):  # Orion's own plans first, while the day has room
+                    mine = [e for e in events if e["want_id"] == want.want_id]
+                    try:
+                        last["touches"] += await self._touch(conn, want, mine, now)
+                    except Exception as exc:  # noqa: BLE001 -- one want's read never stops the others
+                        self._error("touch", exc)
+                    try:
+                        made = await self._offer(conn, want.want_id, mine, now) if self.offers_enabled else None
+                        if made is not None:
+                            last["offers" if made else "not_funded"] += 1
+                    except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
+                        self._error("offer", exc)
+        except Exception as exc:  # noqa: BLE001 -- a failed pass is counted, the service stays up
+            self.state = "failing"
+            self._error("pass", exc)
+            return
+        self.state, self.last = "running", last
+        self.totals["passes"] += 1
+        self.totals["touches"] += last["touches"]
+        self.totals["offers"] += last["offers"]
+        self.totals["bids_not_funded"] += last["not_funded"]
+        if last["touches"] or last["offers"] or last["not_funded"]:
+            logger.info("want_life_pass %s", last)
+
+    async def _touch(self, conn: Any, want: HeldWant, events: list[dict], now: datetime) -> int:
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            known = {t["record_ref"] for t in await _rows(conn, TOUCHES_SQL, ids=[want.want_id])}
+            stored = 0
+            for t in await find_touches(conn, want, events, known, now, self.judged):
+                stored += (await conn.execute(INSERT_TOUCH_SQL, t.row())).rowcount
+        return stored
+
+    async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime) -> Optional[bool]:
+        """None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
+        rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
+        # Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
+        # with its first window.
+        open_ = [self._bid_want(want_id, o["offer_id"], o["offered_at"]) for o in rows["offers"] if now < o["offered_at"] + wo.OFFER_LIFE]
+        there = {r["want_id"] for r in await _rows(conn, IN_LEDGER_SQL, ids=[b.want_id for b in open_])} if open_ else set()
+        for bid in open_:
+            if bid.want_id not in there and await self._bid(bid, now):
+                self.totals["bid_again"] += 1
+        [want] = held_wants(events, rows["offers"])
+        chat_at = None
+        if want.wait_for == WAIT_JUNIPER_CHAT:
+            own_turn = next((e["turn_corr"] for e in events if e["event_id"] == want.plan_event_id), None)
+            chat_at = (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=want.plan_at, own_turn=own_turn))[0]["at"]
+        offer = wo.due_offer(want, **rows, juniper_chat_at=chat_at, now=now)
+        if offer is None:
+            return None
+        if (await _rows(conn, TODAY_SQL, since=now - wo.OFFER_LIFE))[0]["n"] >= wo.OFFERS_A_DAY:
+            self.totals["held_by_day_cap"] += 1
+            return None
+        if not await self._bid(self._bid_want(want_id, offer.offer_id, now), now):
+            return False
+        await conn.execute(INSERT_OFFER_SQL, offer.row(now))
+        return True
+
+    @staticmethod
+    def _bid_want(want_id: str, offer_id: str, offered_at: datetime) -> WantV1:
+        return event_want(source="want_touch", key=offer_id, family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2,
+                          event_ref=wo.offer_ref(want_id, offer_id), salience=wo.SALIENCE, opened_at=offered_at,
+                          latest=offered_at + wo.OFFER_LIFE, cost=ActCostV2(**no_slot_cost()))
+
+    async def _bid(self, bid: WantV1, now: datetime) -> bool:
+        """Whether the market funded it."""
+        market = self.market_getter()
+        if market is None:
+            return False
+        try:
+            decision = await asyncio.wait_for(market.bid(bid, now), BID_TIMEOUT_SEC)
+        finally:
+            market.release(bid.want_id)  # an offer holds no lane
+        return decision.outcome == "funded"
+
+    async def run_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await self.tick()
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=self.interval_sec)
+            except TimeoutError:
+                continue
+            return
+
+
+# --- the story ------------------------------------------------------------------------------------------------------------
+
+STORY_READS = {
+    "touches": "SELECT * FROM orion_want_touch WHERE want_id = %(id)s",
+    # A link Orion drew counts before its touch row exists.
+    "marks": """SELECT m.* FROM orion_want_touch_mark m WHERE m.want_id = %(id)s
+      OR m.touch_id IN (SELECT touch_id FROM orion_want_touch WHERE want_id = %(id)s)
+      OR m.touch_id IN (SELECT touch_id FROM orion_want_touch_mark WHERE want_id = %(id)s)""",
+    "offers": "SELECT * FROM orion_want_offer WHERE want_id = %(id)s",
+}
+
+
+async def read_story(pool: Any, want_id: str, *, limit: int = STORY_CHARS) -> Optional[dict[str, Any]]:
+    """One want's story, or None when there is no such want. A table that could not be read is named in ``unread``, never shown as
+    "nothing happened"."""
+    rows: dict[str, list[dict]] = {}
+    unread: list[str] = []
+    async with pool.connection() as conn:
+        events = await _rows(conn, "SELECT * FROM orion_want_event WHERE want_id = %(id)s", id=want_id)
+        if not events:
+            return None
+        for name, sql in (*STORY_READS.items(), ("acts", ACTS_SQL)):
+            try:
+                rows[name] = await _rows(conn, sql, id=want_id, goal=wo.goal_ref(want_id))
+            except (UndefinedTable, UndefinedColumn, InsufficientPrivilege):
+                rows[name] = []
+                unread.append(name)
+    lines = fold_story(events, **rows)
+    held = next(iter(held_wants(events, rows["offers"])), None)
+    return {
+        "want_id": want_id, "held": held is not None, "words": held.words if held else None,
+        "held_at": as_time(held.held_at) if held else None, "about": list(held.about) if held else [],
+        "wait_for": held.wait_for if held else None,
+        "nothing_can_touch": NOTHING_CAN_TOUCH if held is not None and not held.touchable else None,
+        "unread": unread, "lines": [{"at": x.at, "what": x.what, "text": x.text, "ref": x.ref} for x in lines],
+        "text": story_text(lines, limit),
+    }
+
+
+__all__ = ["HELD_EVENTS_SQL", "WantLifeLoop", "find_touches", "read_story"]

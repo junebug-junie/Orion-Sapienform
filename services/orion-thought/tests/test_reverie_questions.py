@@ -326,7 +326,7 @@ def test_plan_request_is_the_reverie_question_verb_on_the_agent_lane_with_seed_a
     assert req.plan.verb_name == "reverie_question"
     assert req.args.extra["llm_route"] == "agent" and req.args.extra["execution_lane"] == "agent"
     assert set(req.context) == {"seed_kind", "seed_material", "seed_refs", "seed_evidence", "user_message",
-                                "mode", "orion_now", "chat_template_kwargs", "max_tokens"}
+                                "mode", "orion_now", "chat_template_kwargs", "structured_output_method", "max_tokens"}
     assert req.plan.metadata["recall_enabled_default"] == "false"
 
 

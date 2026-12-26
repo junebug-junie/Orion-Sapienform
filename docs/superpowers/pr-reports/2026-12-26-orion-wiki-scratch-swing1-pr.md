@@ -91,6 +91,8 @@ orion/dig/tests: 848 passed, 3 skipped (before review fixes; wiki tests re-run a
 orion/dig/tests/test_wiki.py + mesh-edge wiki + backup wiki + agents wiki + paint: 117 passed after review fixes
 orion/memory/tests/test_mesh_edge.py, mesh_edge_hook, abilities catalog, backup: included in 1328 passed
 services/orion-cortex-exec/tests/test_wiki_prompt_wall.py: 1 passed
+after Orion's first review: dig kit, guard, GitHub hook, privacy, agents wiki, backup: 1586 passed, 3 skipped
+after Orion's first review: Hub consult and round-up tests: 172 passed, 75 skipped (before the last two hold fixes)
 services/orion-hub/tests/test_consult_loop.py + harness prefix: 76 passed
 python3 scripts/check_personal_terms.py: no personal terms
 python3 scripts/check_env_template_parity.py: PASS
@@ -117,6 +119,7 @@ None. The spec says there is no eval of "good wiki pages." Quality is Orion's.
 
 ```text
 None. No image rebuild in this patch. Live checks 16-18 UNVERIFIED.
+Check 18 after deploy: cockpit_turn_sighting, stages motor_boot and stance_inputs of a later turn, must not hold words from the page.
 ```
 
 ## Review findings fixed
@@ -178,8 +181,8 @@ No restart required for merge. After merge, deploy needs Juniper's yes, naming t
 - Mitigation: that one key in that one file; the backup is `~/.orion/env-backups/orion-harness-governor.env.20261226T070120Z`.
 
 - Severity: low
-- Concern: live folder owner root mode 755 is UNVERIFIED until the governor writes the first page.
-- Mitigation: first successful write creates the folder; deploy is a separate yes.
+- Concern: live folder owner root mode 755, and Hub reading it, are UNVERIFIED until the governor writes the first page.
+- Mitigation: the `mesh_edge_wiki_loaded files=` line in the Hub log after that write is the proof. Deploy is a separate yes.
 
 ## PR link
 

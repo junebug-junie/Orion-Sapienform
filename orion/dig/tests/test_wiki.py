@@ -273,6 +273,20 @@ def test_a_slug_that_later_hits_the_denylist_is_stale(world, capsys):
     assert "STALE" in (out + err)
 
 
+def test_a_stale_page_does_not_use_up_a_store_slot(world, capsys):
+    assert run(capsys, "wiki", "write", "walkway", "T", "Body number 0 stays short.")[0] == 0
+    for i in range(1, 200):
+        assert run(capsys, "wiki", "write", f"p{i:03d}", "T", f"Body number {i} stays short.")[0] == 0
+    # At 200 live pages, page 201 is refused.
+    assert run(capsys, "wiki", "write", "p200", "T", "Refused while all 200 are live.")[0] != 0
+    deny = world / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.write_text(_deny_hash() + "\n" + hashlib.sha256(b"walkway").hexdigest() + "\n")
+    code, out, err = run(capsys, "wiki", "write", "p200", "T", "A new page after one slug went stale.")
+    assert code == 0, err
+    assert (wiki_dir(world) / "p200.md").exists()
+    assert (wiki_dir(world) / "walkway.md").exists()
+
+
 def test_built_prompt_does_not_carry_a_fixture_wiki_body(world, monkeypatch):
     wiki = wiki_dir(world)
     wiki.mkdir()

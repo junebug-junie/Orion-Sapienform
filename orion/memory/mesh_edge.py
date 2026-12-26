@@ -481,6 +481,21 @@ _wiki_index: Optional[tuple[Any, MeshEdgeGuard]] = None
 WIKI_SETTLED_SEC = 2.0
 
 
+def wiki_read_probe() -> str:
+    """Counts only. Hub logs this at start, so a deploy can prove the folder is readable without a send."""
+    try:
+        from orion.dig.wiki import WikiError, dig_home, guard_files
+    except ImportError as exc:
+        return f"mesh_edge_wiki_probe readable=0 files=0 err={type(exc).__name__}"
+    try:
+        files = guard_files(dig_home(), hold_unreadable=True)
+    except WikiError:
+        return "mesh_edge_wiki_probe readable=0 files=0 err=WikiError"
+    except OSError as exc:
+        return f"mesh_edge_wiki_probe readable=0 files=0 err={type(exc).__name__}"
+    return f"mesh_edge_wiki_probe readable=1 files={len(files)}"
+
+
 def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
     """Overlay scratch-wiki bodies. The files are looked at on every outbound check, so a write is caught at once.
     They are read again only when one was added, removed or changed."""

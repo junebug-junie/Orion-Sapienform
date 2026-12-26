@@ -253,6 +253,15 @@ def test_a_kept_index_does_not_outlive_a_folder_that_became_unreadable(tmp_path,
         (home / "wiki").chmod(0o755)
 
 
+def test_wiki_read_probe_reports_files_without_an_outbound_write(tmp_path, monkeypatch):
+    home = _wiki(tmp_path, old=None)
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    line = mesh_edge.wiki_read_probe()
+    assert line.startswith("mesh_edge_wiki_probe ")
+    assert "readable=1" in line and "files=2" in line
+    assert CURRENT not in line
+
+
 def test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "orion.dig.wiki", None)
     with pytest.raises(MeshEdgeUnavailable, match="could not be loaded"):

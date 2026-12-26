@@ -106,8 +106,9 @@ Guard cost, synthetic fixtures of random words (so no sentence repeats), on top 
 |---|---|---|
 | 30 pages, 3 versions, 3,000 bytes each (120 files) | 134 ms | 4 to 6 ms |
 | 200 pages, 50 versions, 900 bytes each (10,200 files, about 9 MB) | 4,470 ms, 159 MB more memory | about 400 ms |
+| 200 pages, 50 versions, near 8,000 bytes each (10,200 files, 81 MB) | stat 146 ms, read 300 ms, index 27,903 ms | warm stat 233 ms |
 
-The first figure in this report (411 ms load, 414 ms index) used one short sentence per version, so it was too low for a full wiki.
+The first figure in this report (411 ms load, 414 ms index) used one short sentence per version, so it was too low for a full wiki. Near the real cap the first index in a process is about 28 s on this host. A later check that only stats the files is about 0.2 s. A warm check over 1,000 ms is broken. There is no byte ceiling that drops pages: a skipped page would leave the guard.
 
 ## Evals run
 
@@ -119,7 +120,7 @@ None. The spec says there is no eval of "good wiki pages." Quality is Orion's.
 
 ```text
 None. No image rebuild in this patch. Live checks 16-18 UNVERIFIED.
-Check 18 after deploy: cockpit_turn_sighting, stages motor_boot and stance_inputs of a later turn, must not hold words from the page.
+Check 18 after deploy: take a later turn that did not open the page. Print `length(raw::text)` for `motor_boot` and `stance_inputs`. `motor_boot` must be at least 20,000 characters (last 12 hours: 200 rows, 28,266 to 257,952). A `stance_inputs` row under 1,000 characters does not count as clean. The positive control is `page:juniper` in `motor_boot`, not `orion.dig`. Both stages must not hold 8 plain words from the page.
 ```
 
 ## Review findings fixed
@@ -155,6 +156,21 @@ Check 18 after deploy: cockpit_turn_sighting, stages motor_boot and stance_input
 - Finding (Orion, review 1): the list printed a title that holds a word denied later.
   - Fix: the title is withheld until the page is written again.
   - Evidence: `test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten`.
+- Finding (Orion, review 2): near the real cap the guard cost was unmeasured.
+  - Fix: measured 10,200 files at 81 MB. First index about 28 s. Warm stat about 0.2 s. No byte ceiling that drops pages.
+  - Evidence: the table under Tests run.
+- Finding (Orion, review 2): `mesh_edge_wiki_loaded` waits on an outbound write.
+  - Fix: Hub logs `mesh_edge_wiki_probe readable= files=` at start.
+  - Evidence: `test_wiki_read_probe_reports_files_without_an_outbound_write`, `test_startup_event_logs_the_wiki_read_probe`.
+- Finding (Orion, review 2): retro-gateway reports `SERVICE_NAME=hub` and has no FCC mount.
+  - Fix: compose sets `SERVICE_NAME=hub-retro-gateway`.
+  - Evidence: `test_gateway_compose_service_is_loopback_and_skips_the_bus_wait`.
+- Finding (Orion, review 2): a STALE page kept a place in the 200.
+  - Fix: only live pages count toward the cap. The stale files stay for the guard.
+  - Evidence: `test_a_stale_page_does_not_use_up_a_store_slot`.
+- Finding (Orion, review 2): the abilities card stated the wiki as live.
+  - Fix: the card says it is not live until deploy and sandbox sync.
+  - Evidence: `services/orion-hub/static/catalog/orion-abilities.json`.
 
 ## Restart required
 
@@ -165,24 +181,24 @@ No restart required for merge. After merge, deploy needs Juniper's yes, naming t
 ## Risks / concerns
 
 - Severity: low
-- Concern: a nearly full wiki makes the first check in a process slow (4.5 s for 9 MB; the caps allow about 80 MB). The GitHub hook is a new process each time, so there it is always a first check.
-- Mitigation: about 0.13 s at 30 pages with 3 versions. `mesh_edge_wiki_loaded files= read= sentences= load_ms=` in the Hub log shows the live cost.
+- Concern: a nearly full wiki makes the first check in a process slow (about 28 s at 81 MB). The GitHub hook is a new process each time, so there it is always a first check.
+- Mitigation: about 0.13 s at 30 pages with 3 versions. Hub start logs `mesh_edge_wiki_probe`. Later checks log `mesh_edge_wiki_loaded` only when a file changed.
 
 - Severity: low
 - Concern: the notify hold is UNVERIFIED and cannot be shown live. Notify has a caller (`orion/notify/transport.py`, email to anyone but Juniper), but no Postgres driver, so that mail is refused before the wiki is reached.
 - Mitigation: none needed today. If notify gets a driver, it also needs a read-only wiki mount, or it keeps refusing that mail.
 
 - Severity: low
-- Concern: nothing removes a page. At 200 pages a new page is refused; Orion can only write new versions of old ones. The planned archive (swing 3) hides pages but does not free a place.
-- Mitigation: swing 3 must say whether an archived page counts toward the 200.
+- Concern: nothing removes a page. At 200 live pages a new page is refused. A STALE page no longer uses a place. The planned archive (swing 3) still hides pages and must say whether a hidden page uses a place.
+- Mitigation: stale files stay on disk for the guard. Swing 3 must settle archive slots.
 
 - Severity: low
 - Concern: `ORION_DIG_WIKI_ENABLED=true` is already in the governor's live `.env` (the sync step of `.agents/wiki/workflow.md`). Nothing reads it before this patch is deployed. If this pull request is dropped, the line stays until someone removes it.
-- Mitigation: that one key in that one file; the backup is `~/.orion/env-backups/orion-harness-governor.env.20261226T070120Z`.
+- Mitigation: that one key in that one file. The backup is `/home/athena/.orion/env-backups/orion-harness-governor.env.20261226T070120Z`. `/root/.orion` is not that path.
 
 - Severity: low
-- Concern: live folder owner root mode 755, and Hub reading it, are UNVERIFIED until the governor writes the first page.
-- Mitigation: the `mesh_edge_wiki_loaded files=` line in the Hub log after that write is the proof. Deploy is a separate yes.
+- Concern: live folder owner root mode 755, and Hub reading it, are UNVERIFIED until deploy. After Hub rebuild, the start line `mesh_edge_wiki_probe` is the proof that Hub can read the folder. After the first page, `files=` must be above 0. Silence of that start line after Hub is ready is a failure.
+- Mitigation: deploy is a separate yes. The probe logs counts only.
 
 ## PR link
 

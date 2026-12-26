@@ -306,11 +306,14 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None) ->
                         "The denylist is hashes, so the term itself is not named")
     root = wiki_root(environ)
     with _lock(root):
-        if slug in _stale_slugs(root, hashes):
+        stale = _stale_slugs(root, hashes)
+        if slug in stale:
             raise WikiError(f"{slug} is STALE: write the page under a new slug")
         pages = _current_pages(root)
         exists = (root / f"{slug}.md").is_file()
-        if not exists and len(pages) >= MAX_PAGES:
+        # A STALE slug cannot be rewritten, so it must not keep a usable place.
+        live = [path for path in pages if path.stem not in stale]
+        if not exists and len(live) >= MAX_PAGES:
             raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
         versions = _versions(root, slug)
         next_n = (versions[-1][0] if versions else 0) + 1

@@ -409,3 +409,12 @@ def test_startup_event_does_not_await_the_concept_seed() -> None:
     source = inspect.getsource(main_mod.startup_event)
     assert "await asyncio.to_thread(api_routes_runtime.seed_golden_concepts_at_startup)" not in source
     assert "substrate_concept_seed_task = asyncio.create_task(" in source
+
+
+def test_startup_event_logs_the_wiki_read_probe() -> None:
+    import inspect
+
+    import scripts.main as main_mod
+
+    source = inspect.getsource(main_mod.startup_event)
+    assert "wiki_read_probe" in source

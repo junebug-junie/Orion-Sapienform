@@ -81,3 +81,5 @@ def test_gateway_compose_service_is_loopback_and_skips_the_bus_wait():
     assert gw['entrypoint']==[] and gw['command'][:2]==['uvicorn','scripts.retro_gateway:app']
     assert gw['command'][gw['command'].index('--host')+1]=='127.0.0.1'
     assert gw['volumes']==compose['services']['hub-app']['volumes'][:2]  # socket + auth only
+    env = gw.get("environment") or []
+    assert "SERVICE_NAME=hub-retro-gateway" in env

@@ -627,4 +627,5 @@ def test_a_place_that_was_not_stored_leaves_no_save_time_in_the_row():
     rig = run(go())
     (d,) = rig.decisions()
     assert "save_place" not in d.timings_ms and d.place_is_new is True
+    assert rig.svc.planner.place_saves_failed == 1  # /health shows it
     assert len(rig.steers()) == 1  # it still steers

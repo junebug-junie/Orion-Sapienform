@@ -88,7 +88,9 @@ floor) are hand-set and UNVERIFIED until real car frames exist.
 ## Health
 
 `GET /health`: the switches, the roam it is following, the last step's outcome and timings, counts of each outcome
-since start, the place store's state, and the last fit.
+since start, the place store's state, and the last fit. `places` counts what is in memory, not what is stored.
+`place_saves_failed` counts saves that failed since start; such a place stays in memory and is saved on a later visit.
+The image build stops when SQLAlchemy has no driver for a plain `postgresql://` address.
 
 ## Model calls outside cortex
 

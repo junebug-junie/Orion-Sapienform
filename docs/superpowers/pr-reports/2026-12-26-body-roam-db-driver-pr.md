@@ -21,7 +21,8 @@ No ticket exists for either fault. I searched the issue list for "psycopg", "SQL
 ## What this changes
 
 - After a rebuild, the planner can keep the places it saw across restarts.
-- A service with only the old driver can no longer pick up SQLAlchemy 2.1 without a red check.
+- A service with only the old driver can no longer pick up SQLAlchemy 2.1 without a red check. The images of orion-body-roam and orion-graph-compression also refuse to build without a working driver.
+- `/health` of orion-body-roam counts the place saves that failed since start (`place_saves_failed`).
 - The Hub panel tests no longer fail now and then on correct code.
 
 ## What this does not do
@@ -29,18 +30,28 @@ No ticket exists for either fault. I searched the issue list for "psycopg", "SQL
 - It does not repair the running service. That needs a merge and a rebuild, with Juniper's yes.
 - It does not make the car roam. The car's computer and motor board were not reachable when last checked on 2026-12-25.
 - It does not give Orion read access to the roam tables. That grant is still to be applied.
+- It does not add an alarm for a place memory that is down. It shows in `/health`, in a log warning at each retry, and in `scripts/check_body_roam_ready.py`.
 - It does not move any service to SQLAlchemy 2.1 or to `psycopg`.
 
 ## Summary
 
 - Pin `SQLAlchemy==2.0.*` in orion-body-roam, orion-graph-compression and orion-equilibrium-service, and in the shared requirements file for Hub tests.
-- Add a repo-wide check, run in the static gates, for services that install `psycopg2` without `psycopg` and could get SQLAlchemy 2.1.
+- Add a repo-wide check, run in the static gates, for services that install `psycopg2` without `psycopg` and could get SQLAlchemy 2.1. It reads requirements files and the `pip install` lines of workflows.
+- Stop the image build of orion-body-roam and orion-graph-compression when SQLAlchemy has no driver for a plain `postgresql://` address.
+- Count failed place saves in `/health`.
 - Add a body-roam test that opens a plain `postgresql://` address with the installed driver.
 - Give each thread its own database connection in the Hub panel tests.
 
 ## Outcome moved
 
-The place store gets past the missing driver. Shown in tests, UNVERIFIED on the running service.
+The place store gets past the missing driver. Shown in tests and in a scratch build of the image, UNVERIFIED on the running service.
+
+`why_down` of the place store, before and after:
+
+```text
+before, live /health on 2026-12-26:             ModuleNotFoundError: No module named 'psycopg'
+after, new image, no database at that address:  OperationalError: (psycopg2.OperationalError) connection to server at "127.0.0.1", port 1 failed: Connection refused
+```
 
 ## Current architecture
 
@@ -56,7 +67,7 @@ The Hub panel tests shared one SQLite connection between threads. The end of a r
 
 ## Architecture touched
 
-Dependency pins of three services, one CI step, and tests. No service code changed.
+Dependency pins of three services, two Dockerfiles, one CI step, tests, and one counter in the planner.
 
 ## Files changed
 
@@ -67,10 +78,13 @@ Dependency pins of three services, one CI step, and tests. No service code chang
 - `tests/test_sqlalchemy_driver_pin.py`: the repo-wide check
 - `.github/workflows/orion-static-gates.yml`: runs that check on every pull request
 - `services/orion-hub/tests/test_embodiment_panel_routes.py`: one connection per thread
+- `services/orion-body-roam/Dockerfile`, `services/orion-graph-compression/Dockerfile`: the build stops without a driver
+- `services/orion-body-roam/app/planner.py`, `app/main.py`, `README.md`, `tests/test_planner_loop.py`: the failed-save counter
+- `.github/workflows/agency-ask-episodes.yml`, `.github/workflows/self-monitor-tests.yml`: the same loose version on the command line, pinned
 
 ## Schema / bus / API changes
 
-None.
+- Added: `place_saves_failed` (a number) in the `/health` answer of orion-body-roam. Nothing else changes.
 
 ## Env/config changes
 
@@ -84,7 +98,7 @@ with a throwaway Postgres 16:                      62 passed, 0 skipped
 The same suite before the fix (SQLAlchemy 2.1.10): 1 failed, 59 passed, 2 skipped
 orion-equilibrium-service tests, clean install (SQLAlchemy 2.0.59): 245 passed
 orion-graph-compression tests, clean install (SQLAlchemy 2.0.59):   53 passed
-Driver check, tests/test_sqlalchemy_driver_pin.py: 2 passed
+Driver check, tests/test_sqlalchemy_driver_pin.py: 4 passed
 Hub panel tests, test_embodiment_panel_routes.py:  59 passed
   old test setup, storing the answer slowed down:  failed 2 of 2 runs with the CI message
   new test setup, slowed down the same way:        passed
@@ -98,7 +112,11 @@ None. This changes versions and tests, not behavior that an eval measures.
 
 ```text
 Static repo gates, run locally: 68 of 68 steps passed, with the review fixes in.
-Docker images: not built here. UNVERIFIED until the rebuild.
+Scratch image builds, never deployed, removed afterwards:
+  orion-body-roam:         built, SQLAlchemy 2.0.59, psycopg2-binary 2.9.13
+  orion-graph-compression: built, SQLAlchemy 2.0.59, psycopg2-binary 2.9.13
+  orion-body-roam with SQLAlchemy 2.1 forced in: build stops, No module named 'psycopg'
+  orion-equilibrium-service: image not built
 ```
 
 ## Review findings fixed
@@ -122,7 +140,11 @@ scripts/safe_docker_build.sh orion-graph-compression up -d --build
 scripts/safe_docker_build.sh orion-equilibrium-service up -d --build
 ```
 
-Then check that `curl -s localhost:8134/health` on athena shows `place_store` as up.
+Then check, on athena:
+
+- `docker exec orion-athena-body-roam pip show sqlalchemy` says 2.0.x, and `curl -s localhost:8134/health` says `"place_store":"up"`.
+- `curl -sf localhost:8271/regions` answers. This reads the database. The `/health` of orion-graph-compression says ok even when its database fails.
+- `docker logs --since 5m orion-athena-equilibrium` shows new `Published equilibrium snapshot` lines and no `attention_self_model_reader_psycopg2_unavailable`. This service has no health page.
 
 ## Risks / concerns
 
@@ -131,8 +153,8 @@ Then check that `curl -s localhost:8134/health` on athena shows `place_store` as
 - Mitigation: its 245 tests pass on 2.0.59, and it calls psycopg2 directly.
 
 - Severity: low
-- Concern: the check reads requirements files only. Two workflows install a loose `sqlalchemy` on the command line (`agency-ask-episodes.yml`, `thinking-rung3.yml`).
-- Mitigation: neither sets a Postgres address, so neither can hit this fault today.
+- Concern: nothing raises an alarm when the place memory stays down.
+- Mitigation: the wrong-driver cause now stops at the build. Any other cause shows in `/health`, the log and the readiness script, and places stay in memory until the database answers or the service restarts.
 
 ## PR link
 

@@ -1,0 +1,96 @@
+# Flip the goal failure discount out of shadow
+
+**Date:** 2026-12-25
+**Status:** APPROVED. Juniper took the defaults on 2026-12-25: flip now, prove the wire first, leave issue #4107 open until a live discount above 0 fires.
+**Related:** [act consequence bets](2026-11-25-act-consequence-bets-design.md) Patch 2. Issue #4107. Issue #4172 and issue #4173 closed the same day: keep rule v1, keep the discount per target.
+**Live numbers** were read on 2026-12-26 06:10Z. Run them again before quoting them.
+
+## Arsonist summary
+
+Orion's chat wants now get a verdict. Repeated failure is supposed to lower how hard attention chases the next chat want. That cut has been computed and ignored since PR #4106. The flip check is READY. Live history has never stored a discount above 0, because 3 fails in a row have never happened. This patch turns the ignore switch off. Day-one attention may still not move. The wire can be proved now. A real discount waits on those 3 fails.
+
+## Current architecture
+
+- `world:chat` episodes are graded by `services/orion-sql-writer/app/field_goal_verdict.py` from serving `say` acts (`config/goals/act_targets.yaml`).
+- After 3 failed non-void verdicts in 14 days, `failure_discount_after` is stored on the episode (0.2 to 0.8). One `completed` clears it. It halves after 72 h with no verdict. Rules: `orion/attention/field_attention/goal_verdict.py`.
+- `orion-attention-runtime` reads that state once a minute and stamps `failure_discount` on the announcement. It never changes `priority`.
+- `orion/substrate/attention/goal_context.py` ignores the stamp while `GOAL_FAILURE_DISCOUNT_SHADOW` is True. Substrate-runtime is the live reader. Top-down attention is on.
+- New verdicts record `discount_shadow` from the same constant. The trail says "shadow grade, my attention does not use it yet." Inner Sky paints a live fail amber only when that flag is false.
+- The constant lives in one place so a stale `.env` cannot mix shadow and live.
+
+Live replay, 2026-12-26 06:10Z, `goal_episode_verdict_replay.py --days 30`:
+
+```text
+flip check: READY
+live-written: completed 35, failed 14, share 0.71, graded 49, span 25.9 days
+re-graded: completed 37, failed 14, share 0.73, graded 51, span 28.3 days
+baseline: 53 settled, completed 37 vs 37.2 expected, z -0.07
+would end discounted: 0
+live shadow rows: 0
+```
+
+Stored `failure_discount_after` is 0 on every row. No live run of 3 fails in a row.
+
+## Missing questions
+
+None. Juniper chose flip now, keep rule v1, keep the discount per target, and keep issue #4107 open until a live discount above 0.
+
+## Proposed schema / API changes
+
+None. `FieldGoalProvenanceV1.failure_discount` already exists. The announcement `priority` stays the field's measurement. Only `GoalContext.priority` starts using `priority * (1 - failure_discount)`.
+
+New verdicts after sql-writer rebuild stamp `discount_shadow: false`. Old verdicts stay as written. No backfill.
+
+## Files likely to touch
+
+- `orion/attention/field_attention/goal_verdict.py`: set `GOAL_FAILURE_DISCOUNT_SHADOW = False`, rewrite the shadow comment.
+- `orion/substrate/attention/goal_context.py`: comment only.
+- `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: pin False; default path applies the discount; monkeypatch True still ignores it.
+- `services/orion-sql-writer/tests/test_field_goal_verdict_integration.py`: pin `discount_shadow` to the constant, now False.
+- `services/orion-attention-runtime/README.md`: say the discount is live.
+- `docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md`: one dated note that shadow ended.
+- This spec, and the pull request report.
+
+## Non-goals
+
+- Do not change the grader, the void cut, or `GOAL_VERDICT_RULE`.
+- Do not reopen issue #4172 or issue #4173.
+- Do not backfill old verdicts or old trail lines.
+- Do not add the unbuilt env key `FIELD_GOAL_FAILURE_DISCOUNT_ENABLED`.
+- Do not close issue #4107 in this pull request.
+- Do not deploy. Merge, then the normal rebuild, needs Juniper's yes.
+
+## Acceptance checks
+
+Before merge:
+
+1. The pin tests fail if the constant is True, and pass when it is False.
+2. With the constant False, a goal with `failure_discount=0.5` stores `GoalContext.priority` 0.45 from announcement priority 0.9. With the constant monkeypatched True, the same goal stores 0.9.
+3. A newly graded episode records `discount_shadow: false`.
+4. The pull request quotes one live run of `goal_episode_verdict_replay.py` with `flip check: READY`.
+
+After deploy, stage 1 (the wire):
+
+5. A new `world:chat` verdict has `discount_shadow: false`. Its trail line has no shadow clause.
+6. While `failure_discount_after` is still 0, attention logs still say `failure_discount=None`, and chat-want bias is unchanged.
+
+After deploy, stage 2 (the first real discount), which may take a long time:
+
+7. After 3 failed non-void verdicts in 14 days, a live announcement carries `failure_discount > 0` and the same `priority` as before.
+8. Substrate-runtime's held goal uses the lower `GoalContext.priority`. The producer log of announcement `priority` is not that proof.
+9. Issue #4107 closes only after check 7 and 8, or if Juniper says the inert wire is enough.
+
+## Recommended next patch
+
+This pull request: flip the constant, update the pins and the docs, quote the replay. After merge, ask to rebuild the services the pull names. Then run stage 1. Leave issue #4107 open for stage 2.
+
+Rollback: set the constant back to True and rebuild the same services.
+
+Proposal mode:
+
+- Capability: a stored chat-goal discount can lower later chat-want attention bias.
+- Data: existing `field_goal_episode` rows. No new table.
+- Privacy: none.
+- Trace: new verdicts with `discount_shadow: false`; later, `failure_discount > 0` with lower `GoalContext.priority`.
+- Danger: chat wants quieted by ordinary unanswered hours. Guards already in the rule: void cut 0.1, cap 0.8, clear on one success, 72 h half-life. The baseline still says the verdict tracks Juniper's reply habit (`z -0.07`).
+- Rollback: constant True, rebuild.

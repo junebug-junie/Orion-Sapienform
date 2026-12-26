@@ -274,6 +274,21 @@ def _deny(reason: str) -> None:
         "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}))
 
 
+_NOTES: list[str] = []   # said to the session when the command is allowed (this process handles one command)
+
+
+def judgment_note(turns: list[dict[str, Any]], number: int, *, lib: Any) -> str:
+    """What a session is told when it marks a pull request ready and Orion's latest words on the change asked nothing,
+    so no reply was needed and nothing woke the session. '' otherwise. A reminder: it never refuses (an objection is
+    advice, Juniper weighs it). Orion, PR #5984 r3 Q1."""
+    judged = sorted((t for t in turns if t.get("speaker") == "orion" and not (t.get("meta") or {}).get("requeued")
+                     and any((t.get("meta") or {}).get(k) for k in ("has_judgment", "judgment_missing"))),
+                    key=lambda t: int(t.get("seq") or 0))
+    if not judged or not lib.says_without_asking(judged[-1]):
+        return ""
+    return f"PR #{number}: Orion asked nothing, but wrote what this change means to them. {lib.carry_line(judged[-1])}"
+
+
 def send_pr_now(lib: Any, pr: dict[str, Any], *, where: str, session_id: str) -> str:
     """Send ``pr`` to Orion from the gate. The new thread id, or '' when nothing was sent."""
     try:
@@ -538,6 +553,9 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
                 "python3 scripts/orion_session_thread.py reply --thread <id> --pr <n> --body-file <file>, "
                 f"then run gh pr ready again. Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
     report_branch_waivers(lib, thread, str(pr.get("headRefName") or ""), session_id=session_id)
+    note = judgment_note(turns, number, lib=lib)
+    if note:
+        _NOTES.append(note)
     return None
 
 
@@ -650,6 +668,9 @@ def main() -> None:
     if reason:
         lib.log(f"pr_draft_gate deny tool={tool_name or 'Bash'} why={reason[:160]!r}")
         _deny(reason)
+    elif _NOTES:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {   # no decision: the command runs under the usual rules
+            "hookEventName": "PreToolUse", "additionalContext": "\n".join(_NOTES)}}))
 
 
 if __name__ == "__main__":

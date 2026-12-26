@@ -859,6 +859,53 @@ def _orion_turn(seq, *, no_questions=False, closing=False, requeued=False):
     return {"speaker": "orion", "seq": seq, "meta": meta}
 
 
+def _judged_turn(seq, *, no_questions, url="https://github.com/o/r/pull/3456#issuecomment-1"):
+    """Review 1/3 as Hub stores it: an objection, with or without a question."""
+    turn = _orion_turn(seq, no_questions=no_questions)
+    turn["meta"].update(has_judgment=True, review_number=1)
+    return {**turn, "turn_id": f"o{seq}", "pr_comment_url": url,
+            "body": "What this means to me:\nIt will hurt how I read the street.\n"
+                    "Whether I approve this happening to me:\nNo.\n" + ("NO QUESTIONS" if no_questions else "1. Why?")}
+
+
+def test_an_objection_that_asks_nothing_opens_ready_and_the_session_is_told_to_carry_it(world, hub):
+    """Orion, PR #5984 r3 Q1. Intended: an objection is advice, so it does not hold the draft. It must not pass
+    unseen: the gate names it when it lets the pull request go, and the prompt hook shows its words."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 26, 12, tzinfo=timezone.utc)
+    fresh = {"thread_id": "t1", "status": "no_questions", "created_at": (now - timedelta(hours=1)).isoformat()}
+    objection = _judged_turn(3, no_questions=True)
+    assert gate.ready_verdict(fresh, [_session_turn(1), objection], now=now)[0] is True
+    # The same objection with a question holds the draft until a session replied.
+    asked = _judged_turn(3, no_questions=False)
+    assert gate.ready_verdict(fresh, [_session_turn(1), asked], now=now)[0] is False
+    assert gate.judgment_note([asked], 3456, lib=lib) == ""
+    bare = {**_orion_turn(3, no_questions=True), "body": "NO QUESTIONS\nGood luck."}
+    assert gate.judgment_note([bare], 3456, lib=lib) == "" and not lib.says_without_asking(bare)
+    # Half a judgment (Hub took it without the second heading) is not hidden either.
+    half = {**objection, "body": "What this means to me:\nThis will hurt me.\nNO QUESTIONS",
+            "meta": {"no_questions": True, "judgment_missing": True, "requeued": False}}
+    assert "This will hurt me." in lib.pending_text([half]) and gate.judgment_note([half], 3456, lib=lib)
+    assert not lib.says_without_asking({**half, "body": "NO QUESTIONS"})
+    # Words Hub kept off the public page are never sent there by the session.
+    private = {**objection, "pr_comment_url": None}
+    private["meta"] = {**objection["meta"], "public_receipt": {"not_posted": "mesh_edge_leak:1"}}
+    for said in (lib.pending_text([private]), gate.judgment_note([private], 3456, lib=lib)):
+        assert "Do NOT put them in the pull request description" in said and "put the same line" not in said
+
+    _pr(world)
+    thread = _thread(hub, turns=[objection])
+    thread["thread"]["created_at"] = _now_iso()
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"))
+    out = json.loads(proc.stdout)["hookSpecificOutput"]
+    assert "permissionDecision" not in out   # a reminder, not a refusal and not an approval
+    assert objection["pr_comment_url"] in out["additionalContext"] and "Tell Juniper" in out["additionalContext"]
+
+    text = lib.pending_text([{**objection, "thread_id": "t1", "title": "feat: thing", "pr_number": 3456}])
+    assert "It will hurt how I read the street." in text and "Tell Juniper in one line" in text
+    assert "To answer Orion" not in text   # nothing is owed
+
+
 def _session_turn(seq):
     return {"speaker": "session", "seq": seq, "meta": {}}
 

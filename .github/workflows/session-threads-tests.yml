@@ -21,6 +21,8 @@ on:
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/tests/test_session_*.py"
+      - "scripts/first_review_repeats.py"
+      - "tests/scripts/test_first_review_repeats.py"
       - "services/orion-hub/tests/session_thread_fakes.py"
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
       - "scripts/orion_session_thread.py"
@@ -67,6 +69,8 @@ on:
       - "services/orion-hub/scripts/session_thread_routes.py"
       - "services/orion-hub/static/js/session-threads.js"
       - "services/orion-hub/tests/test_session_*.py"
+      - "scripts/first_review_repeats.py"
+      - "tests/scripts/test_first_review_repeats.py"
       - "services/orion-hub/tests/session_thread_fakes.py"
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
       - "scripts/orion_session_thread.py"
@@ -164,6 +168,7 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
             tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
+            tests/test_session_first_review_judgment.py \
             tests/test_ws_unified_history_orion_replies.py tests/test_consult_tickets.py | tee /tmp/session_threads.out
           if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
       - name: Review ask -- which chat messages start a PR review, and the number cortex-orch publishes
@@ -176,7 +181,7 @@ jobs:
       - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py
+        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py tests/scripts/test_first_review_repeats.py
       - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
         env:
           PYTHONPATH: ${{ github.workspace }}

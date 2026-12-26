@@ -130,6 +130,9 @@ start_before:
   # They read Prime's saved state (orion/prime/state.py) and refuse a shape they do not know, so the writer starts last.
   orion-hub:
     - orion-mind
+    # An old Hub prints every observation field in the Zelda planner prompt; the new one leaves Retro's `dungeon` out.
+    # First deploy only (PR #5965).
+    - orion-retro
   # Hub and orion-thought also post cites with citing_act_id (issue #5591). An old durable-runs writes that over
   # citing_ref, and the run's own ref is lost for good. Only the first deploy needs those two: issue #5714 drops them.
   orion-durable-runs:

@@ -132,7 +132,9 @@ needs Juniper's yes because it changes the chances Orion is shown. Do not build 
 (level and quest), and the Hub names each dungeon door with it (`place_key` in `retro_experience.py`).
 The dungeon number was in memory all along; Retro called it "unknown" because nobody had checked it in a
 real dungeon. `services/orion-retro/evals/zelda_level_probe.py` checked it: Level 1 in both quests, 15 saves
-in Level 9, and the number printed on the screen. The two quests get different names, so no name mixes two
+in Level 9, and all nine levels of both quests loaded offline, against the number printed on the screen.
+That last check came from Orion's review and found a bug: the first byte used was wrong for six second-quest
+dungeons (it said 2 where the game prints LEVEL-3). The reader now uses the byte the game prints from. The two quests get different names, so no name mixes two
 dungeons. `level` still reads "unknown" in dungeons, so maps, the menu's room memory and the network's
 inputs do not change. Old dungeon bets keep no name.
 
@@ -144,7 +146,14 @@ The live effect is not measured yet, and it should be smaller than the offline o
 - The learning bonus can rank a door that failed once above one never tried, when Link is hurt. The overworld
   already does this.
 
-The probe saw Levels 1 and 9 only, and the second save slot only outside dungeons.
+**How we will judge it.** `services/orion-prediction/evals/run_door_memory_live_eval.py` prices each settled bet
+twice from its own stored counts, with and without that door's history. It uses the live verdict's rule: one pair
+per session, at least 20 sessions, p < 0.05. For dungeons, "better" is a win, "unclear" means keep it and look
+again, and "worse" means remove the door names.
+
+The same check on overworld doors, where Orion already has this memory, read 2026-12-26: error 0.046 with the
+door's history and 0.082 without, on 1,668 bets in 38 sessions (p = 0.003). So door memory already helps
+Orion's real moves outside. In dungeons there are no named bets yet.
 
 ## Results (run 2026-12-25)
 

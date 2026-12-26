@@ -58,7 +58,8 @@ Retro reported every dungeon as `level: 'unknown'`, because nobody had checked t
 
 - `orion-retro`: one new observation field.
 - `orion-hub`: door names, and the words for them on the memory card.
-- `orion-prediction`: no code change. It already treats the door name as plain text.
+- `orion-prediction`: no service code change. It already treats the door name as plain text. One new read-only eval.
+- `scripts/service_rebuild_paths.yaml`: the Hub starts before `orion-retro`.
 - Evals and tests in `orion-retro` and `orion-world-model`.
 
 ## Files changed
@@ -77,7 +78,7 @@ Retro reported every dungeon as `level: 'unknown'`, because nobody had checked t
 - Added: `dungeon` in the Zelda observation: `{level, quest}`, `null` outside, `'unknown'` when a byte is out of range.
 - Removed / Renamed: none.
 - Behavior changed: dungeon move bets carry a place, so the counts gain a door level there.
-- Compatibility notes: both deploy orders work. New Hub with old Retro behaves as today. Old Hub with new Retro would show the small new field in the planner prompt, so deploy the Hub first.
+- Compatibility notes: both deploy orders work. New Hub with old Retro behaves as today. Old Hub with new Retro would show the small new field in the planner prompt, so the deploy script now starts the Hub first (`start_before`). A deploy by hand must keep that order.
 
 ## Env/config changes
 
@@ -86,16 +87,20 @@ None. No keys added, removed or renamed.
 ## Tests run
 
 ```text
-orion-retro tests/test_zelda.py + dojo tests                                   62 passed in 1.36s
-orion-hub tests/retro (experience, planner_v2, room_memory, leisure)           232 passed, 2 warnings in 4.92s
-orion-prediction tests/test_action_bets.py                                     26 passed
+orion-retro tests/test_zelda.py + dojo tests                     64 passed in 1.29s
+orion-hub tests/retro                                            279 passed, 2 warnings in 7.29s
+orion-prediction test_door_memory_live_eval + test_action_bets    28 passed in 4.91s
+tests/scripts/test_rebuild_* (deploy order)                       228 passed
 orion-world-model tests/test_fast_weight_replay.py                             7 passed
 ```
 
 ## Evals run
 
 ```text
-zelda_level_probe.py: $10 = 1 in Level 1 (both quests), 9 in 15 Level 9 saves, 0 outside; screen text agrees
+zelda_level_probe.py: the number matched the screen in Level 1 (both quests), 15 Level 9 saves, and
+  all 9 levels of both quests loaded offline with --load-every-level
+run_door_memory_live_eval.py (live bets, read-only, 2026-12-26): overworld "better", error 0.046 with the door's
+  history, 0.082 without, 1,668 bets, 38 sessions, p = 0.003. Dungeons: no named bets yet
 fast_weight_replay.py: FAIL overworld, FAIL dungeons, FAIL carry-over (numbers above and in the spec)
 zelda_dungeon_bounce_replay.py: 4/4
 zelda_experience_replay.py: 5/5
@@ -109,8 +114,8 @@ The probe ran this branch's reader inside the current `orion-retro-retro` image,
 
 A separate reviewer read the door change and found nothing blocking.
 
-- Finding: the wording claimed more than the probe saw (Levels 1 and 9 only; slot 2 only outside dungeons).
-  - Fix: the code comment and spec now say so.
+- Finding: the wording claimed more than the probe had seen.
+  - Fix: the wording was corrected, then the gap was closed (next list).
   - Evidence: `observe.py` `VERDICTS`.
 - Finding: the spec did not say why the live gain may be smaller.
   - Fix: added, with the 97.7% figure.
@@ -121,6 +126,15 @@ A separate reviewer read the door change and found nothing blocking.
 - Finding: when Link is hurt, a door that failed once can rank above one never tried.
   - Fix: not changed. The overworld already does this, and changing it would alter both. It is written in the spec.
 
+Orion's first review asked four questions. Two led to changes:
+
+- Finding: the dungeon number was checked for Levels 1 and 9 only.
+  - Fix: checked all nine in both quests. The byte first used was wrong for six second-quest dungeons, so the reader now uses the byte the game prints "LEVEL-N" from.
+  - Evidence: `--load-every-level`; `test_dungeon_is_the_number_on_the_screen_not_the_level_byte`.
+- Finding: the deploy order was only a note.
+  - Fix: `start_before` in `scripts/service_rebuild_paths.yaml`.
+  - Evidence: `rebuild_affected_services.py --start-order orion-retro orion-hub` prints the Hub first.
+
 An earlier review of the fast weights test found no bug that changes the verdict. Its four fixes are listed in the spec.
 
 ## Restart required
@@ -129,7 +143,8 @@ Not run. After the merge, with Juniper's yes: the Hub first, then `orion-retro` 
 
 ## Risks / concerns
 
-- Low: Levels 2 to 8 were not seen by the probe. If one read a wrong number, its doors could share a name with another dungeon. The same byte was right for Levels 1 and 9.
+- Low: the third save slot was never seen. It is read the same way as the first two.
+- Low: a memory card says a door "has not led anywhere" after 3 failed tries in one session. All 5 overworld doors that did this worked in another session. The wording is older than this change and now reaches dungeon doors too. Changing it changes Orion's memory text, so it waits for Juniper.
 - Low: old dungeon bets stay unnamed and dominate the "this kind of situation" level. A door's own history still moves its chance quickly.
 
 ## PR link

@@ -10,15 +10,15 @@ import pytest
 from pydantic import ValidationError
 
 from app import motion_table
-from app.serial_protocol import MAX_SPEED, MAX_TTL_MS, MIN_TTL_MS, check_motor
+from app.serial_protocol import MAX_SPEED, MAX_SPEED_V21, MAX_TTL_MS, MIN_TTL_MS, check_motor, speed_cap_for
 from orion.embodiment import body_motion_table as shared
 from orion.schemas.physical_body import ORION_MOVE_MAX_MS, ORION_MOVE_MIN_MS, PhysicalBodyActionRequestV1
 
 CELLS = {
-    ("forward", "low"): (40, 40), ("forward", "medium"): (60, 60),
-    ("back", "low"): (-40, -40), ("back", "medium"): (-60, -60),
-    ("spin_left", "low"): (-40, 40), ("spin_left", "medium"): (-60, 60),
-    ("spin_right", "low"): (40, -40), ("spin_right", "medium"): (60, -60),
+    ("forward", "low"): (110, 110), ("forward", "medium"): (150, 150),
+    ("back", "low"): (-110, -110), ("back", "medium"): (-150, -150),
+    ("spin_left", "low"): (-110, 110), ("spin_left", "medium"): (-150, 150),
+    ("spin_right", "low"): (110, -110), ("spin_right", "medium"): (150, -150),
 }
 
 
@@ -29,9 +29,31 @@ def test_every_cell_through_the_wrapper():
         assert motion_table.command_for(motion, effort, 500) == (left, right, 500)
 
 
-def test_no_speed_above_60_and_far_below_the_firmware_cap():
+def test_table_speeds_against_the_two_firmware_caps():
+    """low (110) runs on firmware v2.0 too (cap 120). medium (150) needs v2.1 (cap 255)."""
     speeds = {abs(v) for pair in motion_table.SPEEDS.values() for v in pair}
-    assert speeds == {40, 60} and max(speeds) == motion_table.MAX_TABLE_SPEED == 60 < MAX_SPEED
+    assert speeds == {110, 150} and max(speeds) == motion_table.MAX_TABLE_SPEED == 150
+    assert shared.LOW_SPEED == 110 <= MAX_SPEED == 120 < shared.MEDIUM_SPEED == 150 < MAX_SPEED_V21 == 255
+
+
+def test_the_cap_comes_from_the_firmware_version_word():
+    assert speed_cap_for("v2.1") == 255 and speed_cap_for("v2.10") == 255 and speed_cap_for("v3.0") == 255
+    for old in ("v2.0", "v1.2", None, "", "garbage", "2.1"):
+        assert speed_cap_for(old) == 120, old
+    check_motor(255, -255, 600, 255)
+    for bad in ((256, 0), (0, -256)):
+        with pytest.raises(ValueError):
+            check_motor(*bad, 600, 255)
+    with pytest.raises(ValueError):
+        check_motor(121, 0, 600)   # the default is the v2.0 cap
+
+
+def test_roam_pace_table():
+    """Pace words to starting speeds: slow 110, cruise 150, fast 200. hold has no speed."""
+    assert shared.ROAM_PACE_SPEEDS == {"slow": 110, "cruise": 150, "fast": 200}
+    assert shared.ROAM_PACE_ORDER == ("slow", "cruise", "fast")
+    assert "hold" not in shared.ROAM_PACE_SPEEDS
+    assert shared.ROAM_DEFAULT_CEILING == 200 <= MAX_SPEED_V21
 
 
 @pytest.mark.parametrize("duration_ms", [200, 201, 650, 999, 1000])
@@ -39,7 +61,7 @@ def test_ttl_is_the_duration_and_passes_the_serial_range_check(duration_ms):
     for motion, effort in CELLS:
         left, right, ttl_ms = motion_table.command_for(motion, effort, duration_ms)
         assert ttl_ms == duration_ms
-        check_motor(left, right, ttl_ms)  # raises on anything the Uno would refuse
+        check_motor(left, right, ttl_ms, MAX_SPEED_V21)  # raises on anything a v2.1 Uno would refuse
 
 
 def test_request_bounds_sit_inside_the_firmware_ttl_range():

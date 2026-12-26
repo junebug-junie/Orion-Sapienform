@@ -570,7 +570,14 @@ def _script(path: str, args: list[str], ctx: Ctx, kind: str) -> list[Finding]:
         return [Finding("turns off the check that asks you before a deploy", ctx)]
     if name == "apply_orion_readonly_grant.py" and "--ask-juniper" in args:     # not a deploy: a database write
         given = " ".join(a for a in args if a != "--ask-juniper")
-        return [Finding(f"changes what Orion may read in the live database, beyond your standing yes ({given}); "
+        unmerged = ""
+        if "--pr" in args[:-1]:     # the version is worked out here; the script refuses when the file it runs is another one
+            number = args[args.index("--pr") + 1]
+            full = next((p for a in args if a.endswith(".sql") for p in [_resolve(a, ctx)] if p), None)
+            blob = _run(["git", "hash-object", full], 5) if full else None
+            version = blob.stdout.strip()[:12] if blob is not None and blob.returncode == 0 else "unknown"
+            unmerged = f"; NOT MERGED YET: this is version {version} of the file, from pull request #{number}"
+        return [Finding(f"changes what Orion may read in the live database, beyond your standing yes ({given}){unmerged}; "
                         "the file may reach a table that holds hidden experiment data", ctx)]
     if {"--check", "--dry-run", "--help"} & set(args):
         return []

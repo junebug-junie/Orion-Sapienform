@@ -1119,6 +1119,40 @@ class BodyTraverseVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.body.roam.v1")
+class BodyRoamVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion starts, stops or re-aims a free roam of their car. All the logic is in
+    orion/embodiment/body_roam_verb.py: origin check (a chat turn with Juniper or Orion's own run), the
+    argument words, the Hub body state read (a live roam window), one PhysicalBodyRoamRequestV1 on the bus,
+    and the wait for the Pi's answer. No model call, no retry. ok is True only when the Pi accepted; a
+    refusal or outcome_unknown is ok False, so the step is never a false green."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.embodiment import body_roam_verb as br
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        correlation_id = str(ctx.meta.get("correlation_id") or payload.args.request_id or uuid4())
+        bus = ctx.meta.get("bus")
+        result = await br.roam(
+            args=_skill_args(payload), origin=origin, bus=bus,
+            source=_actions_source(ctx.meta.get("source")) if bus is not None else None,
+            correlation_id=correlation_id, hub_base_url=str(settings.body_inspect_hub_url),
+            timeout_sec=float(settings.body_inspect_timeout_sec))
+        # intent and why are Orion's own text: they stay in the request and the result, not in this log line.
+        logger.info("body_roam corr_id=%s request_id=%s op=%s sent=%s status=%s why_code=%s", correlation_id,
+                    result.get("request_id"), result.get("op"), result.get("sent"), result.get("status"),
+                    result.get("why_code"))
+        metadata = {"skill_name": br.SKILL, "skill_result": result}
+        if result["status"] == br.ACCEPTED:
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        status = "unknown" if result["status"] == br.OUTCOME_UNKNOWN else "refused"
+        return SkillVerbOutput(ok=False, status=status, final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['why_code']}"}), []
+
+
 @verb("skills.mesh.rest.v1")
 class MeshRestVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """Juniper puts circe or hecate to rest, or wakes it. All the logic is in orion/rest_mode/act.py: origin check
@@ -1162,6 +1196,29 @@ class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
         logger.info("commission_look request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
         metadata = {"skill_name": commission_look.SKILL, "skill_result": result}
         if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
+@verb("skills.perception.prime_look.v1")
+class PrimeLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks a camera one question. All the logic is in orion/prime/look_verb.py: the origin check (orion-mind's Prime
+    loop only), the one argument, one HTTP call to orion-vision-council, which has the pictures and asks the model."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.prime import look_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(look_verb.forward, args=_skill_args(payload), origin=origin,
+                                         council_url=str(settings.prime_look_council_url))
+        look_id = (result["look"] or {}).get("look_id")
+        logger.info("prime_look look=%s status=%s reason=%s", look_id, result["status"], result["reason"])
+        metadata = {"skill_name": look_verb.SKILL, "skill_result": result}
+        if result["status"] in ("answered", "cannot_tell"):
             return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
         return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
                                error={"message": f"{result['status']}:{result['reason']}"}), []

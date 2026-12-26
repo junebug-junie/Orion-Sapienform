@@ -81,6 +81,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "visual_run": _NONE,  # renders as "visual run" until issue #3892 gives it words
     "embodied_action": EvidenceRule("template", ("status",)),
     "embodied_body_event": EvidenceRule("template", ("kind",)),
+    "embodied_roam": EvidenceRule("template", ("ended_reason",)),
     # body and reliability
     "arousal_transition": _LABEL,
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
@@ -105,7 +106,10 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
     # The same: allow it as _LABEL once a live row was read (issue #5348).
     "choice_sitting",
+    "camera_answer",  # the same: allow it as EvidenceRule("template", ("question", "answer")) once a live row was read
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
+    # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
+    "name_told", "name_correction",
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "reverie_chain", "expectation_verdict",  # retired
 })
@@ -231,6 +235,14 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
             return no("body_missing")
         text = f"exploration finding: {words}"
     return Evidence(text=text, readable=True)
+
+
+def said_first(event: Mapping[str, Any], body: Optional[Mapping[str, Any]], text: str) -> str:
+    """The part of ``text`` that is a source for words that "Who am I now?" also has: what somebody else said in a chat turn, and a want
+    where Orion spoke it (the story names wants, so it has their words from there). A reply, a thought, a reverie or a letter can
+    repeat the answer, so it is no source. Not seen: a message that quotes Orion, and a want that repeats the answer."""
+    kind = str(event["source_kind"])
+    return _clean((body or {}).get("prompt"), CHAT_BODY_MAX) if kind == "chat_turn" else text if kind == "orion_want" else ""
 
 
 def label_lost_by_kind(events: Iterable[Mapping[str, Any]]) -> dict[str, int]:

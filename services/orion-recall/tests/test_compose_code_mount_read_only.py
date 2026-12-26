@@ -68,6 +68,10 @@ def test_door_allows_exec_into_recall(repo_root: str) -> None:
     inspect = _inspect(_recall(), {"ORION_HOST_REPO_ROOT": repo_root} if repo_root else {})
     assert len(inspect["Mounts"]) == len(_recall()["volumes"]), "a recall volume produced no mount"
     assert any(m["Destination"] == "/app/app" for m in inspect["Mounts"]), "code bind missing from compose"
+    self_mounts = [m for m in inspect["Mounts"] if str(m.get("Source") or "").endswith("/orion-fcc/self")
+                   or str(m.get("Destination") or "").endswith("/orion-fcc/self")]
+    assert self_mounts, "self-ledger bind missing from compose"
+    assert all(m["RW"] is False for m in self_mounts), "self-ledger bind must be read-only"
     reason = _door().host_reach(inspect)
     assert reason is None, f"Orion's Docker door would refuse exec into recall: {reason}"
 

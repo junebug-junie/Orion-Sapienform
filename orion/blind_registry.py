@@ -246,6 +246,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "Variety: which question, place, line order or test picture. No two groups are compared.": (
         "orion/curiosity/self_question_pool.py:pick_question",
         "orion/embodiment/resolver.py:resolve_destination",
+        "services/orion-thought/app/reverie_dice.py:deal_hand",
         "services/orion-dream/app/story.py:story_material",
         "services/orion-vision-retina/app/sources.py:MockFrameSource.read",
     ),
@@ -253,6 +254,10 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
     "is an experiment: move it up.": (
         "orion/reasoning/calibration_profiles.py:InMemoryCalibrationProfileStore._sampling_bucket",
         "services/orion-cortex-exec/app/endogenous_runtime.py:EndogenousRuntimeAdoptionService._sampled_in",
+    ),
+    "The order of notes on a sheet an outside reader marks. The decoys are picked by fit, not drawn. Orion is given nothing "
+    "from it.": (
+        "orion/living_memory/reading.py:make_sheet",
     ),
     "A model picks its next token, or a training set is split in two.": (
         "orion/training/chatgpt_qlora/dataset.py:_stable_bucket",

@@ -56,6 +56,18 @@ def test_shifted_cached_plan_is_retried_with_variant_and_reload_succeeds(caplog)
     assert len(suspect) == 1 and "decay_floor" in suspect[0] and "node0" in suspect[0]
 
 
+def test_one_truly_bad_row_does_not_hide_that_the_other_text_works():
+    """A poisoned text and a bad row on the same page: the working text must still
+    be remembered, or every reload pays for the poisoned one again."""
+    client = StalePlanClient()
+    client._hydrate_node_rows[0]["anchor_scope"] = "invalid"
+    store = build(client)
+    store._hydrate_from_durable()
+    assert store.last_hydrate_ok is True and store.last_scan_receipt.node_count == 6
+    assert store.hydrate_plan_cache_retries_total == 1
+    assert store.hydrate_plan_cache_recovered_total == 1
+
+
 def test_variant_also_bad_fails_as_before_and_keeps_old_cache():
     client = StalePlanClient()
     store = build(client)
@@ -65,7 +77,8 @@ def test_variant_also_bad_fails_as_before_and_keeps_old_cache():
     assert store.last_hydrate_ok is False
     assert store._cache is good_cache
     assert not store.last_scan_receipt.complete
-    assert "could not convert" in store.last_scan_receipt.reason
+    # Names the row and the error type, never the value (issue #5919).
+    assert "node_id='node0' reason=ValueError" in store.last_scan_receipt.reason
     assert store.hydrate_plan_cache_retries_total == 2
     assert store.hydrate_plan_cache_recovered_total == 1
 
@@ -74,9 +87,58 @@ def test_partly_bad_page_is_not_retried():
     client = CappedClient(cap=1000)
     client._hydrate_node_rows[3]["decay_floor"] = "node3"
     store = build(client)
-    assert store.last_hydrate_ok is False
+    # One bad row is skipped and counted (issue #5919); it is not a poisoned plan.
+    assert store.last_hydrate_ok is True
+    assert store.hydrate_integrity_anomalies == {"refused_node": 1}
     assert store.hydrate_plan_cache_retries_total == 0
     assert all(not q.endswith(SUFFIX) for q, _ in client.calls)
+
+
+def _bad_middle_page(cypher, params, rows):
+    """Page two of three, all rows shifted. Pages of 2 stand for a low server cap."""
+    if _is_node_scan(cypher) and params["after_id"] == 1:
+        return [dict(row, decay_floor=row["node_id"]) for row in rows]
+    return rows
+
+
+def test_a_short_bad_page_in_the_middle_is_still_retried_with_the_other_text():
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            rows = super().graph_query(cypher, params)
+            return rows if cypher.endswith(SUFFIX) else _bad_middle_page(cypher, params, rows)
+
+    store = build(Client())
+    assert store.last_hydrate_ok and store.last_scan_receipt.node_count == 7
+    assert store.hydrate_integrity_anomalies == {}
+    assert store.hydrate_plan_cache_recovered_total == 1
+
+
+def test_a_short_middle_page_bad_in_both_texts_is_counted_against_the_budget():
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            return _bad_middle_page(cypher, params, super().graph_query(cypher, params))
+
+    store = build(Client(edges=0))
+    assert store.last_hydrate_ok and store.last_scan_receipt.node_count == 5
+    assert store.hydrate_integrity_anomalies == {"refused_node": 2}
+
+
+def test_short_pages_bad_in_both_texts_all_through_the_scan_are_a_failed_load():
+    """No page is long enough to be called broken by itself. The budget stops it."""
+    class Client(CappedClient):
+        def graph_query(self, cypher, params=None):
+            rows = super().graph_query(cypher, params)
+            if self.poisoned and _is_node_scan(cypher) and params["after_id"] > -1:
+                return [dict(row, decay_floor=row["node_id"]) for row in rows]
+            return rows
+
+    client = Client(nodes=200, edges=0, cap=10)
+    client.poisoned = False
+    store = build(client)
+    cache, client.poisoned = store._cache, True
+    store._hydrate_from_durable()
+    assert not store.last_hydrate_ok and store._cache is cache
+    assert "190 of 200 nodes refused" in store.last_scan_receipt.reason
 
 
 def test_clean_scan_never_sends_variant():

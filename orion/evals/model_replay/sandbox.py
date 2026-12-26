@@ -150,6 +150,21 @@ def dsn_env(dsn: str) -> dict[str, str]:
     return out
 
 
+def _psql_c_utf8(argv: list[str], env: Optional[dict[str, str]]) -> tuple[list[str], Optional[dict[str, str]]]:
+    """Force a locale the machine has, without changing ``ReadOnlyPsql.run``."""
+    if env is not None:
+        return argv, {**env, "LC_ALL": "C.utf8"}
+    # docker exec: insert -e LC_ALL=C.utf8 next to the existing -e PGOPTIONS.
+    # A missing -e means argv_env changed shape; refuse rather than rewrite a bad command.
+    out = list(argv)
+    try:
+        i = out.index("-e")
+    except ValueError as exc:
+        raise RuntimeError("docker psql argv has no -e; cannot set LC_ALL") from exc
+    out[i + 2:i + 2] = ["-e", "LC_ALL=C.utf8"]
+    return out, env
+
+
 class ReadOnlyPsql:
     """psql as orion_readonly, READ ONLY transaction, no secrets on argv.
 
@@ -193,6 +208,31 @@ class ReadOnlyPsql:
             return "psql: canceling statement due to statement timeout\n", 1
         out = "\n".join(line for line in (p.stdout + p.stderr).splitlines() if line not in ("BEGIN", "ROLLBACK"))
         return out + "\n", p.returncode
+
+    def run_csv(self, sql: str, flags: list[str]) -> tuple[str, str, int]:
+        """CSV read for the body map: stdout and stderr stay apart, and the psql process
+        runs with ``LC_ALL=C.utf8`` so a missing caller locale cannot write warnings into
+        the joined stream. ``run()`` is unchanged: other tools still see stdout+stderr joined.
+        """
+        if (why := psql_meta_refusal(sql)) is not None:
+            return "", f"psql: {why}\n", 1
+        allowed = [f for f in flags if re.fullmatch(r"-(?:[AtqxH]+|-csv|-html)", f)]
+        script = f"BEGIN READ ONLY;\n{sql.rstrip().rstrip(';')};\nROLLBACK;\n"
+        try:
+            argv, env = self.argv_env(allowed)
+        except ValueError as exc:
+            return "", f"psql: {exc}\n", 2
+        try:
+            argv, env = _psql_c_utf8(argv, env)
+        except RuntimeError as exc:
+            return "", f"psql: {exc}\n", 2
+        try:
+            p = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=self.timeout_sec,
+                               env=env)
+        except subprocess.TimeoutExpired:
+            return "", "psql: canceling statement due to statement timeout\n", 1
+        stdout = "\n".join(line for line in p.stdout.splitlines() if line not in ("BEGIN", "ROLLBACK"))
+        return stdout + ("\n" if stdout else ""), p.stderr, p.returncode
 
 
 class HostHttpGet:

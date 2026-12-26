@@ -38,6 +38,7 @@ async def choose(config, attempt):
         payload = ChatRequestPayload(messages=[LLMMessage(role='user', content=prompt)],
             route='metacog_background', options={'max_tokens': 256, 'purpose': 'retro_goal',
                 'skip_spark_candidate_publish': True,
+                'structured_output_method': 'json_object_only',
                 'chat_template_kwargs': {'enable_thinking': False}})
         envelope = BaseEnvelope(kind='llm.chat.request',
             source=ServiceRef(name='orion-hub-retro', version='1', node=config.NODE_NAME),
@@ -340,9 +341,9 @@ def _neighbour(room: int, d: str) -> Optional[int]:
 class RoomMemory:
     """The rooms this session walked through on a level Retro's atlas cannot record.
 
-    Retro reads the dungeon number from RAM only once that address is settled by a live probe
-    (services/orion-retro/app/zelda/observe.py VERDICTS 'level_dungeon': UNSETTLED), so inside every
-    dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
+    Retro names the dungeon only in its own field, ``dungeon`` (it names doors for the action bets).
+    It leaves ``level`` 'unknown' there on purpose (services/orion-retro/app/zelda/observe.py VERDICTS
+    'level_dungeon': UNSETTLED), so inside every dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
     no neighbours. Without neighbours every side looks never visited, every side is worth the same,
     the menu breaks the tie by N-S-E-W order, and Link walks 36 -> N -> 20 -> S -> 36 forever
     (live 2026-11-06: 676 decisions over two 30 min sessions, 0 new rooms, every prediction unknown).
@@ -482,8 +483,9 @@ def history_lines(history: Any) -> str:
 
 
 def observation_facts(observation: dict) -> dict:
-    """The observation without the wall grid (the map carries it)."""
-    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain')}
+    """The observation without the wall grid (the map carries it) and without ``dungeon``, which only
+    names doors for the action bets (retro_experience.place_key)."""
+    return {k: v for k, v in observation.items() if k not in ('walls', 'terrain', 'dungeon')}
 
 
 # Live 2026-10-27: told "choose one of these", the model took the highest chance 10 of 10 times,

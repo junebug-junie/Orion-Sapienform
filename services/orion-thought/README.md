@@ -110,15 +110,22 @@ every ORION_REVERIE_INTERVAL_SEC (60 s):
                AND no attention winner for ORION_REVERIE_QUIET_MIN_CALM_SEC (600 s)
                AND no reverie_question row since the stretch began (one per quiet stretch)
                AND fewer than ORION_REVERIE_MAX_PER_DAY rows in 24 h (8)
-  seed         least recently used kind with material:
+  seed         the dice, if their one daily turn is due and a question can still be sent today; otherwise the
+               least recently used kind with material:
                  absence     a named person's walkway routine scored `missed`; clean (no person seen) vs
                              unrecognised (a person seen, not matched) -- never "did not come"
                  lost_bet    a self-bet calibration gap: faculty x p-bin, n >= 20, |gap| >= 0.15, > 2 SE
                  far_memory  newest lived memory + one from centered-cosine ranks ORION_REVERIE_FAR_MEMORY_BAND
                              (5:25) of orion_lived_memory, live records only (recall's serving gate)
+                             a memory that was the newest one is not used so again for 3 days
+                 dice        three real moments of three kinds, dealt by code; Orion picks one or none
+                             (app/reverie_dice.py; nudges in config/reverie/dice.v1.yaml)
+                 rehearse    Juniper's last turn. Open promises are not loaded (issue #4598); Prime may take one on (orion/prime/handback.py)
+                 body_change sandbox commits touching orion/ or services/; flag stays off until git + repo mount
+                 contradiction  self-definition beside the track record
                  agenda_thread  an open thread of Prime's agenda, in the words of its stored events; only with
                              ORION_REVERIE_AGENDA_THREADS_ENABLED=true (ships off, needs the 2026-12-24 grant file)
-               a ref used in the last ORION_REVERIE_THREAD_LAPSE_DAYS (14) is spent
+               a ref used in the last ORION_REVERIE_THREAD_LAPSE_DAYS (14) is spent, including a code-refused row; a lane refusal writes no row and does not spend it
   question     one reverie_question call on the agent lane; sees the seed and Orion's now only
   check        refs must be the seed's; no near-duplicate (word-set Jaccard >= 0.6) of the pending focus,
                an open self-question or a reverie question of the lapse window; no machinery words
@@ -134,6 +141,13 @@ after 3 refusals in one stretch it is given up. Every poll that writes nothing l
 `reverie_skipped reason=<why> count=<n>` (reasons: `arousal_not_idle`, `calm_too_short`, `stretch_spent`,
 `daily_cap`, `lane_refused_stretch`, `llm_unavailable`, `no_material`, ...). A written reverie logs
 `reverie_question q=... kind=... accepted=... refused=... routed=...`.
+
+**The dice canary** (2026-12-25, `docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md`).
+One hand in any 24 hours. No hand is dealt from 14 days after the first one, with nobody touching a setting;
+`ORION_REVERIE_DICE_ENABLED=false` stops it sooner. A moment is not dealt again for 30 days. A thread that began
+from dice does not start the next reverie by itself, so each day has a new hand. Dice that are due but cannot deal
+three kinds try once per quiet stretch and log `reverie_dice_no_hand person=... chat=...` (moments left, or `unread`). Rules replayed over past days:
+`evals/reverie_turns_replay.py`.
 
 The chronicle reads `reverie_question` as the `reverie_question` experience (orion-durable-runs
 `app/temporal_self_sources.py`); nothing else is published on the bus.

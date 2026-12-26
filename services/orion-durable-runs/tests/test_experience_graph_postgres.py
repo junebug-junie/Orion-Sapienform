@@ -29,9 +29,10 @@ ALTER TABLE reverie_question ADD COLUMN IF NOT EXISTS outcome_at timestamptz;
 CREATE TABLE episode_memory_referent (memory_id uuid, referent_key text, role text, node_id text);
 CREATE TABLE episode_memory_evidence (memory_id uuid, source_kind text, source_id text, quote text, verified boolean);
 CREATE TABLE curiosity_focus_request (focus_id uuid, refs jsonb, offered_run_id text);
-CREATE TABLE orion_want_event (event_id text, want_id text, status text, at timestamptz, turn_corr text);
 CREATE TABLE dream_day (day date, memory_ids text[], created_at timestamptz);
 """
+SQL_DB = REPO_ROOT / "services/orion-sql-db"
+WANT_COLS = "(event_id, want_id, action, words, because, status, at, turn_corr)"
 
 
 async def run_sql(pool, *stmts):
@@ -55,7 +56,7 @@ async def seed(pool):
 
     ago = lambda **k: NOW - timedelta(**k)  # noqa: E731
     async with pool.connection() as conn:
-        for s in fdb.statements(EXTRA):
+        for s in fdb.statements(EXTRA + (SQL_DB / "manual_migration_orion_want_v1.sql").read_text()):
             await conn.execute(s)
     # The turn itself is in the chat log at once; the diary row comes minutes later.
     await run_sql(pool, ("INSERT INTO chat_history_log (id, source, prompt, created_at) VALUES"
@@ -81,7 +82,8 @@ async def seed(pool):
         ("INSERT INTO reverie_question (question_id, thread_id, thread_key, seed_kind, seed_refs, question, created_at, outcome,"
          " outcome_at) VALUES ('q1', 't', 't', 's', %s, 'why?', %s, %s::jsonb, %s)",
          ([f"episode_memory:{M[1]}"], ago(hours=6), json.dumps({"run_id": "run1"}), ago(hours=4))),
-        ("INSERT INTO orion_want_event VALUES ('w1', 'want', 'active', %s, 'c-now')", (ago(minutes=3),)),
+        (f"INSERT INTO orion_want_event {WANT_COLS} VALUES ('w1', 'want', 'spoke', 'a warm kitchen', 'b', 'active', %s, 'c-now')",
+         (ago(minutes=3),)),
         ("INSERT INTO dream_day VALUES ('2026-12-14', %s, %s)", ([M[1]], ago(hours=9))),
         "INSERT INTO experience_shown (shown_id, reader_organ, event_ids, since, shown_at) VALUES ('s', 'prime', '{}', now(), now())")
     for uid, organ, ref in (("u0", "projects", "correlation:z"), ("u1", "prime", "prime_thought:t1"), ("u2", "prime", "prime_thought:unknown"),
@@ -115,7 +117,8 @@ def test_every_writer_links_by_exact_id_once_and_marks_what_came_before_it():
         assert got[(mem, "cites", "chat_turn:c-now")]["observed_at"] == NOW - timedelta(minutes=4)
         # Again: nothing twice. A record stored after the switch is earned.
         later = datetime.now(timezone.utc) + timedelta(seconds=1)
-        await run_sql(pool, ("INSERT INTO orion_want_event VALUES ('w2', 'want2', 'active', %s, 'c-new')", (later,)))
+        await run_sql(pool, (f"INSERT INTO orion_want_event {WANT_COLS} VALUES ('w2', 'want2', 'spoke', 'w', 'b', 'active', %s, 'c-new')",
+                             (later,)))
         again = await G.write_links(pool, later + timedelta(seconds=1))
         assert sum(r["stored"] for r in again.values()) == 1
         assert (await edges(pool))[("orion_want:w2", "cites", "chat_turn:c-new")]["origin"] == "earned"
@@ -180,6 +183,41 @@ def test_a_room_sighting_is_linked_to_the_visit_it_was_seen_in(caplog):
     with_db(go)
 
 
+def test_a_held_want_is_one_node_joined_to_its_anchors_and_holds_the_context(caplog):
+    """Before the migration the writer is skipped and said once; after it, the want is held by its first event's node."""
+    import temporal_self_fixture_db as fdb
+
+    async def go(pool):
+        await seed(pool)
+        G._skips_told.clear()
+        for _ in range(2):
+            assert (await G.write_links(pool, NOW))["want"] == {"read": 0, "stored": 0, "refused": 0, "skipped": 1}
+        assert caplog.text.count("experience_links_skipped writer=want") == 1
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE orion_project (project_id text)")
+            for s in fdb.statements((SQL_DB / "manual_migration_orion_want_life_v1.sql").read_text()):
+                await conn.execute(s)
+        for eid, action, m, about in (("w1b", "changed", 2, []), ("w1c", "held", 1, ["service:oven", "person:unknown"])):
+            await run_sql(pool, (
+                "INSERT INTO orion_want_event (event_id, want_id, action, words, because, status, at, turn_corr, about)"
+                " VALUES (%s, 'want', %s, 'a warm kitchen', 'b', 'active', %s, '', %s)", (eid, action, NOW - timedelta(minutes=m), about)))
+        assert (await G.write_links(pool, NOW))["want"] == {"read": 4, "stored": 4, "refused": 0}
+        got = {k for k, r in (await edges(pool)).items() if r["written_by"] == "want"}
+        assert got == {("orion_want:w1b", "about", "orion_want:w1"), ("orion_want:w1c", "about", "orion_want:w1"),
+                       ("orion_want:w1", "about", f"referent:{OVEN}"), ("orion_want:w1", "about", "person:unknown")}
+        async with pool.connection() as conn:
+            held = [h.ref for h in await G.load_held(conn, NOW, []) if h.why == "want"]
+            before = [h.ref for h in await G.load_held(conn, NOW - timedelta(seconds=90), []) if h.why == "want"]
+        assert (held, before) == (["orion_want:w1"], [])  # by its node, and only since Orion held it
+        async with pool.connection() as conn:
+            await conn.execute("DELETE FROM chat_history_log")  # no running turn: only the held want is left to spread from
+            await conn.execute("INSERT INTO rhythm_clock_measure (clock_id, window_end, rate_period_sec) VALUES"
+                               " ('orion-hub.chat_turn', %s, 4858)", (NOW - timedelta(days=2),))
+        ctx = await loop_for(pool).at(NOW, 50)
+        assert f"referent:{OVEN}" in {t.ref for t in ctx.things if t.context > 0}
+    with_db(go)
+
+
 def test_one_broken_source_never_stops_the_others():
     async def go(pool):
         await seed(pool)
@@ -215,7 +253,7 @@ def test_a_pass_stores_links_and_a_context_and_any_past_moment_can_be_rebuilt():
         async with pool.connection() as conn:
             [snap] = await (await conn.execute("SELECT * FROM working_context_snapshot")).fetchall()
         assert [(h["why"], h["ref"]) for h in snap["held"]] == [
-            ("turn", "chat_turn:c-now"), ("concern", f"memory_episode:{M[1]}"), ("want", "orion_want:w1")]
+            ("turn", "chat_turn:c-now"), ("concern", f"memory_episode:{M[1]}")]  # an active want nobody holds is not held
         ctx = await loop.at(None, 50)
         warm = {t.ref: t for t in ctx.things if t.context > 0}
         assert f"referent:{OVEN}" in warm and warm[f"referent:{OVEN}"].fed_by and not ctx.steers

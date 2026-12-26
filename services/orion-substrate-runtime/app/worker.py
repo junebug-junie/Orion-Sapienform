@@ -33,7 +33,7 @@ from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
-from orion.vision.stream_ids import safe_camera_name
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID, CAR_VIEW_STREAM_IDS, safe_camera_name
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
 from orion.substrate.biometrics_loop.constants import (
@@ -419,7 +419,8 @@ _DEFAULT_PERCEPTION_WALKWAY_STREAM_IDS = "walkway"
 # Ring doorbell (2026-10-17): sharing the walkway node let a doorbell burst
 # overwrite the walkway's score/warm-up count and keep a dead walkway from
 # reading stale; the room node is worse. Its own node needs the metric gate.
-_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = "doorbell"
+# The body car's view (2026-12-25) is the other one: it changes because Orion drives.
+_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = f"doorbell,{BODY_CAR_STREAM_ID}"
 
 
 def _parse_stream_ids(raw: Any, default: str) -> frozenset[str]:
@@ -1014,6 +1015,13 @@ class BiometricsSubstrateWorker:
             out["attention_contest"] = contest.status()
         if self._settings.enable_dynamics_tick:
             out["dynamics"] = dynamics.status()
+        # Both loops can run on time and still produce nothing: a failed graph read
+        # is not progress. Say so, or the card sends the reader to look for hung ticks.
+        receipt = getattr(self._substrate_graph_store, "last_scan_receipt", None)
+        if receipt is not None and not receipt.complete:
+            for loop in out.values():
+                loop["graph_read_error"] = str(getattr(receipt, "reason", None) or "no reason given")[:300]
+                loop["graph_last_good_read_at"] = getattr(receipt, "last_successful_refresh_at", None)
         return out
 
     async def _health_loop(self) -> None:
@@ -2088,10 +2096,11 @@ class BiometricsSubstrateWorker:
         return status
 
     def _street_camera_stream_ids(self) -> frozenset[str]:
-        return self._perception_walkway_stream_ids() | _parse_stream_ids(
+        # The log-only list is the doorbell plus the body car. A car frame says nothing about the street.
+        return (self._perception_walkway_stream_ids() | _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
-        )
+        )) - {BODY_CAR_STREAM_ID}
 
     async def _street_events_listener_loop(self) -> None:
         await run_subscription(
@@ -2703,7 +2712,9 @@ class BiometricsSubstrateWorker:
             retention_days=self._settings.perception_baseline_retention_days,
         )
         now = datetime.now(timezone.utc)
-        if stream_id in _parse_stream_ids(
+        # The car's view is left out even when a live .env still holds the older list. Its retina sends a plain
+        # camera_id (hermes-c920), so the stream name is read beside the name picked above.
+        if inputs.get("stream_id") in CAR_VIEW_STREAM_IDS or stream_id in CAR_VIEW_STREAM_IDS or stream_id in _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
         ):
@@ -4753,11 +4764,13 @@ class BiometricsSubstrateWorker:
         self._pending_attention_schema = to_attention_schema(self_model)
         logger.info(
             "substrate_attention_self_model_tick_completed attention_reason=%s "
-            "confidence=%s prediction_error_confidence=%s predicted_shift=%s",
+            "confidence=%s prediction_error_confidence=%s predicted_shift=%s graph_read_ok=%s",
             self_model.attention_reason,
             self_model.confidence,
             self_model.prediction_error_confidence,
             self_model.predicted_shift,
+            # The row cannot say it came from an old graph copy (issue #5128).
+            getattr(getattr(state, "scan_receipt", None), "complete", None),
         )
 
     def _system_one_appraisal_tick(self, *, broadcast: Any) -> None:

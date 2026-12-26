@@ -99,6 +99,9 @@ _REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FRO
 # 10-minute wait. Only a fuller copy replaces a shorter one, so "(1 not saved)" is taken back and nothing is lost.
 _REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sitting'"
             " AND (EXCLUDED.payload_json->>'not_saved')::int < (temporal_self_event.payload_json->>'not_saved')::int))")
+# The third kind: Juniper took back a name correction. Only that way round: a stored withdrawal never turns into a correction again.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'name_correction'"
+            " AND EXCLUDED.payload_json->>'withdrawn_at' IS NOT NULL AND temporal_self_event.payload_json->>'withdrawn_at' IS NULL))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
@@ -122,7 +125,7 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
-  related_refs = CASE WHEN temporal_self_event.source_kind = 'choice_sitting' AND {_W} THEN EXCLUDED.related_refs
+  related_refs = CASE WHEN temporal_self_event.source_kind IN ('choice_sitting', 'name_correction') AND {_W} THEN EXCLUDED.related_refs
     ELSE temporal_self_event.related_refs END,
   payload_json = CASE WHEN {_W} THEN {_P}
     WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
@@ -135,7 +138,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# Two exceptions. choice_sitting: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Three exceptions. choice_sitting and name_correction: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:

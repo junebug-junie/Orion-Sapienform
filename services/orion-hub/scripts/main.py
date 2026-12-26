@@ -57,6 +57,8 @@ from scripts.runtime_activity_routes import RuntimeActivityFeeds, router as runt
 from scripts.prime_agenda_routes import router as prime_agenda_router
 from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
+from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
+from scripts.body_roam_routes import router as body_roam_router
 from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
@@ -828,6 +830,7 @@ async def startup_event():
                 dream_hypotheses_per_run=settings.HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN,
                 orion_day_corrections_enabled=settings.HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED,
                 focus_enabled=settings.HUB_CURIOSITY_FOCUS_ENABLED,
+                ask_juniper_enabled=settings.HUB_CURIOSITY_ASK_JUNIPER_ENABLED,
                 kickoff_via_cortex=settings.HUB_CURIOSITY_KICKOFF_VIA_CORTEX,
                 durable_admission_enabled=settings.HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED,
                 chat_durable_enabled=settings.HUB_CHAT_DURABLE_ENABLED,
@@ -1425,6 +1428,13 @@ async def startup_event():
                 await physical_body_presence.start(bus)
             except Exception as exc:
                 logger.warning("physical_body_presence_start_failed error=%s", exc)
+
+            # Embodiment panel: newest roam status, planner decisions and the car's answers
+            # to her buttons (GET /api/embodiment/overview). Fail-open.
+            try:
+                await roam_panel_cache.start(bus)
+            except Exception as exc:
+                logger.warning("embodiment_panel_cache_start_failed error=%s", exc)
 
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
@@ -2473,6 +2483,10 @@ async def shutdown_event() -> None:
     except Exception:
         pass
     try:
+        await roam_panel_cache.stop()
+    except Exception:
+        pass
+    try:
         await gpu_pool_feed.stop()
     except Exception:
         pass
@@ -2590,6 +2604,7 @@ app.include_router(hub_surface_page_router)
 app.include_router(runtime_activity_router)
 app.include_router(gpu_pool_router)
 app.include_router(rest_mode_router)
+app.include_router(embodiment_panel_router)
 app.include_router(camera_switch_router)
 app.include_router(prime_presence_router)
 app.include_router(prime_agenda_router)
@@ -2600,6 +2615,7 @@ app.include_router(host_reach_router)
 app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
 app.include_router(body_move_router)
+app.include_router(body_roam_router)
 app.include_router(paint_router)
 app.include_router(physical_body_router)
 app.include_router(personality_router)

@@ -30,6 +30,7 @@ from orion.substrate.whole_body_structure import (
     select_channels,
     tod_residuals,
 )
+from orion.vision.stream_ids import CAR_VIEW_STREAM_IDS
 
 def bus_channel_group(channel: str) -> str:
     """Body when orion-biometrics computes the channel from body sensors, else mind."""
@@ -61,8 +62,10 @@ SQL_TURNS = (
 )
 SQL_CURIOSITY = "SELECT completed_at FROM curiosity_run_outcomes WHERE completed_at >= %s"
 SQL_CHAT_USER = "SELECT timestamp FROM chat_message WHERE role = 'user' AND timestamp >= %s"
+# "world" channels are what happens around Orion. The body car's own view is left out: it changes because Orion drives.
 SQL_VISION = (
-    "SELECT created_at, stream_id, event_type FROM vision_events WHERE created_at >= %s"
+    "SELECT created_at, stream_id, event_type FROM vision_events WHERE created_at >= %s "
+    f"AND (stream_id IS NULL OR stream_id NOT IN ({', '.join(repr(s) for s in CAR_VIEW_STREAM_IDS)}))"
 )
 SQL_HUB_BEATS = "SELECT minute, beats FROM hub_attention_minute WHERE minute >= %s"
 SQL_COOLING = (

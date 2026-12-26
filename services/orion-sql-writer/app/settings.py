@@ -16,6 +16,9 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     # state with change_kind -> embodied_body_event, then a stored ack to the Pi.
     "physical_body.outcome.v1": "EmbodiedActionSQL",
     "physical_body.state.v1": "EmbodiedBodyEventSQL",
+    # Free roam (app/body_roam_persist.py): a stored stretch of driving (acked to the Pi), and a planner decision.
+    "physical_body.roam_segment.v1": "EmbodiedRoamSegmentSQL",
+    "body_roam.decision.v1": "BodyRoamDecisionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -97,6 +100,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "orion.project_choice.v1": "OrionProjectChoiceSQL",
     # Orion's wants (issue #4693): dig want, insert-only orion_want_event.
     "orion.want.v1": "OrionWantEventSQL",
+    # Orion's word on one touch of a want they hold (life of a want, 2026-12-24): insert-only orion_want_touch_mark.
+    "orion.want.touch_mark.v1": "OrionWantTouchMarkSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -307,6 +312,8 @@ class Settings(BaseSettings):
             "orion:town:sim:prediction:scored",
             "orion:physical_body:outcome",
             "orion:physical_body:state",
+            "orion:physical_body:roam:segment",
+            "orion:body_roam:decision",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )
@@ -1230,11 +1237,19 @@ class Settings(BaseSettings):
                 channels.append(project_channel)
         # Same guarantee, same reason (body car Phase 4: physical_body.* are code-default routes;
         # without the channels the Pi outbox never gets a stored ack and republishes forever).
-        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
+        # Free roam (2026-12-25): the same guarantee for roam segments (the Pi waits for the ack) and decisions.
+        for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state",
+                             "orion:physical_body:roam:segment", "orion:body_roam:decision"):
             if body_channel not in channels:
                 channels.append(body_channel)
+        # Living memory: a stale .env still stores what a reply used and what Orion holds.
+        for living_memory_channel in ("orion:memory:use_reading", "orion:dig:memory_hold"):
+            if living_memory_channel not in channels:
+                channels.append(living_memory_channel)
         if "orion:dig:want" not in channels:
             channels.append("orion:dig:want")
+        if "orion:dig:want:touch" not in channels:
+            channels.append("orion:dig:want:touch")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

@@ -417,6 +417,34 @@ def test_an_open_attention_win_is_always_in_the_list_with_20_other_wants_open():
     assert all(w.family != "attention.win" for w in menu.wants)
 
 
+def test_every_open_offer_of_a_held_want_is_one_line_after_the_ordinary_list_and_takes_no_place():
+    """One line for each, not one for all: an offer lives 24 h, so an ignored one would hide the other wants for a day."""
+    others = [_row(f"o{i}", f"world_pulse_read_seed:s{i}", net=2.0 + i) for i in range(20)]
+    win = _row("w", "attention_win:1", net=0.9, family="attention.win", latest=NOW + timedelta(hours=1))
+    mine = [_row(f"t{i}", f"want:want_{i:012x}:wantoffer_{i:012x}", net=99.0, family="want.touched", latest=NOW + timedelta(hours=9)) for i in (1, 2)]
+    menu = menu_from_rows([*others, win, *mine], labels={}, gone=set(), families=FAMS, now=NOW, limit=8)
+    assert [w.want_id for w in menu.wants[8:]] == ["w", "t1", "t2"] and menu.funded_open == 23
+    assert menu.wants[:9] == menu_from_rows([*others, win], labels={}, gone=set(), families=FAMS, now=NOW, limit=8).wants
+
+
+def test_the_real_market_funds_an_offer_of_a_held_want_without_a_lane():
+    from orion.physiology.appetite import no_slot_cost
+    from orion.wants import offers as wo
+
+    history = [{"family": wo.FAMILY, "intensity": wo.SALIENCE, "graded": False}] * 40  # every earlier offer had the same number
+    pool = _Pool({EVENT_HISTORY_SQL: history, "grammar_acts": _acts(), "act_downstream_use": [], "outcome = 'funded'": []})
+
+    async def publish(d):
+        pass
+
+    m = Market(families=FAMS, families_error=None, pool_getter=lambda: pool, redis_getter=lambda: _Redis(), publish=publish)
+    want = WantV1(want_id="w", family=wo.FAMILY, producer=wo.PRODUCER, verb="infer", tier=2, opened_at=NOW,
+                  event_ref="want:want_000000000001:wantoffer_000000000001", salience=wo.SALIENCE, cost=no_slot_cost(),
+                  window={"latest": NOW + wo.OFFER_LIFE})
+    d = asyncio.run(m.bid(want, NOW))
+    assert (d.outcome, d.reason, d.value_basis, d.lane) == ("funded", "net_positive", "event_salience", None)
+
+
 def test_the_real_market_funds_the_weakest_attention_win_after_many_stronger_ones():
     """Salience 0.9 after 40 offers at 0.99: ranked against them it would score 0 and be refused."""
     from orion.attention.win_offers import FAMILY

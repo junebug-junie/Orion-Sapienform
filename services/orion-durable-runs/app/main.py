@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
 from orion.core.bus.async_service import OrionBusAsync
@@ -67,6 +67,8 @@ dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_
 _dream_day_task: asyncio.Task | None = None
 integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
 _integration_clock_task: asyncio.Task | None = None
+living_memory: Any = None
+_living_memory_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
@@ -98,6 +100,8 @@ cooling_act: Any = None     # app.cooling_act.CoolingAct while ORION_COOLING_ACT
 _cooling_act_task: asyncio.Task | None = None
 attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while ATTENTION_WIN_OFFERS_ENABLED
 _attention_wins_task: asyncio.Task | None = None
+want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orion holds, and their offers to Prime
+_want_life_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -881,8 +885,10 @@ async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
+    global living_memory, _living_memory_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
+    global want_life, _want_life_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -1047,6 +1053,13 @@ async def lifespan(app: FastAPI):
                         test_id=test_id, expects=expects, is_open=is_open, tick_sec=_settings.attention_win_offers_tick_sec,
                         pool_getter=lambda: _checkpointer_cm, market_getter=lambda: market)
                     _attention_wins_task = asyncio.create_task(attention_wins.run(_stop))
+        if _checkpointer_cm is None:
+            logger.warning("want_life_not_started reason=no_db")
+        else:
+            from app.want_life import WantLifeLoop
+
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled)
+            _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1114,6 +1127,13 @@ async def lifespan(app: FastAPI):
                     ask=lambda payload: runner._cortex_orch_rpc(payload, timeout_sec=60.0, label="integration_measure",
                                                                 reply_name="integration-measure"))
                 _integration_clock_task = asyncio.create_task(integration_clock.run_forever(_stop))
+            if _settings.living_memory_readings_enabled:
+                # Living memory, build 1: which memories did each finished chat reply use.
+                from app.living_memory_loop import LivingMemoryReader, publisher
+
+                living_memory = LivingMemoryReader(pool=admission.pool, ask=runner.verb_payload, publish=publisher(runner._publish),
+                                                   lookback_days=_settings.living_memory_lookback_days)
+                _living_memory_task = asyncio.create_task(living_memory.run_forever(_stop), name="living-memory")
             if _settings.understanding_shadow_enabled:
                 from app.understanding_shadow import UnderstandingShadow, hub_notifier
 
@@ -1308,6 +1328,8 @@ async def lifespan(app: FastAPI):
             _dream_day_task.cancel()
         if _integration_clock_task is not None:
             _integration_clock_task.cancel()
+        if _living_memory_task is not None:
+            _living_memory_task.cancel()
         if understanding is not None:
             await understanding.close()
             understanding = None
@@ -1335,6 +1357,9 @@ async def lifespan(app: FastAPI):
             _cooling_act_task.cancel()
         if _attention_wins_task is not None:
             _attention_wins_task.cancel()
+        if _want_life_task is not None:
+            _want_life_task.cancel()
+            await asyncio.gather(_want_life_task, return_exceptions=True)
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1415,6 +1440,8 @@ async def health() -> dict[str, Any]:
         "cooling_act": cooling_act.health() if cooling_act is not None else None,
         # Blind: wins seen today and errors by type only (app/attention_win_offers.py).
         "attention_wins": attention_wins.health() if attention_wins is not None else None,
+        # The life of a want: held wants, touches and offers, in counts only (app/want_life.py).
+        "want_life": want_life.health() if want_life is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -1425,6 +1452,7 @@ async def health() -> dict[str, Any]:
         "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
         # Understanding Step 1a (shadow): are its loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
+        "living_memory": living_memory.health() if living_memory is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
         "experience_graph": experience_graph.health() if experience_graph is not None else None,
         "act_links_sync": act_links_sync.health() if act_links_sync is not None else None,
@@ -2282,6 +2310,34 @@ async def prime_thought_attention(body: dict) -> dict[str, bool]:
                                  "scripts/sql/2026-12-16_grant_orion_durable_runs_prime_thought_attention.sql") from exc
 
 
+def _looks_are_on() -> None:
+    if not _settings.prime_look_enabled:
+        raise HTTPException(404, "PRIME_LOOK_ENABLED is false in orion-durable-runs")
+
+
+@app.post("/prime/look-answer", dependencies=[Depends(_looks_are_on)])
+async def prime_look_answer(body: dict) -> dict:
+    """What a camera answered when Prime asked it a question (``CameraAnswerV1``), kept as one experience of the camera organ: one row of
+    ``temporal_self_event``, kind camera_answer. Idempotent: the first write wins. A look that failed is never sent here.
+    404 while PRIME_LOOK_ENABLED is false."""
+    from psycopg.errors import InsufficientPrivilege, UndefinedTable
+    from pydantic import ValidationError
+
+    from app.camera_answers import store_answer
+    from orion.schemas.prime_look import CameraAnswerV1
+
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    try:
+        answer = CameraAnswerV1.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False, include_input=False)) from exc
+    try:
+        return await store_answer(_checkpointer_cm, answer, _settings.orion_situation_timezone)
+    except (UndefinedTable, InsufficientPrivilege) as exc:
+        raise HTTPException(503, "temporal_self_event could not be written") from exc
+
+
 @app.post("/temporal-self/now/use")
 async def temporal_self_now_use(body: dict):
     """Close a read at its run's end, with its cites (``ExperienceCitesV1``; ``cites`` may be empty). Each cite is
@@ -2435,6 +2491,23 @@ async def act_by_id(act_id: str):
     if row is None:
         raise HTTPException(404, f"act {act_id} is not on the act ledger")
     return {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in _blind_replica_act(dict(row)).items()}
+
+
+@app.get("/wants/{want_id}/story")
+async def want_story(want_id: str, limit: int = 6000):
+    """What happened to one of Orion's wants, oldest first, folded from its rows (orion/wants/story.py), or 404. Read-only and never
+    written by a model. ``unread`` names a table that could not be read, so a missing part is not taken for "nothing happened"."""
+    from app.want_life import read_story
+    from orion.schemas.orion_want import WANT_ID_RE
+
+    if not WANT_ID_RE.fullmatch(want_id):
+        raise HTTPException(422, "a want id looks like want_ + 12 hex characters")
+    if _checkpointer_cm is None:
+        raise HTTPException(503, "no database pool yet (service starting or durable runs disabled)")
+    story = await read_story(_checkpointer_cm, want_id, limit=max(200, min(int(limit), 40_000)))
+    if story is None:
+        raise HTTPException(404, f"no want {want_id}")
+    return story
 
 
 @app.get("/temporal-self/threads")

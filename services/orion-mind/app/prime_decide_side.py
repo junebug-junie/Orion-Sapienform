@@ -164,7 +164,7 @@ class DecideSide:
     def _decide_frame(self, now: datetime, no_take_on: set[str]) -> dict[str, str]:
         rule = self._decide_rule()
         self._decide_asked = frozenset(c.concern_id for c in decide.due(self.state, self.intentions, rule, now))
-        return decide.frame_lines(self.state, self.intentions, rule, now, no_take_on=no_take_on)
+        return decide.frame_lines(self.state, self.intentions, rule, now, no_take_on=no_take_on, tells_juniper=self._gate_on())
 
     def _woke_only_to_decide(self) -> bool:
         """Such a thought does not count on the daily limit of 24: the rule asked for it, not a need."""

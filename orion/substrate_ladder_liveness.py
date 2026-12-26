@@ -92,6 +92,12 @@ CAMERA_INPUT_STREAMS_EXPECTED_ONLINE: tuple[str, ...] = ("cam0", "walkway")
 # read the same day: 8.1 / 10.2 / 8.0. 30 min is ~1.8x the worst gap seen and 2 cron ticks.
 ALARM_SIGNAL_MAX_AGE = timedelta(minutes=30)
 
+# Orion's attention broadcast: one row per contest that ran on a good graph copy. On 2026-12-24 the
+# rows stopped at 18:20Z because the graph load failed every time, and every rung here stayed green
+# (issue #5919). Live over the 7 days before that: worst gap 14.5 min, next 13.0 and 12.3.
+# 30 min is about twice the worst gap and 3 cron ticks.
+ATTENTION_BROADCAST_MAX_AGE = timedelta(minutes=30)
+
 RUNGS: tuple[Rung, ...] = (
     # Raw input lanes (the three grammar lanes the substrate consumes with a
     # dedicated partial index; see idx_grammar_events_*_consume).
@@ -136,6 +142,8 @@ RUNGS: tuple[Rung, ...] = (
     Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
     Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
     Rung("signal:substrate.room_arrival", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.room_arrival"),
+    # What Orion attends to. Not the "attention" rung below: that is the field-attention frame.
+    Rung("attention_broadcast", "substrate_attention_broadcast_log", "generated_at", ATTENTION_BROADCAST_MAX_AGE),
     # The ladder proper, bottom to top.
     Rung("field_state", "substrate_field_state", "generated_at", _TICK),
     Rung("attention", "substrate_attention_frames", "generated_at", _TICK),
@@ -237,16 +245,18 @@ WHERE t.presence_id IN ('cam0', 'carbon') AND t.to_state = 'present'
   AND (t.from_state IS NULL OR t.from_state IN ('absent', 'unknown'))
   AND t.occurred_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'"""),
     # A pass or a room visit with a face vector: app/vision_belief.py writes at least one row for each, even "unclear".
+    # adaface_norm is stored with the vector or not at all (app/vision_crop_persist.py; 0 of 5,370 differ in the week to 2026-12-25),
+    # and Orion may read it: with orion_scope.vision_visit_belief they can run this query themselves.
     ("beliefs", """
 WITH visit AS (
     SELECT s.story_id AS id, s.ended_at FROM vision_motion_story s
     WHERE s.kind = 'person' AND s.ended_at BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
-      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_embedding IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_norm IS NOT NULL)
     UNION ALL
     SELECT o.session_id, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
     WHERE coalesce(o.ended_at, o.last_seen_at) BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
       AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
-                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_embedding IS NOT NULL)
+                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_norm IS NOT NULL)
 ), judged AS (
     SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
 )
@@ -265,6 +275,14 @@ SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND 
                       THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
        max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
 )
+
+#: Between the migration and the first pass of the new writer the table is there and empty. That is a deploy, not lost visits,
+#: for six hours: a writer that never works must reach Juniper too. The watch's own stored runs say since when.
+BELIEFS_NEVER = "the writer has never written a row"
+BELIEFS_OWED_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM vision_visit_belief) OR EXISTS (
+    SELECT 1 FROM orion_ladder_watch_run r CROSS JOIN LATERAL unnest(r.could_not_check) AS u(said)
+    WHERE r.checked_at < now() - interval '6 hours' AND u.said LIKE '{VISIT_WRITER_KEY}:beliefs:%{BELIEFS_NEVER}%')"""
 
 
 @dataclass(frozen=True)
@@ -293,6 +311,70 @@ class VisitWriterResult:
             self.name, "visits with a readable face have no answer about who it was")
         newest = f" (newest {_as_utc(self.newest_missing).isoformat()})" if self.newest_missing else ""
         return f"{self.key}: {self.missing} of {self.seen} {what} in the last 20 h{newest}"
+
+
+# ---------------------------------------------------------------------------
+# 1b3. Sight: camera windows that no model read
+# ---------------------------------------------------------------------------
+
+SIGHT_UNREAD_KEY = "sight_unread"
+#: One row: the council's asks that bus_tract holds, how many were never served, when the newest of those was, all camera
+#: windows, all served scene reads. The last two are there because asks alone can hide an outage: the council asks one at a
+#: time, so with orch down a late ask starts a path with one organ in it, and bus_tract does not keep those. Served, not
+#: "called": the gateway also reports a call that the model server failed. The upper edge lets a path close.
+SIGHT_UNREAD_SQL = """
+WITH bounds AS (SELECT now() - interval '130 minutes' AS lo, now() - interval '10 minutes' AS hi),
+ask AS (
+    SELECT b.segment_started_at AS asked_at, EXISTS (
+        SELECT 1 FROM llm_call_usage u WHERE u.correlation_id = b.correlation_id AND u.outcome = 'served'
+          AND (u.route = 'metacog_perception' OR u.verb = 'vision_council_interpret')) AS served
+    FROM bus_tract b, bounds
+    WHERE b.segment_started_at BETWEEN lo AND hi AND b.steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
+)
+SELECT count(*), count(*) FILTER (WHERE NOT served), max(asked_at) FILTER (WHERE NOT served),
+       (SELECT count(*) FROM vision_scene_inventory, bounds WHERE observed_at BETWEEN lo AND hi),
+       (SELECT count(*) FROM llm_call_usage, bounds WHERE recorded_at BETWEEN lo AND hi AND outcome = 'served'
+          AND (route = 'metacog_perception' OR verb = 'vision_council_interpret'))
+FROM ask"""
+#: Over the 14 days to 2026-12-26 no such span had fewer than 22 served reads or 1,554 windows. The share, replayed every
+#: 10 minutes on the asks before the cortex hop, was red on 2026-12-12 only (0.85); the worst other day was 2026-12-25 (0.47).
+SIGHT_UNREAD_MIN_WINDOWS = 200
+SIGHT_UNREAD_MIN_ASKS = 10
+SIGHT_UNREAD_RED_SHARE = 0.5
+SIGHT_UNREAD_GREEN_SHARE = 0.25
+
+
+@dataclass(frozen=True)
+class SightUnreadResult:
+    """Red: the cameras send and not one scene read was served, or at least half the known asks were not. Green needs enough
+    asks and under a quarter unread. Between them it is neither, so a card is not sent again each time the share crosses a line."""
+
+    asked: int
+    unread: int
+    newest_unread: Optional[datetime] = None
+    windows: int = 0
+    served: int = 0
+
+    @property
+    def share(self) -> float:
+        return self.unread / self.asked if self.asked else 0.0
+
+    @property
+    def nothing_served(self) -> bool:
+        return self.windows >= SIGHT_UNREAD_MIN_WINDOWS and self.served == 0
+
+    @property
+    def red(self) -> bool:
+        return self.nothing_served or (self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE)
+
+    @property
+    def green(self) -> bool:
+        return not self.red and self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
+
+    def summary(self) -> str:
+        newest = f" (newest {_as_utc(self.newest_unread).isoformat()})" if self.newest_unread else ""
+        return (f"{SIGHT_UNREAD_KEY}: {self.served} scene reads served for {self.windows} camera windows in the last 2 h; "
+                f"{self.unread} of {self.asked} known asks from vision-council got none{newest}")
 
 
 # ---------------------------------------------------------------------------
@@ -700,6 +782,12 @@ class LadderReport:
     organ_acts: Optional[OrganActsResult] = None
     # Camera visits with no row behind them. A check that could not run is absent.
     visit_writers: list[VisitWriterResult] = field(default_factory=list)
+    # Camera windows no model read. None = the check did not run this tick.
+    sight_unread: Optional[SightUnreadResult] = None
+
+    @property
+    def red_sight_unread(self) -> bool:
+        return self.sight_unread is not None and self.sight_unread.red
 
     @property
     def red_visit_writers(self) -> list[VisitWriterResult]:
@@ -745,6 +833,8 @@ class LadderReport:
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
         keys += [v.key for v in self.red_visit_writers]
+        if self.red_sight_unread:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(set(keys))
 
     def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
@@ -785,6 +875,8 @@ class LadderReport:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
         keys += [v.key for v in self.visit_writers if v.green]
+        if self.sight_unread is not None and self.sight_unread.green:
+            keys.append(SIGHT_UNREAD_KEY)
         return sorted(keys)
 
     def severity(self) -> str:
@@ -827,6 +919,10 @@ class LadderReport:
             lines += [f"- {v.summary()}" for v in self.red_visit_writers]
             lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
                          "the orion-vision-host status (adaface_shadow).")
+        if self.red_sight_unread:
+            lines.append("Orion's cameras send windows, and the scene reads fail:")
+            lines.append(f"- {self.sight_unread.summary()}")
+            lines.append("Is orion-vision-council running? Read its log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -876,6 +972,14 @@ class LadderReport:
                  "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
                 for v in self.visit_writers
             ],
+            "sight_unread": None if self.sight_unread is None else {
+                "red": self.sight_unread.red,
+                "asked": self.sight_unread.asked,
+                "unread": self.sight_unread.unread,
+                "windows": self.sight_unread.windows,
+                "served": self.sight_unread.served,
+                "newest_unread": self.sight_unread.newest_unread.isoformat() if self.sight_unread.newest_unread else None,
+            },
             "detection_rates": [
                 {
                     "rung": d.name,

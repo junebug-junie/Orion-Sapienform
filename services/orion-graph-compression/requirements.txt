@@ -7,7 +7,7 @@ requests==2.32.*
 networkx>=3.2.0
 leidenalg>=0.10.2
 igraph>=0.11.4
-sqlalchemy>=2.0.0
+sqlalchemy==2.0.*
 psycopg2-binary>=2.9.9
 pyyaml>=6.0.1
 redis[hiredis]==5.2.1

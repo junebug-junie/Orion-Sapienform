@@ -102,8 +102,9 @@ class ThoughtSettings(BaseSettings):
     reverie_focus_max_per_day: int = Field(3, ge=0, alias="ORION_REVERIE_FOCUS_MAX_PER_DAY")
     # Centered-cosine ranks a far memory is taken from, "from:to" inclusive (Patch 0: 5:25).
     reverie_far_memory_band: str = Field("5:25", alias="ORION_REVERIE_FAR_MEMORY_BAND")
-    # A seed ref used by a reverie in the last N days is spent; two questions on one thread_key inside
-    # this window share a thread_id.
+    # A seed ref used by a reverie in the last N days is spent, including a code-refused row.
+    # A lane refusal writes no row, so it does not spend the ref. Two questions on one thread_key
+    # inside this window share a thread_id.
     reverie_thread_lapse_days: float = Field(14.0, gt=0.0, alias="ORION_REVERIE_THREAD_LAPSE_DAYS")
     # Patch 3 (app/reverie_threads.py): a question turned away only because the focus slot was full waits
     # and is offered again when the slot is free (no model call); the dig's outcome is read back onto the
@@ -128,6 +129,9 @@ class ThoughtSettings(BaseSettings):
     # Default off: the thought image has no git and no sandbox bind until a follow-up compose patch.
     reverie_body_change_enabled: bool = Field(False, alias="ORION_REVERIE_BODY_CHANGE_ENABLED")
     reverie_contradiction_enabled: bool = Field(True, alias="ORION_REVERIE_CONTRADICTION_ENABLED")
+    # The dice canary (app/reverie_dice.py): one hand of three real moments a day, for 14 days from the first
+    # hand, then it stops by itself. false stops it sooner and changes nothing else.
+    reverie_dice_enabled: bool = Field(True, alias="ORION_REVERIE_DICE_ENABLED")
     # Mind design step 5: a reverie may also start from an open thread of Prime's agenda (Redis orion:prime:agenda). OFF:
     # the kind has no reader and is never picked. Needs SELECT on temporal_self_event (grant file of 2026-12-24).
     reverie_agenda_threads_enabled: bool = Field(False, alias="ORION_REVERIE_AGENDA_THREADS_ENABLED")

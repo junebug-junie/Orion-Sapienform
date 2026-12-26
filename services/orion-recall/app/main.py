@@ -183,6 +183,7 @@ def _start_lived_memory(pool, bus, stop: "asyncio.Event"):
                 link_top_k=settings.RECALL_LIVED_MEMORY_LINK_TOP_K,
                 time_window=settings.RECALL_LIVED_MEMORY_TIME_WINDOW_ENABLED,
                 timezone=settings.RECALL_LIVED_MEMORY_TIMEZONE,
+                marks_steer=settings.RECALL_LIVED_MEMORY_MARKS_STEER,
             ),
             rewriter=rewriter,
         )

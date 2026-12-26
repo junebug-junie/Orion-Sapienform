@@ -604,7 +604,7 @@ def _install(home: Path, *args: str) -> subprocess.CompletedProcess:
 def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     other = {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash rtk.sh"}]}
     mine = {"type": "command", "command": "bash mine.sh"}
-    original = {"model": "opus", "hooks": {"PreToolUse": [other], "SessionStart": []}}
+    original = {"model": "opus", "hooks": {"PreToolUse": [other], "Notification": []}}
     settings = tmp_path / "settings.json"
     settings.write_text(json.dumps(original))
     settings.chmod(0o600)
@@ -612,7 +612,7 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     for _ in range(2):
         assert _install(tmp_path).returncode == 0
     data = json.loads(settings.read_text())
-    assert data["model"] == "opus" and data["hooks"]["PreToolUse"][1:] == [other]
+    assert data["model"] == "opus" and data["hooks"]["PreToolUse"][2:] == [other]      # ours are the first two
     assert len(list(tmp_path.glob("settings.json.bak-*"))) == 1
     assert _install(tmp_path, "--check").returncode == 0 and _install(tmp_path, "--registered").returncode == 0
     (tmp_path / "hooks" / "deploy_permission_gate.py").write_text("an older version")      # old: still asks
@@ -634,7 +634,7 @@ def test_installer_keeps_other_settings_repeats_safely_and_reverses(tmp_path):
     settings.write_text(json.dumps(data))
     assert _install(tmp_path, "--remove").returncode == 0
     hooks = json.loads(settings.read_text())["hooks"]
-    assert set(hooks) == {"PreToolUse", "SessionStart"}
+    assert set(hooks) == {"PreToolUse", "Notification"}
     left = hooks["PreToolUse"]
     assert [g["hooks"] for g in left] == [[mine], other["hooks"]]
 

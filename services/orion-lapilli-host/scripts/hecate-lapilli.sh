@@ -15,6 +15,13 @@ if [[ " $* " == *' up '* ]]; then
       echo "Reserve agent-deep and stop $engine before starting Lapilli." >&2; exit 1
     fi
   done
+  # safe_docker_build.sh lets a key in .env win over the command line, so a leftover one would pick the model unseen.
+  leftover=$(grep -EnsH '^[[:space:]]*(export[[:space:]]+)?LAPILLI_(PROFILE|CONFIG)=' .env services/orion-lapilli-host/.env || true)
+  if [[ -n "$leftover" ]]; then
+    echo "$leftover" >&2
+    echo 'Remove that line: LAPILLI_PROFILE and LAPILLI_CONFIG are given on the command line only.' >&2; exit 1
+  fi
+  echo "Announcing: ${LAPILLI_PROFILE:-the test profile, which gets none of the work Orion does}"
   config="services/orion-lapilli-host/config/${LAPILLI_CONFIG:-hecate-2x.json}"
   [[ -f "$config" ]] || { echo "No such config: $config" >&2; exit 1; }
   pack=/mnt/models/lapilli/Tinfield-1-Q4_K_XL.basalt

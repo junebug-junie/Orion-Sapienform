@@ -180,7 +180,7 @@ def build_unresolved(
     window: VisionWindowPayload,
     interpretation: Optional[VisionSceneInterpretationV1],
     *,
-    council_model: str,
+    council_model: Optional[str],
     council_route: str,
     zones_by_stream: Optional[Dict[str, list]] | object = _FROM_CONFIG,
 ) -> Optional[VisionUnresolvedV1]:
@@ -188,6 +188,9 @@ def build_unresolved(
 
     ``interpretation`` is None when the council did not run (stable-scene gate
     or LLM failure); only the ``no_label`` trigger can fire then.
+
+    ``council_model`` is the model the gateway says answered, or None when no
+    reply named one; the text then cites the route alone.
 
     ``zones_by_stream`` defaults to ``config/vision_zones.yaml``; ``None``
     means the zones are unknown, which fails closed (every stream guarded).
@@ -219,7 +222,8 @@ def build_unresolved(
     if captions:
         tried.append(f"caption model said: {captions[0][:200]!r}")
     if interpretation is not None:
-        tried.append(f"scene interpretation by {council_model} (route {council_route})")
+        by = f" by {council_model}" if council_model else ""
+        tried.append(f"scene interpretation{by} (route {council_route})")
 
     evidence_refs = list(window.artifact_ids or [])
     if uncertainties:

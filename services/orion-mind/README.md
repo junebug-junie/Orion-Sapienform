@@ -413,6 +413,39 @@ for slack by design.
 | `PRIME_REGULATE_ENABLED` | `true` | offer the regulate move; off = not offered, answers using it refused (open signals still graded) |
 | `PRIME_FAMILIES_PATH` | `/repo/config/physiology/families.yaml` | where Prime reads the receptors (read-only repo mount) |
 
+### Prime asks a camera a question (2026-12-25, ships off)
+
+`PRIME_LOOK_ENABLED` (default `false`). One more kind of move, `look`: `{camera, question, why, expect, concern_id}`. Design:
+`docs/superpowers/specs/2026-12-25-prime-looks-design.md`. Rules: `orion/prime/look.py`. Loop side: `app/prime_look_side.py`.
+
+- **The way.** The look is saved in Redis (`orion:prime:looks`, kept 48 h), its act is opened, and one background task sends it through cortex
+  (`skills.perception.prime_look.v1`) to orion-vision-council, which shows the newest picture to the chat model. The thought does not wait.
+- **What comes back** calls the loop. The act is closed. A real answer, "can not tell" too, goes to orion-durable-runs
+  (`POST /prime/look-answer`) and becomes one experience of the camera organ (kind `camera_answer`). The next thought that reaches the model is
+  shown it first, under WHAT YOU ASKED A CAMERA, with the time of the picture and an id it can cite.
+- **Read once.** An answer counts as read when the thought that showed it came to its end. A thought cut short by Juniper's turn leaves it for the next.
+- **Kept once.** What was seen is in the experience, and for 48 h in the Redis record. The act's note names the experience, and the trace of the
+  cortex run leaves the words out. "Can not tell" closes its act without a grade (`void:`), so an honest answer never counts against the camera.
+- **What does not come back.** No answer in time is `unknown`. No fresh picture, an empty answer or a full GPU pool is a failure. Prime is told, no
+  experience is made, and nothing is asked again. After a restart an open look ends as `unknown`,
+  at the latest when its time ran out. An act the ledger closed by then is left alone.
+- **When the loop is called.** For an answer: when a thought can be shown it, so once it is stored, or once it failed to store twice. It is offered
+  to orion-durable-runs five times at most, over about two hours, with 4 s for each try.
+- **One story.** Nothing is said, stored or closed before the end of the look is saved in Redis.
+- **Names.** The model is told not to say who a person is. That is an instruction to the model and not a check: a name in its reply would be stored.
+- **Not asked at all:** a camera that can not be asked, a look without a question or a reason, a second look while one is under way, a look past
+  the daily limit, a GPU pool that sheds work like this or does not answer, and a record of looks that can not be read. Prime is told why.
+- **Off:** the prompt, the frame and the readings are the same to the byte, and nothing is sent, read or written (`orion/prime/tests/test_prime_look.py`).
+- **To turn it on:** it changes what Prime reads, so it needs Juniper's yes, and a new test id if a test in `config/attention_win_test.json` is open then. First deploy the
+  readers of the new kind (orion-thought, orion-hub, orion-prediction) and orion-cortex-exec. Then set `PRIME_LOOK_ENABLED=true` in orion-durable-runs,
+  then orion-vision-council, and orion-mind last. Turn it off in the other order.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `PRIME_LOOK_ENABLED` | `false` | the move is offered and carried out. orion-vision-council and orion-durable-runs have the same key |
+| `PRIME_LOOK_DAILY_LIMIT` | `6` | looks in any 24 h |
+| `PRIME_LOOK_TIMEOUT_SEC` | `90` | how long an answer may take, 30 to 120 |
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,
@@ -727,6 +760,15 @@ whatever id its concern has by then, waits before it can be taken on again: 24 h
 24 h. So one event gets at most two runs in any 24 h. A concern with no event goes by its words (a hash of them is saved, case and
 spacing aside); written in other words it is a new one. The refusal says which it was and when it can go again. The turn is told the
 command that opens where the concern came from, or that none does (`own_choice.how_to_open`). The concern's words and the why are quoted in the turn's prompt as notes, not instructions.
+
+**A want Orion holds** (`want:<want_id>:<offer_id>`, `orion/prime/wants.py`; design
+`docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`). orion-durable-runs offers it when a new record touches the want or its
+plan comes due (family `want.touched`). The offer wakes Prime at once, inside the 24 thoughts a day, and is quieted for each want
+apart. A newer offer waits while Prime still has an older one of the same want, for at most three quarters of its life. Prime can
+take it on, ask Juniper, wait, or let it go. A plan to wait is stored by a short take-on turn with `dig want wait`, because only a turn
+of Orion's writes a want. The take-on goes through `own_choice` and its act carries `goal_ref = want:<want_id>`. Its turn stores what it
+expects before it acts (`dig want try`). At the end it compares, answers met, changed, still open or no longer wanted, and marks the
+touches that have no mark yet. A dropped or undecided concern leaves the want held, and a finished run never marks it met.
 
 **A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs to cancel it, also when the order's
 answer was lost (the run may exist) and when the run could not be read 30 times in a row. Not when the run ended, when Hub

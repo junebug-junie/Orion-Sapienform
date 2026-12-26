@@ -192,6 +192,9 @@ class Settings(BaseSettings):
     temporal_self_retention_days: int = Field(2, ge=1, le=30, alias="TEMPORAL_SELF_RETENTION_DAYS")
     # Orion's local day for the thread bucket; same key and default as cortex-exec and Hub.
     orion_situation_timezone: str = Field("America/Denver", alias="ORION_SITUATION_TIMEZONE")
+    # Prime can look (POST /prime/look-answer, app/camera_answers.py): false = the route answers 404 and nothing is stored. The same key is in
+    # orion-vision-council and orion-mind (turned on last).
+    prime_look_enabled: bool = Field(False, alias="PRIME_LOOK_ENABLED")
     # Off: arousal reads `unknown` (reason "disabled"), which every future reader treats as
     # "arousal unavailable" -> its pre-arousal behaviour.
     regulation_arousal_enabled: bool = Field(True, alias="ORION_REGULATION_AROUSAL_ENABLED")
@@ -444,6 +447,14 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
+    # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
+    living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
+    living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
+    # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
+    # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
+    # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.
+    understanding_reads_self_enabled: bool = Field(False, alias="UNDERSTANDING_READS_SELF_ENABLED")
     # Mind design step 6 (orion/feeling/shift.py): when Orion has been at one arousal level for longer than is usual for them,
     # the stored event that opened it says so, and Understanding may cite it. Half of the runs are held back, to compare.
     # false: no spell is read and no evidence text changes.
@@ -474,6 +485,9 @@ class Settings(BaseSettings):
     # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
     attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
     attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
+    # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
+    # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
+    want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

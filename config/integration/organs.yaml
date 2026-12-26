@@ -125,7 +125,9 @@ organs:
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
     acts: [orion.look, orion.look_check, vision.ask, vision.room_arrival]
-    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch]
+    temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch, camera_answer, name_told, name_correction]
+    # camera_answer (2026-12-25): what one still picture showed when Prime asked. The act that asked is Prime's (actor prime, verb look); the
+    # seeing is this organ's. No magnitude: an answer has no size.
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:
@@ -192,15 +194,18 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
-    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run]
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run,
+           orion.memory_hold]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
-    channels: ["orion:signals:memory_consolidation"]
+    # Living memory build 1 (2026-12-25): a hold is Orion's choice (dig hold / letgo), filed as the act orion.memory_hold. A use
+    # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
+    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold"]
     # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
     # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
     # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a
@@ -352,11 +357,13 @@ organs:
   wants:
     owed_acts: "Orion says, changes or drops a want with dig want. Each is stored in orion_want_event and none is an act"
     # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
-    # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
+    # in their own words with `dig want` (spoke / changed / dropped; held / rested / waiting / met since the life of a want,
+    # docs/superpowers/specs/2026-12-24-life-of-a-want-design.md), from inside the turn that said it. Each act
     # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
     # NULL. Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see its wants.
     temporal_sources: [orion_want]
-    channels: ["orion:dig:want"]
+    # orion:dig:want:touch: Orion's mark on one touch of a held want (about it, or not). It corrects a record; it is no experience of its own.
+    channels: ["orion:dig:want", "orion:dig:want:touch"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   rhythm:
@@ -372,22 +379,30 @@ organs:
     reads_now: null
     exempt_read: "the daily pass counts clock rows, and the weekly integration measure counts rows per hour; neither chooses from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
-    acts: [orion-body-runtime]
+    # body.roam: one act per roam Orion started and one per stop Orion asked for (orion/grammar/body_roam_acts.py).
+    # orion-sql-writer opens and closes them when it stores the roam's segments.
+    acts: [orion-body-runtime, body.roam]
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
     # Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3): orion-sql-writer
     # stores embodied_action / embodied_body_event rows; orion-durable-runs adapts the consequential ones
     # (orion/temporal_self/sources.py embodied_action / embodied_body_event). Rollback: drop the two kinds here
     # (rows stay in their tables).
-    temporal_sources: [embodied_action, embodied_body_event]
-    # Both magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
+    # Free roam (docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md): orion-sql-writer
+    # stores embodied_roam_segment and body_roam_decision rows; orion-durable-runs makes one embodied_roam event per
+    # ended roam (orion/temporal_self/sources.py embodied_roam). Rollback: drop the kind here (rows stay).
+    temporal_sources: [embodied_action, embodied_body_event, embodied_roam]
+    # All magnitudes are hand-set and UNVERIFIED; inert until a kind has 20 past events. Revisit at Phase 6.
     salience_magnitude:
       embodied_action: action_outcome_magnitude
       embodied_body_event: body_event_magnitude
+      embodied_roam: roam_magnitude
     families: [embodiment.active]
     reads_now: null
-    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
-    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
+    exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. The roam planner (orion-body-roam) reads no now either: every few seconds it asks Kev to pick one of at most five directions from what the car's own camera shows, so it chooses from nothing another organ lived, and a cite would be fake. This exemption covers the Pi, the two verbs and the planner only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
+    channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request",
+               "orion:physical_body:roam:request", "orion:physical_body:roam:status", "orion:physical_body:roam:segment",
+               "orion:body_roam:decision", "orion:physical_body:operator_request", "orion:physical_body:operator_reply"]
   exploration:
     owed_acts: "goes and looks along stored links. Its families explore.step and explore.investigation close no act (config/physiology/families.yaml)"
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
@@ -450,12 +465,15 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
+  body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
   vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
   attention.win: "a nomination, not a new experience: the thing that won is already an experience of the organ it came from (a forecast miss, a camera scene, a page opened), and what Prime does with the offer is Prime's own recorded thought and act. The reader has no model and makes no choice from other organs' now. Design 2026-12-15 (attention winner steers), patch 3."
+  want.touched: "a nomination, not a new experience: a want Orion already said and holds (an orion_want experience of organ wants), brought back because of a record some other organ already made (a conversation, a visit, a reading), or because a plan of Orion's own came due. The loop has no model and matches exact ids only, so it chooses nothing and has nothing to cite. What Prime does with it is Prime's own recorded thought and act, and that act carries goal_ref want:<id>. Design 2026-12-24 (life of a want)."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

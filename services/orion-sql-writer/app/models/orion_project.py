@@ -37,6 +37,7 @@ class OrionProjectSQL(Base):
     idea_id = Column(Text, nullable=True)
     close_note = Column(Text, nullable=True)
     close_corr = Column(Text, nullable=True)
+    from_want_id = Column(Text, nullable=True)
 
     __table_args__ = (
         Index("idx_orion_project_status", "status"),
@@ -45,7 +46,7 @@ class OrionProjectSQL(Base):
 
 
 def _preserve_links(sess, out: dict) -> dict:
-    """An event that does not mention idea_id or the close note keeps what is already stored.
+    """An event that does not mention idea_id, its want or the close note keeps what is already stored.
 
     A new row has nothing to keep. An older publisher that omits the columns must not wipe them.
     """
@@ -53,11 +54,11 @@ def _preserve_links(sess, out: dict) -> dict:
     if not pid:
         return out
     row = sess.execute(text(
-        "SELECT idea_id, close_note, close_corr, last_step_corr FROM orion_project WHERE project_id = :pid"
+        "SELECT idea_id, close_note, close_corr, last_step_corr, from_want_id FROM orion_project WHERE project_id = :pid"
     ), {"pid": pid}).fetchone()
     if row is None:
         return out
-    for i, key in enumerate(("idea_id", "close_note", "close_corr", "last_step_corr")):
+    for i, key in enumerate(("idea_id", "close_note", "close_corr", "last_step_corr", "from_want_id")):
         if not out.get(key) and row[i]:
             out[key] = row[i]
     return out
@@ -120,4 +121,5 @@ def orion_project_row(project) -> dict:
         idea_id=as_json.get("idea_id") or None,
         close_note=as_json.get("close_note") or None,
         close_corr=as_json.get("close_corr") or None,
+        from_want_id=as_json.get("from_want_id") or None,
     )

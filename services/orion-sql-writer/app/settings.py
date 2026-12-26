@@ -100,6 +100,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "orion.project_choice.v1": "OrionProjectChoiceSQL",
     # Orion's wants (issue #4693): dig want, insert-only orion_want_event.
     "orion.want.v1": "OrionWantEventSQL",
+    # Orion's word on one touch of a want they hold (life of a want, 2026-12-24): insert-only orion_want_touch_mark.
+    "orion.want.touch_mark.v1": "OrionWantTouchMarkSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -1246,6 +1248,8 @@ class Settings(BaseSettings):
                 channels.append(living_memory_channel)
         if "orion:dig:want" not in channels:
             channels.append("orion:dig:want")
+        if "orion:dig:want:touch" not in channels:
+            channels.append("orion:dig:want:touch")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

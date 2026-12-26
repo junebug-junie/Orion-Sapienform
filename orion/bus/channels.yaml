@@ -4627,7 +4627,7 @@ channels:
     description: "Orion keeps one memory from fading, or lets it go again, in their own words (dig hold / dig letgo). sql-writer appends it to memory_hold_event (insert-only)."
 
   # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). dig want
-  # publishes one event per spoke / changed / dropped; sql-writer appends it to orion_want_event.
+  # publishes one event per spoke / changed / dropped / held / rested / waiting / trying / still_open / met; sql-writer appends it to orion_want_event.
   - name: "orion:dig:want"
     kind: "event"
     schema_id: "OrionWantEventV1"
@@ -4636,4 +4636,15 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-12-09"
-    description: "One act on one of Orion's wants, in Orion's words: spoke, changed, or dropped, with the turn it ran in. Insert-only mirror; dig wants and Hub read Postgres."
+    description: "One act on one of Orion's wants, in Orion's words: spoke, changed, dropped, held (with what it is about), rested, waiting (with what it waits for), trying (with what Orion expects), still_open or met, with the turn it ran in. Insert-only mirror; dig wants and Hub read Postgres."
+
+  # Life of a want (docs/superpowers/specs/2026-12-24-life-of-a-want-design.md): dig want about|not-about.
+  - name: "orion:dig:want:touch"
+    kind: "event"
+    schema_id: "OrionWantTouchMarkV1"
+    message_kind: "orion.want.touch_mark.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-24"
+    description: "Orion's own word on one touch of a want they hold: it is about this want, or it is not. With want_id and record_ref it links a record nothing had linked, and orion-durable-runs makes the touch row from it. sql-writer appends orion_want_touch_mark; the newest mark of a touch counts, and a touch marked not about it never brings the want to Prime."

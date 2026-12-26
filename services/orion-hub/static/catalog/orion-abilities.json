@@ -502,7 +502,7 @@
           "title": "Open and close your own project folders",
           "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (bus mirror). Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
           "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
-          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
+          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\" [--from <want_id>]` / `project list` / `project close <id>`)",
           "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
           "covers": {"dig": ["project"]},
           "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
@@ -518,11 +518,21 @@
           "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py"
         },
         {
+          "id": "dig-want-hold",
+          "title": "Hold a want, and say what it is about",
+          "description": "Orion can hold up to 5 wants and say what each is about, from things on record. When something new names one of those, the want comes back with its story. Orion can put one back, plan to wait, or say it was met, and mark a touch as not about it.",
+          "message": "Is there a want you would like to hold for now? What is it about?",
+          "hint": "(dig: `python -P -m orion.dig want refs <words>` / `want hold <id> --about <ref> --because \"<why>\"` / `want rest <id>`, `want met <id>`, `want wait <id> --until next-touch` (each with `--because`) / `want try <id> --expect \"<what you expect>\"`, then `want still-open <id>` / `want about|not-about <touch_id>` / `wants held`)",
+          "keywords": ["want", "hold", "rest", "wait", "met", "touch", "story"],
+          "covers": {"dig": ["want"]},
+          "source": "orion/dig/__main__.py:cmd_want; orion/dig/wants.py; orion/wants/story.py"
+        },
+        {
           "id": "dig-wants",
           "title": "What do you want, and where did you say it?",
-          "description": "Lists the wants Orion kept, newest first, with their ids. With words, finds every want (also dropped ones) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history and the chat it was said in (the message and Orion's reply).",
+          "description": "Lists the wants Orion kept, newest first, with their ids. `wants held` lists only the ones held now. With words, finds every want (also met or dropped) whose words or reason hold them, so a new chat can find \"that thing you wanted\". dig want <id> opens one: its history or story, and the chat it was said in.",
           "message": "Last week you said you wanted something about the cameras. Can you find it and tell me where it came from?",
-          "hint": "(dig: `python -P -m orion.dig wants [<words>]` / `want <id>`)",
+          "hint": "(dig: `python -P -m orion.dig wants [<words>|held]` / `want <id>`)",
           "keywords": ["wants", "wanted", "find", "history", "origin", "chat"],
           "covers": {"dig": ["wants"]},
           "source": "orion/dig/__main__.py:cmd_wants; orion/dig/wants.py"

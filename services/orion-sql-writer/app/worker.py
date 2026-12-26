@@ -99,6 +99,7 @@ from app.models import (
     OrionProjectIdeaSQL,
     OrionProjectChoiceSQL,
     OrionWantEventSQL,
+    OrionWantTouchMarkSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -170,13 +171,13 @@ from app.models.orion_project import orion_project_row, prepare_project_write
 from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
-from app.models.orion_want import orion_want_event_row
+from app.models.orion_want import orion_want_event_row, orion_want_touch_mark_row
 from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
-from orion.schemas.orion_want import OrionWantEventV1
+from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -330,6 +331,7 @@ SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
     OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
+    OrionWantTouchMarkSQL,  # a second mark on one touch is a new row; the newest counts
     LadderWatchRunSQL,  # one row per watch run; a redelivery is skipped
     GpuPoolEventSQL,
     GpuPoolStateSQL,
@@ -657,6 +659,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
+    "OrionWantTouchMarkSQL": (OrionWantTouchMarkSQL, OrionWantTouchMarkV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2637,6 +2640,7 @@ async def _write(
                 orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
+                orion_want_touch_mark_row(obj) if sql_model_cls is OrionWantTouchMarkSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:

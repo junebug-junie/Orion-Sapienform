@@ -185,7 +185,12 @@ from orion.schemas.orion_project_shelf import (
     OrionProjectIdeaV1,
 )
 from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryUseReadingV1
-from orion.schemas.orion_want import ORION_WANT_KIND, OrionWantEventV1
+from orion.schemas.orion_want import (
+    ORION_WANT_KIND,
+    ORION_WANT_TOUCH_MARK_KIND,
+    OrionWantEventV1,
+    OrionWantTouchMarkV1,
+)
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
 from orion.schemas.physiology_report import PHYSIOLOGY_REPORT_KIND, PhysiologyReportV1
@@ -1934,6 +1939,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Living memory, build 1: what a reply used from memory; what Orion holds.
     "MemoryUseReadingV1": MemoryUseReadingV1,
     "MemoryHoldV1": MemoryHoldV1,
+    # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
+    "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -2771,6 +2778,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
     "MemoryUseReadingV1": SchemaRegistration(model=MemoryUseReadingV1, kind=MEMORY_USE_KIND),
     "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
+    "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),

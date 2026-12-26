@@ -9,6 +9,10 @@ One loop beside the link writers (app/experience_graph.py). Each pass, for each 
 
 A link Orion drew by hand (a mark that names a want and a record) becomes a touch first, held or not (``store_links``).
 
+**One timer.** While a pursuit for a want is open or waiting (app/pursuit_store.py), the want makes no offer, its plan included: the pursuit
+has its own "what is next", and both could wake Orion for the same thing. Touches are still kept. Once the pursuit is paused, starved
+or ended, what touched the want and a plan that came due meanwhile are offered as usual.
+
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.
 
@@ -26,6 +30,7 @@ from psycopg.errors import InsufficientPrivilege, UndefinedColumn, UndefinedTabl
 from orion.physiology.appetite import no_slot_cost
 from orion.physiology.event_wants import event_want
 from orion.schemas.grammar import ActCostV2
+from orion.schemas.orion_pursuit import LIVE_STATES
 from orion.schemas.orion_want import UNKNOWN_PERSON_REF, WAIT_JUNIPER_CHAT
 from orion.schemas.physiology_want import WantV1
 from orion.temporal_self.now import HELD_FROM_READERS, SHADOW_NOW_EXCLUDED_KINDS, now_label
@@ -141,6 +146,8 @@ JOIN (SELECT DISTINCT ON (touch_id) touch_id, about_this FROM orion_want_touch_m
 TOUCHES_SQL = "SELECT * FROM orion_want_touch WHERE want_id = ANY(%(ids)s::text[])"
 MARKS_SQL = "SELECT m.* FROM orion_want_touch_mark m JOIN orion_want_touch t USING (touch_id) WHERE t.want_id = ANY(%(ids)s::text[])"
 OFFERS_SQL = "SELECT * FROM orion_want_offer WHERE want_id = ANY(%(ids)s::text[])"
+PURSUIT_TABLE_SQL = "SELECT to_regclass('orion_pursuit') IS NOT NULL AS y"
+LIVE_PURSUIT_SQL = "SELECT 1 AS y FROM orion_pursuit WHERE want_id = %(id)s AND state = ANY(%(live)s::text[]) LIMIT 1"
 TODAY_SQL = "SELECT count(*) AS n FROM orion_want_offer WHERE offered_at > %(since)s"
 IN_LEDGER_SQL = "SELECT want_id FROM want_ledger WHERE want_id = ANY(%(ids)s::text[]) AND outcome = 'funded'"
 INSERT_TOUCH_SQL = """
@@ -233,7 +240,8 @@ class WantLifeLoop:
         self.offers_enabled, self.interval_sec = bool(offers_enabled), interval_sec
         self.state = "starting"
         self.last: dict[str, Any] = {}
-        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0}
+        self.totals = {"passes": 0, "touches": 0, "offers": 0, "bids_not_funded": 0, "held_by_day_cap": 0, "bid_again": 0,
+                       "quiet_for_pursuit": 0}
         self.errors: dict[str, int] = {}
         self.judged: dict[str, bool] = {}  # camera visit -> somebody unknown stayed; a closed visit never changes
         self.refused_links: set[str] = set()
@@ -308,6 +316,9 @@ class WantLifeLoop:
 
     async def _offer(self, conn: Any, want_id: str, events: list[dict], now: datetime) -> Optional[bool]:
         """None: nothing to offer. True: the market funded it and it is stored. False: not funded, so it is bid again."""
+        if (await _rows(conn, PURSUIT_TABLE_SQL))[0]["y"] and await _rows(conn, LIVE_PURSUIT_SQL, id=want_id, live=list(LIVE_STATES)):
+            self.totals["quiet_for_pursuit"] += 1
+            return None
         rows = {k: await _rows(conn, sql, ids=[want_id]) for k, sql in (("touches", TOUCHES_SQL), ("marks", MARKS_SQL), ("offers", OFFERS_SQL))}
         # Funded and stored, but not in the ledger: the decision was lost on its way, so Prime's list never had it. The same want again,
         # with its first window.

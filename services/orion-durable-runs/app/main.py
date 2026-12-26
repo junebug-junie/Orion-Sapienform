@@ -2299,10 +2299,10 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_own_pursuit=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
                 len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
-                skipped.get("output_used", 0), skipped.get("sentinel", 0))
+                skipped.get("own_pursuit", 0), skipped.get("output_used", 0), skipped.get("sentinel", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(

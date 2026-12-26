@@ -25,7 +25,7 @@ def ev(kind, label="", verdict=None, **payload):
 def test_understanding_kind_partition():
     assert ALLOWED_KINDS | EXCLUDED_KINDS == set(get_args(TemporalSourceKind))
     assert not ALLOWED_KINDS & EXCLUDED_KINDS
-    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (38, 22)
+    assert (len(ALLOWED_KINDS), len(EXCLUDED_KINDS)) == (39, 22)
 
 
 @pytest.mark.parametrize("kind", sorted(ALLOWED_KINDS))

@@ -30,7 +30,7 @@ from orion.schemas.temporal_self import (
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
-from orion.prime.hunger import (HUNGER_COUNTS_SQL, HUNGER_HELD_OUTPUT_USED, HUNGER_OUTCOME, HUNGER_OWN_THOUGHT, HUNGER_USED_SQL,
+from orion.prime.hunger import (HUNGER_COUNTS_SQL, HUNGER_HELD_OUTPUT_USED, HUNGER_OUTCOME, HUNGER_OWN_PURSUIT, HUNGER_OWN_THOUGHT, HUNGER_USED_SQL,
                                 SENTINEL_COUNTS_SQL)
 from orion.temporal_self.now import stored_payload_surprise
 from orion.temporal_self.sentinel_guard import FINDING_KIND, refusal
@@ -553,6 +553,7 @@ LIMIT %(scan)s
 HUNGER_SKIPPED_SQL = f"""
 SELECT count(*) FILTER (WHERE NOT {HUNGER_OUTCOME}) AS not_surprisal,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND {HUNGER_OWN_THOUGHT}) AS own_thought,
+  count(*) FILTER (WHERE {HUNGER_OUTCOME} AND {HUNGER_OWN_PURSUIT}) AS own_pursuit,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND {HUNGER_HELD_OUTPUT_USED})
     AS output_used,
   count(*) FILTER (WHERE {HUNGER_OUTCOME} AND NOT {SENTINEL_COUNTS_SQL}) AS sentinel
@@ -740,7 +741,7 @@ class ExperienceStore:
                             outcome_kinds: Iterable[str], juniper_lo: datetime, sentinel_road: bool = False
                             ) -> tuple[list[dict], dict[str, int], list[dict], Optional[str]]:
         """(qualifying surprise rows by s, largest first, at most HUNGER_SCAN_LIMIT; skip counts
-        {not_surprisal, own_thought, output_used, sentinel}; Juniper's messages oldest first; the last message's chat_turn event id).
+        {not_surprisal, own_thought, own_pursuit, output_used, sentinel}; Juniper's messages oldest first; the last message's chat_turn event id).
         Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
@@ -751,6 +752,7 @@ class ExperienceStore:
                 surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
                 sk = await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone()
                 skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0),
+                           "own_pursuit": int(sk["own_pursuit"] or 0),
                            "output_used": int(sk["output_used"] or 0), "sentinel": int(sk["sentinel"] or 0)}
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None

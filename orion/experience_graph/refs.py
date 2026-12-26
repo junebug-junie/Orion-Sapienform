@@ -6,7 +6,7 @@ altering Prime's closed ``RefKind`` set (``arc``, ``act``) or breaking ``test_re
 Every node kind stored in ``experience_edge`` — every ``TemporalSourceKind`` experience row in
 ``temporal_self_event`` plus existing non-experience nodes (``act``, ``arc``, ``reading_concept``,
 ``referent``, ``concept``, ``prior``, ``person``, ``prime_concern``, ``memory_crystallization``,
-``body_state``) — parses and formats through one canonical ``kind:id`` contract and resolves
+``body_state``, ``pursuit``) — parses and formats through one canonical ``kind:id`` contract and resolves
 through one injectable ``RefResolverRegistry``.
 
 Storage honesty: every ``KindSpec`` with ``storage_kind == "postgres"`` declares a real Postgres
@@ -157,6 +157,14 @@ def _build_kind_specs() -> dict[str, KindSpec]:
             "person_id",
             False,
             "person record in the person model",
+            storage_kind="postgres",
+        ),
+        KindSpec(
+            "pursuit",
+            "orion_pursuit",
+            "pursuit_id",
+            False,
+            "something Orion took up on purpose; the lasting node its pursuit_moment experiences point at",
             storage_kind="postgres",
         ),
         KindSpec(

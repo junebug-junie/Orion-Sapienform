@@ -102,6 +102,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
 from orion.prime.wants import WANT_FAMILY, WANT_REF, plan_came_due, want_id_of
+from orion.schemas.orion_pursuit import PURSUIT_ACTOR
 from orion.schemas.temporal_self import sql_model_cite
 
 NeedName = Literal["horizon", "surprise", "connection", "learning"]
@@ -321,6 +322,14 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
             and (payload.get("dispatch_kind"), payload.get("target_id")) == PRIME_THOUGHT_ACT)
 
 
+# A choice in a pursuit (orion/pursuit/acts.py: open, pick up, what is next, stop) is never a surprise for Prime either. Orion's own work
+# would become a need, and the 2026-12-08 rule says it must not (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime,
+# "Not a wake"). An act row carries its actor as target_id (orion/grammar/act_ledger.py). The act stays in the diary; only hunger skips it.
+def is_own_pursuit_act(source_kind: Any, payload: Any) -> bool:
+    return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
+            and payload.get("target_id") == PURSUIT_ACTOR and str(payload.get("dispatch_kind") or "").startswith("act:"))
+
+
 # An act that bets output_used (act consequence bets Patch 1b) is held out of the surprise need until Patch 3. The
 # spec's rule: hunger must not read the output_used posterior until at least 3 organs cite act output and no one of
 # them holds more than 70% of the cites. Today every credited use comes from one site, the chat stance's day
@@ -363,13 +372,18 @@ HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# is_own_pursuit_act: a choice Orion made in a pursuit never wakes Prime.
+HUNGER_OWN_PURSUIT = ("(e.source_kind = 'action_outcome'"
+                      " AND coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                      f" AND coalesce(e.payload_json->>'target_id', '') = '{PURSUIT_ACTOR}')")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
 HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
                            " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
                            " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
                            " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
-HUNGER_COUNTS_SQL = f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}"
+HUNGER_COUNTS_SQL = (f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_OWN_PURSUIT} AND NOT {HUNGER_HELD_OUTPUT_USED}"
+                     f" AND {SENTINEL_COUNTS_SQL}")
 # Which use ends a surprise's pull (alias u). A cite that code expanded does not: a stance arc cite ('...|arc:<id>', #4097) and a
 # reverie seed cite ('...|seed:<ref>', #4090), #4186. A cite by any organ does, Understanding's too.
 HUNGER_USED_SQL = sql_model_cite("u.citing_ref")
@@ -749,7 +763,7 @@ __all__ = [
     "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
     "SURPRISAL_KIND",
     "PRIME_THOUGHT_ACT", "SURPRISE_BAR_FLOOR", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
-    "is_own_thought_act", "pick_surprises", "chance_words",
+    "is_own_pursuit_act", "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",
     "prune", "shown_needs", "surprise_drive", "thoughts_in_window", "track_troughs", "woke_prefix",

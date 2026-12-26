@@ -358,6 +358,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "embodied_body_event": lambda p: f"car {str(p.get('kind') or 'change').replace('_', ' ')}"
                                      + (f" -> {p['to_value']}" if p.get("to_value") else ""),
     # Free roam: used only when a stored row carries no label of its own. Says only how it ended.
+    # Used only when a stored moment has an empty label, which its adapter never makes.
+    "pursuit_moment": lambda p: f"pursuit {p.get('pursuit_id') or '(no id)'} {str(p.get('verdict') or 'moment').replace('_', ' ')}",
     "embodied_roam": lambda p: "car roam " + (f"ended: {str(p['ended_reason']).replace('_', ' ')}"
                                               if p.get("ended_reason") else "with no end recorded"),
     # Swing A: used only when a stored finding bet carries no label of its own.
@@ -393,7 +395,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
-                            "camera_answer", "understanding_version"}),
+                            "camera_answer", "understanding_version", "pursuit_moment"}),
     "play": frozenset({"name_told", "name_correction"}),
 }
 

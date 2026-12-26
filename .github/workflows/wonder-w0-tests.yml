@@ -1,0 +1,43 @@
+name: Wonder W0
+on:
+  pull_request:
+    paths: &paths
+      - 'orion/evals/was_that_me.py'
+      - 'orion/evals/tests/test_was_that_me.py'
+      - 'scripts/analysis/wonder_practice.py'
+      - 'scripts/analysis/replay_was_that_me.py'
+      - 'scripts/analysis/tests/test_wonder_practice.py'
+      - 'scripts/analysis/tests/test_replay_was_that_me.py'
+      - 'scripts/analysis/replay_self_predicts_choices.py'
+      - 'scripts/analysis/tests/test_replay_self_predicts_choices.py'
+      - 'config/wonder_test.json'
+      - '.github/workflows/wonder-w0-tests.yml'
+  push:
+    branches: [main]
+    paths: *paths
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: .github/workflows/wonder-w0-tests.yml
+      - run: pip install pytest pydantic==2.10.3 PyYAML numpy==2.2.6 pandas==2.3.3 scipy==1.18.1
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: .github/workflows/wonder-w0-tests.yml
+      - run: python -m pytest -q -p no:cacheprovider orion/evals/tests/test_was_that_me.py scripts/analysis/tests/test_wonder_practice.py scripts/analysis/tests/test_replay_was_that_me.py scripts/analysis/tests/test_replay_self_predicts_choices.py

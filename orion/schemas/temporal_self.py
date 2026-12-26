@@ -245,8 +245,7 @@ TemporalSourceKind = Literal[
     # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
     # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
     # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).
-    # Kept out of GET /temporal-self/now and Prime catch-up during Patch 1 shadow until Patch 2 (after
-    # issue #5625). No quadrant region words on any contract.
+    # Feeling Patch 2: in the now, catch-up, explorers, Understanding and Attention. No quadrant region words.
     "feeling_transition",
     # The weekly integration measure (issue #3296, patch 3; docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md):
     # one row of integration_measure per 27-day window, could_not_measure included. Experience only (no arc folds it), no
@@ -706,7 +705,7 @@ NOW_LABEL_MAX = 200
 # NOW_MAX_ITEMS items and count the cut in dropped_by_total_cap; Prime (raw dict, orion/prime/thought.py now_items) keeps
 # its first NOW_MAX_ITEMS too. A Prime image built before PR #5640 does not count that cut in its "N more" line.
 # Raising the served cap: readers deploy first, then NOW_DEFAULT_MAX_ITEMS and .env_example move together.
-NOW_DEFAULT_MAX_ITEMS = 24
+NOW_DEFAULT_MAX_ITEMS = 32
 NOW_MAX_ITEMS = 32
 NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3

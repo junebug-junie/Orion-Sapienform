@@ -72,7 +72,8 @@ def test_load_glossary_has_48_channels_matching_field_digester_channels_py():
     # + node:prediction.street_rhythm (walkway rhythm forecast surprise, PE retire Patch 4,
     #   2026-11-25): 59 -> 60.
     # + node:substrate.room_arrival (issue #4537 / PR #4627): 60 -> 61.
-    assert len(entries) == 61
+    # + node:substrate.feeling (Feeling Patch 2): 61 -> 62.
+    assert len(entries) == 62
     assert not any(e.node == "node:substrate.biometrics" for e in entries)
     assert not any(e.node == "node:substrate.execution" for e in entries)
     assert not any(e.node == "node:substrate.codebase" for e in entries)

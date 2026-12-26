@@ -262,7 +262,7 @@ def test_staleness_decay_still_applies_before_the_bar() -> None:
     "node_id",
     ["node:substrate.execution", "node:substrate.biometrics", "node:substrate.chat",  # retired
      "node:substrate.cabinet", "node:substrate.strain", "node:substrate.street",
-     "node:substrate.room_arrival"],     # alarms / fenced
+     "node:substrate.room_arrival", "node:substrate.feeling"],     # alarms / fenced
 )
 def test_retired_and_alarm_nodes_never_seed(node_id: str) -> None:
     assert _seeded(_node(node_id, 1.0)) == {}

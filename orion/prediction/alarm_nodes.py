@@ -11,7 +11,7 @@ from typing import Any
 
 ALARM_NODE_IDS: frozenset[str] = frozenset(
     {"node:substrate.cabinet", "node:substrate.strain", "node:substrate.street",
-     "node:substrate.room_arrival"}
+     "node:substrate.room_arrival", "node:substrate.feeling"}
 )
 
 

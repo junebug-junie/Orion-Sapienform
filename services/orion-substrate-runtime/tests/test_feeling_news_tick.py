@@ -1,0 +1,83 @@
+"""node:substrate.feeling: one 1.0 per new feeling_transition, then carried, then 0.0."""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, FEELING_NODE_ID
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+class _Redis:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def get(self, key):
+        assert key == FEELING_NEWS_REDIS_KEY
+        return self.payload
+
+
+def _worker(*, enabled=True, history_rows=500, event_times=(), news=None):
+    from app.worker import BiometricsSubstrateWorker
+
+    w = object.__new__(BiometricsSubstrateWorker)
+    w._settings = SimpleNamespace(
+        feeling_attention_enabled=enabled,
+        orion_bus_url="redis://unused",
+    )
+    w.writes, w.recorded = [], []
+    w._store = SimpleNamespace(
+        fetch_alarm_event_times=lambda node_id, since: list(event_times),
+        count_alarm_signal_history=lambda node_id, since: history_rows,
+    )
+    w._write_signal_node = lambda **kw: w.writes.append(kw)
+    w._write_signal_history = lambda rows: w.recorded.extend(rows) or True
+    w._feeling_redis = _Redis(json.dumps(news) if news is not None else None)
+    return w
+
+
+def _news(tid="feeling_tx:onset:1", at=None):
+    at = at or _now()
+    return {"transition_id": tid, "kind": "onset", "at": at.isoformat(), "valence": -0.5, "activation": 0.2}
+
+
+def test_flag_off_writes_nothing(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    w = _worker(enabled=False, news=_news())
+    w._feeling_attention_tick()
+    assert w.writes == [] and w.recorded == []
+
+
+def test_new_news_writes_one_then_holds_then_rests(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    w = _worker(news=_news())
+    w._feeling_attention_tick()
+    (write,) = w.writes
+    assert write["node_id"] == FEELING_NODE_ID and write["value"] == 1.0
+    assert w.recorded == [(FEELING_NODE_ID, w.recorded[0][1], 1.0)]
+    w._feeling_attention_tick()
+    assert len(w.writes) == 1
+    w._feeling_last_event_at = w._feeling_last_event_at - timedelta(seconds=301)
+    w._feeling_attention_tick()
+    assert w.writes[-1]["value"] == 0.0 and len(w.recorded) == 1
+
+
+def test_stale_news_does_not_fire_after_restart(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    old = _now() - timedelta(hours=3)
+    w = _worker(news=_news(at=old), event_times=())
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [0.0]
+    assert w.recorded == []
+
+
+def test_warming_history_does_not_spend_the_event(monkeypatch):
+    monkeypatch.setenv("SUBSTRATE_WRITE_PREDICTION_ERROR_NODES", "true")
+    w = _worker(history_rows=10, news=_news())
+    w._feeling_attention_tick()
+    assert [x["value"] for x in w.writes] == [0.0]
+    assert w.recorded == []

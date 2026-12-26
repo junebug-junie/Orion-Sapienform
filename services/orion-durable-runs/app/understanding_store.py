@@ -253,9 +253,11 @@ async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: d
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
                      now: datetime, expecting: bool = True, feeling: bool = False, reads_self: bool = False,
+                     feeling_transitions: bool = False,
                      situation: Optional[Situation] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
     ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
+    ``feeling_transitions``: FEELING_UNDERSTANDING_ENABLED. Half of the runs are held back.
     ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
     from the guesses. None: nothing is read and the prompt has no such line.
     ``reads_self``: the model is also shown Orion's own words about themself (step 9b)."""
@@ -274,7 +276,12 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         since = parent["created_at"] if parent else as_of - FIRST_WINDOW
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
-        rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
+        kinds = set(ALLOWED_KINDS)
+        from orion.feeling.attention import KIND as FEELING_TRANSITION_KIND, understanding_arm
+        show_feeling = bool(feeling_transitions) and understanding_arm(brief.trigger_ref) == "shown"
+        if not show_feeling:
+            kinds.discard(FEELING_TRANSITION_KIND)
+        rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(kinds)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
         felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None

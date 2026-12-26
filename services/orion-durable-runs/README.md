@@ -2802,12 +2802,12 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 - **Off:** the switch back to `false` and a restart. The rows stay.
 - No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
-## Feeling shadow node (Patch 1)
+## Feeling node (Patch 1 shadow, Patch 2 joins)
 
-Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
+Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md`. Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.
 
 - **Canonical live arousal:** reads Redis `orion:regulation:latest` exclusively through `orion/regulation/arousal_read.py` + `orion/regulation/arousal_view.py` (no duplicate age gate, no fallback to a DB `arousal_transition` row when stale/missing/failed). Evidence ref is `arousal_transition:<since>:<level>`.
 - **Freshness audit (Orion Round 3 Q3):** stamps `arousal_age_sec` (`None` when stale/missing/failed) and `arousal_read_failures_today` (local-day count) onto every `FeelingFrameV1` and every persisted `feeling_transition` row in `temporal_self_event`.
 - **Surfaces:** Redis `orion:feeling:latest` (TTL `FEELING_REDIS_TTL_SEC`, default 360 s), `GET /feeling/state` (read-only debug; no quadrant `region` field), `/health` `temporal_self.feeling`, and durable `feeling_transition` rows in `temporal_self_event` (readable by `orion_readonly` through `orion_scope.temporal_self_event` from day one).
-- **Shadow boundary (Patch 1 non-goals):** `feeling_transition` is excluded from `GET /temporal-self/now` (`SHADOW_NOW_EXCLUDED_KINDS`) and Prime catch-up (`EXCLUDED_KINDS`), and no live join touches Attention, Understanding, or Prime until Patch 2 (after attention winner test `2026-12-c` closes and issue #5625 settles the provisional constants).
-- **Rollback:** `FEELING_SHADOW_ENABLED=false` and restart. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.
+- **Patch 2 joins:** `feeling_transition` is in the now, Prime catch-up, and the explorers. `FEELING_ATTENTION_ENABLED` publishes Redis `orion:feeling:news` for `node:substrate.feeling`. `FEELING_UNDERSTANDING_ENABLED` lets Understanding cite the row; half of the runs are held back. Continuous valence never competes. Feeling itself still does not read the now.
+- **Rollback:** `FEELING_SHADOW_ENABLED=false` stops writes. `FEELING_ATTENTION_ENABLED=false` and `FEELING_UNDERSTANDING_ENABLED=false` sever those joins. Restart after a switch change. Budgeted news thresholds are configurable via `FEELING_NEWS_*` keys.

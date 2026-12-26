@@ -935,6 +935,7 @@ exemptions:
   SUBSTRATE_STREET_ATTENTION_TICK_INTERVAL_SEC: "street attention substrate tick, not a census mind clock"
   SUBSTRATE_ROOM_ATTENTION_TICK_INTERVAL_SEC: "room arrival attention substrate tick, not a census mind clock"
   SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC: "strain attention substrate tick, not a census mind clock"
+  FEELING_ATTENTION_TICK_INTERVAL_SEC: "feeling attention substrate tick, not a census mind clock"
   SUBSTRATE_PERCEPTION_PREDICTION_ERROR_TICK_INTERVAL_SEC: "perception error substrate tick, not the prediction clock"
   SUBSTRATE_EPISODIC_TICK_INTERVAL_SEC: "episodic tick, off unless enabled, not a census mind clock"
   AFFECT_AMBIENT_INTERVAL_SEC: "ambient affect capture, not a census mind clock"

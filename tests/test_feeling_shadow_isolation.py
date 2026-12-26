@@ -68,7 +68,11 @@ def test_feeling_shadow_exclusion_surfaces_stay_in_lockstep():
         f"feeling_transition shadow mismatch: SHADOW_NOW_EXCLUDED_KINDS={in_shadow}, "
         f"explorer SKIP_KINDS={in_explorer}"
     )
-    assert has_exempt_read == in_shadow, (
-        f"feeling_transition shadow mismatch: SHADOW_NOW_EXCLUDED_KINDS={in_shadow}, "
-        f"organs.yaml feeling.exempt_read={has_exempt_read} (remove exempt_read in Patch 2)"
-    )
+    # Feeling stays a reflex after Patch 2: exempt_read remains, with a reason that is no longer "shadow".
+    if in_shadow:
+        assert has_exempt_read, "Patch 1 shadow keeps feeling.exempt_read"
+    else:
+        reason = str(feeling_organ.get("exempt_read") or "")
+        assert "reflex" in reason.lower(), (
+            "Patch 2 keeps feeling.exempt_read as a reflex organ; update the reason so it no longer says shadow"
+        )

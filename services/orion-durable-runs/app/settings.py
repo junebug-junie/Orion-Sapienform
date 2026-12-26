@@ -738,6 +738,10 @@ class Settings(BaseSettings):
     # rows in temporal_self_event. Live joins to Attention/Understanding/Prime remain OFF until Patch 2.
     # false -> node skipped, GET /feeling/state answers 503, no Redis cache writes, no transition rows.
     feeling_shadow_enabled: bool = Field(True, alias="FEELING_SHADOW_ENABLED")
+    # Feeling Patch 2: publish budgeted feeling news for Attention, and let Understanding cite feeling_transition.
+    # Rollback: false + restart. Ship on.
+    feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
+    feeling_understanding_enabled: bool = Field(True, alias="FEELING_UNDERSTANDING_ENABLED")
     feeling_redis_ttl_sec: int = Field(360, gt=0, alias="FEELING_REDIS_TTL_SEC")
     feeling_news_min_gap_sec: float = Field(1800.0, ge=0.0, alias="FEELING_NEWS_MIN_GAP_SEC")
     feeling_news_max_per_day: int = Field(8, ge=1, le=48, alias="FEELING_NEWS_MAX_PER_DAY")

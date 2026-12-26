@@ -618,7 +618,19 @@ def _build_feeling() -> dict:
         )
 
     async def record_feeling_transition(tx) -> bool:
-        return await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        ok = await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        if ok and s.feeling_attention_enabled and rpc_bus is not None:
+            from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, news_from_transition
+            import json as _json
+            payload = news_from_transition(tx.model_dump(mode="json") if hasattr(tx, "model_dump") else tx)
+            try:
+                await asyncio.wait_for(
+                    rpc_bus.redis.setex(FEELING_NEWS_REDIS_KEY, 360, _json.dumps(payload)),
+                    timeout=2.0,
+                )
+            except Exception:  # noqa: BLE001 -- the stored row stands; Attention misses this pulse
+                logger.warning("feeling_news_redis_write_failed", exc_info=True)
+        return ok
 
     async def load_feeling_seed(now):
         return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
@@ -1914,7 +1926,7 @@ async def feeling_state():
         "ok": known,
         "known": known,
         "status": frame.readout.status,
-        "shadow": True,
+        "shadow": not (_settings.feeling_attention_enabled or _settings.feeling_understanding_enabled),
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),

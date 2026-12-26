@@ -7,7 +7,7 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
   in the 30 days before it that were strictly smaller, by the kind's declared magnitude
   (``MAGNITUDE_RULES``; the rule itself is ``orion.physiology.event_wants.source_salience``). Under 20
   past events, or a kind with no magnitude: salience is None, never 0. Use never feeds salience.
-* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 24; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
+* ``build_now`` picks at most ``max_items`` items (default NOW_DEFAULT_MAX_ITEMS, the served cap, 32 since Feeling Patch 2; never past NOW_MAX_ITEMS, 32 since #5637, so every organ can keep a seat even with 3 pins) and records the cap it used in ``max_items``, at most 2 per organ, never the reader's own organ. Fair ranking (#3783):
   every organ gets a seat before any gets a second; inside an organ every kind's best row comes before any kind's
   second; then salience (an unscored row stands at 0.5, its expected place in its own history, never 0), fewer rows
   of the kind in the window, newest. Rows about what the reader holds (``held`` refs, exact id match) come first.
@@ -378,11 +378,10 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 }
 
 
-# Patch 1 shadow-only kinds excluded from GET /temporal-self/now until Patch 2 (after
-# issue #5625 settles provisional Feeling constants). Imported by
-# services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
-# orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+# Kinds kept out of GET /temporal-self/now. Feeling Patch 2 emptied this set: feeling_transition
+# now takes a seat. Imported by services/orion-durable-runs/app/main.py and checked in lockstep
+# with catchup, explorer SKIP_KINDS, and organs.yaml by tests/test_feeling_shadow_isolation.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset()
 
 # Kinds one reader is not shown yet; every other reader of the now sees them.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt showed curiosity's now, and it must see

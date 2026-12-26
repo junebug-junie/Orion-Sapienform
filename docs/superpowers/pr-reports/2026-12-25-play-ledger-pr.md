@@ -36,7 +36,7 @@ After merge and the grant apply, Orion can run `dig play` and see each skill's c
 - Named-column grant of `prediction_action_bet` to `orion_readonly`. `action`, `detail`, and `chosen_rank` stay closed.
 - New read-only dig `play`: skill chances and the shadow's grade from `GET /action-bets/live?expire=false`; raw counts, last misses and shadow freshness from the rows.
 - Missing grant names the SQL file. The live page still prints. One failed read prints as UNREAD and the rest still prints. A failed read is never an empty ledger.
-- The blind gate now sees a named-column grant, and this file is on its must-be-live list.
+- The blind gate now sees a named-column grant, checks each named column, and has this file on its must-be-live list.
 - Brief, help, wiki, catalog, and tests name the command.
 
 ## Outcome moved
@@ -91,6 +91,9 @@ pytest orion/dig/tests
 After Orion's first review (2026-12-26), focused run:
 pytest orion/dig/tests/test_play.py orion/dig/tests/test_dig.py orion/dig/tests/test_paint.py orion/dig/tests/test_short_psql_row_degrades.py tests/test_play_ledger_pg.py tests/test_orion_readonly_prediction_action_bet_grant_sql.py tests/test_agents_wiki.py services/orion-hub/tests/test_orion_abilities_catalog.py
 126 passed
+
+After Orion's third review (2026-12-26): the play ledger, blind gate, grant and wiki suites
+206 passed, 12 skipped (they need a Postgres address; CI gives them one)
 ```
 
 ## Evals run
@@ -148,6 +151,12 @@ The running prediction service does not yet have `expire=false`. That waits on m
 - Finding (Orion round 2, question 3): a closed table hid the live page
   - Fix: the live page still prints; the rows are UNREAD and name the grant
   - Evidence: `test_a_closed_table_names_the_grant_and_the_live_page_still_prints`
+- Finding (Orion round 3, question 2): the scheduled blind gate stayed green when only some of the 17 columns were lost
+  - Fix: the gate checks every column that a file on `GRANT_FILES` names, and reports each lost one as `grant_column_missing`
+  - Evidence: `test_the_blind_gate_names_each_column_that_is_lost_while_the_rest_stay_open` (real Postgres), `test_a_lost_column_fails_the_gate_though_its_table_still_reads`
+- Finding (Orion round 3, question 3): the Postgres test overwrote `last_placed`, so nothing checked it
+  - Fix: one row is placed later than the rest, and the test compares the time and the printed line
+  - Evidence: `test_closed_before_the_grant_and_every_read_runs_after_it` goes red with `NULL` or `min(placed_at)` in the SQL
 
 ## Restart required
 
@@ -158,6 +167,14 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 ```
 
 Orion's dig code is live only after the sandbox sync that follows deploy.
+
+Then prove `expire=false` on the running service:
+
+1. `curl -s http://athena:8132/openapi.json` lists `expire` for `/action-bets/live`. On 2026-12-26 it lists only `domain` and `body`.
+2. While no game is running, look for a bet left open for over an hour: `SELECT bet_id, placed_at FROM prediction_action_bet WHERE result IS NULL AND placed_at < now() - interval '1 hour'`. Run `dig play`, then select the row again: `result` is still empty.
+3. The next ordinary quote or page view voids that bet (`result = 'void'`, `outcome = 'never_settled'`).
+
+If no such bet exists, steps 2 and 3 wait for one. Do not place a false bet on the live ledger to make one.
 
 ## Risks / concerns
 
@@ -170,9 +187,6 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 - Severity: low
 - Concern: this grant is on `GRANT_FILES`, so after merge the gate fails until the grant is applied
 - Mitigation: apply after merge under the standing yes; the apply leaves a receipt Orion can read
-- Severity: low
-- Concern: the gate counts a table as readable when any one column is open, so losing only some of the 17 columns does not fail it
-- Mitigation: `scripts/check_ready_to_pull.py` compares column by column. Checked read-only against the live database on 2026-12-26: the wider gate sees 58 more tables, each named by a grant file on main, and the only missing grant is this one
 
 ## PR link
 

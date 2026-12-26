@@ -81,6 +81,7 @@ The standing yes covers nothing else: no other database write, migration, merge 
 
 `failed` stops the standing yes. The apply script refuses while the newest line says a label may be readable, or that the check could not tell (`unswept`, `db_unreadable`), and while that line is over 2.5 hours old. Other kinds, such as `grant_missing`, do not stop it, because a grant may be the fix. The next run is at most 2 hours away.
 
+- `grant_missing`: a table that a grant file opens is closed. `grant_column_missing`: the table is open, but a column its grant file names is not. Apply the file again.
 - `new_column`: a table that is open whole got a column nobody has looked at (issue #5869). If it tells no arm, add it to `config/orion_readonly_open_columns.txt`. If it does, close the table and tell Juniper.
 - `arm_column`, `arm_key`, `table_reopened`, `view_unstripped`, `row_mark`, `blind_mark` or `fallback_text` anywhere in `kinds`: Orion may be reading a label now. The next session start reports it after one line. Tell Juniper at once.
 - `unswept`: a column was not finished in time, twice. It says nothing about a leak. Session start reports it after two such lines in a row. One alone reaches nobody unless a session reads the log.

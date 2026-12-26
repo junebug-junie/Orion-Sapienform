@@ -766,9 +766,8 @@ def test_concept_induction_synthesis_request_uses_payload_only_context(monkeypat
         captured["verb"] = client_request.verb
         captured["messages"] = list(client_request.context.messages or [])
         captured["recall_enabled"] = bool(client_request.recall.enabled)
-        captured["response_format"] = client_request.options.get("response_format")
-        captured["return_json"] = client_request.options.get("return_json")
-        captured["reasoning"] = client_request.options.get("reasoning")
+        captured["structured_output_method"] = client_request.options.get("structured_output_method")
+        captured["chat_template_kwargs"] = client_request.options.get("chat_template_kwargs")
         captured["grounding_payload"] = dict(client_request.context.metadata.get("concept_induction_journal_grounding") or {})
         return DummyVerbResult(
             payload={
@@ -803,9 +802,9 @@ def test_concept_induction_synthesis_request_uses_payload_only_context(monkeypat
     assert captured["verb"] == "concept_induction_journal_synthesize"
     assert captured["messages"] == []
     assert captured["recall_enabled"] is False
-    assert captured["response_format"] == {"type": "json_object"}
-    assert captured["return_json"] is True
-    assert captured["reasoning"] == {"effort": "none"}
+    # The two options cortex-exec forwards to the gateway for a verb like this one.
+    assert captured["structured_output_method"] == "json_object_only"
+    assert captured["chat_template_kwargs"] == {"enable_thinking": False}
     assert "profiles" in captured["grounding_payload"]
 
 

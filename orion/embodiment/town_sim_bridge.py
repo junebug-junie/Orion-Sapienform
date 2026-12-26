@@ -227,6 +227,8 @@ class TownSimBridge:
             context={
                 "user_message": json.dumps(brief),
                 "metadata": {"surface": "aitown", "simulation": True},
+                "structured_output_method": "json_object_only",
+                "chat_template_kwargs": {"enable_thinking": False},
             },
         )
         reply = f"{self.settings.cortex_result_prefix}:{uuid4()}"
@@ -343,6 +345,8 @@ class TownSimBridge:
                 "town_world_id": self.worker._world_id or "default",
                 "town_request_id": f"background:{self._game_day()}:{correlation}",
                 "metadata": {"surface": "aitown", "simulation": True},
+                "structured_output_method": "json_object_only",
+                "chat_template_kwargs": {"enable_thinking": False},
             },
         )
         reply = f"{self.settings.cortex_result_prefix}:{uuid4()}"

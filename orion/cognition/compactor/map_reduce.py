@@ -128,8 +128,8 @@ def build_digest_request_payload(
         "source": "orion-durable-runs:compactor.digest",
         "workflow_execution": True,
         "workflow_id": workflow_id,
-        "response_format": {"type": "json_object"},
-        "return_json": True,
+        # cortex-exec forwards this one to the gateway; response_format in options reaches it only for verbatim callers.
+        "structured_output_method": "json_object_only",
         # Thinking OFF via the switch cortex-exec actually forwards to the gateway -> llama.cpp.
         # The old ``"reasoning": {"effort": "none"}`` here had no consumer anywhere: live
         # 2026-09-30 corr 2af9b6ea spent 16000 tokens (48k chars of reasoning_content) and was

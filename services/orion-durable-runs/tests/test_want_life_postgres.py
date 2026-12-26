@@ -240,10 +240,10 @@ def test_diary_rows_touch_by_subject_and_a_repeated_status_is_one():
         await w.diary("faculty_status_changed:pump:2:fine", T + 2 * H, subject="faculty:pump", label="fine")
         await w.diary("faculty_status_changed:pump:2:fine:at:3", T + 14 * H, subject="faculty:pump", label="fine")
         await w.diary("faculty_status_changed:fan:2:fine", T + 2 * H, subject="faculty:fan", label="fine")
-        await w.diary("feeling_transition:1", T + 2 * H, subject="orion:feeling")  # Prime is not shown this kind
+        await w.diary("feeling_transition:1", T + 2 * H, subject="orion:feeling")  # Patch 2: Prime is shown this kind
         await w.tick(T + 20 * H)
         got = await w.touches()
-        assert set(got) == {"faculty_status_changed:pump:2:fine"}
+        assert set(got) == {"faculty_status_changed:pump:2:fine", "feeling_transition:1"}
         assert got["faculty_status_changed:pump:2:fine"]["touched_at"] == T + 2 * H
     run(go)
 
@@ -446,6 +446,30 @@ def test_an_offer_whose_decision_was_lost_is_bid_again_until_prime_can_see_it():
     run(go)
 
 
+@pytest.mark.parametrize("after", ["waiting", "paused"])
+def test_a_want_is_quiet_while_a_turn_holds_its_pursuit_and_speaks_again_after_that_turn(after):
+    """One timer (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Wants). What came meanwhile is kept, not lost. A pursuit that
+    only waits starts no turn yet, so it must not silence the plan of its want."""
+    async def go(w):
+        await w.held()
+        await w.held(WALL, at=T)
+        await w.want("waiting", T + H, wait_for="at:2026-12-20T15:00:00+00:00")
+        await w.files("manual_migration_orion_pursuit_v1.sql")
+        await w.sql("INSERT INTO orion_pursuit (pursuit_id, words, about, why, opened_turn_id, want_id, opening_act_id, state, next_kind, opened_at,"
+                    " state_at, active_turn_id) VALUES ('pursuit_aaaaaaaaaaaa', 'w', 'question', 'b', 't', %s, 'act_1', 'open', NULL, %s, %s, 't')", POND, T, T)
+        await w.talk("pond-talk", T + 2 * H)
+        for state, at in (("open", 4), ("waiting", 5)):
+            await w.sql("UPDATE orion_pursuit SET state = %s, next_kind = 'now'", state)
+            await w.tick(T + at * H)
+            assert [r["want_id"] for r in await w.sql("SELECT want_id FROM orion_want_offer")] == [WALL]     # the other want is not held back
+        assert "episode:pond-talk" in await w.touches() and w.loop.health()["since_boot"]["quiet_for_pursuit"] == 2
+        await w.sql("UPDATE orion_pursuit SET state = %s, active_turn_id = NULL", after)
+        await w.tick(T + 6 * H)
+        [offer] = await w.sql("SELECT * FROM orion_want_offer WHERE want_id = %s", POND)
+        assert offer["reason"] == "plan" and len(offer["touch_ids"]) == 1
+    run(go)
+
+
 def test_a_lost_offer_past_its_day_is_not_bid_again():
     async def go(w):
         await w.held()
@@ -457,16 +481,16 @@ def test_a_lost_offer_past_its_day_is_not_bid_again():
     run(go)
 
 
-def test_a_link_to_what_prime_is_not_shown_keeps_the_link_and_not_the_words():
+def test_a_link_to_a_feeling_transition_keeps_the_words_prime_is_shown():
     async def go(w):
         await w.held()
-        await w.diary("feeling_transition:1", T + H, label="secret words")
+        await w.diary("feeling_transition:1", T + H, label="feeling onset: valence=-0.40, activation=0.50")
         await w.mark("feeling_transition:1", T + H, link=True)
         await w.talk("pond-talk", T + 2 * H)
         await w.tick(T + 12 * H)
-        assert (await w.touches())["feeling_transition:1"]["label"] == "feeling_transition:1"
+        assert (await w.touches())["feeling_transition:1"]["label"].startswith("feeling ")
         [offer] = await w.sql("SELECT * FROM orion_want_offer")
-        assert len(offer["touch_ids"]) == 2 and "secret" not in offer["label"] and "secret" not in (await read_story(w.pool, POND))["text"]
+        assert len(offer["touch_ids"]) == 2
     run(go)
 
 

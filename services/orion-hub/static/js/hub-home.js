@@ -1,10 +1,10 @@
 (function (global) {
   // Hub home, tidier layout (2026-12-22). This file moves nothing and draws no Orion words of its own:
   // every count and teaser is read from what the older modules already wrote into the page
-  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, arcs.js, wants.js).
+  // (app.js, vision-asks.js, chores.js, people.js, memory-pages.js, projects.js, arcs.js, wants.js, pursuits.js).
   //   - top bar: three buttons with counts that open pop-ups (attention, notifications, schedules)
   //   - World Pulse ticker and reader, from the run app.js loaded (event orion:world-pulse)
-  //   - seven tiles over one swipeable deck, which can also open large
+  //   - eight tiles over one swipeable deck, which can also open large
   //   - chat card: "Orion is asking", the more menu, the turn settings line
   //   - Walkway stories / history as two tabs of one card
   const UNKNOWN = "–";
@@ -193,6 +193,7 @@
       projects: ["projectsStatus", "projectsList", "[data-project-id]"],
       arcs: ["arcsStatus", "arcsList", "[data-arc-id]"],
       wants: ["wantsStatus", "wantsList", "[data-want-id]"],
+      pursuits: ["pursuitsStatus", "pursuitsList", "[data-pursuit-id]"],
     };
     function rail() { const k = KINDS[body.getAttribute("data-deck")]; return k && k[1] && k[1] !== "memoryPagesTabs" ? $(k[1]) : null; }
     function pick(kind) {

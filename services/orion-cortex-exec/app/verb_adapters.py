@@ -1247,6 +1247,31 @@ class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.pursuit.v1")
+class PursuitVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Orion opens a pursuit, says what is next, or picks one up; Juniper stops one. All the logic is in orion/pursuit/verb.py: the origin check,
+    the one argument, one HTTP call to orion-durable-runs. ok is True only when the choice was stored."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.pursuit import verb as pursuit_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            pursuit_verb.forward, args=_skill_args(payload), origin=origin, runs_url=str(settings.commission_work_runs_url),
+            timeout_sec=float(settings.commission_work_timeout_sec))
+        # The reason and the words are Orion's or Juniper's: they stay in the result, not in this log line.
+        logger.info("pursuit_verb corr_id=%s status=%s pursuit=%s", ctx.meta.get("correlation_id"), result["status"],
+                    (result["answer"] or {}).get("pursuit_id"))
+        metadata = {"skill_name": result["skill_name"], "skill_result": result}
+        if result["status"] == pursuit_verb.STORED:
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status="unknown" if result["status"] == pursuit_verb.UNKNOWN else "refused", final_text=result["summary"],
+                               metadata=metadata, error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.integration.measure.v1")
 class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """Starts one integration.measure run in orion-durable-runs through cortex-orch's durable front door, and returns its id. No model call.

@@ -25,6 +25,7 @@ from scripts.mind_routes import router as mind_router
 from scripts.ask_routes import router as ask_router
 from scripts.consult_routes import router as consult_router
 from scripts.session_thread_routes import router as session_thread_router
+from scripts.review_keepup_routes import router as review_keepup_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
@@ -59,6 +60,7 @@ from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
 from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
 from scripts.body_roam_routes import router as body_roam_router
+from scripts.pursuit_routes import router as pursuit_router
 from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
@@ -1436,6 +1438,17 @@ async def startup_event():
             except Exception as exc:
                 logger.warning("embodiment_panel_cache_start_failed error=%s", exc)
 
+            # A pursuit whose turn ended with no choice of what is next is paused, and its trail is marked when the turn read
+            # outside content. Both need the turn's end, which only Hub sees (scripts/pursuit_turn_end.py).
+            try:
+                from orion.hub import live_turns as _live_turns
+                from scripts.pursuit_turn_end import TurnEndReporter as _TurnEndReporter
+
+                _pursuit_ends = _TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL)
+                _live_turns.on_ended(_pursuit_ends)
+                _pursuit_ends.settle_lost(datetime.now(timezone.utc))
+            except Exception:
+                logger.warning("pursuit_turn_end_not_wired", exc_info=True)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
             # off; wiring it here changes no behavior while off -- every entry
@@ -2519,6 +2532,7 @@ app.include_router(mind_router)
 app.include_router(ask_router)
 app.include_router(consult_router)
 app.include_router(session_thread_router)
+app.include_router(review_keepup_router)
 app.include_router(claude_tools_router)
 # Orion's Day: Prime's letter orders (GET letter status, POST letter-run). The only path that
 # submits an orion_day.letter run; gated by HUB_ORION_DAY_ENABLED inside the desk.
@@ -2616,6 +2630,7 @@ app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
 app.include_router(body_move_router)
 app.include_router(body_roam_router)
+app.include_router(pursuit_router)
 app.include_router(paint_router)
 app.include_router(physical_body_router)
 app.include_router(personality_router)

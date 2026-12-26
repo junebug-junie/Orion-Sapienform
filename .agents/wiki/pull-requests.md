@@ -36,7 +36,7 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
 - When the last deploy left services behind and nothing newer is merged, a new `git pull` starts nothing. The check then prints the `rebuild_services_from_git_diff.sh --services` command that does, with Juniper's yes, and the job is not over until they run.
 - What still blocks main is named with the time since when, to every session that starts. Read grants for Orion that were merged before the last deploy and are still not live are counted there too; they stop no service.
 - The check never runs the pull request's code. A pull request that changes the deploy's own scripts is judged by main's version of them, and the answer says so.
-- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
+- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them. Hub's More chat tools menu can turn that off and back on.
 
 Before final handoff:
 

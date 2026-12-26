@@ -44,8 +44,8 @@ from orion.substrate.attention.top_down import GoalContext
 _ACTIVE_STATES = {"proposed", "active", "planned", "executing"}
 
 # Act consequence bets Patch 2 (#3953, spec docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md):
-# SHADOW, defined once in orion/attention/field_attention/goal_verdict.py (the grader records it on each verdict).
-# Off: GoalContext.priority = priority * (1 - failure_discount). A code constant, not an env key, so shadow and live
+# defined once in orion/attention/field_attention/goal_verdict.py (the grader records it on each verdict).
+# False: GoalContext.priority = priority * (1 - failure_discount). A code constant, not an env key, so shadow and live
 # can never be mixed by a stale .env (same rule as STREET_RHYTHM_SHADOW).
 from orion.attention.field_attention.goal_verdict import GOAL_FAILURE_DISCOUNT_SHADOW  # noqa: E402
 

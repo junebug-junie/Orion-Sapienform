@@ -272,8 +272,9 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
                                    {"spec": "docs/superpowers/specs/b.md", "status": "open", "session_running": True,
                                     "prs": [], "sessions": [], "done": [], "left": [], "shared_with": []}],
                           "no_spec": {"prs": [], "sessions": []}, "unmatched_sessions": [], "cuts": []}},
+        pursuits={"live": rows(2, pursuit_id="q{i}", words="[Pursuit]", state="open"), "resting": rows(1, pursuit_id="r{i}", words="[Pursuit]", state="paused"), "ended": [], "turns_start_by_themselves": False},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "arcs": "2", "wants": "119"}
+    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "arcs": "2", "wants": "119", "pursuits": "2"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want

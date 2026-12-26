@@ -22,12 +22,13 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 SHA = "ab" * 32
 
 
-def test_the_brief_ends_with_the_paint_sentence_at_the_measured_length():
+def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert PAINT_SENTENCE in DIG_BRIEF_LINE
     assert len(PAINT_SENTENCE) == 136
-    assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
-    assert len(DIG_BRIEF_LINE) == 1558
-    assert MAX_BRIEF_CHARS == 1558
+    assert "Your play ledger: `orion.dig play`." in DIG_BRIEF_LINE
+    assert DIG_BRIEF_LINE.endswith("Work in play, specs with their PRs and sessions: `orion.dig arcs`.")
+    assert len(DIG_BRIEF_LINE) == 1639  # measured 2026-12-26: 1491 + pursue (45) + play (36) + arcs (67)
+    assert MAX_BRIEF_CHARS == 1639
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

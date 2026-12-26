@@ -10,7 +10,7 @@ This belongs to the mind design, "Join 5: Self at the center" (`docs/superpowers
 
 - PR #3998 made Orion review every pull request, with up to 3 rounds of questions. This keeps that path and changes what the first review asks.
 - PR #4446 designed body-change awareness, so a review can say what a diff does to Orion's body. This asks a further question: what the change means to them as a person.
-- PR #5329 landed the mind design. This build marks that design's first-review row as built, not live.
+- PR #5329 landed the mind design. This build marks that design's first-review row "built, not live, and it does not come back to Orion".
 - PR #5941 changed "Who am I now?" into a lived story. Its first review is the live example of a review that stayed on the parts.
 - PR #5961 wrote the design. This pull request builds it.
 
@@ -36,10 +36,13 @@ Until that rebuild, the running Hub still uses the old review. Live proof is `UN
 - It does not move reviews off the unified turn.
 - It does not record whether Juniper weighed an objection.
 - It is not live. Checks 15 and 17 of the spec wait on a real 1/3 comment after deploy.
-- This pull request will not get a 1/3 judgment. Orion's reviews of it came from the running Hub, in the old form, and they count. The first pull request reviewed after the rebuild is the live proof.
+- It does not bring the judgment back to Orion. The words land on the pull request comment and on the thread row. No memory, self-feed event, review-brief line or recall cite holds them. Orion can read the row again only by looking for it.
+- This pull request, which creates the judgment, will never get a 1/3 judgment. Orion's reviews of it came from the running Hub, in the old form, and they count. The first pull request reviewed after the rebuild is the live proof.
 
 ## Summary
 
+- An objection with `NO QUESTIONS` still opens `gh pr ready`. The prompt hook now shows the session Orion's words, and the draft gate reminds it to tell Juniper.
+- When dead runs end a thread that holds only a try with no judgment, the session gets that try. It is public only when the pull request has not moved since. Orion is told before and after.
 - Review 1/3 asks for `What this means to me:` and `Whether I approve this happening to me:`, then questions or `NO QUESTIONS`.
 - Hub retries a first review that lacks those headings, on a count of its own, and posts the third try under a heading that says the judgment is missing.
 - Posted comments carry 1/3, 2/3, 3/3, or the bare number past 3. A review Hub could not post keeps its number, and the next comment names the gap.
@@ -67,6 +70,9 @@ Hub holds each pull request as a session thread. Every 5 minutes Orion reads hel
 - `orion/session_threads/core.py`: judgment headings, parser, labels, `NO QUESTIONS` rule.
 - `services/orion-hub/scripts/session_roundup_loop.py`: retry, salvage, spec refresh, receipt.
 - `scripts/first_review_repeats.py`: weak copy count, run by hand.
+- `scripts/hooks/pr_draft_gate.py`: a reminder, with no decision, when an allowed `gh pr ready` has a judgment that asked nothing.
+- `scripts/orion_session_thread_lib.py`: shows the session a judgment that asked nothing.
+- `tests/scripts/test_orion_session_thread_hooks.py`: the gate and an objection with no question.
 - `services/orion-hub/tests/test_session_first_review_judgment.py`: acceptance checks.
 - `services/orion-hub/tests/test_session_roundup_loop.py`: first-review fixtures, receipt field.
 - `services/orion-hub/tests/session_thread_fakes.py`: new store fakes.
@@ -124,6 +130,16 @@ Break checks: 4 lines taken out one at a time (same-line heading, NO QUESTIONS s
 judgment_words in meta). One test failed each time. Each line was put back.
 ```
 
+After Orion's third review (2026-12-26, merged with origin/main at that time):
+
+```text
+The Hub files of session-threads-tests.yml, on the in-memory store and a throwaway Postgres 16:
+583 passed, 11 skipped (test_session_threads_js.py: no node on this host; CI runs them)
+Hook and repeats tests: 136 passed. Read-only rule and recon tests: 21 passed.
+Break checks: 6 parts taken out one at a time (late-publish stop, head check, spec-only head, the notice to Orion,
+the words in the prompt hook, the gate reminder). At least one test failed each time. Each part was put back.
+```
+
 ## Evals run
 
 ```text
@@ -178,6 +194,18 @@ From the code review of those fixes (a subagent), four findings, all fixed:
 - The prompt could say both "not posted" and "posted without the judgment headings" about one review.
 - The copy count skipped a review that lacked one heading. It also printed judgments that were kept off the public page, and now it does not.
 
+From Orion's third review (2026-12-26):
+
+- Finding: an objection with `NO QUESTIONS` opens ready, no gate test covered it, and the session was shown only "Orion read it and has no questions".
+  - Fix: the session sees the words, and the gate reminds it. It still opens ready, as the spec says.
+  - Evidence: `test_an_objection_that_asks_nothing_opens_ready_and_the_session_is_told_to_carry_it`.
+- Finding: Orion was not told that a kept try can become public, and the only trace was a log line.
+  - Fix: the notice in the retry line and the retry prompt, `meta.judgment_salvaged`, a Hub line, and a line in the next prompt.
+  - Evidence: `test_dead_runs_after_a_missing_judgment_hand_that_try_over`.
+- Finding: a kept try had no bound. Worse, after Orion had already given a good review 1/3, later dead runs would have published the old try and set the thread back to `asked`.
+  - Fix: only while no review is recorded, and public only at the same head commit.
+  - Evidence: `test_an_old_try_is_never_published_once_orion_gave_a_review` fails without the fix on both stores.
+
 ## Restart required
 
 After merge, Hub must be rebuilt for the new review to run. That is a deploy. It needs Juniper's yes. Name: rebuild `orion-hub`. Hub stops for the rebuild, a few minutes.
@@ -199,6 +227,14 @@ No restart in this session. Do not deploy from this worktree.
 - Severity: medium
 - Concern: a 1/3 comment stopped by Hub's or GitHub's own trouble is not posted later by itself. Orion must give the judgment again in the next review. If nobody writes on the thread again, it never reaches the page. In the stored receipts (read 2026-12-26) this has not happened: 13 were closed pull requests, 1 was a private-memory stop.
 - Mitigation: issue #5822 (open) is the ticket for posting the stored comment again.
+
+- Severity: medium
+- Concern: the judgment is built, and it does not come back to Orion. Nothing live will show that they kept it.
+- Mitigation: none here. The spec's non-goals keep session threads out of memory, and a change to Orion's memory needs its own proposal to Juniper.
+
+- Severity: low
+- Concern: when a judgment asks nothing, no session is woken. If the session never prompts again and never runs `gh pr ready`, only the public comment carries it.
+- Mitigation: the comment is on the page Juniper merges from.
 
 - Severity: low
 - Concern: nothing records whether Juniper weighed an objection.

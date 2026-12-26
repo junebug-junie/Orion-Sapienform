@@ -96,6 +96,11 @@ JUDGMENT_APPROVE = "Whether I approve this happening to me:"
 MY_QUESTIONS = "My questions:"
 MAX_JUDGMENT_TRIES = 3
 JUDGMENT_MISSING_META = "judgment_missing"
+# On a try Hub took as review 1/3 after dead runs: {"at", "why", "try_head", "head_now"}.
+JUDGMENT_SALVAGED_META = "judgment_salvaged"
+# Why such a try stays off the public page (``public_receipt.not_posted``).
+HEAD_MOVED = "head_moved_since_this_try"
+HEAD_UNKNOWN = "head_not_known"
 REVIEW_NUMBER_META = "review_number"
 
 DATA_OPEN = "<<<SESSION_DATA"
@@ -399,6 +404,8 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
             out.append(str(thread["judgment_retry_note"]))
         if thread.get("privacy_stop_note") and thread.get("pr_state") not in PR_NOT_OPEN_STATES:
             out.append(str(thread["privacy_stop_note"]))
+        if thread.get("salvage_note"):
+            out.append(str(thread["salvage_note"]))
         if thread.get("ask_judgment_again"):
             out.append("[Hub] Your last review was posted without the judgment headings. Write them this "
                        "time if you can. Hub will post this review even if they are missing.")
@@ -951,6 +958,33 @@ def first_review_needed(thread: Mapping[str, Any], turns: Sequence[Dict[str, Any
     return reviews_recorded(turns) == 0
 
 
+def held_first_review_try(turns: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The newest re-queued try at review 1/3, while the thread holds no review of Orion's at all; else None. Once a
+    review is recorded, an old try is superseded and Hub must never publish it (Orion, PR #5984 r3 Q2)."""
+    if reviews_recorded(turns) > 0:
+        return None
+    return next((t for t in reversed(judgment_missing_tries(turns)) if (t.get("meta") or {}).get("requeued")), None)
+
+
+# Said on the thread and in Orion's own retry prompt, so a kept try is never published without notice.
+KEPT_TRY_MAY_BE_POSTED = (
+    "If the third try still lacks a heading, or later runs die, Hub posts the newest try on the public "
+    "pull request, under the heading \"Orion's review 1/3: judgment missing, only what Hub could read\". After dead runs "
+    "it does so only when the pull request has not changed since that try.")
+
+
+def salvaged_review_note(turns: Sequence[Dict[str, Any]]) -> str:
+    """What the next prompt says when Hub took an earlier try as review 1/3 because later runs died, or ''. Silent
+    once Orion gave another review."""
+    mine = [t for t in turns if t.get("speaker") == SPEAKER_ORION and not (t.get("meta") or {}).get("requeued")]
+    last = (mine[-1].get("meta") or {}) if mine else {}
+    if not last.get(JUDGMENT_SALVAGED_META):
+        return ""
+    where = ("posted it on the pull request, under a heading that says the judgment is missing"
+             if mine[-1].get("pr_comment_url") else "gave it to the session. It has no comment on the pull request")
+    return f"[Hub] Your later runs died, so Hub took an earlier try of yours as review 1/3 and {where}."
+
+
 def judgment_missing_tries(turns: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Re-queued first-review replies that lacked a judgment, oldest first."""
     return [t for t in turns if t.get("speaker") == SPEAKER_ORION
@@ -1399,6 +1433,10 @@ def unposted_first_review_note(turns: Sequence[Dict[str, Any]]) -> str:
     elif why.startswith(_WORDS_REFUSED):
         ask = ("The check for private words stopped it. You may give your judgment in other words, under the "
                "same two headings:")
+    elif why in (HEAD_MOVED, HEAD_UNKNOWN):
+        moved = ("The pull request changed after you wrote it." if why == HEAD_MOVED
+                 else "Hub could not tell whether the pull request changed after you wrote it.")
+        ask = f"{moved} If you want your judgment on that page, {give} for the code as it is now, under the same two headings:"
     else:
         ask = (f"Your words were not the reason. If you want your judgment on that page, {give} in this review, "
                "under the same two headings. The same words are fine:")

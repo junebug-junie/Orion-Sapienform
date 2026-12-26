@@ -428,7 +428,12 @@ def _diff_heads(cands) -> Dict[str, Dict[str, Any]]:
         # The header line, after any one-line Hub note put on top of it.
         top = "\n".join(str((diff or {}).get("text") or "").split("\n", 3)[:3])
         found = _DIFF_HEAD_RE.search(top)
-        out[thread["thread_id"]] = {"pr": int(number), "head": found.group(1) if found else None}
+        head = found.group(1) if found else None
+        if diff is None:
+            # Spec files only: the commit this round's refresh read them at. A file marked stale names none.
+            head = next((str(s["head_sha"])[:12] for s in ((shown or {}).get("meta") or {}).get("spec") or []
+                         if s.get("head_sha") and not s.get("stale")), None)
+        out[thread["thread_id"]] = {"pr": int(number), "head": head}
     return out
 
 
@@ -1893,6 +1898,7 @@ class SessionRoundupLoop:
                 last = tries[-1]
                 retry_note = ("[Hub] Your last try at review 1/3 was missing a judgment heading"
                               f" ({(last.get('meta') or {}).get('judgment_missing_what') or 'a heading'}). "
+                              f"{core.KEPT_TRY_MAY_BE_POSTED} "
                               "Here is what you wrote then:\n" + str(last.get("body") or "")[:3000])
             privacy_note = core.unposted_first_review_note(raw)
             asked_again = any((t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)
@@ -1902,7 +1908,7 @@ class SessionRoundupLoop:
             out.append(({**thread, "answer_phase": phase, "question_rounds_used": used,
                          "review_request": requested, "review_number": review_number if numbered else 0,
                          "first_review": first_review, "post_merge": post_merge,
-                         "judgment_retry_note": retry_note,
+                         "judgment_retry_note": retry_note, "salvage_note": core.salvaged_review_note(raw),
                          "privacy_stop_note": privacy_note, "ask_judgment_again": asked_again and not first_review},
                         new, earlier))
         return out
@@ -2851,7 +2857,7 @@ class SessionRoundupLoop:
                     text=("[Hub] Review 1/3 needs both judgment headings, each with words under it:\n"
                           f"{core.JUDGMENT_MEANS}\n{core.JUDGMENT_APPROVE}\n"
                           "Hub kept this try on the thread and will read it again. Missing: "
-                          f"{answer.judgment_missing_what or 'a heading'}"))
+                          f"{answer.judgment_missing_what or 'a heading'}. {core.KEPT_TRY_MAY_BE_POSTED}"))
                 counts["unparsed"] += 1
                 if created and turn is not None:
                     self._push_turn(thread, turn)
@@ -3036,19 +3042,41 @@ class SessionRoundupLoop:
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)
             return False
 
+    async def _head_now(self, number: int) -> str:
+        """The pull request's head commit on GitHub, or '' when Hub cannot read it."""
+        reader = self._diff_reader
+        if reader is None or getattr(reader, "ready", lambda: None)() is not None:
+            return ""
+        try:
+            async with reader.client() as client:
+                return str(await reader.head_sha(client, int(number)) or "")
+        except Exception as exc:  # noqa: BLE001 -- unknown is an answer here: the try stays off the public page
+            logger.warning("session_thread_salvage_head_unread pr=%s err=%s", number, type(exc).__name__)
+            return ""
+
     async def _salvage_missing_judgments(self, pool, threads: Sequence[Dict[str, Any]]) -> None:
-        """If later dead runs would fail a thread that already holds a missing-judgment reply, post that reply."""
+        """If later dead runs would fail a thread that holds only a missing-judgment try, take that try as review 1/3.
+
+        The session always gets it. The public page gets it only when the pull request still stands at the commit the
+        try was written against (Orion, PR #5984 r3 Q2). The turn keeps ``meta.judgment_salvaged``, and Hub writes a
+        line on the thread, so Orion can read what was done with their words."""
         for thread in threads:
             if thread.get("status") != core.STATUS_FAILED or not thread.get("pr_number"):
                 continue
             turns = await thread_turns(pool, [thread["thread_id"]])
-            held = [t for t in turns if t.get("speaker") == core.SPEAKER_ORION
-                    and (t.get("meta") or {}).get(core.JUDGMENT_MISSING_META)]
-            if not held:
+            turn = core.held_first_review_try(turns)
+            if turn is None:
                 continue
-            turn = held[-1]
             meta = dict(turn.get("meta") or {})
             meta["requeued"] = False
+            try_head, head_now = str(meta.get("head_sha") or ""), await self._head_now(int(thread["pr_number"]))
+            stay_off = (core.HEAD_UNKNOWN if not try_head or not head_now
+                        else "" if head_now.startswith(try_head) else core.HEAD_MOVED)
+            meta[core.JUDGMENT_SALVAGED_META] = {
+                "at": self._clock().isoformat(), "why": str(thread.get("status_reason") or "")[:300],
+                "try_head": try_head or None, "head_now": head_now[:12] or None}
+            if stay_off:
+                meta["public_receipt"] = {"not_posted": stay_off}
             no_q = bool(meta.get("no_questions"))
             status = core.STATUS_NO_QUESTIONS if no_q else core.STATUS_ASKED
             await accept_salvaged_review(pool, thread_id=thread["thread_id"], turn_id=turn["turn_id"],
@@ -3057,9 +3085,18 @@ class SessionRoundupLoop:
                                        no_questions=no_q, judgment_missing=True,
                                        has_judgment=bool(meta.get("has_judgment")))
             fresh = await get_thread(pool, thread["thread_id"])
-            if fresh:
-                await self._comment(pool, fresh, {**turn, "meta": meta}, answer)
-            logger.info("session_thread_judgment_salvaged thread=%s status=%s", thread["thread_id"], status)
+            posted = bool(fresh and not stay_off
+                          and await self._comment(pool, fresh, {**turn, "meta": meta}, answer))
+            line = ("[Hub] Orion's later runs died, so Hub took Orion's earlier try (turn "
+                    f"{turn['turn_id']}) as review 1/3. "
+                    + ("It is on the pull request, under a heading that says the judgment is missing." if posted else
+                       f"It has no comment on the pull request ({stay_off or 'the turn keeps the reason'}). "
+                       "The session gets it here."))
+            shown, hub = await add_hub_line(pool, thread_id=thread["thread_id"], body=line,
+                                            meta={core.JUDGMENT_SALVAGED_META: True})
+            self._push_turn(shown, hub)
+            logger.info("session_thread_judgment_salvaged thread=%s status=%s posted=%s stay_off=%s",
+                        thread["thread_id"], status, posted, stay_off or "-")
 
     async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
                              *, area: str = "area:infra") -> bool:

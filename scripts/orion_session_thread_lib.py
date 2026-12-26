@@ -317,6 +317,14 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
                 out.append("ORION_TEXT>>>")
         elif meta.get("no_questions"):
             out.append("Orion read it and has no questions.")
+            if meta.get("has_judgment"):
+                # Nothing wakes a session for this turn, so its words must not be hidden behind "no questions".
+                out.append("Orion did judge what the change means to them. It asks for no answer, but do not leave it "
+                           "out: tell Juniper in one line what the judgment was, link the comment, and put the same "
+                           "line in the pull request description.")
+                out.append("<<<ORION_TEXT")
+                out.append(str(row.get("body") or "").replace("<<<", "< < <").replace(">>>", "> > >"))
+                out.append("ORION_TEXT>>>")
         else:
             if meta.get("unparsed"):
                 out.append("(Hub could not find this thread's own section, so this is Orion's whole reply.)")

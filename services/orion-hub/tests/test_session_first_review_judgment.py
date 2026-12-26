@@ -18,7 +18,7 @@ for p in (str(REPO_ROOT), str(HUB_ROOT), str(HUB_ROOT / "tests")):
 
 from orion.session_threads import core  # noqa: E402
 from scripts import session_roundup_loop as srl  # noqa: E402
-from test_session_roundup_loop import BOTH, JUDGMENT, answer, run, send_pr, state  # noqa: E402
+from test_session_roundup_loop import BOTH, JUDGMENT, NEW_RAW, FakeDiffReader, answer, run, send_pr, state  # noqa: E402
 
 QUESTIONS_ONLY = "1. Why is the timeout 30s?\n2. Who reads the new field?"
 JUDGED_QUESTIONS = JUDGMENT + QUESTIONS_ONLY
@@ -261,6 +261,9 @@ def test_missing_judgment_is_retried_then_posted_and_dead_runs_do_not_use_the_tr
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
         assert "missing a judgment heading" in prompt and QUESTIONS_ONLY.split("\n")[0] in prompt
+        # Orion is told, on the thread and in the retry prompt, that a kept try can become public (PR #5984 r3 Q2).
+        assert core.KEPT_TRY_MAY_BE_POSTED in prompt and core.KEPT_TRY_MAY_BE_POSTED in "\n".join(hub_line)
+        assert "judgment missing, only what Hub could read" in core.KEPT_TRY_MAY_BE_POSTED
         w.durable.replies = [RuntimeError("boom")]
         w.clock.to_next_hour()
         await w.loop.tick()
@@ -277,21 +280,85 @@ def test_missing_judgment_is_retried_then_posted_and_dead_runs_do_not_use_the_tr
     run(mode, monkeypatch, scenario)
 
 
+async def _dead_runs(w, n=3):
+    w.durable.replies = [RuntimeError("dead run") for _ in range(n)]
+    for _ in range(n):
+        w.clock.to_next_hour()
+        await w.loop.tick()
+
+
+HEAD_A, HEAD_B = "a" * 40, "b" * 40
+
+
 @pytest.mark.parametrize("mode", BOTH)
-def test_dead_runs_after_a_missing_judgment_post_that_reply(mode, monkeypatch):
+@pytest.mark.parametrize("head_later, public", [(HEAD_A, ""), (HEAD_B, core.HEAD_MOVED), (None, core.HEAD_UNKNOWN)])
+@pytest.mark.parametrize("spec_only", [False, True])
+def test_dead_runs_after_a_missing_judgment_hand_that_try_over(mode, monkeypatch, head_later, public, spec_only):
+    """The session always gets the kept try. The public page gets it only at the commit it was written against, and
+    the turn and the thread say what Hub did (Orion, PR #5984 r3 Q2)."""
     async def scenario(w):
-        tid = (await send_pr(w))["thread"]["thread_id"]
+        reader = FakeDiffReader(HEAD_A, NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        path = "docs/superpowers/specs/x-design.md"
+        reader.files_text = {path: "# Spec"}
+        spec = ([{"path": path, "text": "# Spec"}] if spec_only else
+                [{"path": "1 file(s)", "kind": "diff", "text": "gh pr diff 3456 at head cccccccccccc\n\n+old"}])
+        tid = (await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="Please read.", pr_number=3456,
+                                   branch="feat/a", spec=spec))["thread"]["thread_id"]
         w.clock.to_next_hour()
         w.durable.replies = [f"### thread:{tid}\n{QUESTIONS_ONLY}"]
         await w.loop.tick()
-        w.durable.replies = [RuntimeError("a"), RuntimeError("b"), RuntimeError("c")]
-        for _ in range(3):
-            w.clock.to_next_hour()
-            await w.loop.tick()
+        await _dead_runs(w, 2)
+        reader.head = head_later
+        await _dead_runs(w, 1)
         thread, turns = await state(w, tid)
-        assert thread["status"] != "failed"
-        assert w.commenter.posts and QUESTIONS_ONLY.split("\n")[0] in w.commenter.posts[-1][1]
-        assert thread["status"] in ("asked", "no_questions")
+        assert thread["status"] == "asked"
+        [kept] = [t for t in turns if t["speaker"] == "orion"]
+        stamp = kept["meta"]["judgment_salvaged"]
+        assert kept["meta"]["requeued"] is False and stamp["try_head"] == HEAD_A[:12] and "dead run" in stamp["why"]
+        assert stamp["head_now"] == (head_later[:12] if head_later else None)
+        hub_line = turns[-1]
+        assert hub_line["speaker"] == "hub" and kept["turn_id"] in hub_line["body"]
+        if public:
+            assert w.commenter.posts == [] and kept["pr_comment_url"] is None
+            assert kept["meta"]["public_receipt"] == {"not_posted": public} and public in hub_line["body"]
+        else:
+            assert len(w.commenter.posts) == 1 and QUESTIONS_ONLY.split("\n")[0] in w.commenter.posts[0][1]
+            assert "judgment missing" in w.commenter.posts[0][1] and "It is on the pull request" in hub_line["body"]
+        [pending] = await srl.pending_for(w.pool, session_id="sess-A")   # the session can answer it either way
+        assert pending["turn_id"] == kept["turn_id"]
+
+        # Orion's next prompt says what Hub did, and why the page has nothing.
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [f"### thread:{tid}\n1. Still unclear?"]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "took an earlier try of yours as review 1/3" in prompt and "This is review 2/3" in prompt
+        assert ("The pull request changed after you wrote it" in prompt) == (public == core.HEAD_MOVED)
+        assert "2/3" in w.commenter.posts[-1][1] and (f"not posted here ({public})" in w.commenter.posts[-1][1]) == bool(public)
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+@pytest.mark.parametrize("tries", [1, 2])
+def test_an_old_try_is_never_published_once_orion_gave_a_review(mode, monkeypatch, tries):
+    """A missing-judgment try from early on the thread must not come back when runs die weeks later."""
+    async def scenario(w):
+        w.loop = w.make_loop(diff_reader=FakeDiffReader(HEAD_A, NEW_RAW))
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        last = JUDGED_QUESTIONS if tries == 1 else QUESTIONS_ONLY   # tries == 2: the third try is posted as it is
+        for reply in [QUESTIONS_ONLY] * tries + [last]:
+            w.clock.to_next_hour()
+            w.durable.replies = [f"### thread:{tid}\n{reply}"]
+            await w.loop.tick()
+        assert len(w.commenter.posts) == 1
+        await w.loop.intake(session_id="sess-A", title="reply", body="Answered.", thread_id=tid)
+        await _dead_runs(w)
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "failed" and len(w.commenter.posts) == 1
+        assert not any((t.get("meta") or {}).get("judgment_salvaged") for t in turns)
 
     run(mode, monkeypatch, scenario)
 

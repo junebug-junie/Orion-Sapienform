@@ -486,7 +486,9 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   of an unmerged pull request the section opens with `What this means to me:` and
   `Whether I approve this happening to me:`, then `My questions:` and a numbered list or `NO QUESTIONS`.
   A first review missing those headings is kept and read again, up to three tries; the third is posted
-  under a heading that says the judgment is missing. `NO QUESTIONS` may be followed by one closing
+  under a heading that says the judgment is missing. When dead runs would fail such a thread first, the newest
+  try goes to the session, and to the pull request only if its head commit has not moved since
+  (`meta.judgment_salvaged` on the turn, plus a Hub line). `NO QUESTIONS` may be followed by one closing
   sentence. Code cuts the reply into one `orion` turn per thread
   (status `asked` or `no_questions`). A thread with no usable section gets the whole reply, marked
   `unparsed`. A thread id under two headings, or headings out of the prompt's order, makes the whole

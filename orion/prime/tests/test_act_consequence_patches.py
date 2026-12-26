@@ -524,7 +524,8 @@ def test_citing_sql_counts_own_organ_cites_and_downstream_not_grade_row_or_seed(
                 CREATE TABLE grammar_acts (
                   act_id text primary key, actor text, verb text, signal_id text,
                   correlation_id text, opened_at timestamptz, created_at timestamptz,
-                  closed_at timestamptz, outcome_value float, horizon_sec float, horizon_at timestamptz)
+                  closed_at timestamptz, outcome_value float, outcome_note text,
+                  horizon_sec float, horizon_at timestamptz)
             """)
             conn.execute("""
                 CREATE TABLE temporal_self_event (
@@ -540,8 +541,10 @@ def test_citing_sql_counts_own_organ_cites_and_downstream_not_grade_row_or_seed(
             """)
             opened = T - timedelta(hours=2)
             conn.execute(
-                "INSERT INTO grammar_acts VALUES ('a1','thought.painting','make','output_used','corr-1',"
-                "%s,%s,%s,1.0,86400,%s)",
+                "INSERT INTO grammar_acts (act_id, actor, verb, signal_id, correlation_id, opened_at,"
+                " created_at, closed_at, outcome_value, outcome_note, horizon_sec, horizon_at)"
+                " VALUES ('a1','thought.painting','make','output_used','corr-1',"
+                "%s,%s,%s,1.0,'used',86400,%s)",
                 (opened, opened, T - timedelta(hours=1), opened + timedelta(hours=24)))
             # Own-organ experience of the act, cited by reverie: counts.
             conn.execute("INSERT INTO temporal_self_event VALUES ('paint:1','corr-1','visual_run',%s)",

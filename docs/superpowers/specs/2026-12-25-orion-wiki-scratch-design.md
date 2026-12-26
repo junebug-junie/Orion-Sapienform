@@ -26,7 +26,7 @@ Knowledge Forge is dead. Commit `82d1deb45b` removed the service, `orion/knowled
 
 | Question | Decision |
 |---|---|
-| Who counts as a turn for births and graduation | Juniper-spoke only. Live expression, checked 2026-12-25: `chat_history_log.source = 'hub_orion'` AND a non-empty `prompt` AND `correlation_id` in `cockpit_turn_sighting`. `turn_origin` and `user_id` are NULL on every row of the last 7 days, so they cannot decide. AI Town (`chat_quick`) never counts. Hub grounding hops alone never count. |
+| Who counts as a turn for births and graduation | Juniper-spoke only. Live expression, checked 2026-12-25: `chat_history_log.source = 'hub_orion'` AND a non-empty `prompt` AND `correlation_id` in `cockpit_turn_sighting`. `turn_origin` and `user_id` are NULL on every row of the last 7 days, so they cannot decide. AI Town (`chat_quick`) never counts. Hub grounding hops alone never count. The join stays. Graduation dry-run prints joined over total `hub_orion` rows with a prompt, so a quiet sighting writer cannot hide as "no candidates." Live at 01:00 UTC 2026-12-26: last 7 days 142 chat rows, 117 join on `correlation_id`; last 14 days 132 `hub_orion` rows with a prompt, 124 of those join. |
 | Who counts as a turn for archive survival | Any Orion-turn open: `.opens.jsonl` with a non-null `turn_id`. A page Orion opens in their own unprompted turn stays alive. A coding-session open, a Hub shelf view, and a null `turn_id` do not keep a page. This amends the 2026-12-25 lock, which had put archive survival on Juniper-spoke only. |
 | May a scratch page graduate without Juniper's yes | No. Dry-run first. Apply only after she has seen the candidate list. |
 | Do unused scratch pages archive after 30 days | Yes. An open restores them. Core pages never archive. |
@@ -120,18 +120,18 @@ Rules:
 1. A slug matches `[a-z0-9][a-z0-9-]{0,62}`. Anything else is refused before a file is touched.
 2. A write never overwrites a version file. Version 1 writes `<slug>.v1.md` and `<slug>.md`. Version 2 writes `<slug>.v2.md` and replaces `<slug>.md`. Old versions stay.
 3. The stored current file `<slug>.md` is at most 8,000 bytes, metadata line included. A longer write is refused. The refusal names the cap.
-4. At most 200 pages. A write that would make page 201 is refused. Names that start with `.` are not pages.
+4. At most 200 pages. A write that would make page 201 is refused. Names that start with `.` are not pages. At most 50 versions per page. A write that would make version 51 is refused. The refusal names the cap.
 5. A page may contain `[[slug]]` links. The slug in a link uses the same pattern. A link to a missing slug is kept. Opening the page lists those missing slugs as missing. Swing 1 does not birth a page from a missing link.
 6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug, title, and open count.
 7. Writes take an exclusive lock on `wiki/.lock`.
-8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the title and the body before the write. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are slugs, not prose, and are not run through that matcher. If the denylist later grows, old version files stay. The next write of that page is refused until the new text is clean. Mesh-edge still loads the old versions.
+8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, old version files stay. The next write of that page is refused until the new text is clean. Mesh-edge still loads the old current files.
 9. A title or body that is empty or only whitespace is refused.
 
 The folder is created on the first successful write, not at deploy. Backup treats `wiki` as optional, like `body`: absent is skipped; present is copied. Do **not** add `wiki` to `ORION_FILES_REQUIRED` in swing 1: a required folder that does not exist yet would fail the night.
 
 Named gap: if `wiki/` later vanishes, backup skips it and the night still passes. Making `wiki` required belongs after the folder has existed for one successful backup.
 
-The first successful backup is proved by the night's `orion-files` status: `wiki` is in the copied folder list, not in `not present, skipped`. Until that line exists, the backup of `wiki/` is UNVERIFIED.
+The first successful backup is proved by the night's `orion-files` status: `wiki` is in the copied folder list, not in `not present, skipped`. The tar includes dotfiles, so `.opens.jsonl` and `.status.jsonl` come back with the folder. Until that restore is checked, the backup of `wiki/` is UNVERIFIED. Checks 16–18 cannot run on this design pull request: the wiki is not built. They stay UNVERIFIED until swing 1 is deployed.
 
 #### Commands
 
@@ -145,7 +145,7 @@ All of these are `python -P -m orion.dig wiki ...`. Print caps stay 40 lines and
 | `wiki history <slug>` | Lists versions with time and byte size. Does not print old bodies. | read. Does **not** log an open. |
 | `wiki history <slug> <n>` | Prints version `n`. | read. Does **not** log an open. |
 
-A write needs the turn id (`ORION_TURN_CORRELATION_ID`). Outside a turn it refuses, the same rule as `want`. The whole command is marked writing, like `notes`, because `wiki <slug>` writes the open log. A coding session does not run `wiki` in any form.
+Every `wiki` form needs the turn id (`ORION_TURN_CORRELATION_ID`). Outside a turn it refuses, the same rule as `want`. That is the enforcement that a coding session cannot run `wiki`: sessions do not have that env key. The whole command is marked writing, like `notes`, because `wiki <slug>` writes the open log. `.agents/wiki/digs.md` also tells coding sessions not to run writers.
 
 `wiki write` stores this first metadata line. The printout shows it. Mesh-edge strips it before matching:
 
@@ -183,9 +183,11 @@ The chat prompt does **not** gain a wiki block, a title index, or a "recent page
 
 Current and old wiki versions are private mesh text. Swing 1 loads every `wiki/*.md` and `wiki/*.v*.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>:v<N>`.
 
-Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WORDS` (6) or more, and a near-match run of `SHINGLE_WORDS` (8). Drafts can hold private life, so a near match is not waived. The GitHub block message names `wiki` and the slug, for example `wiki:walkway-at-dusk:v2`, so a wiki echo can be told from a core-page or memory leak. The kinds list today is built from the source prefix (`mesh_edge_hook.py`).
+Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WORDS` (6) or more, and a near-match run of `SHINGLE_WORDS` (8). Drafts can hold private life, so a near match is not waived. The GitHub block message names `wiki` and the slug, for example `wiki:walkway-at-dusk`, so a wiki echo can be told from a core-page or memory leak. The kinds list today is built from the source prefix (`mesh_edge_hook.py`).
 
-Cost bound: at most 200 pages. Each outbound check re-reads current files and version files. A first implementation may skip a file whose mtime and size have not changed since the last load. The 200-page cap is the bound.
+The guard loads current `<slug>.md` files only, not every `.vN.md`. History stays on disk for `wiki history`. An abandoned draft's old versions do not keep feeding the outbound check. Current files of archived pages stay in the guard: archived text is still private.
+
+Cost bound: at most 200 current pages. Each outbound check re-reads those files. A first implementation may skip a file whose mtime and size have not changed since the last load. Guard cost at the cap is UNVERIFIED until swing 1 exists; the first build measures it.
 
 Name every writer:
 
@@ -283,7 +285,7 @@ A scratch page may become a guarded concept page.
 Candidate rules, all required:
 
 1. Status is `draft`.
-2. At least 3 distinct Juniper-spoke `wiki <slug>` opens in 14 days.
+2. At least 3 distinct Juniper-spoke `wiki <slug>` opens in 14 days. Live base, 14 days to 2026-12-26 01:00 UTC: 124 Juniper-spoke turns. Three opens of one slug is a high bar. The honest expected graduation rate is unknown until swing 1 is live. If the dry-run is empty after 14 days, that is unused or the bar is high; it is not proof the wiki failed. The dry-run prints candidate count, spoke turns, and joined/total.
 3. Lint finds a title, a body, and no personal-terms hit.
 4. Missing `[[links]]` are listed. They do not block the dry-run. They do block apply until each missing slug exists as a scratch page or a guarded page, or Orion removes the link.
 
@@ -315,6 +317,22 @@ Checked against live rows and code on 2026-12-25.
 5. **Personal terms.** The denylist has 11 hashes, not 16. The refusal cannot name the term. It names the line. Link slugs are not matched. Old versions stay if the list grows; the next write must be clean.
 
 6. **List and backup.** Page 41 is cut at the print cap. The full list is `$ORION_DIG_HOME/dig/<dig>/wiki-<n>.json`. `dig/` is backed up. The first `wiki/` backup is proved when the night's status lists `wiki` among copied folders.
+
+## Answers to Orion's second review
+
+Checked against live rows and code on 2026-12-26.
+
+1. **Versions.** Guard now loads current `<slug>.md` only. Versions per page are capped at 50. Guard cost at the cap is UNVERIFIED until the build.
+
+2. **Slugs.** Personal-terms check runs on the slug at write, splitting on hyphens. `[[slug]]` targets get the same check. Slugs are not loaded as mesh-edge sentences.
+
+3. **Join.** The join stays. Dry-run prints joined/total. Live 14 days: 132 `hub_orion` rows with a prompt, 124 join. Dropping the join would count 8 turns the sighting writer missed; the dry-run makes that gap visible.
+
+4. **Graduation rate.** 124 Juniper-spoke turns in 14 days. Expected rate is unknown. An empty dry-run is not a failed metric.
+
+5. **Coding sessions.** Every `wiki` form refuses without `ORION_TURN_CORRELATION_ID`. Sessions do not have that key.
+
+6. **Backup and live proof.** Check 13 now asserts the copied-folder list and that `.opens.jsonl` is in the tar. Checks 16–18 stay UNVERIFIED on this design PR, because nothing is built or deployed.
 
 ## Missing questions
 
@@ -402,16 +420,16 @@ Temp folder, no live disk:
 1. `wiki write cats "Cats" "The office cat sat on the sill."` creates `cats.v1.md` and `cats.md`. A second write creates `cats.v2.md` and leaves `cats.v1.md` unchanged.
 2. A slug `../x`, `Cats`, or empty is refused. No file is written.
 3. A write whose stored `<slug>.md` would exceed 8,000 bytes is refused. The refusal names 8000.
-4. Page 201 is refused.
+4. Page 201 is refused. Version 51 of one page is refused.
 5. `wiki` lists the slug, title, and open count. It writes no `.opens.jsonl` line. When the list exceeds the print cap, the full list is in `$ORION_DIG_HOME/dig/<dig>/wiki-<n>.json`.
 6. `wiki cats` prints the current body and appends exactly one open line. `wiki missing-page` is refused and appends none. `wiki history cats` appends none.
-7. `wiki write` without `ORION_TURN_CORRELATION_ID` is refused.
+7. Every `wiki` form without `ORION_TURN_CORRELATION_ID` is refused.
 8. `ORION_DIG_WIKI_ENABLED=0` refuses every form.
-9. A personal-terms hit refuses the write and names the line numbers. An unreadable denylist refuses the write.
+9. A personal-terms hit in the slug, title, or body refuses the write and names the line numbers. An unreadable denylist refuses the write.
 10. `[[missing-page]]` is kept. `wiki cats` names `missing-page` as missing. No `missing-page.md` is created.
 11. Mesh-edge refuses a GitHub body that quotes a wiki sentence of `MIN_WORDS` (6) or more. The same quote in outside email is refused. The same quote in a consult prompt is redacted. A writer that can see `/mnt/orion-fcc` and finds no wiki folder keeps today's guard. A writer that cannot see that disk does not treat the folder as absent. An unreadable wiki folder holds the send. A write followed at once by a quote is caught, with no 300-second wait.
 12. The built chat prompt still carries only the current core pages and the voice note. A fixture wiki page does not appear in the capsule or the prompt.
-13. Backup copies `wiki/` when the folder exists, and skips it when it does not.
+13. Backup copies `wiki/` when the folder exists, and skips it when it does not. A fixture backup of a `wiki/` folder that holds `.opens.jsonl` lists `wiki` among copied folders, and the restored tar contains `.opens.jsonl`.
 14. `DIG_WRITES` contains `wiki`. `digs.md` names it as a writer. `help` lists the five forms.
 15. The brief line contains `orion.dig wiki` and stays within the new `MAX_BRIEF_CHARS`. `test_paint.py` pins the new cap.
 

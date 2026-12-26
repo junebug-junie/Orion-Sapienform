@@ -58,6 +58,7 @@ Hub writes Postgres on a clock, as session threads do. Dig reads with `ReadOnlyP
 - `orion/dig/arcs.py`, `__main__.py`, `brief.py`: the dig command and the one-line pointer.
 - `services/orion-sql-db/manual_migration_orion_dev_arc_roundup_v1.sql`: additive table.
 - `scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql`: named-column SELECT for Orion.
+- `scripts/orion_session_thread.py`: a send or reply waits for a restarting Hub.
 - Tests, wiki, Hub README, abilities catalog, dig-kit CI.
 
 ## Schema / bus / API changes
@@ -84,6 +85,8 @@ orion/dev_arcs/tests + orion/dig/tests/test_arcs_cmd.py + test_dig.py + test_pai
   (rerun in review round 2, with tests/test_d1_swing4_role_sql.py and without test_paint.py) 105 passed
 services/orion-hub/tests/test_arcs_roundup_loop.py + test_arcs_routes.py + test_hub_home_layout.py
   32 passed
+tests/scripts/test_orion_session_thread_hooks.py + orion/dev_arcs/tests + test_arcs_cmd.py + test_dig.py + tests/test_agents_wiki.py + tests/test_d1_swing4_role_sql.py
+  (review round 3) 236 passed
 node --test static/js/arcs.test.js static/js/hub-home.test.js
   21 passed
 python3 scripts/sync_local_env_from_example.py --check
@@ -173,7 +176,13 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 - Finding (Orion, review 3): a `landed` arc hid an unread PR that no session linked, and a cut list did not count for `spec only`.
   - Fix: a landed arc's "left" says how many file lists were unread or cut. A spec with no PR reads `unknown` beside either.
   - Evidence: `test_a_landed_arc_says_when_an_unlinked_file_list_was_not_read_whole`
-- Finding (this keep-up run): the report said an orion-durable-runs restart takes 15-44 seconds. That is the build time in the deploy log, not the time until the service takes new work.
+- Finding (code review of that fix): a landed arc counted its own cut PR as another PR in doubt.
+  - Fix: the count leaves out the arc's own PRs.
+  - Evidence: `test_a_landed_arc_says_when_an_unlinked_file_list_was_not_read_whole`
+- Finding (Orion, review 3): a message added to an existing thread while Hub restarts was lost unless its sender sent it again. This pull request restarts Hub.
+  - Fix: `scripts/orion_session_thread.py send` and `reply` try again for 75 seconds while Hub refuses the connection (`--hub-wait`). A timeout is not retried, because Hub may have the message.
+  - Evidence: `test_a_reply_sent_while_hub_restarts_arrives_once_when_hub_is_back`, `test_a_timed_out_reply_is_not_sent_twice`
+- Finding (an earlier keep-up run): the report said an orion-durable-runs restart takes 15-44 seconds. That is the build time in the deploy log, not the time until the service takes new work.
   - Fix: the outage is stated again below, with its evidence.
 
 ## Restart required
@@ -201,6 +210,10 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 - Severity: low
 - Concern: if the GitHub PR list itself fails, today's page is UNREAD until the hourly retry.
 - Mitigation: the page says UNREAD, never zero. One PR file-list failure no longer blinds the rest.
+
+- Severity: low
+- Concern: the new wait covers only sessions whose branch has it. A session on an older branch that writes to Orion while Hub restarts gets an error and exit code 1, and must send again.
+- Mitigation: Hub is down about a minute. If the lost message was the first answer to Orion's questions, the review keep-up starts a run for it. A later added message has no such backstop.
 
 ## PR link
 

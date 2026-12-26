@@ -304,6 +304,9 @@ def test_a_landed_arc_says_when_an_unlinked_file_list_was_not_read_whole():
                 assert by[b]["status"] == "unknown"
     ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
     assert build_payload(day="2026-12-25", prs=[landed], sessions=[], sources=ok)["arcs"][0]["left"] == []
+    # The arc's own cut PR is not another PR in doubt.
+    own = build_payload(day="2026-12-25", prs=[{**landed, "files_cut": True}], sessions=[], sources=ok)["arcs"][0]
+    assert (own["status"], own["left"]) == ("landed", [])
 
 
 def test_a_rate_limit_on_every_file_list_is_github_unread_and_stops_asking(monkeypatch):

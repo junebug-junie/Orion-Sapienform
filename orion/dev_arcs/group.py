@@ -148,7 +148,7 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
             "sessions": raw["sessions"] if universe_ok else [],
             "done": [p["number"] for p in raw["prs"] if p.get("state") == "merged"] if github_ok else [],
             "left": _left(raw["prs"], raw["sessions"], github_ok=github_ok, universe_ok=universe_ok,
-                          cut=cut, unread=unread, partial=len(unread_prs | cut_prs)),
+                          cut=cut, unread=unread, partial=len((unread_prs | cut_prs) - {int(p["number"]) for p in raw["prs"]})),
             "shared_with": raw["shared_with"],
         })
     inflight = [a for a in built if a["status"] != "landed" or a["session_running"]]

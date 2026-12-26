@@ -239,6 +239,16 @@
           "source": "orion/dig/__main__.py:cmd_history"
         },
         {
+          "id": "arcs-work-in-play",
+          "title": "What work is in play?",
+          "description": "Orion reads the stored daily page of design specs with their pull requests and coding sessions. A failed GitHub or universe read is marked UNREAD, never a zero.",
+          "message": "Please read the daily work-in-play page and tell me which specs are open, with their PRs and sessions.",
+          "hint": "(dig: `python -P -m orion.dig arcs`)",
+          "keywords": ["arcs", "specs", "PRs", "sessions", "work"],
+          "covers": {"dig": ["arcs"]},
+          "source": "orion/dig/arcs.py; orion/dig/__main__.py:cmd_arcs"
+        },
+        {
           "id": "history-range",
           "title": "History between two dates",
           "description": "Orion lists the merged PRs and commits between two dates, so you can look at one stretch of their past together.",

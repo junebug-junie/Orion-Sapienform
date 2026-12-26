@@ -49,6 +49,7 @@ path of a file with the full result; read only what you need from that file.
   compare <date> [<date|now>]   added / removed between two checkouts.
   history <start> <end>  merged PRs (title + number) and commits in [start, end].
   history <days>         the last <days> days (2 = since yesterday).
+  arcs [<day>]           daily work in play: specs, PRs, sessions.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
@@ -2767,6 +2768,18 @@ def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_arcs(args: list[str], out: Out, runner=None) -> str:
+    """`arcs [<day>]`: the stored daily work-in-play page (orion/dig/arcs.py)."""
+    from orion.dig import arcs
+
+    try:
+        lines, full = arcs.cmd_arcs(args, runner or _project_psql())
+    except arcs.ArcsError as exc:
+        raise DigError(f"arcs: {exc}") from exc
+    path = out.write("arcs", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_project(args: list[str], out: Out, runner=None) -> str:
     """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
     from orion.dig import project
@@ -2816,6 +2829,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "arcs" and len(a) <= 1:
+            text = cmd_arcs(a, out)
         elif ns.command == "body" and a[:1] == ["car"]:
             text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and a[:1] == ["move"]:

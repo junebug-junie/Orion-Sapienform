@@ -155,7 +155,8 @@ def dig_help_cap() -> int:
     # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
     # 6650 -> 6800 (2026-12-18): `project idea|scope|start|end|choose|choices` added one line (issue #5273; help is at 6754).
     # 6800 -> 7100 (2026-12-18): `paint` added two lines (spec 2026-12-18-orion-paints-from-a-turn-design.md; help is at 6965).
-    return 7100
+    # 7100 -> 7200 (2026-12-25): `arcs` added one line (spec 2026-12-25-dev-arcs-roundup-design.md; help is at 7133).
+    return 7200
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -351,4 +352,7 @@ def test_brief_sends_lasting_self_made_work_to_a_project_folder():
     assert "/mnt/orion-fcc/projects/" in DIG_BRIEF_LINE
     assert "`project open`" in DIG_BRIEF_LINE
     assert "for Orion-Sapienform PRs only" in DIG_BRIEF_LINE
+    assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
+    assert len(DIG_BRIEF_LINE) == 1558
+    assert MAX_BRIEF_CHARS == 1558
     assert len(DIG_BRIEF_LINE) <= MAX_BRIEF_CHARS

@@ -402,7 +402,12 @@ def test_use_drop_counts_each_act_once_per_reader():
 def test_relief_store_keeps_the_output_used_hold_even_if_the_switch_flips():
     text = (REPO / "services/orion-durable-runs/app/relief_store.py").read_text()
     assert "ACT_CONSEQUENCE_READERS_LIVE" not in text
-    assert "signal_id', '') = 'output_used'" in text
+    assert "HUNGER_COUNTS_SQL_RELIEF" in text
+    from orion.prime.hunger import HUNGER_COUNTS_SQL_RELIEF
+    assert "signal_id', '') = 'output_used'" in HUNGER_COUNTS_SQL_RELIEF
+    hunger = (REPO / "orion/prime/hunger.py").read_text()
+    assert "HUNGER_COUNTS_SQL_RELIEF" in hunger
+    assert "_HUNGER_HELD_OUTPUT_USED_SQL" in hunger
 
 
 def test_chooser_does_not_read_the_output_used_posterior():

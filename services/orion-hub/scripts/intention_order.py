@@ -461,7 +461,7 @@ class IntentionDesk:
     async def _read_source(self, order: IntentionOrderV1, adapter: Any) -> IntentionSourceV1 | IntentionOrderResultV1:
         """The adapter's source, or the answer that stops an order for a run that does not exist yet."""
         if adapter is own_choice_adapter:
-            row: Any = {"concern_text": order.concern_text}  # nothing to read: Orion looks the source up themselves
+            row: Any = {"concern_text": order.concern_text, "for_need": order.for_need}  # nothing to read: Orion looks the source up themselves
         elif adapter is check_adapter:
             if self._letter_desk is None or self._outreach_provider() is None:
                 return self._result(order, "unavailable", detail="the letter check is not wired in this Hub yet")

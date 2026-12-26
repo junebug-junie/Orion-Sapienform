@@ -262,8 +262,18 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
         projects={"ok": True, "generated_at": "2026-12-22T12:00:00+00:00", "projects":
                   rows(3, project_id="p{i}", title="[Project]", status="active", plan={"status": "missing"}) + rows(1, project_id="e{i}", title="[Ended]", status="finished", plan={"status": "missing"})},
         wants={"ok": True, "active": 119, "shown_cap": 8, "wants": rows(8, want_id="w{i}", words="[Want]", status="active")},
+        arcs={"ok": True, "day": "2026-12-25", "written_at": "2026-12-25T13:00:00Z", "stale": False, "notes": [],
+              "sources": {"github": {"status": "ok"}, "universe": {"status": "ok"}},
+              "payload": {"day": "2026-12-25",
+                          "main_arcs": [{"spec": "docs/superpowers/specs/a.md", "status": "open", "left": [], "session_running": False},
+                                        {"spec": "docs/superpowers/specs/b.md", "status": "open", "left": [], "session_running": True}],
+                          "arcs": [{"spec": "docs/superpowers/specs/a.md", "status": "open", "session_running": False,
+                                    "prs": [], "sessions": [], "done": [], "left": [], "shared_with": []},
+                                   {"spec": "docs/superpowers/specs/b.md", "status": "open", "session_running": True,
+                                    "prs": [], "sessions": [], "done": [], "left": [], "shared_with": []}],
+                          "no_spec": {"prs": [], "sessions": []}, "unmatched_sessions": [], "cuts": []}},
     )
-    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "wants": "119"}
+    want = {"asks": "2", "chores": "4", "people": "5", "pages": "6", "projects": "3", "arcs": "2", "wants": "119"}
     read = "() => Object.fromEntries([...document.querySelectorAll('[data-hub-tile]')].map(t => [t.dataset.hubTile, t.querySelector('[data-hub-tile-count]').textContent]))"
     page.wait_for_timeout(1000)
     assert page.evaluate(read) == want
@@ -272,6 +282,10 @@ def test_every_tile_shows_the_number_of_what_its_card_loaded(browser):
     page.locator("#projectsList").get_by_text("Ended projects (1)").click()
     page.wait_for_selector('#projectsList [data-project-id="e0"]')
     assert page.evaluate(read) == want
+    page.click('[data-hub-tile="arcs"]')
+    page.wait_for_selector('#arcsList [data-arc-id="docs/superpowers/specs/a.md"]')
+    assert page.locator("#arcsCard").is_visible()
+    assert page.locator("#arcsStatus").inner_text().startswith("2 arcs in play.")
     page.close()
 
 

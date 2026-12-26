@@ -16,6 +16,8 @@ test("a tile's number is the card's own total, not the length of a capped list",
   assert.equal(home.tileCount("wants", "119 wants held. (newest 100 shown)", 100), "119");
   assert.equal(home.tileCount("people", "Orion knows 23 people and 1 animal by name.", 27), "24");
   assert.equal(home.tileCount("projects", "2 active projects, 4 ended.", 6), "2");
+  assert.equal(home.tileCount("arcs", "2 arcs in play. Page is stale: 2026-12-24.", 2), "2");
+  assert.equal(home.tileCount("arcs", "Could not load work in play.", 0), "–");
 });
 
 test("chores count comes from the board's own line", () => {

@@ -259,6 +259,38 @@ def test_migration_is_additive_and_matches_models():
         assert f"GRANT SELECT ({', '.join(_columns(block))}) ON public.{table} TO orion_readonly;" in grant
 
 
+ROAM_TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
+
+
+def _closed_to_orion(migrations: list[str], grants: list[str]) -> list[str]:
+    """Columns of the roam tables that a migration makes or adds and that no grant file opens to orion_readonly."""
+    made, opened = set(), set()
+    for text in (re.sub(r"--[^\n]*", "", m) for m in migrations):
+        for table in ROAM_TABLES:
+            for block in re.findall(rf"CREATE TABLE IF NOT EXISTS (?:public\.)?{table} \((.*?)\);", text, re.S):
+                made |= {(table, c) for c in _columns(block)}
+            for change in re.findall(rf"ALTER TABLE\s+(?:IF EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?{table}\s([^;]*)", text, re.I):
+                made |= {(table, c.lower()) for c in
+                         re.findall(r'ADD\s+COLUMN\s+(?:IF NOT EXISTS\s+)?"?(\w+)', change, re.I)}
+    for text in (re.sub(r"--[^\n]*", "", g) for g in grants):
+        for cols, table in re.findall(r"GRANT SELECT\s*\(([^)]*)\)\s*ON\s+public\.(\w+)\s+TO orion_readonly", text):
+            opened |= {(table, c.strip()) for c in cols.split(",")}
+    return sorted(f"{t}.{c}" for t, c in made - opened)
+
+
+def test_orion_can_read_every_column_of_the_roam_tables_also_later_ones():
+    """A column added by a later migration needs a grant file too (Orion's third review of PR 5971).
+    If a column must stay closed to Orion, for example a blind one, name it here with the reason."""
+    migrations = [f.read_text() for f in sorted(SQL.parent.glob("manual_migration_*.sql")) if "rollback" not in f.name]
+    grants = [f.read_text() for f in sorted((REPO_ROOT / "scripts/sql").glob("*.sql"))]
+    assert _closed_to_orion(migrations, grants) == []
+    later = "ALTER TABLE body_place\n  ADD COLUMN IF NOT EXISTS saved boolean,\n  ADD COLUMN note text;"
+    assert _closed_to_orion([*migrations, later], grants) == ["body_place.note", "body_place.saved"]
+    opened = "GRANT SELECT (saved, note) ON public.body_place TO orion_readonly;"
+    assert _closed_to_orion([*migrations, later], [*grants, opened]) == []
+    assert len(_closed_to_orion(migrations, [])) == 59  # the reader sees all four tables
+
+
 def test_routes_and_subscriptions_are_wired():
     from app.settings import DEFAULT_ROUTE_MAP, Settings, settings
     from app.worker import MODEL_MAP, _write_family_for_kind

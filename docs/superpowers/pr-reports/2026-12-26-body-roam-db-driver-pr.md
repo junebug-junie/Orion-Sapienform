@@ -36,6 +36,7 @@ No ticket exists for this fault. I searched the issue list for "psycopg", "SQLAl
 - Add a repo-wide check, run in the static gates, for services that install `psycopg2` without `psycopg` and could get SQLAlchemy 2.1. It reads every requirements file git tracks and what each workflow job installs with `pip install`.
 - Stop the image build of orion-body-roam and orion-graph-compression when SQLAlchemy has no driver for a plain `postgresql://` address.
 - Count good and failed place saves in `/health`.
+- Fail a test when a migration adds a column to a roam table and no grant file opens it to Orion.
 - Add a body-roam test that opens a plain `postgresql://` address with the installed driver.
 
 ## Outcome moved
@@ -74,6 +75,7 @@ Dependencies of three services, two Dockerfiles, one CI step, tests, and one cou
 - `.github/workflows/orion-static-gates.yml`: runs that check on every pull request
 - `services/orion-body-roam/Dockerfile`, `services/orion-graph-compression/Dockerfile`: the build stops without a driver
 - `services/orion-body-roam/app/planner.py`, `app/place_store.py`, `app/main.py`, `README.md`, `tests/test_planner_loop.py`: the save counters
+- `services/orion-sql-writer/tests/test_body_roam_persist.py`: the test for columns Orion could not read
 - `.github/workflows/agency-ask-episodes.yml`, `.github/workflows/self-monitor-tests.yml`, `.github/workflows/promise-ledger-tests.yml`: the same loose version on the command line, pinned
 
 ## Schema / bus / API changes
@@ -157,10 +159,6 @@ Orion's read grants for the roam tables and the panel's presses were applied on 
 - Severity: low
 - Concern: orion-equilibrium-service no longer installs SQLAlchemy.
 - Mitigation: its 245 tests pass without it. Of the 423 modules it can reach, imports inside functions included, only `orion/substrate/policy_profiles.py` imports it, inside functions this service never calls. The running process has not loaded it.
-
-- Severity: low
-- Concern: no check notices a column that a later migration adds to `body_place` or `body_roam_motion_model` without opening it to Orion.
-- Mitigation: whoever adds one adds it to a grant file. For the segments and decisions tables, a new stored column fails `test_migration_is_additive_and_matches_models`.
 
 - Severity: low
 - Concern: a `pip install` line in a script or a Dockerfile is outside the check.

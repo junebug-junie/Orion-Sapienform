@@ -10,10 +10,10 @@ every ref that can change is checked again on each read.
 Three append-only files under ``$ORION_DIG_HOME/self/``: ``reminiscence.jsonl`` (the hops),
 ``reminiscence_body.jsonl`` (one code-made body snapshot per episode, for "how my body changed since
 last time"), and ``reminiscence_gaps.jsonl`` (one code-made capacities-gap snapshot per episode, for
-"what opened or closed in my gaps since last night" — the ``where_im_going`` material). Partitioned
-from recall like the other self ledgers: only ``orion/body_atlas`` and ``orion/dig`` read them
-(``tests/test_organ_names_partition.py``). Opening that gate is Juniper's call, in a reviewed PR
-(arc spec decisions 2 and 3); it is not a config flag.
+"what opened or closed in my gaps since last night" — the ``where_im_going`` material). The
+partition gate is ``tests/test_organ_names_partition.py``. Juniper opened it to recall on issue
+#4546: the named reader is ``services/orion-recall/app/self_ledger.py`` (cite/read, query-matched,
+capped). Opening that gate is a reviewed PR, not a config flag (arc spec decisions 2 and 3).
 
 A week with no commit on main is never visited alone: ``pick_period`` joins a run of quiet weeks onto
 the next week that has a commit, and Orion visits that one longer period (spec section 1a).

@@ -660,6 +660,8 @@ def test_the_finish_event_counts_the_reviews_the_letter_cites():
     assert reviews_cited("I read [pr:1] twice [rb:1:aaaaaaaaaa], then [rb:2:aaaaaaaaaa] and [pr:4].", brief) == {"shown": 3, "cited": 2}
     assert reviews_cited("Two small ones [pr:2, pr:3]; not [pr:11].", brief) == {"shown": 3, "cited": 2}
 
+    assert reviews_cited("**#1**, PR #3 and #4; not #11.", brief) == {"shown": 3, "cited": 2}
+
     async def scenario():
         world, saver = World(), InMemorySaver()
         world.brief, world.replies = brief, [LETTER.replace(NOTE, f"{NOTE} I read [pr:1] and [pr:3].")]

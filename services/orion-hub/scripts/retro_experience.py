@@ -8,7 +8,7 @@ place, works with probability p"). This module owns the Zelda meaning of that be
 
 - ``build_options``: the moves worth asking about for one Retro decision, each mapped onto the
   game-free vocabulary in orion/embodiment/skills.py (skill + categorical context) and, for a
-  traverse on the overworld, a place key ``zelda:<level>:<room>:<dir>``.
+  traverse on the overworld or in a dungeon Retro can name, a place key (``place_key``).
 - ``ZeldaExperience.prepare``: settles the previous goal's bet, asks for one quote over the
   options, and returns the top 5 as a menu for ``retro_planner.plan_zelda``. Any failure -> None
   and the log line ``action_quote_unavailable``: the planner then runs the plain #2870 prompt and
@@ -190,6 +190,22 @@ def transition_features(decision: dict, goal: Any) -> dict:
             'feature_version': FEATURE_VERSION}
 
 
+def place_key(obs: dict, d: Any) -> Optional[str]:
+    """``zelda:<where>:<room>:<dir>`` for one side of the room Link stands in. ``where`` is 0 on the
+    overworld, the dungeon number in the first quest, and ``<number>q2`` in the second (same numbers,
+    other dungeons). None in a cave, which reports the room above it, and in a dungeon Retro cannot
+    name: one key must never mix two dungeons."""
+    room, dungeon = obs.get('room'), obs.get('dungeon')
+    if obs.get('mode') != 'play' or not isinstance(room, int):
+        return None
+    if obs.get('level') == 0:
+        return f'zelda:0:{room}:{d}'
+    level, quest = (dungeon.get('level'), dungeon.get('quest')) if isinstance(dungeon, dict) else (None, None)
+    if level not in range(1, 10) or quest not in (1, 2):
+        return None
+    return f'zelda:{level}{"q2" if quest == 2 else ""}:{room}:{d}'
+
+
 def option_for_goal(goal: dict, decision: dict, atlas: Optional[dict]) -> Optional[Option]:
     """Skill, context, place and value for one GoalV2 ``goal`` in this decision. Used for every
     menu option and for an off-menu choice. None for a goal kind the body has no skill for."""
@@ -205,9 +221,7 @@ def option_for_goal(goal: dict, decision: dict, atlas: Optional[dict]) -> Option
         side = side_state(decision, atlas, d)
         a = ((here or {}).get('adjacent') or {}).get(d) if here else None
         level, room = obs.get('level'), obs.get('room')
-        # Overworld only: dungeon levels decode as 'unknown' (one place key would mix every dungeon).
-        place = (f'zelda:{level}:{room}:{d}' if level == 0 and isinstance(room, int) and obs.get('mode') == 'play'
-                 else None)   # overworld rooms only: never a cave, which reports the room above it
+        place = place_key(obs, d)
         room = a.get('room') if isinstance(a, dict) and isinstance(a.get('room'), int) else None
         value = (room_value(atlas, level, room) if isinstance(a, dict) and a.get('known')
                  else VALUE['new_room'])

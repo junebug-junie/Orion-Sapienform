@@ -1406,6 +1406,7 @@ async def run_fcc_turn(
             drive_kwargs["plan_session_id"] = session_plan.session_id
             drive_kwargs["resume_reason"] = session_plan.reason
             drive_kwargs["resumes"] = int(session_plan.resumes)
+            drive_kwargs["carry_chars"] = len(session_plan.carry)
             drive_kwargs["drives"] = 1
     argv = build_claude_argv(
         claude_bin=claude_bin,
@@ -2074,6 +2075,7 @@ async def _drive_fcc_turn(
     generation: Optional[int] = None,
     plan_session_id: Optional[str] = None,
     resume_reason: Optional[str] = None,
+    carry_chars: Optional[int] = None,
     resumes: Optional[int] = None,
     drives: Optional[int] = None,
     max_output_tokens: Optional[int] = None,
@@ -2112,6 +2114,7 @@ async def _drive_fcc_turn(
             resumes=resumes,
             plan_session_id=plan_session_id,
             drives=drives,
+            carry_chars=carry_chars,
         )
         logger.info(
             "fcc_session_continued corr=%s requested=%s reported=%s continued=%s "

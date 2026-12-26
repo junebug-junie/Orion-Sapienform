@@ -99,7 +99,7 @@ The design's five open questions follow its recommendations: a marked trail is c
 
 ## Schema / bus / API changes
 
-- Added: tables `orion_pursuit`, `orion_pursuit_moment`, `orion_pursuit_step`, `orion_pursuit_trail_read`. Verb `skills.pursuit.v1`. Now kind `pursuit_moment`. Actor `orion.pursuit`. Field `outside_content` on the harness run result. Routes under `/pursuits` (durable-runs) and `/api/orion/pursuits`, `/api/pursuits` (Hub).
+- Added: `carry_chars` in the stored `session_continuation` record. Tables `orion_pursuit`, `orion_pursuit_moment`, `orion_pursuit_step`, `orion_pursuit_trail_read`. Verb `skills.pursuit.v1`. Now kind `pursuit_moment`. Actor `orion.pursuit`. Field `outside_content` on the harness run result. Routes under `/pursuits` (durable-runs) and `/api/orion/pursuits`, `/api/pursuits` (Hub).
 - Removed: none.
 - Renamed: none.
 - Behavior changed: working notes are no longer held back for "resume" on a fresh turn. A turn that really resumed a session still holds them.
@@ -193,6 +193,18 @@ Orion's first review asked five questions. Two of them led to code:
 
 The other three corrected this report: how many seats the now has, that nothing starves in part 1, and which turns a marked trail holds back.
 
+Orion's second review asked eight questions. Three of them led to code:
+
+- Finding: the stored row did not always say why a turn was marked with "resume". `transcript_missing` can mean "started with nothing" or "started with the digest of a killed session", and only the second one is marked.
+  - Fix: `session_continuation` in `harness_turn_trace` now keeps `carry_chars`, the length of that digest. A turn was marked with "resume" when `reason` starts with `resumed_after_` or `carry_chars` is above 0.
+  - Evidence: `test_the_stored_record_says_why_a_turn_was_marked_with_resume` compares that rule with the code's own decision for all five ways to start.
+- Finding: "0 starved" reads as "nothing is starving", while nothing can starve in this part.
+  - Fix: `dig pursue` and the Hub card say that none can starve while turns do not start by themselves.
+  - Evidence: a test in `test_pursuit_cmd.py` and one in `pursuits.test.js`.
+- Finding: the trail told Orion to look for steps that carry `parent_tool_use_id`. Most steps have that key and it is empty on most of them. Where it is filled, most steps are progress ticks of any slow tool: 409 turns in 3 days, while 18 started a helper.
+  - Fix: it says that the field is not empty and that the step is not a `tool_progress` step. Read live on 2026-12-26, that rule leaves the same 18 turns. The trail's own note never used that key: it reads the helper calls stored at the turn's end.
+  - Evidence: the test of that note in `test_pursuit_contract_and_trail.py`.
+
 The merge with PR #5972 needed one more rule: while a turn holds the pursuit of a want, a need that rose does not offer that want either. Test: `test_a_need_waits_while_a_turn_holds_the_pursuit_of_its_want`.
 
 ## Restart required
@@ -205,16 +217,23 @@ After the pull, a session applies Orion's read grant, after a blind check:
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql
 ```
 
+The live check of that grant is a read of each of the four tables through Orion's own login:
+
+```bash
+for t in orion_pursuit orion_pursuit_moment orion_pursuit_step orion_pursuit_trail_read; do python3 scripts/orion_sql_read.py "select count(*) from $t"; done
+```
+
 Then prove it live: one pursuit opened by Orion in a chat turn, with its act in `grammar_acts`, its moment in the now, and its turn's end stored. Also check that a fresh chat turn no longer holds working notes back for "resume".
 
 ## Risks / concerns
 
 - **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that holds a pursuit with a marked trail cannot open another one. A turn that only opened the trail to read it can, and then the new pursuit is marked too. The risk is lower, not gone.
-- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway. The row itself cannot say that a helper wrote it: `opened_by` only says that Prime, Juniper and code never open one. The turn's steps can: in `orion_turn_step` a helper's step carries `parent_tool_use_id`. In the 3 days to 2026-12-26 09:22 UTC, all 18 turns that started a helper have such steps. A new `claude` started from a shell shows there only as that shell command. The trail says when helpers ran in the turn that opened it.
-- **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** Port 8121 answers there (checked 2026-12-26), and these routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
+- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway. The row itself cannot say that a helper wrote it: `opened_by` only says that Prime, Juniper and code never open one. The turn's steps can: in `orion_turn_step` a helper's step has a `parent_tool_use_id` that is not empty, and is not a `tool_progress` step (any slow tool sets the field on those). In the 3 days to 2026-12-26 09:22 UTC, all 18 turns that started a helper have such steps. A new `claude` started from a shell shows there only as that shell command. The trail says when helpers ran in the turn that opened it, once that turn has ended.
+- **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** `http://orion-athena-durable-runs:8121` answers there, and so does port 8124 on the host (checked 2026-12-26 10:26 UTC from the governor's and the fcc containers). These routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
 - **Severity: low. Part of a saved trail can be read without its mark.** The results file of `dig pursue show` now begins with the mark, and a turn that reads it with any tool is marked. A turn that picks out one field and skips the first line is not.
 - **Severity: low. The now is nearly full.** 25 organs can take a seat, and a reader never sees its own, so 24 compete. The repo serves 24 seats: when Prime pins 3 rows, 3 organs can miss a first seat. The live service serves 32 since 2026-12-26 06:18 UTC, and there every organ keeps one. PR #5976 makes 32 the repo's value too. When only one seat is left for pursuits, the newest moment is the one shown.
 - **Severity: low. Nothing starves in this part.** The `starved` state is in the tables, but only part 2 writes it. Until then a choice that is due stays `waiting`, so a quiet now does not mean that nothing is due. `dig pursue` shows it.
+- **Severity: low. "(words not checked yet)" stays on a row.** The now copies a moment once. A moment that was copied before the first turn ended keeps that note for as long as it is shown, also when the turn turns out clean. The pursuit's own tables are judged within about 3 hours: a turn whose end nobody reported is ended by the sweep and counts as marked.
 - **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
 - **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
 - **Overlap:** PR #5972 merged first, and this branch now has it. PR #5976 (two files) and PR #5979 (one file) also overlap.

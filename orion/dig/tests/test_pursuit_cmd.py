@@ -202,6 +202,12 @@ def test_the_list_says_open_then_paused_and_starved_with_ages():
     assert f"  > words of {PID} # heading" in lines
 
 
+@pytest.mark.parametrize("start,said", [(False, "0 paused, none can starve while turns do not start by themselves."), (True, "0 paused, 0 starved.")])
+def test_a_zero_is_only_said_of_starving_when_something_could_starve(start, said):
+    _, lines, _ = run([], Hub({"live": [], "resting": [], "ended": [], "turns_start_by_themselves": start, "marked": []}))
+    assert said in lines and (start or "0 starved" not in "\n".join(lines))
+
+
 @pytest.mark.parametrize("marked,shown", [([], True), ([PID], False), (None, False)])
 def test_the_list_never_prints_words_that_may_come_from_outside(marked, shown):
     got = {"live": [row(PID, "open")], "resting": [], "ended": [], "turns_start_by_themselves": True, "marked": marked}

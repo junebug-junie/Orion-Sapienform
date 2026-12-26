@@ -253,7 +253,9 @@ def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
         now_doing = "a turn is on it now" if p.active_turn_id else choice_words(p.next_kind, p.wake_at, p.wait_ref)
         out += [f"{p.pursuit_id} (a {p.about}), opened {_age(p.opened_at, now)} ago, turn {p.turn_no}: {now_doing}", words(p)]
     count = {s: sum(p.state == s for p in resting) for s in ("paused", "starved")}
-    out.append(f"{count['paused']} paused, {count['starved']} starved." + (" You can pick one up, let it go, or leave it." if resting else ""))
+    # While no turn starts by itself nothing can starve, so a zero would say something nobody checked.
+    starved = f"{count['starved']} starved." if count["starved"] or got["turns_start_by_themselves"] else "none can starve while turns do not start by themselves."
+    out.append(f"{count['paused']} paused, {starved}" + (" You can pick one up, let it go, or leave it." if resting else ""))
     for p in resting[:RESTING_SHOWN]:
         out += [f"{p.pursuit_id}, {p.state} for {_age(p.state_at, now)}", words(p)]
     if len(resting) > RESTING_SHOWN:

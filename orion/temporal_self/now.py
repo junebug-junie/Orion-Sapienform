@@ -410,11 +410,8 @@ def _feeling_transition_template(p: Mapping[str, Any]) -> str:
     kind = raw_kind if raw_kind in _FEELING_ALLOWED_KINDS else "shift"
     val = _num(p.get("valence"))
     act = _num(p.get("activation"))
-    if val is None or act is None:
-        # A missing number is not a reading. "unknown" would look like a feeling statement.
-        return f"feeling {kind}: no reading"
-    val_str = f"{val:+.2f}"
-    act_str = f"{act:.2f}"
+    val_str = "unknown" if val is None else f"{val:+.2f}"
+    act_str = "unknown" if act is None else f"{act:.2f}"
     causes: list[str] = []
     for raw_c in (p.get("causes") or []):
         c = str(raw_c or "").strip()

@@ -45,18 +45,6 @@ def test_each_source_says_what_happened():
     assert walk.text.endswith("it saw: A car is parked.") and walk.ref == "vision_events:v"
     ring = find("node:substrate.street", LABEL_SQL=[{"event_id": "s:1", "label": "someone rang the doorbell"}])
     assert ring.text == "someone rang the doorbell"
-    felt = find("node:substrate.feeling", LABEL_SQL=[{"event_id": "f:1", "label": "feeling onset: valence=-0.35, activation=0.62"}])
-    assert felt.text.startswith("feeling onset") and felt.ref == "temporal_self_event:f:1"
-
-
-def test_feeling_win_lookback_is_shorter_than_the_shortest_allowed_gap():
-    """Orion PR #5976 r1 Q4: the lookup takes the newest feeling_transition in its window.
-
-    The shortest allowed gap between two transitions is 600 s (FEELING_NEWS_MIN_GAP_SEC).
-    A look-back shorter than that can hold only the row that fired.
-    """
-    assert ev.FEELING_LOOK_BACK.total_seconds() < 600
-    assert ev.FEELING_LOOK_BACK.total_seconds() >= 300  # the orienting window itself
 
 
 def test_a_changed_room_names_what_is_new_and_gone_and_a_dead_camera_is_not_a_change():

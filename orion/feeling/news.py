@@ -30,9 +30,9 @@ Attention. Only meaningful state transitions emit ``FeelingTransitionV1`` events
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, tzinfo
-from typing import Iterable, Mapping, Optional, Tuple
+from typing import Iterable, Optional, Tuple
 
 from orion.feeling.baselines import utc
 from orion.schemas.feeling import (
@@ -139,22 +139,7 @@ class FeelingNewsState:
     suppressed_cap_onsets: int = 0
     suppressed_cap_stagnations: int = 0
     suppressed_gap_stagnations: int = 0
-    # Distinct blocked changes, by kind. The tick counters above still count every blocked tick.
-    suppressed_cap_by_kind: dict[str, int] = field(default_factory=dict)
-    suppressed_gap_by_kind: dict[str, int] = field(default_factory=dict)
     last_blocked_key: Optional[str] = None
-
-
-def _bump_kind(counts: Mapping[str, int], kind: str) -> dict[str, int]:
-    out = {str(k): int(v or 0) for k, v in dict(counts).items()}
-    out[kind] = out.get(kind, 0) + 1
-    return out
-
-
-def _kind_map(raw: object) -> dict[str, int]:
-    if not isinstance(raw, Mapping):
-        return {}
-    return {str(k): int(v or 0) for k, v in raw.items()}
 
 
 def local_day(now: datetime, tz: tzinfo) -> date:
@@ -294,16 +279,6 @@ def feeling_news(
             + (1 if (blocked == "cap" and chosen == "stagnation" and is_new_blocked_event) else 0),
             suppressed_gap_stagnations=state.suppressed_gap_stagnations
             + (1 if (blocked == "gap" and chosen == "stagnation" and is_new_blocked_event) else 0),
-            suppressed_cap_by_kind=(
-                _bump_kind(state.suppressed_cap_by_kind, chosen)
-                if blocked == "cap" and is_new_blocked_event
-                else dict(state.suppressed_cap_by_kind)
-            ),
-            suppressed_gap_by_kind=(
-                _bump_kind(state.suppressed_gap_by_kind, chosen)
-                if blocked == "gap" and is_new_blocked_event
-                else dict(state.suppressed_gap_by_kind)
-            ),
             last_blocked_key=block_key,
             last_valence=r.valence,
             last_activation=r.activation,

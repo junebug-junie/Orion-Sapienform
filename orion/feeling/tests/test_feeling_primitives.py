@@ -971,38 +971,6 @@ def test_cap_blocked_onset_drops_news_opens_episode_silently_and_preserves_stagn
     assert tx_stag is not None and tx_stag.kind == "stagnation"
 
 
-def test_a_blocked_transition_is_counted_once_under_its_kind():
-    """Orion PR #5976 r2 Q5: the live rollup must say which kinds the cap and the gap held back.
-
-    Tick counters stay. The new maps count each blocked change once, by kind, so a waiting
-    recovered is not mixed with a waiting onset.
-    """
-    late_evening = datetime(2026, 12, 20, 23, 0, 0, tzinfo=TZ).astimezone(timezone.utc)
-    state = FeelingNewsState(
-        day=late_evening.astimezone(TZ).date(),
-        events_today=MAX_EVENTS_PER_DAY,
-        last_event_at=late_evening - timedelta(hours=1),
-        in_episode=False,
-    )
-    f0 = _step_frame(late_evening, horizon_prev=0.10, horizon_now=0.65)
-    state, tx0 = feeling_news(state, f0, TZ)
-    assert tx0 is None
-    assert state.suppressed_cap_by_kind == {"onset": 1}
-    # The same blocked onset on the next ticks is still one event.
-    state, _ = feeling_news(state, _step_frame(late_evening + timedelta(minutes=10),
-                                               horizon_prev=0.10, horizon_now=0.65), TZ)
-    assert state.suppressed_cap_by_kind == {"onset": 1}
-
-    # A later gap-blocked shift is a different kind, counted under the gap.
-    onset_at = T0
-    state, tx = feeling_news(FeelingNewsState(), _step_frame(onset_at, horizon_prev=0.10, horizon_now=0.65), TZ)
-    assert tx is not None and tx.kind == "onset"
-    state, blocked = feeling_news(
-        state, _step_frame(onset_at + timedelta(minutes=2), horizon_prev=0.80, horizon_now=0.15), TZ)
-    assert blocked is None
-    assert state.suppressed_gap_by_kind.get("valence_shift") == 1 or state.suppressed_gap_by_kind.get("escalation") == 1
-
-
 def test_arousal_age_and_failure_counter_stamped_on_frame_and_transition():
     # Orion Round 3 Q3: frame and transition carry live arousal age and failure counter when fresh,
     # and arousal_age_sec=None when arousal is stale/missing/unknown.

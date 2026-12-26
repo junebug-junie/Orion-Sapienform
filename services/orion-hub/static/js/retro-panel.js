@@ -795,6 +795,7 @@
     if(d.type==='turn_error' || d.type==='turn_deferred'){
       chat.pending=Math.max(0,chat.pending-1);
       const why=String(d.reason||d.error||'');
+      if(d.disposition==='refuse' && !d.boundary_register && why && why!=='refuse'){chatEntry('orion',why);return;}
       chatEntry('system',why.includes('host_resting')?'Orion is resting: the chat model\'s machine is powered down on purpose.'
         :d.type==='turn_error'?`Orion could not answer (${d.error||d.phase||'turn failed'}).`
         :`Orion put this off (${d.reason||'not now'}).`);

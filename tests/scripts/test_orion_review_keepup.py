@@ -6,8 +6,10 @@ transcripts dir are real files under tmp_path.
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -238,9 +240,149 @@ def test_kill_switch(monkeypatch):
     assert not (ku.STATE_DIR / "keepup.log").exists()
 
 
+def test_hub_switch_off_starts_nothing(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    started = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: started.append(1) or [])
+    assert ku.main([]) == 0
+    assert started == []
+    assert any("hub_switch_off" in ln for ln in (ku.STATE_DIR / "keepup.log").read_text().splitlines())
+
+
+def test_hub_switch_on_runs_the_sweep(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})
+    ran = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: ran.append(1) or [])
+    assert ku.main([]) == 0
+    assert ran == [1]
+
+
+def test_sweep_does_not_launch_after_the_hub_switch_turns_off(monkeypatch):
+    threads = {"th0": thread(thread_id="th0abcdef", pr_number=4200)}
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view",
+                        lambda tid: (threads["th0"], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
+    monkeypatch.setattr(ku, "hub_switch_allows", lambda: False)
+    started = []
+    monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
+    report = ku.sweep()
+    assert started == []
+    assert report[0]["skip"] == "hub_switch_not_on"
+
+
+def _answer_404(monkeypatch, body: bytes):
+    def missing(*a, **k):
+        raise ku.urllib.error.HTTPError("http://hub/api/review-keepup", 404, "no", hdrs=None, fp=io.BytesIO(body))
+    monkeypatch.setattr(ku.lib, "request", missing)
+
+
+def test_hub_without_the_switch_route_still_means_on(monkeypatch):
+    _answer_404(monkeypatch, b'{"detail":"Not Found"}')   # what the live Hub answered on 2026-12-26
+    assert ku.hub_switch_allows() is True
+    assert "hub_switch_route_absent means=on state=file_missing hub_last_answered=unknown" in (
+        ku.STATE_DIR / "keepup.log").read_text()
+
+
+NOT_FOUND = b'{"detail":"Not Found"}'
+
+
+def test_a_hub_rolled_back_to_before_the_switch_keeps_her_off(monkeypatch, capsys):
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    seen = NOW.isoformat(timespec="seconds")
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    assert ku.hub_switch_allows() is False
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is False
+    assert f"hub_switch_route_absent means=off state=file_off hub_last_answered={seen}" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})   # Hub is back, she turned it on
+    assert ku.hub_switch_allows() is True
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is True
+    assert f"means=on state=file_on hub_last_answered={seen}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"enabled": null}'])
+def test_a_broken_last_answer_reads_as_off_and_says_the_file_is_broken(monkeypatch, capsys, text):
+    ku._last_answer_path().write_text(text, encoding="utf-8")
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is False
+    assert "means=off state=file_broken hub_last_answered=unknown" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})   # the next answer repairs it
+    assert ku.hub_switch_allows() is False
+    assert ku._last_answer()[0] == "file_off"
+
+
+def test_the_last_answer_time_moves_with_every_answer(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    for at in (NOW, NOW + timedelta(days=3)):
+        monkeypatch.setattr(ku, "_now", lambda at=at: at)
+        ku.hub_switch_allows()
+        assert ku._last_answer() == ("file_off", at.isoformat(timespec="seconds"))
+
+
+def test_two_ticks_that_write_the_last_answer_at_once_do_not_collide(monkeypatch, capsys):
+    real, pid = Path.replace, os.getpid()
+
+    def other_tick_first(self, target):
+        monkeypatch.setattr(Path, "replace", real)
+        monkeypatch.setattr(ku.os, "getpid", lambda: pid + 1)
+        ku._remember_answer(True)
+        return real(self, target)
+    monkeypatch.setattr(Path, "replace", other_tick_first)
+    ku._remember_answer(False)
+    assert "hub_switch_not_remembered" not in capsys.readouterr().out
+    assert ku._last_answer()[0] == "file_off"
+
+
+def test_an_unreadable_hub_does_not_change_the_last_answer(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})
+    assert ku.hub_switch_allows() is True
+    _answer_404(monkeypatch, b"<html>")
+    assert ku.hub_switch_allows() is False
+    _answer_404(monkeypatch, NOT_FOUND)
+    assert ku.hub_switch_allows() is True
+
+
+def test_the_reason_a_tick_was_stopped_is_on_stdout_too(monkeypatch, capsys):
+    # cron keeps stdout in logs/orion-review-keepup.log, in the folder Hub mounts; keepup.log is in a home folder.
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    assert ku.main([]) == 0
+    assert "hub_switch_off" in capsys.readouterr().out
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {})
+    assert ku.main([]) == 0
+    assert "hub_switch_unreadable err=bad_body" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("body", [b"<html>404 page not found</html>", b"", b'{"detail":"no such app"}', b"[]"])
+def test_a_404_that_is_not_hubs_own_starts_nothing(monkeypatch, body):
+    _answer_404(monkeypatch, body)
+    assert ku.hub_switch_allows() is False
+    assert "hub_switch_unreadable err=HTTPError:404" in (ku.STATE_DIR / "keepup.log").read_text()
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"enabled": None}, {"enabled": "false"}])
+def test_a_hub_answer_without_a_yes_or_no_starts_nothing(monkeypatch, answer):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: answer)
+    assert ku.hub_switch_allows() is False
+    assert "hub_switch_unreadable err=bad_body" in (ku.STATE_DIR / "keepup.log").read_text()
+
+
+def test_hub_switch_unreadable_starts_nothing(monkeypatch):
+    def boom(*a, **k):
+        raise TimeoutError("hub")
+    monkeypatch.setattr(ku.lib, "request", boom)
+    started = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: started.append(1) or [])
+    assert ku.main([]) == 0
+    assert started == []
+
+
 def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch):
     threads = {f"th{i}": thread(thread_id=f"th{i}abcdef", pr_number=4200 + i) for i in range(5)}
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view",
                         lambda tid: (threads[tid[:3]], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
@@ -334,7 +476,7 @@ def test_launch_holds_a_per_pr_lock_not_handed_to_children(monkeypatch, tmp_path
 
 
 def _sweep_env(monkeypatch, threads):
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
     monkeypatch.setattr(ku, "pr_gate", lambda n: "")
@@ -497,7 +639,7 @@ def _paused_hub(monkeypatch, prs=(4200, 4201)):
     """Hub lists one waiting thread per PR; launch must never run while paused; gh comments are recorded and
     every other subprocess (the fake claude) runs for real."""
     threads = {f"th{pr}": thread(thread_id=f"th{pr}", pr_number=pr) for pr in prs}
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "pr_gate", lambda n: "")
     monkeypatch.setattr(ku, "owner_working", lambda sid, now: False)
@@ -576,7 +718,7 @@ def test_the_list_call_is_tried_twice(monkeypatch):
         calls.append(k.get("timeout"))
         if len(calls) == 1:
             raise TimeoutError("timed out")
-        return {"threads": []}
+        return {"enabled": True, "threads": []}
 
     monkeypatch.setattr(ku.lib, "request", flaky)
     monkeypatch.setattr(ku.time, "sleep", lambda s: None)
@@ -789,3 +931,14 @@ def test_a_fork_cut_at_the_timeout_is_a_fork_and_its_output_is_text(tmp_path, mo
     line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
     assert "exit=124" in line and line.endswith("origin=fork")
     assert "b'" not in capsys.readouterr().out
+
+
+def test_orions_read_grant_on_the_switch_names_columns_the_migration_makes():
+    grant = (ROOT / "scripts/sql/2026-12-26_grant_orion_readonly_review_keepup_switch.sql").read_text()
+    table = (ROOT / "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql").read_text()
+    body = "\n".join(ln for ln in grant.splitlines() if not ln.lstrip().startswith("--"))
+    grants = re.findall(r"GRANT SELECT \(([^)]*)\)\s+ON public\.(\w+) TO orion_readonly;", body)
+    assert grants == [("enabled, updated_at", "orion_review_keepup_switch")]
+    assert body.count("GRANT") == 1 and not re.search(r"\b(INSERT|UPDATE|DELETE|ALL)\b", body)
+    for column in ("enabled", "updated_at"):
+        assert re.search(rf"^\s+{column} ", table, re.MULTILINE)

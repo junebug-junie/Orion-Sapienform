@@ -17,7 +17,8 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
 * **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (Juniper's last turn), body change
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
-  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
+  ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent, including a code-refused row. A lane refusal
+  writes no row, so it does not spend the ref.
 * **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie. The dice
   (app/reverie_dice.py) are not in this rotation: they have one daily turn of their own, for 14 days.
 """

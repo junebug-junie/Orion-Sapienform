@@ -82,7 +82,7 @@ orion-thought reverie seeds and reader. No bus, schema, or env key change.
 
 ```text
 cd services/orion-thought && PYTHONPATH=<worktree> DATABASE_URL= pytest tests evals -q
-777 passed, 36 skipped
+778 passed, 36 skipped
 
 On 2026-12-25 the two reader tests were rewritten to run against a fake database with a promise open.
 With the promise load put back by hand, both failed:
@@ -117,6 +117,9 @@ Not run. No deploy. Live path UNVERIFIED.
 - Finding (code review subagent, by hand because the skill was not available to it): the new words said Prime covers every promise, and hid that most overlaps came after Prime's try had closed.
   - Fix: both are now stated here, in the spec and in the code comment.
   - Evidence: `grammar_acts`, `prime` / `make` rows matched by `turn_concern_id`.
+- Finding (Orion's second review): the Risks line used a historical 28, mixed take-on counts, and did not say whether a refused question spends the turn.
+  - Fix: Risks now use the live open-without-take-on count (0), put 61/33/28 on promise acts, and say a code-refused row spends the ref.
+  - Evidence: live SQL on `grammar_acts`, `prime_gate_event`, and `reverie_question`; `test_a_code_refused_row_still_spends_its_seed_ref`.
 
 ## Restart required
 
@@ -129,8 +132,9 @@ No restart in this pull request. After merge, thought needs the normal rebuild f
 - Severity: low
 - Concern: live rehearse still uses the old mix until thought is rebuilt.
 - Mitigation: UNVERIFIED until deploy. Flag `ORION_REVERIE_REHEARSE_ENABLED` is unchanged.
-- Concern: some promises lose their only later look. Of 61 promise acts, 28 have no Prime take-on on their turn's concern, and 4 of those 28 ended not kept. Rehearse no longer shows them. Juniper chose this narrow; the count is here so she can see its price.
-- Concern: a very short last turn is thin material ("wassup" gave a weak question on 2026-12-22). There is no length floor.
+- Concern: a promise that opens with no Prime take-on loses rehearse's second look until its 72 h horizon or until it closes. Live on 2026-12-26 that open-without-take-on count is 0. The one open promise (`act_afe6c82b27c9e570acc0e13c`) has a take-on (`act_ddb70c0f66b88a6f713e98b5`). History, per promise act: 61 acts on 52 turns; 33 acts sit on a turn whose concern was taken on; 28 do not. All 28 are closed, so the old loader (`closed_at IS NULL`, `horizon_at > now()`) was not showing them either. 4 of those 28 ended not kept. Take-on acts are a different count: 36 lifetime, 31 in 30 days; 29 match a promise-turn concern and 7 do not. Juniper chose this narrow.
+- Concern: for those 28, this PR does not rest on Prime's 2-hour close words. `grammar_acts` has no `prime_concern:<turn concern id>` row for any of the 28, and `prime_gate_event` has 0 `promise_left` rows. The Hub notice that a chat promise never leaves in silence is still UNVERIFIED. `PRIME_GATE_ENABLED=true` and `PRIME_CONCERN_DECIDE_ENABLED=true` in the running `orion-mind` container.
+- Concern: a very short last turn is thin material ("wassup" gave a weak question on 2026-12-22). There is no length floor. A code-refused first question still writes a `reverie_question` row, so its `chat_turn` ref is spent for 14 days. A lane refusal writes no row and does not spend the ref.
 - Concern: up to 3 promise threads are still open from before. One that is dug and says continue can ask again from its stored promise text.
 - Issues opened: none
 - Issues closed: none until merge. This PR body says Fixes #4598.

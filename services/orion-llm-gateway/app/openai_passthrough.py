@@ -23,7 +23,7 @@ from .anthropic_passthrough import (
     normalize_anthropic_model_name,
 )
 from . import pool_placement
-from .passthrough_proxy import holder_for, proxy_on_pool
+from .passthrough_proxy import CallerNameCollision, holder_for, proxy_on_pool, refuse_caller
 from .settings import settings
 from .resource_lease import ResourceLeaseRejected, gpu_lease_from_headers, lease_error
 
@@ -120,12 +120,18 @@ async def handle_chat_completions_post(request: Request) -> Response:
         logger.info("openai_chat_passthrough corr=%s route=%s upstream=%s served_by=%s stream=%s",
                     correlation_id or "-", route_key, upstream_url, served_by, stream)
 
+    try:
+        holder = holder_for(request, route_key, pool_placement.HOLDER_OPENAI)
+    except CallerNameCollision as exc:
+        message = refuse_caller(exc, default=pool_placement.HOLDER_OPENAI, route_key=route_key,
+                                correlation_id=correlation_id)
+        return JSONResponse({"error": {"message": message, "type": "invalid_request"}}, status_code=400)
     return await proxy_on_pool(
         request=request,
         route_key=route_key,
         forward_body=forward_body,
         path="/v1/chat/completions",
-        holder=holder_for(request, route_key, pool_placement.HOLDER_OPENAI),
+        holder=holder,
         hold=hold,
         correlation_id=correlation_id,
         min_ctx_tokens=pool_placement.estimate_min_ctx_tokens(

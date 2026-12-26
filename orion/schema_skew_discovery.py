@@ -83,6 +83,18 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "run by Bash in the governor); the governor's Claude tools broker and Hub's /api/claude-tools/grants read "
         "it from the shared /mnt/orion-fcc mount",
     ),
+    "orion.body_atlas.names:OrganNameV1": (
+        "orion-harness-governor",
+        "Orion's turns write $ORION_DIG_HOME/self/organ_names.jsonl with `dig name` (orion/dig, run by Bash in "
+        "the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
+    "orion.body_atlas.organ_ids:OrganIdV1": (
+        "orion-harness-governor",
+        "the live atlas write in Orion's turns appends $ORION_DIG_HOME/self/organ_ids.jsonl (orion/dig, run by "
+        "Bash in the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
+        "(app/self_ledger.py, issue #4546)",
+    ),
     "orion.schemas.dream_day:DreamDayReadV1": (
         "orion-harness-governor",
         "Orion's dream.day turn writes $ORION_DIG_HOME/self/dream_day/<day>.json with `dig dream-day <day>` "

@@ -97,9 +97,9 @@ def panel(monkeypatch, tmp_path):
     cache = mod.RoamPanelCache()
     presence = pbp.PhysicalBodyPresenceCache()
     bus = FakeBus()
-    # A file, so each thread has its own connection, as on Postgres. With one shared connection the end of a read
-    # rolled back a stored answer that was not committed yet (seen once in CI, 2026-12-25).
-    engine = create_engine(f"sqlite:///{tmp_path / 'hub.db'}")
+    # A file, so each thread has its own connection, as on Postgres. With one shared connection a read that ended while the
+    # request log was writing rolled that write back, and a press lost its row (CI, 2026-12-25 and 26).
+    engine = create_engine(f"sqlite:///{tmp_path / 'panel.db'}")
     monkeypatch.setattr(mod, "roam_panel_cache", cache)
     monkeypatch.setattr(mod, "physical_body_presence", presence)
     monkeypatch.setattr(mod, "_bus", lambda: bus)
@@ -923,6 +923,17 @@ def test_a_jog_a_label_and_a_roam_keep_what_was_asked_and_what_the_car_said(pane
     assert (asked["left"], asked["right"], jog["state"], bool(jog["ok"]), jog["sends"]) == (120, -120, "answered", True, 1)
     assert (roam["route"], roam["op"], roam["state"]) == ("roam", "start", "no_answer")
     assert json.loads(roam["detail"])["intent"] == "find the window"
+
+
+def test_a_read_that_ends_during_a_write_does_not_drop_the_row(panel):
+    request_table(panel.engine)
+    with panel.engine.connect() as writing:
+        writing.execute(text("INSERT INTO body_operator_request (request_id, route, op, who, asked_at, detail, state, sends) "
+                             "VALUES ('r1', 'operator', 'jog', 'juniper', '2026-12-26', '{}', 'sending', 0)"))
+        with panel.engine.connect() as reading:
+            reading.execute(text("SELECT 1"))
+        writing.commit()
+    assert [r["request_id"] for r in rows(panel)] == ["r1"]
 
 
 def test_a_press_works_when_no_row_can_be_written(panel):

@@ -202,6 +202,12 @@ def test_block_holds_names_degraded_none_found_and_non_chat_lines():
     chat.update(rendered_lines=1, user_chars=12)
     assert ca.stamp_block_holds(chat, lived_rendered=True, lived_lines=2)["block_holds"] == [
         ca.HOLDS_CHAT_THREAD, ca.HOLDS_LIVED_MEMORIES]
+    only_ledger = ca.stamp_block_holds(
+        ca.no_thread_stamp(max_share=0.25, floor_chars=280, bound_enabled=True),
+        lived_rendered=False, lived_lines=0, self_ledger_lines=2,
+    )
+    assert only_ledger["block_holds"] == [ca.HOLDS_SELF_LEDGER]
+    assert only_ledger["self_ledger_lines_in_reply"] == 2
 
 
 def test_selected_ids_source_says_fusion_empty_on_a_no_thread_turn(monkeypatch):

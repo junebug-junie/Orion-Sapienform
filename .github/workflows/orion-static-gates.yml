@@ -97,6 +97,11 @@ jobs:
       - name: A service with only psycopg2 stays on SQLAlchemy 2.0
         run: python -m pytest tests/test_sqlalchemy_driver_pin.py -q -p no:cacheprovider
 
+      # Issue #4641: an HTTP caller may not take a service's name. A new service can land without touching the
+      # gateway, so the list is checked on every pull request.
+      - name: Every service name is refused as an HTTP caller name
+        run: python -m pytest tests/test_caller_names_cover_services.py -q -p no:cacheprovider
+
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).

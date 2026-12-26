@@ -2,8 +2,6 @@
 
 The car's planner cannot save or load the places it has seen. Its place memory has been down since the service first started on 2026-12-25, with `No module named 'psycopg'`. The service asked for any SQLAlchemy 2.x and got 2.1, which opens a plain `postgresql://` address with a driver (`psycopg`) that the image does not have.
 
-This pull request also fixes a Hub panel test that failed once on main. The fault was in the test, not in the Hub.
-
 ## The broader arc
 
 The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md`. Its current step is free roam, in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`: Orion chooses to roam, steers by the car's camera, and remembers where they have been. This repairs the last part.
@@ -11,19 +9,18 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 ## What came before
 
 - PR #5949 added the planner and its place memory. This fixes the loose version it shipped with.
-- PR #5939 added the Hub's car panel and its tests. This fixes the setup of those tests.
+- PR #5939 added the Hub's car panel and its tests. Nothing in it changes here. An earlier version of this branch also fixed those tests, and main got the same fix first.
 - PR #5943 added the car side of free roam. Nothing in it changes here.
 
 ## Related tickets
 
-No ticket exists for either fault. I searched the issue list for "psycopg", "SQLAlchemy" and "body roam". The place memory fault was found while checking the deploy, and the test fault came from one red CI run.
+No ticket exists for this fault. I searched the issue list for "psycopg", "SQLAlchemy" and "body roam". It was found while checking the deploy.
 
 ## What this changes
 
 - After a rebuild, the planner can keep the places it saw across restarts.
 - A service with only the old driver can no longer pick up SQLAlchemy 2.1 without a red check. The images of orion-body-roam and orion-graph-compression also refuse to build without a working driver.
 - `/health` of orion-body-roam counts the place saves that failed since start (`place_saves_failed`).
-- The Hub panel tests no longer fail now and then on correct code.
 
 ## What this does not do
 
@@ -40,7 +37,6 @@ No ticket exists for either fault. I searched the issue list for "psycopg", "SQL
 - Stop the image build of orion-body-roam and orion-graph-compression when SQLAlchemy has no driver for a plain `postgresql://` address.
 - Count failed place saves in `/health`.
 - Add a body-roam test that opens a plain `postgresql://` address with the installed driver.
-- Give each thread its own database connection in the Hub panel tests.
 
 ## Outcome moved
 
@@ -63,8 +59,6 @@ Checked in the running containers on 2026-12-26:
 | orion-equilibrium-service | 2.1.1 | psycopg2 only | none seen: it calls psycopg2 directly |
 | orion-graph-compression | 2.0.51 | psycopg2 only | none today; the next rebuild could have brought in 2.1 |
 
-The Hub panel tests shared one SQLite connection between threads. The end of a read rolled back an answer another thread had not committed yet. The live Hub gives each thread its own Postgres connection.
-
 ## Architecture touched
 
 Dependency pins of three services, two Dockerfiles, one CI step, tests, and one counter in the planner.
@@ -77,7 +71,6 @@ Dependency pins of three services, two Dockerfiles, one CI step, tests, and one 
 - `services/orion-body-roam/tests/test_place_store_retry.py`: the test that would have caught the fault
 - `tests/test_sqlalchemy_driver_pin.py`: the repo-wide check
 - `.github/workflows/orion-static-gates.yml`: runs that check on every pull request
-- `services/orion-hub/tests/test_embodiment_panel_routes.py`: one connection per thread
 - `services/orion-body-roam/Dockerfile`, `services/orion-graph-compression/Dockerfile`: the build stops without a driver
 - `services/orion-body-roam/app/planner.py`, `app/place_store.py`, `app/main.py`, `README.md`, `tests/test_planner_loop.py`: the failed-save counter
 - `.github/workflows/agency-ask-episodes.yml`, `.github/workflows/self-monitor-tests.yml`, `.github/workflows/promise-ledger-tests.yml`: the same loose version on the command line, pinned
@@ -100,9 +93,6 @@ orion-equilibrium-service tests, clean install (SQLAlchemy 2.0.59): 245 passed
 orion-graph-compression tests, clean install (SQLAlchemy 2.0.59):   53 passed
 Driver check, tests/test_sqlalchemy_driver_pin.py: 4 passed
 Body-roam suite after the follow-up commits (SQLAlchemy 2.0.59, no Postgres): 61 passed, 2 skipped
-Hub panel tests, test_embodiment_panel_routes.py:  59 passed
-  old test setup, storing the answer slowed down:  failed 2 of 2 runs with the CI message
-  new test setup, slowed down the same way:        passed
 ```
 
 ## Evals run

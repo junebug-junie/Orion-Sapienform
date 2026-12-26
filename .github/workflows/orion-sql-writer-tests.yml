@@ -375,6 +375,18 @@ jobs:
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Living memory: the real migration (twice), and a use reading checked against the stored list and reply.
+      - name: Run living memory store Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_living_memory_store.py | tee living_memory_pg.out
+          if grep -q "SKIPPED" living_memory_pg.out; then
+            echo "Living memory Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Ladder watch runs: the real migration (twice), the real writer model, and the CHECK that refuses a failed
       # read carrying a count. Creates and drops its own schema in the wants database.
       - name: Run ladder watch run Postgres test (must not skip)

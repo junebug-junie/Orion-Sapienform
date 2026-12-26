@@ -5998,7 +5998,7 @@ A run belongs to the project of the step row that names it. An open run has no s
 
 ## Work in play card
 
-Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write runs at 06:00 America/Denver, or on Hub start if today's row is missing (`scripts/arcs_roundup_loop.py`). Flag: `HUB_ARCS_ROUNDUP_ENABLED` (default true; rollback is `false`). A successful write logs `arcs_roundup_wrote`. A failed write leaves yesterday's row; the card then says the page is stale.
+Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write runs at 06:00 America/Denver, or on Hub start if today's row is missing (`scripts/arcs_roundup_loop.py`). Flag: `HUB_ARCS_ROUNDUP_ENABLED` (default true; rollback is `false`). A successful write logs `arcs_roundup_wrote`. A failed write leaves yesterday's row; the card then says the page is stale. If the table is missing, it logs `arcs_roundup_table_missing` once and writes within a minute of the table appearing.
 
 The card title is **Work in play**. Tile order: asks, chores, people, pages, projects, arcs, wants. The card sits to the right of Orion's projects. It re-reads the stored page from `GET /api/arcs` (`scripts/arcs_routes.py`; page: `static/js/arcs.js`) every 60s. It does not ask GitHub. `GET /api/arcs/{day}` returns that Denver day. Both routes take only loopback and Tailscale, the same check as the Sessions tab.
 

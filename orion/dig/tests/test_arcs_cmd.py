@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from orion.dev_arcs.group import denver_today
 from orion.dig.arcs import ArcsError, cmd_arcs
 
 PAGE = {
@@ -56,7 +57,42 @@ def test_prints_main_arcs_and_no_page():
     assert any("a.md" in ln and "open" in ln for ln in lines)
     assert full["payload"]["main_arcs"][0]["spec"].endswith("a.md")
     lines, full = cmd_arcs([], Fake(None))
-    assert lines == ["no work-in-play page yet"]
+    assert lines[0] == "no work-in-play page yet"
+
+
+def _row_for(day):
+    row = json.loads(json.dumps(PAGE))
+    row["day_id"] = row["payload"]["day"] = day
+    return row
+
+
+def test_unseen_switch_is_said_never_read_as_nothing_in_play(monkeypatch):
+    monkeypatch.delenv("HUB_ARCS_ROUNDUP_ENABLED", raising=False)
+    lines, _ = cmd_arcs([], Fake(None))
+    assert "does not mean nothing is in play" in lines[1]
+    lines, _ = cmd_arcs([], Fake(_row_for("2026-01-02")))
+    assert "STALE" in lines[0]
+    assert "cannot see which" in lines[1]
+    lines, _ = cmd_arcs([], Fake(_row_for(denver_today())))
+    assert "STALE" not in lines[0]
+    assert not any("cannot see" in ln for ln in lines)
+
+
+def test_seen_switch_off_says_the_write_is_off(monkeypatch):
+    monkeypatch.setenv("HUB_ARCS_ROUNDUP_ENABLED", "false")
+    assert cmd_arcs([], Fake(None))[0] == ["daily write is off"]
+    lines, _ = cmd_arcs([], Fake(_row_for("2026-01-02")))
+    assert lines[0] == "daily write is off"
+    assert not any("cannot see" in ln for ln in lines)
+
+
+def test_a_past_day_is_a_past_day_not_stale(monkeypatch):
+    monkeypatch.delenv("HUB_ARCS_ROUNDUP_ENABLED", raising=False)
+    lines, _ = cmd_arcs(["2026-01-02"], Fake(_row_for("2026-01-02")))
+    assert "a past day" in lines[0]
+    assert not any("STALE" in ln or "cannot see" in ln for ln in lines)
+    lines, _ = cmd_arcs(["2026-01-02"], Fake(None))
+    assert lines == ["no work-in-play page stored for 2026-01-02"]
 
 
 def test_read_failure_is_could_not_look():

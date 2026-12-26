@@ -107,6 +107,7 @@ None. The page has no model output or scored behavior to measure.
 ## Docker/build/smoke checks
 
 ```text
+scripts/check_ready_to_pull.py --pr 5981: READY to pull at 782e790de9. The pull applies the table, then Hub's four rights on it.
 UNVERIFIED: Hub was not rebuilt, the table was not created on the live database, and the grant was not applied. The live card and live `dig arcs` were not run.
 ```
 
@@ -118,6 +119,24 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 - Finding: rollback (`HUB_ARCS_ROUNDUP_ENABLED=false`) did not tell the card the daily write was off.
   - Fix: routes return `write_enabled`; the card says the daily write is off.
   - Evidence: `arcs.test.js` ("card status says the daily write is off when write_enabled is false"), `test_get_arcs_returns_write_enabled_from_settings`
+- Finding (Orion, review 1): `dig arcs` cannot see Hub's switch from an Orion turn, so a rollback read as "no page yet".
+  - Fix: when the switch is not visible, the dig says so, and says that no page does not mean nothing is in play.
+  - Evidence: `test_unseen_switch_is_said_never_read_as_nothing_in_play`
+- Finding (Orion, review 1): a past day asked for by date was stamped STALE.
+  - Fix: the dig prints `(a past day)`; the route returns `past_day`. STALE is only for a newest page that is not today's.
+  - Evidence: `test_a_past_day_is_a_past_day_not_stale`, `test_a_past_day_asked_for_by_date_is_a_past_day_not_stale`
+- Finding (Orion, review 1): a missing table logged a traceback every minute.
+  - Fix: one `arcs_roundup_table_missing` line, then a quiet look every minute until the table exists.
+  - Evidence: `test_missing_table_logs_one_line_then_writes_once_the_table_exists`
+- Finding (Orion, review 1): one PR with 1,000 changed files made every PR UNREAD.
+  - Fix: that PR keeps its first 1,000 files and is marked "file list cut". The other PRs are read as usual.
+  - Evidence: `test_one_pr_with_a_huge_file_list_is_marked_cut_and_the_rest_are_read`
+- Finding (CI): Hub's database role file did not list the new table, so two role tests failed.
+  - Fix: `scripts/sql/2026-12-11_create_role_orion_hub.sql` written again from the registry with the repo's renderer.
+  - Evidence: `tests/test_d1_swing4_role_sql.py`
+- Finding (CI): the loop tests patched `gather` by name. In the full Hub run other tests drop `scripts.*` modules, so the patch missed and the tests called real GitHub code.
+  - Fix: patch the module object the test runs.
+  - Evidence: the old file fails after `test_turn_orchestrator_utterance_origin.py`; the new one passes in that order.
 - Finding: an UNREAD card could still paint the tile as `0`.
   - Fix: the arcs tile shows `–` when the status is unread or not loaded.
   - Evidence: `hub-home.test.js`, `arcs.test.js` ("an UNREAD empty page never says 0 arcs in play or paints the tile as 0")
@@ -140,6 +159,10 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 - Severity: medium
 - Concern: the live page, card, and `dig arcs` are UNVERIFIED. Until the table and grant are live, the card says the table is not set up, and `dig arcs` cannot read.
 - Mitigation: the pull applies the additive migration; the grant is applied after merge; then Hub is rebuilt with Juniper's yes.
+
+- Severity: low
+- Concern: one GitHub read per PR (about 225 a day now), and any one that fails, for example on a timeout, still marks all PRs UNREAD until the next day's write.
+- Mitigation: the page says UNREAD, never zero. A Hub restart does not write again when today's row exists.
 
 ## PR link
 

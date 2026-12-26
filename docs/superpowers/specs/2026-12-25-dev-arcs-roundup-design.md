@@ -95,7 +95,7 @@ Hub runs `ArcsRoundupLoop` (same shape as other Hub loops).
 1. At 06:00 America/Denver, or on Hub start if today's row is missing, gather GitHub PRs, each PR's files, and universe sessions.
 2. Group, write status lines, upsert today's row.
 3. Prune rows older than 90 days.
-4. Log `arcs_roundup_wrote` with the day, arc count, and any UNREAD source. Log `arcs_roundup_failed` if the write itself fails. A failed write leaves yesterday's row in place. The card and the dig then say the page is stale, with yesterday's date.
+4. Log `arcs_roundup_wrote` with the day, arc count, and any UNREAD source. Log `arcs_roundup_failed` if the write itself fails. A failed write leaves yesterday's row in place. The card and the dig then say the page is stale, with yesterday's date. If the table does not exist yet, log `arcs_roundup_table_missing` once, keep looking every minute, and write as soon as the table is there.
 
 Flag: `HUB_ARCS_ROUNDUP_ENABLED`, default true in settings and `.env_example`. The flag is for rollback.
 
@@ -105,7 +105,7 @@ This write is a clock job. It is not an act Orion chooses. It makes no model cal
 
 ## Readers
 
-**Hub card.** New tile `arcs` immediately to the right of `projects`, before `wants`. Card id `arcsCard`. `GET /api/arcs` returns the newest row. `GET /api/arcs/{day}` returns that Denver day. Read-only. The card shows the written-at time. If the newest row is not today, the card says the page is stale.
+**Hub card.** New tile `arcs` immediately to the right of `projects`, before `wants`. Card id `arcsCard`. `GET /api/arcs` returns the newest row. `GET /api/arcs/{day}` returns that Denver day. Read-only. The card shows the written-at time. If the newest row is not today, the card says the page is stale. A day asked for by date is marked `past_day`, never stale.
 
 The sessions route is limited to loopback and Tailscale, because worktrees and session titles are private. `GET /api/arcs` uses the same client check.
 
@@ -156,6 +156,8 @@ Payload shape (JSON in `payload`):
 - A PR that changes two specs appears on both arcs, and each arc names the other.
 - GitHub down: the page stores `UNREAD` for PRs, still lists sessions that could be read, and does not say "0 PRs".
 - Universe down: `UNREAD` for sessions; PRs still group by spec.
+- One PR with 1,000 or more changed files: its first 1,000 files are used and the PR is marked "file list cut". The other PRs are not touched.
+- The daily write is switched off: the card says so. `dig arcs` cannot see Hub's switch from an Orion turn, so it says it cannot see whether the write is off, and that no page does not mean nothing is in play.
 - Hub card tile order is asks, chores, people, pages, projects, arcs, wants.
 - `GET /api/arcs` from a LAN address is 403. Loopback and Tailscale succeed.
 - `dig arcs` prints the same day's main-arc lines as the stored payload, then the result-file path.

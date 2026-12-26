@@ -2,7 +2,8 @@ import asyncio
 from datetime import datetime, timezone
 
 from orion.dev_arcs.gather import gather, join_sessions, list_prs, list_sessions, pr_state
-from orion.dev_arcs.group import merged_cutoff
+from orion.dev_arcs.group import build_payload, merged_cutoff
+from orion.dev_arcs.render import render_lines
 
 
 def test_pr_state_draft_open_merged():
@@ -177,6 +178,37 @@ def test_list_prs_keeps_open_and_recent_merged_and_sets_draft_state(monkeypatch)
     assert merged_at >= cutoff
     assert any(params.get("state") == "closed" and params.get("sort") == "updated"
                for _path, params, _auth in seen)
+
+
+def test_one_pr_with_a_huge_file_list_is_marked_cut_and_the_rest_are_read(monkeypatch):
+    import httpx
+
+    spec = "docs/superpowers/specs/2026-12-24-living-memory-design.md"
+    pages = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, request.url.params
+        if path == "/repos/o/r/pulls":
+            return httpx.Response(200, json=[
+                {"number": n, "title": f"pr {n}", "state": "open", "draft": False,
+                 "merged_at": None, "updated_at": "2026-12-25T12:00:00Z"} for n in (1, 2)
+            ] if params.get("state") == "open" else [])
+        if path == "/repos/o/r/pulls/1/files":
+            pages.append(params["page"])
+            return httpx.Response(200, json=[{"filename": f"data/{params['page']}-{i}.txt"} for i in range(100)])
+        return httpx.Response(200, json=[{"filename": spec}])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    prs = asyncio.run(list_prs(repo="o/r", token="tok", now=datetime(2026, 12, 25, 15, tzinfo=timezone.utc)))
+    assert len(pages) == 10
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    page = build_payload(day="2026-12-25", prs=prs, sessions=[], sources=ok)
+    assert [p["number"] for p in page["arcs"][0]["prs"]] == [2]
+    assert page["no_spec"]["prs"][0]["number"] == 1
+    lines = render_lines(page, written_at=None, stale=False, write_enabled=True)
+    assert any("PR #1" in ln and "file list cut" in ln for ln in lines)
+    assert not any("PR #2" in ln and "file list cut" in ln for ln in lines)
 
 
 def test_list_prs_http_error_raises(monkeypatch):

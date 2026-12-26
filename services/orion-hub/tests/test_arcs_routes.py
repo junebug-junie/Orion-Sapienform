@@ -178,6 +178,17 @@ def test_stale_when_day_id_is_not_denver_today():
     assert body["stale"] is False
 
 
+def test_a_past_day_asked_for_by_date_is_a_past_day_not_stale():
+    row = {"day_id": date(2026, 12, 19), "written_at": None,
+           "payload": {"day": "2026-12-19", "main_arcs": []}, "sources": {}}
+    body = asyncio.run(arcs_routes.get_arcs_day(_req(_Pool(_Conn(row=row))), "2026-12-19"))
+    assert body["stale"] is False
+    assert body["past_day"] is True
+    newest = asyncio.run(arcs_routes.get_arcs(_req(_Pool(_Conn(row=row)))))
+    assert newest["stale"] is True
+    assert newest["past_day"] is False
+
+
 def test_day_route_rejects_non_iso_day_and_reads_that_day():
     conn = _Conn(row=TODAY_ROW)
     pool = _Pool(conn)

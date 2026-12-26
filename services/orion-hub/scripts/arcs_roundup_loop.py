@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from orion.dev_arcs.gather import gather
 from orion.dev_arcs.group import build_payload
-from orion.dev_arcs.store import NEWEST_SQL, PRUNE_SQL, UPSERT_SQL
+from orion.dev_arcs.store import NEWEST_SQL, PRUNE_SQL, UPSERT_SQL, is_missing_table
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,7 @@ class ArcsRoundupLoop:
         self.tz_name = tz_name
         self.hour = hour
         self._tasks: list[asyncio.Task] = []
+        self._table_missing = False
 
     async def start(self) -> None:
         if not self.enabled:
@@ -72,6 +73,8 @@ class ArcsRoundupLoop:
         wrote = False
         try:
             newest = await self._newest_day()
+            if self._table_missing:
+                return
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(self.tz_name)).date().isoformat()
             if newest != today:
                 wrote = True
@@ -103,6 +106,8 @@ class ArcsRoundupLoop:
     async def _tick(self) -> None:
         now = datetime.now(timezone.utc)
         newest = await self._newest_day()
+        if self._table_missing:
+            return
         if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name):
             try:
                 await self.write_today(now=now)
@@ -111,11 +116,26 @@ class ArcsRoundupLoop:
                 return
 
     async def _newest_day(self) -> Optional[str]:
+        """Newest stored day. A missing table sets _table_missing and logs one line, not a traceback per tick.
+
+        The loop keeps looking every tick, so it writes within a minute of the migration.
+        """
         pool = self.pool_provider()
         if pool is None:
             raise RuntimeError("memory_pg_pool is not ready")
         async with pool.acquire() as conn:
-            row = await conn.fetchrow(NEWEST_SQL)
+            try:
+                row = await conn.fetchrow(NEWEST_SQL)
+            except Exception as exc:
+                if not is_missing_table(exc):
+                    raise
+                if not self._table_missing:
+                    logger.warning("arcs_roundup_table_missing waiting for the migration error=%s", exc)
+                self._table_missing = True
+                return None
+        if self._table_missing:
+            self._table_missing = False
+            logger.info("arcs_roundup_table_found")
         if not row:
             return None
         return _day_str(row["day_id"])

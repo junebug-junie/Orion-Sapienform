@@ -76,7 +76,8 @@ async def _github_get(client: Any, repo: str, path: str, token: str, *,
     return resp.json()
 
 
-async def _pr_files(client: Any, repo: str, token: str, number: int) -> list[str]:
+async def _pr_files(client: Any, repo: str, token: str, number: int) -> tuple[list[str], bool]:
+    """Changed paths, and True when the list was cut. One huge PR must not make every PR unread."""
     paths: list[str] = []
     for page in range(1, _MAX_FILE_PAGES + 1):
         rows = await _github_get(
@@ -91,8 +92,8 @@ async def _pr_files(client: Any, repo: str, token: str, number: int) -> list[str
         if len(rows) < _PER_PAGE:
             break
         if page == _MAX_FILE_PAGES:
-            raise RuntimeError(f"github pulls/{number}/files list cut")
-    return paths
+            return paths, True
+    return paths, False
 
 
 async def list_prs(*, repo: str, token: str, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -141,7 +142,9 @@ async def list_prs(*, repo: str, token: str, now: datetime | None = None) -> lis
                 if page == _MAX_LIST_PAGES:
                     raise RuntimeError(f"github pulls state={state} list cut")
         for pr in kept:
-            pr["files"] = await _pr_files(client, repo, token, pr["number"])
+            pr["files"], cut = await _pr_files(client, repo, token, pr["number"])
+            if cut:
+                pr["files_cut"] = True
     return kept
 
 

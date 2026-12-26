@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse
 
 from app.settings import settings
 from orion.dev_arcs.group import denver_today
-from orion.dev_arcs.store import DAY_SQL, NEWEST_SQL
+from orion.dev_arcs.store import DAY_SQL, NEWEST_SQL, is_missing_table
 from scripts.dev_universe_routes import client_allowed
 
 logger = logging.getLogger("orion-hub.arcs")
@@ -30,12 +30,6 @@ DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 FORBIDDEN = {"error": "work in play is shown to loopback and tailnet clients only"}
 UNAVAILABLE = "orion_dev_arc_roundup_unavailable"
 NO_PAGE = "no_page_yet"
-
-try:
-    from asyncpg.exceptions import UndefinedTableError as _UndefinedTableError
-except ImportError:  # pragma: no cover
-    _UndefinedTableError = None  # type: ignore[misc, assignment]
-
 
 def _day_str(value: Any) -> Optional[str]:
     if value is None:
@@ -75,20 +69,12 @@ def _empty(*, notes: list[str], day: Optional[str] = None) -> dict[str, Any]:
         "day": day,
         "written_at": None,
         "stale": False,
+        "past_day": False,
         "payload": None,
         "sources": None,
         "notes": notes,
         "write_enabled": _write_enabled(),
     }
-
-
-def _is_missing_table(exc: BaseException) -> bool:
-    if _UndefinedTableError is not None and isinstance(exc, _UndefinedTableError):
-        return True
-    text = str(exc).lower()
-    return "undefined table" in text or (
-        "orion_dev_arc_roundup" in text and "does not exist" in text
-    )
 
 
 def _deny(request: Request) -> Optional[JSONResponse]:
@@ -98,13 +84,16 @@ def _deny(request: Request) -> Optional[JSONResponse]:
     return None
 
 
-def _row_body(row: Any) -> dict[str, Any]:
+def _row_body(row: Any, *, asked_day: bool) -> dict[str, Any]:
+    """Stale is only for the newest page: it should be today's. A day asked for by date is a past page, not a late one."""
     day = _day_str(row["day_id"])
+    old = day != denver_today()
     return {
         "ok": True,
         "day": day,
         "written_at": _iso(row["written_at"]),
-        "stale": day != denver_today(),
+        "stale": old and not asked_day,
+        "past_day": old and asked_day,
         "payload": _jsonish(row["payload"]),
         "sources": _jsonish(row["sources"]),
         "notes": [],
@@ -123,14 +112,14 @@ async def _load(request: Request, day: Optional[str]) -> dict[str, Any] | JSONRe
             else:
                 row = await conn.fetchrow(DAY_SQL, date.fromisoformat(day))
     except Exception as exc:  # noqa: BLE001
-        if _is_missing_table(exc):
+        if is_missing_table(exc):
             logger.warning("arcs_table_missing error=%s", exc)
             return _empty(notes=[UNAVAILABLE], day=day)
         logger.warning("arcs_read_failed error=%s", exc)
         return JSONResponse({"error": "arcs_unavailable"}, status_code=503)
     if not row:
         return _empty(notes=[NO_PAGE], day=day)
-    return _row_body(row)
+    return _row_body(row, asked_day=day is not None)
 
 
 @router.get("/api/arcs")

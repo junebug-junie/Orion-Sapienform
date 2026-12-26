@@ -3,6 +3,14 @@ from __future__ import annotations
 
 from typing import Any
 
+WRITE_UNSEEN_NO_PAGE = (
+    "this does not mean nothing is in play: the daily write is new, off or failing, "
+    "and this read cannot see which. Hub's Work in play card says when it is off."
+)
+WRITE_UNSEEN_STALE = (
+    "this page is not today's: today's write has not run yet, is off or is failing, "
+    "and this read cannot see which. Hub's Work in play card says when it is off."
+)
 
 def _filename(spec: Any) -> str:
     text = str(spec or "")
@@ -45,6 +53,8 @@ def _pr_line(pr: dict[str, Any]) -> str:
     merged_at = pr.get("merged_at")
     if merged_at:
         bits.append(str(merged_at)[:10])
+    if pr.get("files_cut"):
+        bits.append("file list cut, a spec may be missing")
     return "  ".join(bit for bit in bits if bit)
 
 
@@ -99,15 +109,19 @@ def render_lines(
     *,
     written_at: str | None,
     stale: bool,
-    write_enabled: bool,
+    write_enabled: bool | None,
+    past_day: bool = False,
 ) -> list[str]:
+    """write_enabled None means this reader cannot see Hub's switch. It never reads as on or off."""
     if not payload or not payload.get("day"):
-        if not write_enabled:
+        if write_enabled is False:
             return ["daily write is off"]
+        if write_enabled is None:
+            return ["no work-in-play page yet", WRITE_UNSEEN_NO_PAGE]
         return ["no work-in-play page yet"]
 
     lines: list[str] = []
-    if not write_enabled:
+    if write_enabled is False:
         lines.append("daily write is off")
 
     first = f"Work in play {payload['day']}"
@@ -115,7 +129,11 @@ def render_lines(
         first += f" written {written_at}"
     if stale:
         first += " STALE"
+    elif past_day:
+        first += " (a past day)"
     lines.append(first)
+    if stale and write_enabled is None:
+        lines.append(WRITE_UNSEEN_STALE)
 
     sources = payload.get("sources")
     github_unread, github_reason = _source_unread(sources, "github")

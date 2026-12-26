@@ -90,6 +90,7 @@
   function prLine(pr) {
     const bits = ["PR #" + pr.number, pr.title || "", pr.state || ""];
     if (pr.merged_at) bits.push(String(pr.merged_at).slice(0, 10));
+    if (pr.files_cut) bits.push("file list cut, a spec may be missing");
     return bits.filter(Boolean).join("  ");
   }
 

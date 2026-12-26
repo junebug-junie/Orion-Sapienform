@@ -17,7 +17,6 @@ from orion.dev_arcs.render import render_lines
 
 GRANT_HINT = "scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql"
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-NO_PAGE = "no work-in-play page yet"
 
 NEWEST = (
     "SELECT row_to_json(t) FROM (SELECT day_id, written_at, payload, sources "
@@ -99,10 +98,11 @@ def _read_row(runner: PsqlRunner, sql: str) -> dict[str, Any] | None:
     return None
 
 
-def _write_enabled() -> bool:
+def _write_enabled() -> bool | None:
+    """Hub's switch, or None when this process cannot see it (an Orion turn does not carry the key)."""
     raw = os.environ.get("HUB_ARCS_ROUNDUP_ENABLED")
-    if raw is None:
-        return True
+    if raw is None or not raw.strip():
+        return None
     return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
@@ -112,9 +112,11 @@ def cmd_arcs(args: list[str], runner: PsqlRunner) -> tuple[list[str], dict]:
     row = _read_row(runner, sql)
     write_enabled = _write_enabled()
     if row is None:
-        if not write_enabled:
-            return ["daily write is off"], {"row": None, "notes": ["daily write is off"]}
-        return [NO_PAGE], {"row": None, "notes": [NO_PAGE]}
+        if args:
+            lines = [f"no work-in-play page stored for {str(args[0]).strip()}"]
+        else:
+            lines = render_lines({}, written_at=None, stale=False, write_enabled=write_enabled)
+        return lines, {"row": None, "notes": lines}
 
     payload = _jsonish(row.get("payload")) or {}
     if not isinstance(payload, dict):
@@ -125,10 +127,13 @@ def cmd_arcs(args: list[str], runner: PsqlRunner) -> tuple[list[str], dict]:
 
     day = _day_str(row.get("day_id") or payload.get("day"))
     written_at = _written_at(row.get("written_at"))
+    old = bool(day) and day != denver_today()
+    # Only the newest page can be late. A day asked for by date is a past page.
     lines = render_lines(
         payload,
         written_at=written_at,
-        stale=bool(day) and day != denver_today(),
+        stale=old and not args,
+        past_day=old and bool(args),
         write_enabled=write_enabled,
     )
     full = {

@@ -78,7 +78,7 @@ def build_payload(*, day: str, prs: list[dict[str, Any]], sessions: list[dict[st
     for pr in prs:
         specs = spec_paths_of(list(pr.get("files") or []))
         pr_specs[int(pr["number"])] = specs
-        slim = {k: pr[k] for k in ("number", "title", "state", "merged_at", "updated_at") if k in pr}
+        slim = {k: pr[k] for k in ("number", "title", "state", "merged_at", "updated_at", "files_cut") if k in pr}
         if not specs:
             no_spec_prs.append(slim)
             continue

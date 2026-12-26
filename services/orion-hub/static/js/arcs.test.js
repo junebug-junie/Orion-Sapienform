@@ -173,6 +173,14 @@ test("card status says the daily write is off when write_enabled is false", () =
   assert.doesNotMatch(arcs.statusLine(body({ write_enabled: true })), /daily write is off/i);
 });
 
+test("a PR whose file list was cut says so", () => {
+  const list = el("div");
+  const b = body();
+  b.payload.no_spec.prs = [{ number: 9, title: "huge", state: "open", files_cut: true }];
+  arcs.renderPage({ createElement: el }, list, b);
+  assert.match(list.textContent, /PR #9  huge  open  file list cut/);
+});
+
 test("mount reads the stored daily page and keeps the last list on a failed refresh", async () => {
   const answers = { "/api/arcs": body() };
   const p = page(answers);

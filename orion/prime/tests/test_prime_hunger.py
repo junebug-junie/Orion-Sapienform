@@ -175,6 +175,8 @@ def test_a_choice_in_a_pursuit_never_wakes_prime():
     act = build_pursuit_act(OrionPursuitMomentV1(moment_id="m", pursuit_id="p", turn_no=1, verdict="finished", said_by="orion", at=T))
     row = {"dispatch_kind": f"act:{act.verb}", "target_id": act.actor, "signal_id": "artifact_produced", "surprise_kind": "surprisal"}
     assert hg.is_own_pursuit_act("action_outcome", row)
+    # The run of a turn that started by itself, too: one that fails after a few that worked is a large surprise.
+    assert hg.is_own_pursuit_act("action_outcome", {**row, "target_id": "durable.pursuit", "dispatch_kind": "act:make"})
     assert not hg.is_own_pursuit_act("action_outcome", {**row, "target_id": "actions.journal"})
     assert not hg.is_own_pursuit_act("reading_turn", row)
     assert hg.HUNGER_OWN_PURSUIT in hg.HUNGER_COUNTS_SQL

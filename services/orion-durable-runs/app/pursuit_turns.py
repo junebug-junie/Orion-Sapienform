@@ -24,8 +24,7 @@ from zoneinfo import ZoneInfo
 
 from app.harness_step import TURN_NOT_RUN_ERRORS, HarnessTurnRefused
 from app.pursuit_now import PursuitNow, render
-from app.pursuit_store import LOCK_SQL, Pursuits, _insert, _rows
-from app.want_life import JUNIPER_CHAT_SQL
+from app.pursuit_store import LOCK_SQL, SENT_AT, Pursuits, _insert, _rows
 from orion.pursuit.turn_prompt import fill, turn_prompt
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1, DurableRunRequestV1
 from orion.schemas.orion_pursuit import (
@@ -49,8 +48,26 @@ OUTSIDE_WAITS = (WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH)    # what arrived was not O
 DAY_HELD = f"the limit of {TURNS_A_DAY} turns a day that start by themselves"
 ROW_HELD = f"the limit of {TURNS_IN_A_ROW} turns in a row for one pursuit, until {MORNING_HOUR}:00 in Denver"
 
+# What came due first goes first, or the same few would take the day's places every day. LEFT_OVER_SQL: a crash between an end and its cancel.
 PIDS_SQL = """
-SELECT pursuit_id FROM orion_pursuit WHERE state = 'waiting' UNION SELECT pursuit_id FROM orion_pursuit_turn WHERE ended_at IS NULL ORDER BY 1
+SELECT p.pursuit_id FROM orion_pursuit p LEFT JOIN orion_pursuit_turn t ON t.pursuit_id = p.pursuit_id AND t.ended_at IS NULL
+WHERE p.state = 'waiting' OR t.run_id IS NOT NULL OR EXISTS (SELECT 1 FROM orion_pursuit_turn o JOIN durable_admission_runs r USING (run_id)
+  WHERE o.pursuit_id = p.pursuit_id AND o.ended_at IS NOT NULL AND r.terminal IS NULL)
+ORDER BY t.due_at NULLS LAST, p.state_at, p.pursuit_id
+"""
+LEFT_OVER_SQL = """
+SELECT run_id FROM orion_pursuit_turn t JOIN durable_admission_runs r USING (run_id)
+WHERE t.pursuit_id = %(p)s AND t.ended_at IS NOT NULL AND r.terminal IS NULL LIMIT 1
+"""
+# Her next message, by the time she sent it: one she wrote before the choice is not the one it waits for, though its row is stored later.
+JUNIPER_WROTE_SQL = f"""
+SELECT 1 AS y FROM chat_history_log c WHERE c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
+  AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND {SENT_AT} > (%(since)s::timestamptz AT TIME ZONE 'UTC')
+  AND c.correlation_id IS DISTINCT FROM %(own_turn)s AND c.reply_turn_id IS DISTINCT FROM %(own_turn)s LIMIT 1
+"""
+# What the earlier tries of this turn took in. A try that never reached Hub took in nothing.
+TRIES_SQL = """
+SELECT turn_id, ran, outside_sources FROM orion_pursuit_moment WHERE pursuit_id = %(p)s AND verdict = 'turn_ended' AND turn_id = ANY(%(turns)s::text[])
 """
 OPEN_SQL = "SELECT * FROM orion_pursuit_turn WHERE pursuit_id = %(p)s AND ended_at IS NULL"
 RUN_SQL = "SELECT terminal, updated_at FROM durable_admission_runs WHERE run_id = %(r)s"
@@ -128,7 +145,11 @@ class PursuitTurns:
             await conn.execute(LOCK_SQL)
             p = await self.desk._get(conn, pursuit_id)
             open_ = await _rows(conn, OPEN_SQL, p=pursuit_id)
-            send = await (self._settle(conn, p, OrionPursuitTurnV1.model_validate(open_[0])) if open_ else self._due(conn, p))
+            left = await _rows(conn, LEFT_OVER_SQL, p=pursuit_id)
+            if left:        # its run is not over, so nothing new is claimed before this cancel has worked
+                send = ("cancel", left[0]["run_id"])
+            else:
+                send = await (self._settle(conn, p, OrionPursuitTurnV1.model_validate(open_[0])) if open_ else self._due(conn, p))
         if send is None:
             return
         what, value = send
@@ -163,7 +184,7 @@ class PursuitTurns:
             return (await self.desk._look(conn, ref[len(WAIT_RECORD_PREFIX):]))[0] == "there"
         if ref == WAIT_JUNIPER_CHAT:
             said_in = await _rows(conn, WAITING_IN_SQL, p=p.pursuit_id)
-            return (await _rows(conn, JUNIPER_CHAT_SQL, plan_at=p.state_at, own_turn=said_in[0]["turn_id"] if said_in else None))[0]["at"] is not None
+            return bool(await _rows(conn, JUNIPER_WROTE_SQL, since=p.state_at, own_turn=said_in[0]["turn_id"] if said_in else None))
         if ref == WAIT_NEXT_TOUCH and p.want_id:
             return any(not self_made(t) for t in await _rows(conn, TOUCHES_SQL, w=p.want_id, since=p.state_at))
         return False
@@ -186,7 +207,7 @@ class PursuitTurns:
             run_id=t.run_id, workflow=PURSUIT_TURN_WORKFLOW, correlation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:{t.run_id}")), requested_at=now,
             brief=PursuitTurnBriefV1(pursuit=PURSUIT_TURN_WORKFLOW, pursuit_id=p.pursuit_id, claim_no=t.claim_no, retrieval_query=p.words),
             admission=ResourceRequirementV1(resource="llm.route.agent", preferred_lane="agent", priority="background",
-                                            deadline_at=t.due_at + RUN_DEADLINE)).model_dump(mode="json")
+                                            deadline_at=now + RUN_DEADLINE)).model_dump(mode="json")
         await self._mark(conn, t, claimed_at=now, request=json.dumps(request), held_by=None)
         return "submit", request
 
@@ -200,7 +221,8 @@ class PursuitTurns:
             if not wanted:
                 await self._end(conn, t, "not_needed", f"the pursuit is {p.state.replace('_', ' ')} now")
                 return cancel
-            if now - t.due_at >= STARVED_AFTER:
+            # Counted from the claim: while Orion's own limits hold it, the house has refused it nothing.
+            if t.claimed_at is not None and now - t.claimed_at >= STARVED_AFTER:
                 await self._starve(conn, p, t, now)
                 return cancel
             if over:
@@ -213,12 +235,16 @@ class PursuitTurns:
                 await self.desk._set(conn, p, due_seen_at=None)
                 return cancel
             if t.claimed_at is None:
-                return await self._claim(conn, p, t, now)
+                return None if p.active_turn_id is not None else await self._claim(conn, p, t, now)
             return ("submit", t.request) if run is None else None
         mine = p.turn_no == t.turn_no and p.active_turn_id in (None, *t.turn_ids)
         if not over:
             # Stopped, or another turn picked it up between two attempts. A turn that chose an ending itself is only finishing its reply.
-            return cancel if p.state == "stopped" or not mine else None
+            if p.state == "stopped":
+                return cancel
+            # A try that has ended needs no cancel: its run is finishing, and if it tries again ``begin`` refuses it.
+            tries = await _rows(conn, TRIES_SQL, p=p.pursuit_id, turns=t.turn_ids)
+            return None if mine or t.turn_ids[-1] in {r["turn_id"] for r in tries} else cancel
         if mine and p.active_turn_id is not None:
             if run["updated_at"] is not None and now - run["updated_at"] < END_GRACE:
                 return None
@@ -231,13 +257,13 @@ class PursuitTurns:
         return None
 
     async def _starve(self, conn: Any, p: OrionPursuitV1, t: OrionPursuitTurnV1, now: datetime) -> None:
-        held = t.held_by
-        if t.claimed_at:
+        held = "its run was never accepted"
+        if await _rows(conn, RUN_SQL, r=t.run_id):
             last = await _rows(conn, HELD_AT_SQL, r=t.run_id)
             held = f"the body economy: {last[0]['reason'] or 'no reason given'}" if last and last[0]["event"] == "run.economy_held" else "no free seat in the GPU pool"
         await self._end(conn, t, "starved", held)
         p = await self._rest(conn, p, "starved", now)
-        await self.desk._moment(conn, p, "starved", "code", [], because=None, run_id=t.run_id, self_started=True, held_by=held or "unknown",
+        await self.desk._moment(conn, p, "starved", "code", [], because=None, run_id=t.run_id, self_started=True, held_by=held,
                                 held_sec=(now - t.due_at).total_seconds(), ran=False, at=now)
         self._count("starved")
 
@@ -274,8 +300,11 @@ class PursuitTurns:
         if not again:
             if not self.on():
                 return Begun("refused", "turns do not start by themselves now", p.pursuit_id)
-            if p.state != "waiting" or p.state_at != t.choice_at or p.active_turn_id is not None:
+            if p.state != "waiting" or p.state_at != t.choice_at:
                 return Begun("refused", "the choice it was for has changed", p.pursuit_id)
+            if p.active_turn_id is not None:        # it only says that a rule was broken. The choice stands and is claimed again after that turn
+                await self._end(conn, t, "not_needed", "another turn was writing on the trail. The choice stands, and comes due again after it")
+                return Begun("refused", "another turn is writing on the trail", p.pursuit_id)
         else:
             said = await _rows(conn, LAST_CHOICE_SQL, p=p.pursuit_id)
             if p.state != "open" and p.state != "stopped" and p.turn_no == t.turn_no and said and said[0]["turn_id"] in t.turn_ids:
@@ -285,16 +314,19 @@ class PursuitTurns:
             if p.active_turn_id is not None:
                 await self.desk._turn_ended(conn, PursuitTurnEndV1(turn_id=p.active_turn_id, note="it was cut off, and the turn was tried again"))
                 p = await self.desk._get(conn, p.pursuit_id)
+        # This try is given what the ones before it had got to, also when they left no word on the trail.
+        tries = {r["turn_id"]: r for r in await _rows(conn, TRIES_SQL, p=p.pursuit_id, turns=t.turn_ids)}
+        took_in = any((r := tries.get(x)) is None or (r["ran"] is not False and (r["outside_sources"] is None or r["outside_sources"])) for x in t.turn_ids)
         _, in_row, today = await self._budget(conn, p, now)
         # Until it begins, this turn is in the day's count and not in the row's. A second try is in both already.
         in_row += 0 if again else 1
         p = await self.desk._set(conn, p, state="open", state_at=now, turn_no=p.turn_no + 1, active_turn_id=turn_id, active_since=now, next_kind=None,
                                  next_because=None, wake_at=None, wait_ref=None, due_seen_at=None, turns_in_row=in_row)
         await self._mark(conn, t, began_at=t.began_at or now, turn_no=p.turn_no, turn_ids=[*t.turn_ids, turn_id])
-        trail = await self.desk._trail(conn, p, turn_id)        # keeps the read, so the outside mark travels to this turn
+        trail = await self.desk._trail(conn, p, turn_id, took_in=took_in)       # keeps the read, so the outside mark travels to this turn
         await self.desk._moment(conn, p, "picked_up", "code", [], because=None, turn_id=turn_id, run_id=run_id, self_started=True, at=now)
         self._count("began_again" if again else "began")
-        marked = bool(trail.marked_turns)
+        marked = took_in or bool(trail.marked_turns)
         return Begun("go", pursuit_id=p.pursuit_id, marked=marked, text=turn_prompt(
             p, t, trail.text, marked=marked, in_row=in_row, in_row_max=TURNS_IN_A_ROW, today=today, today_max=TURNS_A_DAY, again=again))
 

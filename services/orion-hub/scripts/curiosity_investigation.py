@@ -419,6 +419,7 @@ from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
 from orion.schemas.thought import TURN_REFUSED_PREFIX, refusal_words
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
+from orion.schemas.orion_pursuit import unmarked_tag
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
@@ -8400,7 +8401,8 @@ class CuriosityInvestigation:
                     "session_id": request.session_id,
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
-                    "resume_key": f"{request.run_id}:{request.source_tag}",
+                    # A second try of a pursuit's turn can carry the outside mark in its tag. It is the same turn.
+                    "resume_key": f"{request.run_id}:{unmarked_tag(request.source_tag)}",
                 }
                 if request.gpu_lease is not None:
                     # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's

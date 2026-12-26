@@ -16,7 +16,7 @@ from test_experience_now_postgres import pytestmark, with_db  # noqa: E402, F401
 from test_pursuit_store_postgres import T, World  # noqa: E402
 
 from app.admitted_graph import AdmissionDeps  # noqa: E402
-from app.harness_step import HarnessTurnRefused  # noqa: E402
+from app.harness_step import TURN_NOT_RUN_ERRORS, HarnessTurnRefused  # noqa: E402
 from app.pursuit_turns import DAY_HELD, END_GRACE, ROW_HELD, PursuitTurnRunner, PursuitTurns  # noqa: E402
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1  # noqa: E402
 from orion.schemas.orion_pursuit import PURSUIT_TRAIL_PLACEHOLDER, PURSUIT_TURN_STEP_KEY  # noqa: E402
@@ -331,3 +331,102 @@ async def test_a_wait_for_a_record_or_for_juniper_starts_only_when_it_is_there(w
                 w.now.replace(tzinfo=None))
     await w.pass_()
     assert len(w.runs.sent) == 2 and (await w.row(b))["claimed_at"]
+
+
+@db
+async def test_a_second_try_is_marked_by_what_the_first_took_in_also_when_it_left_no_word(w):
+    pid, got = await w.chosen(), []
+    await w.pass_()
+    run = w.runs.sent[0]
+    await runner(w, got)(request(run, "s1"))
+    await w.end("s1", ["WebFetch"])         # no step was written
+    await runner(w, got)(request(run, "s2"))
+    assert got[1].source_tag == f"pursuit-marked:{pid}"
+    refused = await w.act("open", "s2", words="another", about="thing", because="the page said so")
+    assert refused.status == "refused" and "outside content" in refused.reason
+    await w.end("s2", [])
+    ends = [m.outside_sources for m in (await w.desk.trail(pid)).moments if m.verdict == "turn_ended"]
+    assert ends[-1] == [f"trail:{pid}"]     # and so is every later turn
+
+
+@db
+async def test_a_second_try_after_a_clean_one_or_one_that_never_ran_is_not_marked(w):
+    pid, got = await w.chosen(), []
+    await w.pass_()
+    run = w.runs.sent[0]
+    await runner(w, got)(request(run, "s1"))
+    await w.end("s1", [])
+    await runner(w, got, ok=False, text="", error=sorted(TURN_NOT_RUN_ERRORS)[0])(request(run, "s2"))
+    await runner(w, got)(request(run, "s3"))
+    assert [r.source_tag for r in got] == [f"pursuit:{pid}"] * 3
+
+
+@db
+async def test_the_one_that_came_due_first_goes_first_and_held_by_a_limit_is_not_starved(w):
+    w.now = T + timedelta(hours=4)
+    pids = [await w.chosen(f"t{n}") for n in range(3)]
+    first = max(pids)       # by id it would be the last
+    w.turns.enabled = True
+    for pid in pids:
+        await w.sql("INSERT INTO orion_pursuit_turn (run_id, pursuit_id, claim_no, choice_at, next_kind, due_at, held_by) SELECT 'pursuit-' || substr(pursuit_id, 9) || '-1',"
+                    " pursuit_id, 1, state_at, next_kind, %s, %s FROM orion_pursuit WHERE pursuit_id = %s",
+                    w.now - timedelta(hours=30 if pid == first else 29), DAY_HELD, pid)
+    await w.pass_()
+    assert w.runs.sent[0] == (await w.row(first))["run_id"] and len(w.runs.sent) == 3
+    assert {(await w.state(p)).state for p in pids} == {"waiting"}        # 30 hours held by Orion's own limit is not the house saying no
+    await w.pass_(hours=24)
+    assert {(await w.state(p)).state for p in pids} == {"starved"}
+
+
+@db
+async def test_saying_a_rule_was_broken_does_not_lose_the_choice(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.step("t2", kind="broke_my_rule", pursuit_id=pid, words="it was after someone", because="I looked again")
+    with pytest.raises(HarnessTurnRefused):
+        await runner(w)(request(run, "s1"))
+    await w.runs.over(run, "failed")
+    await w.pass_()
+    assert (await w.state(pid)).state == "waiting" and len(w.runs.sent) == 1      # that turn still writes on the trail
+    await w.end("t2")
+    await w.pass_()
+    assert len(w.runs.sent) == 2 and (await w.turns.begin(w.runs.sent[1], "s2")).status == "go"
+
+
+@db
+async def test_a_message_juniper_sent_before_the_choice_is_not_her_next_one(w):
+    pid = await w.chosen(next="wait", wait_ref="juniper_chat")
+    chose = (await w.state(pid)).state_at
+    for corr, sent, starts in (("early", chose - timedelta(minutes=1), 0), ("late", chose + timedelta(minutes=5), 1)):
+        w.now = chose + timedelta(minutes=10)
+        await w.sql("INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES (%s, %s, 'hub_orion', 'hello', %s)",
+                    corr, corr, w.now.replace(tzinfo=None))
+        await w.sql("INSERT INTO chat_turn_path VALUES (%s, %s)", corr, sent)
+        await w.pass_()
+        assert len(w.runs.sent) == starts
+
+
+@db
+async def test_a_cancel_that_a_crash_lost_is_sent_again(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.sql("UPDATE orion_pursuit_turn SET ended_at = now(), ended_as = 'not_needed' WHERE run_id = %s", run)
+    await w.pass_()
+    assert w.runs.cancelled == [run] and w.runs.sent == [run]
+    await w.pass_()
+    assert w.runs.cancelled == [run] and len(w.runs.sent) == 2
+
+
+@db
+async def test_a_turn_that_ended_is_not_cancelled_when_another_picks_the_pursuit_up(w):
+    pid = await w.chosen()
+    await w.pass_()
+    run = w.runs.sent[0]
+    await w.turns.begin(run, "s1")
+    await w.act("next", "s1", next="now", because="more")
+    await w.end("s1")
+    await w.act("pick_up", "t2", pursuit_id=pid)
+    await w.pass_()
+    assert w.runs.cancelled == []

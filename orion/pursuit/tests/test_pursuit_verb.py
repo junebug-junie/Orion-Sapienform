@@ -111,3 +111,12 @@ def test_bad_words_are_refused_without_repeating_them():
     out = ask({**OPEN, "about": "Robin"}, runs)
     assert out["status"] == "refused" and "Robin" not in str(out) and not runs.sent
     assert verb.forward(args={"act": OPEN, "x": 1}, origin=origin(), runs_url="u", timeout_sec=1, post=runs)["status"] == "refused" and not runs.sent
+
+
+def test_a_second_try_with_the_outside_mark_is_still_the_same_turn():
+    """Hub keys the session of a turn on this (services/orion-hub/scripts/curiosity_investigation.py), so a marked second try can go on in it."""
+    from orion.schemas.orion_pursuit import unmarked_tag
+
+    assert unmarked_tag("pursuit-marked:pursuit_a") == unmarked_tag("pursuit:pursuit_a") == "pursuit:pursuit_a"
+    assert unmarked_tag("curiosity_seed") == "curiosity_seed"
+

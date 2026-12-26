@@ -15,9 +15,9 @@ CREATE TABLE IF NOT EXISTS orion_pursuit_turn (
     choice_at     timestamptz NOT NULL,          -- orion_pursuit.state_at of the choice it carries out
     next_kind     text NOT NULL CHECK (next_kind IN ('now', 'at', 'wait')),
     wait_ref      text,
-    due_at        timestamptz NOT NULL,          -- when the loop first saw it due. Starving is counted from here
+    due_at        timestamptz NOT NULL,          -- when the loop first saw it due. The oldest goes first
     held_by       text,
-    claimed_at    timestamptz,
+    claimed_at    timestamptz,                   -- its run was asked for. Starving is counted from here
     request       jsonb,
     began_at      timestamptz,
     turn_no       integer,

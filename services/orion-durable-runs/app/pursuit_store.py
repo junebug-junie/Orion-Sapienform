@@ -66,13 +66,14 @@ WHERE r.terminal IS NULL AND r.request->>'workflow' = %(workflow)s AND e.event =
 """
 # A chat row is stored when its turn ends, minutes after she wrote. So the message Orion was answering when they asked has a created_at later than
 # the question. When she sent it: the claim of the message (durable chat), or the turn's first cockpit stage. The asking turn never counts.
-JUNIPER_SAID_SQL = """
+SENT_AT = """least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM chat_turn_path p WHERE p.chat_correlation_id = c.correlation_id),
+            (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))"""
+JUNIPER_SAID_SQL = f"""
 SELECT 1 AS y FROM chat_history_log c
 WHERE (c.correlation_id = ANY(%(ids)s::text[]) OR c.id = ANY(%(ids)s::text[]) OR c.reply_turn_id = ANY(%(ids)s::text[]))
   AND c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
   AND c.id IS DISTINCT FROM %(asked_in)s AND c.correlation_id IS DISTINCT FROM %(asked_in)s AND c.reply_turn_id IS DISTINCT FROM %(asked_in)s
-  AND least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM chat_turn_path p WHERE p.chat_correlation_id = c.correlation_id),
-            (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))
+  AND {SENT_AT}
       > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
 """
 # What Orion promised in a turn, as the turn's own record has it. Index: the primary key.
@@ -308,7 +309,8 @@ class Pursuits:
                 return None
             return await self._trail(conn, p, turn_id, whole=whole)
 
-    async def _trail(self, conn: Any, p: OrionPursuitV1, turn_id: Optional[str], *, whole: bool = False) -> PursuitTrailV1:
+    async def _trail(self, conn: Any, p: OrionPursuitV1, turn_id: Optional[str], *, whole: bool = False, took_in: bool = False) -> PursuitTrailV1:
+        """``took_in``: this turn was given more than the trail, and that may hold outside content."""
         moments, steps = await self._moments(conn, p.pursuit_id), await self._steps(conn, p.pursuit_id)
         marked = marked_turns(p, moments, steps)
         left_now = []
@@ -317,7 +319,7 @@ class Pursuits:
             left_now.append(PursuitLeftRefV1(ref=x.ref, status=status, checked_by="orion-durable-runs"))
         if turn_id:
             await conn.execute("INSERT INTO orion_pursuit_trail_read (turn_id, pursuit_id, marked, at) VALUES (%s, %s, %s, %s) ON CONFLICT (turn_id, pursuit_id)"
-                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, bool(marked), self.now()))
+                               " DO UPDATE SET marked = orion_pursuit_trail_read.marked OR EXCLUDED.marked", (turn_id, p.pursuit_id, took_in or bool(marked), self.now()))
         owed = await self._promises(conn, moments, steps)
         text = trail_text(p, moments, steps, left_now=left_now, promises=owed, **({"limit": 10**9} if whole else {}))
         return PursuitTrailV1(pursuit=p, moments=moments, steps=steps, marked_turns=marked, left_now=left_now, text=text,

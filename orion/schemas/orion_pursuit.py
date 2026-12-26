@@ -219,6 +219,13 @@ PURSUIT_TURN_TAG = "pursuit"                    # the turn's source tag: pursuit
 PURSUIT_TURN_MARKED_TAG = "pursuit-marked"      # the same, from a marked trail: that turn cannot write to GitHub (orion/harness/runner.py)
 PURSUIT_SESSION_ID = "orion_pursuit"
 PURSUIT_FAMILY = "durable.pursuit"
+
+
+def unmarked_tag(tag: str) -> str:
+    """The source tag without the outside mark: which turn it is, not what it may do."""
+    return PURSUIT_TURN_TAG + tag.removeprefix(PURSUIT_TURN_MARKED_TAG) if tag.startswith(PURSUIT_TURN_MARKED_TAG + ":") else tag
+
+
 PURSUIT_TURN_TIMEOUT_SEC = 3600.0
 # The brief is made before the turn has a seat. The trail is read when it has one, and put here (app/pursuit_turns.py).
 PURSUIT_TRAIL_PLACEHOLDER = "[the trail of this pursuit is read when the turn starts]"
@@ -405,7 +412,7 @@ __all__ = [
     "PursuitActRequestV1", "PursuitAnswerV1", "PursuitLeftRefV1", "PursuitListV1", "PursuitOwedPromiseV1", "PursuitPromisesV1",
     "PursuitStepRequestV1", "PursuitTrailReadV1",
     "PursuitTrailV1", "PursuitTurnBriefV1", "PursuitTurnEndV1", "OrionPursuitTurnV1", "PURSUIT_FAMILY", "PURSUIT_SESSION_ID",
-    "PURSUIT_TRAIL_PLACEHOLDER", "PURSUIT_TURN_MARKED_TAG", "PURSUIT_TURN_STEP_KEY", "PURSUIT_TURN_TAG", "PURSUIT_TURN_TIMEOUT_SEC",
+    "PURSUIT_TRAIL_PLACEHOLDER", "PURSUIT_TURN_MARKED_TAG", "PURSUIT_TURN_STEP_KEY", "PURSUIT_TURN_TAG", "PURSUIT_TURN_TIMEOUT_SEC", "unmarked_tag",
     "PURSUIT_TURN_WORKFLOW", "pursuit_turn_run_id", "RESTING_STATES", "STEP_CHARS", "STEP_ID_RE", "WAIT_RECORD_PREFIX", "WORDS_CHARS",
     "check_wait_ref", "names_a_person", "new_pursuit_id", "pursuit_ref",
 ]

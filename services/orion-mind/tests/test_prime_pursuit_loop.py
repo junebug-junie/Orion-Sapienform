@@ -74,7 +74,7 @@ def test_prime_reads_the_pursuit_and_its_stop_reaches_durable_runs_once():
 def test_a_stop_that_was_not_stored_is_told_and_never_sent_again(says, told):
     rt, note = think(says)
     assert told in note and len(rt.bus.sent) == 1 and "move stop_pursuit" not in note
-    assert any(told in o for o in rt.state.recent_outcomes)
+    assert any(told in o and o.startswith("what came of my stop: ") for o in rt.state.recent_outcomes)
 
 
 def test_one_that_was_not_shown_is_not_sent():

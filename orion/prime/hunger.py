@@ -111,7 +111,7 @@ from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, Prime
                                is_promise_concern)
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
-from orion.schemas.orion_pursuit import PURSUIT_ACTOR
+from orion.schemas.orion_pursuit import PURSUIT_ACTOR, PURSUIT_FAMILY
 from orion.schemas.temporal_self import sql_model_cite
 
 NeedName = Literal["horizon", "surprise", "connection", "learning"]
@@ -342,12 +342,16 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
             and (payload.get("dispatch_kind"), payload.get("target_id")) == PRIME_THOUGHT_ACT)
 
 
-# A choice in a pursuit (orion/pursuit/acts.py: open, pick up, what is next, stop) is never a surprise for Prime either. Orion's own work
+# A choice in a pursuit (orion/pursuit/acts.py: open, pick up, what is next, stop) and the run of a turn it started by itself
+# (services/orion-durable-runs/app/run_acts.py) are never a surprise for Prime either. Orion's own work
 # would become a need, and the 2026-12-08 rule says it must not (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime,
 # "Not a wake"). An act row carries its actor as target_id (orion/grammar/act_ledger.py). The act stays in the diary; only hunger skips it.
+OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY)
+
+
 def is_own_pursuit_act(source_kind: Any, payload: Any) -> bool:
     return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
-            and payload.get("target_id") == PURSUIT_ACTOR and str(payload.get("dispatch_kind") or "").startswith("act:"))
+            and payload.get("target_id") in OWN_PURSUIT_ACTORS and str(payload.get("dispatch_kind") or "").startswith("act:"))
 
 
 # An act that bets output_used (act consequence bets Patch 1b) is held out of the surprise need until Patch 3. The
@@ -392,10 +396,10 @@ HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
-# is_own_pursuit_act: a choice Orion made in a pursuit never wakes Prime.
+# is_own_pursuit_act: neither a choice Orion made in a pursuit nor a turn it started wakes Prime.
 HUNGER_OWN_PURSUIT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
-                      f" AND coalesce(e.payload_json->>'target_id', '') = '{PURSUIT_ACTOR}')")
+                      f" AND coalesce(e.payload_json->>'target_id', '') IN ({', '.join(f"'{a}'" for a in OWN_PURSUIT_ACTORS)}))")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
 HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"

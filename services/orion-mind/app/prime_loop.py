@@ -3263,12 +3263,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, PursuitSide, Agen
             why = await self._look_send(applied.move, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
+        lead = "my move was not sent"
         if isinstance(applied.move, StopPursuitMoveV1):
+            lead = "what came of my stop"      # it was sent, or nobody knows
             why = await self._stop_pursuit(applied.move, thought_id=thought_id)
             if why:
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
-            self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
+            self.state = _with_outcome_line(self.state, f"{lead}: {applied.move_refusal}")
         if words_kept:
             self._tell(words_kept)
         took_on, not_sent = False, applied.move_refusal

@@ -33,6 +33,9 @@ from orion.physiology.choice import SYNTHETIC_PRODUCERS
 from orion.physiology.families import FamiliesConfig
 from orion.physiology.personality_values import care_funded, care_promoted_keys, net_without_care
 from orion.schemas.physiology_want import FundedEventWantsV1, FundedEventWantV1
+from orion.wants.offers import FAMILY as WANT_FAMILY
+from orion.wants.offers import REF_PREFIX as WANT_PREFIX
+from orion.wants.story import as_time, held_wants
 
 READ_PREFIX = "world_pulse_read_seed:"
 ASK_PREFIX = "orion_ask:"
@@ -86,6 +89,9 @@ SELECT sitting_id, game_title, game_id, player_stated, started_at, last_input_at
 WIN_TABLE_SQL = "SELECT to_regclass('attention_win_offer') IS NOT NULL AS present"
 # Only what happened: never the arm or why a win did not count.
 WIN_LABELS_SQL = "SELECT win_id, what_happened FROM attention_win_offer WHERE win_id = ANY(%(ids)s)"
+WANT_TABLE_SQL = "SELECT to_regclass('orion_want_offer') IS NOT NULL AS present"
+WANT_LABELS_SQL = "SELECT offer_id, want_id, label, offered_at FROM orion_want_offer WHERE offer_id = ANY(%(ids)s)"
+WANT_EVENTS_SQL = "SELECT * FROM orion_want_event WHERE want_id = ANY(%(ids)s)"
 # The run's latest finish row (this service's own table): the finding's own words.
 FINISH_LABELS_SQL = """
 SELECT DISTINCT ON (run_id) run_id, detail FROM substrate_durable_run_state
@@ -132,6 +138,21 @@ def sitting_label(row: Mapping[str, Any]) -> str:
     span = f" for {minutes} min" if minutes is not None else ""
     when = f", ended {last.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M')}Z" if last else ""
     return f"a game sitting: {who} played {title}{span}{when}"[:300]
+
+
+def want_offers_open(refs: Sequence[str], offers: Sequence[Mapping[str, Any]],
+                     events: Sequence[Mapping[str, Any]]) -> tuple[dict[str, str], set[str]]:
+    """(labels, refs that are over) for ``want:<want_id>:<offer_id>`` refs. An offer is over once Orion answered it on the want itself
+    after it was made (held again, rested, dropped, met, or a plan), and it never began if its row was not stored. New words
+    alone are no answer."""
+    labels: dict[str, str] = {}
+    held = {w.want_id for w in held_wants([dict(e) for e in events])}
+    for o in offers:
+        at = as_time(o["offered_at"])
+        answered = any(e["want_id"] == o["want_id"] and e["action"] != "changed" and as_time(e["at"]) > at for e in events)
+        if o["want_id"] in held and not answered:
+            labels[f"{WANT_PREFIX}{o['want_id']}:{o['offer_id']}"] = str(o["label"] or "")[:300]
+    return labels, set(refs) - set(labels)
 
 
 def _ts(v: Any) -> Optional[datetime]:
@@ -185,11 +206,14 @@ def menu_from_rows(rows: Sequence[Mapping[str, Any]], *, labels: Mapping[str, st
     # An open attention.win offer stands after the ordinary list, as one line more: it takes no other want's place, so the
     # list is otherwise the same as for a held-back win. Always there: an offer Prime never sees cannot wake Prime.
     wins = [w for w in keep if w.family == WIN_FAMILY][:1]
+    # A want Orion holds that something touched: the same rule, one line for each open offer. Never only one of them: an offer lives
+    # 24 h, so one Prime ignores would hide every other want for a day. Orion holds at most 5, each with at most one open offer.
+    touched = [w for w in keep if w.family == WANT_FAMILY]
     funded_open = len(keep)
-    keep = [w for w in keep if w.family != WIN_FAMILY]
+    keep = [w for w in keep if w.family not in (WIN_FAMILY, WANT_FAMILY)]
     promoted = _care_promoted(keep, without_care, limit)
     shown = [w.model_copy(update={"care_promoted": True}) if w.want_id in promoted else w for w in keep[:limit]]
-    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=funded_open, wants=[*shown, *wins])
+    return FundedEventWantsV1(as_of=now, considered=len(rows), funded_open=funded_open, wants=[*shown, *wins, *touched])
 
 
 def _without_care(row: Mapping[str, Any]) -> Optional[float]:
@@ -260,6 +284,7 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
         run_ids = sorted({x[len(CURIOSITY_PREFIX):] for x in refs if x.startswith(CURIOSITY_PREFIX)})
         sitting_ids = sorted({x[len(SITTING_PREFIX):] for x in refs if x.startswith(SITTING_PREFIX)})
         win_ids = sorted({x[len(WIN_PREFIX):] for x in refs if x.startswith(WIN_PREFIX)})
+        want_refs = sorted({x for x in refs if x.startswith(WANT_PREFIX)})
         labels: dict[str, str] = {}
         gone: set[str] = set()
         if read_ids:
@@ -298,6 +323,14 @@ async def read_menu(pool: Any, families: Optional[FamiliesConfig], *, now: datet
         if present and present[0]["present"]:
             for r in await (await conn.execute(WIN_LABELS_SQL, {"ids": win_ids})).fetchall():
                 labels[f"{WIN_PREFIX}{r['win_id']}"] = str(r["what_happened"] or "")[:300]
+        present = (await (await conn.execute(WANT_TABLE_SQL)).fetchall()) if want_refs else []
+        if present and present[0]["present"]:
+            ids = [x[len(WANT_PREFIX):].partition(":") for x in want_refs]
+            offers = await (await conn.execute(WANT_LABELS_SQL, {"ids": [o for _, _, o in ids]})).fetchall()
+            events = await (await conn.execute(WANT_EVENTS_SQL, {"ids": sorted({w for w, _, _ in ids})})).fetchall()
+            said, over = want_offers_open(want_refs, offers, events)
+            labels.update(said)
+            gone |= over
         if run_ids:
             for r in await (await conn.execute(FINISH_LABELS_SQL, {"ids": run_ids})).fetchall():
                 label = finding_label(r["detail"])

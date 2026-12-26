@@ -501,7 +501,7 @@ async def proxy_on_pool(
                 return JSONResponse(error_body(POOL_UNAVAILABLE, "Verified deep worker is unavailable", reason="deep_thinker_not_ready"), status_code=503)
             dispatch_body = dict(forward_body)
             grant_backend = granted_backend(lease.grant)
-            if spec.work_class in GPU3_WORK_CLASSES and grant_backend == "llamacpp" and not anthropic:
+            if spec.work_class in GPU3_WORK_CLASSES and not anthropic:
                 dispatch_body = with_gpu3_route_defaults(dispatch_body, spec.work_class)
             if grant_backend in BLIND_CHECK_BACKENDS and count_images(dispatch_body, anthropic=anthropic):
                 dispatch_body = await _images_for_lane(dispatch_body, lease, route_key, correlation_id, anthropic)

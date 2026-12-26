@@ -65,6 +65,31 @@ def test_adapter_reads_final_room_rows_only():
     assert S.office_session(session_row(label="")) is None
 
 
+def test_a_visit_with_someone_unknown_points_at_the_unknown_person():
+    assert S.office_session(session_row(unknown_people=2)).related_refs == ["person:unknown"]
+    assert S.office_session(session_row(unknown_people=0)).related_refs == [] == S.office_session(session_row(unknown_people=None)).related_refs
+
+
+def test_the_unknown_person_is_a_ref_on_a_diary_row_and_never_a_person():
+    """Nothing that keeps, names, guesses or counts people may read that ref, or the diary rows it stands on."""
+    import re
+    from pathlib import Path
+
+    root = Path(S.__file__).resolve().parents[2]
+    e = S.office_session(session_row(unknown_people=2))
+    assert e.payload["unknown_people"] == 2 and e.subject_ref == "cam0"  # the count is the camera's own, not a count of refs
+    files = [p for d in ("orion", "services", "scripts") for p in (root / d).rglob("*.py")
+             if not {"tests", "evals"} & set(p.relative_to(root).parts) and "site-packages" not in p.parts]
+    text = {p.relative_to(root).as_posix(): p.read_text(errors="replace") for p in files}
+    makes_people = {f for f, t in text.items() if re.search(r"INSERT INTO (person|vision_individual)\w*|UPDATE (person|vision_individual)\w* SET", t)
+                    and "personality_store" not in f}
+    makes_people |= {f for f in text if re.search(r"app/(vision_person_model|vision_individuals|person_record|person_graph_loop|people_routes)\.py$", f)}
+    assert {"services/orion-sql-writer/app/vision_person_model.py", "services/orion-sql-writer/app/person_record.py",
+            "services/orion-sql-writer/app/vision_individuals.py"} <= makes_people
+    for f in sorted(makes_people):
+        assert not re.search(r"person:unknown|UNKNOWN_PERSON_REF|related_refs", text[f]), f
+
+
 def test_adapter_without_activities():
     e = S.office_session(session_row(label="Juniper (probably) in the office"))
     assert e.payload["activities"] == "" and e.label == "Juniper (probably) in the office"

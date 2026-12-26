@@ -48,8 +48,11 @@ def state(*looks):
 BEFORE = "a70da7a3169c19c2e833889d23946ad187ebf2493ad685eba1ea57a1879b6a6f"
 
 
+LATER = {"wants"}  # flags newer than BEFORE, left off: what Prime reads without them must still be the same words
+
+
 def before():
-    flags = [n for n, p in inspect.signature(system_prompt).parameters.items() if p.default is False]
+    flags = [n for n, p in inspect.signature(system_prompt).parameters.items() if p.default is False and n not in LATER]
     said = [system_prompt(rec, **dict(zip(flags, on)), **({"decide_in": d} if d else {})) for rec in (None, {"curiosity": ("slow", "quicken")})
             for on in itertools.product((False, True), repeat=len(flags)) for d in ((None, "3 days") if on[flags.index("take_on")] else (None,))]
     said.append(build_frame(PrimeStateV1(), FrameInputs(now=T0)))

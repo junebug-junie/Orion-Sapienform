@@ -8,6 +8,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -305,6 +306,61 @@ def test_only_juniper_waives_and_the_waiver_says_what_was_skipped(world):
     assert world.ready(CLAUDE_CODE_ENTRYPOINT="sdk-cli")
 
 
+def test_other_ways_in_are_seen_by_the_whole_hook(world):
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    for command in ("gh pr \\\n  ready 7", 'gh pr "ready" 7'):
+        assert world.hook("PreToolUse", command)[1]["hookSpecificOutput"]["permissionDecision"] == "deny", command
+    ctx = {"tool_name": "mcp__context-mode__ctx_batch_execute", "tool_input": {"commands": [{"command": "ls\ngh pr ready 7"}]}}
+    assert VIEW in world.hook("PreToolUse", payload=ctx)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    sent = "gh api graphql -f query='mutation{markPullRequestReadyForReview(input:{pullRequestId:\"x\"}){clientMutationId}}'"
+    assert "Use gh pr ready" in world.hook("PreToolUse", sent)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert world.hook("PreToolUse", "grep -rn markPullRequestReadyForReview docs") == (0, None, "")
+
+
+def test_a_command_that_ran_without_the_question_is_not_a_waiver(world):
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    waive = "ORION_ALLOW_PR_BLOCKS_PULL=1 gh pr ready 7"
+    log = world.primary / "logs/orion-ready-to-pull.log"
+    assert world.hook("PreToolUse", waive, payload={"tool_use_id": "call-1"})[1]["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert world.hook("PostToolUse", waive, payload={"tool_use_id": "call-2"})[0] == 2          # another call than the one she saw
+    assert "event=ran_without_question" in log.read_text() and "event=waived" not in log.read_text()
+    assert world.hook("Stop")[1]["decision"] == "block"
+
+
+def test_main_judges_the_files_of_the_pull_request_and_not_its_own(world):
+    """The programs come from main. The files they read next to themselves must be the pull request's."""
+    # Which service a script belongs to is new in this pull request.
+    rules = yaml.safe_load((world.dev / "scripts/service_rebuild_paths.yaml").read_text())
+    world.push("map", {"scripts/service_rebuild_paths.yaml": yaml.safe_dump({**rules, "script_services": {"scripts/tool.py": ["orion-hub"]}}),
+                       "scripts/tool.py": "x = 1\n", REG: reads(VIEW)[REG], **view_file()}, 7)
+    assert VIEW in world.ready()
+    # A template that names a service by its folder.
+    world.push("host", {"services/orion-hub/.env_example": 'PG_DSN=\nLIST=["a"]\nMIND_URL=http://orion-mind:8080/x\n'}, 7)
+    with open(world.primary / "services/orion-hub/.env", "a") as fh:
+        fh.write("MIND_URL=http://mind:8080/x\n")
+    assert "uses a service folder name as a host name" in world.ready()
+    # A template that goes away leaves nothing to compare with.
+    sh(world.dev, "checkout", "-q", "-b", "gone", "origin/main")
+    sh(world.dev, "rm", "-q", "services/orion-hub/.env_example")
+    world.push("gone", {"services/orion-hub/app.py": "x = 1\n"}, 7)
+    assert world.ready() == ""
+
+
+def test_a_newer_checkpoint_library_is_judged_by_its_own_number(world):
+    setup = (ROOT / "orion/postgres/checkpoint_setup.py").read_text()
+    now = re.search(r"^PINNED_CHECKPOINT_LATEST = (\d+)$", setup, re.M)
+    world.sql(f"CREATE TABLE checkpoint_migrations (v int); INSERT INTO checkpoint_migrations VALUES ({now[1]}); GRANT SELECT ON checkpoint_migrations TO orion_hub")
+    world.write(world.primary, {"services/orion-durable-runs/.env": "PG_DSN=postgresql://orion_hub:p@db/x\n"})
+    new = {REG: registry(**{"orion-hub": HUB, "orion-durable-runs": HUB}), "services/orion-durable-runs/docker-compose.yml": "services:\n  runs:\n    build: .\n",
+           "services/orion-durable-runs/.env_example": "PG_DSN=\n"}
+    world.push("runs", {**new, "services/orion-durable-runs/app.py": "x = 1\n"}, 7)
+    assert world.ready() == ""
+    world.push("runs", {"orion/postgres/checkpoint_setup.py": setup.replace(now[0], f"PINNED_CHECKPOINT_LATEST = {int(now[1]) + 1}"),
+                        "services/orion-durable-runs/app.py": "x = 2\n"}, 7)
+    said = world.ready()
+    assert "BLOCKED" in said and "orion-durable-runs" in said and "checkpoint" in said
+
+
 def test_other_repos_are_left_alone(world):
     world.push("feat", {**reads(VIEW), **view_file()}, 7)
     assert world.hook("PreToolUse", "gh pr ready 7 -R someone/else")[1] is None
@@ -447,6 +503,26 @@ def test_a_view_left_open_by_a_closed_pull_request_is_named(world):
     world.sql(f"GRANT SELECT ON {VIEW} TO orion_readonly")
     world.merge("feat")
     assert world.check("--fresh")[1]["left_over"] == []
+
+
+def test_what_main_opens_is_never_called_left_open(world):
+    world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())
+    world.sql("ALTER TABLE base ADD COLUMN extra int; CREATE TABLE other (id int); GRANT SELECT (id, note, extra) ON base TO orion_readonly; GRANT SELECT ON other TO orion_readonly;"
+              "INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened, applied_at) VALUES "
+              "('scripts/sql/a.sql', 'one', 'standing_yes', 'public.base (id, note, extra); public.other', now() - interval '1 hour'),"
+              "('scripts/sql/a.sql', 'two', 'standing_yes', 'public.base (id)', now())")
+    gh = world.tmp / "bin/gh"
+    gh.write_text(gh.read_text() + f'[ "$1 $2" = "pr list" ] && cat "{world.tmp}/list.json"\nexit 0\n')
+    (world.tmp / "list.json").write_text(json.dumps([{"number": 8, "headRefOid": sh(world.dev, "rev-parse", "HEAD")}]))
+    # Main opens two of the columns, from a file with another name, and without "public.". A comment opens nothing.
+    world.push("main", {"scripts/sql/b.sql": "GRANT SELECT (id, note) ON base TO orion_readonly;\n", "scripts/sql/0_note.sql": "-- public.other\nSELECT 1;\n"})
+    left = world.check("--fresh")[1]["left_over"]
+    assert [(r["blob"], r["names"]) for r in left] == [("one", ["public.base (extra)", "public.other"])]      # what the older version opened
+    sql = left[0]["fix"][0].split('-c "')[1].rstrip('"')
+    assert sql == "REVOKE SELECT (extra) ON public.base FROM orion_readonly; REVOKE SELECT ON public.other FROM orion_readonly;"
+    world.sql(sql)
+    assert world.check("--fresh")[1]["left_over"] == []                                        # the advice works, and main's grant is still there
+    world.sql("DO $$ BEGIN IF NOT has_column_privilege('orion_readonly', 'base', 'note', 'SELECT') THEN RAISE 'too much'; END IF; END $$")
 
 
 # ---- after the merge
@@ -683,7 +759,7 @@ def test_the_installer_registers_it_for_sessions_in_old_worktrees_too(world):
 @pytest.mark.parametrize("command", [
     'W=PRIMARY; cd "$W" && gh pr ready 7', "cd $(git rev-parse --show-toplevel) && gh pr ready 7", "cd - && gh pr ready 7",
     "timeout -k 5 60 gh pr ready 7", "for n in 7; do gh pr ready $n; done", "if true; then gh pr ready 7; fi", 'bash -c "gh pr ready 7"',
-    "env A=1 rtk gh pr ready 7", "gh pr ready 7 2>&1 | tail -3"])
+    "env A=1 rtk gh pr ready 7", "gh pr ready 7 2>&1 | tail -3", "gh pr \\\n  ready 7", 'gh pr "ready" 7', 'eval "gh pr ready 7"', "echo `gh pr ready 7`"])
 def test_the_usual_ways_to_write_the_command_are_all_seen(monkeypatch, tmp_path, command):
     sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/hooks")]
     import ready_to_pull

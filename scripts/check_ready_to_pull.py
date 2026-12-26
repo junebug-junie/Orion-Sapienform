@@ -58,7 +58,8 @@ GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=ready-check", "
 
 # The deploy's own programs. What a pull request does to them is not used until it is merged.
 RULES = re.compile(r"scripts/(rebuild_affected_services|apply_post_pull_migrations|apply_service_grants|check_service_role_ready|"
-                   r"check_env_template_parity|check_service_hostname_refs|check_sql_migrations_applied|sync_local_env_from_example)\.py"
+                   r"check_env_template_parity|check_service_hostname_refs|check_sql_migrations_applied|sync_local_env_from_example|"
+                   r"apply_orion_readonly_grant)\.py|scripts/(rebuild_services_from_git_diff|safe_docker_build)\.sh"
                    r"|orion/(postgres/.*|sql_migration_drift)\.py")
 
 
@@ -85,6 +86,7 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
     def block(service: str, name: str, what: str, *fix: str) -> None:
         blockers.append({"id": f"{service}:{name}", "service": service, "what": what, "fix": [f for f in fix if f]})
 
+    planner._MAPPING_PATH = tree / "scripts" / "service_rebuild_paths.yaml"       # data, though it lives next to the program
     root_env = primary / ".env"
     if "ORION_MESH_HOST" not in os.environ and root_env.is_file():       # the planner reads this one name from the root .env
         os.environ["ORION_MESH_HOST"] = planner.detect_mesh_host(primary)
@@ -116,6 +118,8 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
         if live.is_file() and link.parent.is_dir() and not link.is_symlink() and not link.exists():
             link.symlink_to(live)
     for service in services:
+        if not (tree / "services" / service / ".env_example").is_file():
+            continue                                       # no template, nothing to compare with
         for name, check, argv in (("env", parity, [service]), ("host-name", hosts, ["--include-live-env", "--service", service])):
             said, old = io.StringIO(), sys.argv
             sys.argv = [name, *argv]
@@ -242,17 +246,34 @@ def look(code: Path, tree: Path, primary: Path, base: str, pending: list[str], o
             with conn.cursor() as cur:
                 cur.execute("SELECT to_regclass('public.orion_read_grant_applied') IS NOT NULL")
                 if cur.fetchone()[0]:
-                    cur.execute("SELECT DISTINCT ON (grant_file) grant_file, file_blob, opened FROM orion_read_grant_applied "
-                                "ORDER BY grant_file, applied_at DESC")
+                    cur.execute("SELECT grant_file, file_blob, opened FROM orion_read_grant_applied ORDER BY applied_at")
                     rows = cur.fetchall()
-                    applied = {f: blob for f, blob, _ in rows}
+                    applied = {f: blob for f, blob, _ in rows}               # the newest row of a file wins
                     cur.execute("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")
-                    if cur.fetchone():
-                        for f, blob, names in rows:          # what of it Orion can still read: [name, is a view]
-                            cur.execute("SELECT n, c.relkind IN ('v', 'm') FROM unnest(%s::text[]) n JOIN pg_class c ON c.oid = to_regclass(n) "
-                                        "WHERE has_any_column_privilege('orion_readonly', c.oid, 'SELECT')",
-                                        ([p.split(" (")[0].strip() for p in names.split(";") if p.strip()],))
-                            opened.append([f, blob, [list(r) for r in cur.fetchall()], not names.strip()])
+                    if cur.fetchone() and not pr:
+                        # What main's own files let Orion read. Anything else that an applied version opened, and that is
+                        # still open, belongs to nobody but that version.
+                        sql_files = sorted((tree / "scripts" / "sql").glob("*.sql"))
+                        texts_now = [(p.name, p.read_text(encoding="utf-8", errors="replace")) for p in sql_files]
+                        main_opens = set(grants.readonly_expected(texts_now))
+                        bare = {t for _, text in texts_now for t in grants._bare_in_grants(text)}
+                        main_opens |= {(f"orion_scope.{t.split('.', 1)[1]}", c) for t, c in main_opens if t in bare}
+                        for f, blob, names in dict.fromkeys(rows):
+                            left: dict[str, list] = {}
+                            for part in filter(None, (p.strip() for p in names.split(";"))):
+                                table, _, cols = part.partition(" (")
+                                for col in [c.strip() for c in cols.rstrip(")").split(",")] if cols else [""]:
+                                    if (table, col) in main_opens or (table, "") in main_opens:
+                                        continue
+                                    cur.execute("SELECT c.relkind IN ('v', 'm') FROM pg_class c WHERE c.oid = to_regclass(%s) AND CASE WHEN %s = '' "
+                                                "THEN has_any_column_privilege('orion_readonly', c.oid, 'SELECT') ELSE EXISTS (SELECT 1 FROM pg_attribute a "
+                                                "WHERE a.attrelid = c.oid AND a.attname = %s AND NOT a.attisdropped "
+                                                "AND has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')) END", (table, col, col))
+                                    if hit := cur.fetchone():
+                                        left.setdefault(table, [hit[0], []])[1].append(col)
+                            if left:
+                                opened.append([f, blob, [[t, view, cols] for t, (view, cols) in left.items()],
+                                               sorted({t for t, _c in main_opens} & set(left))])
             # Files that only let Orion read. The pull leaves them to a coding session.
             if any(re.fullmatch(r"scripts/sql/[^/]+\.sql", c) for c in changed):
                 for rel, lacks in sorted(grants.readonly_waiting(tree, conn).items()):
@@ -474,50 +495,39 @@ def ask(primary: Path, code: Path, tree: Path, args: list[str], deadline: float)
     return json.loads(last)
 
 
-def left_over(primary: Path, main_sha: str, applied: list[list]) -> tuple[list[dict], list[str]]:
-    """(grants that Orion has from a file version that no main and no open pull request holds, what could not be asked)."""
-    found, unsure, heads = [], [], None
-    for rel, blob, live, silent in applied:
-        if not live and not silent:
-            continue                                         # taken back already
-        ever = git(primary, "log", "-m", "--format=", "--raw", "--no-abbrev", "--no-renames", main_sha, "--", rel) or ""
-        if git(primary, "cat-file", "-e", f"{main_sha}:{rel}") is not None and blob in ever:
+def left_over(primary: Path, applied: list[list], deadline: float) -> tuple[list[dict], list[str]]:
+    """(what Orion can read only because of an applied file version that no open pull request holds, what could not be asked).
+    applied: [file, version, [[name, is a view, columns]], names main opens in part], with what main's files open left out."""
+    if not applied:
+        return [], []
+
+    def ask_git(*args: str) -> str | None:
+        return git(primary, *args, timeout=max(1.0, min(20.0, deadline - time.monotonic())))
+    try:
+        r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "500", "--json", "number,headRefOid"], cwd=primary,
+                           capture_output=True, text=True, timeout=max(1.0, min(30.0, deadline - time.monotonic())))
+        heads = {int(p["number"]): p["headRefOid"] for p in json.loads(r.stdout)} if r.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        heads = {}
+    if not heads:
+        return [], ["GitHub did not list the open pull requests, so a read grant that nothing holds any more could not be told"]
+    held: set[tuple[str, str]] = set()
+    for number, head in heads.items():
+        if ask_git("cat-file", "-e", f"{head}^{{commit}}") is None:
+            ask_git("fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{number}/head")
+            if ask_git("cat-file", "-e", f"{head}^{{commit}}") is None:
+                return [], [f"PR #{number} could not be fetched, so a read grant that nothing holds any more could not be told"]
+        held |= {(rel, blob) for rel, blob, *_ in applied if ask_git("rev-parse", "-q", "--verify", f"{head}:{rel}") == blob}
+    found = []
+    for rel, blob, left, shared in applied:
+        if (rel, blob) in held:
             continue
-        if blob in (git(primary, "ls-tree", "-r", main_sha, "--", "scripts") or ""):
-            continue                                         # the same text under another name
-        if heads is None:
-            try:
-                r = subprocess.run(["gh", "pr", "list", "--state", "open", "--limit", "500", "--json", "number,headRefOid"], cwd=primary,
-                                   capture_output=True, text=True, timeout=30)
-                heads = {str(p["number"]): p["headRefOid"] for p in json.loads(r.stdout)} if r.returncode == 0 else {}
-            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-                heads = {}
-            if not heads:
-                unsure.append("GitHub did not list the open pull requests, so a read grant that nothing holds any more could not be told")
-        if not heads:
-            continue
-        held = False
-        for number, head in heads.items():
-            if git(primary, "cat-file", "-e", f"{head}^{{commit}}") is None:
-                git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{int(number)}/head")
-            if git(primary, "cat-file", "-e", f"{head}^{{commit}}") is None:
-                unsure.append(f"PR #{number} could not be fetched, so it may still hold {rel} {blob[:12]}")
-                held = True
-                break
-            if git(primary, "rev-parse", "-q", "--verify", f"{head}:{rel}") == blob:
-                held = True
-                break
-        if held:
-            continue
-        names = [n for n, _ in live]
-        others = sorted({ln.split(":", 1)[1] for n in names for ln in (git(primary, "grep", "-lwF", n, main_sha, "--", "scripts/sql") or "").splitlines()})
-        sql = "".join(f"REVOKE SELECT ON {n} FROM orion_readonly; " for n in names).strip()
-        found.append({"file": rel, "blob": blob, "names": names, "fix": [
-            f'docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -c "{sql}"' if sql
-            else f"git show {blob}   shows what it opened; the record does not say",
-            *[f"then apply main's file again, it names the same thing: python3 scripts/apply_orion_readonly_grant.py {o}" for o in others],
-            *([] if others else [f"then, if nothing else reads it: DROP VIEW {n};" for n, view in live if view and n.startswith("orion_scope.")])]})
-    return found, unsure
+        sql = " ".join(f"REVOKE SELECT{' (' + ', '.join(cols) + ')' if any(cols) else ''} ON {name} FROM orion_readonly;" for name, _v, cols in left)
+        found.append({"file": rel, "blob": blob, "names": [name + (f" ({', '.join(cols)})" if any(cols) else "") for name, _v, cols in left],
+                      "fix": [f'docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -c "{sql}"',
+                              *[f"then, if nothing else reads it: DROP VIEW {name};" for name, view, _c in left
+                                if view and name.startswith("orion_scope.") and name not in shared]]})
+    return found, []
 
 
 def checkout_blocker(primary: Path) -> list[dict]:
@@ -615,7 +625,7 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = L
                 out["already_on_main"] = [b for b in blockers if (b["id"], b["what"]) in known]
                 out["blockers"] += [b for b in blockers if (b["id"], b["what"]) not in known]
             if not pr:
-                out["left_over"], more = left_over(primary, main_sha, found["applied"])
+                out["left_over"], more = left_over(primary, found["applied"], deadline)
                 out["notes"] += more
         except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
             out["unknown"].append(f"the check did not finish: {' '.join(str(exc).split())[:300]}")
@@ -633,8 +643,8 @@ def listed(blockers: list[dict]) -> str:
 def left_text(rows: list[dict]) -> str:
     """Orion can read these from a file version that nothing holds. Said to a person: taking it back is a live write."""
     return "\n".join(line for r in rows for line in [
-        f"Left open: Orion can read {', '.join(r['names']) or 'something'} from {r['file']} version {r['blob'][:12]}. That version is not on "
-        "main and not in an open pull request. Any coding session can take it back, with Juniper's yes first (a live write):",
+        f"Left open: Orion can read {', '.join(r['names']) or 'something'} from {r['file']} version {r['blob'][:12]}. Nothing on "
+        "main opens that, and no open pull request holds that version. Any coding session can take it back, with Juniper's yes first (a live write):",
         *[f"    {f}" for f in r["fix"]]])
 
 

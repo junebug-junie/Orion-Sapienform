@@ -32,7 +32,7 @@ MATCHER = "^(Bash|Monitor|mcp__.*ctx_(batch|batch_execute|execute|execute_file))
 # Before: decide. After: write down that a command Juniper was asked about ran, which is her yes.
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
 READY = "hooks/ready_to_pull.py"
-READY_MATCHER = "^(Bash|mcp__.*[Gg]it[Hh]ub.*__update_pull_request)$"
+READY_MATCHER = "^(Bash|Monitor|mcp__.*(ctx_(batch|batch_execute|execute|execute_file)|[Gg]it[Hh]ub.*__update_pull_request))$"
 
 
 def ready_path() -> Path:

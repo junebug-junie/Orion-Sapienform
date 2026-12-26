@@ -47,6 +47,7 @@ OVERRIDE = "ORION_ALLOW_PR_BLOCKS_PULL"
 HOOK_S = 285          # the whole refusal, under the 300 s this hook is registered with: past that the command would run
 SPARE_S = 25          # what the checker may need after its own limit, to clean up
 CLAIM_S = 3600
+GRAPHQL = "markPullRequestReadyForReview"
 
 
 def unattended(env=os.environ) -> bool:
@@ -102,7 +103,8 @@ def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str
 
     def fill(word: str) -> str:
         return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1], os.environ.get(m[1], m[0])), word)
-    for words in draft.simple_commands(text):
+    # A line that goes on (\\ at its end) is one command, and backticks hold a command of their own.
+    for words in draft.simple_commands(text.replace("\\\n", " ").replace("`", "\n;")):
         env: dict[str, str] = {}
         wrapped = False
         while words:
@@ -120,6 +122,8 @@ def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str
         elif words[0] == "cd":
             to = Path(cwd) / os.path.expanduser(fill(words[1])) if len(words) > 1 else Path.home()
             cwd = str(to) if to.is_dir() else cwd
+        elif words[0] == "eval" and depth < 3:
+            out += [({**env, **e}, w, folder) for e, w, folder in commands(" ".join(words[1:]), cwd, depth + 1)]
         elif Path(words[0]).name in SHELLS and depth < 3:
             at = next((i for i, w in enumerate(words) if re.fullmatch(r"-\w*c", w)), len(words))
             if at + 1 < len(words):
@@ -133,15 +137,16 @@ def ready_calls(payload: dict, where: str) -> list[dict]:
     """[{target, repo, where, waived, undo}] for each "mark it ready" (or back to draft) in this tool call."""
     import pr_draft_gate as draft
     given = payload.get("tool_input") or {}
-    if str(payload.get("tool_name") or "").startswith("mcp__"):
-        if not str(payload["tool_name"]).endswith("__update_pull_request") or not isinstance(given.get("draft"), bool):
+    if str(payload.get("tool_name") or "").endswith("__update_pull_request"):
+        if not isinstance(given.get("draft"), bool):
             return []
         repo = f"{given.get('owner')}/{given.get('repo')}" if given.get("owner") and given.get("repo") else ""
         return [{"target": str(given.get("pullNumber") or given.get("pull_number") or ""), "repo": repo, "where": where,
                  "waived": False, "undo": given["draft"]}]
+    from deploy_permission_gate import command_text       # the other tools that run shell text, too
     return [{"target": draft.ready_target(c["args"]), "repo": c["repo"], "where": folder, "waived": env.get(OVERRIDE) == "1",
              "undo": "--undo" in c["args"]}
-            for env, words, folder in commands(str(given.get("command") or ""), where)
+            for env, words, folder in commands(command_text(payload), where)
             for c in draft.gh_pr_commands(shlex.join(words)) if c["verb"] == "ready" and not draft._is_help(c["args"])]
 
 
@@ -153,6 +158,10 @@ def is_this_repo(call: dict) -> bool:
 
 def _owner_file(pr: int) -> Path:
     return _rtp().state_dir() / f"owner-{int(pr)}.json"
+
+
+def _asked_file(pr: int) -> Path:
+    return _rtp().state_dir() / f"asked-{int(pr)}.json"
 
 
 def _json(path: Path) -> dict:
@@ -234,7 +243,8 @@ def push_text(v: dict, pr: int) -> str:
 
 
 def merged_text(v: dict) -> str:
-    would = "the pull would not deploy all of it" if v["blockers"] else "whether the pull would deploy all of it COULD NOT BE CHECKED"
+    reads_only = all(b["service"] == "Orion's read access" for b in v["blockers"])
+    would = ("something that belongs to it is not live yet" if reads_only else "the pull would not deploy all of it") if v["blockers"] else "whether the pull would deploy all of it COULD NOT BE CHECKED"
     what = _rtp().listed(v["blockers"]) if v["blockers"] else "Cause: " + " ".join(v["unknown"])
     return (f"Merged work is waiting for Juniper's git pull, and {would} (main {v['main'][:12]}).\n{what}\n"
             "You have this job for every merged pull request, not only your own; no other session is on it. Apply what you may. "
@@ -254,6 +264,10 @@ def gate(payload: dict, where: str) -> dict | None:
     end = time.monotonic() + HOOK_S - 5
     session = str(payload.get("session_id") or "")
     said, asks = [], []
+    from deploy_permission_gate import command_text
+    if GRAPHQL in (text := command_text(payload)) and ours(where) and any(
+            {"gh", "api"} <= {Path(w).name for w in words} for _e, words, _f in commands(text, where)):
+        return {"permissionDecision": "deny", "permissionDecisionReason": "Not run. Use gh pr ready <n>: this way round it is not checked."}
     for c in ready_calls(payload, where):
         if c["undo"] or not is_this_repo(c):
             continue
@@ -272,11 +286,12 @@ def gate(payload: dict, where: str) -> dict | None:
             if v["already_on_main"]:
                 said.append(f"PR #{number} adds no blocker. But the next pull is blocked by work that is already on main:\n"
                             + _rtp().listed(v["already_on_main"]))
-            said += [f"PR #{number}: {n}" for n in v.get("notes") or [] if n.startswith(("after the merge", "the pull will not apply"))]
+            said += [f"PR #{number}: {n}" for n in v.get("notes") or [] if n.startswith(("after the merge", "the pull will not apply", "this pull request changes the deploy's own"))]
             continue
         # Only Juniper waives, at a prompt, with the blockers in front of her. The variable alone proves nothing.
         if c["waived"] and not unattended() and payload.get("permission_mode") != "bypassPermissions":
             note("asked", v, session, pr=number, head=head)
+            _rtp().save(_asked_file(number), {"session_id": session, "head": head, "call": payload.get("tool_use_id")})
             what = ("your next git pull would not deploy all of it:\n" + _rtp().listed(v["blockers"]) if v["blockers"]
                     else "it could not be checked: " + " ".join(v["unknown"]))
             asks.append(f"Claude wants to mark PR #{number} ready ({head[:12]}), although {what}")
@@ -301,7 +316,8 @@ def pushes(command: str, where: str) -> list[str]:
 
 def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
     rtp, lib = _rtp(), _lib()
-    command = str((payload.get("tool_input") or {}).get("command") or "")
+    from deploy_permission_gate import command_text
+    command = command_text(payload)
     calls = [c for c in ready_calls(payload, where) if is_this_repo(c)]
     for c in calls:
         if c["undo"] and (pr := lib.pr_info(c["target"], cwd=c["where"], timeout=10.0, repo=c["repo"])):
@@ -324,7 +340,14 @@ def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
         last = rtp.read_verdict(str(number))
         if last.get("head") == head and last.get("verdict") == "ready":
             continue
-        if waived:                          # it ran, so she said yes to the question
+        # It ran after the question about this very call, so she said yes. Without a question (the hook was stopped, say)
+        # the variable is nobody's yes, and the pull request is treated like any other.
+        put = _json(_asked_file(number))
+        if waived and (put.get("session_id"), put.get("head"), put.get("call")) != (session, head, payload.get("tool_use_id")):
+            note("ran_without_question", {"verdict": "unknown", "blockers": [], "unknown": ["Juniper was not asked"]}, session, pr=number, head=head)
+            rtp.save(_owner_file(number), {"pr": number, "session_id": session, "head": head, "waived": ""})
+            waived = False
+        if waived:
             note("waived", last if last.get("head") == head else {"verdict": "unknown", "blockers": [], "unknown": ["not checked"]},
                  session, pr=number, head=head)
             continue
@@ -487,8 +510,8 @@ def main() -> int:
     event, given = payload.get("hook_event_name"), payload.get("tool_input") or {}
     if event in ("PreToolUse", "PostToolUse"):
         # The cheap way out: almost every call.
-        command = str(given.get("command") or "")
-        ready = re.search(r"\bpr\s+(?:\\\n\s*)?ready\b", command) or isinstance(given.get("draft"), bool)
+        command = re.sub(r"[\"'\\\s]+", " ", json.dumps(given, ensure_ascii=False).replace("\\n", " "))
+        ready = re.search(r"\bpr ready\b", command) or GRAPHQL in command or isinstance(given.get("draft"), bool)
         if not (ready or event == "PostToolUse" and re.search(r"\bpush\b", command)):
             return 0
     elif event not in ("Stop", "SessionStart"):

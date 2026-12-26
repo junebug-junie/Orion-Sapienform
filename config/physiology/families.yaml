@@ -639,6 +639,16 @@ families:
     lanes: []
     weighted: false
     event_rank: salience
+  want.touched:
+    # A want Orion holds, offered to Prime because something new touched it or its plan came due (design 2026-12-24-life-of-a-want;
+    # services/orion-durable-runs/app/want_life.py). The want holds no slot; Prime's thought pays for itself. At most one per want in 24 h.
+    # salience: it is one fixed number for this family, so a rank among its own past offers would always read 0.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: []
+    weighted: false
+    event_rank: salience
   thought.reverie:
     tier: 2
     priority: background

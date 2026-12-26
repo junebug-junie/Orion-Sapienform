@@ -50,7 +50,7 @@ _PROJECT_SELECT = (
     "SELECT project_id, title, why, status, workdir, opened_at, closed_at, "
     "last_step_corr, opened_corr FROM orion_project"
 )
-USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
+USAGE_OPEN = 'usage: project open "<title>" --why "<why>" [--from <want_id>]'
 USAGE_IDEA = 'usage: project idea "<title>" --why "<why>" [--from <want_id>]'
 USAGE_SCOPE = ("usage: project scope <idea_id> --first \"...\" --done \"...\" --stop \"...\" --hecate \"...\"")
 USAGE_END = 'usage: project end <project_id> --as done|paused|dropped --note "..."'
@@ -133,6 +133,21 @@ def parse_open_args(args: list[str]) -> tuple[str, str]:
     return title, why
 
 
+def split_from(args: list[str]) -> tuple[list[str], Optional[str]]:
+    """Take ``--from <want_id>`` out of ``project open``'s words. A why may hold the bare word "--from"; only one followed
+    by something that starts like a want id, or by nothing, is the flag."""
+    for i, tok in enumerate(args):
+        if tok != "--from":
+            continue
+        want = args[i + 1].strip() if i + 1 < len(args) else ""
+        if want and not want.startswith("want_"):
+            continue
+        if not shelf.WANT_ID_RE.fullmatch(want):
+            raise ProjectError(f"--from must be a want id (want_<12 hex>), got {want!r}")
+        return args[:i] + args[i + 2:], want
+    return args, None
+
+
 def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
     if not args:
         raise ProjectError(USAGE)
@@ -144,7 +159,7 @@ def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
     if cmd == "close" and len(tail) != 1:
         raise ProjectError("usage: project close <project_id>")
     if cmd == "open":
-        parse_open_args(["open", *tail])
+        parse_open_args(["open", *split_from(tail)[0]])
     return cmd, tail
 
 
@@ -308,7 +323,8 @@ def assert_workdir_under_root(workdir: Path, root: Path) -> None:
 def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
              publish: Optional[PublishFn] = None, now: Optional[datetime] = None,
              socket_paths: Optional[Iterable[str]] = None,
-             idea_id: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
+             idea_id: Optional[str] = None,
+             from_want_id: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
     if not enabled():
         raise ProjectError(f"project open is disabled ({ENABLED_ENV}=false)")
     if not wall_up(socket_paths):
@@ -333,7 +349,7 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     opened_corr = turn_correlation_id()
     project = OrionProjectV1(
         title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr,
-        idea_id=idea_id,
+        idea_id=idea_id, from_want_id=from_want_id,
     )
     workdir = root / project.project_id
     if workdir.exists():
@@ -357,6 +373,8 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     lines = [f"opened {project.project_id}: {title}",
              f"workdir: {workdir}",
              f"why: {why}"]
+    if from_want_id:
+        lines.append(f"from want: {from_want_id}")
     return lines, body
 
 
@@ -455,8 +473,17 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
 
 def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
     if cmd == "open":
-        title, why = parse_open_args(["open", *tail])
-        return cmd_open(title, why, runner, dig_home, **kwargs)
+        words, want = split_from(tail)
+        title, why = parse_open_args(["open", *words])
+        if want and not _want_exists(runner, want):
+            raise ProjectError(f"no want {want} in orion_want_event")
+        if want:
+            from orion.dig.wants import WantError, require_life
+            try:
+                require_life(runner, "projects")  # else the project would open and its want would be lost
+            except WantError as exc:
+                raise ProjectError(f"{exc}. Without --from the project can be opened now.") from exc
+        return cmd_open(title, why, runner, dig_home, from_want_id=want, **kwargs)
     if cmd == "list":
         return cmd_list(runner, dig_home)
     if cmd == "steps":
@@ -651,7 +678,7 @@ def cmd_start(tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any
         lines, body = cmd_open(
             str(idea.get("title") or ""), str(idea.get("why") or ""), runner, dig_home,
             publish=publish, now=kwargs.get("now"), socket_paths=kwargs.get("socket_paths"),
-            idea_id=str(idea["idea_id"]))
+            idea_id=str(idea["idea_id"]), from_want_id=str(idea.get("from_want_id") or "") or None)
         project_id = str(body["project_id"])
         corr = str(body.get("opened_corr") or "")
     else:

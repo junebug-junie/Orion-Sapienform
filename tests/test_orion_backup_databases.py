@@ -17,6 +17,7 @@ from scripts.backup.orion_backup_databases import (
     RunOutcome,
     Target,
     _terminate_stale_pg_dump_backends,
+    ORION_FILES_OPTIONAL,
     ORION_FILES_REQUIRED,
     capture_orion_files,
     capture_orion_memory,
@@ -1101,3 +1102,48 @@ def test_a_torn_count_file_never_costs_the_copy(tmp_path: Path, torn: str) -> No
     assert any("could not read the file counts" in line for line in log)
     # The older good count is still used.
     assert any("look/ has 1 files; a recent copy had 9" in line for line in log)
+
+
+def test_wiki_is_optional_and_required_list_does_not_include_it() -> None:
+    assert "wiki" in ORION_FILES_OPTIONAL
+    assert "wiki" not in ORION_FILES_REQUIRED
+
+
+def test_orion_files_backup_copies_wiki_and_opens_log(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    (root / "wiki").mkdir()
+    (root / "wiki" / "cats.md").write_text("wiki:cats v1\nCats\nThe office cat sat.\n")
+    (root / "wiki" / ".opens.jsonl").write_text('{"slug":"cats"}\n')
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("copied:" in line and "wiki" in line for line in log)
+    out = tmp_path / "restored"
+    out.mkdir()
+    subprocess.run(["tar", "-C", str(out), "-xzpf", str(tmp_path / "snap" / "orion-files.tar.gz")], check=True)
+    assert (out / "wiki" / "cats.md").exists()
+    assert (out / "wiki" / ".opens.jsonl").read_text() == '{"slug":"cats"}\n'
+
+
+def test_orion_files_backup_skips_missing_optional_wiki(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    log: list[str] = []
+    capture_orion_files(
+        tmp_path / "snap", root=root, required=("projects",), optional=("wiki",),
+        require_mount=False, log=log,
+    )
+    assert any("wiki" in line and "not present, skipped" in line for line in log)
+
+
+def test_orion_files_backup_fails_when_required_wiki_is_gone(tmp_path: Path) -> None:
+    root = tmp_path / "orion-fcc"
+    (root / "projects").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="wiki"):
+        capture_orion_files(
+            tmp_path / "snap", root=root, required=("projects", "wiki"), optional=(),
+            require_mount=False, log=[],
+        )

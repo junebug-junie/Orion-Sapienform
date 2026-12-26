@@ -83,7 +83,7 @@ ORION_FILES_REQUIRED = (
     "projects", "attachments", "dig", "docs", "look", "notes",
     "reference-library", "self", "state",
 )
-ORION_FILES_OPTIONAL = ("body",)
+ORION_FILES_OPTIONAL = ("body", "wiki")
 
 
 FILE_COUNTS_NAME = "file-counts.json"
@@ -511,7 +511,9 @@ def capture_orion_files(
     absent = sorted(set(optional) - set(present))
     if absent:
         log.append(f"not present, skipped: {', '.join(absent)}")
-    _tar_folders(dest_dir, "orion-files.tar.gz", root=root, folders=[*required, *present], log=log)
+    copied = [*required, *present]
+    log.append(f"copied: {', '.join(copied)}")
+    _tar_folders(dest_dir, "orion-files.tar.gz", root=root, folders=copied, log=log)
     _warn_if_emptied(dest_dir, root=root, folders=[*required, *present], log=log)
 
 

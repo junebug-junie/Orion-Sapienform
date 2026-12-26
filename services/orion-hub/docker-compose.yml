@@ -31,6 +31,7 @@ services:
       - path: .env
         required: false
     environment:
+      - SERVICE_NAME=hub-retro-gateway
       - RECALL_PG_DSN=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - POSTGRES_URI=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}
       - DATABASE_URL=${HUB_PG_DSN:?set HUB_PG_DSN in services/orion-hub/.env}

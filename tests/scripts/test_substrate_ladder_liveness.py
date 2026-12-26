@@ -145,6 +145,19 @@ def test_retired_rungs_are_listed_and_never_checked():
     assert [r.name for r in ll.RUNGS][-2:] == ["field_state", "attention"]
 
 
+def test_the_attention_broadcast_has_its_own_rung():
+    """Issue #5919: the broadcast log stopped on 2026-12-24 at 18:20:20Z and this check stayed
+    green, because its "attention" rung reads another table."""
+    (rung,) = [r for r in ll.RUNGS if r.table == "substrate_attention_broadcast_log"]
+    last_row = datetime(2026, 12, 24, 18, 20, 20, tzinfo=timezone.utc)
+    now = datetime(2026, 12, 24, 18, 52, tzinfo=timezone.utc)
+    newest = {r.name: now for r in ll.RUNGS} | {rung.name: last_row}
+    report = ll.LadderReport(rungs=ll.evaluate_ladder(newest, now))
+    assert report.red_keys() == ["rung:attention_broadcast"]
+    assert "attention_broadcast" in report.alert_message()
+    assert not ll.evaluate_rung(rung, now - timedelta(minutes=14.5), now).red  # worst live gap, 7 d
+
+
 def test_camera_rungs_read_scene_change_rows_not_receipts():
     """PE retire Patch 3 (2026-11-24): the cameras send no field receipt, so a receipts rung
     would read red forever. Their liveness is their own signal-history rows."""

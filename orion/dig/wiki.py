@@ -146,6 +146,20 @@ def _lock(root: Path) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+def _write_atomic(target: Path, content: str) -> None:
+    """Write via a dot-prefixed sibling temp file and os.replace so concurrent readers never see a partial file."""
+    tmp = target.parent / f".{target.name}.tmp.{os.getpid()}"
+    try:
+        tmp.write_text(content, encoding="utf-8")
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def _current_pages(root: Path) -> list[Path]:
     if not root.is_dir():
         return []
@@ -284,7 +298,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None) ->
         raise WikiError(f"{slug!r} is a wiki command, so a page with that name could never be opened; use another slug")
     title = (title or "").strip()
     body = (body or "").strip()
-    if not title or "\n" in title or len(title) > MAX_TITLE:
+    if not title or "\n" in title or "\r" in title or len(title) > MAX_TITLE:
         raise WikiError("title must be 1 to 80 characters, with no newline")
     if not body:
         raise WikiError("body must not be empty")
@@ -326,8 +340,8 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None) ->
         size = len(stored.encode("utf-8"))
         if size > MAX_BYTES:
             raise WikiError(f"stored page would be {size} bytes; the cap is {MAX_BYTES}")
-        version_path.write_text(stored, encoding="utf-8")
-        (root / f"{slug}.md").write_text(stored, encoding="utf-8")
+        _write_atomic(version_path, stored)
+        _write_atomic(root / f"{slug}.md", stored)
     return (
         [f"wrote wiki:{slug} v{next_n} ({size} bytes)", f"full: {root / f'{slug}.md'}"],
         {"slug": slug, "version": next_n, "bytes": size, "path": str(root / f"{slug}.md")},

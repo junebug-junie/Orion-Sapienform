@@ -96,8 +96,10 @@ services/orion-cortex-exec/tests/test_wiki_prompt_wall.py: 1 passed
 after Orion's first review: dig kit, guard, GitHub hook, privacy, agents wiki, backup: 1586 passed, 3 skipped
 after Orion's first review: Hub consult and round-up tests: 172 passed, 75 skipped (before the last two hold fixes)
 services/orion-hub/tests/test_consult_loop.py + harness prefix: 76 passed
+after Orion's second review, main merge, and code review fixes: dig kit, guard, GitHub hook, agents wiki, backup, prompt wall: 1751 passed, 3 skipped; affected Hub tests (boundary, startup, abilities catalog, consult): 68 passed
 python3 scripts/check_personal_terms.py: no personal terms
 python3 scripts/check_env_template_parity.py: PASS
+python3 scripts/sync_local_env_from_example.py --check: exit 0
 ```
 
 Break check: commenting out the current-file write made `test_write_creates_version_files_and_a_second_write_keeps_v1` fail. Restored.
@@ -173,6 +175,9 @@ Check 18 after deploy: take a later turn that did not open the page. Print `leng
 - Finding (Orion, review 2): the abilities card stated the wiki as live.
   - Fix: the card says it is not live until deploy and sandbox sync.
   - Evidence: `services/orion-hub/static/catalog/orion-abilities.json`.
+- Finding (code review of review 2 + merge): in-place `write_text` on `<slug>.md` / `<slug>.vN.md` could expose a truncated file to concurrent readers (including Hub's mesh-edge guard), `readable=0` logged at INFO instead of WARNING, and a carriage return in `title` passed title validation.
+  - Fix: write via dot-prefixed sibling temp file + `os.replace()`; log `readable=0` at `logger.warning` in `services/orion-hub/scripts/main.py`; reject `\r` in `title`.
+  - Evidence: `orion/dig/wiki.py` (`_write_atomic`), `test_wiki_read_probe_reports_unreadable_folder`, `test_carriage_return_in_title_is_refused`.
 
 ## Restart required
 

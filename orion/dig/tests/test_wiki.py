@@ -285,6 +285,13 @@ def test_a_stale_page_does_not_use_up_a_store_slot(world, capsys):
     assert code == 0, err
     assert (wiki_dir(world) / "p200.md").exists()
     assert (wiki_dir(world) / "walkway.md").exists()
+    assert not [p for p in wiki_dir(world).iterdir() if ".tmp." in p.name]
+
+
+def test_carriage_return_in_title_is_refused(world, capsys):
+    code, _out, err = run(capsys, "wiki", "write", "cr-title", "One\rTwo", BODY)
+    assert code != 0
+    assert "newline" in err
 
 
 def test_built_prompt_does_not_carry_a_fixture_wiki_body(world, monkeypatch):

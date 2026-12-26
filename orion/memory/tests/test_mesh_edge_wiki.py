@@ -262,6 +262,18 @@ def test_wiki_read_probe_reports_files_without_an_outbound_write(tmp_path, monke
     assert CURRENT not in line
 
 
+def test_wiki_read_probe_reports_unreadable_folder(tmp_path, monkeypatch):
+    home = _wiki(tmp_path, old=None)
+    monkeypatch.setenv("ORION_DIG_HOME", str(home))
+    (home / "wiki").chmod(0o000)
+    try:
+        line = mesh_edge.wiki_read_probe()
+    finally:
+        (home / "wiki").chmod(0o755)
+    assert line.startswith("mesh_edge_wiki_probe ")
+    assert "readable=0" in line and "files=0" in line and "err=WikiError" in line
+
+
 def test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "orion.dig.wiki", None)
     with pytest.raises(MeshEdgeUnavailable, match="could not be loaded"):

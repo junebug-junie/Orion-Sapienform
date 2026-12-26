@@ -554,7 +554,11 @@ async def startup_event():
     try:
         from orion.memory.mesh_edge import wiki_read_probe
 
-        logger.info(wiki_read_probe())
+        probe = wiki_read_probe()
+        if "readable=0" in probe:
+            logger.warning("%s", probe)
+        else:
+            logger.info("%s", probe)
     except Exception as exc:  # never block Hub boot; a send still holds if the folder is unreadable
         logger.warning("mesh_edge_wiki_probe readable=0 err=%s", type(exc).__name__)
     try:

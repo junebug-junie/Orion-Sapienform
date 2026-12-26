@@ -102,8 +102,9 @@ class ThoughtSettings(BaseSettings):
     reverie_focus_max_per_day: int = Field(3, ge=0, alias="ORION_REVERIE_FOCUS_MAX_PER_DAY")
     # Centered-cosine ranks a far memory is taken from, "from:to" inclusive (Patch 0: 5:25).
     reverie_far_memory_band: str = Field("5:25", alias="ORION_REVERIE_FAR_MEMORY_BAND")
-    # A seed ref used by a reverie in the last N days is spent; two questions on one thread_key inside
-    # this window share a thread_id.
+    # A seed ref used by a reverie in the last N days is spent, including a code-refused row.
+    # A lane refusal writes no row, so it does not spend the ref. Two questions on one thread_key
+    # inside this window share a thread_id.
     reverie_thread_lapse_days: float = Field(14.0, gt=0.0, alias="ORION_REVERIE_THREAD_LAPSE_DAYS")
     # Patch 3 (app/reverie_threads.py): a question turned away only because the focus slot was full waits
     # and is offered again when the slot is free (no model call); the dig's outcome is read back onto the

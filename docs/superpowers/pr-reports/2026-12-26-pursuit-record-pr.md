@@ -173,7 +173,7 @@ The review ran in a subagent on the whole diff. It found 11 problems. Ten are fi
 
 ## Restart required
 
-Juniper's `git pull` does it: it applies the migration and the two services' own rights, then rebuilds. The four services that must run the new code are orion-durable-runs, orion-hub, orion-cortex-exec and orion-harness-governor. The pull may name more, because shared code changed. An orion-durable-runs restart has taken about 17 minutes.
+Juniper's `git pull` does it: it applies the migration and the two services' own rights, then rebuilds. The four services that must run the new code are orion-durable-runs, orion-hub, orion-cortex-exec and orion-harness-governor. Shared code changed too, so the pull deploys 27 services in all (`check_ready_to_pull.py --pr 5983`, 2026-12-26 08:21 UTC: nothing blocks it). An orion-durable-runs restart has taken about 17 minutes.
 
 After the pull, a session applies Orion's read grant, after a blind check:
 

@@ -124,6 +124,19 @@ def _week(row: Mapping[str, Any], key: str) -> tuple[int, int, dict[str, int]]:
     return n, used, by
 
 
+def _used_without(week: Mapping[str, Any], reader: str, used: int, by_reader: Mapping[str, int]) -> int:
+    """Used acts that still have a reader other than ``reader``. Counts acts, not cites."""
+    acts = week.get("used_acts")
+    if isinstance(acts, list):
+        n = 0
+        for readers in acts:
+            names = [str(x) for x in (readers or []) if str(x)]
+            if not names or any(name != reader for name in names):
+                n += 1
+        return n
+    return max(0, used - int(by_reader.get(reader, 0)))
+
+
 def _drop_holds(n_now: int, used_now: int, n_then: int, used_then: int) -> bool:
     if n_now <= 0 or n_then <= 0:
         return False
@@ -156,8 +169,8 @@ def use_drop_needs(rows: Sequence[Mapping[str, Any]], *,
         dominant = max(by_then, key=lambda k: by_then[k]) if by_then else None
         family_drop = True
         if dominant:
-            now_wo = used_now - by_now.get(dominant, 0)
-            then_wo = used_then - by_then.get(dominant, 0)
+            now_wo = _used_without(row.get("this_week") or {}, dominant, used_now, by_now)
+            then_wo = _used_without(row.get("last_week") or {}, dominant, used_then, by_then)
             family_drop = _drop_holds(n_now, now_wo, n_then, then_wo)
         stopped = None
         if by_then:
@@ -187,6 +200,8 @@ def action_outcome_seed(row: Optional[Mapping[str, Any]], *, live: Optional[bool
     payload = row.get("payload") or {}
     if isinstance(payload, str):
         payload = {}
+    if str(payload.get("signal_id") or "") != "output_used":
+        return None
     actor = str(payload.get("target_id") or row.get("label") or "an act")
     upheld = row.get("claim_upheld")
     if upheld is False or str(row.get("verdict") or "").endswith("false"):
@@ -288,6 +303,7 @@ WITH kinds AS (
    WHERE a.correlation_id IS NOT NULL
      AND a.signal_id = 'output_used'
      AND eu.cited_at > %(lo)s AND eu.cited_at <= %(as_of)s
+     AND eu.cited_at >= coalesce(a.opened_at, a.created_at)
      AND {_NOT_SEED}
      AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
   UNION ALL
@@ -297,6 +313,7 @@ WITH kinds AS (
    WHERE a.signal_id = 'output_used'
      AND d.used AND d.first_use_at IS NOT NULL
      AND d.first_use_at > %(lo)s AND d.first_use_at <= %(as_of)s
+     AND d.first_use_at >= coalesce(a.opened_at, a.created_at)
 )
 SELECT actor, reader AS citing_organ, count(*) AS n
   FROM cites
@@ -308,18 +325,31 @@ WITH kinds AS (
   SELECT * FROM unnest(%(kind_actors)s::text[], %(kinds)s::text[]) AS t(actor, kind)
 ), org AS (
   SELECT * FROM unnest(%(actors)s::text[], %(organs)s::text[]) AS t(actor, organ)
+), uses AS (
+  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, eu.citing_organ
+    FROM grammar_acts a
+    LEFT JOIN kinds k ON k.actor = a.actor
+    LEFT JOIN temporal_self_event e
+      ON a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id AND e.source_kind = k.kind
+    LEFT JOIN experience_use eu ON eu.event_id = e.event_id
+     AND {_NOT_SEED}
+     AND eu.cited_at >= coalesce(a.opened_at, a.created_at)
+     AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
+   WHERE a.signal_id = 'output_used'
+     AND a.closed_at IS NOT NULL
+     AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
+  UNION ALL
+  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value,
+         coalesce(nullif(d.site, ''), 'downstream') AS citing_organ
+    FROM grammar_acts a
+    JOIN act_downstream_use d ON d.act_id = a.act_id
+   WHERE a.signal_id = 'output_used'
+     AND a.closed_at IS NOT NULL
+     AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
+     AND d.used AND d.first_use_at IS NOT NULL
+     AND d.first_use_at >= coalesce(a.opened_at, a.created_at)
 )
-SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, eu.citing_organ
-  FROM grammar_acts a
-  LEFT JOIN kinds k ON k.actor = a.actor
-  LEFT JOIN temporal_self_event e
-    ON a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id AND e.source_kind = k.kind
-  LEFT JOIN experience_use eu ON eu.event_id = e.event_id
-   AND {_NOT_SEED}
-   AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
- WHERE a.signal_id = 'output_used'
-   AND a.closed_at IS NOT NULL
-   AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
+SELECT actor, act_id, closed_at, outcome_value, citing_organ FROM uses
 """
 
 
@@ -352,6 +382,7 @@ SELECT event_id, label, surprise_nats, payload_json, verdict, occurred_at
  WHERE source_kind = 'action_outcome'
    AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
    AND surprise_nats IS NOT NULL
+   AND coalesce(payload_json->>'signal_id', '') = 'output_used'
  ORDER BY surprise_nats DESC, occurred_at DESC, event_id
  LIMIT 1
 """
@@ -459,19 +490,23 @@ def use_drop_rows_from_closes(rows: Sequence[Mapping[str, Any]], *,
             continue
         bucket = by.setdefault(actor, {
             "actor": actor,
-            "this_week": {"n": 0, "used": 0, "by_reader": {}},
-            "last_week": {"n": 0, "used": 0, "by_reader": {}},
+            "this_week": {"n": 0, "used": 0, "by_reader": {}, "used_acts": []},
+            "last_week": {"n": 0, "used": 0, "by_reader": {}, "used_acts": []},
             "citing": dict(citing.get(actor) or {}),
             "_acts_now": set(),
             "_acts_then": set(),
+            "_readers_now": {},
+            "_readers_then": {},
         })
         used = float(r.get("outcome_value") or 0.0) >= 0.5
         if closed > now - week:
             key = "this_week"
             acts = bucket["_acts_now"]
+            readers_of = bucket["_readers_now"]
         elif closed > now - 2 * week:
             key = "last_week"
             acts = bucket["_acts_then"]
+            readers_of = bucket["_readers_then"]
         else:
             continue
         if act_id not in acts:
@@ -479,6 +514,7 @@ def use_drop_rows_from_closes(rows: Sequence[Mapping[str, Any]], *,
             bucket[key]["n"] += 1
             if used:
                 bucket[key]["used"] += 1
+                readers_of[act_id] = []
         organ = str(r.get("citing_organ") or "")
         if organ and used:
             mark = (actor, act_id, organ)
@@ -486,8 +522,11 @@ def use_drop_rows_from_closes(rows: Sequence[Mapping[str, Any]], *,
                 seen_act.add(mark)
                 br = bucket[key]["by_reader"]
                 br[organ] = br.get(organ, 0) + 1
+                readers_of.setdefault(act_id, []).append(organ)
     out = []
     for bucket in by.values():
+        bucket["this_week"]["used_acts"] = list(bucket.pop("_readers_now").values())
+        bucket["last_week"]["used_acts"] = list(bucket.pop("_readers_then").values())
         bucket.pop("_acts_now", None)
         bucket.pop("_acts_then", None)
         out.append(bucket)

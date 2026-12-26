@@ -1114,12 +1114,15 @@ class HungerSurpriseV1(_Forbid):
     # Act-consequence Patch 3: present only while ACT_CONSEQUENCE_READERS_LIVE is on, so an older
     # orion-mind (extra=forbid) never sees it while the switch ships off.
     signal_id: str | None = None
+    verdict: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_signal(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
         if isinstance(out, dict) and not out.get("signal_id"):
             out.pop("signal_id", None)
+        if isinstance(out, dict) and not out.get("verdict"):
+            out.pop("verdict", None)
         return out
 
 

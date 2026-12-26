@@ -2322,7 +2322,9 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
             "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
             **({"signal_id": (r.get("payload_json") or {}).get("signal_id")}
                if readers_live() and isinstance(r.get("payload_json"), dict)
-               and (r.get("payload_json") or {}).get("signal_id") else {})}
+               and (r.get("payload_json") or {}).get("signal_id") else {}),
+            **({"verdict": r.get("verdict")}
+               if readers_live() and r.get("verdict") else {})}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,

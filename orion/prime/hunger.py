@@ -460,8 +460,14 @@ def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = Fa
         tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
                 f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
         from orion.act_consequence import readers_live
+        verdict = str(s.get("verdict") or "")
         if readers_live() and str(s.get("signal_id") or "") == HELD_ACT_SIGNAL:
-            extra = "; this was used"
+            if verdict.endswith("true") or s.get("claim_upheld") is True:
+                extra = "; this output was used"
+            elif verdict.endswith("false") or s.get("claim_upheld") is False:
+                extra = "; this output was not used"
+            else:
+                extra = "; nobody has used it yet"
         else:
             extra = "; nobody has used it yet"
         cite = f" [experience:{s['event_id']}]"

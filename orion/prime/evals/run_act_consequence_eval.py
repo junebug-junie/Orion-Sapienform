@@ -55,7 +55,8 @@ def main() -> int:
     }]})
     _check("off: use-drop need absent", all("painting" not in n.content for n in needs), failed)
 
-    seed = action_outcome_seed({"event_id": "action_outcome:9", "payload": {"target_id": "thought.painting"},
+    seed = action_outcome_seed({"event_id": "action_outcome:9",
+                                "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
                                 "claim_upheld": False}, live=False)
     _check("off: self-inquiry seed absent", seed is None, failed)
 
@@ -95,7 +96,7 @@ def main() -> int:
            bool(drops) and "reverie" in drops[0][2], failed)
 
     on_seed = action_outcome_seed({"event_id": "action_outcome:9",
-                                   "payload": {"target_id": "thought.painting"},
+                                   "payload": {"target_id": "thought.painting", "signal_id": "output_used"},
                                    "claim_upheld": False}, live=True)
     _check("on: seed asks why the output went unused",
            on_seed is not None and "why" in on_seed.text.lower(), failed)

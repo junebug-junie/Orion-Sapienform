@@ -2691,8 +2691,13 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         except Exception as exc:  # noqa: BLE001 -- the line never fails a thought
             logger.warning("prime_act_track_unread reason=%s", f"{type(exc).__name__}: {str(exc)[:120]}")
             return None, None
-        view = self.gate.begin(now)
-        faculties = view.faculties if view.known else {}
+        # Read the published view. Do not call gate.begin: that clears the probe batch.
+        try:
+            view = self.gate._read_view(now)
+        except Exception as exc:  # noqa: BLE001 -- a failed view leaves rates unread
+            logger.warning("prime_act_track_view_unread reason=%s", f"{type(exc).__name__}: {str(exc)[:120]}")
+            view = None
+        faculties = view.faculties if view is not None and getattr(view, "known", False) else {}
         readers = readers_by_actor(bundle.get("citing") or [])
         families = families_from_faculties(
             faculties, readers, prefer_actors=sorted(load_output_used_actors()))

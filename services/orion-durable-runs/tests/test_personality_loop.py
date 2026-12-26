@@ -26,6 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 
+from orion.durable_runs.open_run_store import MemoryOpenRunStore  # noqa: E402
 from orion.personality.graph import Node, choice_direction  # noqa: E402
 from orion.personality.situation import SituationInputs  # noqa: E402
 from orion.schemas.personality import ChoiceOptionV1, PersonalityChoiceV1  # noqa: E402
@@ -697,6 +698,7 @@ def test_lifespan_starts_personality_only_when_enabled(main_mod, monkeypatch, en
     class Runner:
         def __init__(self, *a, **k):
             self.active_run_ids = []
+            self._open_runs = MemoryOpenRunStore()
 
         async def sweep_forever(self, stop):
             await stop.wait()
@@ -971,6 +973,7 @@ def test_choice_channel_is_subscribed_only_with_the_loop_on(main_mod, monkeypatc
             if "patterns" in k:
                 patterns_seen.append(list(k["patterns"]))
             self.active_run_ids = []
+            self._open_runs = MemoryOpenRunStore()
 
         async def start_background(self):
             pass

@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import os
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -33,6 +34,8 @@ from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 from test_curiosity_graph_resume import _World, _request, _swap_fake_graph  # noqa: E402
 
 
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+OPEN_RUNS_SQL = REPO_ROOT / "services/orion-sql-db/manual_migration_durable_runner_open_runs_v1.sql"
 FINISHED = "run-finished"
 ADMITTED = "run-admitted"
 STUCK = "run-stuck"
@@ -273,5 +276,259 @@ def test_a_run_that_died_between_two_saves_is_still_on_the_short_list(monkeypatc
         assert [t for t, *_ in listed] == [RUN]
         assert (await runner.resume_unfinished())["resumed"] == 1
         await gap_settle(runner)
+
+    asyncio.run(scenario())
+
+
+# --- Orion's review of PR #5970: one driver per run id, and a list write that fails ---
+
+
+def _record_events(runner) -> list[tuple[str, str]]:
+    events: list[tuple[str, str]] = []
+    real = runner._emit_state
+
+    async def emit(state, *, node, status, **kw):
+        events.append((status, str((kw.get("detail") or {}).get("error") or "")))
+        await real(state, node=node, status=status, **kw)
+
+    runner._emit_state = emit
+    return events
+
+
+def test_a_request_that_lands_while_boot_resumes_the_same_run_drives_it_once(monkeypatch) -> None:
+    async def scenario():
+        saver, world = InMemorySaver(), _World(fail_journal_once=True)
+        runner = _runner(monkeypatch, saver, world)
+        await runner.start_run(_request(STUCK))
+        await _settle(runner)
+        events = _record_events(runner)
+        reading, go_on, real = asyncio.Event(), asyncio.Event(), runner._resume_one
+
+        async def held(*args):
+            reading.set()
+            await go_on.wait()
+            return await real(*args)
+
+        runner._resume_one = held
+        boot = asyncio.create_task(runner.resume_unfinished())
+        await asyncio.wait_for(reading.wait(), 5)
+        await runner.start_run(_request(STUCK))      # the port is open: the same id is asked for mid-list
+        assert runner._active == {}
+        go_on.set()
+        assert (await boot)["resumed"] == 1
+        await _settle(runner)
+        assert world.calls.count("journal") == 2      # the failed try, then one resume
+        assert [s for s, _ in events].count("resumed") == 2                # pickup, and the first step after it
+        assert [s for s, _ in events].count("completed") == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_sweep_between_the_insert_and_the_drive_leaves_the_new_run_alone(monkeypatch) -> None:
+    """Without the claim the sweep drove the id with no input, and the real start then found it "already active"."""
+
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        real = runner._open_runs.record_start
+        swept: list[dict] = []
+
+        async def insert_then_sweep(*args):
+            await real(*args)
+            swept.append(await runner.resume_unfinished())
+
+        runner._open_runs.record_start = insert_then_sweep
+        await runner.start_run(_request("run-new"))
+        await _settle(runner)
+        assert swept == [{"resumed": 0, "abandoned": 0, "active": 1}]
+        assert world.calls == ["turn:1", "read", "row", "journal"]
+        assert await runner.unfinished_threads() == []
+
+    asyncio.run(scenario())
+
+
+def test_a_run_that_cannot_be_listed_is_refused_with_a_failed_event(monkeypatch) -> None:
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        events = _record_events(runner)
+
+        async def down(*_args):
+            raise ConnectionError("database away")
+
+        runner._open_runs.record_start = down
+        await runner.start_run(_request("run-refused"))
+        assert runner._active == {} and world.calls == []
+        assert events == [("failed", "open_run_not_recorded: ConnectionError: database away")]
+        assert not runner._claimed("run-refused")      # it can be asked for again
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("broken", ["mark", "read"])
+def test_a_finished_run_whose_mark_fails_is_reported_once_and_never_driven_again(monkeypatch, broken) -> None:
+    """The row stays listed until a sweep can mark it. The end is in the checkpoint, so no step runs twice, and the
+    other runs on the list are still resumed."""
+
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        events = _record_events(runner)
+        real_mark, real_check = runner._open_runs.mark_terminal, runner._mark_if_ended
+
+        async def down(*_args):
+            raise ConnectionError("database away")
+
+        if broken == "mark":
+            runner._open_runs.mark_terminal = down
+        else:
+            async def unread(spec, run_id):
+                real_read, spec.graph.aget_state = spec.graph.aget_state, down
+                try:
+                    await real_check(spec, run_id)
+                finally:
+                    spec.graph.aget_state = real_read
+
+            runner._mark_if_ended = unread
+        await runner.start_run(_request(FINISHED))
+        await _settle(runner)
+        assert [s for s, _ in events].count("completed") == 1
+        assert [r["run_id"] for r in await runner._open_runs.list_unfinished()] == [FINISHED]
+
+        runner._open_runs.mark_terminal = down
+        world.fail_journal_once = True
+        await runner.start_run(_request(STUCK))
+        await _settle(runner)
+        calls = list(world.calls)
+        assert (await runner.resume_unfinished())["resumed"] == 1      # STUCK, past the row that cannot be marked
+        await _settle(runner)
+        assert world.calls == calls + ["journal"]
+        assert [r["run_id"] for r in await runner._open_runs.list_unfinished()] == [FINISHED, STUCK]
+
+        runner._open_runs.mark_terminal = real_mark
+        assert (await runner.resume_unfinished())["resumed"] == 0
+        assert world.calls == calls + ["journal"]
+        assert [s for s, _ in events].count("completed") == 2      # one for each run
+        assert await runner._open_runs.list_unfinished() == []
+
+    asyncio.run(scenario())
+
+
+def test_a_listed_run_with_no_save_ends_once_with_a_receipt(monkeypatch) -> None:
+    """Killed between the insert and the first save. There is no brief to run from: driving it failed at every sweep."""
+
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        events = _record_events(runner)
+        await runner._open_runs.record_start("run-new", "curiosity.investigate")
+        assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 1, "active": 0}
+        assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 0, "active": 0}
+        assert [s for s, _ in events] == ["abandoned"] and world.calls == []
+        await runner.start_run(_request("run-new"))      # asked for again: listed again, and it runs
+        assert [r["run_id"] for r in await runner._open_runs.list_unfinished()] == ["run-new"]
+        await _settle(runner)
+        assert world.calls == ["turn:1", "read", "row", "journal"]
+
+    asyncio.run(scenario())
+
+
+def test_the_live_runner_keeps_its_list_in_postgres_whatever_the_saver_is(monkeypatch) -> None:
+    import app.main as main_mod
+    from orion.durable_runs.open_run_store import PostgresOpenRunStore
+
+    pool = object()
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", pool)
+    runner = main_mod._build_runner(InMemorySaver())      # a saver with no `conn`
+    assert type(runner._open_runs) is PostgresOpenRunStore and runner._open_runs.pool is pool
+
+
+def test_boot_stops_before_any_run_is_driven_when_the_list_is_not_ready(monkeypatch) -> None:
+    import app.admission_runtime as admission_mod
+    import app.main as main_mod
+    import app.runner as runner_mod
+
+    class Store:
+        async def ensure_ready(self) -> None:
+            raise PermissionError("durable_runner_open_runs: this login lacks INSERT")
+
+    class Quiet:
+        _open_runs = Store()
+
+        def __init__(self, *_a, **_k) -> None: ...
+        async def start_background(self) -> None: ...
+
+    async def opened():
+        return object()
+
+    def built(*_a, **_k):
+        raise AssertionError("admission was built before the list was checked")
+
+    for key, value in dict(enabled=True, orion_bus_enabled=False, admission_enabled=True).items():
+        monkeypatch.setattr(main_mod._settings, key, value)
+    monkeypatch.setattr(main_mod, "HeartbeatOnly", Quiet)
+    monkeypatch.setattr(main_mod, "_open_checkpointer", opened)
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", None)
+    monkeypatch.setattr(main_mod, "runner", None)
+    monkeypatch.setattr(main_mod, "heartbeat", None)
+    monkeypatch.setattr(runner_mod, "DurableRunner", Quiet)
+    monkeypatch.setattr(admission_mod, "AdmissionRuntime", built)
+
+    async def go() -> None:
+        async with main_mod.lifespan(main_mod.app):
+            raise AssertionError("the service started")
+
+    with pytest.raises(PermissionError, match="lacks INSERT"):
+        asyncio.run(go())
+
+
+@pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+def test_on_postgres_boot_refuses_a_list_it_cannot_write_and_a_second_ask_is_listed_again() -> None:
+    from psycopg import AsyncConnection, errors
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    from orion.durable_runs.open_run_store import PostgresOpenRunStore
+
+    async def scenario():
+        name = "open_runs_" + uuid4().hex[:10]
+        options = f"-c search_path={name}"
+
+        def pool_as(extra: str = ""):
+            return AsyncConnectionPool(DSN, min_size=1, max_size=2, open=False, kwargs={
+                "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "options": options + extra})
+
+        async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+            await conn.execute(f'CREATE SCHEMA "{name}"')
+            await conn.execute(f'CREATE ROLE "{name}"')
+            await conn.execute(f'GRANT USAGE ON SCHEMA "{name}" TO "{name}"')
+            try:
+                async with pool_as() as pool, pool_as(f" -c role={name}") as limited:
+                    store, login = PostgresOpenRunStore(pool), PostgresOpenRunStore(limited)
+                    with pytest.raises(errors.UndefinedTable):
+                        await store.ensure_ready()
+                    await conn.execute(f'SET search_path TO "{name}"')
+                    await conn.execute(OPEN_RUNS_SQL.read_text(), prepare=False)
+                    await store.ensure_ready()
+                    with pytest.raises(errors.InsufficientPrivilege):      # migration in, grant not
+                        await login.ensure_ready()
+                    await conn.execute(f'GRANT SELECT ON durable_runner_open_runs TO "{name}"')
+                    with pytest.raises(PermissionError, match="INSERT, UPDATE"):
+                        await login.ensure_ready()
+                    await conn.execute(f'GRANT INSERT, UPDATE ON durable_runner_open_runs TO "{name}"')
+                    await login.ensure_ready()
+
+                    await login.record_start("run-1", "curiosity.investigate")
+                    first = (await login.list_unfinished())[0]["started_at"]
+                    await login.record_start("run-1", "curiosity.investigate")
+                    assert [r["started_at"] for r in await login.list_unfinished()] == [first]
+                    await login.mark_terminal("run-1", "abandoned")
+                    assert await login.list_unfinished() == []
+                    await login.record_start("run-1", "curiosity.investigate")
+                    assert (await login.list_unfinished())[0]["started_at"] > first
+            finally:
+                await conn.execute(f'DROP SCHEMA "{name}" CASCADE')
+                await conn.execute(f'DROP OWNED BY "{name}"')
+                await conn.execute(f'DROP ROLE "{name}"')
 
     asyncio.run(scenario())

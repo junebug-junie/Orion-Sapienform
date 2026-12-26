@@ -340,6 +340,16 @@ def _sweep_saver(saver: Any) -> Any:
     return type(saver)(conn, serde=saver.serde)
 
 
+def _build_runner(saver: Any):
+    """The live runner. Its open-run list is always the Postgres one, on the checkpointer's pool: the in-memory list is
+    for tests, and here it would forget every unfinished run at a restart without saying so."""
+    from app.runner import DurableRunner
+    from orion.durable_runs.open_run_store import PostgresOpenRunStore
+
+    return DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                         pool_stats=_checkpoint_pool_stats, open_runs=PostgresOpenRunStore(_checkpointer_cm))
+
+
 def _build_situation(saver: Any):
     """The situation.update writer: reads episode_memory on the checkpointer's pool, projects to
     Redis + bus on the long-lived rpc_bus, traces each step on the durable state channel."""
@@ -915,8 +925,11 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
-                               pool_stats=_checkpoint_pool_stats)
+        runner = _build_runner(saver)
+        # Refuse to start, before any run is driven, when the unadmitted open-run list is missing or this login cannot
+        # write it. Never fall back to a checkpoint walk.
+        await runner._open_runs.ensure_ready()
+        logger.info("durable_runs_open_run_list store=%s", type(runner._open_runs).__name__)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -933,10 +946,6 @@ async def lifespan(app: FastAPI):
             _admission_task = asyncio.create_task(admission.run(_stop))
         else:
             _stop.clear()
-        # Fail startup if the unadmitted open-run list is missing. Never fall back to a checkpoint walk.
-        open_runs = getattr(runner, "_open_runs", None)
-        if open_runs is not None:
-            await open_runs.ensure_ready()
         if _settings.resume_on_boot:
             async def _resume_on_boot() -> None:
                 try:

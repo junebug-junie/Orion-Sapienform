@@ -316,6 +316,8 @@ class DurableRunner:
         self._end_tried: set[str] = set()
         # Runs reported `abandoned` by this process: one row each, even while the mark that ends them cannot be saved.
         self._abandoned_told: set[str] = set()
+        # Run ids being started or picked up right now, before their task is in `_active` (see `_claimed`).
+        self._claims: set[str] = set()
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -960,9 +962,22 @@ class DurableRunner:
         refused outright rather than silently resumed through the wrong
         graph's node/edge schema (review finding, 2026-09-21)."""
         run_id = request.run_id
-        if run_id in self._active:
+        if self._claimed(run_id):
             logger.info("durable_run_already_active run=%s", run_id)
             return
+        # Claimed before the first await: a sweep that lists this id between the insert and the drive leaves it alone.
+        self._claims.add(run_id)
+        try:
+            await self._start_claimed(request)
+        finally:
+            self._claims.discard(run_id)
+
+    def _claimed(self, run_id: str) -> bool:
+        """Someone in this process drives the run, or is deciding to: one driver per run id."""
+        return run_id in self._active or run_id in self._claims
+
+    async def _start_claimed(self, request: DurableRunRequestV1) -> None:
+        run_id = request.run_id
         existing_workflow = await self._peek_workflow(run_id)
         if existing_workflow is not None and existing_workflow != request.workflow:
             logger.error(
@@ -980,8 +995,8 @@ class DurableRunner:
             if node is None or snapshot.values.get("admission"):
                 return
             logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
-            await self._open_runs.record_start(run_id, spec.workflow, request.requested_at)
-            self._spawn(spec, run_id, None, resumed_from=node)
+            if await self._listed(spec, request, dict(snapshot.values), node, terminal=False):
+                self._spawn(spec, run_id, None, resumed_from=node)
             return
         initial: CuriosityRunState = {
             "run_id": run_id,
@@ -992,8 +1007,42 @@ class DurableRunner:
             "requested_at": request.requested_at.isoformat(),
         }
         # Insert before the drive: a crash between two saves still leaves this id on the list.
-        await self._open_runs.record_start(run_id, spec.workflow, request.requested_at)
-        self._spawn(spec, run_id, initial, resumed_from=None)
+        if await self._listed(spec, request, initial, spec.nodes[0], terminal=True):
+            self._spawn(spec, run_id, initial, resumed_from=None)
+
+    async def _listed(self, spec: WorkflowSpec, request: DurableRunRequestV1, state: CuriosityRunState, node: str,
+                      *, terminal: bool) -> bool:
+        """Put the run on the open-run list. When that fails the run is refused, with a `failed` event: a run nobody
+        can find after a restart must not start, and the asker was already told `accepted`."""
+        try:
+            await self._open_runs.record_start(request.run_id, spec.workflow, request.requested_at)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            logger.error("durable_run_refused_not_listed run=%s err=%s", request.run_id, exc)
+            await self._emit_state(state, spec=spec, node=node, status="failed", terminal=terminal,
+                                   detail={"error": f"open_run_not_recorded: {type(exc).__name__}: {exc}"[:500], "node": node})
+            return False
+
+    async def _mark_if_ended(self, spec: WorkflowSpec, run_id: str) -> None:
+        """After the last step was reported. That is not the end while the checkpoint after it is missing (issue #5801):
+        the run then stays listed. Never raises: the end was already reported, and an error would report it again."""
+        try:
+            snap = await spec.graph.aget_state(self._config(run_id))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("durable_run_end_not_read run=%s err=%s -- the next sweep retries", run_id, exc)
+            return
+        if snap and snap.values and pending_node(snap, spec.nodes) is None:
+            await self._mark_ended(run_id, snap.values)
+
+    async def _mark_ended(self, run_id: str, values: dict[str, Any]) -> None:
+        """Take an ended run off the list. A failed write never raises: the end is in the checkpoint, so the next sweep
+        reads it there and marks the row. Raising here reported the end twice and stopped the sweep for every other run."""
+        status = values.get("status") if values.get("status") in ("failed", "abandoned") else "completed"
+        try:
+            await self._open_runs.mark_terminal(run_id, status)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("durable_run_end_not_recorded run=%s status=%s err=%s -- the next sweep retries",
+                           run_id, status, exc)
 
     def _spawn(
         self, spec: WorkflowSpec, run_id: str, initial: CuriosityRunState | None, *, resumed_from: str | None
@@ -1035,11 +1084,8 @@ class DurableRunner:
                 snap = await graph.aget_state(config)
                 if snap and snap.values and pending_node(snap, nodes) is None:
                     await self._emit_end(spec, dict(snap.values))
-            elif ended:
-                snap = await graph.aget_state(config)
-                if snap and snap.values and pending_node(snap, nodes) is None:
-                    final = "failed" if snap.values.get("status") == "failed" else "completed"
-                    await self._open_runs.mark_terminal(run_id, final)
+            else:
+                await self._mark_if_ended(spec, run_id)
         except Exception as exc:  # noqa: BLE001 -- the thread stays resumable at its next node
             snap = None
             try:
@@ -1078,10 +1124,7 @@ class DurableRunner:
         final = "failed" if state.get("status") == "failed" else "completed"
         await self._emit_state(state, spec=spec, node=spec.nodes[-1], status=final, detail=spec.finish_detail(state),
                                terminal=True)
-        snap = await spec.graph.aget_state(self._config(state["run_id"]))
-        # Last node yielded is not the end while the checkpoint after it is still missing (issue #5801).
-        if pending_node(snap, spec.nodes) is None:
-            await self._open_runs.mark_terminal(state["run_id"], final)
+        await self._mark_if_ended(spec, state["run_id"])
 
     @staticmethod
     def _failed_detail(spec: WorkflowSpec, node: str, state: dict[str, Any], exc: BaseException) -> dict[str, Any]:
@@ -1130,10 +1173,7 @@ class DurableRunner:
             ts = started_at if isinstance(started_at, datetime) else None
             if node is None:
                 if snap and snap.values:
-                    status = "failed" if snap.values.get("status") == "failed" else "completed"
-                    if snap.values.get("status") == "abandoned":
-                        status = "abandoned"
-                    await self._open_runs.mark_terminal(thread_id, status)
+                    await self._mark_ended(thread_id, snap.values)
                 else:
                     # start_run inserted, first save not written yet: still unfinished, at the first node.
                     out.append((thread_id, spec.nodes[0], ts, workflow))
@@ -1154,78 +1194,95 @@ class DurableRunner:
         threads = await self.unfinished_threads()
         self.last_sweep = dict(self._sweep_stats)   # this sweep's own; a later GET /runs/unfinished starts new ones
         for thread_id, _listed_node, ts, workflow in threads:
-            if thread_id in self._active:
+            if self._claimed(thread_id):
                 counts["active"] += 1
                 continue
-            # unfinished_threads() already filters to registered workflows
-            # only -- an unresolvable spec here would be a real invariant
-            # break, not a routine skip, so it fails loudly rather than a
-            # silent `continue` (review finding, 2026-09-21).
-            spec = self._spec_for(workflow)
-            assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
-            # Read again: the listing can be minutes old, and a run that ended since has nothing to resume or abandon.
-            snap = await spec.graph.aget_state(self._config(thread_id))
-            next_node = pending_node(snap, spec.nodes)
-            if next_node is None and not (snap and snap.values):
-                next_node = spec.nodes[0]
-            if next_node is None or thread_id in self._active:
-                if next_node is None and snap and snap.values:
-                    status = "failed" if snap.values.get("status") == "failed" else "completed"
-                    if snap.values.get("status") == "abandoned":
-                        status = "abandoned"
-                    await self._open_runs.mark_terminal(thread_id, status)
-                continue
-            # Issue #5801's shape, named wherever this run is reported: an ordinary resume looks the same otherwise.
-            in_the_gap = not (snap and snap.next)
-            gap = {"checkpoint_missing": True} if in_the_gap else {}
-            only_the_end_unsaved = next_node == spec.nodes[-1] and in_the_gap
-            state = dict(snap.values) if snap and snap.values else await self._input_of(thread_id)
-            # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
-            # zero age -- treating it as brand new disabled the one guard that
-            # stops a stale checkpoint from resuming into a different day's
-            # material. Unknown is the unsafe case, so it fails toward
-            # abandonment (bounded by max_age_hours), never toward a silent
-            # immediate resume.
-            # A run is as old as its request: every failed first step writes a new checkpoint, so the checkpoint's
-            # own time alone would let a first step that always fails be retried with no end.
-            asked = _asked_at(state)
-            born = min(ts, asked) if ts is not None and asked is not None else ts
-            age_h = ((now - born).total_seconds() / 3600.0) if born is not None else float("inf")
-            # A run whose last step is done has no work left to do on the wrong day: let it end as what it is. Once
-            # per process: an end that still cannot be saved is abandoned like any other old run.
-            too_old = age_h > self._settings.max_age_hours
-            if too_old and only_the_end_unsaved and thread_id not in self._end_tried:
-                self._end_tried.add(thread_id)
-                too_old = False
-            if too_old:
-                if thread_id not in self._abandoned_told:
-                    await self._emit_state(
-                        state, spec=spec, node=next_node, status="abandoned",
-                        detail={"age_hours": round(age_h, 1), **gap},
-                    )
-                    self._abandoned_told.add(thread_id)
-                # Mark terminal so the sweep stops seeing it: drive the thread
-                # to END by updating state to a terminal status and clearing next.
-                try:
-                    await spec.graph.aupdate_state(
-                        self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
-                except Exception as exc:  # noqa: BLE001 -- one run that cannot be marked must not end the sweep for the rest
-                    logger.warning("durable_run_abandon_unsaved run=%s err=%s", thread_id, exc)
-                    continue
-                self._abandoned_told.discard(thread_id)
-                await self._open_runs.mark_terminal(thread_id, "abandoned")
-                counts["abandoned"] += 1
-                continue
-            logger.info("durable_run_resume run=%s from=%s age_h=%.1f checkpoint_missing=%s",
-                        thread_id, next_node, age_h, in_the_gap)
-            # Receipt at the moment of pickup -- a resumed harness_turn takes
-            # 10-40 minutes to complete, and the table should say "resumed"
-            # before then, not after.
-            await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node,
-                                   detail=gap)
-            self._spawn(spec, thread_id, None, resumed_from=next_node)
-            counts["resumed"] += 1
+            # A request for this id that lands while it is picked up finds the claim and stops.
+            self._claims.add(thread_id)
+            try:
+                outcome = await self._resume_one(thread_id, ts, workflow, now)
+            finally:
+                self._claims.discard(thread_id)
+            if outcome is not None:
+                counts[outcome] += 1
         return counts
+
+    async def _resume_one(self, thread_id: str, ts: datetime | None, workflow: str, now: datetime) -> str | None:
+        """Pick up or abandon one claimed run. What it did, as `resume_unfinished` counts it; None: nothing to do."""
+        # unfinished_threads() already filters to registered workflows
+        # only -- an unresolvable spec here would be a real invariant
+        # break, not a routine skip, so it fails loudly rather than a
+        # silent `continue` (review finding, 2026-09-21).
+        spec = self._spec_for(workflow)
+        assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
+        # Read again: the listing can be minutes old, and a run that ended since has nothing to resume or abandon.
+        snap = await spec.graph.aget_state(self._config(thread_id))
+        next_node = pending_node(snap, spec.nodes)
+        if next_node is None and not (snap and snap.values):
+            return await self._abandon_never_saved(spec, thread_id, ts, now)
+        if next_node is None:
+            await self._mark_ended(thread_id, snap.values)
+            return None
+        # Issue #5801's shape, named wherever this run is reported: an ordinary resume looks the same otherwise.
+        in_the_gap = not (snap and snap.next)
+        gap = {"checkpoint_missing": True} if in_the_gap else {}
+        only_the_end_unsaved = next_node == spec.nodes[-1] and in_the_gap
+        state = dict(snap.values) if snap and snap.values else await self._input_of(thread_id)
+        # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
+        # zero age -- treating it as brand new disabled the one guard that
+        # stops a stale checkpoint from resuming into a different day's
+        # material. Unknown is the unsafe case, so it fails toward
+        # abandonment (bounded by max_age_hours), never toward a silent
+        # immediate resume.
+        # A run is as old as its request: every failed first step writes a new checkpoint, so the checkpoint's
+        # own time alone would let a first step that always fails be retried with no end.
+        asked = _asked_at(state)
+        born = min(ts, asked) if ts is not None and asked is not None else ts
+        age_h = ((now - born).total_seconds() / 3600.0) if born is not None else float("inf")
+        # A run whose last step is done has no work left to do on the wrong day: let it end as what it is. Once
+        # per process: an end that still cannot be saved is abandoned like any other old run.
+        too_old = age_h > self._settings.max_age_hours
+        if too_old and only_the_end_unsaved and thread_id not in self._end_tried:
+            self._end_tried.add(thread_id)
+            too_old = False
+        if too_old:
+            if thread_id not in self._abandoned_told:
+                await self._emit_state(
+                    state, spec=spec, node=next_node, status="abandoned",
+                    detail={"age_hours": round(age_h, 1), **gap},
+                )
+                self._abandoned_told.add(thread_id)
+            # Mark terminal so the sweep stops seeing it: drive the thread
+            # to END by updating state to a terminal status and clearing next.
+            try:
+                await spec.graph.aupdate_state(
+                    self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
+            except Exception as exc:  # noqa: BLE001 -- one run that cannot be marked must not end the sweep for the rest
+                logger.warning("durable_run_abandon_unsaved run=%s err=%s", thread_id, exc)
+                return None
+            self._abandoned_told.discard(thread_id)
+            await self._mark_ended(thread_id, {"status": "abandoned"})
+            return "abandoned"
+        logger.info("durable_run_resume run=%s from=%s age_h=%.1f checkpoint_missing=%s",
+                    thread_id, next_node, age_h, in_the_gap)
+        # Receipt at the moment of pickup -- a resumed harness_turn takes
+        # 10-40 minutes to complete, and the table should say "resumed"
+        # before then, not after.
+        await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node,
+                               detail=gap)
+        self._spawn(spec, thread_id, None, resumed_from=next_node)
+        return "resumed"
+
+    async def _abandon_never_saved(self, spec: WorkflowSpec, run_id: str, ts: datetime | None, now: datetime) -> str:
+        """Listed, but the process died before the first save. The list holds no brief, so there is nothing to run again:
+        driving it raised "no input" at every sweep. It ends here, with a receipt. The asker may send it again."""
+        if run_id not in self._abandoned_told:
+            age = {"age_hours": round((now - ts).total_seconds() / 3600.0, 1)} if ts is not None else {}
+            await self._emit_state({"run_id": run_id, "correlation_id": ""}, spec=spec, node=spec.nodes[0],
+                                   status="abandoned", detail={"never_saved": True, **age})
+            self._abandoned_told.add(run_id)
+        await self._mark_ended(run_id, {"status": "abandoned"})
+        return "abandoned"
 
     async def sweep_forever(self, stop: asyncio.Event) -> None:
         previous_end: dict | None = None

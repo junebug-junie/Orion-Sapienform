@@ -28,7 +28,7 @@ class MemoryOpenRunStore:
         return
 
     async def record_start(self, run_id: str, workflow: str, started_at: datetime | None = None) -> None:
-        if run_id in self._rows:
+        if run_id in self._rows and self._rows[run_id]["terminal"] is None:
             return
         self._rows[run_id] = {
             "run_id": run_id,
@@ -54,15 +54,26 @@ class PostgresOpenRunStore:
         self.pool = pool
 
     async def ensure_ready(self) -> None:
+        """Raises when the table is missing, or when this login cannot read it or write it. A list that can be read and
+        not written would answer "nothing unfinished" for good."""
         async with self.pool.connection() as conn:
             await conn.execute("SELECT run_id FROM durable_runner_open_runs LIMIT 0")
+            cur = await conn.execute(
+                "SELECT p FROM unnest(ARRAY['INSERT', 'UPDATE']) AS p "
+                "WHERE NOT has_table_privilege('durable_runner_open_runs', p)")
+            missing = [row["p"] for row in await cur.fetchall()]
+        if missing:
+            raise PermissionError(f"durable_runner_open_runs: this login lacks {', '.join(missing)}")
 
     async def record_start(self, run_id: str, workflow: str, started_at: datetime | None = None) -> None:
         started = started_at or datetime.now(timezone.utc)
         async with self.pool.connection() as conn:
             await conn.execute(
                 "INSERT INTO durable_runner_open_runs (run_id, workflow, started_at, terminal) "
-                "VALUES (%s, %s, %s, NULL) ON CONFLICT (run_id) DO NOTHING",
+                "VALUES (%s, %s, %s, NULL) ON CONFLICT (run_id) DO UPDATE "
+                # Asked for again after it ended without a result: back on the list, or a restart would lose it.
+                "SET terminal = NULL, started_at = EXCLUDED.started_at "
+                "WHERE durable_runner_open_runs.terminal IS NOT NULL",
                 (run_id, workflow, started),
             )
 

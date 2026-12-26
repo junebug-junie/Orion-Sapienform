@@ -33,6 +33,15 @@ Hub tick (scheduling, material, worldview, prompt)
   `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner opens those ids only and re-invokes
   each with `None` input; LangGraph continues from the next node with every earlier
   node's result intact. Boot does not list `public.checkpoints` (issue #5903).
+  Boot refuses to start when that table is missing or its login cannot write it, and logs
+  `durable_runs_open_run_list store=PostgresOpenRunStore`.
+- One driver per run id in the process: a start and a pickup both claim the id first (`DurableRunner._claimed`),
+  so a request that lands while boot resumes the same run does not drive it a second time.
+- A run that cannot be put on the list is refused: nothing runs, and a `failed` state event says
+  `open_run_not_recorded`. A finished run whose row cannot be marked stays listed (`durable_run_end_not_recorded`);
+  the next sweep reads the end from its checkpoint and marks it, without running a step or reporting it again.
+- A listed run that was killed before its first save has no brief to run from: one `abandoned` event with
+  `never_saved`, and the row ends. Asking for the same id again lists it again.
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC
   subprocess. A restart mid-turn re-issues the turn (same `run_id`, `attempt+1`).
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
@@ -56,7 +65,8 @@ not list checkpoint threads at all: it reads `durable_runner_open_runs` where `t
 opens those run ids. GPU-booked unfinished work is `durable_admission_runs`, not this list.
 
 After a deploy, read two `durable_run_sweep_window` lines: `took_s`, `list_ms` (the open-run list query),
-`listed`, and `unfinished`. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
+`listed`, and `unfinished`. The number of kept checkpoint threads is not on that line any more: read `threads=` on the
+hourly `checkpoint_prune` line, or `checkpoint_prune.last.totals.threads` on `/health`. `GET /runs/unfinished` lists only what this sweep drives, not admitted runs,
 and answers 503 when it cannot say.
 
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its

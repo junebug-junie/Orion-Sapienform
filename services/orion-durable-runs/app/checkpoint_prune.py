@@ -28,8 +28,9 @@ Readers of history this relies on there being none of (checked 2026-11-12, repo-
 checkpoint's write); it now falls back to the newest checkpoint's state, which this keeps. No
 durable-runs graph uses a ``DeltaChannel`` (its value is rebuilt by walking parent checkpoints and
 their writes, which this deletes); ``tests/test_checkpoint_prune.py`` fails if one appears.
-This does not delete whole threads: a finished run keeps one checkpoint, so the resume sweep still
-grows with thread count (follow-up: drop terminal threads past DURABLE_RUNS_MAX_AGE_HOURS).
+This does not delete whole threads: a finished run keeps one checkpoint. The hourly ``checkpoint_prune`` log line
+and /health (``checkpoint_prune.last.totals.threads``) are where that count is seen: the resume sweep reads the
+open-run list and no longer counts threads (issue #5903).
 
 Dry run by default; ``scripts/prune_checkpoints.py`` is the operator entry point.
 """

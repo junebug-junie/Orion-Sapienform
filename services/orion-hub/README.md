@@ -156,7 +156,7 @@ The home tab shows things in this order:
 4. **Seven tiles over one row of cards:** Orion's questions, chores, people, memory pages, projects, work in play, wants. "Open larger" gives the row the whole screen.
 5. **Orion's Vision,** with walkway stories and walkway history as two tabs of one card.
 
-`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
+`hub-home.js` fetches nothing. World Pulse comes from `app.js` (event `orion:world-pulse`), which looks for a newer run every 30 minutes while the page is in view and the reader is closed. Every count is read from what the older modules (`app.js`, `vision-asks.js`, `chores.js`, `people.js`, `memory-pages.js`, `projects.js`, `arcs.js`, `wants.js`) wrote into the page, so those modules still own their lists. A count it cannot read shows as `–`, never as `0`.
 
 Keep element ids when you move things: the older modules find their elements by id. `tests/test_hub_home_layout.py` fails on an id used twice. `tests/test_hub_home_browser_smoke.py` drives the page in a real browser.
 
@@ -5972,13 +5972,23 @@ Browser check: `evals/prime_agenda_server.py`, then `node evals/prime_agenda_bro
 
 ## Orion's projects card
 
-Between Orion's memory pages and Orion's wants. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
+Between Orion's memory pages and the work-in-play card. It lists the projects Orion opened with `dig project`, read-only: Orion chooses and runs them. Each card says why the project exists, what is happening now, what the last step made, the next step from the project's `PLAN.md`, and Orion's newest review. Opening a step shows what Orion did in that turn and their closing reply; a running step shows its work so far.
 
 Routes: `GET /api/projects`, `GET /api/projects/runs/{run_id}` (`scripts/projects_routes.py`; page: `static/js/projects.js`). Reads `orion_project`, `orion_project_step`, the durable run tables, `orion_turn_step`, `harness_turn_trace`, the project folders (git is never run), and Prime's state in Redis. It writes nothing.
 
 A step's own `correlation_id` is the run's id, not the turn's. The turn id is `step_correlation_id` in the run's `run.started` events; that is what `orion_turn_step` and `harness_turn_trace` are stored under. Tool arguments are cut short in that record (issue #5239).
 
 A run belongs to the project of the step row that names it. An open run has no step row, so its `quote_ref` decides, checked against the folder it works in. Hub logs `projects_run_project_mismatch` when these disagree or the `quote_ref` is missing, and the card says so when an open run matches no listed project. The card reads the newest 500 project-step runs; past that, an older step's turn shows as "could not be looked up".
+
+## Work in play card
+
+Hub writes one saved page per Denver day into `orion_dev_arc_roundup`. The write runs at 06:00 America/Denver, or on Hub start if today's row is missing (`scripts/arcs_roundup_loop.py`). Flag: `HUB_ARCS_ROUNDUP_ENABLED` (default true; rollback is `false`). A successful write logs `arcs_roundup_wrote`. A failed write leaves yesterday's row; the card then says the page is stale.
+
+The card title is **Work in play**. Tile order: asks, chores, people, pages, projects, arcs, wants. The card sits to the right of Orion's projects. It re-reads the stored page from `GET /api/arcs` (`scripts/arcs_routes.py`; page: `static/js/arcs.js`) every 60s. It does not ask GitHub. `GET /api/arcs/{day}` returns that Denver day. Both routes take only loopback and Tailscale, the same check as the Sessions tab.
+
+A failed GitHub or universe read is `UNREAD` with a reason. The page never prints `0 PRs` or `no sessions` for a failed read. The stored page keeps session title, state, worktree, branch, and PR numbers. It does not store a session's last prompt or transcript.
+
+`dig arcs` reads the same row as `orion_readonly`. That read needs `scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql`, applied by hand after `services/orion-sql-db/manual_migration_orion_dev_arc_roundup_v1.sql`. Merging does not apply the grant.
 
 ## Rest mode
 

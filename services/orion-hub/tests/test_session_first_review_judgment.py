@@ -17,8 +17,9 @@ for p in (str(REPO_ROOT), str(HUB_ROOT), str(HUB_ROOT / "tests")):
         sys.path.insert(0, p)
 
 from orion.session_threads import core  # noqa: E402
-from scripts import session_roundup_loop as srl  # noqa: E402
-from test_session_roundup_loop import BOTH, JUDGMENT, NEW_RAW, FakeDiffReader, answer, run, send_pr, state  # noqa: E402
+# ``srl`` from there: in a run of the whole folder other tests import ``scripts`` again, and a second copy of the
+# module is not the one the loop and the fake store use.
+from test_session_roundup_loop import BOTH, JUDGMENT, NEW_RAW, FakeDiffReader, answer, run, send_pr, srl, state  # noqa: E402
 
 QUESTIONS_ONLY = "1. Why is the timeout 30s?\n2. Who reads the new field?"
 JUDGED_QUESTIONS = JUDGMENT + QUESTIONS_ONLY

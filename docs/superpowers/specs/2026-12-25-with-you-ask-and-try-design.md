@@ -73,6 +73,8 @@ No closes the card. No because… needs a reason, same rule as consults (`no_bec
 
 A no is an answer. Nothing re-offers the same ask while that no stands.
 
+Her Yes or No does **not** close a `trying` event. `dig want try` stays open until Orion answers it with `met`, `still-open`, `change`, or `drop` (`open_try` in `orion/wants/story.py`). Only Orion's word marks a want met. Her answer is stored on the with-you ask. The next turn shows Orion both: her words, and the still-open expectation if there is one.
+
 ### How many
 
 She asked for a pin, not another pile.
@@ -80,6 +82,8 @@ She asked for a pin, not another pile.
 - At most **one** red card is pinned.
 - At most **three** with-you asks may be waiting. A fourth open is refused, and the refusal names the three ids.
 - If more than one is waiting, the pin shows the oldest. A small "2 more waiting" line opens the rest. Answering one brings up the next.
+- No silent expiry. An unanswered ask stays answerable.
+- If the pinned ask has waited **7 days** with no Yes, No, or Reply, it loses the pin. The next waiting ask takes the pin. The old ask stays in the waiting list. Orion's next turn is told the pin moved. She can still answer the old one from that list. A Reply resets the 7 days, because she is in the conversation.
 
 No email. No phone notice. No outreach send. The pin is the notice.
 
@@ -128,7 +132,7 @@ For the guessing-game sitting:
 2. Optional: `dig want try` on that want, which writes a `trying` event.
 3. With-you ask `with_<id>` whose `source_kind=want`, `source_ref=want:want_9b6f1ddff16a`, and `want_id` set. If a trying event is open, `try_event_id` names it.
 4. The red pin shows those ids.
-5. Her answer lands on the ask. The next turn sees it. `dig with-you <id>` and `dig want want_9b6f1ddff16a` both walk the chain.
+5. Her answer lands on the ask. The next turn sees it. A `trying` event, if one was named, stays open until Orion answers the want. `dig with-you <id>` and `dig want want_9b6f1ddff16a` both walk the chain.
 
 Nothing in the chain is inferred from chat text.
 
@@ -154,7 +158,7 @@ Bracketed defaults stand if she says nothing.
 
 1. One pin, three waiting. [yes]
 2. Reply keeps the pin open; Yes is a separate click. [yes]
-3. Should a with-you ask expire? Consults wait. Camera cards expire. [no expiry; she can No]
+3. Should a with-you ask expire? Consults wait. Camera cards expire. [no silent expiry; after 7 days unanswered the pin moves on, and the ask stays waiting]
 4. May Prime open a with-you ask, or only a full Orion turn? [only a full turn, same as `dig want`]
 5. Later, should curiosity "ask Juniper" fact-questions use this red pin? [no; those stay in "Orion is asking"]
 6. Orion: do you want this path? [asked on the pull request]
@@ -238,8 +242,9 @@ Grants: `orion_readonly` SELECT on `orion_with_you`, so `dig` can read it.
 3. The card shows `ref with-you <id>` and the want id.
 4. Reply stores her words. The pin stays. The next chat turn can quote those words from the row.
 5. No because… with an empty reason is refused. With a reason, the pin clears. A second open of the same want's ask is refused while that no stands.
-6. Yes clears the pin. The next turn sees yes from the row.
+6. Yes clears the pin. The next turn sees yes from the row. If a `trying` event was named, `dig want <id>` still shows that try as open.
 7. A fourth waiting ask is refused and names the three waiting ids.
+7b. A pinned ask with no answer and no Reply for 7 days loses the pin. The next waiting ask is pinned. The old ask stays waiting.
 8. `dig with-you <id>` prints the chain. A missing grant names the GRANT, never an empty answer.
 9. `ORION_WITH_YOU_ENABLED=false`: no pin, open refused. Drop of a want with a waiting ask is refused.
 10. Browser smoke: pin visible, red, buttons work, consult amber cards unchanged.

@@ -94,6 +94,12 @@ None. Design only.
 - Finding: the first draft invented `dig try`, which collides with live `dig want try` from PR #5908.
   - Fix: the design now sources the pin from the want, and from the trying event when one is open.
   - Evidence: `orion/dig/wants.py` and `orion/dig/README.md` on origin/main after the fast-forward.
+- Finding: Orion asked what happens to an open `trying` event when she answers the pin.
+  - Fix: her Yes or No does not close the try. Only Orion's `met` / `still-open` / `change` / `drop` does.
+  - Evidence: `open_try` in `orion/wants/story.py`; life-of-a-want rule that only Orion marks a want met.
+- Finding: Orion asked whether an unanswered ask holds the pin forever.
+  - Fix: no silent expiry. After 7 days with no Yes, No, or Reply, the pin moves to the next waiting ask. The old ask stays waiting.
+  - Evidence: design section "How many".
 
 ## Restart required
 

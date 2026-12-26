@@ -1182,7 +1182,7 @@ Orion's running situation, per the spec `docs/superpowers/specs/2026-10-07-situa
   - **`waiting_on`:** open follow-ups.
   - **Priming:** memories that share a cue referent, ranked by strength decayed over their half-life.
 - **Output:** on a changed revision, Redis `orion:situation:latest` and bus `orion:situation:state` (`SituationStateV1`). A step that changed the situation, or failed to prime, also writes one `DurableRunStateV1` row (workflow `situation.update`). Quiet steps write nothing. Nothing reads the state until step 3.
-- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`, so the resume sweep (which walks every checkpoint) stays bounded. The sweep skips these threads (`SELF_DRIVEN_WORKFLOWS` in `app/runner.py`).
+- **Retention:** a new day's thread is seeded from the latest earlier day within `SITUATION_RETENTION_DAYS`. Older threads are removed with `adelete_thread`. The resume sweep reads `durable_runner_open_runs`, so situation threads are not discovered by walking checkpoints.
 - **Health:** `/health` -> `situation: {steps, revision, queued, last_error}`.
 - **Kill switch:** `SITUATION_GRAPH_ENABLED=false`.
 

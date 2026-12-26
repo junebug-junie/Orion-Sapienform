@@ -49,6 +49,7 @@ hunter: Hunter | None = None
 heartbeat: HeartbeatOnly | None = None
 _stop = asyncio.Event()
 _sweep_task: asyncio.Task[None] | None = None
+_resume_boot_task: asyncio.Task[None] | None = None
 _checkpointer_cm: Any = None
 # Run claims' own pool (session advisory locks held for a whole drive): see _open_claim_lock_pool.
 _claim_lock_pool: Any = None
@@ -878,7 +879,7 @@ def _build_personality():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
+    global runner, rpc_bus, hunter, heartbeat, _sweep_task, _resume_boot_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
     global integration_clock, _integration_clock_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
@@ -938,7 +939,7 @@ async def lifespan(app: FastAPI):
                 except Exception:  # noqa: BLE001
                     logger.exception("durable_runs_resume_on_boot_failed")
 
-            asyncio.create_task(_resume_on_boot(), name="durable-runs-resume-on-boot")
+            _resume_boot_task = asyncio.create_task(_resume_on_boot(), name="durable-runs-resume-on-boot")
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
         # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
         # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
@@ -1303,6 +1304,10 @@ async def lifespan(app: FastAPI):
     finally:
         stall_task.cancel()
         _stop.set()
+        if _resume_boot_task is not None:
+            _resume_boot_task.cancel()
+            await asyncio.gather(_resume_boot_task, return_exceptions=True)
+            _resume_boot_task = None
         if _sweep_task is not None:
             _sweep_task.cancel()
         if checkpoint_prune is not None:

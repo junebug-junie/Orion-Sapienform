@@ -178,7 +178,9 @@ def test_lifespan_does_not_await_a_checkpoint_sweep() -> None:
     # Resume still runs, but as a background task. Lifespan must not await it before serving.
     assert "async def _resume_on_boot" in source
     assert source.index("async def _resume_on_boot") < source.index("await runner.resume_unfinished()")
-    assert "asyncio.create_task(_resume_on_boot()" in source
+    assert "_resume_boot_task = asyncio.create_task(_resume_on_boot()" in source
+    shutdown = inspect.getsource(main_mod.lifespan)
+    assert "_resume_boot_task.cancel()" in shutdown
     # Admission still starts; GPU-booked unfinished work is list_pending, not the sweep.
     assert "admission.run" in source or "_admission_task" in source
 
@@ -186,10 +188,14 @@ def test_lifespan_does_not_await_a_checkpoint_sweep() -> None:
 def test_in_flight_admitted_run_still_resumes_from_the_admission_list(monkeypatch) -> None:
     """GPU-booked unfinished work is `durable_admission_runs` where terminal IS NULL.
 
-    The runner sweep must not be the thing that finds it. Admission reconcile reads
-    list_pending and drives that run id.
+    The runner sweep must not be the thing that finds it. AdmissionRuntime.reconcile
+    reads list_pending and drives that run id.
     """
+    from types import SimpleNamespace
+
     from orion.durable_runs.registry_store import DurableRunRegistryStore
+    from app.admission_runtime import AdmissionRuntime
+    import app.settings as settings_mod
 
     source = inspect.getsource(DurableRunRegistryStore.list_pending)
     assert "terminal IS NULL" in source
@@ -201,23 +207,53 @@ def test_in_flight_admitted_run_still_resumes_from_the_admission_list(monkeypatc
         await _settle(runner)
         await _clone_thread(saver, FINISHED, ADMITTED, admission=True)
 
-        pending = [{"run_id": ADMITTED, "terminal": None, "request": {"workflow": "reading.turn"}}]
+        pending = [{"run_id": ADMITTED, "terminal": None, "control": None,
+                    "request": {"workflow": "curiosity.investigate"}}]
         driven: list[str] = []
 
         class Store:
             async def list_pending(self, limit=100):
                 return list(pending)
 
-        async def reconcile_once(store):
-            for row in await store.list_pending():
-                if row.get("terminal") is None:
-                    driven.append(row["run_id"])
+            async def abandons_pending(self, limit=100):
+                return []
 
+            async def outreach_holds_pending(self, max_age_seconds):
+                return []
+
+            async def pending_outbox(self, limit=100):
+                return []
+
+        settings_mod._settings = None
+        settings = settings_mod.get_settings()
+        holds = SimpleNamespace(hold_ttl_sec=90.0)
+        rt = AdmissionRuntime(settings, runner, pool=None, store=Store(), holds=holds)
+
+        async def drive(row):
+            driven.append(row["run_id"])
+
+        rt._drive = drive
         reads = _count_reads(saver)
         await runner.resume_unfinished()
-        await reconcile_once(Store())
+        await rt.reconcile()
+        await asyncio.sleep(0)
+        if rt.active:
+            await asyncio.gather(*rt.active.values(), return_exceptions=True)
         assert driven == [ADMITTED]
         assert ADMITTED not in set(reads)
+
+    asyncio.run(scenario())
+
+
+def test_a_run_inserted_before_its_first_save_is_still_unfinished(monkeypatch) -> None:
+    """start_run inserts before the drive. A kill before the first checkpoint still leaves the id."""
+
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        await runner._open_runs.record_start("run-new", "curiosity.investigate")
+        listed = await runner.unfinished_threads()
+        assert [(t, n) for t, n, *_ in listed] == [("run-new", "harness_turn")]
 
     asyncio.run(scenario())
 

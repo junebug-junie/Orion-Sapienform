@@ -33,8 +33,9 @@ class Settings(BaseSettings):
     # Master switch. Off = the service heartbeats and answers /health but
     # consumes nothing; every kickoff sits unanswered on the request channel.
     enabled: bool = Field(True, alias="DURABLE_RUNS_ENABLED")
-    # On boot, every checkpointed thread whose graph still has a next node is
-    # picked back up. This is the whole point of the service.
+    # On boot, unfinished unadmitted runs on durable_runner_open_runs are picked
+    # back up. GPU-booked runs resume from durable_admission_runs. This is the
+    # whole point of the service.
     resume_on_boot: bool = Field(True, alias="DURABLE_RUNS_RESUME_ON_BOOT")
     # And again every N seconds, for runs whose last node attempt failed
     # (Hub was away mid-turn, the graph did not answer) -- a failed node

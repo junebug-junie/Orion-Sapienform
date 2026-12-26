@@ -23,7 +23,8 @@
     const resp = await fetchFn("/api/review-keepup");
     if (!resp.ok) throw new Error("Hub answered " + resp.status);
     const data = await resp.json();
-    return !!data.enabled;
+    if (!data || typeof data.enabled !== "boolean") throw new Error("Hub gave no on or off");
+    return data.enabled;
   }
 
   async function write(fetchFn, enabled) {
@@ -34,7 +35,8 @@
     });
     if (!resp.ok) throw new Error("Hub answered " + resp.status);
     const data = await resp.json();
-    return !!data.enabled;
+    if (!data || typeof data.enabled !== "boolean") throw new Error("Hub gave no on or off");
+    return data.enabled;
   }
 
   async function refresh(doc, fetchFn) {

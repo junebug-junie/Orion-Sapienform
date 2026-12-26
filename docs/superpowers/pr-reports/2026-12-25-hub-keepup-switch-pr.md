@@ -20,6 +20,8 @@ No related ticket found. Searched GitHub issues for "keep-up", "keepup", "orion_
 
 Juniper can open More chat tools in Hub and turn "Claude filling in reviews" off or on. Off means the keep-up cron starts no new Claude run. On turns that back on. A run already going is left to finish.
 
+Merging gives Hub's own database login (`orion_hub`) SELECT, INSERT and UPDATE on the new table `orion_review_keepup_switch`. The pull applies it.
+
 ## What this does not do
 
 - It does not stop Orion's own review of a pull request.
@@ -86,12 +88,13 @@ python3 scripts/check_postgres_table_writers.py
   -> ok (447 tables with a writer)
 
 PYTHONPATH=<worktree> pytest tests/test_d1_swing4_role_sql.py tests/scripts/test_orion_review_keepup.py
-  -> 96 passed
+  -> 105 passed
 
 cd services/orion-hub && PYTHONPATH=<worktree>:<worktree>/services/orion-hub pytest \
   tests/test_review_keepup_routes.py tests/test_review_keepup_switch_js.py \
   tests/test_hub_home_layout.py tests/test_cockpit_hud_ui.py
-  -> 28 passed
+  -> 18 passed, 11 skipped: node is not installed on this host. The session-threads CI job runs the switch's own button
+     tests with node and fails when one is skipped.
 ```
 
 ## Evals run
@@ -118,6 +121,9 @@ Not run. Live Hub was not rebuilt. UNVERIFIED on the running system.
 - Finding (Orion, round 1, question 3): any 404 read as "on", also one from something in front of Hub.
   - Fix: only Hub's own 404 body means on, and it is logged. Any other 404 is unreadable and starts nothing.
   - Evidence: `test_a_404_that_is_not_hubs_own_starts_nothing`.
+- Finding: a 200 answer with no `enabled` value read as "on", and a launch stopped by an unreadable switch was recorded as "off".
+  - Fix: only true or false counts, in the script and in the button. The decision line now says `hub_switch_not_on`; the line before it says off or unreadable.
+  - Evidence: `test_a_hub_answer_without_a_yes_or_no_starts_nothing`.
 - Finding (Orion, round 1, question 4): Orion could not read the switch.
   - Fix: a read grant file with two named columns.
   - Evidence: `test_orions_read_grant_on_the_switch_names_columns_the_migration_makes`. Not applied yet; the table does not exist before the pull.

@@ -67,3 +67,13 @@ def test_click_turns_keepup_off_then_on():
     assert json.loads(got["calls"][2][2]) == {"enabled": True}
     assert got["calls"][1][3]["X-Requested-With"] == "orion-hub"
     assert got["calls"][1][3]["Content-Type"] == "application/json"
+
+
+def test_an_answer_without_on_or_off_reads_as_could_not_read():
+    got = _node("""
+      const fetchFn = async () => ({ok: true, json: async () => ({})});
+      global.OrionReviewKeepupSwitch.wire(doc, fetchFn);
+      await new Promise((r) => setTimeout(r, 20));
+      console.log(JSON.stringify([btn.textContent, btn.dataset.known]));
+    """)
+    assert got == ["Claude filling in reviews: could not read", "0"]

@@ -259,7 +259,7 @@ def test_hub_switch_on_runs_the_sweep(monkeypatch):
 
 def test_sweep_does_not_launch_after_the_hub_switch_turns_off(monkeypatch):
     threads = {"th0": thread(thread_id="th0abcdef", pr_number=4200)}
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view",
                         lambda tid: (threads["th0"], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
@@ -270,7 +270,7 @@ def test_sweep_does_not_launch_after_the_hub_switch_turns_off(monkeypatch):
     monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
     report = ku.sweep()
     assert started == []
-    assert report[0]["skip"] == "hub_switch_off"
+    assert report[0]["skip"] == "hub_switch_not_on"
 
 
 def _answer_404(monkeypatch, body: bytes):
@@ -292,6 +292,13 @@ def test_a_404_that_is_not_hubs_own_starts_nothing(monkeypatch, body):
     assert "hub_switch_unreadable err=HTTPError:404" in (ku.STATE_DIR / "keepup.log").read_text()
 
 
+@pytest.mark.parametrize("answer", [{}, [], {"enabled": None}, {"enabled": "false"}])
+def test_a_hub_answer_without_a_yes_or_no_starts_nothing(monkeypatch, answer):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: answer)
+    assert ku.hub_switch_allows() is False
+    assert "hub_switch_unreadable err=bad_body" in (ku.STATE_DIR / "keepup.log").read_text()
+
+
 def test_hub_switch_unreadable_starts_nothing(monkeypatch):
     def boom(*a, **k):
         raise TimeoutError("hub")
@@ -304,7 +311,7 @@ def test_hub_switch_unreadable_starts_nothing(monkeypatch):
 
 def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch):
     threads = {f"th{i}": thread(thread_id=f"th{i}abcdef", pr_number=4200 + i) for i in range(5)}
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view",
                         lambda tid: (threads[tid[:3]], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
@@ -398,7 +405,7 @@ def test_launch_holds_a_per_pr_lock_not_handed_to_children(monkeypatch, tmp_path
 
 
 def _sweep_env(monkeypatch, threads):
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
     monkeypatch.setattr(ku, "pr_gate", lambda n: "")
@@ -561,7 +568,7 @@ def _paused_hub(monkeypatch, prs=(4200, 4201)):
     """Hub lists one waiting thread per PR; launch must never run while paused; gh comments are recorded and
     every other subprocess (the fake claude) runs for real."""
     threads = {f"th{pr}": thread(thread_id=f"th{pr}", pr_number=pr) for pr in prs}
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True, "threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "pr_gate", lambda n: "")
     monkeypatch.setattr(ku, "owner_working", lambda sid, now: False)
@@ -640,7 +647,7 @@ def test_the_list_call_is_tried_twice(monkeypatch):
         calls.append(k.get("timeout"))
         if len(calls) == 1:
             raise TimeoutError("timed out")
-        return {"threads": []}
+        return {"enabled": True, "threads": []}
 
     monkeypatch.setattr(ku.lib, "request", flaky)
     monkeypatch.setattr(ku.time, "sleep", lambda s: None)

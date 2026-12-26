@@ -140,10 +140,13 @@ def hub_switch_allows() -> bool:
     except Exception as exc:  # noqa: BLE001 -- Hub down: start nothing this tick
         log(f"hub_switch_unreadable err={type(exc).__name__}")
         return False
-    if not bool(resp.get("enabled", True)):
-        log("hub_switch_off")
+    value = resp.get("enabled") if isinstance(resp, dict) else None
+    if not isinstance(value, bool):
+        log("hub_switch_unreadable err=bad_body")
         return False
-    return True
+    if not value:
+        log("hub_switch_off")
+    return value
 
 
 def _now() -> datetime:
@@ -750,7 +753,7 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
                     row["worktree"] = worktree
                     row["resume"] = transcript_exists(str(thread.get("session_id") or ""))
                     if not dry_run and not hub_switch_allows():
-                        row["skip"] = "hub_switch_off"
+                        row["skip"] = "hub_switch_not_on"   # off or unreadable: the line before says which
                     else:
                         if not dry_run:
                             row["pid"] = launch(thread, turn, worktree)

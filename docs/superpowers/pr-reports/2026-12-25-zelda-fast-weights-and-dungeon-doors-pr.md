@@ -29,7 +29,7 @@ None. I searched the issue list for "zelda" and found no ticket for this.
 - It does not put fast weights anywhere. They lost.
 - It does not turn on dungeon maps, change the planner's prompt text, or change the network's inputs.
 - It does not name old dungeon bets.
-- It is not verified on the running system. Expect a small live gain: Orion's moves without a door name already worked 97.7% of the time.
+- It is not verified on the running system. How much it will help live is unknown.
 
 ## Summary
 
@@ -118,7 +118,7 @@ A separate reviewer read the door change and found nothing blocking.
   - Fix: the wording was corrected, then the gap was closed (next list).
   - Evidence: `observe.py` `VERDICTS`.
 - Finding: the spec did not say why the live gain may be smaller.
-  - Fix: added, with the 97.7% figure.
+  - Fix: added. The figure first used (97.7% of unnamed moves worked) came mostly from one easy week, so the spec now gives both numbers.
   - Evidence: spec, "Recommended next patch".
 - Finding: one old test name and one docstring were out of date.
   - Fix: both updated.
@@ -126,11 +126,17 @@ A separate reviewer read the door change and found nothing blocking.
 - Finding: when Link is hurt, a door that failed once can rank above one never tried.
   - Fix: not changed. The overworld already does this, and changing it would alter both. It is written in the spec.
 
-Orion's first review asked four questions. Two led to changes:
+Orion's first review asked four questions. Those and the second review led to these changes:
 
 - Finding: the dungeon number was checked for Levels 1 and 9 only.
   - Fix: checked all nine in both quests. The byte first used was wrong for six second-quest dungeons, so the reader now uses the byte the game prints "LEVEL-N" from.
   - Evidence: `--load-every-level`; `test_dungeon_is_the_number_on_the_screen_not_the_level_byte`.
+- Finding: the third save slot was not checked (second review).
+  - Fix: checked. All nine levels matched in both quests.
+  - Evidence: `--load-every-level` now covers slot 3.
+- Finding: nothing said who runs the live check, or what "pending forever" means (second review).
+  - Fix: written in the spec.
+  - Evidence: spec, "How we will judge it".
 - Finding: the deploy order was only a note.
   - Fix: `start_before` in `scripts/service_rebuild_paths.yaml`.
   - Evidence: `rebuild_affected_services.py --start-order orion-retro orion-hub` prints the Hub first.
@@ -143,7 +149,7 @@ Not run. After the merge, with Juniper's yes: the Hub first, then `orion-retro` 
 
 ## Risks / concerns
 
-- Low: the third save slot was never seen. It is read the same way as the first two.
+- Low: the dungeon check needs 20 sessions and dungeon play is rare, so it may stay "pending". The spec says what happens then.
 - Low: a memory card says a door "has not led anywhere" after 3 failed tries in one session. All 5 overworld doors that did this worked in another session. The wording is older than this change and now reaches dungeon doors too. Changing it changes Orion's memory text, so it waits for Juniper.
 - Low: old dungeon bets stay unnamed and dominate the "this kind of situation" level. A door's own history still moves its chance quickly.
 

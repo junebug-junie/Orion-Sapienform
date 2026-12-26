@@ -138,10 +138,11 @@ dungeons (it said 2 where the game prints LEVEL-3). The reader now uses the byte
 dungeons. `level` still reads "unknown" in dungeons, so maps, the menu's room memory and the network's
 inputs do not change. Old dungeon bets keep no name.
 
-The live effect is not measured yet, and it should be smaller than the offline one:
+The live effect is not measured yet, and it may differ from the offline one:
 
-- Orion's real moves without a door name already worked 2,245 of 2,299 times (97.7%), so there is little error
-  left to remove. The gain is at doors that fail.
+- How much there is to gain depends on the week. One week (from 2026-11-02) has 2,205 moves without a door name
+  and no failures. In all other weeks together, 96 of 137 failed. These are moves in dungeons, caves and other
+  states; the bets do not say which.
 - Offline, every dungeon side read "unknown". Live, the Hub's room memory can say "visited" or "not visited".
 - The learning bonus can rank a door that failed once above one never tried, when Link is hurt. The overworld
   already does this.
@@ -150,6 +151,10 @@ The live effect is not measured yet, and it should be smaller than the offline o
 twice from its own stored counts, with and without that door's history. It uses the live verdict's rule: one pair
 per session, at least 20 sessions, p < 0.05. For dungeons, "better" is a win, "unclear" means keep it and look
 again, and "worse" means remove the door names.
+Nothing runs it on a schedule. The session that deploys this runs it 14 days later. Dungeon play is rare (no
+Zelda bets at all from 2026-12-13 to 2026-12-26), so it may never reach 20 sessions. Then the names stay, because
+the same memory already helps outside dungeons. One automatic guard exists: if the counts as a whole do worse
+than the plain skill rate, orion-prediction serves the skill rate instead.
 
 The same check on overworld doors, where Orion already has this memory, read 2026-12-26: error 0.046 with the
 door's history and 0.082 without, on 1,668 bets in 38 sessions (p = 0.003). So door memory already helps

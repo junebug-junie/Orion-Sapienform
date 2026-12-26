@@ -42,7 +42,7 @@ VERDICTS = {
     # "LEVEL-N", not $10: in the second quest they differ ($10 = 2 is LEVEL-3). It matched the
     # screen in all 9 levels of both quests, loaded offline by number, and in Level 1 (walked
     # into, both quests) and 15 Level 9 saves. $62D + the save slot in $16 read the quest in a
-    # dungeon for slots 1 and 2; slot 3 was not seen.
+    # dungeon for all three slots.
     # Shown as its own field: ``level`` stays 'unknown' in dungeons, because the atlas, the menu's
     # room memory and the world model's inputs all key on that.
     'dungeon': 'CONFIRMED',

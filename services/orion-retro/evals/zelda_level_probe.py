@@ -55,19 +55,19 @@ zelda_play.CoreProbe = SeeingCore
 
 
 class Probe(Dojo):
-    def boot_slot_2(self, name):
-        """boot(), but the name goes in the second save slot and that slot is started."""
+    def boot_slot(self, name, slot):
+        """boot(), but the name goes in save slot 2 or 3 and that slot is started."""
         self.step(0, 120); self.press(zelda_play.START, 60)
         assert self.wait_mode(1, 300), 'file select'
         while self.ram(0x16) != 3 and self.frame < 1000: self.press(zelda_play.SEL, 10)
         self.press(zelda_play.START, 60)
         assert self.wait_mode(0x0E, 300), 'register'
-        while self.ram(0x16) != 1 and self.frame < 1500: self.press(zelda_play.SEL, 10)
+        while self.ram(0x16) != slot - 1 and self.frame < 1500: self.press(zelda_play.SEL, 10)
         self.write_name(name)
         while self.ram(0x16) != 3 and self.frame < 3000: self.press(zelda_play.SEL, 10)
         self.press(zelda_play.START, 60)
         assert self.wait_mode(1, 300), 'back to file select'
-        while self.ram(0x16) != 1 and self.frame < 4000: self.press(zelda_play.SEL, 10)
+        while self.ram(0x16) != slot - 1 and self.frame < 4000: self.press(zelda_play.SEL, 10)
         self.press(zelda_play.START, 10)
         assert self.wait_mode(5, 600), 'gameplay'
         self.step(0, 60)
@@ -85,9 +85,9 @@ def load_every_level(args, out):
     """OFFLINE ONLY, AND IT WRITES RAM, unlike the rest: ask the game to load each dungeon by number, then let it
     draw. The screen's "LEVEL-N" and the room it starts in come from the game, not from this script."""
     rows = []
-    for slot, quest, name in ((1, 1, 'A'), (2, 2, 'ZELDA')):
+    for slot, quest, name in ((1, 1, 'A'), (2, 2, 'ZELDA'), (3, 1, 'A'), (3, 2, 'ZELDA')):
         h = new(args, ROMS[1], f'load-q{quest}')
-        h.boot(name) if slot == 1 else h.boot_slot_2(name)
+        h.boot(name) if slot == 1 else h.boot_slot(name, slot)
         start = h.core.snapshot()
         for level in range(1, 10):
             h.core.restore(start); h.step(0, 2)
@@ -114,7 +114,7 @@ def main(args):
             if m['core_sha256'] != h.core.identity['core_sha256']: continue
             h.step(); h.core.restore(meta.with_suffix('.state').read_bytes()); h.step(0, 60)
             rows.append(h.note(out, f'save-{meta.stem[:8]}', saved=m['created_utc']))
-    h = new(args, ROMS[1], 'slot2'); h.boot_slot_2('ZELDA'); rows.append(h.note(out, 'slot2-second-quest'))
+    h = new(args, ROMS[1], 'slot2'); h.boot_slot('ZELDA', 2); rows.append(h.note(out, 'slot2-second-quest'))
     for quest, name in ((1, 'A'), (2, 'ZELDA')):
         rng = random.Random(args.seed); Dojo.rng = random.Random(args.seed + 1)
         h = new(args, ROMS[1], f'q{quest}'); h.boot(name); h.hand_off()

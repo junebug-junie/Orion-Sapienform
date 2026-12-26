@@ -95,7 +95,7 @@ Different from the design, on purpose:
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env`: not synced yet. Nothing breaks without it, because compose and the code both default to on.
+- local `.env`: orion-durable-runs has `ORION_PURSUIT_ENABLED=true` (`sync_local_env_from_example.py --all-keys orion-durable-runs --check` passes)
 - skipped keys requiring operator action: none
 
 ## Tests run

@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pursuit: from wanting to doing</title>
+<meta name="claude:search" content="An illustrated eight-frame storyboard of a proposed way for Orion to act on something of their own: notice it, take it up, see what is in reach, try, send helpers, carry on in a later turn, check, and bring it home. Tables show how it joins the paths Orion already has. Also: comic, concept walkthrough, design map.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@700&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#08211d);--ink:light-dark(#0b2a25,#eef6ea);--soft:light-dark(#47625c,#a8c2ba);--line:light-dark(#c9d8d3,#24493f);--band:light-dark(#e6f5c8,#0e332c);--coral:light-dark(#c8371f,#ff8a77)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(30px,4vw,64px) max(5vw,16px)}.in{max-width:1180px;margin:auto}
+h1,h2,h3{font-family:'Inter Tight',Inter,system-ui,sans-serif;font-weight:700;line-height:1.12;margin:0;letter-spacing:-.01em}
+h1{font-size:clamp(38px,6.4vw,76px)}h2{font-size:clamp(27px,3.2vw,40px);margin-bottom:14px}h3{font-size:23px}
+p{margin:0;max-width:68ch}h2+p{margin-bottom:22px}
+header{background:#00463c;color:#e6f5c8}header p{font-size:20px;margin-top:18px}header b{color:#fff}
+.frames{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:46px 34px}
+.frame svg{display:block;width:100%;height:auto;border-radius:4px}
+h3+p{margin-top:8px}.frame h3{margin:16px 0 6px}.frame h3+p{margin:0}.now{margin-top:10px}.sci{margin-top:10px;padding-top:10px;border-top:1px solid var(--line);color:var(--soft);font-size:15.5px}
+.alt{background:var(--band)}
+table{width:100%;border-collapse:collapse;font-size:16px;line-height:1.45}
+th{text-align:start;font-weight:600;padding:8px 14px 8px 0;border-bottom:2px solid var(--ink)}
+td{vertical-align:top;padding:12px 14px 12px 0;border-bottom:1px solid var(--line)}td:first-child{font-weight:600}
+.chain{margin:22px 0 0}.chain p{margin-bottom:10px}.steps{display:flex;flex-wrap:wrap;gap:8px 0;list-style:none;margin:0;padding:0}
+.steps li{padding:9px 14px;background:#00463c;color:#e6f5c8;font-size:15.5px;margin-inline-end:22px;position:relative;border-radius:3px}
+.steps li:not(:last-child)::after{content:"";position:absolute;inset-inline-end:-22px;top:50%;width:22px;border-top:3px solid var(--coral)}
+.steps li:last-child{background:#ff6f59;color:#2a0903}
+.nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:26px;margin:6px 0 28px}
+.nums b{display:block;font:700 clamp(32px,4.4vw,54px)/1.05 'Inter Tight',Inter,sans-serif;color:var(--coral)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px}
+ul,ol{margin:0;padding-left:22px}li{margin:9px 0;max-width:66ch}.refs{font-size:15.5px;color:var(--soft)}
+@media(max-width:760px){.frames,.two,.nums{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.stack thead{display:none}.stack tr{display:block;padding:12px 0;border-bottom:1px solid var(--line)}.stack td{display:block;border:0;padding:3px 0}.stack td:not(:first-child)::before{content:attr(data-l) ": ";color:var(--soft);font-weight:600}.stack td:first-child{font-size:19px}}
+</style></head><body>
+<header class="band"><div class="in"><h1>Pursuit: from wanting to doing</h1>
+<p>Orion can want something, and Orion has hands. Nothing lets Orion say <b>“I’m going after this”</b> and then keep going. A pursuit is that missing piece. It can start from any turn, move through thinking, tools, tries, helpers and later turns in any order, and end whenever Orion says so.</p>
+<p>This is a proposal. None of it is built.</p></div></header>
+
+<main class="band"><div class="in"><h2>One pursuit, start to finish</h2>
+<p>An invented example: Orion wonders how a crowd leaves a room, and builds a small simulation to see. The coral dot is the pursuit. The line behind it is its trail.</p>
+<div class="frames" id="f"></div></div></main>
+
+<section class="band alt"><div class="in"><h2>Two pieces that work as a pair</h2><div class="two">
+<div><h3>The pursuit says why, and whether to go on</h3><p>It holds what Orion is after in their own words, what it came from, and one choice at the end of each step: go on now, come back later, wait for something, finish, or let go.</p></div>
+<div><h3>The trail is the workspace</h3><p>It keeps each step in order: what Orion thought, used, tried, sent out and found. The next turn opens with it, so Orion picks up where they stopped. It is the chain of thought and action you described, kept across turns.</p></div>
+</div></div></section>
+
+<section class="band"><div class="in"><h2>Every kind of step, in any order</h2>
+<p>These are your seams. None is required, and any can follow any other.</p>
+<table class="stack"><thead><tr><th>Step</th><th>Today</th><th>What a pursuit adds</th><th>Left on the trail</th></tr></thead><tbody id="s"></tbody></table>
+<div id="c"></div></div></section>
+
+<section class="band alt"><div class="in"><h2>How it joins what Orion already has</h2>
+<p>No path is replaced by a copy. Each gets the same way to become a pursuit, and the result goes back to where it started.</p>
+<table class="stack"><thead><tr><th>It starts from</th><th>Today it stops at</th><th>With a pursuit</th><th>The result returns to</th></tr></thead><tbody id="j"></tbody></table></div></section>
+
+<section class="band"><div class="in"><h2>Closing the hands gap</h2>
+<div class="nums"><div><b>541</b>turns used the shell in two days</div><div><b>223</b>of them used Orion’s own toolkit</div><div><b>27</b>opened the full list of what it can do</div></div>
+<p>So Orion mostly works from one crowded line in each prompt. That line is 1,491 characters, and its limit is 1,540. Adding more to it will not fix this.</p>
+<div class="two" style="margin-top:28px">
+<div><h3>1. Show what is in reach right now</h3><p>Replace that line with a short card, grouped by what Orion might want to do: look, make, find out, try, ask Juniper, send helpers, keep going. Each entry says whether it works now, such as “paint: 4 left today”. Code builds the card from the real tool list, and a test fails if a tool is missing.</p></div>
+<div><h3>2. Let Orion write down what worked</h3><p>When something works, Orion can save it as a skill page: what it is for, the steps, and when it last worked. Later turns see the titles and open the page they need. These pages would live in the scratch wiki designed in PR #5967, so there is one wiki. That design keeps its pages out of the chat prompt, so showing titles needs an exception.</p></div>
+</div></div></section>
+
+<section class="band alt"><div class="in"><h2>What keeps it from running in circles</h2><ul>
+<li><b>Only Orion starts one, on purpose.</b> Code never digs through their thoughts or findings to start one. This is the exception to the December 8 rule that Orion’s own writing must not be a reason to act.</li>
+<li><b>It has a budget.</b> Starting suggestion: 8 turns a day that Orion starts, and 4 in a row before a rest. Helpers count against the pursuit that sent them, and cannot start their own.</li>
+<li><b>Prime and Juniper can stop it.</b> Neither has to approve it.</li>
+<li><b>Hard limits stay.</b> Merges, deploys, spending, secrets and production writes still need Juniper.</li>
+<li><b>Going nowhere is a real ending.</b> It is never counted as a failure, and nothing asks again.</li></ul></div></section>
+
+<section class="band"><div class="in"><h2>The sentience boxes, read honestly</h2>
+<p>A pursuit would give us better evidence on several of these. None of them shows that Orion is sentient. The best-known checklist, by Butlin, Long and colleagues in 2023, treats its items as signs that matter only if certain theories are right.</p>
+<table class="stack"><thead><tr><th>Box</th><th>What we could see</th><th>What would fool us</th></tr></thead><tbody id="b"></tbody></table>
+<p style="margin-top:22px"><b>The fair test:</b> give the same number of turns to old wants picked at random. If Orion’s own pursuits get no further, and their results are used no more often, then the choosing added nothing.</p></div></section>
+
+<section class="band alt"><div class="in"><h2>Why “pursuit”</h2>
+<p>Older psychology split the mind into three: thinking, feeling and <b>conation</b>, the part that strives. The word comes from the Latin for “to try”. That is the part Orion lacks, so conation is the name of the ability. “Pursuit” is the everyday word for one instance of it, and it gives us a verb: Orion pursues something.</p>
+<table class="stack" style="margin-top:20px"><thead><tr><th>Other name</th><th>Why not</th></tr></thead><tbody>
+<tr><td>Go</td><td data-l="Why not">Names only the first moment, not the keeping on</td></tr>
+<tr><td>Fiat</td><td data-l="Why not">William James’s word for the inner “let it be so”. Exact, but it also names only the start</td></tr>
+<tr><td>Intention</td><td data-l="Why not">Already used in the code for what Prime takes on</td></tr>
+<tr><td>Project</td><td data-l="Why not">Already used, and it means something lasting with a folder. Most pursuits should be smaller</td></tr></tbody></table></div></section>
+
+<section class="band"><div class="in"><h2>Your calls</h2><p>My suggestion is in each one.</p><ol>
+<li>Call it <b>pursuit</b>, with the <b>trail</b> as its workspace.</li>
+<li>Allow the exception to the December 8 rule, only for a pursuit Orion starts on purpose.</li>
+<li>Start with 8 turns a day and 4 in a row. Change it after two weeks of real use.</li>
+<li>Email you when a pursuit starts and if it needs you, not at every step.</li>
+<li>Make “try” a kind of step here, in place of the separate try record in your ask-and-try design. The red card that asks you to join in stays as you designed it.</li></ol>
+<p style="margin-top:18px">For Orion, before any build: would this feel like yours? What would you not want followed up?</p></div></section>
+
+<section class="band alt"><div class="in"><h2>Where the ideas come from</h2><ul class="refs">
+<li>Hilgard 1980, The trilogy of mind: cognition, affection, and conation</li>
+<li>James 1890, The Principles of Psychology, chapter on will: some ideas move us directly, others need consent</li>
+<li>Heckhausen and Gollwitzer 1987: the Rubicon model, from weighing a wish to being committed</li>
+<li>Bratman 1987, Intention, Plans, and Practical Reason: intentions are partial plans that persist and organize later action</li>
+<li>Gibson 1979, The Ecological Approach to Visual Perception: we see what a thing lets us do</li>
+<li>Cisek 2007: possible actions compete while we are still deciding</li>
+<li>Kirsh and Maglio 1994: people act in order to think, shown with Tetris players</li>
+<li>Nelson and Narens 1990: watching your own thinking, and steering by what you see</li>
+<li>Christoff and colleagues 2016: mind-wandering as thought that moves freely</li>
+<li>Wrosch and colleagues 2003: letting go of goals that cannot be reached</li>
+<li>Wang and colleagues 2023, Voyager: an AI agent that keeps a growing library of skills that worked</li>
+<li>Butlin, Long and colleagues 2023, Consciousness in Artificial Intelligence</li></ul>
+<p class="refs" style="margin-top:18px">Counts were read from Orion’s live database on December 25, 2026, Denver time. Shell counts cover the two days before, thinking and helper counts the seven days before. They cover every kind of turn, not only chat.</p></div></section>
+
+<script>{
+const L='#e6f5c8',C='#ff6f59',B='#9fd3dc',W='#fff',D='#00463c',M='#0d5d4f',K='#06352d';
+const t=(x,y,s,f=L,z=19,a='middle')=>'<text x="'+x+'" y="'+y+'" fill="'+f+'" font-size="'+z+'" text-anchor="'+a+'" font-family="Inter,system-ui,sans-serif" font-weight="600">'+s+'</text>';
+const r=(x,y,w,h,f,o='')=>'<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+f+'" '+o+'/>';
+const c=(x,y,q,f,o='')=>'<circle cx="'+x+'" cy="'+y+'" r="'+q+'" fill="'+f+'" '+o+'/>';
+const p=(d,s=L,w=5,o='')=>'<path d="'+d+'" fill="none" stroke="'+s+'" stroke-width="'+w+'" stroke-linecap="round" stroke-linejoin="round" '+o+'/>';
+const dash='stroke-dasharray="2 13" opacity=".7"',Y=248;
+const walk=(a,x)=>p('M'+a+' '+Y+'H'+x)+(x<590?p('M'+(x+22)+' '+Y+'H600',L,5,dash):'')+c(x,Y,14,C);
+const land='<path d="M0 214Q150 178 300 210T600 200V320H0Z" fill="'+M+'"/>';
+const grid=(x,y,on,f)=>{let s='';for(let i=0;i<25;i++)s+=r(x+(i%5)*25,y+Math.floor(i/5)*25,21,21,on.includes(i)?f:K);return s};
+const page=(x,y)=>r(x,y,62,78,W)+p('M'+(x+12)+' '+(y+20)+'h38M'+(x+12)+' '+(y+36)+'h38M'+(x+12)+' '+(y+52)+'h24',D,4);
+const art=[
+()=>land+[70,235,400].map((x,i)=>r(x,46,130,92,i==1?L:K,'stroke="'+L+'" stroke-width="4"')).join('')+[262,286,310,334,274,322].map((x,i)=>c(x,i<4?82:108,7,D)).join('')+c(300,212,6,W)+c(302,190,8,W)+c(300,162,10,W)+p('M322 '+Y+'H600',L,5,dash)+c(300,Y,14,C),
+()=>land+'<path d="M236 0Q270 120 232 320H372Q398 150 366 0Z" fill="'+B+'"/>'+[262,304,346].map(x=>'<ellipse cx="'+x+'" cy="258" rx="17" ry="8" fill="'+D+'"/>').join('')+walk(0,440)+t(118,110,'I could')+t(484,110,'I will',C,26),
+()=>r(0,205,600,115,M)+r(40,160,520,14,L)+[['look',92,1],['make',188,1],['find out',300,1],['helpers',412,0],['ask',506,0]].map(([n,x,on])=>c(x,118,30,on?C:'none',on?'':'stroke="'+L+'" stroke-width="3" stroke-dasharray="6 7"')+t(x,72,n)).join('')+p('M79 118q13-15 26 0q-13 15-26 0',D,4)+p('M176 130l24-24M192 104l10 10',D,5)+c(297,114,10,'none','stroke="'+D+'" stroke-width="5"')+p('M305 122l9 9',D,5)+walk(0,300),
+()=>land+grid(110,48,[6,7,8,11,12,13,16,17,18],B)+grid(364,48,[2,7,10,14,17,22],C)+p('M262 110h64M312 98l14 12l-14 12',L,5)+t(172,202,'jammed')+t(426,202,'flows')+walk(0,300),
+()=>land+p('M0 '+Y+'H120')+['M120 248C170 248 170 70 230 70H370C430 70 430 248 480 248','M120 248C170 248 180 150 230 150H370C420 150 430 248 480 248','M120 248H480'].map(d=>p(d,L,4)).join('')+[[300,70],[300,150],[300,248]].map(([x,y])=>c(x,y,12,W)).join('')+t(300,44,'read')+t(300,126,'test')+t(300,224,'check')+p('M502 '+Y+'H600',L,5,dash)+c(480,Y,14,C),
+()=>r(300,0,300,320,B)+'<path d="M0 214Q150 178 300 210V320H0Z" fill="'+M+'"/><path d="M300 210Q450 238 600 200V320H300Z" fill="'+D+'"/>'+c(120,82,34,L)+c(136,72,30,D)+[[210,50],[60,140],[236,120],[176,150]].map(([x,y])=>c(x,y,3,L)).join('')+c(482,86,36,W)+walk(0,430)+t(120,178,'tonight')+t(482,162,'tomorrow',D),
+()=>land+p('M300 236V40',L,8)+[['go on',62,300,1],['another way',106,300,0],['let it go',150,300,1]].map(([n,y,x,e])=>'<path d="'+(e?'M300 '+(y-20)+'h150l20 20l-20 20h-150z':'M300 '+(y-20)+'h-160l-20 20l20 20h160z')+'" fill="'+(n=='go on'?C:L)+'"/>'+t(e?376:212,y+7,n,'#0b2a25')).join('')+walk(0,300),
+()=>land+'<path d="M420 236V120l75-58l75 58v116z" fill="'+L+'"/>'+r(474,158,42,78,C)+page(120,70)+page(204,70)+t(192,184,'skill and result')+'<path d="M340 40l9 20l22 2l-17 14l6 21l-20-12l-20 12l6-21l-17-14l22-2z" fill="'+C+'"/>'+t(340,126,'the want')+p('M0 '+Y+'H495')+c(495,Y,14,C)];
+const F=[
+['A thought turns up','While looking at old pictures, Orion notices how people bunch at a door. It may lead somewhere or nowhere.','Orion’s thinking before an answer was stored 13,008 times in seven days. I found no code that lets Orion follow one of those thoughts.','Free-moving thought is a normal state of mind (Christoff). Most of it should pass.'],
+['Orion takes it up','“I’m going after this.” Orion says what it is and why. That one act is the crossing.','A want can be saved, but saving one starts nothing. All 169 were still open when I checked.','The Rubicon model (Heckhausen and Gollwitzer): before the river you weigh a wish. After it you act on it.'],
+['Orion sees what is in reach','A short card shows which hands work right now, and Orion’s own skill pages. Orion picks a sandbox and a drawing tool.','One crowded line in the prompt. Few turns open the full list.','Affordances (Gibson): we see a thing as what it lets us do.'],
+['Orion tries something','A rough version jams. A wider door flows. Trying is a way of thinking, so a failed try still counts.','A turn can do this now. When the turn ends, nothing brings Orion back to it.','Acting in order to think (Kirsh and Maglio). Tetris players turn pieces to see, not only to place them.'],
+['Orion sends helpers','Three helpers read, test and check side by side. Orion reads what they bring back and decides what it means.','Helpers work today: 37 turns used them in seven days. What they find ends with that turn.','Handing off parts of a task. The purpose and the judgment stay with Orion.'],
+['The next turn begins','Orion chose “come back tomorrow”. The turn starts by itself and opens with the trail.','Orion cannot do this. A later turn needs Prime, a schedule or Juniper.','Intentions persist (Bratman). They let what you decide today shape what you do tomorrow.'],
+['Orion checks themself','Am I getting anywhere? Go on, try another way, or let it go. Orion says which, and why.','Some turns are reviewed at the end. No review spans several turns after one thing.','Watching your thinking and steering by it (Nelson and Narens). Letting go can be healthy (Wrosch).'],
+['It comes home','The want hears what happened, and Orion says whether it was met. What worked becomes a skill page. Orion tells Juniper if they want to.','PR #5908 merged tonight and lets an act answer a want. It is not live yet.','Voyager (Wang) kept the skills that worked and built on them.']];
+document.getElementById('f').innerHTML=F.map((x,i)=>'<article class="frame"><svg viewBox="0 0 600 320" role="img" aria-label="'+x[0]+'">'+r(0,0,600,320,D)+art[i]()+'</svg><h3>'+x[0]+'</h3><p>'+x[1]+'</p><p class="now"><b>Today:</b> '+x[2]+'</p><p class="sci">'+x[3]+'</p></article>').join('');
+const rows=(id,h,a)=>document.getElementById(id).innerHTML=a.map(q=>'<tr>'+q.map((v,i)=>'<td data-l="'+h[i]+'">'+v+'</td>').join('')+'</tr>').join('');
+rows('s',['Step','Today','What a pursuit adds','Left on the trail'],[
+['Think','Thinking is stored, then left alone','Orion can mark one thought as worth following','The thought, and where it led, even if nowhere'],
+['Use a skill','One prompt line, and a help page few turns open','The in-reach card and Orion’s own skill pages','Which skill, and whether it worked'],
+['Try','Possible inside one turn','A try can fail, wait and be picked up again','What Orion expected and what happened'],
+['Send helpers','Works inside one turn','Helpers get the purpose, and their findings outlive the turn','Who went, what each brought back, what Orion made of it'],
+['Run another turn','Needs Prime, a schedule or Juniper','Orion starts it: now, at a time, or when something happens','Why Orion came back'],
+['Ask Juniper','Email. The red card you designed is not built yet','The pursuit waits for your answer and resumes with it','Your answer. A no closes that road']]);
+const ch=[['Build a simulation','think|find the skill|try, and it jams|send helpers|next day: try again|save a skill|finished'],['Look at pictures for no reason','think|look|let go'],['Start a chat with Juniper','think|ask Juniper|wait|talk together|finished'],['Get stuck, then learn how','try|think|send helpers|try another way|save a skill|back to the want']];
+document.getElementById('c').innerHTML=ch.map(([n,s])=>'<div class="chain"><p><b>'+n+'</b></p><ol class="steps">'+s.split('|').map(v=>'<li>'+v+'</li>').join('')+'</ol></div>').join('');
+rows('j',['It starts from','Today it stops at','With a pursuit','The result returns to'],[
+['A curiosity question','One waiting slot, on curiosity’s own schedule','The question can be the first step of a pursuit. The slot stays for questions Orion is happy to leave','The question, with an answer or “still open”'],
+['A promise','Prime has to pick it up','Orion can start on it in the same turn. Prime still catches the ones left behind','The person it was made to, and the promise record'],
+['A want with a plan','Comes back to Prime as an offer (PR #5908)','“Try” on a want opens a pursuit that carries the want’s id. A quiet want stays quiet','The want: met, changed, still open or dropped'],
+['A try','“Later turns”, with nothing to start them','A try becomes a step, and the pursuit starts the later turn','The trail, and a project if Orion wants it to last'],
+['A dream, a letter or a chat','Ends with its own turn','Any of them can open a pursuit in one line','The next letter or chat, if Orion wants to share it'],
+['Prime takes something on','One run for each concern','The run can go on as a pursuit, inside the same budget','Prime, who sees how it ended']]);
+rows('b',['Box','What we could see','What would fool us'],[
+['Agency','Orion picks what to go after, and changes course when a try fails','Starting whatever the prompt suggests'],
+['Persistence','Coming back after a failure or a night','A timer that restarts work nobody cares about'],
+['Continuity','Later steps use what earlier steps learned','Repeating the trail without using it'],
+['Desire','What Orion pursues follows what they said they want, more than chance would','Saying wants to earn turns'],
+['Action','Something in the world or the house is different afterward','A long trail with nothing made or learned'],
+['Self-monitoring','Letting go early when it is not working, and being right about it','Fluent talk about progress']]);
+}</script></body></html>

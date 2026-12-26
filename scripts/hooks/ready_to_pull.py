@@ -91,22 +91,25 @@ def ours(where: str) -> bool:
     return bool(common) and common == rtp.git(SCRIPTS, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=5)
 
 
-def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str], str]]:
+def commands(text: str, where: str, depth: int = 0, given: dict[str, str] | None = None) -> list[tuple[dict, list[str], str]]:
     """(leading assignments, words, folder) of each gh, git or cd-moved command in this text. It looks through wrappers
     (timeout, env), shell words (do, then) and bash -c. A folder it cannot work out is the session's own: better one check
     too many than none."""
     import pr_draft_gate as draft
-    from deploy_permission_gate import KEYWORDS, SHELLS, WRAPPERS, parse
+    from deploy_permission_gate import KEYWORDS, SHELLS, WRAPPERS, Unclosed, parse
     out: list[tuple[dict, list[str], str]] = []
-    known: dict[str, str] = {}
+    known = dict(given or {})                                # what was assigned before, for $(...) and bash -c
     cwd = where
+    try:
+        stmts = [(s.words, s.subs, s.bodies) for s in parse(text)]
+    except Unclosed:         # an apostrophe in a heredoc inside "$(...)" confuses it: then without what is inside quotes
+        stmts = [(words, [], []) for words in draft.simple_commands(text)]
 
     def fill(word: str) -> str:
         return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1], os.environ.get(m[1], m[0])), word)
-    for stmt in parse(text):
-        words = stmt.words
-        for sub in stmt.subs if depth < 3 else []:           # $(...) and backticks, inside double quotes too
-            out += commands(sub, cwd, depth + 1)
+    for words, subs, bodies in stmts:
+        for sub in subs if depth < 3 else []:           # $(...) and backticks, inside double quotes too
+            out += commands(sub, cwd, depth + 1, known)
         env: dict[str, str] = {}
         wrapped = False
         while words:
@@ -125,11 +128,11 @@ def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str
             to = Path(cwd) / os.path.expanduser(fill(words[1])) if len(words) > 1 else Path.home()
             cwd = str(to) if to.is_dir() else cwd
         elif words[0] == "eval" and depth < 3:
-            out += [({**env, **e}, w, folder) for e, w, folder in commands(" ".join(words[1:]), cwd, depth + 1)]
+            out += [({**env, **e}, w, folder) for e, w, folder in commands(" ".join(words[1:]), cwd, depth + 1, known)]
         elif Path(words[0]).name in SHELLS and depth < 3:
             at = next((i for i, w in enumerate(words) if re.fullmatch(r"-\w*c", w)), len(words))
-            for inner in words[at + 1:at + 2] or stmt.bodies:                    # bash -c "...", or bash <<EOF
-                out += [({**env, **e}, w, folder) for e, w, folder in commands(inner, cwd, depth + 1)]
+            for inner in words[at + 1:at + 2] or bodies:                    # bash -c "...", or bash <<EOF
+                out += [({**env, **e}, w, folder) for e, w, folder in commands(inner, cwd, depth + 1, known)]
         else:
             out.append((env, [fill(w) for w in words], cwd))
     return out
@@ -377,7 +380,7 @@ def watch(prs: list[int], session: str) -> tuple[int, str]:
 
     def ended(why: str) -> tuple[int, str]:
         note("wait_ended", {"verdict": "unknown", "blockers": [], "unknown": [why + (
-            f"; merged by then, but another session had the job or the check could not tell: {merged}" if merged else ", and no merge was seen")]},
+            f"; merged by then, but another session had the job, this one was told already, or the check could not tell: {merged}" if merged else ", and no merge was seen")]},
              session, prs=sorted(want))
         return 0, ""
     while want and time.monotonic() < end:

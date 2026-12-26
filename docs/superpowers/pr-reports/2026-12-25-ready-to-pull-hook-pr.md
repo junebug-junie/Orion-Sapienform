@@ -92,16 +92,16 @@ Two things to know:
 ## Tests run
 
 ```text
-tests/scripts/test_ready_to_pull.py                               64 passed
+tests/scripts/test_ready_to_pull.py                               76 passed
 tests/test_apply_orion_readonly_grant.py                          20 passed
 tests/test_post_pull_apply_migrations_postgres.py                 35 passed
 tests/scripts/test_deploy_permission_gate.py                     195 passed
-tests/scripts/test_rebuild_services_from_git_diff.py             104 passed
+tests/scripts/test_rebuild_services_from_git_diff.py             105 passed
 session threads, gh shim, wiki, personal terms, blind registry,
 read-only blind, session-start grants, CI shape, clean checkout  302 passed
 ```
 
-Each important behaviour was removed on purpose, one at a time (46 changes in copies of the tree, over three rounds). In the end a test failed for every one.
+Each important behaviour was removed on purpose, one at a time (63 changes in copies of the tree, over five rounds). In the end a test failed for every one.
 
 In a real Claude Code session (2.1.358, auto mode, an extra settings file, the live settings untouched, a stand-in gh and a pull request number that does not exist):
 
@@ -192,6 +192,18 @@ A second review looked at the changes after Orion's first review, also by hand. 
 7. The version check runs in CI on the real table, made from its migration.
 8. A missing hook file refuses gh pr ready, and the deploy run ends with a warning. The gate always looks again, whatever is saved.
 
+## Orion's second review
+
+1. The log folder is made when it is missing. When the log cannot be written, the refusal or the question says so.
+2. Each deploy writes one line there: are both hooks installed and current.
+3. Measured at 32 services and 16 open pull requests, on a busy host: 58 to 94 seconds of the 235. The scan for leftovers took 93 seconds for 100 applied files before, and takes 3 now, however many there are. A check that runs out of time and a wait that ends without a wake-up each leave a line.
+4. The check asks each database session whether it can write, right after it connects. One that can ends the check.
+5. Each blocker on main says since when it was seen. Read grants from before the last deploy are named too: 10 of them today. Before, the check looked only at files that the next pull brings.
+6. The scan for leftovers says how many applied files it read. None, or one that does not say what it opened, is "could not check".
+7. A python without the packages refuses every pull request, with the package named.
+
+Two more reviews read these changes and the fixes of the round before. They found 12 things. All are fixed except one small one, under Risks. The two that mattered: the take-back command could take a column that main opens, and gh pr ready inside a quoted $(...) was not seen.
+
 ## Dropped from the first plan
 
 - Waking a session after the merge to say that everything is ready.
@@ -210,12 +222,20 @@ No restart required.
 - Mitigation: only through Juniper's own prompt, only the pushed copy on an open pull request in this repo, and every earlier refusal still holds. The standing yes still needs the file on main.
 
 - Severity: low
-- Concern: gh pr ready takes longer: about 30 to 75 seconds here for a pull request with many services. Past 235 seconds the answer is "could not check". The refusal also holds for unattended runs.
+- Concern: gh pr ready takes longer: 58 to 94 seconds here with 32 services in the plan. Past 235 seconds the answer is "could not check". The refusal also holds for unattended runs.
 - Mitigation: a refusal is not an act, and it says what to do.
 
 - Severity: low
 - Concern: scripts/hooks/pr_draft_gate.py, the older gate that waits for Orion's review, still misses some of the ways to write the command that the new hook sees.
 - Mitigation: none here. It is another gate.
+
+- Severity: low
+- Concern: a view that somebody applied by hand from an older text of its file is not seen. A grant that no file on main names is seen already, at each session start (scripts/hooks/session_start_readonly_grants.py).
+- Mitigation: the apply script writes a version row. Postgres stores a view rewritten, so its text cannot be compared cheaply.
+
+- Severity: low
+- Concern: while a check stays "could not check", the date of a blocker that went away and came back is the first one.
+- Mitigation: the next full check corrects it.
 
 - Severity: low
 - Concern: UNVERIFIED that Claude Code keeps a background hook for its full 12 hours.

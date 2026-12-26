@@ -559,11 +559,11 @@ def left_over(primary: Path, applied: list[list], deadline: float) -> tuple[list
     for rel, blob, left, shared in applied:
         if (rel, blob) in held:
             continue
-        sql = " ".join(f"REVOKE SELECT{' (' + ', '.join(cols) + ')' if any(cols) else ''} ON {name} FROM orion_readonly;"
+        sql = " ".join(f"REVOKE SELECT{' (' + ', '.join(cols) + ')' if all(cols) else ''} ON {name} FROM orion_readonly;"
                        # Taking back the whole relation takes main's columns with it, so they are given again in the same command.
-                       + (f" GRANT SELECT ({', '.join(shared[name])}) ON {name} TO orion_readonly;" if name in shared and not any(cols) else "")
+                       + (f" GRANT SELECT ({', '.join(shared[name])}) ON {name} TO orion_readonly;" if name in shared and not all(cols) else "")
                        for name, _v, cols in left)
-        found.append({"file": rel, "blob": blob, "names": [name + (f" ({', '.join(cols)})" if any(cols) else "") for name, _v, cols in left],
+        found.append({"file": rel, "blob": blob, "names": [name + (f" ({', '.join(cols)})" if all(cols) else "") for name, _v, cols in left],
                       "fix": [f'docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 -c "{sql}"',
                               *[f"then, if nothing else reads it: DROP VIEW {name};" for name, view, _c in left
                                 if view and name.startswith("orion_scope.") and name not in shared]]})

@@ -364,6 +364,17 @@ def test_a_newer_checkpoint_library_is_judged_by_its_own_number(world):
     assert "BLOCKED" in said and "orion-durable-runs" in said and "checkpoint" in said
 
 
+def test_where_and_which_inside_a_substitution(world):
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/hooks")]
+    import ready_to_pull
+    for command in (f"D={world.dev}; OUT=$(cd $D && gh pr ready 7)", f'D={world.dev}; N=7; bash -c "cd $D && gh pr ready $N"'):
+        assert [(c["target"], c["where"]) for c in ready_to_pull.ready_calls({"tool_input": {"command": command}, "tool_name": "Bash"}, "/")] == [("7", str(world.dev))]
+    # A text about the command is not the command, also with an apostrophe in it.
+    body = "URL=$(gh pr create --draft --body \"$(cat <<'EOF'\nit's \"don't\" run gh pr ready 7\nEOF\n)\")"
+    assert world.hook("PreToolUse", body) == (0, None, "")
+
+
 def test_other_repos_are_left_alone(world):
     world.push("feat", {**reads(VIEW), **view_file()}, 7)
     assert world.hook("PreToolUse", "gh pr ready 7 -R someone/else")[1] is None
@@ -531,7 +542,7 @@ def test_what_main_opens_is_never_called_left_open(world):
 def test_taking_back_a_whole_view_keeps_the_column_that_main_opens(world):
     world.sql((ROOT / "services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql").read_text())
     world.sql("GRANT SELECT ON base TO orion_readonly; GRANT SELECT (id) ON base TO orion_readonly;"
-              "INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/a.sql', 'one', 'standing_yes', 'public.base')")
+              "INSERT INTO orion_read_grant_applied (grant_file, file_blob, approved_by, opened) VALUES ('scripts/sql/a.sql', 'one', 'standing_yes', 'public.base; public.base (note)')")
     gh = world.tmp / "bin/gh"
     gh.write_text(gh.read_text() + f'[ "$1 $2" = "pr list" ] && cat "{world.tmp}/list.json"\nexit 0\n')
     (world.tmp / "list.json").write_text(json.dumps([{"number": 8, "headRefOid": sh(world.dev, "rev-parse", "HEAD")}]))

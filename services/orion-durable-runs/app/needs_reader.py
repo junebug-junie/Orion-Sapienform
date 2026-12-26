@@ -42,6 +42,16 @@ def _get_json(url: str, timeout: float) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+async def read_learning(base_url: str, get_json: Callable[[str, float], Any] = _get_json) -> Any:
+    """orion-prediction GET /learning-progress, or None with no URL. Raises on a failed or odd answer."""
+    if not base_url:
+        return None
+    raw = await asyncio.to_thread(get_json, f"{base_url.rstrip('/')}{LEARNING_PATH}", HTTP_TIMEOUT_SEC)
+    if not isinstance(raw, dict) or not isinstance(raw.get("series"), list):
+        raise ValueError("no series list")
+    return raw
+
+
 class NeedsReader:
     """One per durable-runs process. Call: (now, priced state) -> PhysiologyNeedsV1."""
 
@@ -93,13 +103,7 @@ class NeedsReader:
         return state, intentions
 
     async def _learning(self) -> Any:
-        if not self._prediction_url:
-            return None
-        url = f"{self._prediction_url.rstrip('/')}{LEARNING_PATH}"
-        raw = await asyncio.to_thread(self._get_json, url, HTTP_TIMEOUT_SEC)
-        if not isinstance(raw, dict) or not isinstance(raw.get("series"), list):
-            raise ValueError("no series list")
-        return raw
+        return await read_learning(self._prediction_url, self._get_json)
 
     async def __call__(self, now: datetime, model: PhysiologyStateV1) -> PhysiologyNeedsV1:
         self.counts["ticks"] += 1
@@ -120,4 +124,4 @@ class NeedsReader:
         return out
 
 
-__all__ = ["NeedsReader"]
+__all__ = ["NeedsReader", "read_learning"]

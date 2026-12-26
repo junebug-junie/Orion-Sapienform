@@ -1,6 +1,7 @@
 """What Prime can read, by name (orion/prime/reads.py, issue #5334): data that comes and goes is no change, a switch or a section is."""
 from __future__ import annotations
 
+import re
 from dataclasses import fields
 from types import SimpleNamespace
 
@@ -31,13 +32,17 @@ INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_fo
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
           "woke_thread", "run_now", "decide"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
-                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper"}
+                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper", "looked"}
+# The standing picture is not a line of possible_inputs: its switch alone shows nothing while the attention test is open, and which
+# thought it was held back from is blind. orion-mind lists both of its headers for every thought it was offered to
+# (services/orion-mind/tests/test_prime_picture.py).
+LISTED_BY_THE_RUNTIME = {"picture", "picture_offered"}
 
 
 def test_a_new_frame_input_must_be_placed():
     """A new input either opens a section (then add it to possible_inputs, or a section that comes and goes would stop the test)
     or is only words inside one."""
-    assert {f.name for f in fields(FrameInputs)} == INSIDE | OPENS_A_SECTION
+    assert {f.name for f in fields(FrameInputs)} == INSIDE | OPENS_A_SECTION | LISTED_BY_THE_RUNTIME
 
 
 def test_every_section_is_named_once_and_a_name_holds_no_words_of_its_content():
@@ -66,6 +71,16 @@ def test_every_amount_and_route_changes_the_list_and_its_spelling_does_not(name)
     assert prime_reads(SimpleNamespace(**{**vars(ALL), name: "5"})) != prime_reads(ALL)
     if name in AMOUNTS:
         assert prime_reads(SimpleNamespace(**{**vars(ALL), name: "4.0"})) == prime_reads(ALL)
+
+
+def test_every_switch_of_durable_runs_is_one_it_has():
+    """A name that service does not have reads as "unset" there and "on" in the pull request check, and that stops the running test."""
+    root = reads.TEST_FILE.parents[1] / "services/orion-durable-runs"
+    settings, example = (root / "app/settings.py").read_text(), (root / ".env_example").read_text()
+    for name, attribute, key in reads.SERVICE_SWITCHES:
+        assert re.search(rf"^    {attribute}\b.*?{key}", settings, re.M | re.S), (name, attribute)
+        assert re.search(rf"^{key}=", example, re.M), (name, key)
+    assert "ORION_WANT_OFFERS_ENABLED" in [key for _, _, key in reads.SERVICE_SWITCHES]
 
 
 def test_a_new_kind_of_move_changes_the_list(monkeypatch):

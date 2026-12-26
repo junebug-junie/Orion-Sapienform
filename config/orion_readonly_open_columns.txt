@@ -79,13 +79,13 @@ orion_day_letter: carry_forward_expires_at carry_forward_md carry_forward_offere
 orion_docker_call: call_id caller claimed_turn created_at decision exec_cmd exec_user method path reason target ts
 orion_host_reach_census: compose_key container created_at drift error matched_registry_reason reason registry_status row_id run_at run_id service status
 orion_metacog: causal_density correlation_id environment epistemic_status event_id id is_causally_dense mantra provenance redaction_level severity snapshot_kind source_node source_service state summary tags timestamp touches trigger_kind trigger_reason visibility what_changed
-orion_project: active_slot close_corr close_note closed_at idea_id last_step_corr opened_at opened_corr project_id status title why workdir
+orion_project: active_slot close_corr close_note closed_at from_want_id idea_id last_step_corr opened_at opened_corr project_id status title why workdir
 orion_project_step: artifact closed_at correlation_id note plan_updated produced project_id review_commits review_quote review_refused review_verdict step_id workdir
 orion_schema_fingerprints: applied_at name sha256
 orion_session_thread: branch created_at kind last_roundup_id pr_number pr_url roundup_failures session_id session_name source_ref spec_paths status status_reason thread_id title updated_at worktree
 orion_session_turn: body created_at delivered_at meta pr_comment_url roundup_id seq session_id speaker thread_id turn_id
 orion_turn_step: correlation_id kind recorded_at step step_index summary
-orion_want_event: action also_supersedes at because event_id status stored_at supersedes_event_id turn_corr want_id words
+orion_want_event: about action also_supersedes at because event_id expect status stored_at supersedes_event_id turn_corr wait_for want_id words
 person: created_at display_name merged_into person_id role status updated_at
 person_fact: category created_at fact_id person_id removed_at source_ref value_text voice
 physiology_need_relief: act_horizon_sec bh_pass closes computed_at family horizon_sec learnable learned max_episodes mean_drop n n_controls need need_source p_value r se status unmatched window_end window_start
@@ -120,7 +120,7 @@ reverie_visual_attempt: attempt_id dispatch_id need_id outcome request_json resu
 reverie_visual_chain: chain_id chain_json created_at ema_salience prior_description stored_at terminal_reason theme_key
 rhythm_clock_measure: active_day_share burst clock_id hourly_tick_shares last_event_phase load_holds_ge_10m median_tick_gap_sec phase_carried_from rate_period_sec skip_reason source_coverage_sec source_first_tick_at spread tick_count window_end window_length_sec window_start
 scout_region_baseline: accepted_at accepted_by ended_at history_from region_id
-self_concept_history: change_note change_note_by concept_id content created_at entry_id evidence_refs prior_entry_id produced_by reaffirmed_at reaffirmed_count reaffirmed_run_id reaffirmed_run_ids retest_outcome version
+self_concept_history: change_note change_note_by concept_id content created_at entry_id evidence_refs prior_entry_id produced_by reaffirmed_at reaffirmed_count reaffirmed_run_id reaffirmed_run_ids retest_outcome version withdrawn_at withdrawn_reason
 self_knowledge_items: category created_at entry_id item_id metadata_text name observed_at run_id source_path symbol_name trust_tier
 self_sense_eval_log: answer_source answer_text correlation_id created_at entry_id grounded_record_score notes question question_key run_id self_definition_entry_id self_definition_version self_label_score
 stale_queue: id priority queued_at reason region_id scope

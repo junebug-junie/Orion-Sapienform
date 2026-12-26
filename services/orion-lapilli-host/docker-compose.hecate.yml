@@ -49,7 +49,9 @@ services:
       SERVICE_NAME: hecate-lapilli-eval
       NODE_NAME: hecate
       ORION_BUS_URL: redis://100.92.216.81:6379/0
-      LLM_PROFILE_NAME: tinfield-1-q4kxl-lapilli-2xv100-hecate-eval
+      # The default gets no work from Orion. LAPILLI_PROFILE=tinfield-1-q4kxl-lapilli-2xv100-hecate makes this the lane's
+      # model (README, "Swap it in").
+      LLM_PROFILE_NAME: ${LAPILLI_PROFILE:-tinfield-1-q4kxl-lapilli-2xv100-hecate-eval}
       LLM_PROFILES_CONFIG_PATH: /app/config/llm_profiles.yaml
       LLM_REQUIRE_BACKEND: lapilli
       LLM_ROLE: agent-deep

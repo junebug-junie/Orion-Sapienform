@@ -16,9 +16,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from orion.schemas.exploration import Domain, FindingKind
+from orion.schemas.exploration_commission import CLAIM_CAP, FINDINGS_MAX, QUESTION_CAP, RECORDS_MAX, CommissionAsk, Line
 
 PRIME_AGENDA_KEY = "orion:prime:agenda"
 PRIME_AGENDA_CHANNEL = "orion:prime:agenda"
@@ -38,6 +39,7 @@ THREADS_MAX = 150           # [threads]
 SUPPORTS_MAX = 60           # findings on one thread. A full thread takes no more; the next finding starts its own
 LOOKS_MAX = 60              # [looks]
 LOOKS_OPEN_MAX = 5          # looks Prime asked for that have not ended
+WORK_MAX = 40               # [work] investigations and reviews Prime asked for
 DIRECTIONS_MAX = 100        # [directions]
 REFUSALS_MAX = 50           # [refused]
 SPLITS_MAX = 20             # [splits] splits one thread remembers
@@ -76,6 +78,11 @@ class _Row(BaseModel):
 
 
 # --- what orion-explorer serves ---------------------------------------------------------------------------------------------
+
+
+# A finding of this name is a guess of Orion's own that went wrong (orion/expecting/unexplained.py). It comes from orion-durable-runs, and orion-explorer
+# has no row of it.
+MISS_ID = "miss-"
 
 
 class AgendaFindingV1(_Row):
@@ -296,6 +303,41 @@ class CommissionedLookV1(_Row):
     ended_at: Optional[AwareDatetime] = None
 
 
+class AgendaWorkV1(_Row):
+    """An investigation or a replicant's review Prime asked for on a thread (issue #5159, step 7b), and how it ended. The run itself is in
+    orion-durable-runs, under orion.schemas.exploration_commission.commission_run_id(request_id). The end is flat, so that a newer kind of answer never makes the agenda unreadable for an
+    older reader."""
+
+    request_id: Id
+    ask: CommissionAsk
+    thread_id: Id
+    question: Line
+    finding_ids: list[Id] = Field(min_length=1, max_length=FINDINGS_MAX)
+    thought_id: Id
+    asked_at: AwareDatetime
+    parent_request_id: Optional[Id] = None                  # the earlier investigation of the thread it goes on from
+    state: Literal["asked", "running", "done", "refused", "failed"] = "asked"   # asked: nobody has said yet that the run exists
+    waits_for: Optional[str] = Field(default=None, max_length=QUESTION_CAP)
+    reason: Optional[str] = Field(default=None, max_length=QUESTION_CAP)        # refused, failed: why
+    ended_at: Optional[AwareDatetime] = None                # when the agenda heard the end
+    seen_at: Optional[AwareDatetime] = None                 # when a thought was shown the end. Until then a finished investigation makes its thread ripe
+    outcome: Optional[str] = Field(default=None, max_length=40)     # connected | not_connected | unclear, or support | challenge | refuse
+    words: Optional[str] = Field(default=None, max_length=CLAIM_CAP)            # the claim, or the replicant's reason
+    refs_for: list[Ref] = Field(default_factory=list, max_length=RECORDS_MAX)
+    refs_against: list[Ref] = Field(default_factory=list, max_length=RECORDS_MAX)
+    still_open: list[Line] = Field(default_factory=list, max_length=4)
+    would_be_false_if: Optional[Line] = None
+    curiosity_question: Optional[Line] = None               # a proposal. Nothing sends it
+
+    @model_validator(mode="after")
+    def _no_silent_end(self) -> "AgendaWorkV1":
+        if self.state in ("refused", "failed") and not self.reason:
+            raise ValueError(f"work that {self.state} says why")
+        if self.state == "done" and not (self.outcome and self.words):
+            raise ValueError("work that is done says what came of it")
+        return self
+
+
 class PrimeAgendaV1(_Row):
     """The saved value of ``PRIME_AGENDA_KEY``. ``seq`` grows with every change in one ``epoch``; a new epoch starts when the saved value was lost."""
 
@@ -307,6 +349,7 @@ class PrimeAgendaV1(_Row):
     items: list[AgendaItemV1] = Field(default_factory=list, max_length=OPEN_ITEMS_MAX + CLOSED_ITEMS_MAX)
     threads: list[AgendaThreadV1] = Field(default_factory=list, max_length=THREADS_MAX)
     looks: list[CommissionedLookV1] = Field(default_factory=list, max_length=LOOKS_MAX)
+    work: list[AgendaWorkV1] = Field(default_factory=list, max_length=WORK_MAX)      # left out of the saved text while there is none
     directions: list[AgendaDirectionV1] = Field(default_factory=list, max_length=DIRECTIONS_MAX)
     refused: list[AgendaRefusalV1] = Field(default_factory=list, max_length=REFUSALS_MAX)
     read_up_to: Optional[AwareDatetime] = None              # the newest finding looked at
@@ -316,6 +359,13 @@ class PrimeAgendaV1(_Row):
     left_off: dict[str, AwareDatetime] = Field(default_factory=dict)
     forgot_up_to: Optional[AwareDatetime] = None
     dropped: dict[str, int] = Field(default_factory=dict)   # cap -> how many it dropped, ever
+
+    @model_serializer(mode="wrap")
+    def _no_work_no_key(self, handler: Any) -> dict[str, Any]:
+        out = handler(self)
+        if not self.work:
+            out.pop("work", None)
+        return out
 
 
 class PrimeAgendaChangedV1(_Row):
@@ -329,10 +379,10 @@ class PrimeAgendaChangedV1(_Row):
 
 __all__ = [
     "AgendaAnswerV1", "AgendaDirectionV1", "AgendaFindingV1", "AgendaFindingsPageV1", "AgendaItemV1", "AgendaRefusalV1",
-    "AgendaSplitV1", "AgendaSupportV1", "AgendaThreadV1", "APPLIES_MAX", "AnswerAction", "CHAIN_REF", "CLOSED_ITEMS_MAX", "CORE_MAX",
+    "AgendaSplitV1", "AgendaSupportV1", "AgendaThreadV1", "AgendaWorkV1", "APPLIES_MAX", "AnswerAction", "CHAIN_REF", "CLOSED_ITEMS_MAX", "CORE_MAX",
     "CommissionedLookReportV1", "CommissionedLookV1", "DIRECTIONS_MAX", "EXPLORATION_FINDING_CHANNEL", "EXPLORATION_FINDING_KIND",
-    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKED_AT_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "NoSupport", "OPEN_ITEMS_MAX",
+    "ExplorationFindingStoredV1", "FINDINGS_PAGE_MAX", "LABEL_CAP", "LINKED_MAX", "LOOKED_AT_MAX", "LOOKS_MAX", "LOOKS_OPEN_MAX", "MISS_ID", "NoSupport", "OPEN_ITEMS_MAX",
     "PRIME_AGENDA_CHANNEL", "PRIME_AGENDA_KEY", "PRIME_AGENDA_KIND", "PrimeAgendaChangedV1", "PrimeAgendaV1", "REASON_CAP",
     "REFUSALS_MAX", "REQUEST_REF", "RegionStatus", "RipeReason", "SOURCE_KEYS_MAX", "SPLITS_MAX", "SUPPORTS_MAX", "SUPPORT_KEYS_MAX", "TARGETS_MAX", "THINGS_MAX",
-    "THREADS_MAX", "THREAD_REF",
+    "THREADS_MAX", "THREAD_REF", "WORK_MAX",
 ]

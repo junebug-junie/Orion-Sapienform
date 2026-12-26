@@ -32,6 +32,18 @@ def test_change_and_drop_say_what_happened():
     assert S.orion_want(_row(action="dropped", status="dropped")).label.startswith("I let go of wanting: ")
 
 
+def test_every_act_on_a_want_is_an_experience_with_the_same_words_in_the_now():
+    from typing import get_args
+
+    from orion.schemas.orion_want import WantAction
+    from orion.temporal_self import now
+
+    assert set(S.WANT_ACTION_WORDS) == set(get_args(WantAction)) and now._WANT_WORDS == S.WANT_ACTION_WORDS
+    for action, status in (("held", "active"), ("rested", "active"), ("waiting", "active"), ("met", "met")):
+        e = S.orion_want(_row(action=action, status=status))
+        assert e.verdict == action and e.label == f"{S.WANT_ACTION_WORDS[action]}: build the senses tool"
+
+
 def test_bad_rows_are_not_experience():
     for kw in ({"action": "maybe"}, {"want_id": ""}, {"words": "  "}, {"at": None}, {"event_id": None}):
         assert S.orion_want(_row(**kw)) is None
@@ -63,7 +75,7 @@ def test_long_words_are_cut_at_a_word_end_and_fit_the_now_line():
     from orion.schemas.temporal_self import NOW_LABEL_MAX
 
     words = "I want to hear the street at night and keep a small journal of every sound " * 20  # ~1500 chars
-    for action in ("spoke", "changed", "dropped"):
+    for action in ("spoke", "changed", "dropped", "trying", "still_open"):
         e = S.orion_want(_row(action=action, words=words[:1000],
                               status="dropped" if action == "dropped" else "active"))
         line = now_label("orion_want", e.label, e.verdict, e.payload)

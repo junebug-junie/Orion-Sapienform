@@ -17,6 +17,8 @@ on:
       - "services/orion-sql-writer/app/models/orion_energy_hourly.py"
       - "orion/integration/mind_map.py"
       - "services/orion-hub/tests/test_mind_view_proofs_pg.py"
+      - "services/orion-hub/scripts/mind_view_routes.py"
+      - "services/orion-hub/tests/test_mind_view_durable_turn_pg.py"
       - ".github/workflows/orion-hub-energy-pg.yml"
   push:
     branches: [main]
@@ -30,6 +32,8 @@ on:
       - "services/orion-sql-writer/app/models/orion_energy_hourly.py"
       - "orion/integration/mind_map.py"
       - "services/orion-hub/tests/test_mind_view_proofs_pg.py"
+      - "services/orion-hub/scripts/mind_view_routes.py"
+      - "services/orion-hub/tests/test_mind_view_durable_turn_pg.py"
       - ".github/workflows/orion-hub-energy-pg.yml"
 
 concurrency:
@@ -102,3 +106,12 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_mind_view_proofs_pg.py | tee /tmp/mind_proofs_pg.out
           if grep -q "SKIPPED" /tmp/mind_proofs_pg.out; then echo "Mind view proofs Postgres test skipped" >&2; exit 1; fi
+      - name: Run Mind view durable turn Postgres test (must not skip)
+        working-directory: services/orion-hub
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/conjourney
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_mind_view_durable_turn_pg.py | tee /tmp/mind_durable_pg.out
+          if grep -q "SKIPPED" /tmp/mind_durable_pg.out; then echo "Mind view durable turn Postgres test skipped" >&2; exit 1; fi

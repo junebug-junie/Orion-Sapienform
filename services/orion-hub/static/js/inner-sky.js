@@ -477,7 +477,7 @@ addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !card.hidden) c
 window.__skyOpenCard = openCard; // for the browser eval and the console
 
 // ---------------------------------------------------------------- the switch: Mind lies over the sky (static/mind.html)
-const MIND_SRC = '/static/mind.html?v=1';
+const MIND_SRC = '/static/mind.html?v=2';
 let mindFrame = null, mindReady = false, mindShown = false, mindAsked = '', skyAsleep = false, foldTimer = 0;
 const tellMind = (msg) => { if (mindFrame && mindFrame.contentWindow) mindFrame.contentWindow.postMessage(msg, location.origin); };
 function setMind(on, hash) {

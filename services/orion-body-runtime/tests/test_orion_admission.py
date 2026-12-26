@@ -44,7 +44,7 @@ def test_admitted_move_runs_once_and_every_row_names_orion(rig, capsys):
     ls = rig.go_live()
     verdict, action_id = rig.ask(ls.lease_id, motion="spin_left", effort="low", duration_ms=400, why=WHY)
     assert verdict == "admitted" and action_id.startswith("orion-")
-    assert rig.motor_lines()[-1].endswith(" -40 40 400"), "speeds from the table, ttl_ms == duration_ms"
+    assert rig.motor_lines()[-1].endswith(" -110 110 400"), "speeds from the table, ttl_ms == duration_ms"
     assert ls.moves_used == 1 and rig.store.lease(ls.lease_id)["moves_used"] == 1
     rig.run(0.1)
     snap = rig.rt.tracker.snapshot(rig.clock.wall(), rig.clock.mono())
@@ -55,11 +55,11 @@ def test_admitted_move_runs_once_and_every_row_names_orion(rig, capsys):
     assert [o["status"] for o in outs] == ["accepted", "applied", "completed", "completed"]
     for o in outs:
         assert (o["source"], o["who"], o["orion_session_id"], o["why"]) == ("orion", "orion", ls.lease_id, WHY)
-        assert (o["requested_left"], o["requested_right"], o["requested_ttl_ms"]) == (-40, 40, 400)
+        assert (o["requested_left"], o["requested_right"], o["requested_ttl_ms"]) == (-110, 110, 400)
         assert o["retry_after_s"] is None and o["human_label"] is None and o["demo_kind"] is None
     final = outs[-1]
     assert final["reason"] == COMPLETED_NO_ENCODERS_REASON
-    assert (final["applied_left"], final["applied_right"]) == (-40, 40)
+    assert (final["applied_left"], final["applied_right"]) == (-110, 110)
     assert final["witness_reason"] == "uncalibrated" and final["motion_observed"] is None
     assert rig.store.action_status(action_id) == "completed"
     assert ls.status == "live", "a completed move nobody witnessed does not end the lease"
@@ -133,9 +133,9 @@ def test_medium_is_allowed_only_when_retina_reports_a_threshold(rig):
     assert rig.states()[-1]["camera"]["value"]["witness_calibrated"] is True, "the verb reads it from state"
     verdict, action_id = rig.ask(ls.lease_id, effort="medium", motion="back")
     assert verdict == "admitted"
-    assert rig.motor_lines()[-1].endswith(" -60 -60 300")
+    assert rig.motor_lines()[-1].endswith(" -150 -150 300")
     rig.finish_move()
-    assert rig.outcomes(refused)[0]["requested_left"] == 60, "the refused row still names the table cell asked for"
+    assert rig.outcomes(refused)[0]["requested_left"] == 150, "the refused row still names the table cell asked for"
 
 
 # ------------------------------------------------------------------ refusals before the gate
@@ -213,7 +213,7 @@ def test_each_admission_refusal_spends_nothing(sim_exe, word, scenario, has_retr
         assert o["status"] == "rejected" and o["reason"] == ADMISSION_REASON_PREFIX + word
         assert (o["source"], o["who"], o["why"]) == ("orion", "orion", WHY)
         assert o["traverse_acts"] is None and o["applied_left"] is None and o["command_id"] is None
-        assert o["requested_ttl_ms"] == 300 and abs(o["requested_left"]) in (40, 60)
+        assert o["requested_ttl_ms"] == 300 and abs(o["requested_left"]) in (110, 150)
         assert o["witness_reason"] == "gate_refused" and o["motion_observed"] is None
         if word == "lease_unknown":
             assert o["orion_session_id"] != asked_lease

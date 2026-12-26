@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
+from orion.schemas.physical_body_roam import BodyRoamDecisionV1, PhysicalBodyRoamSegmentV1
 
 import asyncio
 import concurrent.futures
@@ -29,6 +30,8 @@ from app.models import (
     TownSimPredictionSQL,
     EmbodiedActionSQL,
     EmbodiedBodyEventSQL,
+    EmbodiedRoamSegmentSQL,
+    BodyRoamDecisionSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -96,6 +99,7 @@ from app.models import (
     OrionProjectIdeaSQL,
     OrionProjectChoiceSQL,
     OrionWantEventSQL,
+    OrionWantTouchMarkSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -145,6 +149,7 @@ from app.models import (
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
 from app import physical_body_persist
+from app import body_roam_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -166,13 +171,13 @@ from app.models.orion_project import orion_project_row, prepare_project_write
 from app.models.orion_project_shelf import (
     orion_project_choice_row, orion_project_idea_row, prepare_idea_write,
 )
-from app.models.orion_want import orion_want_event_row
+from app.models.orion_want import orion_want_event_row, orion_want_touch_mark_row
 from app.models.ladder_watch import ladder_watch_run_row
 from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.ladder_watch import LadderWatchRunV1
 from orion.schemas.orion_project import OrionProjectV1
 from orion.schemas.orion_project_shelf import OrionProjectChoiceV1, OrionProjectIdeaV1
-from orion.schemas.orion_want import OrionWantEventV1
+from orion.schemas.orion_want import OrionWantEventV1, OrionWantTouchMarkV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -325,6 +330,7 @@ SOCIAL_TURN_STORED_KIND = "social.turn.stored.v1"
 INSERT_ONLY_MODELS = {
     JournalEntrySQL,
     OrionWantEventSQL,  # issue #4693: a change or drop is a new row, never an update
+    OrionWantTouchMarkSQL,  # a second mark on one touch is a new row; the newest counts
     LadderWatchRunSQL,  # one row per watch run; a redelivery is skipped
     GpuPoolEventSQL,
     GpuPoolStateSQL,
@@ -571,6 +577,9 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     # _handle_envelope_body), listed here so route coverage and write-family see them.
     "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
     "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
+    # Free roam (2026-12-25): written by app/body_roam_persist.py (inline branches in _handle_envelope_body).
+    "EmbodiedRoamSegmentSQL": (EmbodiedRoamSegmentSQL, PhysicalBodyRoamSegmentV1),
+    "BodyRoamDecisionSQL": (BodyRoamDecisionSQL, BodyRoamDecisionV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -649,6 +658,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "OrionProjectIdeaSQL": (OrionProjectIdeaSQL, OrionProjectIdeaV1),
     "OrionProjectChoiceSQL": (OrionProjectChoiceSQL, OrionProjectChoiceV1),
     "OrionWantEventSQL": (OrionWantEventSQL, OrionWantEventV1),
+    "OrionWantTouchMarkSQL": (OrionWantTouchMarkSQL, OrionWantTouchMarkV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2629,6 +2639,7 @@ async def _write(
                 orion_project_idea_row(obj) if sql_model_cls is OrionProjectIdeaSQL else
                 orion_project_choice_row(obj) if sql_model_cls is OrionProjectChoiceSQL else
                 orion_want_event_row(obj) if sql_model_cls is OrionWantEventSQL else
+                orion_want_touch_mark_row(obj) if sql_model_cls is OrionWantTouchMarkSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:
@@ -3116,6 +3127,16 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
                 payload,
                 str(exc),
             )
+        return
+
+    # Free roam (2026-12-25): one planner decision -> body_roam_decision. No ack: the planner keeps no outbox.
+    if env.kind == body_roam_persist.BODY_ROAM_DECISION_KIND:
+        await body_roam_persist.handle_roam_decision_envelope(
+            env,
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
         return
 
     # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).

@@ -74,6 +74,7 @@ ROUTES_ADDED_AFTER_GOLDEN = {"deep.thinker.v1", "agent-deep",          # hecate,
                              "prime_consent",       # Orion's consent to a Claude tool, 2026-11-13 (pinned below)
                              "retro_watch",         # Orion's look at a game screen, 2026-11-18 (pinned below)
                              "understanding_judge",  # the check of Orion's standing picture, 2026-12-23
+                             "commission",           # work Prime commissions, 2026-12-25
                              # operator work (evals), 2026-11-12 (pinned below)
                              "operator", "operator_chat", "operator_agent", "operator_agent_gpu2",
                              "operator_agent_deep", "operator_metacog", "operator_fast"}
@@ -295,6 +296,14 @@ def test_deep_profile_exposes_actual_context_and_unmeasured_cost():
     assert deep["reasoning"]["output_token_budget"] == 32768
     assert deep["reasoning"]["estimated_execution_cost"] is None
     assert deep["reasoning"]["hardware_cards"] == ["hecate-gpu0", "hecate-gpu1"]
+
+
+def test_a_swapped_in_model_is_shown_with_its_own_engine():
+    from orion.gpu_pool.discovery import load_profiles
+
+    for profile, backend in (("deep.thinker.v1", "vllm"), ("tinfield-1-q4kxl-lapilli-2xv100-hecate", "lapilli")):
+        state = _state([_role("agent-deep", profile_name=profile, model_file="m", ctx_per_slot=262144, slots=1)])
+        assert _by_id(build_route_view(state, None, load_profiles()))["deep.thinker.v1"]["backend"] == backend
 
 
 @pytest.mark.parametrize("state", ["open", "waiting_for_normal_model"])

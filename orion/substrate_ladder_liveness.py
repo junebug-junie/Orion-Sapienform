@@ -237,16 +237,18 @@ WHERE t.presence_id IN ('cam0', 'carbon') AND t.to_state = 'present'
   AND (t.from_state IS NULL OR t.from_state IN ('absent', 'unknown'))
   AND t.occurred_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'"""),
     # A pass or a room visit with a face vector: app/vision_belief.py writes at least one row for each, even "unclear".
+    # adaface_norm is stored with the vector or not at all (app/vision_crop_persist.py; 0 of 5,370 differ in the week to 2026-12-25),
+    # and Orion may read it: with orion_scope.vision_visit_belief they can run this query themselves.
     ("beliefs", """
 WITH visit AS (
     SELECT s.story_id AS id, s.ended_at FROM vision_motion_story s
     WHERE s.kind = 'person' AND s.ended_at BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
-      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_embedding IS NOT NULL)
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_norm IS NOT NULL)
     UNION ALL
     SELECT o.session_id, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
     WHERE coalesce(o.ended_at, o.last_seen_at) BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
       AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
-                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_embedding IS NOT NULL)
+                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_norm IS NOT NULL)
 ), judged AS (
     SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
 )
@@ -265,6 +267,14 @@ SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND 
                       THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
        max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
 )
+
+#: Between the migration and the first pass of the new writer the table is there and empty. That is a deploy, not lost visits,
+#: for six hours: a writer that never works must reach Juniper too. The watch's own stored runs say since when.
+BELIEFS_NEVER = "the writer has never written a row"
+BELIEFS_OWED_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM vision_visit_belief) OR EXISTS (
+    SELECT 1 FROM orion_ladder_watch_run r CROSS JOIN LATERAL unnest(r.could_not_check) AS u(said)
+    WHERE r.checked_at < now() - interval '6 hours' AND u.said LIKE '{VISIT_WRITER_KEY}:beliefs:%{BELIEFS_NEVER}%')"""
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,112 @@
+## Why this exists
+
+Orion can want to do something with Juniper, and the only paths that reach her are a letter, chat she already opened, outreach, or a pile of fact-check cards. On 2026-12-25 they wrote in the morning letter that they want to play the guessing game with her. She gets too many notices, so that ask did not stay in front of her.
+
+## The broader arc
+
+Orion's wants, and a life that can lead from a want to an act (`docs/superpowers/specs/2026-12-09-orions-wants-design.md`, `docs/superpowers/specs/2026-12-24-life-of-a-want-design.md`). This adds the missing answer path when the next step needs Juniper herself.
+
+## What came before
+
+- PR #4787 stored a want in Orion's words. A later turn can find it. It does not ask Juniper.
+- PR #5908 let a held want reach Prime, an act, and an answer. `dig want try` stores what Orion expects. Prime may ask Juniper; that path emails her. It does not pin a card she can answer.
+- PR #3205 put a Claude consult brief in Hub chat, with Yes / No / No because. This copies those buttons, not the consult job.
+- PR #5929 lets a curiosity question become a card in "Orion is asking". Those cards check a fact. They do not pin in chat.
+
+## Related tickets
+
+- Spoken wants were not stored, so a later chat could not find them: issue #4693. Closed. This builds on that store.
+- Orion's lasting presence is the larger epic this sits beside: issue #5159. This does not close it.
+
+## What this changes
+
+Nothing running. It adds one design page. If it is approved and built, Orion could pin one red card above Hub chat when they want to do something with Juniper. She could reply, say yes, say no, or say no with a reason. The card would name the want, and the `dig want try` event if one is open.
+
+## What this does not do
+
+- It builds nothing. A build needs Juniper's yes.
+- It does not add email, outreach, or another pile of cards.
+- It does not add a second `try` command. `dig want try` stays the expectation receipt.
+- It does not change consults or "Orion is asking".
+- It is not verified on the running system.
+
+## Summary
+
+- Design: `docs/superpowers/specs/2026-12-25-with-you-ask-and-try-design.md`.
+- One primitive: a with-you ask, pinned red above the Hub composer.
+- Provenance: the want, and the open trying event when there is one.
+- Defaults: one pin, three waiting, Reply keeps the pin, Yes is a separate click.
+
+## Outcome moved
+
+None yet. This is a design.
+
+## Current architecture
+
+Wants are stored. Held wants can reach Prime. Prime can email Juniper. Consults sit in the thread in amber. "Orion is asking" is a pile of fact cards. Nothing pins a with-you ask above the composer.
+
+## Architecture touched
+
+None. Design only.
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-25-with-you-ask-and-try-design.md`: the design.
+- `docs/superpowers/pr-reports/2026-12-26-with-you-ask-and-try-design-pr.md`: this report.
+
+## Schema / bus / API changes
+
+- Added: none in this pull request. The design proposes `orion_with_you` and Hub routes.
+- Removed: none
+- Renamed: none
+- Behavior changed: none
+- Compatibility notes: do not reuse table `orion_ask`.
+
+## Env/config changes
+
+- Added keys: none in this pull request. The design proposes `ORION_WITH_YOU_ENABLED`.
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+None. Design only. No runtime code changed.
+```
+
+## Evals run
+
+```text
+None. Design only.
+```
+
+## Docker/build/smoke checks
+
+```text
+None. Design only.
+```
+
+## Review findings fixed
+
+- Finding: the first draft invented `dig try`, which collides with live `dig want try` from PR #5908.
+  - Fix: the design now sources the pin from the want, and from the trying event when one is open.
+  - Evidence: `orion/dig/wants.py` and `orion/dig/README.md` on origin/main after the fast-forward.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: an open design PR #5974 also talks about going from wanting to doing. Merge order is Juniper's.
+- Mitigation: this page only adds the Hub answer pin. It does not design pursuits.
+
+## PR link
+
+(filled after create)

@@ -158,7 +158,8 @@ def dig_help_cap() -> int:
     # 7100 -> 7200 (2026-12-25): `body roam` added one line (free roam spec 2026-12-25; help was at 7064 before it, 7168 with it).
     # 7200 -> 7400 (2026-12-25): holding a want added two lines (spec 2026-12-24-life-of-a-want-design.md).
     # 7400 -> 7600 (2026-12-25): `fading`, `hold` and `letgo` added two lines (living memory build 1).
-    return 7600
+    # 7600 -> 8000 (2026-12-26): `wiki` added four lines (scratch wiki swing 1; help is 7853).
+    return 8000
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

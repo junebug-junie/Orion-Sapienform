@@ -468,6 +468,16 @@
           "source": "orion/dig/__main__.py:cmd_notes"
         },
         {
+          "id": "dig-wiki",
+          "title": "Keep or reopen a scratch wiki page",
+          "description": "Orion can write a named scratch page, keep every version, list the pages, and open one later. A scratch page is not a memory and not a core page. It stays out of the chat prompt.",
+          "message": "If you wrote a scratch wiki page about this, open it. If this is worth keeping for a later turn, write it as a wiki page in your own words.",
+          "hint": "(dig: `python -P -m orion.dig wiki`; `wiki <slug>`; `wiki write <slug> \"<title>\" \"<body>\"`)",
+          "keywords": ["wiki", "scratch", "page", "notes to self"],
+          "covers": {"dig": ["wiki"]},
+          "source": "orion/dig/wiki.py; orion/dig/__main__.py:cmd_wiki"
+        },
+        {
           "id": "dig-turn-steps",
           "title": "See the steps of earlier turns in this chat",
           "description": "Each message starts fresh, so Orion sees earlier replies but not the commands behind them. This prints the tool calls and the start of each result from the last few turns of a chat. Results of web or GitHub reads are not shown.",

@@ -1,0 +1,423 @@
+"""Scratch wiki: lasting pages Orion writes, versions, and reopens.
+
+Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md (swing 1).
+A scratch page is not a memory and not a core page. Chat prompts do not paste it.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
+META_RE = re.compile(
+    r"^wiki:([a-z0-9][a-z0-9-]{0,62}) v(\d+) turn:(\S+) written:(\S+)\n"
+)
+MAX_BYTES = 8000
+MAX_PAGES = 200
+MAX_VERSIONS = 50
+MAX_TITLE = 80
+TURN_ENV = "ORION_TURN_CORRELATION_ID"
+FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
+VERSION_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.v(\d+)\.md$")
+CURRENT_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.md$")
+
+USAGE = (
+    "usage: wiki\n"
+    "       wiki <slug>\n"
+    '       wiki write <slug> "<title>" "<body>"\n'
+    "       wiki history <slug>\n"
+    "       wiki history <slug> <n>"
+)
+
+
+class WikiError(Exception):
+    pass
+
+
+def wiki_enabled(environ: dict | None = None) -> bool:
+    env = os.environ if environ is None else environ
+    return (env.get(FLAG_ENV) or "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def turn_id(environ: dict | None = None) -> str:
+    env = os.environ if environ is None else environ
+    return str(env.get(TURN_ENV) or "").strip()
+
+
+def dig_home(environ: dict | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    return Path(env.get("ORION_DIG_HOME") or "/mnt/orion-fcc")
+
+
+def wiki_root(environ: dict | None = None) -> Path:
+    return dig_home(environ) / "wiki"
+
+
+def _now_root(environ: dict | None = None) -> Path:
+    env = os.environ if environ is None else environ
+    return Path(env.get("ORION_DIG_NOW_ROOT") or "/mnt/scripts/Orion-Sapienform")
+
+
+def _denylist(environ: dict | None = None) -> set[str] | None:
+    from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
+
+    try:
+        hashes = load_denylist(_now_root(environ) / DENYLIST_REL)[0]
+    except (OSError, ValueError):
+        return None
+    return hashes or None
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _require_ready(environ: dict | None = None) -> str:
+    if not wiki_enabled(environ):
+        raise WikiError(f"{FLAG_ENV} is off; every wiki form refuses")
+    tid = turn_id(environ)
+    if not tid:
+        raise WikiError(f"wiki needs a turn id ({TURN_ENV}); nothing was read or written")
+    return tid
+
+
+def _check_slug(slug: str) -> str:
+    if not SLUG_RE.fullmatch(slug or ""):
+        raise WikiError(f"slug must match [a-z0-9][a-z0-9-]{{0,62}}, got {slug!r}")
+    return slug
+
+
+def _hit_lines(text: str, hashes: set[str]) -> list[int]:
+    from orion.privacy.personal_terms import line_hits
+
+    return [i for i, line in enumerate(text.splitlines(), 1) if line_hits(line, hashes)]
+
+
+def _slug_hits(slug: str, hashes: set[str]) -> bool:
+    from orion.privacy.personal_terms import line_hits
+
+    return bool(line_hits(slug.replace("-", " "), hashes))
+
+
+def _personal_refusal(lines: list[int], where: str) -> WikiError:
+    named = ", ".join(str(n) for n in lines) if lines else where
+    return WikiError(
+        f"personal-terms hit in {where} (line {named}); rewrite without the private word. "
+        "The denylist is hashes, so the term itself is not named"
+    )
+
+
+def _ensure_folder(root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o755)
+    except OSError:
+        pass
+    if os.geteuid() == 0:
+        try:
+            os.chown(root, 0, 0)
+        except OSError:
+            pass
+
+
+@contextmanager
+def _lock(root: Path) -> Iterator[None]:
+    _ensure_folder(root)
+    path = root / ".lock"
+    with path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _current_pages(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    out = []
+    for path in root.iterdir():
+        if path.name.startswith("."):
+            continue
+        if CURRENT_NAME.fullmatch(path.name) and path.is_file():
+            out.append(path)
+    return out
+
+
+def _versions(root: Path, slug: str) -> list[tuple[int, Path]]:
+    found = []
+    if not root.is_dir():
+        return found
+    for path in root.iterdir():
+        m = VERSION_NAME.fullmatch(path.name)
+        if m and m.group(1) == slug and path.is_file():
+            found.append((int(m.group(2)), path))
+    return sorted(found)
+
+
+def _parse_page(text: str) -> tuple[str, int, str, str, str]:
+    m = META_RE.match(text)
+    if not m:
+        raise WikiError("wiki page is missing its metadata line")
+    rest = text[m.end():]
+    title, _, body = rest.partition("\n")
+    return m.group(1), int(m.group(2)), m.group(3), title, body.rstrip("\n")
+
+
+def _open_counts(root: Path) -> dict[str, int]:
+    path = root / ".opens.jsonl"
+    counts: dict[str, int] = {}
+    if not path.is_file():
+        return counts
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        slug = str(row.get("slug") or "")
+        if slug:
+            counts[slug] = counts.get(slug, 0) + 1
+    return counts
+
+
+def _stale_slugs(root: Path, hashes: set[str] | None) -> set[str]:
+    if hashes is None:
+        return set()
+    stale = set()
+    for path in _current_pages(root):
+        slug = path.stem
+        if _slug_hits(slug, hashes):
+            stale.add(slug)
+    return stale
+
+
+def _page_record(path: Path, counts: dict[str, int], stale: set[str]) -> dict:
+    text = path.read_text(encoding="utf-8")
+    slug, version, _turn, title, _body = _parse_page(text)
+    return {
+        "slug": slug,
+        "title": title,
+        "version": version,
+        "opens": counts.get(slug, 0),
+        "stale": slug in stale,
+        "written_at": path.stat().st_mtime,
+        "bytes": path.stat().st_size,
+    }
+
+
+def list_pages(environ: dict | None = None) -> tuple[list[str], dict]:
+    _require_ready(environ)
+    root = wiki_root(environ)
+    hashes = _denylist(environ)
+    if hashes is None and root.is_dir() and _current_pages(root):
+        raise WikiError("the personal-terms list could not be read, so wiki slugs cannot be checked")
+    counts = _open_counts(root)
+    stale = _stale_slugs(root, hashes)
+    pages = [_page_record(path, counts, stale) for path in _current_pages(root)]
+    pages.sort(key=lambda row: row["written_at"], reverse=True)
+    lines = ["Scratch wiki pages (newest write first). A scratch page is not a memory."]
+    if not pages:
+        lines.append("no wiki pages yet")
+    for row in pages:
+        mark = " STALE" if row["stale"] else ""
+        lines.append(f"{row['slug']}  {row['title']}  opens:{row['opens']}{mark}")
+    return lines, {"pages": pages}
+
+
+def open_page(slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
+    tid = _require_ready(environ)
+    slug = _check_slug(slug)
+    root = wiki_root(environ)
+    path = root / f"{slug}.md"
+    if not path.is_file():
+        raise WikiError(f"no wiki page {slug}")
+    hashes = _denylist(environ)
+    if hashes is None:
+        raise WikiError("the personal-terms list could not be read, so this page cannot be opened")
+    if slug in _stale_slugs(root, hashes):
+        raise WikiError(f"{slug} is STALE: write the page under a new slug")
+    text = path.read_text(encoding="utf-8")
+    _slug, version, _turn, title, body = _parse_page(text)
+    links = LINK_RE.findall(body)
+    missing = [name for name in links if not (root / f"{name}.md").is_file()]
+    line = {
+        "slug": slug,
+        "version": version,
+        "turn_id": tid,
+        "opened_at": _utc_now(),
+    }
+    with _lock(root):
+        with (root / ".opens.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    counts = _open_counts(root)
+    lines = [text.rstrip("\n"), f"opens: {counts.get(slug, 0)}"]
+    if links:
+        lines.append("links: " + ", ".join(links))
+    if missing:
+        lines.append("missing: " + ", ".join(missing))
+    return lines, {"slug": slug, "version": version, "title": title, "body": body,
+                   "links": links, "missing": missing, "open": line}
+
+
+def write_page(slug: str, title: str, body: str, environ: dict | None = None) -> tuple[list[str], dict]:
+    tid = _require_ready(environ)
+    slug = _check_slug(slug)
+    title = (title or "").strip()
+    body = (body or "").strip()
+    if not title or "\n" in title or len(title) > MAX_TITLE:
+        raise WikiError("title must be 1 to 80 characters, with no newline")
+    if not body:
+        raise WikiError("body must not be empty")
+    hashes = _denylist(environ)
+    if hashes is None:
+        raise WikiError("the personal-terms list could not be read, so the write is refused")
+    # Line numbers match the stored file: 1 metadata, 2 title, 3+ body.
+    stored_for_check = f"wiki:{slug} v1 turn:{tid} written:pending\n{title}\n{body}"
+    hits = _hit_lines(stored_for_check, hashes)
+    slug_hit = _slug_hits(slug, hashes)
+    link_hits = [name for name in LINK_RE.findall(body) if _slug_hits(name, hashes)]
+    if slug_hit:
+        raise WikiError("personal-terms hit in slug (line slug); rewrite without the private word. "
+                        "The denylist is hashes, so the term itself is not named")
+    if hits:
+        raise _personal_refusal(hits, "title or body")
+    if link_hits:
+        raise WikiError("personal-terms hit in a [[slug]] target (line link); rewrite without the private word. "
+                        "The denylist is hashes, so the term itself is not named")
+    root = wiki_root(environ)
+    with _lock(root):
+        if slug in _stale_slugs(root, hashes):
+            raise WikiError(f"{slug} is STALE: write the page under a new slug")
+        pages = _current_pages(root)
+        exists = (root / f"{slug}.md").is_file()
+        if not exists and len(pages) >= MAX_PAGES:
+            raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
+        versions = _versions(root, slug)
+        next_n = (versions[-1][0] if versions else 0) + 1
+        if next_n > MAX_VERSIONS:
+            raise WikiError(f"wiki page {slug} already holds {MAX_VERSIONS} versions; version {MAX_VERSIONS + 1} is refused")
+        version_path = root / f"{slug}.v{next_n}.md"
+        if version_path.exists():
+            raise WikiError(f"{version_path.name} already exists; a write never overwrites a version")
+        stored = f"wiki:{slug} v{next_n} turn:{tid} written:{_utc_now()}\n{title}\n{body}\n"
+        size = len(stored.encode("utf-8"))
+        if size > MAX_BYTES:
+            raise WikiError(f"stored page would be {size} bytes; the cap is {MAX_BYTES}")
+        version_path.write_text(stored, encoding="utf-8")
+        (root / f"{slug}.md").write_text(stored, encoding="utf-8")
+    return (
+        [f"wrote wiki:{slug} v{next_n} ({size} bytes)", f"full: {root / f'{slug}.md'}"],
+        {"slug": slug, "version": next_n, "bytes": size, "path": str(root / f"{slug}.md")},
+    )
+
+
+def history(slug: str, version: int | None = None, environ: dict | None = None) -> tuple[list[str], dict]:
+    _require_ready(environ)
+    slug = _check_slug(slug)
+    root = wiki_root(environ)
+    versions = _versions(root, slug)
+    if not versions:
+        raise WikiError(f"no wiki page {slug}")
+    hashes = _denylist(environ)
+    if hashes is None:
+        raise WikiError("the personal-terms list could not be read, so this page cannot be opened")
+    if slug in _stale_slugs(root, hashes):
+        raise WikiError(f"{slug} is STALE: write the page under a new slug")
+    if version is None:
+        lines = [f"wiki history {slug}"]
+        payload = []
+        for n, path in versions:
+            st = path.stat()
+            when = datetime.fromtimestamp(st.st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            lines.append(f"v{n}  {when}  {st.st_size} bytes")
+            payload.append({"version": n, "written_at": when, "bytes": st.st_size})
+        return lines, {"slug": slug, "versions": payload}
+    match = [path for n, path in versions if n == version]
+    if not match:
+        raise WikiError(f"no wiki:{slug} v{version}")
+    text = match[0].read_text(encoding="utf-8")
+    return [text.rstrip("\n")], {"slug": slug, "version": version, "text": text}
+
+
+def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], dict]:
+    if not args:
+        lines, payload = list_pages(environ)
+        return "wiki", lines, payload
+    if args[0] == "write":
+        if len(args) < 4:
+            raise WikiError(USAGE)
+        lines, payload = write_page(args[1], args[2], " ".join(args[3:]), environ)
+        return f"wiki-{args[1]}", lines, payload
+    if args[0] == "history":
+        if len(args) not in (2, 3):
+            raise WikiError(USAGE)
+        n = None
+        if len(args) == 3:
+            if not (args[2].isascii() and args[2].isdigit()) or int(args[2]) < 1:
+                raise WikiError(f"not a version number: {args[2]!r}")
+            n = int(args[2])
+        lines, payload = history(args[1], n, environ)
+        return f"wiki-history-{args[1]}", lines, payload
+    if len(args) == 1:
+        lines, payload = open_page(args[0], environ)
+        return f"wiki-{args[0]}", lines, payload
+    raise WikiError(USAGE)
+
+
+def strip_metadata(text: str) -> str:
+    m = META_RE.match(text)
+    return text[m.end():] if m else text
+
+
+def load_guard_texts(home: Path | None = None, *, hold_unreadable: bool = False) -> list[tuple[str, str]]:
+    """Wiki bodies for the mesh-edge guard, metadata stripped.
+
+    ``hold_unreadable`` is for Hub, the governor, and notify: an unreadable folder
+    raises WikiError('wiki folder unreadable'). Other writers skip and the caller logs.
+    """
+    root = (home or dig_home()) / "wiki"
+    parent = root.parent
+    if not parent.is_dir():
+        if hold_unreadable:
+            raise WikiError("wiki folder unreadable")
+        return []
+    if not root.exists():
+        return []
+    if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
+        if hold_unreadable:
+            raise WikiError("wiki folder unreadable")
+        return []
+    items: list[tuple[str, str]] = []
+    try:
+        names = sorted(p.name for p in root.iterdir())
+    except OSError as exc:
+        if hold_unreadable:
+            raise WikiError("wiki folder unreadable") from exc
+        return []
+    for name in names:
+        path = root / name
+        current = CURRENT_NAME.fullmatch(name)
+        version = VERSION_NAME.fullmatch(name)
+        if not path.is_file() or not (current or version):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as exc:
+            if hold_unreadable:
+                raise WikiError("wiki folder unreadable") from exc
+            continue
+        body = strip_metadata(text)
+        if current:
+            items.append((f"wiki:{current.group(1)}", body))
+        else:
+            items.append((f"wiki:{version.group(1)}:v{version.group(2)}", body))
+    return items

@@ -114,6 +114,10 @@ path of a file with the full result; read only what you need from that file.
                          `want help` has the forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
+  wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.
+  wiki <slug>            open one scratch page and log the open.
+  wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2723,6 +2727,18 @@ def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
 
 # --- notes ----------------------------------------------------------------------------------
 
+def cmd_wiki(args: list[str], out: Out) -> str:
+    """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
+    from orion.dig import wiki
+
+    try:
+        slug, lines, full = wiki.run(args)
+    except wiki.WikiError as exc:
+        raise DigError(f"wiki: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_notes(text: str | None, out: Out) -> str:
     path = out.dir / "notes.md"
     if text:
@@ -2966,6 +2982,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
+        elif ns.command == "wiki":
+            text = cmd_wiki(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2

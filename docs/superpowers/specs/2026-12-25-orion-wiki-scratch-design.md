@@ -494,4 +494,4 @@ Then, in order, each with its own yes:
 
 ## As built
 
-Not built.
+Swing 1 is in this patch: `orion/dig/wiki.py`, the five `wiki` forms, the brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Hub, archive, fold links, Phase 2, and graduation are not built. Live checks 16–18 stay UNVERIFIED until deploy and sandbox sync.

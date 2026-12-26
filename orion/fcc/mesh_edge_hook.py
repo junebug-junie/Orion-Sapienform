@@ -1570,14 +1570,18 @@ def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional
         return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {chat_sources(hits)}: {where}. "
                 "GitHub is public and chat is not. Say it without those words, or leave it out, then write again.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
+    wiki_ids = sorted({h.source for h in hits if h.source.startswith("wiki:")})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")
     near = len(hits) - verbatim
     what = ", ".join(part for part in (
         f"quotes {verbatim} sentence(s) verbatim" if verbatim else "",
         f"repeats a run of {guard.shingle_n}+ words from {near} sentence(s)" if near else "",
     ) if part)
+    named = ", ".join(kinds)
+    if wiki_ids:
+        named = f"{named}; {', '.join(wiki_ids)}"
     return (f"{BLOCK_MARKER} Blocked: this GitHub write {what} from your core pages or stored "
-            f"memories, or Juniper's chat ({', '.join(kinds)}). GitHub is public and those lines stay inside your mesh. "
+            f"memories, or Juniper's chat ({named}). GitHub is public and those lines stay inside your mesh. "
             "Rewrite the text in your own words without quoting them, then write again.")
 
 

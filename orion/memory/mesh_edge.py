@@ -16,6 +16,8 @@ What is guarded (loaded from Postgres, read-only):
 - every sentence of every lived memory recall can inject into the chat prompt, and of the ones it
   no longer may (superseded, rejected, expired, removed): episode_memory, stance crystallizations,
   person facts. Retired text is still private.
+- every scratch-wiki page and every saved version under ``$ORION_DIG_HOME/wiki/``, metadata line
+  stripped. Source ids are ``wiki:<slug>`` and ``wiki:<slug>:vN``.
 
 A sentence counts only when it has at least ``MIN_WORDS`` words: "she/her" or "7" in a public PR
 is not a leak of anything. Two matches run on the same text (issue #3554):
@@ -462,6 +464,45 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
 
 _cache_lock = threading.Lock()
 _cache: dict[str, MeshEdgeGuard] = {}
+_WIKI_HOLD_SERVICES = frozenset({
+    "hub", "orion-hub", "orion-athena-hub",
+    "notify", "orion-notify", "orion-athena-notify",
+    "orion-harness-governor", "orion-athena-harness-governor",
+})
+
+
+def _wiki_must_hold() -> bool:
+    return (os.environ.get("SERVICE_NAME") or "").strip() in _WIKI_HOLD_SERVICES
+
+
+def with_wiki_texts(guard: MeshEdgeGuard) -> MeshEdgeGuard:
+    """Overlay scratch-wiki bodies. Re-read on every outbound check so a write is caught at once."""
+    from orion.dig.wiki import WikiError, dig_home, load_guard_texts
+
+    home = dig_home()
+    try:
+        items = load_guard_texts(home, hold_unreadable=_wiki_must_hold())
+    except WikiError as exc:
+        raise MeshEdgeUnavailable(str(exc) if "wiki folder unreadable" in str(exc) else "wiki folder unreadable") from exc
+    if not items:
+        wiki = home / "wiki"
+        if not home.is_dir() or (wiki.exists() and not os.access(wiki, os.R_OK | os.X_OK)):
+            logger.info("wiki folder not mounted")
+        return guard
+    extra = MeshEdgeGuard.from_texts(items, min_words=MIN_WORDS, shingle_n=guard.shingle_n)
+    phrases = dict(guard.phrases)
+    shingles = dict(guard.shingles)
+    for key, source in extra.phrases.items():
+        phrases.setdefault(key, source)
+    for key, source in extra.shingles.items():
+        shingles.setdefault(key, source)
+    return replace(
+        guard,
+        phrases=phrases,
+        shingles=shingles,
+        source_rows=guard.source_rows + extra.source_rows,
+        source_sentences=guard.source_sentences + extra.source_sentences,
+    )
 
 
 def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> MeshEdgeGuard:
@@ -472,7 +513,7 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     with _cache_lock:
         cached = _cache.get(dsn)
         if cached is not None and time.monotonic() - cached.loaded_at < ttl_sec:
-            return cached
+            return with_wiki_texts(cached)
     started = time.monotonic()
     try:
         guard = _load_sync(dsn)
@@ -489,7 +530,7 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
         with _cache_lock:
             _cache[dsn] = guard
-    return guard
+    return with_wiki_texts(guard)
 
 
 def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:

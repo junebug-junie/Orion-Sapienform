@@ -195,6 +195,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
+| `2026-12-25-orion-first-review-self-judgment-design.md` | Self: a pull request review judges what the change means to Orion | proposal, not built |
 
 **Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates were meant to hold the rest: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running. Juniper dropped that reading on 2026-12-24.
 

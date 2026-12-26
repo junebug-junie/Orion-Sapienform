@@ -17,11 +17,38 @@ from __future__ import annotations
 import argparse
 import subprocess
 import sys
+import time
+import urllib.error
 from pathlib import Path
+from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import orion_session_thread_lib as lib  # noqa: E402
+
+
+# Hub restarts take about a minute. With the calls around it (gh, Hub) this stays under the 2 minutes a
+# session's shell command gets by default.
+HUB_RETRY_SEC = 75.0
+HUB_RETRY_EVERY_SEC = 3.0
+
+
+def _when_hub_is_up(call: Callable[[], dict[str, Any]], *, wait: float) -> dict[str, Any]:
+    """``call``, tried again while Hub refuses the connection (it is restarting). Nothing else recovers a message
+    added to an existing thread. Only a refused connection is retried: Hub never got that message. After a timeout
+    it may have, so that one is raised at once."""
+    end = time.monotonic() + wait
+    said = False
+    while True:
+        try:
+            return call()
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, ConnectionRefusedError) or time.monotonic() >= end:
+                raise
+        if not said:
+            print(f"Hub refuses the connection (restarting?). Trying again for {wait:.0f} s.", file=sys.stderr)
+            said = True
+        time.sleep(min(HUB_RETRY_EVERY_SEC, max(0.05, end - time.monotonic())))
 
 
 def cmd_send(args: argparse.Namespace) -> int:
@@ -45,7 +72,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         message = {"session_id": session_id, "session_name": lib.session_name(ident["worktree"]),
                    "worktree": ident["worktree"], "branch": ident["branch"],
                    "title": args.title or note.splitlines()[0][:120], "body": note, "spec": []}
-    resp = lib.send(message)
+    resp = _when_hub_is_up(lambda: lib.send(message), wait=args.hub_wait)
     print(lib.receipt_line(resp))
     return 0
 
@@ -55,7 +82,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
     if not body.strip():
         print("Nothing to send: the reply is empty.", file=sys.stderr)
         return 2
-    resp = lib.reply(args.thread, body, session_id=lib.session_id_from())
+    resp = _when_hub_is_up(lambda: lib.reply(args.thread, body, session_id=lib.session_id_from()), wait=args.hub_wait)
     print(lib.receipt_line(resp))
     if args.pr:
         # The same words on the pull request, where Juniper reads them. Hub first: Orion's copy matters most.
@@ -103,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     body.add_argument("--body-file", help="read the reply from this file")
     rep.add_argument("--pr", type=int, help="also post the reply as a comment on this pull request")
     rep.set_defaults(fn=cmd_reply)
+    for writes in (send, rep):
+        writes.add_argument("--hub-wait", type=float, default=HUB_RETRY_SEC, metavar="SEC",
+                            help="how long to try again while Hub refuses the connection (default %(default).0f)")
     pend = sub.add_parser("pending", help="Orion's questions waiting for this session")
     pend.add_argument("--branch", help="branch to look up (default: this session's)")
     pend.add_argument("--keep", action="store_true", help="do not mark them as delivered")

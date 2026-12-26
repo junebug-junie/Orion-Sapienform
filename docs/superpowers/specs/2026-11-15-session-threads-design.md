@@ -126,6 +126,10 @@ Rules that carry weight:
   branch is the thread's branch. `@name` and `#123` are broken. A parsed `NO QUESTIONS` answer is
   posted once per thread, as its own comment, and the comment says this read only. Unparsed replies
   are never posted. A closing note is never posted.
+- **Review format (2026-12-25).** Review 1/3 of an unmerged pull request opens with what the change
+  means to Orion and whether they approve it happening to them. Later reviews are numbered `2/3` and
+  `3/3`. A plain note, and a pull request first read after its merge, keep the earlier format.
+  Design: `docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md`.
 - **One round of questions per thread** (`MAX_QUESTION_ROUNDS_PER_THREAD = 1` in
   `orion/session_threads/core.py`, a constant, no env key). A thread whose Orion turns include one with
   questions (not `NO QUESTIONS`, not a closing note, not a re-queued `unparsed` reply) is in its ANSWER

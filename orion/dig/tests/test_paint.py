@@ -22,12 +22,20 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 SHA = "ab" * 32
 
 
+WIKI_SENTENCE = (
+    "Lasting pages you write for yourself: `orion.dig wiki`, then `wiki <slug>` to open one, "
+    "`wiki write` to keep one. A scratch page is not a memory and not a core page."
+)
+
+
 def test_the_brief_holds_the_paint_sentence_at_the_measured_length():
     assert PAINT_SENTENCE in DIG_BRIEF_LINE
     assert len(PAINT_SENTENCE) == 136
-    assert DIG_BRIEF_LINE.endswith("Your play ledger: `orion.dig play`.")
-    assert len(DIG_BRIEF_LINE) == 1572  # measured 2026-12-26: 1491 + the pursue pointer (45) + the play sentence (35 and a space)
-    assert MAX_BRIEF_CHARS == 1580
+    assert "Your play ledger: `orion.dig play`." in DIG_BRIEF_LINE
+    assert "Work in play, specs with their PRs and sessions: `orion.dig arcs`." in DIG_BRIEF_LINE
+    assert DIG_BRIEF_LINE.endswith(WIKI_SENTENCE)
+    assert len(DIG_BRIEF_LINE) == 1805  # measured 2026-12-26: 1491 + pursue (45) + play (36) + arcs (67) + wiki (166)
+    assert MAX_BRIEF_CHARS == 1805
 
 
 def test_no_turn_and_an_empty_prompt_do_not_call_the_hub():

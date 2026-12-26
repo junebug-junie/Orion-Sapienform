@@ -49,6 +49,7 @@ path of a file with the full result; read only what you need from that file.
   compare <date> [<date|now>]   added / removed between two checkouts.
   history <start> <end>  merged PRs (title + number) and commits in [start, end].
   history <days>         the last <days> days (2 = since yesterday).
+  arcs [<day>]           daily work in play: specs, PRs, sessions.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
@@ -117,6 +118,10 @@ path of a file with the full result; read only what you need from that file.
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
+  wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.
+  wiki <slug>            open one scratch page and log the open.
+  wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2758,6 +2763,18 @@ def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
 
 # --- notes ----------------------------------------------------------------------------------
 
+def cmd_wiki(args: list[str], out: Out) -> str:
+    """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
+    from orion.dig import wiki
+
+    try:
+        slug, lines, full = wiki.run(args)
+    except wiki.WikiError as exc:
+        raise DigError(f"wiki: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_notes(text: str | None, out: Out) -> str:
     path = out.dir / "notes.md"
     if text:
@@ -2847,6 +2864,18 @@ def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_arcs(args: list[str], out: Out, runner=None) -> str:
+    """`arcs [<day>]`: the stored daily work-in-play page (orion/dig/arcs.py)."""
+    from orion.dig import arcs
+
+    try:
+        lines, full = arcs.cmd_arcs(args, runner or _project_psql())
+    except arcs.ArcsError as exc:
+        raise DigError(f"arcs: {exc}") from exc
+    path = out.write("arcs", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_project(args: list[str], out: Out, runner=None) -> str:
     """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
     from orion.dig import project
@@ -2896,6 +2925,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "arcs" and len(a) <= 1:
+            text = cmd_arcs(a, out)
         elif ns.command == "body" and a[:1] == ["car"]:
             text = cmd_body_car(a[1:], out)
         elif ns.command == "body" and a[:1] == ["move"]:
@@ -3017,6 +3048,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
+        elif ns.command == "wiki":
+            text = cmd_wiki(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2

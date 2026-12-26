@@ -92,6 +92,7 @@ def test_the_reason_comes_first_then_the_last_thing_done_then_the_wait_then_next
                       [step(1), step(2, "read the shed log"), step(3, "ask the pump data", kind="next_step")])
     order = [text.index(x) for x in ("> the log is cut", "> read the shed log", "wait for record:journal:j1", "> find out why", "> ask the pump data")]
     assert order == sorted(order)
+    assert "wait for record:journal:j1 (chosen 20" in text      # a reader can see how old the choice is
 
 
 def test_no_next_steps_shows_no_list_and_a_closed_one_leaves_it():

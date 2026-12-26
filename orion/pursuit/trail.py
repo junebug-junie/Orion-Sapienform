@@ -144,7 +144,7 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
            "Why, as you last said it:", quote(last.because if last else pursuit.why),
            "The last thing you did:", quote(done[-1].words) if done else "nothing is on the trail yet",
            "What you were waiting for:",
-           choice_words(waited.next_kind, waited.wake_at, waited.wait_ref) if waited else "nothing"]
+           f"{choice_words(waited.next_kind, waited.wake_at, waited.wait_ref)} (chosen {stamp(waited.at)})" if waited else "nothing"]
     if asked:
         out += [f"Juniper has not answered this yet [{asked.step_id}]:", quote(asked.words)]
     out += ["", f"What you are after (a {pursuit.about if pursuit.about != 'make' else 'thing to make'}):", quote(pursuit.words),

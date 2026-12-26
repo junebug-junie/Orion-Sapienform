@@ -48,9 +48,23 @@ test('paused and starved say how long, and that it was not a choice', () => {
 });
 
 test('a choice of now says that nothing starts by itself while that is so', () => {
-  const p = P({ state: 'waiting', next_kind: 'now', next_because: 'the shed is next' });
-  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\. Turns do not start by themselves yet/);
+  const p = P({ state: 'waiting', next_kind: 'now', next_because: 'the shed is next', wake_at: '2026-12-26T12:00:00Z' });
+  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\..* Turns do not start by themselves yet/);
   assert.doesNotMatch(pursuits.stateLine(p, true, NOW), /do not start/);
+});
+
+test('a choice whose time has passed says since when, and does not read as calm', async () => {
+  const w = (over) => P({ state: 'waiting', next_because: 'the shed is next', ...over });
+  const now = w({ next_kind: 'now', wake_at: '2026-12-26T12:00:00Z' });
+  assert.match(pursuits.stateLine(now, false, NOW), /go on now.*Waiting for 2 days, due since 2026-12-26 12:00 UTC\./);
+  const later = pursuits.stateLine(w({ next_kind: 'at', wake_at: '2026-12-29T12:00:00Z' }), false, NOW);
+  assert.match(later, /Waiting for 2 days, not due yet\./);
+  assert.doesNotMatch(later, /due since/);
+  assert.match(pursuits.stateLine(w({ next_kind: 'wait', wait_ref: 'juniper_chat' }), false, NOW), /Waiting for 2 days\. Nothing checks yet whether that has come\./);
+  assert.doesNotMatch(pursuits.stateLine({ ...now, active_turn_id: 't', active_since: '2026-12-28T11:00:00Z' }, false, NOW), /due since/);
+  const p = page({ '/api/pursuits': list({ live: [now] }) });
+  await settle();
+  assert.equal(all(p.pursuitsList, (x) => x.textContent === 'Due' && x.className.includes('amber')).length, 1);
 });
 
 test('an ending with nothing named is told only; a stop is not an ending of Orion\'s', () => {

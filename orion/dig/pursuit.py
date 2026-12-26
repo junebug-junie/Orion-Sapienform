@@ -235,6 +235,14 @@ def _age(at: Any, now: datetime) -> str:
     return f"{sec / 60:.0f} min" if sec < 5400 else f"{sec / 3600:.0f} h" if sec < 172800 else f"{sec / 86400:.0f} days"
 
 
+def waiting_words(p: OrionPursuitV1, now: datetime, starts_alone: bool) -> str:
+    """How long a choice has waited, and whether its time has passed. Nothing in the store changes when a choice falls due, so this says it."""
+    said = f". Waiting for {_age(p.state_at, now)}"
+    if p.wake_at is not None:
+        return said + (f", due since {stamp(p.wake_at)}" if p.wake_at <= now else ", not due yet")
+    return said + ("" if starts_alone or p.next_kind != "wait" else ". Nothing checks yet whether that has come")
+
+
 def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
     """Words written after outside content are not printed here: this listing leaves no mark on the turn, and opening the trail does.
     ``marked`` names those pursuits. When it is missing, nobody said which they are, so no words are printed."""
@@ -251,6 +259,8 @@ def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
                                                   "Turns do not start by themselves yet: a later turn of yours can pick one up.")]
     for p in live:
         now_doing = "a turn is on it now" if p.active_turn_id else choice_words(p.next_kind, p.wake_at, p.wait_ref)
+        if p.state == "waiting" and not p.active_turn_id:
+            now_doing += waiting_words(p, now, got["turns_start_by_themselves"])
         out += [f"{p.pursuit_id} (a {p.about}), opened {_age(p.opened_at, now)} ago, turn {p.turn_no}: {now_doing}", words(p)]
     count = {s: sum(p.state == s for p in resting) for s in ("paused", "starved")}
     # While no turn starts by itself nothing can starve, so a zero would say something nobody checked.

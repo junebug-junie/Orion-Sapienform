@@ -463,9 +463,12 @@ def _short(run: Mapping[str, Any], ended: Mapping[str, float]) -> bool:
 
 def _unsettled(runs: Iterable[Mapping[str, Any]], ended: Mapping[str, float]) -> set[str]:
     """Turns whose stored path still ends before their run did. Their first few steps are stored long before the rest.
+    Against the last write, not the first as in ``_short``: waiting too long only delays Live, and playing too early loses
+    the rest of the turn. The allowance is safe: a path is stored after 2 quiet minutes, so what ends this close to the
+    last write was followed by quiet.
     A run that is "done" in the future is a clock fault, and nothing waits for it."""
     return {str(r["turn"]) for r in runs if -60 < float(r["ago"]) < SETTLE_SEC
-            and any(ended.get(str(i), 0.0) < float(r["done"]) - 1 for i in (r["run"], r["turn"]))}
+            and any(ended.get(str(i), 0.0) < float(r["done"]) - LATE_WRITE_SEC for i in (r["run"], r["turn"]))}
 
 
 def _join_paths(paths: Iterable[Mapping[str, Any]], turn_of: Mapping[str, str]) -> dict[str, dict[str, Any]]:

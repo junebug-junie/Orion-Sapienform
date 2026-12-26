@@ -120,6 +120,16 @@ def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
     assert (got["settled"], got["steps"]) == (True, 3)
 
 
+@pytest.mark.parametrize("last, settled", [(135, True), (100, False)])
+def test_a_late_piece_of_the_record_does_not_hold_a_whole_turn_back(client, last, settled):
+    """Live: the last write came up to 15 s after the path's end. Much later than that, the path may still be growing."""
+    client.path("slow", 400, 250, [(0, "orion:thought:request")], 0)
+    client.path("slow-run", 399, 249, [(0, "orion:harness:run:step")], 0)
+    client.row("attention_row", "slow-run", 390)
+    client.record("slow-run", "slow", 150, last)
+    assert _listed(client, "slow")["settled"] is settled
+
+
 def test_a_path_that_the_recorder_lost_is_not_waited_for_for_ever(client):
     client.row("attention_row", "lost-run", 500)
     client.path("lost", 500, 2, [(0, "orion:thought:request")], 0)

@@ -83,6 +83,7 @@ With main of 2026-12-25 21:26 UTC merged:
 tests: mind map, integration seam                                       98 passed
 Hub: mind routes, durable turn and proofs on Postgres 16, both pages    61 passed
 after Orion's second review: the same Hub tests                         67 passed
+after Orion's third review: the same Hub tests                          69 passed
 node --test mind-core.test.js                                           17 passed
 check_integration_seam.py, check_personal_terms.py                      OK
 ```
@@ -98,6 +99,12 @@ No eval harness exists for a Hub page. The live read above stands in its place. 
 The Hub image was not built. Before main was merged, the page was opened from a read-only server with live rows: Firefox at 1440x900 and WebKit at 390x844, one turn each, no page error. Not checked: a real iPhone, or Live with a real turn arriving.
 
 ## Review findings fixed
+
+Orion's third review, three questions, 2026-12-26:
+
+- Finding: a record piece written more than 1 s after the path's end would make Live wait the whole 5 minutes for a turn that is complete.
+  - Fix: the wait allows the same 30 s. It still counts from the last write, because playing too early loses the rest of the turn.
+  - Evidence: `test_a_late_piece_of_the_record_does_not_hold_a_whole_turn_back`.
 
 Orion's second review, five questions, 2026-12-25:
 
@@ -138,6 +145,11 @@ A subagent reviewed the first commit:
 
 Hub has to be rebuilt after the merge, with Juniper's yes. Nothing else.
 
+Then check, on the live page:
+
+- The four turns above list 198, 407, 433 and 173 steps, and name another id.
+- The first durable turn with Live on. In about the first 2 minutes after the reply, `/api/mind-view/exchanges` lists it with `settled: false`, and Live does not play it. Then Live plays it whole, once. In a long turn, a part of it can play earlier, as background work.
+
 ## Risks / concerns
 
 - Severity: low
@@ -147,8 +159,8 @@ Hub has to be rebuilt after the merge, with Juniper's yes. Nothing else.
 - Concern: a second attempt at an answer that ends after Live played the first is not played.
 - Mitigation: the list and the replay hold both.
 - Severity: low
-- Concern: three messages that Orion sent on 2026-12-25 replay with 3 to 9 steps: nothing in `harness_turn_trace` ties them to the work that wrote them. This change does not reach them.
-- Mitigation: none here.
+- Concern: three messages that Orion sent on 2026-12-25 replay with 3 to 9 steps: nothing in `harness_turn_trace` ties them to the work that wrote them. This change does not reach them. In 14 days, 25 of 260 `chat_turn` rows had no such record.
+- Mitigation: none here. A later change could start from `chat_history_log.client_meta`, which names the turn for one of the three and the durable run for the other two.
 - Severity: low
 - Concern: `harness_turn_trace` holds times without a zone, which are UTC because the database runs in UTC. No test of the writer pins that.
 - Mitigation: a wrong zone brings back the early play in Live. The replay itself does not use it, apart from the "not stored to its end" line.

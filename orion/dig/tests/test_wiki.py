@@ -290,3 +290,23 @@ def test_built_prompt_does_not_carry_a_fixture_wiki_body(world, monkeypatch):
     )
     assert marker not in prompt
     assert "wiki:cats" not in prompt
+
+
+@pytest.mark.parametrize("slug", ["write", "history"])
+def test_a_command_word_is_refused_as_a_slug(world, capsys, slug):
+    code, out, err = run(capsys, "wiki", "write", slug, TITLE, BODY)
+    assert code != 0
+    assert "wiki command" in (out + err)
+    assert not (wiki_dir(world) / f"{slug}.md").exists()
+
+
+def test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten(world, capsys):
+    assert run(capsys, "wiki", "write", SLUG, "Walkway notes", BODY)[0] == 0
+    deny = world / "repo" / "config" / "privacy" / "personal_terms.sha256"
+    deny.write_text(_deny_hash() + "\n" + hashlib.sha256(b"walkway").hexdigest() + "\n")
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "Walkway" not in out and "title withheld" in out and SLUG in out
+    assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
+    code, out, err = run(capsys, "wiki")
+    assert TITLE in out and "title withheld" not in out

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import logging
+import os
+import sys
+import time
 from pathlib import Path
 
 import pytest
 
+from orion.dig import wiki as wiki_mod
 from orion.fcc import mesh_edge_hook as hook
 from orion.fcc.tests.test_mesh_edge_hook import _bash
 from orion.memory import mesh_edge
@@ -189,3 +193,104 @@ def test_gh_pr_create_dash_b_is_checked(tmp_path, monkeypatch):
     guard = _guard_with_wiki(monkeypatch, _wiki(tmp_path, old=None))
     msg = hook.decide(_bash(f"gh pr create -b {CURRENT!r}"), guard_loader=lambda: guard)
     assert msg and hook.BLOCK_MARKER in msg
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_wiki_index(monkeypatch):
+    monkeypatch.setattr(mesh_edge, "_wiki_index", None)
+
+
+def _age(home: Path) -> None:
+    old = time.time() - 60
+    for path in (home / "wiki").iterdir():
+        os.utime(path, (old, old))
+
+
+def test_a_second_write_in_the_same_clock_tick_is_still_seen(tmp_path, monkeypatch):
+    # Same name, size and times: a fresh index is not kept, so the second text is read.
+    home = _wiki(tmp_path, old=None)
+    real = wiki_mod.guard_files
+    now = time.time_ns()
+    monkeypatch.setattr(wiki_mod, "guard_files", lambda *a, **kw: [
+        (source, path, (1, 100, now, now)) for source, path, _sig in real(*a, **kw)])
+    _guard_with_wiki(monkeypatch, home)
+    swapped = CURRENT.replace("warm", "cold")
+    (home / "wiki" / f"{SLUG}.md").write_text(_page(SLUG, 1, swapped), encoding="utf-8")
+    assert mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60).find(swapped)
+
+
+def test_unchanged_wiki_files_are_not_read_again_and_a_change_is(tmp_path, monkeypatch, caplog):
+    home = _wiki(tmp_path, old=None)
+    _age(home)
+    reads = []
+    real = wiki_mod.read_guard_files
+    monkeypatch.setattr(wiki_mod, "read_guard_files", lambda files, **kw: reads.append(len(files)) or real(files, **kw))
+    with caplog.at_level(logging.INFO, logger="orion.memory.mesh_edge"):
+        _guard_with_wiki(monkeypatch, home)
+        again = mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    assert reads == [2]
+    assert again.find(CURRENT)
+    line = next(r.getMessage() for r in caplog.records if "mesh_edge_wiki_loaded" in r.getMessage())
+    assert "files=2 read=2" in line and "cat" not in line
+    # Same length, same name: only the file's times say that it changed.
+    swapped = CURRENT.replace("warm", "cold")
+    (home / "wiki" / f"{SLUG}.md").write_text(_page(SLUG, 1, swapped), encoding="utf-8")
+    assert mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60).find(swapped)
+    assert reads == [2, 2]
+
+
+def test_a_kept_index_does_not_outlive_a_folder_that_became_unreadable(tmp_path, monkeypatch):
+    home = _wiki(tmp_path)
+    monkeypatch.setenv("SERVICE_NAME", "hub")
+    _age(home)
+    _guard_with_wiki(monkeypatch, home)
+    assert mesh_edge._wiki_index is not None
+    (home / "wiki").chmod(0o000)
+    try:
+        with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+            mesh_edge.load_guard("postgresql://wiki-test/x", ttl_sec=60)
+    finally:
+        (home / "wiki").chmod(0o755)
+
+
+def test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "orion.dig.wiki", None)
+    with pytest.raises(MeshEdgeUnavailable, match="could not be loaded"):
+        _guard_with_wiki(monkeypatch, _wiki(tmp_path))
+
+
+def test_a_damaged_byte_does_not_hide_the_rest_of_a_page(tmp_path, monkeypatch):
+    home = _wiki(tmp_path, old=None)
+    with (home / "wiki" / f"{SLUG}.md").open("ab") as fh:
+        fh.write(b"\xff\xfe\n")
+    assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+
+
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_an_unreadable_parent_folder_holds_or_skips_and_never_crashes(tmp_path, monkeypatch, caplog, service):
+    home = _wiki(tmp_path)
+    monkeypatch.setenv("SERVICE_NAME", service)
+    home.chmod(0o000)
+    try:
+        with caplog.at_level(logging.INFO, logger="orion.memory.mesh_edge"):
+            if service == "hub":
+                with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+                    _guard_with_wiki(monkeypatch, home)
+            else:
+                _guard_with_wiki(monkeypatch, home)
+                assert any("wiki folder not mounted" in r.getMessage() for r in caplog.records)
+    finally:
+        home.chmod(0o755)
+
+
+@pytest.mark.parametrize("service", ["hub", "host-session"])
+def test_one_bad_file_holds_or_is_skipped_alone(tmp_path, monkeypatch, caplog, service):
+    home = _wiki(tmp_path)
+    (home / "wiki" / "zz.md").symlink_to(tmp_path / "gone")
+    monkeypatch.setenv("SERVICE_NAME", service)
+    if service == "hub":
+        with pytest.raises(MeshEdgeUnavailable, match="wiki folder unreadable"):
+            _guard_with_wiki(monkeypatch, home)
+    else:
+        assert _guard_with_wiki(monkeypatch, home).find(CURRENT)
+        assert any("wiki_guard_file_skipped" in r.getMessage() for r in caplog.records)

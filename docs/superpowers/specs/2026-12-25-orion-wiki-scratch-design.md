@@ -117,14 +117,14 @@ wiki/
 
 Rules:
 
-1. A slug matches `[a-z0-9][a-z0-9-]{0,62}`. Anything else is refused before a file is touched.
+1. A slug matches `[a-z0-9][a-z0-9-]{0,62}`. Anything else is refused before a file is touched. `write` and `history` are command words, so they are refused as slugs too.
 2. A write never overwrites a version file. Version 1 writes `<slug>.v1.md` and `<slug>.md`. Version 2 writes `<slug>.v2.md` and replaces `<slug>.md`. Old versions stay.
 3. The stored current file `<slug>.md` is at most 8,000 bytes, metadata line included. A longer write is refused. The refusal names the cap.
 4. At most 200 pages. A write that would make page 201 is refused. Names that start with `.` are not pages. At most 50 versions per page. A write that would make version 51 is refused. The refusal names the cap.
 5. A page may contain `[[slug]]` links. The slug in a link uses the same pattern. A link to a missing slug is kept. Opening the page lists those missing slugs as missing. Swing 1 does not birth a page from a missing link.
 6. After the metadata line, the next line is the title, 1 to 80 characters, no newline. A later write may change the title. `wiki` prints slug, title, and open count.
 7. Writes take an exclusive lock on `wiki/.lock`.
-8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, swing 1 re-scans existing slugs. A slug that now hits is marked `STALE`. `wiki <slug>` refuses to print the body until Orion writes the page under a new slug. Old files stay. Mesh-edge still loads every version.
+8. The personal-terms check (`orion/privacy/personal_terms.py`) runs on the slug, the title, and the body before the write. Hyphens in a slug split into words for that check. A hit refuses the write. The refusal names the line numbers, not the term: the denylist is hashes. An unreadable denylist refuses the write. `[[slug]]` targets are checked the same way as the slug being written. If the denylist later grows, swing 1 re-scans existing slugs. A slug that now hits is marked `STALE`. `wiki <slug>` refuses to print the body until Orion writes the page under a new slug. Old files stay. Mesh-edge still loads every version. A title that now hits is withheld from the `wiki` list until Orion writes the page again with a new title.
 9. A title or body that is empty or only whitespace is refused.
 
 The folder is created on the first successful write, not at deploy. It is owned by root, mode `755`, so the governor (uid 0) can write and a host coding session (uid 1000, `athena`) can read and cannot write. That is the folder wall. The turn-id check is the command wall. Backup treats `wiki` as optional, like `body`: absent is skipped; present is copied. Do **not** add `wiki` to `ORION_FILES_REQUIRED` in swing 1: a required folder that does not exist yet would fail the night. After `wiki/` has held pages through one successful backup, a later swing moves it to required.
@@ -187,7 +187,7 @@ Wiki sources use the same two lanes as core pages: verbatim sentences of `MIN_WO
 
 The guard loads current `<slug>.md` files **and** every `.vN.md` version. A sentence deleted from the current page stays private. Archived pages stay in the guard too. Round 2's "current only" rule is withdrawn: it cut cost by dropping protection.
 
-Cost bound: at most 200 pages and 50 versions each. Each outbound check re-reads those files. A first implementation may skip a file whose mtime and size have not changed since the last load. Guard cost at the cap is UNVERIFIED until swing 1 exists; the first build measures it.
+Cost bound: at most 200 pages and 50 versions each. Each outbound check re-reads those files. The build keeps the index while no file changed, and always reads a file written in the last 2 seconds. Measured costs are in the pull request report.
 
 Name every writer:
 

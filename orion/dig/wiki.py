@@ -7,12 +7,16 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import os
 import re
+import stat
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+
+logger = logging.getLogger(__name__)
 
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 LINK_RE = re.compile(r"\[\[([a-z0-9][a-z0-9-]{0,62})\]\]")
@@ -25,6 +29,9 @@ MAX_VERSIONS = 50
 MAX_TITLE = 80
 TURN_ENV = "ORION_TURN_CORRELATION_ID"
 FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
+# `wiki write` and `wiki history` are commands, so a page with one of these names could never be opened.
+RESERVED_SLUGS = frozenset({"write", "history"})
+TITLE_WITHHELD = "(title withheld: it now has a private word; write this page again with a new title)"
 VERSION_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.v(\d+)\.md$")
 CURRENT_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.md$")
 
@@ -200,9 +207,11 @@ def _stale_slugs(root: Path, hashes: set[str] | None) -> set[str]:
     return stale
 
 
-def _page_record(path: Path, counts: dict[str, int], stale: set[str]) -> dict:
+def _page_record(path: Path, counts: dict[str, int], stale: set[str], hashes: set[str] | None) -> dict:
     text = path.read_text(encoding="utf-8")
     slug, version, _turn, title, _body = _parse_page(text)
+    if hashes and _hit_lines(title, hashes):   # the denylist grew after this page was written
+        title = TITLE_WITHHELD
     return {
         "slug": slug,
         "title": title,
@@ -222,7 +231,7 @@ def list_pages(environ: dict | None = None) -> tuple[list[str], dict]:
         raise WikiError("the personal-terms list could not be read, so wiki slugs cannot be checked")
     counts = _open_counts(root)
     stale = _stale_slugs(root, hashes)
-    pages = [_page_record(path, counts, stale) for path in _current_pages(root)]
+    pages = [_page_record(path, counts, stale, hashes) for path in _current_pages(root)]
     pages.sort(key=lambda row: row["written_at"], reverse=True)
     lines = ["Scratch wiki pages (newest write first). A scratch page is not a memory."]
     if not pages:
@@ -271,6 +280,8 @@ def open_page(slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
 def write_page(slug: str, title: str, body: str, environ: dict | None = None) -> tuple[list[str], dict]:
     tid = _require_ready(environ)
     slug = _check_slug(slug)
+    if slug in RESERVED_SLUGS:
+        raise WikiError(f"{slug!r} is a wiki command, so a page with that name could never be opened; use another slug")
     title = (title or "").strip()
     body = (body or "").strip()
     if not title or "\n" in title or len(title) > MAX_TITLE:
@@ -378,46 +389,53 @@ def strip_metadata(text: str) -> str:
     return text[m.end():] if m else text
 
 
-def load_guard_texts(home: Path | None = None, *, hold_unreadable: bool = False) -> list[tuple[str, str]]:
-    """Wiki bodies for the mesh-edge guard, metadata stripped.
+def guard_files(home: Path | None = None, *, hold_unreadable: bool = False) -> list[tuple[str, Path, tuple]]:
+    """(source id, path, stat signature) of every page and version the mesh-edge guard reads.
 
-    ``hold_unreadable`` is for Hub, the governor, and notify: an unreadable folder
-    raises WikiError('wiki folder unreadable'). Other writers skip and the caller logs.
+    The signature changes on any write, chmod or replace, so a caller can tell that nothing moved
+    without reading a file. ``hold_unreadable`` is for Hub, the governor, and notify: an unreadable
+    folder raises WikiError('wiki folder unreadable'). Other writers skip and the caller logs.
     """
     root = (home or dig_home()) / "wiki"
-    parent = root.parent
-    if not parent.is_dir():
-        if hold_unreadable:
-            raise WikiError("wiki folder unreadable")
-        return []
-    if not root.exists():
-        return []
-    if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
-        if hold_unreadable:
-            raise WikiError("wiki folder unreadable")
-        return []
-    items: list[tuple[str, str]] = []
+    found: list[tuple[str, Path, tuple]] = []
     try:
-        names = sorted(p.name for p in root.iterdir())
+        if root.parent.is_dir() and not root.exists():
+            return []
+        if not os.access(root, os.R_OK | os.X_OK):
+            raise PermissionError(str(root))
+        paths = sorted(root.iterdir())
     except OSError as exc:
         if hold_unreadable:
             raise WikiError("wiki folder unreadable") from exc
         return []
-    for name in names:
-        path = root / name
-        current = CURRENT_NAME.fullmatch(name)
-        version = VERSION_NAME.fullmatch(name)
-        if not path.is_file() or not (current or version):
+    for path in paths:
+        current = CURRENT_NAME.fullmatch(path.name)
+        version = VERSION_NAME.fullmatch(path.name)
+        if not (current or version):
             continue
         try:
-            text = path.read_text(encoding="utf-8")
+            st = path.stat()
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError("not a regular file")
+        except OSError as exc:   # one bad file never drops the others
+            if hold_unreadable:
+                raise WikiError("wiki folder unreadable") from exc
+            logger.warning("wiki_guard_file_skipped err=%s", type(exc).__name__)
+            continue
+        source = f"wiki:{current.group(1)}" if current else f"wiki:{version.group(1)}:v{version.group(2)}"
+        found.append((source, path, (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)))
+    return found
+
+
+def read_guard_files(files: list[tuple[str, Path, tuple]], *, hold_unreadable: bool = False) -> list[tuple[str, str]]:
+    """The bodies of ``files``, metadata line stripped. A damaged byte never hides the rest of a page."""
+    items: list[tuple[str, str]] = []
+    for source, path, _signature in files:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             if hold_unreadable:
                 raise WikiError("wiki folder unreadable") from exc
             continue
-        body = strip_metadata(text)
-        if current:
-            items.append((f"wiki:{current.group(1)}", body))
-        else:
-            items.append((f"wiki:{version.group(1)}:v{version.group(2)}", body))
+        items.append((source, strip_metadata(text)))
     return items

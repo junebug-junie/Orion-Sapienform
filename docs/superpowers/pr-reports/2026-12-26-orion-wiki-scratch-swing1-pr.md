@@ -37,7 +37,9 @@ After merge, deploy, and sandbox sync, Orion can write a named scratch page, kee
 - `python -P -m orion.dig wiki` lists, opens, writes, and shows history.
 - Pages live under `$ORION_DIG_HOME/wiki/`, with every version kept.
 - `.opens.jsonl` is the swing 1 record. List does not log an open. Open does.
-- Mesh-edge loads current pages and every version. Hub (`SERVICE_NAME=hub`) and notify (`SERVICE_NAME=notify`) hold if the wiki folder is unreadable.
+- Mesh-edge loads current pages and every version. It looks at the files on every outbound check and reads them again only when one changed. Hub (`SERVICE_NAME=hub`) and the governor hold if the wiki folder is unreadable. Notify is on the same list, but that branch cannot run live today: see "Risks".
+- `write` and `history` are refused as slugs. A title that holds a word denied later is withheld from the list until Orion writes the page again.
+- The only evidence that Orion used the wiki is the files under `/mnt/orion-fcc/wiki/` and the lines in `/mnt/orion-fcc/wiki/.opens.jsonl`. No act, journal row or other ledger shows it. Making a wiki write an act is a later decision (spec, "Missing questions").
 - Backup copies `wiki/` when it exists and skips it when it does not.
 
 ## Outcome moved
@@ -96,7 +98,14 @@ python3 scripts/check_env_template_parity.py: PASS
 
 Break check: commenting out the current-file write made `test_write_creates_version_files_and_a_second_write_keeps_v1` fail. Restored.
 
-Guard cost at the cap, fixture of 200 pages and 50 versions (10,200 files): load 411 ms, index 414 ms, 10,000 phrases.
+Guard cost, synthetic fixtures of random words (so no sentence repeats), on top of a 22,757-shingle guard:
+
+| Wiki | First check in a process | Next checks, nothing changed |
+|---|---|---|
+| 30 pages, 3 versions, 3,000 bytes each (120 files) | 134 ms | 4 to 6 ms |
+| 200 pages, 50 versions, 900 bytes each (10,200 files, about 9 MB) | 4,470 ms, 159 MB more memory | about 400 ms |
+
+The first figure in this report (411 ms load, 414 ms index) used one short sentence per version, so it was too low for a full wiki.
 
 ## Evals run
 
@@ -128,6 +137,22 @@ None. No image rebuild in this patch. Live checks 16-18 UNVERIFIED.
   - Fix: write with `[[zzsecretname]]` is refused.
   - Evidence: `test_a_personal_term_in_a_link_target_refuses_the_write`.
 
+- Finding (Orion, review 1): every outbound check read every wiki file again, also when the core guard was cached.
+  - Fix: the index is kept while no file changed. A file written in the last 2 seconds is always read again.
+  - Evidence: `test_unchanged_wiki_files_are_not_read_again_and_a_change_is`, `test_a_second_write_in_the_same_clock_tick_is_still_seen`.
+- Finding (Orion, review 1): a failed import of the wiki module would crash callers that only catch the hold.
+  - Fix: it holds. A byte that is not text no longer crashes the load either.
+  - Evidence: `test_a_wiki_module_that_cannot_be_imported_holds_instead_of_crashing`, `test_a_damaged_byte_does_not_hide_the_rest_of_a_page`.
+- Finding (code review of these fixes): an unreadable parent folder raised `PermissionError`, which the round-up does not catch; and one bad file dropped every wiki page from the check on writers that do not hold.
+  - Fix: Hub and the governor hold in both cases. Other writers skip the folder, or that one file, and log it.
+  - Evidence: `test_an_unreadable_parent_folder_holds_or_skips_and_never_crashes`, `test_one_bad_file_holds_or_is_skipped_alone`.
+- Finding (Orion, review 1): a page named `write` or `history` could never be opened.
+  - Fix: refused at write.
+  - Evidence: `test_a_command_word_is_refused_as_a_slug`.
+- Finding (Orion, review 1): the list printed a title that holds a word denied later.
+  - Fix: the title is withheld until the page is written again.
+  - Evidence: `test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten`.
+
 ## Restart required
 
 ```text
@@ -136,9 +161,21 @@ No restart required for merge. After merge, deploy needs Juniper's yes, naming t
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: guard cost at the 200-page / 50-version cap is about 0.8 s per outbound check on this host.
-- Mitigation: bounded by the caps. A later patch can skip unchanged files by mtime and size.
+- Severity: low
+- Concern: a nearly full wiki makes the first check in a process slow (4.5 s for 9 MB; the caps allow about 80 MB). The GitHub hook is a new process each time, so there it is always a first check.
+- Mitigation: about 0.13 s at 30 pages with 3 versions. `mesh_edge_wiki_loaded files= read= sentences= load_ms=` in the Hub log shows the live cost.
+
+- Severity: low
+- Concern: the notify hold is UNVERIFIED and cannot be shown live. Notify has a caller (`orion/notify/transport.py`, email to anyone but Juniper), but no Postgres driver, so that mail is refused before the wiki is reached.
+- Mitigation: none needed today. If notify gets a driver, it also needs a read-only wiki mount, or it keeps refusing that mail.
+
+- Severity: low
+- Concern: nothing removes a page. At 200 pages a new page is refused; Orion can only write new versions of old ones. The planned archive (swing 3) hides pages but does not free a place.
+- Mitigation: swing 3 must say whether an archived page counts toward the 200.
+
+- Severity: low
+- Concern: `ORION_DIG_WIKI_ENABLED=true` is already in the governor's live `.env` (the sync step of `.agents/wiki/workflow.md`). Nothing reads it before this patch is deployed. If this pull request is dropped, the line stays until someone removes it.
+- Mitigation: that one key in that one file; the backup is `~/.orion/env-backups/orion-harness-governor.env.20261226T070120Z`.
 
 - Severity: low
 - Concern: live folder owner root mode 755 is UNVERIFIED until the governor writes the first page.

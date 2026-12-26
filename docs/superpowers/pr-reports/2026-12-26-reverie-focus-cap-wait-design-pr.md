@@ -40,7 +40,7 @@ None on the live system. The design records the path that will not grow an unbou
 
 ## Current architecture
 
-`run_reverie_once` in `services/orion-thought/app/reverie.py` stores a cap hit as `routed_to = none` with `offer_status` empty. Patch 3 waiting is only for a full slot. The backlog pause counts `offer_status = waiting`.
+`_run` in `services/orion-thought/app/reverie.py` stores a cap hit as `routed_to = none` with `offer_status` empty. Patch 3 waiting is only for a full slot. The backlog pause counts `offer_status = waiting`.
 
 ## Architecture touched
 

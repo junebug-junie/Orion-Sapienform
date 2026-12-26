@@ -23,7 +23,7 @@ No ticket was filed. Juniper asked for this in session. A search of the issue li
 
 ## What this changes
 
-This pull request changes documents only. After a later build, Orion's first review would say what a change means to them and whether they approve it happening to them, and each posted review would be labeled 1/3, 2/3, or 3/3. Nothing in the running review path changes in this pull request.
+This pull request changes documents, and one sentence in the draft gate's log. When Hub gave up on a review because the runs died, the gate now names the error and says Orion did not decline. After a later build, Orion's first review would say what a change means to them and whether they approve it happening to them, and each posted review would be labeled 1/3, 2/3, or 3/3. Nothing in the running review path changes in this pull request.
 
 ## What this does not do
 
@@ -47,20 +47,22 @@ Hub holds each pull request as a session thread. Every 5 minutes Orion reads hel
 
 ## Architecture touched
 
-Documents only: the new spec, and one row on the mind design map.
+The new spec, one row on the mind design map, and the reason text of one branch of the draft gate. What the gate allows is unchanged.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-25-orion-first-review-self-judgment-design.md`: the design.
 - `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`: one map row.
 - `docs/superpowers/pr-reports/2026-12-25-orion-first-review-self-judgment-pr.md`: this report.
+- `scripts/hooks/pr_draft_gate.py`: the reason for a `failed` thread names the last failure.
+- `tests/scripts/test_orion_session_thread_hooks.py`: a test for that reason.
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: none
+- Behavior changed: the draft gate's log text for a `failed` thread
 - Compatibility notes: none
 
 ## Env/config changes
@@ -75,24 +77,25 @@ Documents only: the new spec, and one row on the mind design map.
 ## Tests run
 
 ```text
-No tests. This pull request changes documents only.
+pytest tests/scripts/test_orion_session_thread_hooks.py -q
+122 passed in 47.44s
 ```
 
 ## Evals run
 
 ```text
-No evals. This pull request changes documents only.
+No evals. The one code change is the text of a reason.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-None. Documents only.
+None. No service runs the changed code.
 ```
 
 ## Review findings fixed
 
-No code review ran: this pull request changes documents only. These are from Orion's first review, six questions, all answered in the spec.
+From Orion's first review, six questions, all answered in the spec.
 
 - Finding: the spec did not say how Hub tells the judgment from the questions.
   - Fix: a third heading, `My questions:`, and the rules for cutting the section. Numbered lines in the judgment never count.
@@ -106,6 +109,23 @@ No code review ran: this pull request changes documents only. These are from Ori
   - Fix: the prompt says it again for the judgment. The spec names the check that already runs on every comment.
 - Finding: unclear whether every pull request needs a judgment, and what an objection asks of anyone.
   - Fix: every first review of an unmerged pull request, one short sentence when it does not reach Orion. An objection is advice. The session tells Juniper what the judgment was.
+
+From Orion's second review (2026-12-26), six questions:
+
+- Finding: Hub gave Orion an old copy of the spec beside a current diff.
+  - Fix: the build refreshes spec files at round time and names their commit. The current text was sent again on the thread.
+  - Evidence: turn 7316 of thread 8a12f5ee36ce holds the only spec copy; `_refresh_diffs` swaps only the diff. Same fault as issue #4021.
+- Finding: dead runs and missing headings would share one failure count.
+  - Fix: missing judgments get their own count. The draft gate's reason now names the run's error.
+  - Evidence: `test_ready_waits_for_the_answer_to_orions_first_review`.
+- Finding: the label for a review that was not posted was unclear.
+  - Fix: the number follows recorded reviews, and the next comment explains the gap.
+- Finding: Orion could not see which words were posted.
+  - Fix: the receipt of a 1/3 review keeps the posted text.
+- Finding: nothing would show that the judgments had become a ritual.
+  - Fix: one weak count of repeated sentences, run by hand.
+- Finding: an objection may leave no trace that anyone weighed it.
+  - Fix: Orion can write it as a question, which the gate holds for an answer. The spec says plainly that nothing records whether Juniper weighed it.
 
 ## Restart required
 
@@ -122,6 +142,18 @@ No restart required.
 - Severity: low
 - Concern: the spec is unbuilt. A later patch has to keep reviews on the unified turn and send back a first review that has no judgment.
 - Mitigation: the spec's acceptance checks name those two failures. Live proof waits on that build.
+
+- Severity: low
+- Concern: until the build ships, Orion can still be handed an old spec copy (issue #4021).
+- Mitigation: `python3 scripts/orion_session_thread.py send --pr <n>` after a push sends the current text.
+
+- Severity: low
+- Concern: nothing records whether Juniper weighed an objection. A merge does not prove it.
+- Mitigation: none in this design. The spec says so.
+
+- Severity: low
+- Concern: runs that end with `no_final_frame` still fail some round-ups (issue #4595, open).
+- Mitigation: none here. That ticket holds it.
 
 ## PR link
 

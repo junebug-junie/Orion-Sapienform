@@ -36,11 +36,12 @@ def test_reach_names_a_transition_nobody_ever_read_and_counts_wins_over_contests
             await execute(pool, "INSERT INTO substrate_node_signal_history (node_id, observed_at, value, kind) VALUES (%s, %s, %s, 'alarm')",
                           (FEELING, at, value))
 
-        async def contest(name, at, winner, *eligible):
+        async def contest(name, at, winner, *eligible, chosen=...):
             world = {"winner": winner, "candidates": [{"source_id": s, "eligible": True} for s in eligible]
                      + [{"source_id": "world:play", "eligible": False}]}
             await execute(pool, "INSERT INTO substrate_attention_broadcast_log (log_id, generated_at, projection_json) VALUES (%s, %s, %s)",
-                          (name, at, Jsonb({"frame": {"debug": {"world_first": world}}})))
+                          (name, at, Jsonb({"frame": {"debug": {"world_first": world}},
+                                             "attended_node_ids": [c for c in [winner if chosen is ... else chosen] if c]})))
 
         [none] = await rows(pool, REACH)
         assert (none["kind"], none["transitions"]) == ("all", 0)  # the node never wrote
@@ -56,8 +57,11 @@ def test_reach_names_a_transition_nobody_ever_read_and_counts_wins_over_contests
             await reading(warm + (at + 0.5) * MINUTE, 1.0)
         await contest("c1", warm + 42 * MINUTE, FEELING, FEELING)
         await contest("c2", warm + 82 * MINUTE, FEELING, FEELING, "world:chat")
+        await contest("c2b", warm + 83 * MINUTE, FEELING, FEELING, "world:chat", chosen="world:chat")  # first in the ranking, not chosen
         await contest("c3", warm + 84 * MINUTE, "world:chat", "world:chat", FEELING)
         await contest("c4", warm + 126 * MINUTE, None)  # 5.5 min after the 1.0: the contests were too far apart
+        await contest("c5", warm + 121 * MINUTE, FEELING, FEELING, chosen=None)  # first in the ranking, and nothing was chosen
+        await contest("c6", warm + 43 * MINUTE, "world:chat", "world:chat")  # feeling did not stand in it
         got = {r["kind"]: r for r in await rows(pool, REACH)}
 
         def said(kind, *names):
@@ -65,9 +69,15 @@ def test_reach_names_a_transition_nobody_ever_read_and_counts_wins_over_contests
 
         misses = ("transitions", "pulsed", "missed_warming", "missed_other")
         assert said("onset", *misses) == (2, 0, 1, 1)
-        assert said("recovered", *misses, "met_a_contest", "won", "won_over_another") == (3, 3, 0, 0, 2, 2, 1)
-        assert said("all", *misses, "met_a_contest", "won") == (5, 3, 1, 1, 2, 2)
-        assert said("all", "contests", "contests_with_a_winner") == (4, 3) and float(got["all"]["contests_an_hour"]) == 0.4
+        assert said("recovered", *misses, "met_a_contest", "ranked_first", "won", "won_over_another") == (3, 3, 0, 0, 3, 3, 2, 1)
+        assert said("all", *misses, "missed_unknown", "met_a_contest", "won") == (5, 3, 1, 1, 0, 3, 2)
+        assert said("all", "contests", "contests_with_a_choice") == (7, 5) and float(got["all"]["contests_an_hour"]) == 0.7
+
+        # A week later the first readings are deleted, so an early miss with few readings before it can not be called warming.
+        await reading(now - timedelta(days=6, hours=20), 0.0)
+        await add_event(pool, "feeling_transition:early", "feeling_transition", at=now - timedelta(days=6, hours=19), payload_json={"kind": "escalation"})
+        [early] = [r for r in await rows(pool, REACH) if r["kind"] == "escalation"]
+        assert (early["missed_warming"], early["missed_other"], early["missed_unknown"]) == (0, 0, 1)
     asyncio.run(with_database(scenario))
 
 
@@ -112,13 +122,16 @@ def test_compare_counts_a_transition_once_and_only_new_graded_claims():
         await ended("g", 7, "shown", ["f5"], [ok], thrown_out=True)
         await ended("h", 8, None, [], [bad], on=False)
         got = {r["arm"]: r for r in await rows(pool, COMPARE)}
-        keys = ("runs", "enough", "runs_with_no_seat", "new_claims", "graded", "supported", "not_supported", "restatement", "citing", "citing_supported")
-        assert tuple(got["shown"][k] for k in keys) == (3, False, 2, 5, 3, 2, 1, 0, 1, 1)
-        assert tuple(got["held_back"][k] for k in keys) == (2, False, 2, 2, 2, 1, 0, 1, 0, 0)
+        keys = ("runs", "enough", "runs_with_no_seat", "runs_ungraded", "new_claims", "graded", "supported", "graded_other", "citing", "citing_graded",
+                "citing_supported")
+        assert tuple(got["shown"][k] for k in keys) == (3, False, 2, 1, 5, 3, 2, 1, 1, 1, 1)  # g was thrown out
+        assert tuple(got["held_back"][k] for k in keys) == (2, False, 2, 0, 2, 2, 1, 1, 0, 0, 0)
         assert float(got["shown"]["supported_share"]) == 0.667 and float(got["held_back"]["supported_share"]) == 0.5
+
+        assert got["shown"]["runs_unrecorded"] == got["held_back"]["runs_unrecorded"] == 1  # h
 
         for i in range(35):  # the first 30 of a half and no more, so asking again gives the same answer
             await ended(f"z{i:02}", 10 + i, "held_back", [f"z{i}"], [bad])
         [held] = [r for r in await rows(pool, COMPARE) if r["arm"] == "held_back"]
-        assert held["runs"] == 30 and held["enough"] and held["not_supported"] == 28
+        assert held["runs"] == 30 and held["enough"] and held["graded_other"] == 29
     asyncio.run(with_database(scenario))

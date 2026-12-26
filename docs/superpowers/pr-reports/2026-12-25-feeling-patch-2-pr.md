@@ -155,6 +155,9 @@ No container rebuild. Not deployed.
 - Finding (Orion's third review, questions 1 and 3): nothing recorded a transition that Attention never read, and the one-week check had no denominator
   - Fix: one query over stored rows says for each kind what got no 1.0, what met a contest and what won
   - Evidence: `scripts/analysis/feeling_attention_reach.sql`, `test_reach_names_a_transition_nobody_ever_read_and_counts_wins_over_contests_met`, on a real Postgres
+- Finding (code review of the two new queries): the first query counted the top of the ranking as a win, and called an old miss "warming" after the readings before it were deleted. The second could say "switch off" when nothing was graded yet
+  - Fix: a win is now what Attention went to, with `ranked_first` beside it. Such a miss is `missed_unknown`. The second query names ungraded and unrecorded runs, and the README rule waits for grades and for at least 5 graded claims that cite a transition
+  - Evidence: the same two tests, with a contest for each case
 - Finding: no history warm gate
   - Fix: no competing 1.0 before 200 signal-history rows
   - Evidence: `test_warming_history_drops_the_transition_and_names_it`
@@ -235,12 +238,12 @@ Restart is required after merge. Not done in this pull request.
 - Mitigation: none here. The budget also belongs to issue #5625
 
 - Severity: medium
-- Concern: `recovered` competes at the same 1.0 as `escalation`. In a replay of the stored contests from 2026-12-21 to 2026-12-26 (none are stored from 12-24 18:20Z to 12-26 04:10Z, issue #5919), feeling took a contest from another winner 3 times, and all 3 were `recovered` (once from `world:chat`). A strain alarm has no recovery event
+- Concern: `recovered` competes at the same 1.0 as `escalation`. In a replay of the stored contests from 2026-12-21 to 2026-12-26 (none are stored from 12-24 18:20Z to 12-26 04:10Z, issue #5919), feeling came first in the ranking ahead of another source 3 times, and all 3 were `recovered` (once ahead of `world:chat`). First in the ranking is not yet a win: the choice after it took something else in 18 of 27 cabinet cases that week. A strain alarm has no recovery event
 - Mitigation: the approved spec lists `recovered` among the news, so it stays. Read the live wins by kind after one week. If it still takes contests from others, stop publishing it to Attention
 
 - Severity: low
 - Concern: one strain cause can fire both the strain and the feeling alarm. 2 of 40 shadow transitions came within 300 s of a strain 1.0
-- Mitigation: a contest has one winner and does not add scores. In the replay strain won the one contest where both stood
+- Mitigation: a contest has one winner and does not add scores. In the replay strain ranked first in the one contest where both stood (Attention then went to room_joint)
 
 - Severity: low
 - Concern: with `FEELING_ATTENTION_ENABLED=false` the ladder watch cards `signal:substrate.feeling` after 30 min

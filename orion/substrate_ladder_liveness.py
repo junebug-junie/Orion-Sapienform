@@ -314,22 +314,31 @@ class VisitWriterResult:
 
 
 # ---------------------------------------------------------------------------
-# 1b3. Sight: windows vision-council asked cortex about that no model ever read
+# 1b3. Sight: camera windows that no model read
 # ---------------------------------------------------------------------------
 
 SIGHT_UNREAD_KEY = "sight_unread"
-#: One row: asks, how many never led to a model call, when the newest of those was. An ask is in bus_tract under the
-#: window's own correlation id even when orch or exec is down. The upper edge lets a path close. A reply cut short did
-#: have a model call, so it is not counted here (the council's README has the query for those).
+#: One row: the council's asks that bus_tract holds, how many were never served, when the newest of those was, all camera
+#: windows, all served scene reads. The last two are there because asks alone can hide an outage: the council asks one at a
+#: time, so with orch down a late ask starts a path with one organ in it, and bus_tract does not keep those. Served, not
+#: "called": the gateway also reports a call that the model server failed. The upper edge lets a path close.
 SIGHT_UNREAD_SQL = """
-SELECT count(*), count(*) FILTER (WHERE NOT called), max(asked_at) FILTER (WHERE NOT called) FROM (
-    SELECT segment_started_at AS asked_at, steps @> '[{"organ":"llm-gateway","channel":"orion:llm:call:usage"}]' AS called
-    FROM bus_tract
-    WHERE segment_started_at BETWEEN now() - interval '130 minutes' AND now() - interval '10 minutes'
-      AND steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
-) w"""
-#: Replayed every 10 minutes over the 14 days to 2026-12-26, on the council's asks before the cortex hop: red on
-#: 2026-12-12 only (worst share 0.86). The worst other day was 2026-12-25 (0.48).
+WITH bounds AS (SELECT now() - interval '130 minutes' AS lo, now() - interval '10 minutes' AS hi),
+ask AS (
+    SELECT b.segment_started_at AS asked_at, EXISTS (
+        SELECT 1 FROM llm_call_usage u WHERE u.correlation_id = b.correlation_id AND u.outcome = 'served'
+          AND (u.route = 'metacog_perception' OR u.verb = 'vision_council_interpret')) AS served
+    FROM bus_tract b, bounds
+    WHERE b.segment_started_at BETWEEN lo AND hi AND b.steps @> '[{"organ":"vision-council","channel":"orion:cortex:request"}]'
+)
+SELECT count(*), count(*) FILTER (WHERE NOT served), max(asked_at) FILTER (WHERE NOT served),
+       (SELECT count(*) FROM vision_scene_inventory, bounds WHERE observed_at BETWEEN lo AND hi),
+       (SELECT count(*) FROM llm_call_usage, bounds WHERE recorded_at BETWEEN lo AND hi AND outcome = 'served'
+          AND (route = 'metacog_perception' OR verb = 'vision_council_interpret'))
+FROM ask"""
+#: Over the 14 days to 2026-12-26 no such span had fewer than 22 served reads or 1,554 windows. The share, replayed every
+#: 10 minutes on the asks before the cortex hop, was red on 2026-12-12 only (0.85); the worst other day was 2026-12-25 (0.47).
+SIGHT_UNREAD_MIN_WINDOWS = 200
 SIGHT_UNREAD_MIN_ASKS = 10
 SIGHT_UNREAD_RED_SHARE = 0.5
 SIGHT_UNREAD_GREEN_SHARE = 0.25
@@ -337,29 +346,35 @@ SIGHT_UNREAD_GREEN_SHARE = 0.25
 
 @dataclass(frozen=True)
 class SightUnreadResult:
-    """Red: at least half the asks of two hours reached no model. Too few asks prove nothing: neither red nor green.
-    Between a quarter and a half is neither too, so a card is not sent again each time the share crosses the line."""
+    """Red: the cameras send and not one scene read was served, or at least half the known asks were not. Green needs enough
+    asks and under a quarter unread. Between them it is neither, so a card is not sent again each time the share crosses a line."""
 
     asked: int
     unread: int
     newest_unread: Optional[datetime] = None
+    windows: int = 0
+    served: int = 0
 
     @property
     def share(self) -> float:
         return self.unread / self.asked if self.asked else 0.0
 
     @property
+    def nothing_served(self) -> bool:
+        return self.windows >= SIGHT_UNREAD_MIN_WINDOWS and self.served == 0
+
+    @property
     def red(self) -> bool:
-        return self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE
+        return self.nothing_served or (self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share >= SIGHT_UNREAD_RED_SHARE)
 
     @property
     def green(self) -> bool:
-        return self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
+        return not self.red and self.asked >= SIGHT_UNREAD_MIN_ASKS and self.share < SIGHT_UNREAD_GREEN_SHARE
 
     def summary(self) -> str:
         newest = f" (newest {_as_utc(self.newest_unread).isoformat()})" if self.newest_unread else ""
-        few = f"; under {SIGHT_UNREAD_MIN_ASKS} asks proves nothing" if self.asked < SIGHT_UNREAD_MIN_ASKS else ""
-        return f"{SIGHT_UNREAD_KEY}: {self.unread} of {self.asked} camera windows vision-council asked about reached no model in the last 2 h{newest}{few}"
+        return (f"{SIGHT_UNREAD_KEY}: {self.served} scene reads served for {self.windows} camera windows in the last 2 h; "
+                f"{self.unread} of {self.asked} known asks from vision-council got none{newest}")
 
 
 # ---------------------------------------------------------------------------
@@ -905,9 +920,9 @@ class LadderReport:
             lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
                          "the orion-vision-host status (adaface_shadow).")
         if self.red_sight_unread:
-            lines.append("Orion's cameras send windows, and most of them are read by no model:")
+            lines.append("Orion's cameras send windows, and the scene reads fail:")
             lines.append(f"- {self.sight_unread.summary()}")
-            lines.append("Read the orion-vision-council log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
+            lines.append("Is orion-vision-council running? Read its log for 'cortex hop failed', then orion-cortex-orch, orion-cortex-exec and the GPU pool.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -961,6 +976,8 @@ class LadderReport:
                 "red": self.sight_unread.red,
                 "asked": self.sight_unread.asked,
                 "unread": self.sight_unread.unread,
+                "windows": self.sight_unread.windows,
+                "served": self.sight_unread.served,
                 "newest_unread": self.sight_unread.newest_unread.isoformat() if self.sight_unread.newest_unread else None,
             },
             "detection_rates": [

@@ -37,9 +37,10 @@ The code half is ``scripts/check_integration_seam.py`` rule 7. Warning, never cr
 Visit writers: everybody who came on the office or laptop camera has a session, and every camera visit
 with a readable face has an answer about who it was, even "unclear". Warning, never critical.
 
-Sight unread: at least half of the camera windows vision-council asked cortex about in the last two
-hours reached no model (orch, exec or the GPU pool is down or refusing). Critical: Orion does not see.
-Needs the cron role's read on ``bus_tract``.
+Sight unread: in two hours the cameras sent windows and no scene read was served, or at least half of
+vision-council's known asks got none (the council, orch, exec, the GPU pool or the model server is down or
+refusing). Critical: Orion does not see. Needs the cron role's read on ``bus_tract``, ``llm_call_usage`` and
+``vision_scene_inventory``.
 
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
@@ -198,7 +199,7 @@ def read_visit_writers(conn) -> tuple[list[ll.VisitWriterResult], list[str]]:
 
 
 def read_sight_unread(conn) -> tuple[Optional[ll.SightUnreadResult], list[str]]:
-    """Windows vision-council asked about that no model read. A failed read is CANNOT CHECK, never green."""
+    """Camera windows that no model read. A failed read is CANNOT CHECK, never green."""
     with conn.cursor() as cur:
         cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
         try:

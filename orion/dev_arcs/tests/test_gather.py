@@ -225,6 +225,54 @@ def test_an_arc_whose_session_links_a_cut_pr_does_not_deny_that_pr():
     assert arc["left"] == ["no PR yet"]
 
 
+def test_one_pr_file_read_failure_does_not_unread_the_rest(monkeypatch):
+    import httpx
+
+    spec = "docs/superpowers/specs/2026-12-24-living-memory-design.md"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path, params = request.url.path, request.url.params
+        if path == "/repos/o/r/pulls":
+            return httpx.Response(200, json=[
+                {"number": n, "title": f"pr {n}", "state": "open", "draft": False,
+                 "merged_at": None, "updated_at": "2026-12-25T12:00:00Z"} for n in (1, 2)
+            ] if params.get("state") == "open" else [])
+        if path == "/repos/o/r/pulls/1/files":
+            return httpx.Response(202, json={"message": "diff still being computed"})
+        if path == "/repos/o/r/pulls/2/files":
+            return httpx.Response(200, json=[{"filename": spec}])
+        return httpx.Response(404)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    prs = asyncio.run(list_prs(repo="o/r", token="tok", now=datetime(2026, 12, 25, 15, tzinfo=timezone.utc)))
+    by_n = {p["number"]: p for p in prs}
+    assert by_n[1]["files"] == []
+    assert by_n[1]["files_unread"] is True
+    assert by_n[2]["files"] == [spec]
+    assert "files_unread" not in by_n[2]
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    session = {"id": "s", "title": "t", "running": False, "specs": [spec], "prs": [1]}
+    page = build_payload(day="2026-12-25", prs=prs, sessions=[session], sources=ok)
+    assert page["sources"]["github"]["status"] == "ok"
+    assert [p["number"] for p in page["arcs"][0]["prs"]] == [2]
+    assert page["no_spec"]["prs"][0]["number"] == 1
+    assert page["no_spec"]["prs"][0]["files_unread"] is True
+    lines = render_lines(page, written_at=None, stale=False, write_enabled=True)
+    assert any("PR #1" in ln and "file list unread" in ln for ln in lines)
+    assert not any("PR #2" in ln and "file list unread" in ln for ln in lines)
+
+
+def test_an_arc_whose_session_links_an_unread_pr_does_not_deny_that_pr():
+    spec = "docs/superpowers/specs/2026-12-24-living-memory-design.md"
+    ok = {"github": {"status": "ok"}, "universe": {"status": "ok"}}
+    pr = {"number": 1, "title": "flaky", "state": "open", "files": [], "files_unread": True}
+    session = {"id": "s", "title": "t", "running": False, "specs": [spec], "prs": [1]}
+    arc = build_payload(day="2026-12-25", prs=[pr], sessions=[session], sources=ok)["arcs"][0]
+    assert arc["status"] == "unknown"
+    assert arc["left"] == ["PR #1 file list unread"]
+
+
 def test_list_prs_http_error_raises(monkeypatch):
     import httpx
 

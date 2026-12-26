@@ -55,6 +55,8 @@ def _pr_line(pr: dict[str, Any]) -> str:
         bits.append(str(merged_at)[:10])
     if pr.get("files_cut"):
         bits.append("file list cut, a spec may be missing")
+    if pr.get("files_unread"):
+        bits.append("file list unread, a spec may be missing")
     return "  ".join(bit for bit in bits if bit)
 
 

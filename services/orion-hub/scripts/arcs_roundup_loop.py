@@ -16,6 +16,69 @@ logger = logging.getLogger(__name__)
 
 TICK_SEC = 60
 KEEP_DAYS = 90
+RETRY_SEC = 3600
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _as_obj(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8")
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _row_incomplete(row: dict[str, Any] | None) -> bool:
+    """True when today's stored page still has an UNREAD source or a PR whose files could not be read."""
+    if not row:
+        return False
+    sources = _as_obj(row.get("sources")) or {}
+    if isinstance(sources, dict):
+        for src in sources.values():
+            if isinstance(src, dict) and str(src.get("status") or "") == "UNREAD":
+                return True
+    payload = _as_obj(row.get("payload")) or {}
+    if not isinstance(payload, dict):
+        return False
+    prs: list[Any] = []
+    for arc in payload.get("arcs") or []:
+        if isinstance(arc, dict):
+            prs.extend(arc.get("prs") or [])
+    no_spec = payload.get("no_spec") or {}
+    if isinstance(no_spec, dict):
+        prs.extend(no_spec.get("prs") or [])
+    return any(isinstance(pr, dict) and pr.get("files_unread") for pr in prs)
+
+
+def _written_at(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def should_retry(*, now: datetime, row: Optional[dict[str, Any]], tz_name: str) -> bool:
+    """Retry an incomplete today page after an hour, not on every 60-second tick."""
+    if not row or not _row_incomplete(row):
+        return False
+    today = now.astimezone(ZoneInfo(tz_name)).date().isoformat()
+    if _day_str(row.get("day_id")) != today:
+        return False
+    written = _written_at(row.get("written_at"))
+    if written is None:
+        return True
+    return (now - written).total_seconds() >= RETRY_SEC
 
 
 def _day_str(value: Any) -> Optional[str]:
@@ -63,27 +126,19 @@ class ArcsRoundupLoop:
         if not self.enabled:
             logger.info("arcs_roundup_loop_disabled")
             return
-        # Spec: on Hub start, write once if today's row is missing (even before 06:00).
-        # Schedule the write so Hub boot does not wait on gather.
+        # Spec: 06:00 Denver, or on Hub start later the same day if today's row is missing.
+        # A start before 06:00 does not pin the day's page. Schedule so boot does not wait on gather.
         self._tasks.append(asyncio.create_task(self._start_write(), name="arcs_roundup_start"))
         self._tasks.append(asyncio.create_task(self._tick_loop(), name="arcs_roundup_tick"))
         logger.info("arcs_roundup_loop_started hour=%s tz=%s", self.hour, self.tz_name)
 
     async def _start_write(self) -> None:
-        wrote = False
         try:
-            newest = await self._newest_day()
-            if self._table_missing:
-                return
-            today = datetime.now(timezone.utc).astimezone(ZoneInfo(self.tz_name)).date().isoformat()
-            if newest != today:
-                wrote = True
-                await self.write_today()
+            await self._tick_at(_now())
         except asyncio.CancelledError:
             raise
         except Exception:
-            if not wrote:
-                logger.exception("arcs_roundup_failed")
+            # write_today already logged arcs_roundup_failed
             raise
 
     async def stop(self) -> None:
@@ -104,16 +159,28 @@ class ArcsRoundupLoop:
                 logger.exception("arcs_roundup_failed")
 
     async def _tick(self) -> None:
-        now = datetime.now(timezone.utc)
-        newest = await self._newest_day()
+        await self._tick_at(_now())
+
+    async def _tick_at(self, now: datetime) -> None:
+        row = await self._newest_row()
         if self._table_missing:
             return
-        if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name):
-            try:
-                await self.write_today(now=now)
-            except Exception:
-                # write_today already logged arcs_roundup_failed
-                return
+        newest = _day_str(row["day_id"]) if row else None
+        if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name) or should_retry(
+            now=now, row=row, tz_name=self.tz_name
+        ):
+            await self.write_today(now=now)
+
+    async def _newest_row(self) -> Optional[dict[str, Any]]:
+        day = await self._newest_day()
+        if day is None:
+            return None
+        pool = self.pool_provider()
+        if pool is None:
+            raise RuntimeError("memory_pg_pool is not ready")
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(NEWEST_SQL)
+        return dict(row) if row else None
 
     async def _newest_day(self) -> Optional[str]:
         """Newest stored day. A missing table sets _table_missing and logs one line, not a traceback per tick.

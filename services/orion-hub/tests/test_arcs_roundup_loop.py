@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -201,10 +202,10 @@ def test_start_does_not_await_write_today(monkeypatch):
 
 def test_start_writes_when_today_is_missing_even_if_yesterday_exists(monkeypatch):
     pool = FakePool()
-    today = _denver_today()
-    yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
-    pool.rows[yesterday] = {"day_id": yesterday, "payload": {"day": yesterday},
-                            "written_at": "x", "sources": {}}
+    after_six = datetime(2026, 12, 25, 18, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(loop_mod, "_now", lambda: after_six)
+    pool.rows["2026-12-24"] = {"day_id": "2026-12-24", "payload": {"day": "2026-12-24"},
+                               "written_at": "x", "sources": {}}
     monkeypatch.setattr(loop_mod, "gather", _fake_gather_ok())
     loop = _loop(pool)
 
@@ -215,8 +216,64 @@ def test_start_writes_when_today_is_missing_even_if_yesterday_exists(monkeypatch
         await loop.stop()
 
     asyncio.run(run())
-    assert today in pool.rows
-    assert yesterday in pool.rows
+    assert "2026-12-25" in pool.rows
+    assert "2026-12-24" in pool.rows
+
+
+def test_start_before_six_does_not_pin_the_day_when_yesterday_exists(monkeypatch):
+    pool = FakePool()
+    before_six = datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc)  # 03:00 Denver
+    monkeypatch.setattr(loop_mod, "_now", lambda: before_six)
+    pool.rows["2026-12-24"] = {"day_id": "2026-12-24", "payload": {"day": "2026-12-24"},
+                               "written_at": "x", "sources": {}}
+    gathered = {"n": 0}
+
+    async def counting_gather(**_k):
+        gathered["n"] += 1
+        return await _fake_gather_ok()()
+
+    monkeypatch.setattr(loop_mod, "gather", counting_gather)
+    loop = _loop(pool)
+
+    async def run():
+        await loop.start()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        await asyncio.wait_for(start_write, timeout=1)
+        await loop.stop()
+
+    asyncio.run(run())
+    assert gathered["n"] == 0
+    assert "2026-12-25" not in pool.rows
+    assert "2026-12-24" in pool.rows
+
+
+def test_unread_today_is_retried_after_an_hour_not_every_tick(monkeypatch):
+    pool = FakePool()
+    written = datetime(2026, 12, 25, 13, 0, tzinfo=timezone.utc)
+    pool.rows["2026-12-25"] = {
+        "day_id": "2026-12-25",
+        "written_at": written,
+        "payload": {"day": "2026-12-25", "arcs": [], "no_spec": {"prs": []}},
+        "sources": {"github": {"status": "UNREAD", "reason": "github down"},
+                    "universe": {"status": "ok"}},
+    }
+    gathered = {"n": 0}
+
+    async def counting_gather(**_k):
+        gathered["n"] += 1
+        return await _fake_gather_ok()()
+
+    monkeypatch.setattr(loop_mod, "gather", counting_gather)
+    loop = _loop(pool)
+
+    asyncio.run(loop._tick_at(datetime(2026, 12, 25, 13, 30, tzinfo=timezone.utc)))
+    assert gathered["n"] == 0
+    asyncio.run(loop._tick_at(datetime(2026, 12, 25, 14, 0, tzinfo=timezone.utc)))
+    assert gathered["n"] == 1
+    sources = pool.rows["2026-12-25"]["sources"]
+    if isinstance(sources, str):
+        sources = json.loads(sources)
+    assert sources["github"]["status"] == "ok"
 
 
 def test_start_skips_write_when_today_already_exists(monkeypatch):

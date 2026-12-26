@@ -136,6 +136,16 @@ test("an unknown live state is not printed as ended", () => {
   assert.doesNotMatch(list.textContent, /session running/);
 });
 
+test("an unread file list is named on that PR only", () => {
+  const doc = { createElement: el };
+  const list = el("div");
+  const b = body();
+  b.payload.no_spec.prs = [{ number: 9, title: "flaky", state: "open", files_unread: true }];
+  arcs.renderPage(doc, list, b);
+  assert.match(list.textContent, /PR #9  flaky  open  file list unread/);
+  assert.doesNotMatch(list.textContent, /PR #2  open sky  open  file list unread/);
+});
+
 test("universe unread never prints a fake zero of sessions", () => {
   const doc = { createElement: el };
   const list = el("div");

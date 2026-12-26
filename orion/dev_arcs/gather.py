@@ -142,7 +142,12 @@ async def list_prs(*, repo: str, token: str, now: datetime | None = None) -> lis
                 if page == _MAX_LIST_PAGES:
                     raise RuntimeError(f"github pulls state={state} list cut")
         for pr in kept:
-            pr["files"], cut = await _pr_files(client, repo, token, pr["number"])
+            try:
+                pr["files"], cut = await _pr_files(client, repo, token, pr["number"])
+            except Exception:  # noqa: BLE001 -- one flaky file list must not unread every PR
+                pr["files"] = []
+                pr["files_unread"] = True
+                continue
             if cut:
                 pr["files_cut"] = True
     return kept

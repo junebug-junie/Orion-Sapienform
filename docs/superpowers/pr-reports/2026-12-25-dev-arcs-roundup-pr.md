@@ -149,6 +149,15 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 - Finding: a session whose live state was `unknown` was stored and printed as `ended`.
   - Fix: grouping keeps `running_unknown`; the page and the card print `unknown`.
   - Evidence: `test_unknown_live_state_is_kept_and_is_not_session_running`, `test_unknown_session_is_not_printed_as_ended`, `arcs.test.js`
+- Finding (Orion, review 2): the branch conflicted with main on Hub's role file.
+  - Fix: merged origin/main and rendered `scripts/sql/2026-12-11_create_role_orion_hub.sql` from the registry. Main's new table was `orion_need_reach`. The undo comment keeps that table and `orion_dev_arc_roundup`.
+  - Evidence: `tests/test_d1_swing4_role_sql.py`
+- Finding (Orion, review 2): one flaky PR file read (GitHub 202 or 403) marked every PR UNREAD, and an UNREAD day waited until the next 06:00.
+  - Fix: that PR is marked `file list unread`; the other PRs stay. An incomplete today page is retried after an hour.
+  - Evidence: `test_one_pr_file_read_failure_does_not_unread_the_rest`, `test_an_arc_whose_session_links_an_unread_pr_does_not_deny_that_pr`, `test_unread_today_is_retried_after_an_hour_not_every_tick`
+- Finding (Orion, review 2): a Hub start before 06:00 wrote today's page and then skipped the 06:00 write.
+  - Fix: start uses the same hour rule as the tick. Before 06:00 it writes only when the table has no row at all.
+  - Evidence: `test_start_before_six_does_not_pin_the_day_when_yesterday_exists`
 
 ## Restart required
 
@@ -157,8 +166,8 @@ UNVERIFIED: Hub was not rebuilt, the table was not created on the live database,
 # the pull applies the additive table and Hub's rights on it, then rebuilds five services:
 #   orion-hub, orion-durable-runs, orion-explorer, orion-harness-governor, orion-prediction
 #   (the last four copy shared files this changes: orion/dig, orion/dev_arcs or the table registry)
-# Hub is down about a minute. orion-durable-runs was down about 17 minutes at an earlier restart, so plan for that.
-ORION_DEPLOY_ASK="rebuild orion-hub, orion-durable-runs (about 17 min down), orion-explorer, orion-harness-governor and orion-prediction for the daily work-in-play page" scripts/rebuild_services_from_git_diff.sh
+# Hub is down about a minute. Recent orion-durable-runs rebuilds in the deploy log took 15-44 seconds.
+ORION_DEPLOY_ASK="rebuild orion-hub, orion-durable-runs, orion-explorer, orion-harness-governor and orion-prediction for the daily work-in-play page" scripts/rebuild_services_from_git_diff.sh
 # after the table is live, apply Orion's read grant (standing yes for a merged read grant):
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_orion_dev_arc_roundup.sql
 ```
@@ -170,8 +179,8 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion
 - Mitigation: the pull applies the additive migration; the grant is applied after merge; then Hub is rebuilt with Juniper's yes.
 
 - Severity: low
-- Concern: one GitHub read per PR (about 225 a day now), and any one that fails, for example on a timeout, still marks all PRs UNREAD until the next day's write.
-- Mitigation: the page says UNREAD, never zero. A Hub restart does not write again when today's row exists.
+- Concern: if the GitHub PR list itself fails, today's page is UNREAD until the hourly retry.
+- Mitigation: the page says UNREAD, never zero. One PR file-list failure no longer blinds the rest.
 
 ## PR link
 

@@ -89,6 +89,26 @@ on:
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
+      - "orion/wants/**"
+      - "orion/dig/wants.py"
+      - "orion/schemas/orion_want.py"
+      - "orion/prime/wants.py"
+      - "orion/prime/thought.py"
+      - "orion/prime/state.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/own_choice.py"
+      - "orion/grammar/acts.py"
+      - "orion/grammar/act_ledger.py"
+      - "services/orion-sql-writer/app/models/orion_want.py"
+      - "services/orion-sql-writer/app/models/want_ledger.py"
+      - "services/orion-sql-writer/app/models/grammar_trace.py"
+      - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
+      - "services/orion-sql-db/manual_migration_episode_memory*.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_act_downstream_use_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
       - "scripts/replay_working_context.py"
@@ -370,6 +390,26 @@ on:
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
+      # the life of a want (tests/test_want_life_postgres.py, tests/test_want_whole_life_postgres.py): every lane's own code
+      - "orion/wants/**"
+      - "orion/dig/wants.py"
+      - "orion/schemas/orion_want.py"
+      - "orion/prime/wants.py"
+      - "orion/prime/thought.py"
+      - "orion/prime/state.py"
+      - "orion/prime/intention.py"
+      - "orion/prime/intention_sources/own_choice.py"
+      - "orion/grammar/acts.py"
+      - "orion/grammar/act_ledger.py"
+      - "services/orion-sql-writer/app/models/orion_want.py"
+      - "services/orion-sql-writer/app/models/want_ledger.py"
+      - "services/orion-sql-writer/app/models/grammar_trace.py"
+      - "services/orion-sql-db/manual_migration_orion_want*.sql"
+      - "services/orion-sql-db/manual_migration_want_ledger_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v*.sql"
+      - "services/orion-sql-db/manual_migration_episode_memory*.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_act_downstream_use_v1.sql"
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/sql/2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql"   # its actor list is pinned in tests/test_ref_reads.py
       - "scripts/replay_working_context.py"

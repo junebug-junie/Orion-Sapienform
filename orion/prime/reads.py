@@ -55,6 +55,7 @@ SERVICE_SWITCHES = (
     ("durable-runs: Prime's signals are charged", "physiology_prime_regulation", "ORION_PHYSIOLOGY_PRIME_REGULATION"),
     ("durable-runs: care in the event list", "physiology_personality_values", "PHYSIOLOGY_PERSONALITY_VALUES"),
     ("durable-runs: reads bid", "physiology_bid_reading", "ORION_PHYSIOLOGY_BID_READING"),
+    ("durable-runs: offers of wants Orion holds", "want_offers_enabled", "ORION_WANT_OFFERS_ENABLED"),
 )
 
 

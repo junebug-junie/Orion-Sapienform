@@ -1543,6 +1543,7 @@ thing joined to another by an exact stored id. Kinds: `cites`, `caused`, `about`
 | `curiosity` | `per_prior`, focus refs | run -> about -> belief or ref |
 | `cites` | Prime's `experience_use` rows | Prime's thought -> cites -> experience |
 | `held` | reverie questions, wants, dreams | question -> caused -> run; want and dream -> cites |
+| `want` | `orion_want_event` | a want's later events -> about -> its one node (its first event); a held want -> about -> each thing it is about |
 | `sight` | `vision_office_session`, closed visits only | room sighting -> about -> the visit it was seen in; visit -> cites -> who came and went |
 
 `sight` links no furniture and no names. Nearly every room sighting names the same door, chair, desk and table. A sighting
@@ -2000,6 +2001,36 @@ Attention as the want competition (docs/superpowers/specs/2026-11-04-attention-a
   its `retro_sitting` row in counts only: "a game sitting: Juniper played <title> for N min, ended <time>".
 - **Replay.** `evals/event_wants_replay.py [--live --days 14]`: salience per source, the event rank vs
   the old rank, and how often Prime's frame would have had a funded event.
+
+### The life of a want: touches and offers (2026-12-24)
+
+Design: docs/superpowers/specs/2026-12-24-life-of-a-want-design.md. Loop: `app/want_life.py`, every 5 minutes; rules:
+`orion/wants/offers.py`; the story and which wants are held: `orion/wants/story.py`. Code never holds a want: Orion does, with
+`dig want hold`.
+
+1. **A touch** is one stored record that points at an anchor of a held want by an exact id, and began after the want was held. It is
+   one `orion_want_touch` row. Read: conversations and dreams with a memory of the anchor (one per episode, by when it was lived;
+   never the one the want was said in), diary rows by `subject_ref` (a status repeated unchanged is one), camera visits where somebody
+   unknown stayed, for `person:unknown` (kind `camera`; the extra head must be in three windows in a row of `vision_scene_inventory`;
+   sessions starting within an hour are one visit), a link Orion drew by hand (kind `link`, from a mark that names a want and a record), cites of the want, and closed acts whose
+   `goal_ref` is `want:<id>`. Kinds Prime is not shown (`SHADOW_NOW_EXCLUDED_KINDS`, `HELD_FROM_READERS`) are left out.
+2. **An offer** goes to the market as `want.touched` when something new touched the want, or its plan came due: the next touch, Juniper's
+   next stored chat turn after the plan's own turn, or a time. At most one per want in 24 hours. While a want has a plan, it waits for
+   that plan. A deferred bid is made again on the next pass; an `orion_want_offer` row means it was funded.
+   If the decision was then lost before `want_ledger`, the same offer is bid again with its first window (`since_boot.bid_again`).
+3. **What Orion made never starts an offer:** any cite, an act for the want, a dream, a link, a diary row of their own making
+   (`OUTSIDE_KINDS` in `orion/wants/offers.py` names the rest). Prime answers each offer with such things, so they would bring the
+   same want back every day. They are touches, in the story, and read with the next offer.
+4. **Prime's list** shows each open offer as one line after the ordinary events and the attention winner. The line goes once Orion
+   answers on the want itself (tries, still open, rests, drops, met, holds again, or plans).
+
+`GET /wants/{want_id}/story`: the want's rows in time order (404 for no such want). `unread` names a table that could not be read.
+
+Is it dead, or is it quiet? `GET /health` -> `want_life`. `state=waiting_for_tables`: the migration
+(`manual_migration_orion_want_life_v1.sql`) or its grants are missing. `last.held=0`: Orion holds none. `last.nothing_can_touch`: held
+wants with nothing to match, whose silence means nothing. `errors` counts by type; logs and health never hold a want's words.
+`marked_by_kind`: of the touches Orion marked, how many were about the want, for each kind apart. `camera_visits`: judged since boot.
+Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; touches are still kept, and a plan waits until it is on.
 
 ### Attention winners offered to Prime (2026-12-16, a coin-flip test)
 

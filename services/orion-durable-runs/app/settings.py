@@ -481,6 +481,9 @@ class Settings(BaseSettings):
     # the market and the database pool. Kill: false + restart. A new test id, in config/attention_win_test.json, starts a new test.
     attention_win_offers_enabled: bool = Field(True, alias="ATTENTION_WIN_OFFERS_ENABLED")
     attention_win_offers_tick_sec: float = Field(60.0, ge=10.0, le=600.0, alias="ATTENTION_WIN_OFFERS_TICK_SEC")
+    # Offer Prime a want Orion holds when something new touches it or its plan comes due (app/want_life.py; design
+    # 2026-12-24-life-of-a-want). Needs the market. false + restart: no offers; touches and Orion's own words are still kept.
+    want_offers_enabled: bool = Field(True, alias="ORION_WANT_OFFERS_ENABLED")
     # The cooling world act (2026-11-05, ladder retirement PR 5; app/cooling_act.py). Every tick: when the
     # cabinet is warm and orion.autonomy.self_shed eligibility passes, post an event want (family
     # self_regulate.shed) and OBEY the market: funded -> the 0.5 treated/control draw, the precommitted

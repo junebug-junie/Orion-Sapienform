@@ -34,6 +34,7 @@ from orion.embodiment.roam.experience import roam_label, roam_summary
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.introspect import PICTURE_ORIGINS
+from orion.schemas.orion_want import UNKNOWN_PERSON_REF
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -1281,7 +1282,8 @@ def office_session(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     Subject: the stream (the company arc's own subject). Label: the row's label.
 
     Payload: ``who`` (the who text), ``activities`` (the label after "in <place>: "), ``place``,
-    ``unknown_people``, ``ask_id`` -- what the reducer needs to relabel the arc, nothing else."""
+    ``unknown_people``, ``ask_id`` -- what the reducer needs to relabel the arc, nothing else.
+    related_refs: ``person:unknown`` when someone Orion does not know was there, so a want can be about people Orion has not met."""
     stream = row.get("stream_id")
     label = clip(row.get("label"))
     if stream not in ROOM_STREAMS or row.get("status") != "closed" or not label or row.get("closed_at") is None:
@@ -1296,7 +1298,7 @@ def office_session(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     return _event(
         kind="office_session", table="vision_office_session", ref=row.get("session_id"),
         at=row.get("started_at"), ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(stream),
-        label=label,
+        related_refs=[UNKNOWN_PERSON_REF] if unknown > 0 else [], label=label,
         payload={"who": clip(row.get("who_text")), "activities": activities, "place": place,
                  "unknown_people": unknown, "ask_id": row.get("ask_id"),
                  **_available_payload(row.get("closed_at"))},
@@ -2710,12 +2712,15 @@ def clip_at_word_end(text: Any, limit: int) -> str:
     return cut + "…"
 
 
-WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting"}
+# One set of words for the row's label and for the now (orion/temporal_self/now.py). An act that is not here makes no experience.
+WANT_ACTION_WORDS = {"spoke": "I want", "changed": "I changed a want to", "dropped": "I let go of wanting", "held": "I am holding a want",
+                     "rested": "I put a want back", "waiting": "I made a plan for a want", "met": "A want of mine came true",
+                     "trying": "I am trying for a want", "still_open": "I tried, and this want is still open"}
 
 
 def orion_want(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One act on one of Orion's wants (issue #4693): an ``orion_want_event`` row Orion wrote with
-    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (spoke | changed | dropped). Label:
+    ``dig want``. Time: ``at``, when the command ran. Verdict: the act (WANT_ACTION_WORDS). Label:
     Orion's own words after a code-written prefix, never extracted from chat. related_refs: the want and the turn
     it was said in (correlation:<turn>, which is chat_history_log.correlation_id for a chat turn). No magnitude:
     salience NULL."""

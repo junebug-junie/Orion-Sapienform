@@ -23,7 +23,7 @@ REST_VALUE = 0.0
 KIND = "feeling_transition"
 
 
-def understanding_arm(trigger_ref: str) -> str:
+def feeling_transition_arm(trigger_ref: str) -> str:
     """``shown`` or ``held_back``, half each, from the trigger every Understanding run already stores."""
     digest = hashlib.sha256(f"feeling-transition-to-understanding|{trigger_ref}".encode()).digest()
     return "held_back" if digest[0] % 2 else "shown"

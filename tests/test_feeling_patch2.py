@@ -72,9 +72,9 @@ def test_understanding_may_cite_a_feeling_transition_with_its_fields():
 
 
 def test_understanding_holdback_is_half_by_trigger():
-    from orion.feeling.attention import understanding_arm
+    from orion.feeling.attention import feeling_transition_arm
 
-    shown = sum(understanding_arm(f"chat_turn:{i}") == "shown" for i in range(40))
+    shown = sum(feeling_transition_arm(f"chat_turn:{i}") == "shown" for i in range(40))
     held = 40 - shown
     assert shown > 0 and held > 0
 

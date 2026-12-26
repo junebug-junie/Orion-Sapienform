@@ -277,8 +277,8 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         arcs = [r[4:] for r in held if r.startswith("arc:")]
         subjects = {r["arc_id"]: r["subject_ref"] for r in await _all(conn, ARC_SUBJECTS_SQL, {"ids": arcs})} if arcs else {}
         kinds = set(ALLOWED_KINDS)
-        from orion.feeling.attention import KIND as FEELING_TRANSITION_KIND, understanding_arm
-        show_feeling = bool(feeling_transitions) and understanding_arm(brief.trigger_ref) == "shown"
+        from orion.feeling.attention import KIND as FEELING_TRANSITION_KIND, feeling_transition_arm
+        show_feeling = bool(feeling_transitions) and feeling_transition_arm(brief.trigger_ref) == "shown"
         if not show_feeling:
             kinds.discard(FEELING_TRANSITION_KIND)
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(kinds)})

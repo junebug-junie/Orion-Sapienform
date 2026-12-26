@@ -195,6 +195,13 @@ OPEN_EXPERIMENTS: tuple[OpenExperiment, ...] = (
         "Off by default (AROUSAL_SPELL_UNDERSTANDING_ENABLED). A run that was shown a long arousal spell reads so in its own prompt, "
         "and a claim that cites the spell keeps the words. The comparison counts what such runs claim. It does not take Orion as blind.",
     ),
+    OpenExperiment(
+        "feeling_transition_understanding",
+        ("orion/feeling/attention.py:feeling_transition_arm",),
+        "a public hash of understanding_version.trigger_ref",
+        "On by default (FEELING_UNDERSTANDING_ENABLED). Half of the Understanding runs may cite a feeling_transition. "
+        "Orion can read the trigger, so they can work out the half. The comparison does not take Orion as blind.",
+    ),
 )
 
 #: Random, and not an experiment on Orion. Reason -> the draws ("path:function") it covers.
@@ -288,6 +295,7 @@ DRAW_USERS: dict[str, tuple[str, ...]] = {
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.preview",
                    "services/orion-prediction/app/town_hold.py:TownHoldRunner.start"),
     "understanding_arm": ("services/orion-durable-runs/app/understanding_store.py:feeling_part",),
+    "feeling_transition_arm": ("services/orion-durable-runs/app/understanding_store.py:gather_run",),
     "stable_draw": ("orion/autonomy/shed_act.py:arm_for", "orion/autonomy/shed_act.py:stable_draw"),
 }
 

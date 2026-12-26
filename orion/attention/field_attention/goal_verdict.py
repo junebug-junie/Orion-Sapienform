@@ -79,13 +79,13 @@ STALE_HOLD_MAX = DISCOUNT_HALF_LIFE
 # code's rule, so its flip counter is never mixed.
 GOAL_VERDICT_RULE = "v1"
 
-# SHADOW (moved here from orion/substrate/attention/goal_context.py so the grader can record it on each verdict).
-# The goal producer stamps a target's failure_discount and the sql-writer stores the would-be discount on every
-# goal-episode verdict, but attention does not use it yet. Flip to False only through a reviewed PR that quotes one
-# live run of services/orion-sql-writer/evals/goal_episode_verdict_replay.py showing every flip condition PASS. A code
-# constant, not an env key, so shadow and live can never be mixed by a stale .env. While on, each verdict says
-# "shadow" on the trail (orion/temporal_self/sources.py goal_episode), so "failed" never reads as acted on.
-GOAL_FAILURE_DISCOUNT_SHADOW = True
+# LIVE (moved here from orion/substrate/attention/goal_context.py so the grader can record it on each verdict).
+# The goal producer stamps a target's failure_discount, the sql-writer stores it on every goal-episode verdict, and
+# attention uses it: GoalContext.priority = priority * (1 - failure_discount). Set True only through a reviewed PR
+# to roll back. A code constant, not an env key, so shadow and live can never be mixed by a stale .env. While True,
+# each verdict says "shadow" on the trail (orion/temporal_self/sources.py goal_episode), so "failed" never reads as
+# acted on. New verdicts after this flip record discount_shadow false. Old rows stay as written.
+GOAL_FAILURE_DISCOUNT_SHADOW = False
 
 
 @dataclass(frozen=True)

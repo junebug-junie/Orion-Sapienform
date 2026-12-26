@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import get_args
 from zoneinfo import ZoneInfo
@@ -1034,6 +1035,25 @@ def test_analysis_scripts_validate_days_and_sort_unsorted_replay_inputs():
     assert res["status_counts"] == {"known": 2, "partial": 0, "mixed": 0, "unknown": 0}
     assert res["valence"]["min"] == 0.0
     assert res["activation"]["min"] == 0.0
+
+
+def test_the_replay_names_the_kind_that_was_blocked():
+    """Orion's review of PR #5976: the live rollup counts blocked ticks and names no kind."""
+    full = FeelingNewsState(day=T0.astimezone(TZ).date(), events_today=MAX_EVENTS_PER_DAY)
+    onset, tx = feeling_news(full, _step_frame(T0, horizon_prev=0.1, horizon_now=0.65), TZ)
+    assert tx is None and replay_feeling._newly_blocked(full, onset) == ["cap:onset"]
+
+    calm = _step_frame(T0, horizon_prev=0.0, horizon_now=0.0)
+    ending = replace(full, in_episode=True, calm_since=T0 - timedelta(minutes=30))
+    ended, tx = feeling_news(ending, calm, TZ)
+    assert tx is None and not ended.in_episode and replay_feeling._newly_blocked(ending, ended) == ["cap:recovered"]
+
+    first = _step_frame(T0, horizon_prev=0.1, horizon_now=0.65)
+    recent = FeelingNewsState(day=full.day, events_today=1, last_event_at=T0 - timedelta(minutes=5))
+    waiting, tx = feeling_news(recent, first, TZ)
+    assert tx is None and replay_feeling._newly_blocked(recent, waiting) == ["gap:onset"]
+    again, _ = feeling_news(waiting, _step_frame(T0 + timedelta(minutes=2), horizon_prev=0.1, horizon_now=0.65), TZ)
+    assert replay_feeling._newly_blocked(waiting, again) == []  # still the same one
 
 
 def test_feeling_news_config_and_checkpoint_serialization_round_trip():

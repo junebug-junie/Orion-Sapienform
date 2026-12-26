@@ -316,7 +316,7 @@ def test_gate_passes_when_all_clear(capsys):
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == (
         "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0 known_open=0 "
-        "arms_known=arousal_spell_understanding,cooling_act,personality_holdback,prime_holdback")
+        "arms_known=arousal_spell_understanding,cooling_act,feeling_transition_understanding,personality_holdback,prime_holdback")
 
 
 def test_a_function_that_reads_with_its_owners_rights_fails_the_gate(capsys):
@@ -372,6 +372,30 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_a_lost_column_fails_the_gate_though_its_table_still_reads(capsys):
+    """Orion's review of PR #5977, round 3. The SQL itself runs in tests/test_play_ledger_pg.py."""
+    g, rel = _gate(), _all_granted()
+    fake, run = _fake([], readable=sorted(rel))
+    asked = []
+
+    def read(q):
+        if "#named_columns" not in q:
+            return fake(q)
+        asked.append(q)
+        return ["public.prediction_action_bet.shadow"]
+
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert capsys.readouterr().out.startswith(
+        "failed reason=grant_column_missing problems=1 kinds=grant_column_missing first=orion_readonly cannot read "
+        "public.prediction_action_bet.shadow (2026-12-25_grant_orion_readonly_prediction_action_bet.sql)")
+    assert "('public.prediction_action_bet', 'shadow')" in asked[0] and "('public.chat_turn_path', " in asked[0]
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+    assert "apply: python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_prediction_action_bet.sql" in capsys.readouterr().out
+    # The whole table closed: one finding for the table, not one for each column.
+    fake, run = _fake([], readable=sorted(rel - {"public.prediction_action_bet"}))
+    assert [k for k, _ in g.problems(read, run, named=rel)] == ["grant_missing"]
 
 
 def test_the_two_hourly_line_names_a_changed_reading_view_even_when_it_is_not_first(capsys):
@@ -586,7 +610,7 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0 known_open=0 " \
-        "arms_known=arousal_spell_understanding,cooling_act,personality_holdback,prime_holdback"
+        "arms_known=arousal_spell_understanding,cooling_act,feeling_transition_understanding,personality_holdback,prime_holdback"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():

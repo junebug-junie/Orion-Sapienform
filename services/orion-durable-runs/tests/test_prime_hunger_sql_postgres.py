@@ -88,6 +88,10 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
             # ... and Prime's own thought act as a surprisal (never picked, counted as own thought).
             await add_event(conn, "action_outcome:thought", "action_outcome", 4.6,
                             {"dispatch_kind": "act:infer", "target_id": "prime", "surprise_kind": "surprisal"})
+            # A choice in a pursuit, as surprising as they come: Orion's own work is not a need (counted as own pursuit).
+            await add_event(conn, "action_outcome:pursuit", "action_outcome", 5.5,
+                            {"dispatch_kind": "act:infer", "target_id": "orion.pursuit", "signal_id": "artifact_produced",
+                             "surprise_kind": "surprisal"})
             # An output_used act's use at the floor (Patch 1b): held out until Patch 3, counted as output_used.
             await add_event(conn, "action_outcome:used", "action_outcome", 4.6,
                             {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used",
@@ -110,7 +114,7 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
         assert [r["event_id"] for r in rows] == ["action_outcome:hit", "prediction_surprise:1"]
         # not_surprisal: the KL row with no key (the coalesce case) and the explicit 'kl' row; own_thought: one;
         # output_used: the held act use and the act row that names no signal.
-        assert skipped == {"not_surprisal": 2, "own_thought": 1, "output_used": 2, "sentinel": 0}
+        assert skipped == {"not_surprisal": 2, "own_thought": 1, "own_pursuit": 1, "output_used": 2, "sentinel": 0}
         assert msgs == [] and last is None
 
     with_db(run)
@@ -233,7 +237,7 @@ def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
         assert [r["event_id"] for r in rows] == [miss.event_id]
         assert rows[0]["surprise_nats"] == pytest.approx(math.log(20))
         assert rows[0]["source_kind"] == "finding_bet"
-        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "own_pursuit": 0, "output_used": 0, "sentinel": 0}
 
     with_db(run)
 
@@ -266,7 +270,7 @@ def test_one_miss_about_an_act_feeds_hunger_one_surprise_and_a_miss_about_nothin
             lo=AS_OF - timedelta(hours=24), as_of=AS_OF, own_kinds=["prime_thought"], bar=BAR,
             outcome_kinds=OUTCOME_SURPRISAL_KINDS, juniper_lo=AS_OF - timedelta(days=30))
         assert [r["event_id"] for r in rows] == ["action_outcome:a1", "expectation_result:exp_o1"]
-        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "own_pursuit": 0, "output_used": 0, "sentinel": 0}
 
     with_db(run)
 

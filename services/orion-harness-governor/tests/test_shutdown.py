@@ -118,6 +118,7 @@ async def test_every_cut_turn_gets_one_failed_reply_even_one_still_queued(runnin
         "resumes": None,
         "plan_session_id": None,
         "drives": None,
+        "carry_chars": None,
     }
     assert second[0]["session_continuation"] is None
 

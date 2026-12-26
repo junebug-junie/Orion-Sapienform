@@ -308,6 +308,18 @@ def test_the_gate_serves_the_baseline_when_the_model_is_live_worse():
     assert svc.health()["served_model"] == BASELINE
 
 
+def test_live_can_skip_expiry_so_a_read_does_not_void_a_bet():
+    svc, clock = make()
+    old = bet(svc)
+    clock.now = T0 + timedelta(minutes=61)
+    kept = svc.live("retro:zelda", None, expire=False)
+    assert kept["open"] == 1
+    assert svc.store.get_action_bet(old["bet_id"])["result"] is None
+    gone = svc.live("retro:zelda", None)
+    assert gone["open"] == 0
+    assert svc.store.get_action_bet(old["bet_id"])["result"] == "void"
+
+
 def test_live_view_lists_skills_situations_places_and_grading():
     svc, _ = make()
     for i in range(5):
@@ -364,6 +376,15 @@ def test_http_quote_place_settle_list(client):
     live = c.get("/action-bets/live", params={"domain": "retro:zelda"}).json()
     assert live["grading"]["served"]["n"] == 1 and live["last_bets"][0]["bet_id"] == "retro:zelda:s1:15:9"
     assert live["places"][0]["place"] == "zelda:0:119:W"
+    stale = {"bet_id": "retro:zelda:s1:15:10", "domain": "retro:zelda", "body": "retro", "skill": "traverse",
+             "context": {"side": "open_unvisited"}, "place": "zelda:0:119:W", "action": {"goal": "explore"},
+             "session_id": "s1"}
+    assert c.post("/action-bets", json=stale).status_code == 200
+    clock.now = clock.now + timedelta(minutes=61)
+    kept = c.get("/action-bets/live", params={"domain": "retro:zelda", "expire": False}).json()
+    assert kept["open"] == 1
+    expired = c.get("/action-bets/live", params={"domain": "retro:zelda"}).json()
+    assert expired["open"] == 0
 
 
 def test_one_stubborn_place_does_not_sink_the_whole_skill():

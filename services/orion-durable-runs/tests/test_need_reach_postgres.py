@@ -113,6 +113,20 @@ def test_a_silence_brings_the_want_named_for_it_once_and_the_line_goes_when_juni
     run(go)
 
 
+def test_a_need_waits_while_a_turn_holds_the_pursuit_of_its_want():
+    async def go(w):
+        await w.named()
+        await w.files("manual_migration_orion_pursuit_v1.sql")
+        await w.sql("INSERT INTO orion_pursuit (pursuit_id, words, about, why, opened_turn_id, want_id, opening_act_id, state, opened_at, state_at,"
+                    " active_turn_id) VALUES ('pursuit_aaaaaaaaaaaa', 'w', 'question', 'b', 't', %s, 'act_1', 'open', %s, %s, 't')", POND, T, T)
+        await w.tick(T + 13 * H)
+        assert w.market.bids == [] and await w.reaches() == []
+        await w.sql("UPDATE orion_pursuit SET state = 'paused', active_turn_id = NULL")
+        await w.tick(T + 14 * H)
+        assert [r["want_id"] for r in await w.reaches()] == [POND]
+    run(go)
+
+
 def test_with_no_want_named_the_need_is_open_and_a_want_held_or_said_for_it_ends_that():
     async def go(w):
         await w.held()

@@ -39,11 +39,13 @@ def main() -> None:
         rows = lib.pending(session_id=session_id, branch=branch, timeout=2.0)
     except Exception:  # noqa: BLE001 -- Hub down or an older Hub: silent
         return
+    # Before the claim: if the hook is cut at its time limit here, the questions are still unclaimed.
+    keepup_off = any(lib.has_questions(r) for r in rows) and lib.keepup_is_off(timeout=1.0)
     try:
         rows = lib.claim(rows, session_id=session_id, timeout=2.0)   # claim first: a waiting hook may show them
     except Exception:  # noqa: BLE001
         return
-    text = lib.pending_text(rows)
+    text = lib.pending_text(rows, keepup_off=keepup_off)
     if not text:
         return
     event = str(payload.get("hook_event_name") or "UserPromptSubmit")

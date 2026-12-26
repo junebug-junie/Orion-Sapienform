@@ -249,18 +249,21 @@ def test_severity_comes_only_from_the_rows_own_verdict(verdict, severity):
     assert isv.verdict_is_classified(verdict)
 
 
-def test_a_goal_failure_is_neutral_in_shadow_and_amber_once_its_discount_is_live():
-    # Orion r4 on #4106, Q3: the colour reads the row's discount_shadow, so the flip paints "failed" without a new PR.
-    assert isv.severity_of("failed", {"discount_shadow": True}) is None
+def test_a_goal_failure_is_amber_only_when_it_set_a_live_cut():
+    # Orion r4 on #4106, Q3 and r2 on PR #5980, Q3: the colour reads the row's flag and its stored discount.
+    cut = {"discount_shadow": False, "failure_discount_after": 0.35}
+    assert isv.severity_of("failed", {"discount_shadow": False, "failure_discount_after": 0.0}) is None
+    assert isv.severity_of("failed", {"discount_shadow": False}) is None
+    assert isv.severity_of("failed", {**cut, "discount_shadow": True}) is None
     assert isv.severity_of("failed", {}) is None and isv.severity_of("failed") is None
-    assert isv.severity_of("failed", {"discount_shadow": False}) == "amber"
-    assert isv.rule_of("failed", {"discount_shadow": False}) == ("amber", "failed (discount live)")
-    assert isv.severity_of("completed", {"discount_shadow": False}) is None
+    assert isv.severity_of("failed", cut) == "amber"
+    assert isv.rule_of("failed", cut) == ("amber", "failed (discount live)")
+    assert isv.severity_of("completed", cut) is None
     row = {"event_id": "goal_episode:e1", "occurred_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
            "source_kind": "goal_episode", "label": "I wanted world:chat: failed", "verdict": "failed",
-           "payload_json": {"discount_shadow": False}}
+           "payload_json": cut}
     assert isr.shape_event(row, ORGAN_OF)["severity"] == "amber"
-    assert isr.shape_event(dict(row, payload_json={"discount_shadow": True}), ORGAN_OF)["severity"] is None
+    assert isr.shape_event(dict(row, payload_json={**cut, "discount_shadow": True}), ORGAN_OF)["severity"] is None
 
 
 def test_an_unknown_verdict_is_neutral_and_reported_not_guessed():

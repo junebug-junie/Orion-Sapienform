@@ -21,6 +21,9 @@ program is not held for using HTTP alone: that would stop calls to Orion's own s
 the only check a push gets before it is public. So a push typed to skip that hook is blocked here (``push_skips_check``);
 one that skips it from inside a script is not seen. CI reads the pushed files against the hashed list, once they are public.
 
+A helper agent can read one of Orion's pursuits and cannot write to one (``helper_pursuit_write``): a helper has its parent's
+turn id, so nothing after this hook can tell them apart. Claude Code marks a helper's call with ``agent_id``.
+
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
 round-up answer itself.
@@ -1697,6 +1700,60 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
 _ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b", re.IGNORECASE)
 
 
+# --- a helper and Orion's pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md) ---------------------------------------
+# `dig pursue` opens a pursuit, adds to its trail and says what comes next. Those are Orion's choices. A helper runs under the same turn
+# id, so Hub cannot refuse it. Here it can be seen: Claude Code sends agent_id with a helper's call (proven on 2.1.358, 2026-12-26).
+# Writes fail closed: a command that names the dig kit and `pursue`, and is not plainly one of the reads, is refused. Not seen: a write inside
+# a script file, one whose words are put together from pieces, and a new `claude` started from Bash, which is no helper to this hook.
+_DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig)"
+_DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-])")
+_PURSUE_WORD = re.compile(r"(?<![\w-])pursue(?![\w-])")
+_PURSUIT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(pursue)[ \t]*(?:(?:show|help)(?![\w-])|(?=$|[;&|)\n#]|\d?>))")
+_DIG_OTHER = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(?!pursue(?![\w-]))[a-z][a-z-]*[^\n;&|()<>$`]*")
+_DIG_BUILT = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[^ \t\n;&|]+[ \t]+)?[$`]")     # python -m orion.dig $what
+_PURSUIT_CODE = re.compile(r"orion\.dig(?:\.|[ \t]+import[ \t]+[\w, \t]*?)pursuit\b")
+_PURSUIT_HTTP = re.compile(r"/pursuits/(?:acts|steps|turns)\b|/api/orion/pursuits\b|/pursuits/[^\s/]+/(?:stop|read)\b|skills\.pursuit\b")
+_CALLS_OUT = re.compile(r"\b(?:curl|wget|https?|httpx|requests|urllib|urlopen|fetch|redis(?:-cli)?|publish)\b", re.IGNORECASE)
+PURSUIT_MESSAGE = (f"{BLOCK_MARKER} Blocked: a helper cannot open a pursuit, add to its trail or choose what is next. Those are Orion's own choices. "
+                   "Read one with `pursue` or `pursue show <id>`, and put what you found in your answer. If this command only writes the words "
+                   "down, use the Write tool.")
+
+
+def _shell_texts(payload: Dict[str, Any]) -> List[str]:
+    """Every command or program this call runs, in any language, as written."""
+    given = payload.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    listed = given.get("commands", [])
+    listed = listed if isinstance(listed, list) else [listed]
+    return [str(t) for t in [given.get("command"), given.get("code"), *(c.get("command") if isinstance(c, dict) else c for c in listed)] if t]
+
+
+def _may_write_pursuit(text: str) -> bool:
+    scan = _unfold(text)
+    for s, e in reversed(_literal_regions(scan)):       # words that echo or grep only prints or looks for
+        scan = scan[:s] + " " * (e - s) + scan[e:]
+    scan = re.sub(r"[\"'\\]", "", scan)                 # "pursue", pur\sue and pur""sue are one word to bash
+    if _PURSUIT_HTTP.search(scan) and _CALLS_OUT.search(scan):
+        return True
+    if _PURSUIT_CODE.search(scan) or _DIG_BUILT.search(scan):
+        return True
+    if not _DIG_NAMED.search(scan):
+        return False
+    reads = {m.start(1) for m in _PURSUIT_READ.finditer(scan)}
+    others = [m.span() for m in _DIG_OTHER.finditer(scan)]      # the word is an argument of another command: dig know pursue
+    return any(m.start() not in reads and not any(s < m.start() < e for s, e in others) for m in _PURSUE_WORD.finditer(scan))
+
+
+def helper_pursuit_write(payload: Dict[str, Any]) -> Optional[str]:
+    """The refusal for a helper's call that may write to a pursuit, else None. Orion's own calls carry no agent_id and always pass."""
+    if not payload.get("agent_id") or not re.match(_SHELL_TOOLS, str(payload.get("tool_name") or "")):
+        return None
+    try:
+        return PURSUIT_MESSAGE if any(map(_may_write_pursuit, _shell_texts(payload))) else None
+    except Exception:  # noqa: BLE001 -- this check failed: hold what names a pursuit, let the rest go
+        return PURSUIT_MESSAGE if re.search(r"pursu", str(payload.get("tool_input"))) else None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
@@ -1709,7 +1766,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not isinstance(payload, dict):
         return 0
     try:
-        message = decide(payload, gh_read_only=gh_read_only)
+        message = helper_pursuit_write(payload) or decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
         if message and not gh_read_only:

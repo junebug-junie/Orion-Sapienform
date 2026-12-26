@@ -58,6 +58,7 @@ from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
 from scripts.embodiment_panel_routes import roam_panel_cache, router as embodiment_panel_router
 from scripts.body_roam_routes import router as body_roam_router
+from scripts.pursuit_routes import router as pursuit_router
 from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
@@ -2599,6 +2600,7 @@ app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
 app.include_router(body_move_router)
 app.include_router(body_roam_router)
+app.include_router(pursuit_router)
 app.include_router(paint_router)
 app.include_router(physical_body_router)
 app.include_router(personality_router)

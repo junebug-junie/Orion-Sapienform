@@ -83,6 +83,11 @@ def test_the_capability_bridge_family_physical_body_can_only_resolve_to_the_read
     assert move.requires_execute_opt_in is True
 
 
+def test_a_pursuit_is_a_state_change_in_its_own_family():
+    entry = _manifest()["skills.pursuit.v1"]
+    assert (entry.risk_class, entry.read_only, entry.idempotent, entry.family) == ("state_change", False, False, "pursuit")
+
+
 def test_both_registries_agree_on_class_family_and_opt_in_for_every_skill():
     manifest, exec_entries = _manifest(), _exec_entries()
     assert set(manifest) == set(exec_entries) and TRAVERSE in manifest and len(manifest) > 10

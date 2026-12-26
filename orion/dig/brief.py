@@ -37,7 +37,8 @@ DIG_BRIEF_LINE = (
 #: A turn has no other way to learn it can queue a picture. Measured that day: the line was 1354,
 #: the new sentence is 136, and the joining space makes the line 1491.
 #: 2026-12-25: play ledger pointer. A record Orion cannot read is not a memory; without this
-#: sentence a turn has no way to learn `play` exists. The line stays under 1540.
+#: sentence a turn has no way to learn `play` exists. Measured: 1491 + 35 + the joining space = 1527.
+#: The next addition needs a raise here and in the same breath a dated reason.
 MAX_BRIEF_CHARS = 1540
 
 

@@ -90,7 +90,7 @@ path of a file with the full result; read only what you need from that file.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
-  play                   your play ledger: skill chances, last misses, shadow vs served chance, with row ids.
+  play                   your play ledger: skill chances, last misses, how the shadow is graded, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
@@ -2350,24 +2350,29 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
 
 # --- play ledger (action bets) -------------------------------------------------------------
 
-def cmd_play(out: Out, runner=None) -> str:
-    """Read-only: skill chances, last misses, and whether the world-model shadow is beating counts."""
+def cmd_play(out: Out, runner=None, get_json=None) -> str:
+    """Read-only: skill chances, last misses, and how the world-model shadow is graded against the served chance."""
     from orion.body_atlas.sources import psql_rows
     from orion.dig import play
     from orion.evals.model_replay.sandbox import ReadOnlyPsql
 
     runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    rows, unread, live = {}, {}, None
+    for part, sql in play.READS.items():
+        try:
+            rows[part] = psql_rows(runner, sql)
+        except RuntimeError as exc:
+            unread[part] = str(exc)
+            if not rows and "permission denied" in str(exc):
+                break  # the whole table is closed: one answer, not four
+    if not rows:
+        raise DigError(play.read_error(RuntimeError(next(iter(unread.values())))))
     try:
-        status_rows = psql_rows(runner, play.STATUS_SQL)
-        skills = psql_rows(runner, play.SKILLS_SQL)
-        misses = psql_rows(runner, play.MISSES_SQL)
-        shadow_rows = psql_rows(runner, play.SHADOW_SQL)
+        live = play.fetch_live(get_json)
     except RuntimeError as exc:
-        raise DigError(play.read_error(exc)) from exc
-    status = status_rows[0] if status_rows else {}
-    shadow = shadow_rows[0] if shadow_rows else {"n": "0"}
-    path = out.write("play", {"status": status, "skills": skills, "misses": misses, "shadow": shadow})
-    return capped(play.render(status, skills, misses, shadow), tail=f"full play ledger: {path}")
+        unread["graded numbers"] = str(exc)
+    path = out.write("play", {**rows, "live": live, "unread": unread})
+    return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")
 
 
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------

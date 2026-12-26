@@ -44,7 +44,7 @@ COMMANDS = {
     "days": (lambda out, r, tmp: dig.cmd_days(DAY, DAY, out, runner=r, get_json=_no_network), True),
     "days memories": (lambda out, r, tmp: dig.cmd_days_memories(DAY, DAY, out, runner=r), True),
     "consult": (lambda out, r, tmp: dig.cmd_consult(None, out, runner=r), True),
-    "play": (lambda out, r, tmp: dig.cmd_play(out, runner=r), True),
+    "play": (lambda out, r, tmp: dig.cmd_play(out, runner=r, get_json=_no_network), True),
     "gpt": (lambda out, r, tmp: dig.cmd_gpt([], out, runner=r), True),
     "attention": (lambda out, r, tmp: dig.cmd_attention(None, None, out, runner=r), True),
     "turn-steps": (lambda out, r, tmp: dig.cmd_turn_steps("s1", "1", out, runner=r), True),

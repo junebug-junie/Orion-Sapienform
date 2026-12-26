@@ -13,21 +13,31 @@ import orion.dig.__main__ as dig
 from orion.dig import play
 from orion.dig.brief import DIG_BRIEF_LINE
 
+BET = "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26"
 SKILLS = [
-    {"skill": "hold", "successes": "76", "failures": "0", "last_settled": "2026-12-13 03:05:43+00",
-     "example_bet_id": "retro:zelda:aaa:1:1"},
-    {"skill": "traverse", "successes": "2372", "failures": "119", "last_settled": "2026-12-13 03:05:43+00",
-     "example_bet_id": "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26"},
+    {"skill": "hold", "successes": "76", "failures": "0", "newest_bet_id": "retro:zelda:aaa:1:1"},
+    {"skill": "traverse", "successes": "2372", "failures": "119", "newest_bet_id": BET},
 ]
 MISSES = [
-    {"bet_id": "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26", "skill": "traverse",
-     "place": "", "p": "0.42261562", "shadow": json.dumps({"p": 2.4e-05, "model": "transition_mlp"}),
+    {"bet_id": BET, "skill": "traverse", "place": "", "p": "0.42261562", "shadow_p": "2.4e-05",
      "settled_at": "2026-12-13 03:05:43+00", "session_id": "6721c530-e74a-4704-aaa9-4348d050a188"},
 ]
-SHADOW = [{"n": "4064", "shadow_mse": "0.18", "served_mse": "0.11",
-           "example_bet_id": "retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26"}]
+SHADOW = [{"recent": "100", "recent_with": "97", "newest_bet_id": BET, "newest_at": "2026-12-13 03:05:43+00",
+           "newest_tag": "zelda-body-v1:t1"}]
 STATUS = [{"n": "2567", "open": "0", "never_settled": "0", "void": "0", "settled": "2567",
            "last_placed": "2026-12-13 03:04:00+00"}]
+NO_SHADOW = [{"recent": "0", "recent_with": "0", "newest_bet_id": "", "newest_at": "", "newest_tag": ""}]
+PARTS = {play.STATUS_SQL: "status", play.SKILLS_SQL: "skills", play.MISSES_SQL: "misses", play.SHADOW_SQL: "shadow"}
+
+
+def _page(verdict="worse", loaded=True, **over):
+    """The live page's shape (services/orion-prediction/app/action_bets.py:ActionBets.live)."""
+    return {"skills": [{"skill": "traverse", "successes": 900.0, "failures": 100.0, "mean": 0.9}],
+            "shadow_verdict": {"model": "transition_mlp", "baseline": "served", "n_scored": 4133, "n_independent": 43,
+                               "rel_mse": 1.572, "verdict": verdict, "tags": ["zelda-body-v1:t1"], **over},
+            "world_model_shadow": {"loaded": loaded, "tag": "zelda-body-v1:t1" if loaded else None,
+                                   "error": None if loaded else "missing"},
+            "last_bets": [{"bet_id": BET, "action": {"goal": "SECRET-GOAL"}, "detail": {"rule": "SECRET-RULE"}}]}
 
 
 def _csv(rows, fields):
@@ -39,23 +49,27 @@ def _csv(rows, fields):
 
 
 class Runner:
-    def __init__(self, *, skills=SKILLS, misses=MISSES, shadow=SHADOW, status=STATUS, fail=None):
-        self.skills, self.misses, self.shadow, self.status = skills, misses, shadow, status
-        self.fail, self.seen = fail, []
+    """Answers each of the dig's reads by its exact text. The SQL itself runs in tests/test_play_ledger_pg.py."""
+
+    def __init__(self, *, skills=SKILLS, misses=MISSES, shadow=SHADOW, status=STATUS, fail=None, fail_parts=()):
+        self.data = {"skills": skills, "misses": misses, "shadow": shadow, "status": status}
+        self.fields = {"skills": SKILLS, "misses": MISSES, "shadow": SHADOW, "status": STATUS}
+        self.fail, self.fail_parts, self.seen = fail, fail_parts, []
 
     def run(self, sql, flags):
         self.seen.append(sql)
-        if self.fail:
+        part = PARTS[sql]
+        if self.fail and (not self.fail_parts or part in self.fail_parts):
             return self.fail, 1
-        if "FILTER (WHERE result = 'failure')" in sql and "GROUP BY skill" in sql:
-            return _csv(self.skills, list(SKILLS[0])), 0
-        if "result = 'failure'" in sql and "LIMIT" in sql:
-            return _csv(self.misses, list(MISSES[0])), 0
-        if "shadow_mse" in sql:
-            return _csv(self.shadow, list(SHADOW[0])), 0
-        if "never_settled" in sql:
-            return _csv(self.status, list(STATUS[0])), 0
-        raise AssertionError(f"unexpected sql: {sql}")
+        return _csv(self.data[part], list(self.fields[part][0])), 0
+
+
+def _play(runner=None, page=None):
+    return dig.cmd_play(dig.Out("t"), runner=runner or Runner(), get_json=lambda url: page or _page())
+
+
+def _no_page(url):
+    raise OSError("connection refused")
 
 
 @pytest.fixture(autouse=True)
@@ -63,93 +77,117 @@ def _home(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
 
 
-def test_play_prints_skill_chances_as_rates_with_row_ids():
-    text = dig.cmd_play(dig.Out("t"), runner=Runner())
-    assert "one try per settled bet" in text
-    assert "hold: worked 76 of 76 settled tries" in text
-    assert "traverse: worked 2372 of 2491 settled tries" in text
-    assert "prediction_action_bet:retro:zelda:aaa:1:1" in text
-    assert "prediction_action_bet:retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26" in text
+def test_play_prints_the_live_pages_chance_beside_the_raw_count():
+    text = _play()
+    assert "traverse: chance about 90 in 100; worked 2372 of 2491 settled tries." in text
+    assert f"[newest of these: prediction_action_bet:{BET}]" in text
+    assert "hold: worked 76 of 76 settled tries." in text  # not on the page: the raw count alone
+    assert "The chance is the live page's number, and the one to quote" in text
 
 
 def test_play_prints_last_misses_with_bet_ids():
-    text = dig.cmd_play(dig.Out("t"), runner=Runner())
-    assert "last miss" in text.lower() or "Last misses" in text
-    assert "traverse" in text
-    assert "prediction_action_bet:retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26" in text
-    assert "0.42" in text
-    assert "2.4e-05" in text
-    assert "shadow chance 0.00" not in text
+    text = _play()
+    assert f"traverse at no place named: served chance 0.42, shadow chance 2.4e-05, settled 2026-12-13 03:05:43+00 [prediction_action_bet:{BET}]" in text
 
 
-def test_play_says_whether_the_shadow_is_beating_the_served_chance():
-    text = dig.cmd_play(dig.Out("t"), runner=Runner())
-    assert "World-model shadow is not beating the served chance on 4064 settled bets" in text
-    assert "not the live page's paired test by session" in text
-    assert "prediction_action_bet:retro:zelda:6721c530-e74a-4704-aaa9-4348d050a188:8:26" in text
+@pytest.mark.parametrize("verdict, words", [
+    ("worse", "worse than the served chance"), ("better", "better than the served chance"),
+    ("unclear", "no clear difference from the served chance"), ("pending", "pending, too few sessions to say"),
+    ("odd", "odd (a word this command does not know)"),
+])
+def test_the_shadow_line_says_the_live_pages_verdict_and_nothing_else(verdict, words):
+    text = _play(page=_page(verdict))
+    assert f"as the live page grades it: {words} (4133 bets in 43 sessions; its error is 1.57 times the served error)." in text
+    assert "beating" not in text
 
 
-def test_play_says_when_the_shadow_is_beating_the_served_chance():
-    winning = [{"n": "40", "shadow_mse": "0.08", "served_mse": "0.12",
-                "example_bet_id": "retro:zelda:win:1:1"}]
-    text = dig.cmd_play(dig.Out("t"), runner=Runner(shadow=winning))
-    assert "World-model shadow is beating the served chance on 40 settled bets" in text
-    assert "is not beating" not in text
+def test_a_large_error_with_too_few_sessions_is_still_pending():
+    # The first version pooled the errors and would have said "not beating" here (Orion, PR #5977 question 3).
+    text = _play(page=_page("pending", n_scored=900, n_independent=3, rel_mse=5.0))
+    assert "pending, too few sessions to say (900 bets in 3 sessions" in text
+    assert "worse than the served chance" not in text
 
 
-def test_play_says_when_the_shadow_and_served_chance_tie():
-    tied = [{"n": "12", "shadow_mse": "0.10", "served_mse": "0.10",
-             "example_bet_id": "retro:zelda:tie:1:1"}]
-    text = dig.cmd_play(dig.Out("t"), runner=Runner(shadow=tied))
-    assert "World-model shadow and the served chance scored the same on 12 settled bets" in text
+def test_losing_and_dark_read_differently():
+    lit = _play()
+    assert "97 of the newest 100 settled acquire, hold, traverse bets carry a shadow chance" in lit
+    assert "Its weights are loaded now: zelda-body-v1:t1." in lit
+    assert "Newest settled bet with one: 2026-12-13 03:05:43+00, weights zelda-body-v1:t1" in lit
+    dark = _play(Runner(shadow=[{**SHADOW[0], "recent_with": "0"}]), _page(loaded=False))
+    assert "The shadow is DARK now: no weights loaded (missing). The grade above is from older bets." in dark
+    assert "0 of the newest 100" in dark
+
+
+def test_the_skills_named_as_shadowed_are_the_ones_the_world_model_scores():
+    from orion.embodiment.transition import success_p
+
+    heads = {"place_changed": 0.5, "item_gained": 0.5, "health_lost": 0.5, "died": 0.5}
+    known = ("traverse", "engage", "withdraw", "acquire", "enter", "hold")
+    assert sorted(s for s in known if success_p(s, heads) is not None) == sorted(play.SHADOW_SKILLS)
+
+
+def test_an_unread_live_page_is_named_and_leaves_no_verdict():
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=_no_page)
+    assert "UNREAD graded numbers: http://orion-athena-prediction:8132/action-bets/live: OSError: connection refused" in text
+    assert "the grade is UNREAD" in text and "than the served chance" not in text
+    assert "traverse: worked 2372 of 2491 settled tries." in text
+
+
+def test_a_page_without_a_verdict_is_unread_not_a_verdict():
+    text = dig.cmd_play(dig.Out("t"), runner=Runner(), get_json=lambda url: {"detail": "starting"})
+    assert "UNREAD graded numbers" in text and "the grade is UNREAD" in text
+
+
+@pytest.mark.parametrize("part, name", [("misses", "misses"), ("shadow", "shadow rows"), ("skills", "skills"), ("status", "counts")])
+def test_one_failed_read_is_named_and_the_rest_still_prints(part, name):
+    text = _play(Runner(fail="ERROR:  canceling statement due to statement timeout", fail_parts=(part,)))
+    assert f"UNREAD {name}: " in text and "statement timeout" in text
+    assert "Last misses:" in text or part == "misses"
+    assert "worse than the served chance" in text
+    assert "no settled success or failure yet" not in text and "No play bets" not in text
+
+
+def test_a_result_word_nobody_knows_is_counted_out_loud():
+    text = _play(Runner(status=[{**STATUS[0], "n": "2570"}]))
+    assert "3 rows carry a result this command does not know" in text
+    assert "does not know" not in _play()
 
 
 def test_empty_ledger_is_not_a_zero_skill_chance():
-    empty_status = [{"n": "0", "open": "0", "never_settled": "0", "void": "0", "settled": "0", "last_placed": ""}]
-    text = dig.cmd_play(dig.Out("t"), runner=Runner(skills=[], misses=[], shadow=[{"n": "0", "shadow_mse": "",
-                                                                                "served_mse": "", "example_bet_id": ""}],
-                                                    status=empty_status))
+    empty = [{"n": "0", "open": "0", "never_settled": "0", "void": "0", "settled": "0", "last_placed": ""}]
+    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=empty))
     assert "no play bets" in text.lower()
     assert "worked 0 of 0" not in text
 
 
 def test_void_only_ledger_is_not_empty():
-    void_status = [{"n": "3", "open": "0", "never_settled": "3", "void": "3", "settled": "0",
-                    "last_placed": "2026-12-13 03:04:00+00"}]
-    text = dig.cmd_play(dig.Out("t"), runner=Runner(skills=[], misses=[], shadow=[{"n": "0", "shadow_mse": "",
-                                                                                "served_mse": "", "example_bet_id": ""}],
-                                                    status=void_status))
+    void = [{"n": "3", "open": "0", "never_settled": "3", "void": "3", "settled": "0",
+             "last_placed": "2026-12-13 03:04:00+00"}]
+    text = _play(Runner(skills=[], misses=[], shadow=NO_SHADOW, status=void), {**_page("pending"), "skills": []})
     assert "no play bets" not in text.lower()
-    assert "3 void" in text
-    assert "never settled (all-time)" in text
+    assert "3 void, of them 3 never settled (all-time)" in text
+    assert "no settled success or failure yet" in text
 
 
 def test_missing_grant_names_the_grant_file_not_an_empty_answer():
     runner = Runner(fail="ERROR:  permission denied for table prediction_action_bet")
     with pytest.raises(dig.DigError, match="2026-12-25_grant_orion_readonly_prediction_action_bet"):
-        dig.cmd_play(dig.Out("t"), runner=runner)
+        dig.cmd_play(dig.Out("t"), runner=runner, get_json=_no_page)
+    assert len(runner.seen) == 1
 
 
-def test_failed_read_says_could_not_look():
-    runner = Runner(fail="ERROR:  timeout")
-    with pytest.raises(dig.DigError, match="could not"):
-        dig.cmd_play(dig.Out("t"), runner=runner)
+def test_every_read_failing_says_could_not_look():
+    with pytest.raises(dig.DigError, match="could not look"):
+        dig.cmd_play(dig.Out("t"), runner=Runner(fail="ERROR:  timeout"), get_json=lambda url: _page())
 
 
-def test_sql_names_only_granted_columns_and_never_writes():
-    runner = Runner()
-    dig.cmd_play(dig.Out("t"), runner=runner)
-    joined = "\n".join(runner.seen).lower()
-    assert "insert" not in joined and "update" not in joined and "delete" not in joined
-    for banned in (" action", " detail", "chosen_rank"):
-        assert banned not in joined
-    assert "prediction_action_bet" in joined
-    for col in ("bet_id", "skill", "result", "p", "shadow"):
-        assert col in joined
-    assert set(play.READ_COLUMNS) <= {
-        "bet_id", "domain", "body", "skill", "context", "place", "model", "p", "p_baseline",
-        "level", "counts", "session_id", "placed_at", "settled_at", "result", "outcome", "shadow",
-    }
+def test_the_saved_file_keeps_the_rows_and_drops_what_the_grant_leaves_closed():
+    text = _play()
+    saved = Path(text.rsplit(": ", 1)[1].strip()).read_text()
+    payload = json.loads(saved)
+    assert payload["skills"][0]["skill"] == "hold" and payload["misses"][0]["bet_id"] == BET
+    assert payload["live"]["shadow_verdict"]["verdict"] == "worse"
+    assert "SECRET" not in saved and "last_bets" not in saved
 
 
 def test_help_lists_play():
@@ -166,11 +204,3 @@ def test_main_routes_play(monkeypatch):
 
 def test_brief_names_play():
     assert "`orion.dig play`" in DIG_BRIEF_LINE
-
-
-def test_render_keeps_full_rows_in_the_file():
-    text = dig.cmd_play(dig.Out("t"), runner=Runner())
-    path = text.rsplit(": ", 1)[1].strip()
-    payload = json.loads(Path(path).read_text())
-    assert payload["skills"][0]["skill"] == "hold"
-    assert payload["misses"][0]["bet_id"].startswith("retro:zelda:")

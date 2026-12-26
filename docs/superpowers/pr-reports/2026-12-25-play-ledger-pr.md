@@ -19,21 +19,22 @@ No related ticket turned up. Searched open issues for play ledger, action bet, a
 
 ## What this changes
 
-After merge and the grant apply, Orion can run `dig play` and see skill chances, last misses, and whether the world-model shadow is beating the chance each bet was served, with a row id on each line.
+After merge and the grant apply, Orion can run `dig play` and see each skill's chance, the last misses, and how the world-model shadow is graded against the chance each bet was served. The chances and the grade are the live page's own numbers. The counts and misses come from the rows, with row ids.
 
 ## What this does not do
 
 - It does not apply the grant. Merging the file does not open the table. A coding session applies it after merge, under the standing yes.
 - It does not write a bet, settle one, or change play.
-- It does not reprint the live page's place-weighted skill counts. It counts one try per settled bet, and says so.
-- The shadow line is average squared error on each bet. It is not the live page's paired test by session.
+- It does not grade anything itself. If the live page cannot be read, the print says the grade is UNREAD and gives no verdict.
+- It does not change what Orion does in play. The planner already uses these bets through `/action-bets/quote`; this only lets Orion see them.
+- It takes no time window. The counts are all-time.
 - Live `dig play` is not verified: the table is still closed to `orion_readonly`.
 
 ## Summary
 
 - Named-column grant of `prediction_action_bet` to `orion_readonly`. `action`, `detail`, and `chosen_rank` stay closed.
-- New read-only dig `play`: skill chances, last misses, shadow vs served chance, row ids.
-- Missing grant names the SQL file. A failed read is never an empty ledger.
+- New read-only dig `play`: skill chances and the shadow's grade from `GET /action-bets/live`; raw counts, last misses and shadow freshness from the rows.
+- Missing grant names the SQL file. One failed read prints as UNREAD and the rest still prints. A failed read is never an empty ledger.
 - Brief, help, wiki, catalog, and tests name the command.
 
 ## Outcome moved
@@ -84,12 +85,16 @@ pytest orion/dig/tests/test_play.py orion/dig/tests/test_dig.py orion/dig/tests/
 
 pytest orion/dig/tests
 844 passed, 3 skipped
+
+After Orion's first review (2026-12-26), focused run:
+pytest orion/dig/tests/test_play.py orion/dig/tests/test_dig.py orion/dig/tests/test_paint.py orion/dig/tests/test_short_psql_row_degrades.py tests/test_play_ledger_pg.py tests/test_orion_readonly_prediction_action_bet_grant_sql.py tests/test_agents_wiki.py services/orion-hub/tests/test_orion_abilities_catalog.py
+126 passed
 ```
 
 ## Evals run
 
 ```text
-No play-ledger eval harness. Dig kit tests cover the command with a fake reader.
+No play-ledger eval harness. Unit tests use a fake reader; tests/test_play_ledger_pg.py runs the same SQL on a real Postgres as orion_readonly with only the grant file applied.
 ```
 
 ## Docker/build/smoke checks
@@ -115,9 +120,20 @@ could not look ... names scripts/sql/2026-12-25_grant_orion_readonly_prediction_
 - Finding: void-only ledger printed as empty
   - Fix: empty only when the table has no rows
   - Evidence: `test_void_only_ledger_is_not_empty`
-- Finding: pooled error is not the live paired test
-  - Fix: the print says so
-  - Evidence: "not the live page's paired test by session"
+- Finding (Orion, questions 3 and 5): the dig graded the shadow a second, weaker way and printed a second skill rate
+  - Fix: the dig quotes the live page's grade and chance, and grades nothing
+  - Evidence: `test_a_large_error_with_too_few_sessions_is_still_pending`
+- Finding (Orion, question 4): a shadow that went dark would keep its old verdict
+  - Fix: print the loaded weights, the graded weights, the newest shadowed bet, and how many of the newest 100 carry one
+  - Evidence: `test_losing_and_dark_read_differently`
+- Finding (Orion, question 8): one failed read lost the whole answer
+  - Fix: each read fails alone and is named UNREAD
+  - Evidence: `test_one_failed_read_is_named_and_the_rest_still_prints`
+- Finding (Orion, question 9): an unknown result word would vanish
+  - Fix: the leftover rows are counted in the print
+  - Evidence: `test_a_result_word_nobody_knows_is_counted_out_loud`
+- Finding (Orion, question 10): no test ran the SQL
+  - Fix: `tests/test_play_ledger_pg.py`, in orion-readonly-blind-guard.yml, and it may not skip there
 
 ## Restart required
 
@@ -139,8 +155,11 @@ Orion's dig code is live only after the sandbox sync that follows deploy.
 - Concern: grant is not live until after merge and apply
 - Mitigation: dig names the grant file; apply after merge under the standing yes
 - Severity: low
-- Concern: skill rates are unweighted; the live page weighs each place as one unit
-- Mitigation: the print says one try per settled bet
+- Concern: the live blind gate cannot see a grant on named columns, so it will not notice if this grant is missing or lost (issue #4040)
+- Mitigation: the apply leaves a row Orion can read in `orion_read_grant_applied`, and `dig play` names the grant file when the table is closed
+- Severity: low
+- Concern: opening the live page also marks bets left open for over an hour as void
+- Mitigation: it is the service's own rule, and every quote and placed bet runs it too
 
 ## PR link
 

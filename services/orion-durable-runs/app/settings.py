@@ -447,6 +447,10 @@ class Settings(BaseSettings):
     # came from. It asks ORION_PHYSIOLOGY_PREDICTION_URL. false + restart: no guess is made, no miss is asked about or starts a run,
     # and Prime's agenda gets no thread from it. The stored rows stay.
     understanding_expecting_enabled: bool = Field(True, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # Living memory, build 1 (app/living_memory_loop.py): each finished chat reply is read once for which of its offered
+    # memories it used. false + restart: no more readings; the stored rows stay. Lookback: how old a reply may be to be read.
+    living_memory_readings_enabled: bool = Field(True, alias="LIVING_MEMORY_READINGS_ENABLED")
+    living_memory_lookback_days: float = Field(28.0, gt=0.0, le=60.0, alias="LIVING_MEMORY_LOOKBACK_DAYS")
     # Step 9b (orion/understanding/self_context.py): the picture's model is also shown Orion's own words about who they are, what
     # they want and who Juniper is to them. Context only: nothing can cite them, and a claim that copies them is refused. Off until
     # Juniper and Orion have accepted the first "Who am I now?" story, because the older answers are audits. false + restart undoes it.

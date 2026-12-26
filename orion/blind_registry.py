@@ -255,6 +255,10 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/reasoning/calibration_profiles.py:InMemoryCalibrationProfileStore._sampling_bucket",
         "services/orion-cortex-exec/app/endogenous_runtime.py:EndogenousRuntimeAdoptionService._sampled_in",
     ),
+    "The order of notes on a sheet an outside reader marks. The decoys are picked by fit, not drawn. Orion is given nothing "
+    "from it.": (
+        "orion/living_memory/reading.py:make_sheet",
+    ),
     "A model picks its next token, or a training set is split in two.": (
         "orion/training/chatgpt_qlora/dataset.py:_stable_bucket",
         "services/orion-llama-cola-host/intention.py:multinomial_num_samples_1",

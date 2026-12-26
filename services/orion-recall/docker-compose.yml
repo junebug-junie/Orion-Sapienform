@@ -75,9 +75,13 @@ services:
       - RECALL_LIVED_MEMORY_LINK_TOP_K=${RECALL_LIVED_MEMORY_LINK_TOP_K:-2}
       - RECALL_LIVED_MEMORY_TIME_WINDOW_ENABLED=${RECALL_LIVED_MEMORY_TIME_WINDOW_ENABLED:-true}
       - RECALL_LIVED_MEMORY_TIMEZONE=${RECALL_LIVED_MEMORY_TIMEZONE:-America/Denver}
+      - RECALL_LIVED_MEMORY_MARKS_STEER=${RECALL_LIVED_MEMORY_MARKS_STEER:-false}
       - CHANNEL_LLM_INTAKE=${CHANNEL_LLM_INTAKE:-orion:exec:request:LLMGatewayService}
       - RECALL_LIVED_MEMORY_INDEX_INTERVAL_SEC=${RECALL_LIVED_MEMORY_INDEX_INTERVAL_SEC:-300}
       - RECALL_LIVED_MEMORY_INDEX_BATCH=${RECALL_LIVED_MEMORY_INDEX_BATCH:-25}
+      # Self-ledger recall (issue #4546): named ledgers, read-only, cite/read.
+      - RECALL_SELF_LEDGER_DIR=${RECALL_SELF_LEDGER_DIR:-/mnt/orion-fcc/self}
+      - RECALL_SELF_LEDGER_MAX_LINES=${RECALL_SELF_LEDGER_MAX_LINES:-3}
       # SUBSTRATE_STORE_BACKEND/FALKORDB_URI/FALKORDB_SUBSTRATE_GRAPH are read directly
       # from the process environment by orion/substrate/graphdb_store.py's
       # build_substrate_store_from_env() (no matching pydantic Settings field in this
@@ -231,6 +235,8 @@ services:
       # Orion's Docker door refuse every exec into recall, because a turn inside it could
       # change code the host runs.
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-recall/app:/app/app:ro
+      # Self ledgers (issue #4546). Read-only: recall cites lines, it never writes them.
+      - ${RECALL_SELF_LEDGER_HOST:-/mnt/orion-fcc/self}:${RECALL_SELF_LEDGER_DIR:-/mnt/orion-fcc/self}:ro
     ports:
       - "${PORT}:${PORT}"
     healthcheck:

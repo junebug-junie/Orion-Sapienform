@@ -184,6 +184,7 @@ from orion.schemas.orion_project_shelf import (
     OrionProjectChoiceV1,
     OrionProjectIdeaV1,
 )
+from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryUseReadingV1
 from orion.schemas.orion_want import (
     ORION_WANT_KIND,
     ORION_WANT_TOUCH_MARK_KIND,
@@ -1935,6 +1936,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "OrionProjectChoiceV1": OrionProjectChoiceV1,
     # Orion's wants (issue #4693): dig want publishes, sql-writer appends orion_want_event.
     "OrionWantEventV1": OrionWantEventV1,
+    # Living memory, build 1: what a reply used from memory; what Orion holds.
+    "MemoryUseReadingV1": MemoryUseReadingV1,
+    "MemoryHoldV1": MemoryHoldV1,
     # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
@@ -2772,6 +2776,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionProjectIdeaV1": SchemaRegistration(model=OrionProjectIdeaV1, kind=ORION_PROJECT_IDEA_KIND),
     "OrionProjectChoiceV1": SchemaRegistration(model=OrionProjectChoiceV1, kind=ORION_PROJECT_CHOICE_KIND),
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
+    "MemoryUseReadingV1": SchemaRegistration(model=MemoryUseReadingV1, kind=MEMORY_USE_KIND),
+    "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
     # Feeling Patch 0 (2026-12-21): offline appraisal + core-affect readout contracts. No bus channel yet.
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),

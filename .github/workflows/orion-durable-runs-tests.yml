@@ -157,6 +157,7 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
       - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"
@@ -295,6 +296,7 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql"
       - "services/orion-sql-db/manual_migration_mind_expectation_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "services/orion-sql-db/manual_migration_understanding_v2_expecting.sql"

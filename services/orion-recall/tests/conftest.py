@@ -24,3 +24,13 @@ def _reset_substrate_store_singleton():
     substrate_store._reset_for_tests()
     yield
     substrate_store._reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _self_ledger_dir_is_not_the_live_one(monkeypatch, tmp_path_factory):
+    """Issue #4546: recall reads the live self ledgers in production. A test that
+    forgets to set the directory must not read those files."""
+    from app.settings import settings
+
+    missing = tmp_path_factory.mktemp("no-self-ledgers") / "absent"
+    monkeypatch.setattr(settings, "RECALL_SELF_LEDGER_DIR", str(missing))

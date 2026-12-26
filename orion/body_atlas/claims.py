@@ -18,7 +18,8 @@ it is the review surface (design decision 1). Code checks a floor, as names do:
   sentence may not name any other live part. With no holder there is nothing to write: the gap
   line stands. cap:s5 names Juniper (decision 3).
 
-Partitioned from recall like the organ names (``tests/test_organ_names_partition.py``).
+The partition gate is ``tests/test_organ_names_partition.py``. Issue #4546 opened recall's
+named reader to cite matching lines.
 """
 from __future__ import annotations
 

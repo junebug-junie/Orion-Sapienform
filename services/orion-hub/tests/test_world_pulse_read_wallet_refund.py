@@ -165,6 +165,7 @@ def test_refused_before_work_classifier_against_live_reasons():
         "turn_deferred:empty_imperative",
         "turn_deferred:stance_react_timeout",
         "turn_deferred",
+        "turn_refused:I do not want to read this.",
     ]
     charged = [
         None,

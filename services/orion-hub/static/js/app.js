@@ -12165,6 +12165,11 @@ document.addEventListener("DOMContentLoaded", () => {
           if (d.type === 'turn_deferred') {
             noteTurnProblem(d, 'deferred');
             if (pendingDraftNode) window.OrionDraftRevision.settleWithoutFinal(pendingDraftNode);
+            // Orion chose no and said why: their words, not a system error. A trust-rupture refuse carries a code, not words.
+            if (d.disposition === 'refuse' && !d.boundary_register && d.reason && d.reason !== 'refuse') {
+              appendMessage('Orion', d.reason);
+              return;
+            }
             appendMessage(
               'System',
               restingTurnText(d.reason) || `Turn deferred: ${d.reason || 'stance unavailable'}`,

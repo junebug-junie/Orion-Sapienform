@@ -24,7 +24,7 @@ from dataclasses import dataclass
 # world_pulse_read_stage2.py) or a downstream rail being unavailable. A retry
 # is a real turn: it is claimed, debited, and cooldown-spaced like any other.
 TRANSIENT_FAILURE_PREFIXES: tuple[str, ...] = (
-    "turn_deferred:",          # harness deferred the turn (GPU capacity, stance refusal)
+    "turn_deferred:",          # harness deferred the turn (GPU capacity, stance defer). A chosen no is `turn_refused:`, never retried
     "turn_deferred",
     "turn_error:",             # harness error frame (fcc turn timed out, stream stalled)
     "turn_error",
@@ -95,13 +95,14 @@ def is_refused_before_work(reason: str | None) -> bool:
     if not reason:
         return False
     text = str(reason).strip()
-    return text == "turn_deferred" or text.startswith("turn_deferred:")
+    return text == "turn_deferred" or text.startswith(("turn_deferred:", "turn_refused:"))
 
 
 def is_capacity_deferral(reason: str | None) -> bool:
     """Known pre-reader admission failures do not spend a reading attempt.
 
-    Actual stance refusals and unknown failures keep the bounded retry policy.
+    Unknown failures and stance defers keep the bounded retry policy. A stance refuse
+    (``turn_refused:``) is Orion's no and is not retried at all.
     The workers already apply wallet refund backoff to these deferred turns.
     """
     text = str(reason or "").strip()

@@ -32,6 +32,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -41,7 +42,8 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SCRIPTS), str(SCRIPTS / "hooks")]
 CHECKER = SCRIPTS / "check_ready_to_pull.py"
 OVERRIDE = "ORION_ALLOW_PR_BLOCKS_PULL"
-CHECK_TIMEOUT_S = 280      # over the checker's own 240 s limit, under the 300 s this hook is registered with
+HOOK_S = 285          # the whole refusal, under the 300 s this hook is registered with: past that the command would run
+SPARE_S = 25          # what the checker may need after its own limit, to clean up
 CLAIM_S = 3600
 
 
@@ -59,10 +61,13 @@ def _rtp():
     return rtp
 
 
-def run_check(*args: str) -> dict:
+def run_check(*args: str, seconds: float = HOOK_S - SPARE_S) -> dict:
     """The checker's answer. Whatever goes wrong is "unknown", never "ready"."""
     try:
-        r = subprocess.run([sys.executable, str(CHECKER), "--json", *args], capture_output=True, text=True, timeout=CHECK_TIMEOUT_S)
+        if seconds < SPARE_S + 5:
+            raise subprocess.TimeoutExpired("check", seconds)
+        r = subprocess.run([sys.executable, str(CHECKER), "--json", "--limit", str(seconds - SPARE_S), *args], capture_output=True,
+                           text=True, timeout=seconds)
         found = json.loads(r.stdout)
         if found.get("verdict") in ("ready", "blocked", "unknown"):
             return found
@@ -78,25 +83,64 @@ def ours(where: str) -> bool:
     """Is this folder a checkout of the repo this hook belongs to?"""
     rtp = _rtp()
     common = rtp.git(Path(where), "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=5)
+    if common is None and any((p / ".git").exists() for p in (Path(where), *Path(where).parents)):
+        raise RuntimeError(f"git did not answer in {where}")       # not the same as "another repo"
     return bool(common) and common == rtp.git(SCRIPTS, "rev-parse", "--path-format=absolute", "--git-common-dir", timeout=5)
 
 
+def commands(text: str, where: str, depth: int = 0) -> list[tuple[dict, list[str], str]]:
+    """(leading assignments, words, folder) of each gh, git or cd-moved command in this text. It looks through wrappers
+    (timeout, env), shell words (do, then) and bash -c. A folder it cannot work out is the session's own: better one check
+    too many than none."""
+    import pr_draft_gate as draft
+    from deploy_permission_gate import KEYWORDS, SHELLS, WRAPPERS
+    out: list[tuple[dict, list[str], str]] = []
+    known: dict[str, str] = {}
+    cwd = where
+
+    def fill(word: str) -> str:
+        return re.sub(r"\$\{?(\w+)\}?", lambda m: known.get(m[1], os.environ.get(m[1], m[0])), word)
+    for words in draft.simple_commands(text):
+        env: dict[str, str] = {}
+        wrapped = False
+        while words:
+            name = Path(words[0]).name
+            if draft._ASSIGN_RE.match(words[0]):
+                key, value = words[0].split("=", 1)
+                env[key] = fill(value)
+            elif name in WRAPPERS:
+                wrapped = True
+            elif name not in KEYWORDS and (not wrapped or name in SHELLS or name in ("gh", "gh.real", "gh_bot.sh", "git")):
+                break
+            words = words[1:]
+        if not words:
+            known |= env
+        elif words[0] == "cd":
+            to = Path(cwd) / os.path.expanduser(fill(words[1])) if len(words) > 1 else Path.home()
+            cwd = str(to) if to.is_dir() else cwd
+        elif Path(words[0]).name in SHELLS and depth < 3:
+            at = next((i for i, w in enumerate(words) if re.fullmatch(r"-\w*c", w)), len(words))
+            if at + 1 < len(words):
+                out += [({**env, **e}, w, folder) for e, w, folder in commands(words[at + 1], cwd, depth + 1)]
+        else:
+            out.append((env, [fill(w) for w in words], cwd))
+    return out
+
+
 def ready_calls(payload: dict, where: str) -> list[dict]:
-    """[{target, repo, where, waived}] for each "mark it ready" in this tool call."""
+    """[{target, repo, where, waived, undo}] for each "mark it ready" (or back to draft) in this tool call."""
     import pr_draft_gate as draft
     given = payload.get("tool_input") or {}
     if str(payload.get("tool_name") or "").startswith("mcp__"):
-        if not str(payload["tool_name"]).endswith("__update_pull_request") or given.get("draft") is not False:
+        if not str(payload["tool_name"]).endswith("__update_pull_request") or not isinstance(given.get("draft"), bool):
             return []
         repo = f"{given.get('owner')}/{given.get('repo')}" if given.get("owner") and given.get("repo") else ""
-        return [{"target": str(given.get("pullNumber") or given.get("pull_number") or ""), "repo": repo, "where": where, "waived": False}]
-    try:
-        found = draft.gh_pr_commands(str(given.get("command") or ""))
-    except ValueError:
-        return []
-    return [{"target": draft.ready_target(c["args"]), "repo": c["repo"], "where": str(Path(where) / os.path.expanduser(c["cd"])),
-             "waived": OVERRIDE in c["env"] and c["env"][OVERRIDE] == "1"}
-            for c in found if c["verb"] == "ready" and "--undo" not in c["args"] and not draft._is_help(c["args"])]
+        return [{"target": str(given.get("pullNumber") or given.get("pull_number") or ""), "repo": repo, "where": where,
+                 "waived": False, "undo": given["draft"]}]
+    return [{"target": draft.ready_target(c["args"]), "repo": c["repo"], "where": folder, "waived": env.get(OVERRIDE) == "1",
+             "undo": "--undo" in c["args"]}
+            for env, words, folder in commands(str(given.get("command") or ""), where)
+            for c in draft.gh_pr_commands(shlex.join(words)) if c["verb"] == "ready" and not draft._is_help(c["args"])]
 
 
 def is_this_repo(call: dict) -> bool:
@@ -142,14 +186,16 @@ def holder() -> str:
     return "" if gone or float(c.get("until") or 0) < time.time() else str(c.get("session_id") or "")
 
 
-def claim(session: str) -> bool:
+def claim(session: str, pid: int = 0, **more) -> bool:
     rtp = _rtp()
     rtp.state_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(rtp.state_dir() / "claim.lock", "w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not session or holder() not in ("", session):
             return False
-        rtp.save(rtp.state_dir() / "claim.json", {"session_id": session, "pid": claude_pid(), "until": time.time() + CLAIM_S})
+        old = _json(rtp.state_dir() / "claim.json")
+        rtp.save(rtp.state_dir() / "claim.json", {**(old if old.get("session_id") == session else {}), "session_id": session,
+                                                  "pid": pid or claude_pid(), "until": time.time() + CLAIM_S, **more})
         return True
 
 
@@ -192,7 +238,8 @@ def merged_text(v: dict) -> str:
 # ---- the events
 
 def gate(payload: dict, where: str) -> dict | None:
-    calls = [c for c in ready_calls(payload, where) if is_this_repo(c)]
+    end = time.monotonic() + HOOK_S - 5
+    calls = [c for c in ready_calls(payload, where) if not c["undo"] and is_this_repo(c)]
     said = []
     for c in calls:
         pr = _lib().pr_info(c["target"], cwd=c["where"], timeout=10.0, repo=c["repo"])
@@ -205,7 +252,7 @@ def gate(payload: dict, where: str) -> dict | None:
         if pr.get("isCrossRepository"):
             why = f"PR #{pr['number']} comes from a fork. The check runs the branch's own code, so it does not run a stranger's."
             return {"permissionDecision": "deny", "permissionDecisionReason": f"{why} Override (Juniper's call): {OVERRIDE}=1 gh pr ready {pr['number']}"}
-        v = run_check("--pr", str(pr["number"]), "--head", str(pr["headRefOid"]))
+        v = run_check("--pr", str(pr["number"]), "--head", str(pr["headRefOid"]), seconds=end - time.monotonic())
         _lib().log(f"ready_to_pull gate pr={pr['number']} verdict={v['verdict']} blockers={[b['id'] for b in v['blockers']]}")
         if v["verdict"] != "ready":
             return {"permissionDecision": "deny", "permissionDecisionReason": refusal(v, int(pr["number"]))}
@@ -217,24 +264,22 @@ def gate(payload: dict, where: str) -> dict | None:
 
 def pushes(command: str, where: str) -> list[str]:
     """The folder of each git push in this command."""
-    import pr_draft_gate as draft
-    out, cwd = [], where
-    try:
-        for words in draft.simple_commands(command):
-            if words[0] == "cd" and len(words) > 1:
-                cwd = str(Path(cwd) / os.path.expanduser(words[1]))
-            elif "push" in words and any(Path(w).name == "git" for w in words[:words.index("push")]) and "--dry-run" not in words:
-                at = words.index("-C") + 1 if "-C" in words else 0
-                out.append(str(Path(cwd) / os.path.expanduser(words[at])) if 0 < at < len(words) else cwd)
-    except ValueError:
-        pass
+    out = []
+    for _env, words, folder in commands(command, where):
+        if Path(words[0]).name == "git" and "push" in words and "--dry-run" not in words:
+            at = words.index("-C") + 1 if "-C" in words[:words.index("push")] else 0
+            out.append(str(Path(folder) / os.path.expanduser(words[at])) if at else folder)
     return out
 
 
 def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
     rtp, lib = _rtp(), _lib()
     command = str((payload.get("tool_input") or {}).get("command") or "")
-    asked = [(c["target"], c["where"], c["repo"], c["waived"], False) for c in ready_calls(payload, where) if is_this_repo(c)]
+    calls = [c for c in ready_calls(payload, where) if is_this_repo(c)]
+    for c in calls:
+        if c["undo"] and (pr := lib.pr_info(c["target"], cwd=c["where"], timeout=10.0, repo=c["repo"])):
+            _owner_file(pr["number"]).unlink(missing_ok=True)         # a draft again: Stop has nothing to say about it
+    asked = [(c["target"], c["where"], c["repo"], c["waived"], False) for c in calls if not c["undo"]]
     asked += [("", folder, "", False, True) for folder in pushes(command, where) if ours(folder)]
     mine: list[int] = []
     for target, folder, repo, waived, is_push in asked:
@@ -261,47 +306,69 @@ def after_tool(payload: dict, where: str, session: str) -> tuple[int, str]:
 
 def watch(prs: list[int], session: str) -> tuple[int, str]:
     """Wait for the merge of these pull requests, then ask once whether all merged work would deploy."""
-    rtp = _rtp()
+    rtp, lib = _rtp(), _lib()
     primary = rtp.primary_root(SCRIPTS)
     poll, end = float(os.environ.get("ORION_READY_POLL_S") or 60), time.monotonic() + float(os.environ.get("ORION_READY_WATCH_S") or 43000)
-    locks = {}
-    for pr in prs:
-        lock = open(rtp.state_dir() / f"watch-{pr}.lock", "w", encoding="utf-8")  # noqa: SIM115 -- held for the process's life
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locks[pr] = lock
-        except OSError:
-            lock.close()                # another waiter follows this one
-    unknown = 0
-    while locks and time.monotonic() < end:
-        # One fetch a minute for all waiting sessions together. Reads the commit graph, asks GitHub nothing.
+    me = claude_pid()
+    locks: dict[int, object] = {}
+    want, try_until = set(prs), time.monotonic() + 2.5 * poll
+    unknown, turn, seen = 0, 0, None
+    while want and time.monotonic() < end:
+        if me and not Path(f"/proc/{me}").exists():
+            return 0, ""                    # the session has ended: it can take no job
+        # One waiter follows a pull request. One that another session had until now lets go within a turn.
+        for pr in sorted(want - set(locks)):
+            lock = open(rtp.state_dir() / f"watch-{pr}.lock", "w", encoding="utf-8")  # noqa: SIM115 -- held for the process's life
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locks[pr] = lock
+            except OSError:
+                lock.close()
+                if time.monotonic() > try_until:
+                    want.discard(pr)
+
+        def drop(pr: int) -> None:
+            want.discard(pr)
+            locks.pop(pr).close()
+        # One fetch a minute for all waiting sessions together. Asks GitHub nothing, except every half hour whether a
+        # pull request was closed.
         stamp = rtp.state_dir() / "fetch.stamp"
         if not stamp.exists() or time.time() - stamp.stat().st_mtime >= poll:
             stamp.touch()
             rtp.git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main")
-        live, _failed = rtp.deployed(primary)
-        waiting = False
-        for pr in list(locks):
-            row = _json(_owner_file(pr))
-            head = str(row.get("head") or "")
-            if row.get("session_id") != session or (head and rtp.git(primary, "merge-base", "--is-ancestor", head, live) is not None):
-                locks.pop(pr).close()   # deployed, or another session took it over
-                if row.get("session_id") == session:
+        turn += 1
+        if turn % 30 == 0:
+            for pr in list(locks):
+                if (lib.pr_info(str(pr), cwd=primary, timeout=10.0) or {}).get("state") == "CLOSED":
                     _owner_file(pr).unlink(missing_ok=True)
-            elif head and rtp.git(primary, "merge-base", "--is-ancestor", head, "origin/main") is not None:
-                waiting = True
-        if waiting and claim(session):
+                    drop(pr)
+        main_now, live = rtp.git(primary, "rev-parse", "origin/main"), rtp.deployed(primary)[0]
+        rows = {pr: _json(_owner_file(pr)) for pr in locks}
+        if seen != (main_now, live, rows):  # otherwise nothing can have changed
+            seen, merged = (main_now, live, rows), []
+            for pr, row in rows.items():
+                head = str(row.get("head") or "")
+                if row.get("session_id") != session or not head:
+                    drop(pr)                # another session took it over, or it is a draft again
+                elif rtp.git(primary, "merge-base", "--is-ancestor", head, live) is not None:
+                    drop(pr)                # deployed
+                    _owner_file(pr).unlink(missing_ok=True)
+                elif rtp.git(primary, "merge-base", "--is-ancestor", head, "origin/main") is not None:
+                    merged.append(pr)
+        # One session is woken once for one state of main, however many of its pull requests are in it.
+        if merged and _json(rtp.state_dir() / "claim.json").get("woke") != [session, main_now] and claim(session, me):
             v = run_check()
             unknown += v["verdict"] == "unknown"
             if v["verdict"] == "ready":
                 release(session)
-                for pr in list(locks):
-                    if rtp.git(primary, "merge-base", "--is-ancestor", str(_json(_owner_file(pr)).get("head")), "origin/main") is not None:
-                        locks.pop(pr).close()
-                        _owner_file(pr).unlink(missing_ok=True)
+                for pr in merged:
+                    drop(pr)
+                    _owner_file(pr).unlink(missing_ok=True)
+                merged, seen = [], None
                 continue
             if v["verdict"] == "blocked" or unknown >= 3:
-                _lib().log(f"ready_to_pull woke session={session} verdict={v['verdict']}")
+                claim(session, me, woke=[session, v.get("main") or main_now])
+                lib.log(f"ready_to_pull woke session={session} verdict={v['verdict']}")
                 return 2, merged_text(v)
         time.sleep(poll)
     return 0, ""
@@ -384,8 +451,8 @@ def main() -> int:
     if event in ("PreToolUse", "PostToolUse"):
         # The cheap way out: almost every call.
         command = str(given.get("command") or "")
-        ready = "gh" in command and "ready" in command or given.get("draft") is False
-        if not (ready or event == "PostToolUse" and "push" in command):
+        ready = re.search(r"\bpr\s+(?:\\\n\s*)?ready\b", command) or isinstance(given.get("draft"), bool)
+        if not (ready or event == "PostToolUse" and re.search(r"\bpush\b", command)):
             return 0
     elif event not in ("Stop", "SessionStart"):
         return 0

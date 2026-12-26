@@ -516,13 +516,107 @@ def test_the_installer_registers_it_for_sessions_in_old_worktrees_too(world):
     assert not json.loads((home / "settings.json").read_text())["hooks"]
 
 
-def test_the_checker_ends_before_the_hook_and_the_hook_before_claude_code_lets_the_command_run():
+@pytest.mark.parametrize("command", [
+    'W=PRIMARY; cd "$W" && gh pr ready 7', "cd $(git rev-parse --show-toplevel) && gh pr ready 7", "cd - && gh pr ready 7",
+    "timeout -k 5 60 gh pr ready 7", "for n in 7; do gh pr ready $n; done", "if true; then gh pr ready 7; fi", 'bash -c "gh pr ready 7"',
+    "env A=1 rtk gh pr ready 7", "gh pr ready 7 2>&1 | tail -3"])
+def test_the_usual_ways_to_write_the_command_are_all_seen(monkeypatch, tmp_path, command):
+    sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/hooks")]
+    import ready_to_pull
+    monkeypatch.setattr(ready_to_pull, "ours", lambda where: Path(where).is_dir())
+    found = ready_to_pull.ready_calls({"tool_name": "Bash", "tool_input": {"command": command.replace("PRIMARY", str(tmp_path))}}, str(ROOT))
+    assert len(found) == 1 and ready_to_pull.is_this_repo(found[0]) and not found[0]["undo"]
+    if "$n" not in command:
+        assert found[0]["target"] == "7"
+
+
+@pytest.mark.parametrize("command", ["echo through already", "git commit -m 'then gh pr ready 7'", "echo gh pr ready 7", "gh pr ready --help"])
+def test_other_commands_are_left_alone(world, command):
+    (world.primary / "scripts/orion_session_thread_lib.py").write_text("broken(")       # as in the middle of a pull
+    if "pr ready" not in command:
+        assert world.hook("PreToolUse", command) == (0, None, "")
+    world.write(world.primary, {"scripts/orion_session_thread_lib.py": (ROOT / "scripts/orion_session_thread_lib.py").read_text()})
+    assert world.hook("PreToolUse", command) == (0, None, "")
+
+
+def test_what_a_pull_request_adds_is_its_own_even_when_main_has_a_like_problem(world):
+    # A new service without a live .env: main does not have the service at all.
+    world.push("new", {"services/orion-new/docker-compose.yml": "services:\n  new:\n    build: .\n", "services/orion-new/.env_example": "A=1\n",
+                       "services/orion-new/app.py": "x = 1\n"}, 7)
+    assert "orion-new: it has no live .env" in world.ready()
+    # Main asks for one entry the live list lacks; this one asks for a second.
+    world.push("main", {"services/orion-hub/.env_example": 'PG_DSN=\nLIST=["a", "b"]\n'})
+    world.push("list", {"services/orion-hub/.env_example": 'PG_DSN=\nLIST=["a", "b", "c"]\n'}, 7)
+    assert "LIST is missing 2 entr(ies)" in world.ready()
+    world.push("other", {"services/orion-hub/app.py": "x = 5\n"}, 7)
+    assert world.ready() == ""
+
+
+def test_a_new_key_the_live_env_lacks_is_refused(world):
+    world.push("feat", {"services/orion-hub/.env_example": 'PG_DSN=\nLIST=["a"]\nNEW_TOKEN=\n'}, 7)
+    said = world.ready()
+    assert "does not have the new key(s) NEW_TOKEN" in said and "--all-keys orion-hub" in said
+
+
+def test_a_check_that_main_cannot_pass_either_does_not_stop_every_pull_request(world):
+    bad = {"scripts/check_service_hostname_refs.py": "def main(argv):\n    raise RuntimeError('odd')\n"}
+    world.push("main", {**bad, "services/orion-hub/app.py": "x = 1\n"})
+    world.push("feat", {"docs/x.md": "x\n"}, 7)
+    assert world.check()[1]["verdict"] == "unknown"
+    rc, v = world.check("--pr", "7")
+    assert rc == 0 and "could not be checked, on main too: orion-hub: the host-name check stopped" in " ".join(v["notes"])
+
+
+def test_a_draft_again_is_forgotten(world):
+    world.push("feat", {**reads(VIEW), **view_file()}, 7)
+    assert world.hook("PostToolUse", "gh pr ready 7")[0] == 2
+    assert world.hook("PostToolUse", "gh pr ready 7 --undo") == (0, None, "")
+    assert world.hook("Stop")[1] is None
+
+
+def test_one_session_is_woken_once_for_one_state_of_main(world):
+    head = _merged(world)
+    assert _wait(world, "s1", head)[0] == 2
+    assert _wait(world, "s1", head, 8) == (0, "\n")
+
+
+def test_a_waiter_takes_over_from_a_session_that_was_replaced(world):
+    head = world.push("feat7", {**reads(VIEW), **view_file()}, 7)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import ready_to_pull as r; rc, said = r.watch([7], sys.argv[2]); sys.exit(rc)")
+    start = lambda s: subprocess.Popen([sys.executable, "-c", code, str(world.primary / "scripts/hooks"), s],  # noqa: E731
+                                       env={**world.env, "ORION_READY_WATCH_S": "60", "ORION_READY_POLL_S": "1"}, stdout=subprocess.DEVNULL)
+    _owner(world, "s1", head)
+    a = start("s1")
+    time.sleep(2)
+    _owner(world, "s2", head)
+    b = start("s2")
+    assert a.wait(20) == 0
+    world.merge("feat7")
+    assert b.wait(40) == 2
+
+
+def test_a_waiter_whose_session_ended_takes_no_job(world, monkeypatch):
+    head = _merged(world)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); import ready_to_pull as r; r.claude_pid = lambda: 2 ** 22 + 1; "
+            "rc, said = r.watch([7], 's1'); sys.exit(rc)")
+    _owner(world, "s1", head)
+    assert subprocess.run([sys.executable, "-c", code, str(world.primary / "scripts/hooks")], env=world.env).returncode == 0
+    assert not (world.state / "ready_to_pull/claim.json").exists()
+
+
+def test_the_checker_ends_before_the_hook_and_the_hook_before_claude_code_lets_the_command_run(monkeypatch):
     sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "scripts/hooks")]
     import check_ready_to_pull
     import install_deploy_permission_gate as installer
     import ready_to_pull
     limit = installer.ready_entries()["PreToolUse"]["hooks"][0]["timeout"]
-    assert check_ready_to_pull.LIMIT_S < ready_to_pull.CHECK_TIMEOUT_S < limit
+    assert check_ready_to_pull.LIMIT_S < ready_to_pull.HOOK_S < limit
+    given = []
+    monkeypatch.setattr(ready_to_pull.subprocess, "run", lambda cmd, **k: given.append((float(cmd[cmd.index("--limit") + 1]), k["timeout"])) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        ready_to_pull.run_check(seconds=100)
+    assert given == [(100 - ready_to_pull.SPARE_S, 100)]
+    assert ready_to_pull.run_check(seconds=5)["verdict"] == "unknown" and len(given) == 1      # no time left is not ready
 
 
 def test_the_runtime_pair_the_rebuild_script_adds_is_the_one_the_checker_adds():

@@ -36,6 +36,7 @@ table only after 2026-12-24_grant_orion_readonly_read_grant_applied.sql is appli
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -378,21 +379,22 @@ def as_written_sql(text: str, whole_before: list[int] | None = None, record: str
 
 def _was_put_to_her(rel: str, ask: str, also: tuple[str, ...] = ()) -> bool:
     """The hook writes an "asked" row before she answers, and the command only runs on a yes. No row for this session,
-    file and sentence means the command came by a way the hook did not read."""
+    file and sentence means the command came by a way the hook did not read. The newest one counts: she may have said no
+    to an earlier version of the file (also), and the log does not hold her answers."""
     path = Path(os.environ.get("ORION_DEPLOY_PERMISSION_LOG") or Path.home() / ".orion" / "deploy_permission.jsonl")
     session = os.environ.get("CLAUDE_CODE_SESSION_ID")
     try:
         rows = path.read_text(encoding="utf-8").splitlines()[-500:]
     except OSError:
         return False
-    for line in rows:
+    for line in reversed(rows):
         try:
             row = json.loads(line)
         except ValueError:
             continue
         if (session and row.get("event") == "asked" and row.get("session_id") == session and ask in (row.get("claude_says") or [])
-                and any(all(part in w for part in ("beyond your standing yes", Path(rel).name, *also)) for w in row.get("what") or [])):
-            return True
+                and (put := [w for w in row.get("what") or [] if "beyond your standing yes" in w and Path(rel).name in w])):
+            return any(all(part in w for part in also) for w in put)
     return False
 
 
@@ -540,8 +542,12 @@ def _blob(root: Path, rel: str, commit: str = "origin/main") -> str | None:
 
 
 def _local_blob(path: Path) -> str:
-    out = subprocess.run(["git", "hash-object", str(path)], capture_output=True, text=True, check=True)
-    return out.stdout.strip()
+    return _blob_id(path.read_bytes())
+
+
+def _blob_id(data: bytes) -> str:
+    """git's id for these bytes, so what runs is what was compared: the file can change between two reads."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324 -- git's own format
 
 
 def _pr_head(root: Path, number: str) -> tuple[str, str]:
@@ -576,17 +582,20 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file> [--ask-juniper [--pr <number>]]\n"
               "--pr takes a file that is not merged yet, so it only works with Juniper's own yes (--ask-juniper).", file=sys.stderr)
         return 2
-    how = ""
-    if ask:
-        reason, how = her_yes(args[0], pr, _local_blob(Path(args[0])) if pr and Path(args[0]).is_file() else "")
-        if reason:
-            print(f"refusing: {reason}", file=sys.stderr)
-            return 1
     path = Path(args[0])
     if not path.is_file():
         print(f"no such file: {path}", file=sys.stderr)
         return 2
     path = path.resolve()
+    # Read once. These bytes are what she is asked about, what is compared with GitHub's copy, and what runs.
+    data = path.read_bytes()
+    text, blob = data.decode("utf-8"), _blob_id(data)
+    how = ""
+    if ask:
+        reason, how = her_yes(args[0], pr, blob)
+        if reason:
+            print(f"refusing: {reason}", file=sys.stderr)
+            return 1
     try:
         rel = str(path.relative_to(ROOT))
     except ValueError:
@@ -596,8 +605,6 @@ def main(argv: list[str] | None = None) -> int:
     if fetched.returncode != 0:
         print("could not refresh origin/main", file=sys.stderr)
         return 2
-    text = path.read_text()
-    blob = _local_blob(path)
     if pr:
         head, reason = _pr_head(ROOT, pr)
         reason = reason or refuse_reason(rel=rel, main_blob=_blob(ROOT, rel, head), local_blob=blob, text=text, where=f"pull request #{pr}")
@@ -608,9 +615,6 @@ def main(argv: list[str] | None = None) -> int:
             reason += ". Not merged yet? Juniper can still say yes to it: --ask-juniper --pr <number>"
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
-        return 1
-    if pr and how and _local_blob(path) != blob:
-        print("refusing: the file changed while this ran", file=sys.stderr)
         return 1
     targets = _revoke_targets(text)
     for name in targets:

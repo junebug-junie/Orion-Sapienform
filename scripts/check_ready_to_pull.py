@@ -44,7 +44,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
 CACHE_S = 600
-LIMIT_S = 240          # one whole run, the wait for another run included. The hook waits longer than this.
+LIMIT_S = 235          # one whole run, the wait for another run included. The hook waits longer than this.
 READY, BLOCKED, UNKNOWN = "ready", "blocked", "unknown"
 EXIT = {READY: 0, BLOCKED: 1, UNKNOWN: 2}
 GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=ready-check", "-c", "user.email=ready-check@localhost"]
@@ -113,6 +113,15 @@ def look(tree: Path, primary: Path, base: str, pending: list[str], only: list[st
                 block(service, f"env:{keys}", "its live .env is behind the template: " + "; ".join(short),
                       f"python3 scripts/sync_local_env_from_example.py --force-keys {keys} {service}   (run it in the branch "
                       "that changes the template; add --allow-untouched on main; it drops entries only the live file has)")
+        # A key this deploy adds. The parity check above lets it pass, because compose may have a default. It goes in first.
+        example, live = tree / "services" / service / ".env_example", tree / "services" / service / ".env"
+        if example.is_file() and parity._has_env_bytes(live):
+            was = subprocess.run(["git", "-C", str(tree), "show", f"{base}:services/{service}/.env_example"], capture_output=True, text=True).stdout
+            old_keys = set(re.findall(r"^\s*(?:export\s+)?(\w+)\s*=", was, re.M))
+            if new := sorted(set(parity.parse_kv(example)) - set(parity.parse_kv(live)) - old_keys):
+                keys = ",".join(new)
+                block(service, f"new-env:{keys}", f"its live .env does not have the new key(s) {keys}",
+                      f"python3 scripts/sync_local_env_from_example.py --all-keys {service}   (then fill in what is secret)")
 
     # 2. Migrations. "would" is what the dry run says the pull applies.
     would: set[str] = set()
@@ -368,6 +377,11 @@ def save(path: Path, data: dict) -> None:
 
 def in_tree(primary: Path, commit: str, args: list[str], deadline: float) -> dict:
     """look() on a temporary checkout of commit, in its own process so that it imports that tree's code."""
+    for old in Path(tempfile.gettempdir()).glob("orion-ready-*"):          # left by a run that was killed
+        with contextlib.suppress(OSError):
+            if time.time() - old.stat().st_mtime > 3600:
+                git(primary, "worktree", "remove", "--force", str(old / "tree"), timeout=10)
+                shutil.rmtree(old, ignore_errors=True)
     folder = Path(tempfile.mkdtemp(prefix="orion-ready-"))
     tree = folder / "tree"
     try:
@@ -387,7 +401,7 @@ def in_tree(primary: Path, commit: str, args: list[str], deadline: float) -> dic
             raise RuntimeError(" ".join((r.stderr.strip().splitlines() or ["the check printed nothing"])[-1].split())[:300])
         return json.loads(last)
     finally:
-        git(primary, "worktree", "remove", "--force", str(tree))
+        git(primary, "worktree", "remove", "--force", str(tree), timeout=10)
         shutil.rmtree(folder, ignore_errors=True)            # it does not follow the .env links
 
 
@@ -403,19 +417,22 @@ def checkout_blocker(primary: Path) -> list[dict]:
              "fix": [f"git -C {primary} status   (commit, move or remove what it shows; ask whose it is first)"]}] if why else []
 
 
-def check(pr: str = "", head: str = "", *, fresh: bool = False, primary: Path | None = None) -> dict:
-    primary = primary or primary_root()
-    deadline = time.monotonic() + LIMIT_S
+def check(pr: str = "", head: str = "", *, fresh: bool = False, limit: float = LIMIT_S) -> dict:
+    primary = primary_root()
+    deadline = time.monotonic() + limit
+
+    def left() -> float:
+        return max(1.0, min(60.0, deadline - time.monotonic()))
     out = {"verdict": UNKNOWN, "pr": pr, "main": "", "head": head, "deployed": "", "at": time.time(), "services": [],
            "blockers": [], "already_on_main": [], "unknown": [], "pull_does": [], "notes": [], "held": {}, "seconds": 0.0}
 
     def done() -> dict:
-        out["seconds"] = round(LIMIT_S - (deadline - time.monotonic()), 1)
+        out["seconds"] = round(limit - (deadline - time.monotonic()), 1)
         out["verdict"] = BLOCKED if out["blockers"] else UNKNOWN if out["unknown"] else READY
         save(verdict_file(pr), out)
         return out
 
-    if git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main") is None:
+    if git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", "main", timeout=left()) is None:
         out["unknown"].append("origin/main could not be fetched")
         return done()
     main_sha = out["main"] = git(primary, "rev-parse", "origin/main") or ""
@@ -446,9 +463,9 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, primary: Path | 
         target = main_sha
         if head:
             if git(primary, "cat-file", "-e", f"{head}^{{commit}}") is None and pr:
-                git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{int(pr)}/head")
-            merged = git(primary, "merge-tree", "--write-tree", main_sha, head)
-            made = merged and git(primary, "commit-tree", merged.splitlines()[0], "-p", main_sha, "-p", head, "-m", "ready check")
+                git(primary, "fetch", "-q", "--no-write-fetch-head", "origin", f"refs/pull/{int(pr)}/head", timeout=left())
+            merged = git(primary, "merge-tree", "--write-tree", main_sha, head, timeout=left())
+            made = merged and git(primary, "commit-tree", merged.splitlines()[0], "-p", main_sha, "-p", head, "-m", "ready check", timeout=left())
             if not made:
                 out["unknown"].append(f"{head[:12]} does not merge cleanly into the newest main {main_sha[:12]} (or could not be fetched)")
                 return done()
@@ -461,12 +478,21 @@ def check(pr: str = "", head: str = "", *, fresh: bool = False, primary: Path | 
             for k in ("services", "unknown", "pull_does", "notes", "held"):
                 out[k] = found[k]
             blockers = found["blockers"]
-            if head and blockers:
-                # The same services on main without this PR. What is wrong there is not this PR's doing.
-                on_main = in_tree(primary, main_sha, [*args, "--only", " ".join(sorted({b["service"] for b in blockers}))], deadline)
-                known = {b["id"] for b in on_main["blockers"]}
-                out["already_on_main"] = [b for b in blockers if b["id"] in known]
-                blockers = [b for b in blockers if b["id"] not in known]
+            # "orion-x: ..." could not be checked for one service. The others (no database) hold for every service.
+            unsure = {u: u.split(":")[0] for u in out["unknown"] if u.split(":")[0] in found["services"]}
+            # The same services on main without this PR. What is wrong there in the same words is not this PR's doing. The
+            # words count, not only the id: a list can miss one entry on main and two with this PR. A service that main
+            # does not have is always this PR's.
+            both = [s for s in sorted({*(b["service"] for b in blockers), *unsure.values()})
+                    if git(primary, "cat-file", "-e", f"{main_sha}:services/{s}", timeout=left()) is not None]
+            if head and both:
+                on_main = in_tree(primary, main_sha, [*args, "--only", " ".join(both)], deadline)
+                known = {(b["id"], b["what"]) for b in on_main["blockers"]}
+                out["already_on_main"] = [b for b in blockers if (b["id"], b["what"]) in known]
+                blockers = [b for b in blockers if (b["id"], b["what"]) not in known]
+                same = [u for u in unsure if u in on_main["unknown"]]
+                out["unknown"] = [u for u in out["unknown"] if u not in same]
+                out["notes"] += [f"could not be checked, on main too: {u}" for u in same]
             out["blockers"] += blockers
         except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as exc:
             out["unknown"].append(f"the check did not finish: {' '.join(str(exc).split())[:300]}")
@@ -504,6 +530,7 @@ def main() -> int:
     ap.add_argument("--head", default="", help="the commit to merge (default: what GitHub says the PR's head is)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--fresh", action="store_true", help="do not reuse a READY answer")
+    ap.add_argument("--limit", type=float, default=LIMIT_S, help=argparse.SUPPRESS)
     for hidden in ("--inside", "--primary", "--base", "--pending", "--only"):
         ap.add_argument(hidden, default=None, help=argparse.SUPPRESS)
     args = ap.parse_args()
@@ -525,7 +552,7 @@ def main() -> int:
         if not head:
             print(f"COULD NOT CHECK: GitHub did not give the head of PR #{args.pr}")
             return 2
-    v = check(args.pr, head, fresh=args.fresh)
+    v = check(args.pr, head, fresh=args.fresh, limit=args.limit)
     print(json.dumps(v, indent=1) if args.json else text(v))
     return EXIT[v["verdict"]]
 

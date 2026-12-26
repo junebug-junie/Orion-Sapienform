@@ -31,7 +31,7 @@ NAME = SOURCE.name
 MATCHER = "^(Bash|Monitor|mcp__.*ctx_(batch|batch_execute|execute|execute_file))$"
 # Before: decide. After: write down that a command Juniper was asked about ran, which is her yes.
 EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
-READY = "ready_to_pull.py"
+READY = "hooks/ready_to_pull.py"
 READY_MATCHER = "^(Bash|mcp__.*[Gg]it[Hh]ub.*__update_pull_request)$"
 
 
@@ -43,7 +43,7 @@ def ready_entries() -> dict[str, dict]:
         root = Path(git_dir).parent
     except (OSError, subprocess.SubprocessError):
         root = SOURCE.parents[2]
-    path = root / "scripts" / "hooks" / READY
+    path = root / "scripts" / READY
     run = {"type": "command", "command": f'[ ! -f "{path}" ] || python3 "{path}"'}
     return {
         "PreToolUse": {"matcher": READY_MATCHER, "hooks": [{**run, "timeout": 300}]},

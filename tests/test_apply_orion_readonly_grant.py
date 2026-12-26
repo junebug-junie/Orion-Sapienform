@@ -238,6 +238,11 @@ def test_a_file_that_is_not_merged_goes_only_through_her_prompt(monkeypatch, tmp
     assert "did not give the head" in says("--ask-juniper", "--pr", "7", headRefOid="main")[1]
     (repo / rel).write_text("GRANT SELECT (id, secret) ON public.t TO orion_readonly;\n")
     assert "does not match pull request #7" in says("--ask-juniper", "--pr", "7")[1]
+    # The file becomes the pull request's version while she thinks. What she saw is what is compared, so it does not run.
+    pushed = subprocess.run(["git", "show", f"{pr['headRefOid']}:{rel}"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    monkeypatch.setattr(mod, "her_yes", lambda *a: ((repo / rel).write_text(pushed), ("", "typed yes at a terminal"))[1])
+    assert "does not match pull request #7" in says("--ask-juniper", "--pr", "7")[1]
+    assert mod._local_blob(repo / rel) == git(repo, "hash-object", rel)
 
 
 def test_her_question_names_the_pull_request_and_the_version(monkeypatch, tmp_path):
@@ -257,7 +262,18 @@ def test_her_question_names_the_pull_request_and_the_version(monkeypatch, tmp_pa
     assert '"ask"' in shown and f"NOT MERGED YET: this is version {blob[:12]} of the file, from pull request #7" in shown
     assert mod.her_yes(str(file), "7", blob)[0] == ""
     assert "no question" in mod.her_yes(str(file), "8", blob)[0]
-    file.write_text("GRANT SELECT (id, secret) ON public.t TO orion_readonly;\n")      # changed after she answered
+    # A version she was asked about and refused does not come back on her yes to another version.
+    first, second = file.read_text(), "GRANT SELECT (id, secret) ON public.t TO orion_readonly;\n"
+
+    def asked_about(sql):
+        file.write_text(sql)
+        subprocess.run([sys.executable, str(tmp_path / "hooks/deploy_permission_gate.py")], input=json.dumps(call), text=True, check=True, capture_output=True)
+    file.write_text(second)
+    assert "no question" in mod.her_yes(str(file), "7", mod._local_blob(file))[0]      # changed after she answered
+    asked_about(second)                                                                # she says no
+    asked_about(first)                                                                 # she says yes
+    assert mod.her_yes(str(file), "7", blob)[0] == ""
+    file.write_text(second)
     assert "no question" in mod.her_yes(str(file), "7", mod._local_blob(file))[0]
 
 

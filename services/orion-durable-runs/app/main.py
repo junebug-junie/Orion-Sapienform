@@ -2111,9 +2111,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset()))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
-    from orion.temporal_self.now import NOW_MAX_PINNED
+    from orion.act_consequence import now_pin_cap
 
-    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:NOW_MAX_PINNED]
+    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:now_pin_cap()]
     pinned = await _now_read(store.by_id(pin_ids, own_kinds=excluded_kinds)) if pin_ids else []
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
@@ -2266,7 +2266,7 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
-    from orion.act_consequence import (citing_for_actor, readers_by_actor, readers_live,
+    from orion.act_consequence import (citing_for_actor, citing_organs_by_actor, readers_live,
                                        use_drop_rows_from_closes)
     from orion.integration.organs import load_organs
     from orion.prime.hunger import (OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, is_held_output_used_act,
@@ -2290,7 +2290,7 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     citing_map: dict = {}
     if readers_live():
         citing_rows, close_rows = await _now_read(store.act_citing_and_drops(as_of=as_of))
-        citing_map = readers_by_actor(citing_rows)
+        citing_map = citing_organs_by_actor(citing_rows)
         kept = []
         held_n = int(skipped.get("output_used") or 0)
         for r in rows:

@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
-from orion.act_consequence import apply_magnitude_rules
+from orion.act_consequence import apply_magnitude_rules, now_pin_cap
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.embodiment.roam.experience import ROAM_CUT_REASONS
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
@@ -794,7 +794,7 @@ def build_now(
     pins: list[Mapping[str, Any]] = []
     for c in pinned:
         if (c["source_kind"] in registry.organ_of and registry.organ_of[c["source_kind"]] != reader_organ
-                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins} and len(pins) < NOW_MAX_PINNED):
+                and str(c["event_id"]) not in {str(p["event_id"]) for p in pins} and len(pins) < now_pin_cap()):
             pins.append(c)
     pin_ids = {str(p["event_id"]) for p in pins}
     max_items = max(0, max_items - len(pins))

@@ -2545,6 +2545,14 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                           unread=self._hunger_error if self._hunger_inputs is None else None,
                                           learning_unread=(self._learning_error if self._learning_on()
                                                            and self._learning is None else None))
+        from orion.act_consequence import readers_live
+        self._act_track_ids = None
+        if readers_live():
+            # Before the now read: the track-record ids pin into the now, so citing them is valid.
+            line, ids = await self._read_act_track_record(now)
+            inputs.act_track_record = line
+            inputs.act_track_ids = ids
+            self._act_track_ids = ids
         # The move check depends on the cheap pending-focus read (#3366). Curiosity's runs arrive through the now
         # (integration patch 3): the frame no longer reads Hub's curiosity dashboard. Both reads run at once.
         (focus_pending, focus_unread), orion_now, inputs.told_juniper, inputs.run_now = await asyncio.gather(
@@ -2575,11 +2583,6 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         self._line_facts = al.no_winner("the line is off")  # every thought: never the last thought's winner
         if self._attention_schema_on():
             inputs.attention_schema = await self._read_attention_schema(now)
-        from orion.act_consequence import readers_live
-        if readers_live():
-            line, ids = await self._read_act_track_record(now)
-            inputs.act_track_record = line
-            inputs.act_track_ids = ids
         inputs.evidence_clock = self._evidence_clock_on()
         if self._decide_on():
             inputs.decide = self._decide_frame(now, inputs.no_take_on)
@@ -2713,13 +2716,24 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                     ids.append(str(ev["event_id"]))
                     break
         goal = goal_from_row(bundle.get("goal"))
+        goal_row = bundle.get("goal") or {}
+        goal_target = str(goal_row.get("field_target_id") or "")
+        goal_episode = str(goal_row.get("episode_id") or "")
         for ev in events:
-            if str(ev.get("source_kind")) == "goal_episode":
-                if goal is None:
-                    goal = {"target": "a goal", "open": False}
-                goal["event_id"] = ev.get("event_id")
-                ids.append(str(ev["event_id"]))
-                break
+            if str(ev.get("source_kind")) != "goal_episode":
+                continue
+            payload = ev.get("payload_json") or {}
+            if isinstance(payload, str):
+                continue
+            same_target = goal_target and str(payload.get("field_target_id") or "") == goal_target
+            same_episode = goal_episode and goal_episode in str(ev.get("event_id") or "")
+            if not (same_target or same_episode or not goal_target):
+                continue
+            if goal is None:
+                goal = {"target": "a goal", "open": False}
+            goal["event_id"] = ev.get("event_id")
+            ids.append(str(ev["event_id"]))
+            break
         line = track_record_line(families=families, goal=goal)
         if not line:
             return None, None
@@ -2928,9 +2942,13 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         since = self._now_since()
         if since is not None:
             params["since"] = since
-        from orion.temporal_self.now import NOW_MAX_PINNED
+        from orion.act_consequence import now_pin_cap
 
-        include = ",".join([i for i in (*self._look_pins(), *(n.experience_id for n in self._shown_needs)) if i][:NOW_MAX_PINNED])
+        look_ids = [i for i in self._look_pins() if i]
+        hunger_ids = [i for i in (n.experience_id for n in self._shown_needs) if i]
+        track_ids = [str(x).strip() for x in (getattr(self, "_act_track_ids", None) or []) if str(x).strip()]
+        pinned = list(dict.fromkeys([*look_ids, *hunger_ids, *track_ids]))[:now_pin_cap()]
+        include = ",".join(pinned)
         if include:
             params["include"] = include
         # #3783: what Prime holds, so rows about a held concern rank first. Repeated ``held=`` keys (refs may hold

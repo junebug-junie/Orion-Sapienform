@@ -29,10 +29,17 @@ MAX_READER_SHARE = 0.70
 DROP_P = 0.05
 TRACK_HEADER = "HOW MY ACTS HAVE GONE (who used them; a rate with no reader named is not shown):"
 SEED_QUESTION_PREFIX = "lived.act_consequence."
+HUNGER_PIN_CAP = 3  # matches orion.temporal_self.now.NOW_MAX_PINNED
+TRACK_RECORD_PIN_CAP = 7  # 6 act families plus the goal episode
 
 
 def readers_live(live: Optional[bool] = None) -> bool:
     return ACT_CONSEQUENCE_READERS_LIVE if live is None else bool(live)
+
+
+def now_pin_cap(*, live: Optional[bool] = None) -> int:
+    """Hunger may pin 3 need rows. While the switch is on, the track-record ids pin too."""
+    return HUNGER_PIN_CAP + (TRACK_RECORD_PIN_CAP if readers_live(live) else 0)
 
 
 def citing_organ_gate(citing: Optional[Mapping[str, Any]]) -> bool:
@@ -294,7 +301,7 @@ WITH kinds AS (
 ), org AS (
   SELECT * FROM unnest(%(actors)s::text[], %(organs)s::text[]) AS t(actor, organ)
 ), cites AS (
-  SELECT a.actor, eu.citing_organ AS reader
+  SELECT a.actor, eu.citing_organ AS reader, 'experience' AS path
     FROM grammar_acts a
     JOIN kinds k ON k.actor = a.actor
     JOIN temporal_self_event e
@@ -307,7 +314,7 @@ WITH kinds AS (
      AND {_NOT_SEED}
      AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
   UNION ALL
-  SELECT a.actor, coalesce(nullif(d.site, ''), 'downstream') AS reader
+  SELECT a.actor, coalesce(nullif(d.site, ''), 'downstream') AS reader, 'downstream' AS path
     FROM grammar_acts a
     JOIN act_downstream_use d ON d.act_id = a.act_id
    WHERE a.signal_id = 'output_used'
@@ -315,9 +322,9 @@ WITH kinds AS (
      AND d.first_use_at > %(lo)s AND d.first_use_at <= %(as_of)s
      AND d.first_use_at >= coalesce(a.opened_at, a.created_at)
 )
-SELECT actor, reader AS citing_organ, count(*) AS n
+SELECT actor, reader AS citing_organ, path, count(*) AS n
   FROM cites
- GROUP BY 1, 2
+ GROUP BY 1, 2, 3
 """
 
 USE_DROP_CLOSES_SQL = f"""
@@ -326,7 +333,7 @@ WITH kinds AS (
 ), org AS (
   SELECT * FROM unnest(%(actors)s::text[], %(organs)s::text[]) AS t(actor, organ)
 ), uses AS (
-  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, eu.citing_organ
+  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, a.outcome_note, eu.citing_organ
     FROM grammar_acts a
     LEFT JOIN kinds k ON k.actor = a.actor
     LEFT JOIN temporal_self_event e
@@ -338,18 +345,20 @@ WITH kinds AS (
    WHERE a.signal_id = 'output_used'
      AND a.closed_at IS NOT NULL
      AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
+     AND coalesce(a.outcome_note, '') NOT LIKE 'void:%'
   UNION ALL
-  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value,
+  SELECT a.actor, a.act_id, a.closed_at, a.outcome_value, a.outcome_note,
          coalesce(nullif(d.site, ''), 'downstream') AS citing_organ
     FROM grammar_acts a
     JOIN act_downstream_use d ON d.act_id = a.act_id
    WHERE a.signal_id = 'output_used'
      AND a.closed_at IS NOT NULL
      AND a.closed_at > %(lo)s AND a.closed_at <= %(as_of)s
+     AND coalesce(a.outcome_note, '') NOT LIKE 'void:%'
      AND d.used AND d.first_use_at IS NOT NULL
      AND d.first_use_at >= coalesce(a.opened_at, a.created_at)
 )
-SELECT actor, act_id, closed_at, outcome_value, citing_organ FROM uses
+SELECT actor, act_id, closed_at, outcome_value, outcome_note, citing_organ FROM uses
 """
 
 
@@ -361,7 +370,7 @@ def citing_sql_params(registry: Any, *, lo: Any, as_of: Any) -> dict[str, Any]:
     return {**kinds.params(), "lo": lo, "as_of": as_of}
 
 GOAL_EPISODE_SQL = """
-SELECT field_target_id, first_ts, last_ts, verdict, verdict_at
+SELECT episode_id, field_target_id, first_ts, last_ts, verdict, verdict_at
   FROM field_goal_episode
  ORDER BY coalesce(verdict_at, last_ts, first_ts) DESC NULLS LAST
  LIMIT 1
@@ -409,6 +418,8 @@ def families_from_faculties(faculties: Mapping[str, Any],
     prefer = set(prefer_actors or ())
     rows: list[dict[str, Any]] = []
     for name, rec in (faculties or {}).items():
+        if not str(name).startswith("act."):
+            continue
         actor, verb = parse_act_faculty(str(name))
         if not actor:
             continue
@@ -441,6 +452,11 @@ def readers_by_actor(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, i
         bucket = out.setdefault(actor, {})
         bucket[organ] = bucket.get(organ, 0) + n
     return out
+
+
+def citing_organs_by_actor(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Citing-organ counts for danger 3. Downstream sites are uses, not organs."""
+    return readers_by_actor([r for r in rows if str(r.get("path") or "experience") != "downstream"])
 
 
 def citing_for_actor(by_actor: Mapping[str, Mapping[str, int]], actor: str) -> dict[str, int]:
@@ -478,6 +494,8 @@ def use_drop_rows_from_closes(rows: Sequence[Mapping[str, Any]], *,
             return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
         return None
 
+    from orion.grammar.promise_acts import is_void_note
+
     now = _utc(as_of) or datetime.now(timezone.utc)
     week = timedelta(days=7)
     by: dict[str, dict[str, Any]] = {}
@@ -487,6 +505,8 @@ def use_drop_rows_from_closes(rows: Sequence[Mapping[str, Any]], *,
         act_id = str(r.get("act_id") or "")
         closed = _utc(r.get("closed_at"))
         if not actor or closed is None:
+            continue
+        if is_void_note(r.get("outcome_note")):
             continue
         bucket = by.setdefault(actor, {
             "actor": actor,

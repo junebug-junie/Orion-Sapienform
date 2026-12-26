@@ -24,10 +24,12 @@ from orion.act_consequence import (
     USE_DROP_CLOSES_SQL,
     action_outcome_seed,
     citing_organ_gate,
+    citing_organs_by_actor,
     citing_sql_params,
     families_from_faculties,
     goodhart_roundup_line,
     magnitude_rule_for,
+    now_pin_cap,
     track_record_line,
     use_drop_needs,
     use_drop_rows_from_closes,
@@ -370,6 +372,16 @@ def test_families_prefer_switched_output_used_actors():
     assert rows[0]["actor"] == "thought.painting"
 
 
+def test_families_keep_only_act_faculties():
+    faculties = {
+        "act.thought.painting.make": {"reliability": 0.1, "n_graded": 10},
+        "turn.self.steps": {"reliability": 0.9, "n_graded": 1657},
+        "juniper.reachable": {"reliability": 0.8, "n_graded": 400},
+    }
+    rows = families_from_faculties(faculties, {}, limit=6)
+    assert [r["actor"] for r in rows] == ["thought.painting"]
+
+
 def test_use_drop_counts_each_act_once_per_reader():
     closed = T
     rows = [
@@ -421,6 +433,63 @@ def test_top_surprise_sql_seeds_only_output_used_rows():
 def test_drop_sql_includes_the_downstream_use_path():
     assert "act_downstream_use" in USE_DROP_CLOSES_SQL
     assert "first_use_at" in USE_DROP_CLOSES_SQL
+
+
+def test_drop_sql_and_rows_skip_void_closes():
+    assert "void:" in USE_DROP_CLOSES_SQL
+    rows = [
+        {"actor": "thought.painting", "act_id": "void1", "closed_at": T,
+         "outcome_value": 0.0, "outcome_note": "void:unobservable no link path",
+         "citing_organ": None},
+        {"actor": "thought.painting", "act_id": "miss1", "closed_at": T,
+         "outcome_value": 0.0, "outcome_note": "unused: output was observable",
+         "citing_organ": None},
+        {"actor": "thought.painting", "act_id": "hit1", "closed_at": T,
+         "outcome_value": 1.0, "outcome_note": "used", "citing_organ": "reverie"},
+    ]
+    out = use_drop_rows_from_closes(rows, as_of=T + timedelta(hours=1), citing={})
+    assert out[0]["this_week"]["n"] == 2
+    assert out[0]["this_week"]["used"] == 1
+
+
+def test_citing_organ_gate_counts_organs_not_downstream_sites():
+    rows = [
+        {"actor": "thought.painting", "citing_organ": "reverie", "n": 10, "path": "experience"},
+        {"actor": "thought.painting", "citing_organ": "curiosity", "n": 8, "path": "experience"},
+        {"actor": "thought.painting", "citing_organ": "journal", "n": 7, "path": "downstream"},
+        {"actor": "thought.painting", "citing_organ": "day_letter", "n": 7, "path": "downstream"},
+    ]
+    organs = citing_organs_by_actor(rows)
+    assert citing_organ_gate(organs.get("thought.painting")) is False
+    mixed = citing_organs_by_actor([
+        *rows,
+        {"actor": "thought.painting", "citing_organ": "dream", "n": 7, "path": "experience"},
+    ])
+    assert citing_organ_gate(mixed.get("thought.painting")) is True
+    assert "path" in CITING_BY_ACTOR_SQL
+
+
+def test_off_path_now_pin_cap_stays_three():
+    from orion.temporal_self.now import NOW_MAX_PINNED
+    assert now_pin_cap() == NOW_MAX_PINNED
+    assert now_pin_cap(live=False) == NOW_MAX_PINNED
+
+
+def test_on_path_now_pin_cap_leaves_room_for_track_record_ids():
+    from orion.temporal_self.now import NOW_MAX_PINNED
+    assert now_pin_cap(live=True) > NOW_MAX_PINNED
+
+
+def test_track_record_ids_are_pinned_into_the_now_read():
+    text = (REPO / "services/orion-mind/app/prime_loop.py").read_text()
+    start = text.index("async def _ask(")
+    chunk = text[start:start + 2200]
+    assert "_read_act_track_record" in chunk
+    assert chunk.index("_read_act_track_record") < chunk.index("_read_now")
+    now_fn = text[text.index("async def _read_now"):text.index("async def _read_now") + 1800]
+    assert "_act_track_ids" in now_fn
+    durable = (REPO / "services/orion-durable-runs/app/main.py").read_text()
+    assert "now_pin_cap" in durable
 
 
 def test_track_record_reads_the_published_view_without_resetting_the_act_gate():

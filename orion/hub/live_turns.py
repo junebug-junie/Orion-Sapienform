@@ -19,6 +19,7 @@ stale entry cannot outlive its turn. An entry older than MAX_TURN_AGE_S is treat
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
 import threading
 import time
@@ -59,7 +60,9 @@ _TURNS: dict[str, LiveTurn] = {}
 # rather than "this turn was never here". A new opened() of the same id clears it.
 _STOPPED: dict[str, float] = {}
 _GUARD = threading.Lock()
-# Told once for every turn that leaves the list, however it ended. Hub registers these at startup (scripts/main.py).
+# The turn this task runs. A second turn with the same id (a retry) can replace the entry above while the first one still unwinds.
+_CURRENT: contextvars.ContextVar[Optional[LiveTurn]] = contextvars.ContextVar("live_turn", default=None)
+# Told once for every turn that leaves the list, however it ended, unless a newer turn with its id took its place: that one tells its own end. Hub registers these at startup (scripts/main.py).
 _ON_ENDED: list[Callable[[LiveTurn], None]] = []
 
 
@@ -69,10 +72,10 @@ def on_ended(tell: Callable[[LiveTurn], None]) -> None:
 
 
 def saw_run(correlation_id: Optional[str], run: object) -> None:
-    """Keep what the governor's answer says about how the turn went. No answer: both stay unknown."""
+    """Keep what the governor's answer says about how the turn that runs here went. No answer: both stay unknown."""
+    turn = _CURRENT.get()
     with _GUARD:
-        turn = _TURNS.get(str(correlation_id or "").strip())
-        if turn is None or run is None:
+        if turn is None or run is None or turn.correlation_id != str(correlation_id or "").strip():
             return
         turn.ran = bool(getattr(run, "step_count", 0))
         seen = getattr(run, "outside_content", None)
@@ -93,14 +96,18 @@ def opened(correlation_id: Optional[str], *, browser_turn_outside_docker: bool, 
         _forget_old_stops(mono())
         _STOPPED.pop(cid, None)
         _TURNS[cid] = turn
+    before = _CURRENT.get()
+    _CURRENT.set(turn)
     try:
         yield turn
     finally:
+        _CURRENT.set(before)
         with _GUARD:
             # A second turn with the same id (a retry) may have replaced this entry: drop only our own.
-            if _TURNS.get(cid) is turn:
+            ours = _TURNS.get(cid) is turn
+            if ours:
                 del _TURNS[cid]
-        for tell in list(_ON_ENDED):
+        for tell in list(_ON_ENDED) if ours else ():
             try:
                 tell(turn)
             except Exception:  # noqa: BLE001 -- a listener never changes how a turn ends

@@ -693,12 +693,19 @@ def pursuit_moment_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     f, src = out.row.fields, "orion_pursuit_moment"
     pid = str(f.get("pursuit_id") or "")
     because = " ".join(str(f.get("because") or "").split())
+    # A turn that took in outside content, or whose end nobody saw: its words are told as such, never as plain words of Orion's.
+    ends = soft_query(db, f"SELECT turn_no, outside_sources FROM {rel('orion_pursuit_moment')} WHERE pursuit_id = :p AND verdict = 'turn_ended'",
+                      {"p": pid}, out.gaps) or []
+    clean = {r.get("turn_no") for r in ends if r.get("outside_sources") is not None and not r["outside_sources"]}
+    after = "written after outside content, or in a turn whose end nobody saw"
     out.detail = _clip_detail(because) if because else None
+    if out.detail and f.get("said_by") == "orion" and f.get("turn_no") not in clean:
+        out.detail = f"({after}) {out.detail}"
     got = soft_query(db, f"SELECT words, state, want_id FROM {rel('orion_pursuit')} WHERE pursuit_id = :p", {"p": pid}, out.gaps)
     if got:
         words = _clip_detail(" ".join(str(got[0].get("words") or "").split()))
         state = str(got[0].get("state") or "?").replace("_", " ")
-        out.plain.append(f"A pursuit of Orion's: \"{words}\".")
+        out.plain.append(f"A pursuit of Orion's{'' if 1 in clean else f' ({after})'}: \"{words}\".")
         out.facts += [SkyFactV1(name="what Orion is after", value=words, source="orion_pursuit.words"),
                       SkyFactV1(name="where it stands now", value=state, source="orion_pursuit.state")]
         if got[0].get("want_id"):
@@ -708,7 +715,7 @@ def pursuit_moment_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         out.gaps.append(f"pursuit {pid} has no row in orion_pursuit")
     out.plain.append(_pursuit_words(f))
     if because:
-        out.facts.append(SkyFactV1(name="because", value=_clip_detail(because), source=f"{src}.because"))
+        out.facts.append(SkyFactV1(name="because", value=out.detail, source=f"{src}.because"))
     if f.get("verdict") == "turn_ended":
         took = f.get("outside_sources")
         words = "nobody knows, so it counts as marked" if took is None else (", ".join(map(str, took)) if took else "none")

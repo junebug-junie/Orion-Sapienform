@@ -1706,9 +1706,13 @@ _ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b",
 # Writes fail closed: a command that names the dig kit and `pursue`, and is not plainly one of the reads, is refused. Not seen: a write inside
 # a script file, one whose words are put together from pieces, and a new `claude` started from Bash, which is no helper to this hook.
 _DIG_WORD = r"(?:orion[./]dig(?:/__main__\.py)?|(?<![\w.-])dig)"
-_DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-])")
+_DIG_NAMED = re.compile(_DIG_WORD + r"(?![\w-]|/\w)")        # the command, not a file under orion/dig
 _PURSUE_WORD = re.compile(r"(?<![\w-])pursue(?![\w-])")
-_PURSUIT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(pursue)[ \t]*(?:(?:show|help)(?![\w-])|(?=$|[;&|)\n#]|\d?>))")
+# The whole of a read: `pursue`, `pursue help`, `pursue show <id> [--all]`, and then the command ends. More words can be an open.
+_PURSUIT_READ = re.compile(_DIG_WORD + r"[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(pursue)(?:[ \t]+(?:help|show[ \t]+pursuit_[0-9a-f]{12}(?:[ \t]+--all)?))?"
+                           r"(?=[ \t]*(?:$|[;&|)\n]|\d?>)|[ \t]+#)")
+# Every form that writes needs --because. Under xargs the words come from somewhere else.
+_PURSUIT_WRITES = re.compile(r"--because(?![\w-])|(?<![\w-])(?:xargs|parallel)(?![\w-])")
 _DIG_OTHER = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[\w.-]+[ \t]+)?(?!pursue(?![\w-]))[a-z][a-z-]*[^\n;&|()<>$`]*")
 _DIG_BUILT = re.compile(r"orion[./]dig(?:/__main__\.py)?[ \t]+(?:--dig(?:[ \t]+|=)[^ \t\n;&|]+[ \t]+)?[$`]")     # python -m orion.dig $what
 _PURSUIT_CODE = re.compile(r"orion\.dig(?:\.|[ \t]+import[ \t]+[\w, \t]*?)pursuit\b")
@@ -1739,9 +1743,12 @@ def _may_write_pursuit(text: str) -> bool:
         return True
     if not _DIG_NAMED.search(scan):
         return False
-    reads = {m.start(1) for m in _PURSUIT_READ.finditer(scan)}
     others = [m.span() for m in _DIG_OTHER.finditer(scan)]      # the word is an argument of another command: dig know pursue
-    return any(m.start() not in reads and not any(s < m.start() < e for s, e in others) for m in _PURSUE_WORD.finditer(scan))
+    named = [m.start() for m in _PURSUE_WORD.finditer(scan) if not any(s < m.start() < e for s, e in others)]
+    if not named:
+        return False
+    reads = {m.start(1) for m in _PURSUIT_READ.finditer(scan)}
+    return bool(_PURSUIT_WRITES.search(scan)) or any(at not in reads for at in named)
 
 
 def helper_pursuit_write(payload: Dict[str, Any]) -> Optional[str]:

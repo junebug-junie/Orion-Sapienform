@@ -54,6 +54,17 @@ async def test_a_chat_that_opens_one_and_chooses_makes_two_moments_and_a_self_st
 
 
 @db
+async def test_the_now_copies_no_words_that_followed_outside_content(w):
+    web, unknown, clean, running = [await w.open(f"m{n}", words=f"thing {n}") for n in range(4)]
+    await w.end("m0", ["WebFetch"])
+    await w.end("m1", None)
+    await w.end("m2")
+    label = {e.payload["pursuit_id"]: e.label for e in await moments(w) if e.verdict == "opened"}
+    assert all("may come from outside content" in label[p] and not re.search(r"thing \d", label[p]) for p in (web, unknown))
+    assert label[clean].endswith("took something up: thing 2") and "(words not checked yet): thing 3" in label[running]
+
+
+@db
 async def test_without_the_tables_the_diary_goes_on(w):
     await w.sql("DROP TABLE orion_pursuit_moment, orion_pursuit, orion_pursuit_step, orion_pursuit_trail_read")
     assert await moments(w) == []

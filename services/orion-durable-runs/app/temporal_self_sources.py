@@ -801,7 +801,9 @@ WHERE at >= %(lo)s AND at < %(hi)s
     # counts only for a turn that started by itself: a chat turn is in the diary already, and one chat would make three moments.
     SourceQuery("pursuit_moment", """
 SELECT m.moment_id, m.pursuit_id, m.turn_no, m.verdict, m.said_by, m.turn_id, m.run_id, m.self_started, m.next_kind, m.wake_at, m.wait_ref,
-  m.held_by, m.held_sec, m.act_id, m.at, jsonb_array_length(m.left_refs) AS left_count, p.words, p.want_id
+  m.held_by, m.held_sec, m.act_id, m.at, jsonb_array_length(m.left_refs) AS left_count, p.words, p.want_id,
+  (SELECT CASE WHEN cardinality(e.outside_sources) = 0 THEN 'clean' ELSE 'marked' END FROM orion_pursuit_moment e
+   WHERE e.pursuit_id = m.pursuit_id AND e.turn_no = 1 AND e.verdict = 'turn_ended') AS words_mark
 FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
 WHERE m.at >= %(lo)s AND m.at < %(hi)s AND (m.verdict <> 'turn_ended' OR m.self_started)
 """, optional_table="orion_pursuit_moment", also_requires=("orion_pursuit",), waits_for_grant=True),

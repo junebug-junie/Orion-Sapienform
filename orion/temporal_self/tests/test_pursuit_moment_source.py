@@ -21,7 +21,7 @@ T = datetime(2026, 12, 26, 12, 0, tzinfo=timezone.utc)
 def _row(**kw):
     return {"moment_id": "pmoment_1", "pursuit_id": "pursuit_aaaaaaaaaaaa", "turn_no": 1, "verdict": "opened", "said_by": "orion", "turn_id": "t1",
             "run_id": None, "self_started": False, "next_kind": None, "wake_at": None, "wait_ref": None, "held_by": None, "held_sec": None,
-            "act_id": "act_1", "at": T, "left_count": 0, "words": "why does the pond freeze", "want_id": None, **kw}
+            "act_id": "act_1", "at": T, "left_count": 0, "words": "why does the pond freeze", "want_id": None, "words_mark": "clean", **kw}
 
 
 def test_opening_one_is_an_event_in_orions_words_joined_to_its_pursuit_turn_want_and_act():
@@ -31,6 +31,15 @@ def test_opening_one_is_an_event_in_orions_words_joined_to_its_pursuit_turn_want
     assert e.label == "I took something up: why does the pond freeze"
     assert e.related_refs == ["pursuit:pursuit_aaaaaaaaaaaa", "correlation:t1", "want:want_aaaaaaaaaaaa", "act:act_1"]
     assert e.correlation_id == "t1"
+
+
+@pytest.mark.parametrize("mark, label", [
+    ("marked", "I took something up: pursuit_aaaaaaaaaaaa, whose words may come from outside content"),
+    (None, "I took something up (words not checked yet): why does the pond freeze"),
+    ("a new word", "I took something up (words not checked yet): why does the pond freeze")])
+def test_words_that_followed_outside_content_are_not_copied_and_unjudged_ones_say_so(mark, label):
+    e = S.pursuit_moment(_row(words_mark=mark))
+    assert e.label == label and ("pond" in e.model_dump_json()) == (mark != "marked")
 
 
 def test_every_verdict_the_store_can_write_has_words_and_a_new_one_fails_here():

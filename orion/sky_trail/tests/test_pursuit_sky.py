@@ -15,9 +15,9 @@ EV = {"event_id": "pursuit_moment:pmoment_1", "source_kind": "pursuit_moment", "
 PURSUIT = {"words": "a map\n of the garden", "state": "let_go", "want_id": "want_0123456789ab"}
 
 
-def _hop(moment, pursuit=rows(PURSUIT)):
+def _hop(moment, pursuit=rows(PURSUIT), ends=({"turn_no": 1, "outside_sources": []}, {"turn_no": 2, "outside_sources": []})):
     row = {"moment_id": "pmoment_1", "pursuit_id": "pursuit_0123456789ab", "turn_no": 2, "verdict": "opened", "said_by": "orion", "because": None, "act_id": None, **moment}
-    return pursuit_moment_hop(EV, FakeDb([pk("moment_id"), ("FROM public.orion_pursuit_moment", rows(row)), ("FROM public.orion_pursuit ", pursuit)]))
+    return pursuit_moment_hop(EV, FakeDb([pk("moment_id"), ("verdict = 'turn_ended'", rows(*ends)), ("FROM public.orion_pursuit_moment", rows(row)), ("FROM public.orion_pursuit ", pursuit)]))
 
 
 def test_the_moment_opens_its_pursuit_its_reason_and_its_act():
@@ -47,6 +47,13 @@ def test_what_orion_did_not_choose_is_not_told_as_a_choice(moment, says):
 def test_an_unknown_mark_is_not_a_clean_one(sources, says):
     facts = {f.name: f.value for f in _hop({"verdict": "turn_ended", "outside_sources": sources}).facts}
     assert facts["outside content in that turn"] == says
+
+
+@pytest.mark.parametrize("sources", [None, ["web:WebFetch"]])
+def test_words_that_followed_outside_content_are_told_as_such(sources):
+    out = _hop({"because": "it said so"}, ends=({"turn_no": 1, "outside_sources": sources},))
+    assert out.plain[0].startswith("A pursuit of Orion's (written after outside content") and out.detail.startswith("(written after outside content")
+    assert _hop({"because": "mine"}).detail == "mine"
 
 
 def test_a_pursuit_that_cannot_be_read_is_a_gap():

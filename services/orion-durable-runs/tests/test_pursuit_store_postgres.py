@@ -23,6 +23,10 @@ WANT = "want_aaaaaaaaaaaa"
 TABLES = """
 DROP TABLE IF EXISTS chat_history_log;
 CREATE TABLE chat_history_log (id text, correlation_id text, source text, prompt text, created_at timestamp, reply_turn_id text);
+DROP TABLE IF EXISTS chat_turn_path;
+CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, claimed_at timestamptz);
+DROP TABLE IF EXISTS cockpit_turn_sighting;
+CREATE TABLE cockpit_turn_sighting (correlation_id text, seq int, created_at timestamp);
 DROP TABLE IF EXISTS durable_admission_runs;
 CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, request jsonb, terminal text);
 DROP TABLE IF EXISTS durable_resource_events;
@@ -186,10 +190,81 @@ async def test_a_second_question_waits_for_her_own_later_message(w):
     assert "Nothing else is closed" in (await w.step(**close, closed_as="dropped")).reason
     assert "name the chat turn" in (await w.step(**close, closed_as="answered")).reason
     await w.sql("INSERT INTO chat_history_log VALUES ('c0', 'early', 'hub_orion', 'hi', %s::timestamptz AT TIME ZONE 'UTC', NULL)", T - timedelta(hours=1))
-    assert "later than the question" in (await w.step(**close, closed_as="answered", refs=["chat:early"])).reason
+    assert "sent after the question" in (await w.step(**close, closed_as="answered", refs=["chat:early"])).reason
     await w.sql("INSERT INTO chat_history_log VALUES ('c1', 'late', 'hub_orion', 'yes', %s::timestamptz AT TIME ZONE 'UTC', NULL)", w.now + timedelta(minutes=1))
     assert (await w.step(**close, closed_as="answered", refs=["chat:late"])).status == "stored"
     assert (await w.step(kind="ask", words="and the shed data?")).status == "stored"
+
+
+@db
+async def test_the_message_orion_was_answering_when_they_asked_is_not_her_answer(w):
+    """The order of the live rows (read 2026-12-26): a chat row is stored when its turn ends, minutes after she wrote."""
+    utc = "%s::timestamptz AT TIME ZONE 'UTC'"
+    await w.open("att-1")
+    q = await w.step("att-1", kind="ask", words="may I use the pump data?")
+    asked = w.now
+    await w.end("att-1")
+
+    async def chat(corr, attempt, sent, stored, claimed=True):
+        await w.sql(f"INSERT INTO chat_history_log VALUES (%s, %s, 'hub_orion', 'hi', {utc}, %s)", corr, corr, stored, attempt)
+        if claimed:
+            await w.sql("INSERT INTO chat_turn_path VALUES (%s, %s)", corr, sent)
+        else:
+            await w.sql(f"INSERT INTO cockpit_turn_sighting VALUES (%s, 0, {utc})", attempt, sent)
+
+    m = timedelta(minutes=1)
+    await chat("msg-1", "att-1", asked - 4 * m, asked + 3 * m)                      # the asking turn itself
+    await chat("msg-2", "att-2", asked - 2 * m, asked + 5 * m)                      # sent before, answered beside it
+    await chat("msg-3", "att-3", asked - 2 * m, asked + 6 * m, claimed=False)       # the same, before chat was durable
+    await chat("msg-4", "att-4", asked + 7 * m, asked + 12 * m)
+    w.now = asked + 20 * m
+    [pid] = [r["pursuit_id"] for r in await w.sql("SELECT pursuit_id FROM orion_pursuit")]
+    await w.act("pick_up", "att-5", pursuit_id=pid)
+    close = dict(kind="note", words="she said yes", closes_step_id=q.step_id, closed_as="answered")
+    for ref in ("msg-1", "att-1", "msg-2", "att-2", "msg-3", "att-3"):
+        assert "sent after the question" in (await w.step("att-5", **close, refs=[f"chat:{ref}"])).reason, ref
+    assert (await w.step("att-5", **close, refs=["chat:msg-4"])).status == "stored"
+
+
+@db
+async def test_every_choice_sent_twice_is_stored_once(w):
+    pid = await w.open()
+    for kw in ({"next": "now"}, {"next": "at", "at": T + timedelta(hours=3)}, {"next": "wait", "wait_ref": "juniper_chat"}, {"next": "finish"}):
+        first, again = await w.act("next", **kw, pursuit_id=pid), await w.act("next", **kw, pursuit_id=pid)
+        assert first.status == again.status == "stored" and first.moment_id == again.moment_id, kw
+    a = await w.open("t2", words="two")
+    one = await w.step("t2", refs=[f"pursuit:{a}"])
+    assert (await w.step("t2", refs=[f"pursuit:{a}"])).step_id == one.step_id
+    assert (await w.step("t2", refs=[f"pursuit:{pid}"])).step_id != one.step_id      # another record is another step
+
+
+@db
+async def test_words_from_a_turn_that_did_not_pick_it_up_are_judged_by_that_turn(w):
+    gone, rule, clean = [await w.open(f"o{n}", words=f"thing {n}") for n in range(3)]
+    for n in range(3):
+        await w.end(f"o{n}")
+    assert (await w.act("next", "web", "PLANTED", next="let_go", pursuit_id=gone)).status == "stored"
+    assert (await w.step("web", kind="broke_my_rule", words="PLANTED", pursuit_id=rule)).status == "stored"
+    assert "does not hold it" in (await w.step("web", words="more", pursuit_id=rule)).reason        # saying that is not picking it up
+    assert "does not hold it" in (await w.act("next", "web", next="now", pursuit_id=rule)).reason
+    assert "another turn is working on it" in (await w.step("else", kind="broke_my_rule", words="x", pursuit_id=rule)).reason
+    await w.end("web", ["WebFetch"])
+    assert (await w.act("next", "chat", next="let_go", pursuit_id=clean)).status == "stored"
+    await w.end("chat")
+    assert [(await w.desk.trail(p)).marked_turns for p in (gone, rule, clean)] == [[2], [2], []]
+    assert [(await w.state(p)).state for p in (gone, rule, clean)] == ["let_go", "paused", "let_go"]
+    assert "written after outside content" in (await w.act("pick_up", "t9", pursuit_id=rule)).trail
+
+
+@db
+async def test_a_turn_can_pick_up_what_it_just_said_broke_the_rule(w):
+    pid = await w.open()
+    await w.end()
+    await w.step("t2", kind="broke_my_rule", words="it was about a silence", pursuit_id=pid)
+    assert (await w.act("pick_up", "t2", pursuit_id=pid)).state == "open"
+    assert (await w.step("t2")).status == "stored"
+    p = await w.state(pid)
+    assert (p.turn_no, p.active_turn_id, p.broke_my_rule) == (2, "t2", True)
 
 
 @db

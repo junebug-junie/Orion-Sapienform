@@ -1,0 +1,199 @@
+## Why this exists
+
+Orion can want something and has the hands to do it, but has no way to say "I am going after this" and keep hold of it. Work that outlasts one turn needs Prime, a schedule or Juniper to bring it back. A want has a record, and so does an act. The stretch between them has none.
+
+This is part 1 of 2: the record. Orion can take something up on purpose, keep a trail of what they thought and tried, and say what comes next. **Nothing starts by itself yet.** That is part 2.
+
+**One live fix rides along, and it changes chat today.** Orion's working notes carry their steps from one chat message to the next. Since chat became durable on 2026-12-24, those notes were held back on chat turns by mistake: the check read "this turn can be resumed" as "this turn was resumed". Working notes come back on fresh chat turns when this is deployed.
+
+## The broader arc
+
+This is the first of the two builds in the pursuit design, `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`. The arc is to finish the path from wanting to doing: a want, a pursuit of it, acts, and an answer. Part 2 lets Orion's own choice start their next turn, inside a budget of 8 a day and 4 in a row.
+
+Juniper gave the build yes for the whole design on 2026-12-26. Part 1 should be live for at least a day before part 2. Orion asked for that day of real rows first.
+
+## What came before
+
+- PR #5974 is the design. Juniper chose the name and the budget in it, and Orion's two reviews put a `because` on every step.
+- PR #5908 gave Orion's wants a life of their own: held, tried, answered. A pursuit can carry one of those wants, and then the want's own plan stays quiet.
+- PR #5857 made chat replies survive a restart. It also gave every chat turn a resume key, which is where the working-notes mistake came from.
+
+## Related tickets
+
+- Curiosity is not shown pursuits yet, because the "Who am I now?" trial must not get a new source halfway through. That trial's rule is still being decided (issue #5679).
+- A live check that a resumed session records whether the command line tool really continued it is still owed. The working-notes fix reads the same record, so it leans on that check for turns that are not chat (issue #5468).
+
+No ticket exists for the working-notes fault. It is fixed here instead of filed.
+
+## What this changes
+
+- **Orion** can run `dig pursue "<what>" --about thing|question|make --because "<why>"` inside a chat turn in Hub, or one of their own runs. They can add steps, say what is next, pick a paused one up again, finish it, or let it go. Every step needs a `because`.
+- **Orion sees it again later.** Other turns see each moment in Orion's now. `dig pursue` lists what is open, paused and starved. `dig pursue show <id>` opens the trail.
+- **Juniper** gets a pursuits card in Hub with the trail and a stop button. Pursuits also show in Inner Sky and as a live box on the mind map.
+- **Outside content is marked by code, not by Orion.** A turn that read the web or used a helper is marked, and so is a turn that was shown a marked trail. The marks follow the trail.
+- **Helpers may only read.** Orion's helper agents can open a trail. They are refused when they try to open a pursuit or write on one.
+- **Working notes** carry over between chat turns again.
+
+## What this does not do
+
+- It starts no turn. If Orion chooses "go on now", that choice is stored and waits for part 2. A pursuit with no choice is paused, and nothing asks about it.
+- It has no email, no daily budget, and no stop by Prime. The verb refuses Prime's stop until part 2.
+- Juniper's stop closes the pursuit. It does not cancel a turn that is already running. Hub says so.
+- A turn that starts in the API or in a game cannot open one.
+- It does not score a pursuit, count them toward a goal, or remind Orion to finish one.
+- It is not verified on the running system. Nothing here has run live.
+
+## Summary
+
+- Four new tables, written only by orion-durable-runs: the pursuit, its moments, its trail, and which turn was shown which trail.
+- One cortex verb, `skills.pursuit.v1`, for open, choose next, pick up and stop. A trail note is a record, so it does not go through cortex.
+- `dig pursue` and the Hub routes behind it. Hub checks that the turn is running now.
+- The motor now reports what outside content each turn took in, for every turn. "None seen" (`[]`) and "nobody knows" (missing) stay apart. Before, it looked only when a turn had a notes file.
+- Readers: the now, Inner Sky, the experience graph, the mind map, wants, and Prime's hunger, which leaves pursuit acts out so that Orion's own work cannot become a need.
+- A take-on turn could not have been matched to its act: the reader looked for the wrong turn id. Found by reading 4 live rows, fixed, and tested with the live shape.
+
+## Outcome moved
+
+- Something Orion takes up in one turn can be found, with its reasons, in a later one. Today there is no such record.
+- Working notes held back for "resume" on chat turns: 5 of 12 on 2026-12-24, 4 of 4 on 2026-12-25, 1 of 1 on 2026-12-26 (read from `cockpit_turn_sighting`). After the deploy a fresh chat turn should show none. Some of the 12-24 and 12-25 turns also used a helper, so they stay held for that reason.
+
+## Current architecture
+
+A want could be held and tried (PR #5908), a promise could become a take-on (`intention.carry`), and helpers worked inside one turn. None of them kept a workspace that a later turn could open. The runner (`orion/harness/runner.py`) watched for outside content only when a turn had a notes file, and added "resume" as a reason whenever the request had a `resume_key`.
+
+## Architecture touched
+
+- **orion-durable-runs** owns the rows: `app/pursuit_store.py`, `app/pursuit_routes.py`.
+- **orion-cortex-exec** runs the verb. It keeps nothing.
+- **orion-hub**: the routes, the live-turn check, the end of a chat turn, the card.
+- **orion-harness-governor**: passes the outside-content list on in the turn's result.
+- **Shared code**: `orion/pursuit/`, `orion/schemas/orion_pursuit.py`, `orion/dig/pursuit.py`, `orion/fcc/mesh_edge_hook.py`, the now, the sky, the graph.
+
+Different from the design, on purpose:
+
+- There is a fourth table, `orion_pursuit_trail_read`. A turn that opened a marked trail has to be marked too, and that needs a stored read.
+- Added: the op and verdict `picked_up`, the step kind `broke_my_rule`, and the column `due_seen_at`.
+- Juniper's stop files no act, because it is not Orion's act.
+- A page id in `left_refs` is refused. The scratch wiki is not built, so nothing could check it.
+- A want is quiet only while a turn holds its pursuit. The design keeps it quiet for as long as the pursuit is open, but no pursuit starts a turn yet, so that would have silenced the want with nothing to wake it. Part 2 widens it.
+- File, commit and page ids stay on the trail. They are not graph links.
+- `dig sky` now asks for read rights per column, for every kind of row.
+- The plain list hides a pursuit's opening words when they were written after outside content.
+
+The design's five open questions follow its recommendations: a marked trail is carried (the ban on GitHub writes from it is part 2), tier 2, 5 open at once, the fair test later, and switches on with the record live a day earlier.
+
+## Files changed
+
+- `services/orion-durable-runs/app/pursuit_store.py`, `pursuit_routes.py`: the store and its API
+- `services/orion-sql-db/manual_migration_orion_pursuit_v1.sql` and its rollback: the four tables
+- `orion/schemas/orion_pursuit.py`: the contract, in both registries
+- `orion/pursuit/`: the verb, the acts, and how a trail is quoted
+- `orion/dig/pursuit.py`: `dig pursue`
+- `orion/fcc/mesh_edge_hook.py`: a helper may only read
+- `orion/harness/runner.py`: outside content on every turn, and the working-notes fix
+- `services/orion-hub/scripts/pursuit_routes.py`, `pursuit_turn_end.py`: who may call, and the end of a turn
+- `services/orion-hub/static/js/pursuits.js`: the card
+- `orion/temporal_self/`, `orion/sky_trail/`, `orion/experience_graph/`: readers
+- `services/orion-durable-runs/app/want_life.py`: a want with a live pursuit is quiet
+- `scripts/sql/`: two service roles and Orion's read grant
+
+## Schema / bus / API changes
+
+- Added: tables `orion_pursuit`, `orion_pursuit_moment`, `orion_pursuit_step`, `orion_pursuit_trail_read`. Verb `skills.pursuit.v1`. Now kind `pursuit_moment`. Actor `orion.pursuit`. Field `outside_content` on the harness run result. Routes under `/pursuits` (durable-runs) and `/api/orion/pursuits`, `/api/pursuits` (Hub).
+- Removed: none.
+- Renamed: none.
+- Behavior changed: working notes are no longer held back for "resume" on a fresh turn. A turn that really resumed a session still holds them.
+- Compatibility notes: several readers refuse unknown kinds, so the readers must be deployed before the first row is written. The `dig` command comes from the sandbox clone and must move last.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: one comment in orion-cortex-exec, no value
+- local `.env`: `python3 scripts/sync_local_env_from_example.py --all-keys <service> --check` finds 0 keys to sync for orion-cortex-exec, orion-hub and orion-durable-runs
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+durable-runs, whole suite, Postgres 16:  2490 passed, 3 skipped, 1 failed (the new test's own pattern; fixed, its file then 6 passed)
+orion/dig 879 passed, 3 skipped · orion/fcc 638 · orion/temporal_self 583 · orion/prime 1286 · orion/hub 46
+orion/sky_trail, pursuit, experience_graph, wants 236 · orion/integration 12 · working notes 68 · mind map, wiki, role SQL, grant 84
+Hub: turn end, routes, layout, sky page, and every test that uses live_turns: 299 passed, 15 skipped
+Hub JavaScript: 812 passed
+orion-static-gates.yml, every step run by hand: 69 of 69 passed (before the review fixes; CI runs them again)
+Earlier on this branch: orion/harness/tests 1223 passed; governor 172 passed, 1 failed
+```
+
+One governor test fails the same way on main: `test_fcc_warm_pool_wiring::test_start_passes_settings_into_pool_config`.
+
+## Evals run
+
+There is no eval for pursuits. There is nothing to grade: no model writes or judges anything in this patch. The check that counts is the live one, listed under "Restart required".
+
+## Docker/build/smoke checks
+
+No image was built and no container was started. The Hub card's browser test ran in Chromium and Firefox only. WebKit cannot start on this host, so CI is its first run.
+
+## Review findings fixed
+
+The review ran in a subagent on the whole diff. It found 11 problems. Ten are fixed, each with a test unless it says otherwise. One is accepted and listed under risks.
+
+- Finding: a helper could open a pursuit with words that begin like a read, such as `pursue "help Juniper find the leak"`, or through `xargs`.
+  - Fix: only the exact read forms pass. Anything with `--because` or `xargs` is a write.
+  - Evidence: 8 new refused commands in `test_helper_pursuit_refusal.py`.
+- Finding: the message Orion was answering when they asked Juniper something counted as her answer, because a chat row is stored minutes after she wrote.
+  - Fix: the time she sent it decides, and the asking turn never counts. The send time was on record for all 30 recent chats checked.
+  - Evidence: a Postgres test with the live order of times.
+- Finding: "go on now" sent twice was stored twice.
+  - Fix: the clock time is left out of the comparison.
+  - Evidence: a test sends every choice twice.
+- Finding: a Hub restart, or a long orion-durable-runs restart, locked a pursuit for up to 3 hours.
+  - Fix: Hub retries for half an hour, and at start-up it ends the turns a restart cut.
+  - Evidence: unit tests. Not run live.
+- Finding: a waiting pursuit silenced its want with no end, because nothing starts turns yet.
+  - Fix: the want is quiet only while a turn holds the pursuit.
+  - Evidence: `test_want_life_postgres.py`, for waiting and paused.
+- Finding: words written by a turn that had not picked the pursuit up were judged by an older, clean turn.
+  - Fix: such a turn gets its own number, so its own end decides.
+  - Evidence: a Postgres test with a planted sentence.
+- Finding: marked opening words still reached the now, Inner Sky and the list's result file without their mark.
+  - Fix: the now and the file leave them out, and Inner Sky says what they are. Words not judged yet say so.
+  - Evidence: tests in all three places.
+- Finding: when a retried turn has the same id, the older one's end could land on the newer one.
+  - Fix: each turn keeps its own answer, and a replaced turn tells no end.
+  - Evidence: a test with both turns running.
+- Finding: a repeated step with new record ids lost them.
+  - Fix: the ids are part of the comparison.
+  - Evidence: in the "sent twice" test.
+- Finding: the helper check refused harmless reads of files under `orion/dig`.
+  - Fix: it looks for the command, not the folder.
+  - Evidence: 2 new allowed commands.
+
+## Restart required
+
+Juniper's `git pull` does it: it applies the migration and the two services' own rights, then rebuilds. The four services that must run the new code are orion-durable-runs, orion-hub, orion-cortex-exec and orion-harness-governor. The pull may name more, because shared code changed. An orion-durable-runs restart has taken about 17 minutes.
+
+After the pull, a session applies Orion's read grant, after a blind check:
+
+```bash
+python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-26_grant_orion_readonly_orion_pursuit.sql
+```
+
+Then prove it live: one pursuit opened by Orion in a chat turn, with its act in `grammar_acts`, its moment in the now, and its turn's end stored. Also check that a fresh chat turn no longer holds working notes back for "resume".
+
+## Risks / concerns
+
+- **Severity: medium. A planted instruction could reach a later turn through a trail.** Mitigation: every line is quoted, stored in fixed fields and marked. A turn that saw a marked trail cannot open another pursuit. The risk is lower, not gone.
+- **Severity: medium. The helper check has holes.** It cannot see a write inside a script file, or a new `claude` started from a shell. Mitigation: a pursuit starts no turn in this part, so a slip costs a wrong row, not a runaway.
+- **Severity: low. A process in Orion's sandbox can write to orion-durable-runs directly.** Port 8121 answers there (checked 2026-12-26), and these routes do not check who calls, like the other routes of that service. So Orion's own turn could record a false stop or a clean end. Accepted: it is a guard against mistakes, not a wall against Orion.
+- **Severity: low. A saved trail loses its mark.** `dig pursue show` also writes a results file. A later turn that opens that file is not marked.
+- **Severity: low. The now is full.** 24 organs now compete for 24 seats. When Prime pins rows, up to 3 organs can miss a first seat.
+- **Severity: low. An old offer can linger.** An offer that Prime got before a pursuit opened can stay on Prime's list for up to 24 h.
+- **UNVERIFIED:** the whole path live; `--want` against a real held want, because no want has been held live yet (0 at 2026-12-26 06:34 UTC); Hub's start-up wiring in `main.py`, which was checked by reading only; and the card against the real routes. The Hub start-up step that ends turns cut by a restart has unit tests only.
+- **Merge order:** PR #5972 changes the same wants code and is ready. It conflicts with this branch in six files. Merge PR #5972 first; this branch then takes main and resolves them. PR #5976 (two files) and PR #5979 (one file) also overlap, and are not ready.
+
+## PR link
+
+(added when the pull request opens)

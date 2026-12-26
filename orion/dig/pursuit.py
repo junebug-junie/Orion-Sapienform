@@ -262,6 +262,18 @@ def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
     return out
 
 
+def list_file(got: dict[str, Any]) -> dict[str, Any]:
+    """What the full file of a listing holds. It is read later with no mark on that turn, so words that may come from outside content are not
+    in it. ``marked`` judges the opening words only, so the reasons of later turns are never in it."""
+    marked = got.get("marked")
+
+    def clean(p: dict[str, Any]) -> dict[str, Any]:
+        hidden = {"next_because"} | ({"words", "why"} if marked is None or p.get("pursuit_id") in marked else set())
+        return {k: "(not here: open the trail)" if k in hidden and v else v for k, v in p.items()}
+
+    return {k: [clean(p) for p in v] if k in ("live", "resting", "ended") else v for k, v in got.items()}
+
+
 def _show(call: Call, base: str, tid: Optional[str], pursuit_id: str, whole: bool) -> tuple[list[str], dict[str, Any]]:
     query = "?whole=true" if whole else ""
     got = _read(call, "POST", f"{base}{ORION_PATH}/{pursuit_id}/read{query}", {"turn_id": tid}) if tid else _read(call, "GET", f"{base}{PAGE_PATH}/{pursuit_id}{query}")
@@ -289,7 +301,7 @@ def pursue(args: list[str], *, call: Optional[Call] = None, environ: Optional[di
     if what == "list":
         got = _read(call, "GET", f"{base}{ORION_PATH}?" + urllib.parse.urlencode({"turn_id": tid}) if tid else f"{base}{PAGE_PATH}")
         try:
-            return "pursue", list_lines(got, now), got
+            return "pursue", list_lines(got, now), list_file(got)
         except (KeyError, TypeError, ValueError) as exc:
             raise PursuitError("could not look: Hub's answer is not a list of pursuits. That does not mean there is nothing.") from exc
     if what == "show":
@@ -362,4 +374,4 @@ def _next(rest: list[str], call: Call, acts: str, tid: str) -> tuple[str, list[s
     return "pursue-next", lines, {"answers": answers}
 
 
-__all__ = ["HTTP_TIMEOUT_SEC", "KINDS", "PursuitError", "USAGE", "list_lines", "look_in_sandbox", "pursue"]
+__all__ = ["HTTP_TIMEOUT_SEC", "KINDS", "PursuitError", "USAGE", "list_file", "list_lines", "look_in_sandbox", "pursue"]

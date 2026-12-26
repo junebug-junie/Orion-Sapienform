@@ -1440,7 +1440,9 @@ async def startup_event():
                 from orion.hub import live_turns as _live_turns
                 from scripts.pursuit_turn_end import TurnEndReporter as _TurnEndReporter
 
-                _live_turns.on_ended(_TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL))
+                _pursuit_ends = _TurnEndReporter(settings.HUB_CURIOSITY_DURABLE_RUNS_URL)
+                _live_turns.on_ended(_pursuit_ends)
+                _pursuit_ends.settle_lost(datetime.now(timezone.utc))
             except Exception:
                 logger.warning("pursuit_turn_end_not_wired", exc_info=True)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire

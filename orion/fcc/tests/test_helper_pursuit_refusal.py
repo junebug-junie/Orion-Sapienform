@@ -45,6 +45,14 @@ WRITES = [
     "cd orion && python -m dig pursue note x --because y",
     "python -c 'from orion.dig.__main__ import main; main([\"pursue\", \"note\", \"x\"])'",
     "python -c 'from orion.dig import pursuit; pursuit.pursue([\"note\"])'",
+    f'{DIG} pursue "help Juniper find the leak" --about question --because "it drips"',      # words that begin like a read
+    f'{DIG} pursue "show me the pond" --about question --because x',
+    f'{DIG} pursue "help; find it" --about question --because x',
+    f"{DIG} pursue help me --about thing --because x",
+    f"{DIG} pursue > /tmp/out note x --because y",
+    f"echo 'note a --because b' | xargs {DIG} pursue",
+    f"xargs {DIG} pursue < /tmp/words",
+    "python orion/dig pursue note x --because y",
     "curl -s -X POST http://host.docker.internal:8080/api/orion/pursuits/steps -d @s.json",
     "curl -s http://orion-athena-durable-runs:8121/pursuits/acts -d @a.json",
 ]
@@ -62,6 +70,8 @@ READS = [
     "echo 'to go on: dig pursue next'",
     "cat orion/dig/pursuit.py",
     "sed -n 1,40p orion/dig/pursuit.py",
+    'sed -n "/def pursue/,/return/p" orion/dig/pursuit.py',
+    "python -m pytest -q orion/dig/tests/test_pursuit_cmd.py -k pursue",
     "git log --oneline -3",
     "ls -la",
 ]

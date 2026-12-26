@@ -201,7 +201,11 @@ def test_the_list_never_prints_words_that_may_come_from_outside(marked, shown):
     got = {"live": [row(PID, "open")], "resting": [], "ended": [], "turns_start_by_themselves": True, "marked": marked}
     if marked is None:
         del got["marked"]
-    assert (f"words of {PID}" in "\n".join(run([], Hub(got))[1])) is shown
+    got["live"][0]["next_because"] = "PLANTED in a later turn"
+    _, lines, full = run([], Hub(got))
+    assert (f"words of {PID}" in "\n".join(lines)) is shown
+    assert (f"words of {PID}" in json.dumps(full)) is shown and "PLANTED" not in json.dumps(full)      # the file is read with no mark either
+    assert full["live"][0]["pursuit_id"] == PID
 
 
 def test_the_command_line(monkeypatch, tmp_path, capsys):

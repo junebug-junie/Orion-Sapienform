@@ -6,6 +6,9 @@
 * ``turn_ended``: what Hub saw when a turn ended. A pursuit its turn left with no choice is paused here. That is never read as "go on".
 * ``sweep``: ends the turns whose end nobody reported, and files again the acts the ledger never got.
 
+Each turn number of a pursuit belongs to one turn, so the end of that turn says whether its words followed outside content. A turn that lets a
+resting pursuit go, or says it broke their rule, without picking it up gets a number of its own for that.
+
 Every write takes one advisory lock, so the count of open pursuits and the state a choice was made in cannot change under it. Writes are rare
 (a few a turn), so they wait for each other.
 
@@ -57,9 +60,16 @@ SELECT DISTINCT r.request->'brief'->>'prime_act_id' AS act_id FROM durable_admis
 WHERE r.terminal IS NULL AND r.request->>'workflow' = %(workflow)s AND e.event = 'run.started'
   AND e.payload->'detail'->>'step_correlation_id' = %(turn)s LIMIT 2
 """
+# A chat row is stored when its turn ends, minutes after she wrote. So the message Orion was answering when they asked has a created_at later than
+# the question. When she sent it: the claim of the message (durable chat), or the turn's first cockpit stage. The asking turn never counts.
 JUNIPER_SAID_SQL = """
-SELECT 1 AS y FROM chat_history_log WHERE (correlation_id = ANY(%(ids)s::text[]) OR id = ANY(%(ids)s::text[]) OR reply_turn_id = ANY(%(ids)s::text[]))
-  AND source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> '' AND created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
+SELECT 1 AS y FROM chat_history_log c
+WHERE (c.correlation_id = ANY(%(ids)s::text[]) OR c.id = ANY(%(ids)s::text[]) OR c.reply_turn_id = ANY(%(ids)s::text[]))
+  AND c.source = 'hub_orion' AND btrim(coalesce(c.prompt, '')) <> ''
+  AND c.id IS DISTINCT FROM %(asked_in)s AND c.correlation_id IS DISTINCT FROM %(asked_in)s AND c.reply_turn_id IS DISTINCT FROM %(asked_in)s
+  AND least(c.created_at, (SELECT p.claimed_at AT TIME ZONE 'UTC' FROM chat_turn_path p WHERE p.chat_correlation_id = c.correlation_id),
+            (SELECT min(s.created_at) FROM cockpit_turn_sighting s WHERE s.correlation_id IN (c.correlation_id, c.reply_turn_id)))
+      > (%(since)s::timestamptz AT TIME ZONE 'UTC') LIMIT 1
 """
 MISSING_ACTS_SQL = """
 SELECT m.*, p.want_id AS p_want_id, p.parent_act_id AS p_parent_act_id FROM orion_pursuit_moment m JOIN orion_pursuit p USING (pursuit_id)
@@ -149,15 +159,15 @@ class Pursuits:
     async def _pick_up(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:
         now, turn, p = self.now(), str(req.turn_id), await self._get(conn, str(req.pursuit_id))
         self._refuse_ended(p)
-        if p.active_turn_id == turn:
+        if p.active_turn_id == turn and p.state in LIVE_STATES:
             return self._stored(p, "This turn already holds it.", trail=(await self._trail(conn, p, turn)).text)
-        if p.active_turn_id is not None:
+        if p.active_turn_id not in (None, turn):
             raise Refused(f"another turn is working on it since {p.active_since:%Y-%m-%d %H:%M} UTC")
         if p.state in RESTING_STATES:
             await self._refuse_when_full(conn)
         had = p.next_kind if p.state == "waiting" else None
-        p = await self._set(conn, p, state="open", state_at=now, turn_no=p.turn_no + 1, active_turn_id=turn, active_since=now, next_kind=None,
-                            next_because=None, wake_at=None, wait_ref=None, due_seen_at=None)
+        p = await self._set(conn, p, state="open", state_at=now, **self._own_number(p, turn, now), next_kind=None, next_because=None,
+                            wake_at=None, wait_ref=None, due_seen_at=None)
         # Read before the moment is written, so the trail shows the last reason and not this one.
         trail = await self._trail(conn, p, turn)
         m = await self._moment(conn, p, "picked_up", "orion", filed, because=req.because, turn_id=turn, at=now)
@@ -173,16 +183,16 @@ class Pursuits:
         again = await _rows(conn, "SELECT * FROM orion_pursuit_moment WHERE pursuit_id = %(p)s AND turn_id = %(t)s ORDER BY at DESC, moment_id DESC LIMIT 1",
                             p=p.pursuit_id, t=turn)
         if again and (m := OrionPursuitMomentV1.model_validate(again[0])).verdict == verdict and m.because == req.because and (
-                ending or (m.next_kind, m.wake_at, m.wait_ref) == (req.next, req.at, req.wait_ref)):
+                ending or (m.next_kind, None if req.next == "now" else m.wake_at, m.wait_ref) == (req.next, req.at, req.wait_ref)):
             return self._stored(p, "That choice is already stored.", moment_id=m.moment_id)
         self._refuse_ended(p)
         if p.active_turn_id is not None and p.active_turn_id != turn:
             raise Refused("another turn is working on it now")
-        if p.active_turn_id is None and req.next != "let_go":
+        if req.next != "let_go" and not (p.active_turn_id == turn and p.state in LIVE_STATES):
             raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
         if ending:
             left = await self._left(conn, req.left_refs, req.seen_in_sandbox)
-            p = await self._set(conn, p, state=ending, state_at=now, ended_at=now, next_kind=None, next_because=None, wake_at=None, wait_ref=None,
+            p = await self._set(conn, p, **self._own_number(p, turn, now), state=ending, state_at=now, ended_at=now, next_kind=None, next_because=None, wake_at=None, wait_ref=None,
                                 due_seen_at=None, left_refs=[x.model_dump() for x in left])
             m = await self._moment(conn, p, ending, "orion", filed, because=req.because, turn_id=turn, at=now, left_refs=left)
             said = "Finished." if ending == "finished" else "Let go."
@@ -231,12 +241,14 @@ class Pursuits:
         p = await self._get(conn, req.pursuit_id) if req.pursuit_id else await self._held_by(conn, turn)
         if req.kind != "broke_my_rule":     # that word can be said at any time, also after the end
             self._refuse_ended(p)
-            if p.active_turn_id != turn:
+            if p.active_turn_id != turn or p.state not in LIVE_STATES:
                 raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
+        elif p.active_turn_id not in (None, turn):
+            raise Refused("another turn is working on it now. Say it when that turn has ended")
         steps = await self._steps(conn, p.pursuit_id)
         for s in steps:
-            if (s.turn_no, s.kind, s.words, s.because, s.expected, s.result, s.closes_step_id) == (
-                    p.turn_no, req.kind, req.words, req.because, req.expected, req.result, req.closes_step_id):
+            if (s.turn_no, s.kind, s.words, s.because, s.expected, s.result, s.refs, s.act_id, s.closes_step_id) == (
+                    p.turn_no, req.kind, req.words, req.because, req.expected, req.result, req.refs, req.act_id, req.closes_step_id):
                 return self._stored(p, "That step is already on the trail.", step_id=s.step_id)
         if req.kind == "ask" and (asked := open_question(steps)):
             raise Refused(f"your question {asked.step_id} to Juniper is not answered yet. A silence is not followed up")
@@ -247,11 +259,11 @@ class Pursuits:
             status, why = await self._look(conn, ref, pursuit_id=p.pursuit_id)
             if status == "gone":
                 raise Refused(f"not on record: {why}. A record can take a few seconds to land")
+        if req.kind == "broke_my_rule":
+            p = await self._set(conn, p, **self._own_number(p, turn, now), broke_my_rule=True)
         s = OrionPursuitStepV1(step_id=f"pstep_{uuid.uuid4().hex[:12]}", pursuit_id=p.pursuit_id, turn_no=p.turn_no, at=now,
                                **req.model_dump(exclude={"pursuit_id"}))
         await conn.execute(_insert("orion_pursuit_step", row := s.model_dump(mode="python")), row)
-        if req.kind == "broke_my_rule":
-            p = await self._set(conn, p, broke_my_rule=True)
         return self._stored(p, f"On the trail: {s.kind} {s.step_id}.", step_id=s.step_id)
 
     async def _check_close(self, conn: Any, req: PursuitStepRequestV1, steps: Sequence[OrionPursuitStepV1]) -> None:
@@ -268,11 +280,12 @@ class Pursuits:
             raise Refused("a next_step is closed as done or dropped, and an ask as answered. Nothing else is closed")
         # Only Juniper's own later message answers a question. Dropping it would let the same pursuit ask again into a silence.
         ids = [r.split(":", 1)[1] for r in req.refs if r.split(":", 1)[0] in CHAT_KINDS]
-        said = await self._rows_or_none(conn, JUNIPER_SAID_SQL, ids=ids, since=target.at) if ids else []
+        said = await self._rows_or_none(conn, JUNIPER_SAID_SQL, ids=ids, since=target.at, asked_in=target.turn_id) if ids else []
         if said is None:
             raise Refused("her chat could not be read just now, so the answer could not be checked. Nothing was stored")
         if not said:
-            raise Refused("name the chat turn she answered in: --ref chat:<turn id>. It has to be hers, and later than the question")
+            raise Refused("name the chat turn she answered in: --ref chat:<turn id>. It has to be hers, and sent after the question. "
+                          "Her message goes on record when its turn ends, so a turn after that one can close the question")
 
     async def trail(self, pursuit_id: str, turn_id: Optional[str] = None, *, whole: bool = False) -> Optional[PursuitTrailV1]:
         """One pursuit. With a turn's id the read is kept, so that the outside mark travels to that turn."""
@@ -411,6 +424,11 @@ class Pursuits:
             pgsql.SQL(", ").join(pgsql.SQL("{} = {}").format(pgsql.Identifier(k), pgsql.Placeholder(k)) for k in new), pgsql.Placeholder("_id"))
         await conn.execute(stmt, {**_params(new), "_id": p.pursuit_id})
         return OrionPursuitV1.model_validate({**p.model_dump(mode="python"), **new})
+
+    @staticmethod
+    def _own_number(p: OrionPursuitV1, turn: str, now: datetime) -> dict[str, Any]:
+        """A turn that does not hold the pursuit gets the next number and holds it, so its own end says what it had seen."""
+        return {} if p.active_turn_id == turn else {"turn_no": p.turn_no + 1, "active_turn_id": turn, "active_since": now}
 
     async def _get(self, conn: Any, pursuit_id: str) -> OrionPursuitV1:
         rows = await _rows(conn, "SELECT * FROM orion_pursuit WHERE pursuit_id = %(p)s", p=pursuit_id)

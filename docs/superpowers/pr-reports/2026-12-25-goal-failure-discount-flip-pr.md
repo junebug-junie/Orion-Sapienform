@@ -61,6 +61,9 @@ The sql-writer grades `world:chat` episodes. After 3 failed non-void verdicts in
 - `services/orion-sql-writer/evals/goal_episode_verdict_replay.py`: trail-line labels
 - `services/orion-attention-runtime/tests/test_goal_failure_discount.py`: live path is the default
 - `services/orion-attention-runtime/README.md`: discount is live in code
+- `services/orion-substrate-runtime/app/goal_context_listener.py`: log held `GoalContext.priority`
+- `services/orion-substrate-runtime/tests/test_goal_context_listener.py`: that log
+- `.github/workflows/orion-attention-runtime-tests.yml`: run the listener test
 - `docs/superpowers/pr-reports/2026-12-25-goal-failure-discount-flip-pr.md`: this report
 
 ## Schema / bus / API changes
@@ -103,6 +106,14 @@ ORION_SQL_WRITER_TEST_DATABASE_URI=... pytest -q services/orion-sql-writer/tests
 
 The pin test failed while the constant was still True, then passed after the flip.
 
+```text
+PYTHONPATH=$PWD:services/orion-substrate-runtime .venv/bin/python -m pytest -q \
+  services/orion-substrate-runtime/tests/test_goal_context_listener.py
+6 passed
+```
+
+The held-priority test failed when the log printed the announcement priority instead of the held one, then passed after the restore.
+
 ## Evals run
 
 ```text
@@ -136,6 +147,9 @@ Rebuild planner for this diff: orion-attention-runtime, orion-sql-writer, orion-
 - Finding: replay eval still called the shadow trail line "today".
   - Fix: the line now says "while the discount is in shadow".
   - Evidence: `goal_episode_verdict_replay.py`
+- Finding: Orion review 1/3 asked how to prove the held goal uses the lower priority, and how to prove day-one bias is unchanged. The listener logged only the announcement priority.
+  - Fix: substrate-runtime now logs `goal_context held` with announcement priority, held priority, and `failure_discount`. The spec names that line, and the producer line `field_goal_provenance_published ... failure_discount=`.
+  - Evidence: `test_handle_bus_message_logs_held_priority_after_the_discount`
 
 ## Restart required
 

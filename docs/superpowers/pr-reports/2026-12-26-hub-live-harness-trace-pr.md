@@ -133,6 +133,11 @@ No restart for this draft. After merge, the normal pull. Live Hub has not been r
 - Severity: medium
 - Concern: full step text can include file contents and command output. The motor already redacts secrets before publish; the card writes with `textContent`.
 - Mitigation: no `innerHTML`; click opens one step at a time. Hub has no login: anyone on the LAN or the tailnet who can open Hub can read a step. Redaction catches known secret values, passwords in URLs and `PASSWORD=`. It does not catch an unknown key in a file.
+- Severity: medium, open until Juniper answers issue #5987
+- Concern: is Hub reachable from the internet? An opened step can be up to 100,000 characters, including Orion's thinking text, and Hub has no login.
+- Checked 2026-12-26: LAN and tailnet reach Hub. No forward to port 8080 was found: the router's automatic (UPnP) list has 7 entries, all UDP, none to 8080. The home's public address refuses port 8080 from athena and circe, the same as comparison ports. athena has no public IPv6 address, and Tailscale serves Hub to the tailnet only.
+- UNVERIFIED: a forward typed into the router by hand may not appear in that list, and the connection test ran from inside the house. Only the router's settings page settles it.
+- Mitigation: Juniper looks at the router's port forwarding list before the merge.
 - Severity: low
 - Concern: after a page reload the finished card is gone. The stored steps in `orion_turn_step` are not read back, and they cut each string at 4,096 characters, so they can be shorter than the card.
 - Mitigation: none in this PR.

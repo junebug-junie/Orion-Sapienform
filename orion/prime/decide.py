@@ -35,6 +35,7 @@ from orion.prime.state import (
     close_concern, concern_turn_who, is_promise_concern, note_change,
 )
 from orion.prime.wake import CHANGE_TEXT_CAP
+from orion.prime.wants import due_ways, want_id_of
 from orion.schemas.prime_gate import PROMISE, PrimeGateRequestV1
 
 DECIDE_KEY = "orion:prime:decide"
@@ -414,8 +415,8 @@ def day_facts(d: DayV1) -> dict[str, Any]:
 
 
 def frame_lines(state: PrimeStateV1, st: it.PrimeIntentionsStateV1, rule: Rule, now: datetime, *, no_take_on: Collection[str] = (),
-                take_on: bool = True) -> dict[str, str]:
-    """concern_id -> where it stands with the clock, one line under the concern."""
+                take_on: bool = True, tells_juniper: bool = False) -> dict[str, str]:
+    """concern_id -> where it stands with the clock, one line under the concern. ``tells_juniper``: the answer may carry words for her."""
     out = {}
     asked = {c.concern_id for c in due(state, st, rule, now)}
     for c in state.concerns:
@@ -432,8 +433,13 @@ def frame_lines(state: PrimeStateV1, st: it.PrimeIntentionsStateV1, rule: Rule, 
             continue
         may = take_on and c.concern_id not in no_take_on and it.can_take_on(c)
         ways = (["take it on, now or later (not_before)"] if may else []) + ["ask curiosity about it", "let it go with why"]
+        is_want = want_id_of(c.event_ref) is not None
+        if is_want:
+            ways = due_ways(take_on=may, tells_juniper=tells_juniper)
         when = f"at {end:%H:%M} UTC" if left > 0 else "after this thought"
-        out[c.concern_id] = f"DECIDE IN THIS THOUGHT: {', '.join(ways[:-1])}, or {ways[-1]}. With none of these it leaves your list {when}, undecided"
+        said = f"{', '.join(ways[:-1])}, or {ways[-1]}" if len(ways) > 1 else ways[0]
+        out[c.concern_id] = (f"DECIDE IN THIS THOUGHT: {said}. With none of these it leaves your list {when}, undecided"
+                             + (". The want stays held either way" if is_want else ""))
     return out
 
 

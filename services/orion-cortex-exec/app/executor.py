@@ -470,6 +470,10 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name == "curiosity_compactor_digest_v1":
         return 3000, requested, "curiosity_compactor_digest_budget"
 
+    # The supervisor asks for 6000 in options, which are not read here: without this the default (512) applies.
+    if step.verb_name == "curiosity_hop_reading":
+        return 6000, requested, "curiosity_hop_reading_budget"
+
     # Orion's standing picture (orion/understanding): up to 8 claims, each with what it expects and what ends it, and up to 6
     # answers to guesses that went wrong. A reply that is cut off is lost whole.
     if step.verb_name == "mind_understanding_v1":

@@ -25,8 +25,10 @@ from psycopg.types.json import Jsonb
 
 from orion.experience_graph.projection import DEFAULT_EXPERIENCE_GRAPH
 from orion.refs import canonical_ref
+from orion.schemas.orion_want import MAX_HELD
 from orion.schemas.working_context import ORIGIN_BACKFILL, ORIGIN_EARNED, ExperienceEdgeV1, HolderV1, WorkingContextV1
 from orion.temporal_self.now import CODE_CITED_ORGANS
+from orion.wants.story import held_wants
 from orion.working_context.strength import (
     MAX_CONCERNS,
     PER_KIND_HELD,
@@ -39,6 +41,7 @@ from orion.working_context.strength import (
 )
 
 from app.experience_graph_falkor import sync_experience_graph_to_falkor
+from app.want_life import HELD_EVENTS_SQL
 
 logger = logging.getLogger("orion-durable-runs.experience_graph")
 
@@ -69,6 +72,7 @@ class LinkWriter:
     name: str
     sql: str
     sources: Optional[str] = None
+    needs: Optional[str] = None  # a statement giving ``y``: false while a migration it needs is not applied, and then it is skipped
 
 
 # A reading's act and its seed row, joined the way the chronicle joins them (temporal_self_sources.py reading_turn).
@@ -194,7 +198,25 @@ CROSS JOIN LATERAL jsonb_array_elements_text(
 JOIN temporal_self_event t ON x LIKE 'vision_presence_transition:%%'
   AND t.event_id = 'presence_transition:' || split_part(x, ':', 2)
 """, sources=f"SELECT count(*) AS n FROM ({_VISITS}) visit"),
+    # A want has one node, its first event, which every cite of a want points at. Each later event joins it, and a held want is
+    # about its anchors. An anchor named by its key ("project:x") is written as the thing itself, so it meets the memories of it.
+    LinkWriter("want", """
+WITH node AS (SELECT DISTINCT ON (want_id) want_id, event_id FROM orion_want_event ORDER BY want_id, (action = 'spoke') DESC, at, event_id)
+SELECT 'orion_want:' || w.event_id AS from_ref, 'orion_want:' || n.event_id AS to_ref, 'about' AS kind,
+  'orion_want_event:' || w.event_id AS evidence_ref, w.at AS observed_at
+FROM orion_want_event w JOIN node n USING (want_id)
+WHERE w.event_id <> n.event_id AND w.at > %(lo)s AND w.at <= %(hi)s
+UNION ALL
+SELECT 'orion_want:' || n.event_id, coalesce(thing.ref, x), 'about', 'orion_want_event:' || w.event_id, w.at
+FROM orion_want_event w JOIN node n USING (want_id) CROSS JOIN LATERAL unnest(w.about) x
+LEFT JOIN LATERAL (SELECT 'referent:' || r.node_id AS ref FROM episode_memory_referent r
+  WHERE r.referent_key = x AND r.node_id IS NOT NULL ORDER BY r.node_id LIMIT 1) thing ON true
+WHERE w.action = 'held' AND w.at > %(lo)s AND w.at <= %(hi)s
+""", needs="""
+SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('orion_want_event') AND attname = 'about' AND NOT attisdropped) AS y
+"""),
 )
+_skips_told: set[str] = set()
 
 INSERT_EDGE_SQL = """
 INSERT INTO experience_edge (from_ref, to_ref, kind, weight, evidence_ref, written_by, origin, observed_at)
@@ -235,6 +257,12 @@ async def write_links(pool: Any, now: datetime) -> dict[str, dict[str, int]]:
         try:
             async with pool.connection() as conn, conn.transaction():
                 await conn.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                if w.needs and not (await _rows(conn, w.needs))[0]["y"]:
+                    if w.name not in _skips_told:
+                        logger.warning("experience_links_skipped writer=%s reason=its migration is not applied", w.name)
+                        _skips_told.add(w.name)
+                    report[w.name] = {"read": 0, "stored": 0, "refused": 0, "skipped": 1}
+                    continue
                 # A writer is switched on at its own first link; what was stored before that is backfill.
                 first = (await _rows(conn, "SELECT min(written_at) AS at FROM experience_edge WHERE written_by = %(w)s",
                                      w=w.name))[0]["at"]
@@ -292,7 +320,8 @@ FROM temporal_self_event WHERE occurred_at > %(lo)s AND occurred_at <= %(at)s GR
 
 
 async def load_held(conn: Any, at: datetime, concerns: Sequence[str]) -> list[HolderV1]:
-    """What held attention at ``at``: the turn, Prime's concerns (given), the 5 newest open questions and wants. The turn
+    """What held attention at ``at``: the turn, Prime's concerns (given), the 5 newest open questions, and the wants Orion holds
+    (orion/wants/story.py; none until Orion holds one). The turn
     comes from the chat log itself (created_at is when its row was stored): the diary gets it about 6 minutes later."""
     held = [HolderV1(ref=f"chat_turn:{r['ref']}", why="turn") for r in await _rows(conn, """
 SELECT id AS ref FROM chat_history_log WHERE source = 'hub_orion' AND btrim(coalesce(prompt, '')) <> ''
@@ -307,11 +336,7 @@ ORDER BY created_at DESC LIMIT 1
 SELECT question_id AS ref FROM reverie_question WHERE created_at <= %(at)s AND none_reason IS NULL
   AND refused_reason IS NULL AND (outcome_at IS NULL OR outcome_at > %(at)s) ORDER BY created_at DESC LIMIT %(n)s
 """, at=at, n=PER_KIND_HELD)]
-    held += [HolderV1(ref=f"orion_want:{r['ref']}", why="want") for r in await _rows(conn, """
-SELECT event_id AS ref FROM (SELECT DISTINCT ON (want_id) event_id, at, status FROM orion_want_event
-  WHERE at <= %(at)s ORDER BY want_id, at DESC, event_id DESC) w
-WHERE status = 'active' ORDER BY at DESC LIMIT %(n)s
-""", at=at, n=PER_KIND_HELD)]
+    held += [HolderV1(ref=w.node_ref, why="want") for w in held_wants(await _rows(conn, HELD_EVENTS_SQL, at=at))[:MAX_HELD]]
     return list({h.ref: h for h in reversed(held)}.values())[::-1]
 
 

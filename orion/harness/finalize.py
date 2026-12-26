@@ -71,6 +71,15 @@ class FinalizeJudgeUpstreamError(ValueError):
     """A failed Cortex/gateway call, distinct from an invalid judge payload."""
 
 
+# The gateway's words for a JSON answer that ran out of tokens (orion-llm-gateway app/llm_backend.py, strata_structured.py).
+# That is the judge's answer, not a failed call: the thinking judge is asked again with thinking off.
+JUDGE_CUT_OFF = "structured output was incomplete"
+
+
+def _judge_failure(message: str) -> ValueError:
+    return ValueError(message) if JUDGE_CUT_OFF in message else FinalizeJudgeUpstreamError(message)
+
+
 DEFAULT_QUICK_GATE_EPSILON = 0.08
 OPEN_LOOP_PRESSURE_MAX = 0.2
 REPAIR_PRESSURE_MAX = 0.3
@@ -801,14 +810,14 @@ def extract_finalize_reflection_payload(result: dict[str, Any]) -> dict[str, Any
         # instead of relying on the accident. See cortex_payload_extract.py's
         # own module comment for the live incident this responds to.
         if looks_like_error_text(text):
-            raise FinalizeJudgeUpstreamError(
+            raise _judge_failure(
                 f"harness_finalize_reflect returned error-shaped text: {_excerpt(text, max_len=200)}"
             )
         return text
 
     detail = cortex_exec_failure_detail(result)
     if detail:
-        raise FinalizeJudgeUpstreamError(f"harness_finalize_reflect exec failed: {detail}")
+        raise _judge_failure(f"harness_finalize_reflect exec failed: {detail}")
     raise ValueError("harness_finalize_reflect exec result missing reflection payload")
 
 

@@ -1321,21 +1321,6 @@ async def startup_event():
             except Exception:  # noqa: BLE001 -- never blocks Hub boot
                 logger.exception("session_roundup_loop_start_failed")
 
-            # Daily work-in-play page (scripts/arcs_roundup_loop.py). Clock job, no cortex.
-            try:
-                arcs_roundup_loop = ArcsRoundupLoop(
-                    enabled=settings.HUB_ARCS_ROUNDUP_ENABLED,
-                    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
-                    repo=settings.HUB_SESSION_ROUNDUP_GITHUB_REPO,
-                    universe_url=settings.HUB_DEV_UNIVERSE_URL,
-                    token=(os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
-                    tz_name=settings.HUB_ARCS_ROUNDUP_TZ,
-                    hour=settings.HUB_ARCS_ROUNDUP_HOUR,
-                )
-                await arcs_roundup_loop.start()
-            except Exception:  # noqa: BLE001 -- never blocks Hub boot
-                logger.exception("arcs_roundup_loop_start_failed")
-
             harness_step_relay = HarnessStepRelay(
                 channel=settings.CHANNEL_HARNESS_RUN_STEP,
                 draft_preview_channel=(
@@ -2144,6 +2129,22 @@ async def startup_event():
     pool_ok = getattr(app.state, "memory_pg_pool", None) is not None
     dsn_configured = bool(dsn)
     html_content = render_hub_index_html(memory_pool_ok=pool_ok)
+
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Clock job, no cortex.
+    # Start after memory_pg_pool exists so a missing pool is not treated as no rows.
+    try:
+        arcs_roundup_loop = ArcsRoundupLoop(
+            enabled=settings.HUB_ARCS_ROUNDUP_ENABLED,
+            pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+            repo=settings.HUB_SESSION_ROUNDUP_GITHUB_REPO,
+            universe_url=settings.HUB_DEV_UNIVERSE_URL,
+            token=(os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
+            tz_name=settings.HUB_ARCS_ROUNDUP_TZ,
+            hour=settings.HUB_ARCS_ROUNDUP_HOUR,
+        )
+        await arcs_roundup_loop.start()
+    except Exception:  # noqa: BLE001 -- never blocks Hub boot
+        logger.exception("arcs_roundup_loop_start_failed")
 
     # Orion's Day mailer: emails each persisted orion_day_letter row once. Hub no longer
     # decides when a letter is written (Prime orders it: scripts/orion_day_order.py, living

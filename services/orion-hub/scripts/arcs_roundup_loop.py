@@ -1,4 +1,4 @@
-"""Daily work-in-play page: Hub gathers, groups, and upserts one Denver day."""
+"""Daily work-in-play page: Hub gathers, groups, and upserts one Denver day into orion_dev_arc_roundup."""
 from __future__ import annotations
 
 import asyncio
@@ -63,15 +63,25 @@ class ArcsRoundupLoop:
             logger.info("arcs_roundup_loop_disabled")
             return
         # Spec: on Hub start, write once if today's row is missing (even before 06:00).
+        # Schedule the write so Hub boot does not wait on gather.
+        self._tasks.append(asyncio.create_task(self._start_write(), name="arcs_roundup_start"))
+        self._tasks.append(asyncio.create_task(self._tick_loop(), name="arcs_roundup_tick"))
+        logger.info("arcs_roundup_loop_started hour=%s tz=%s", self.hour, self.tz_name)
+
+    async def _start_write(self) -> None:
+        wrote = False
         try:
             newest = await self._newest_day()
             today = datetime.now(timezone.utc).astimezone(ZoneInfo(self.tz_name)).date().isoformat()
             if newest != today:
+                wrote = True
                 await self.write_today()
-        except Exception:  # noqa: BLE001 -- a failed start write must not block Hub boot
-            logger.exception("arcs_roundup_failed")
-        self._tasks.append(asyncio.create_task(self._tick_loop(), name="arcs_roundup_tick"))
-        logger.info("arcs_roundup_loop_started hour=%s tz=%s", self.hour, self.tz_name)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if not wrote:
+                logger.exception("arcs_roundup_failed")
+            raise
 
     async def stop(self) -> None:
         tasks = list(self._tasks)
@@ -82,24 +92,28 @@ class ArcsRoundupLoop:
 
     async def _tick_loop(self) -> None:
         while True:
+            await asyncio.sleep(TICK_SEC)
             try:
                 await self._tick()
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 -- one bad tick must not stop the loop
                 logger.exception("arcs_roundup_failed")
-            await asyncio.sleep(TICK_SEC)
 
     async def _tick(self) -> None:
         now = datetime.now(timezone.utc)
         newest = await self._newest_day()
         if should_write(now=now, newest_day=newest, hour=self.hour, tz_name=self.tz_name):
-            await self.write_today(now=now)
+            try:
+                await self.write_today(now=now)
+            except Exception:
+                # write_today already logged arcs_roundup_failed
+                return
 
     async def _newest_day(self) -> Optional[str]:
         pool = self.pool_provider()
         if pool is None:
-            return None
+            raise RuntimeError("memory_pg_pool is not ready")
         async with pool.acquire() as conn:
             row = await conn.fetchrow(NEWEST_SQL)
         if not row:

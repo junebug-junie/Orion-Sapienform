@@ -1,7 +1,14 @@
 import asyncio
-from datetime import datetime, timezone
+import logging
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-from scripts.arcs_roundup_loop import ArcsRoundupLoop, should_write
+import pytest
+
+from orion.dev_arcs.store import PRUNE_SQL
+from scripts.arcs_roundup_loop import KEEP_DAYS, ArcsRoundupLoop, should_write
+
+DENVER = ZoneInfo("America/Denver")
 
 
 def test_should_write_at_six_denver_or_when_today_is_missing():
@@ -22,6 +29,7 @@ class FakePool:
     def __init__(self):
         self.rows = {}
         self.fail = False
+        self.executed = []
 
     def acquire(self):
         return self
@@ -43,18 +51,19 @@ class FakePool:
     async def execute(self, sql, *args):
         if self.fail:
             raise RuntimeError("db down")
+        self.executed.append((sql, args))
         if sql.strip().upper().startswith("DELETE"):
+            cutoff = str(args[0])[:10]
+            for day in list(self.rows):
+                if str(day)[:10] < cutoff:
+                    del self.rows[day]
             return
         day, written_at, payload, sources = args
         self.rows[str(day)] = {"day_id": day, "written_at": written_at,
                                "payload": payload, "sources": sources}
 
 
-def test_write_today_upserts_and_failed_write_keeps_yesterday(monkeypatch):
-    pool = FakePool()
-    pool.rows["2026-12-24"] = {"day_id": "2026-12-24", "payload": {"day": "2026-12-24"},
-                               "written_at": "x", "sources": {}}
-
+def _fake_gather_ok():
     async def fake_gather(**_k):
         return (
             [{"number": 2, "title": "open sky", "state": "open", "draft": False,
@@ -63,12 +72,38 @@ def test_write_today_upserts_and_failed_write_keeps_yesterday(monkeypatch):
             [],
             {"github": {"status": "ok"}, "universe": {"status": "ok"}},
         )
+    return fake_gather
 
-    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", fake_gather)
-    loop = ArcsRoundupLoop(enabled=True, pool_provider=lambda: pool,
-                           repo="junebug-junie/Orion-Sapienform",
-                           universe_url="http://map.test", token="t",
-                           tz_name="America/Denver", hour=6)
+
+def _loop(pool, pool_provider=None):
+    return ArcsRoundupLoop(
+        enabled=True,
+        pool_provider=pool_provider or (lambda: pool),
+        repo="junebug-junie/Orion-Sapienform",
+        universe_url="http://map.test",
+        token="t",
+        tz_name="America/Denver",
+        hour=6,
+    )
+
+
+def _denver_today() -> str:
+    return datetime.now(timezone.utc).astimezone(DENVER).date().isoformat()
+
+
+async def _await_named(loop: ArcsRoundupLoop, name: str) -> asyncio.Task:
+    tasks = [task for task in loop._tasks if task.get_name() == name]
+    assert tasks, f"start() must schedule {name} as a task"
+    return tasks[0]
+
+
+def test_write_today_upserts_and_failed_write_keeps_yesterday(monkeypatch):
+    pool = FakePool()
+    pool.rows["2026-12-24"] = {"day_id": "2026-12-24", "payload": {"day": "2026-12-24"},
+                               "written_at": "x", "sources": {}}
+
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(pool)
     asyncio.run(loop.write_today(now=datetime(2026, 12, 25, 18, tzinfo=timezone.utc)))
     assert "2026-12-25" in pool.rows
     pool.fail = True
@@ -77,3 +112,143 @@ def test_write_today_upserts_and_failed_write_keeps_yesterday(monkeypatch):
     except RuntimeError:
         pass
     assert "2026-12-24" in pool.rows
+    assert "2026-12-26" not in pool.rows
+
+
+def test_write_today_prunes_rows_older_than_keep_days(monkeypatch):
+    pool = FakePool()
+    write_day = date(2026, 12, 25)
+    cutoff = write_day - timedelta(days=KEEP_DAYS)
+    stale = (cutoff - timedelta(days=1)).isoformat()
+    kept = cutoff.isoformat()
+    pool.rows[stale] = {"day_id": stale, "payload": {"day": stale},
+                        "written_at": "x", "sources": {}}
+    pool.rows[kept] = {"day_id": kept, "payload": {"day": kept},
+                       "written_at": "x", "sources": {}}
+
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(pool)
+    asyncio.run(loop.write_today(now=datetime(2026, 12, 25, 18, tzinfo=timezone.utc)))
+
+    prune_calls = [(sql, args) for sql, args in pool.executed if sql == PRUNE_SQL]
+    assert prune_calls, "write_today must run PRUNE_SQL"
+    assert prune_calls[0][1][0] == cutoff
+    assert stale not in pool.rows
+    assert kept in pool.rows
+    assert "2026-12-25" in pool.rows
+
+
+def test_failed_write_logs_arcs_roundup_failed_once(monkeypatch, caplog):
+    pool = FakePool()
+    pool.fail = True
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(pool)
+    with caplog.at_level(logging.ERROR):
+        with pytest.raises(RuntimeError):
+            asyncio.run(loop.write_today(now=datetime(2026, 12, 25, 18, tzinfo=timezone.utc)))
+    assert caplog.text.count("arcs_roundup_failed") == 1
+
+
+def test_start_fails_when_pool_provider_returns_none(monkeypatch):
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(None, pool_provider=lambda: None)
+
+    async def run():
+        with pytest.raises(RuntimeError, match="memory_pg_pool"):
+            await loop._newest_day()
+        await loop.start()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        with pytest.raises(RuntimeError, match="memory_pg_pool"):
+            await start_write
+        await loop.stop()
+
+    asyncio.run(run())
+
+
+def test_start_does_not_await_write_today(monkeypatch):
+    pool = FakePool()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_gather(**_k):
+        entered.set()
+        await release.wait()
+        return await _fake_gather_ok()()
+
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", slow_gather)
+    loop = _loop(pool)
+
+    async def run():
+        await asyncio.wait_for(loop.start(), timeout=1)
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        assert _denver_today() not in pool.rows
+        release.set()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        await asyncio.wait_for(start_write, timeout=1)
+        await loop.stop()
+
+    asyncio.run(run())
+    assert _denver_today() in pool.rows
+
+
+def test_start_writes_when_today_is_missing_even_if_yesterday_exists(monkeypatch):
+    pool = FakePool()
+    today = _denver_today()
+    yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    pool.rows[yesterday] = {"day_id": yesterday, "payload": {"day": yesterday},
+                            "written_at": "x", "sources": {}}
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(pool)
+
+    async def run():
+        await loop.start()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        await asyncio.wait_for(start_write, timeout=1)
+        await loop.stop()
+
+    asyncio.run(run())
+    assert today in pool.rows
+    assert yesterday in pool.rows
+
+
+def test_start_skips_write_when_today_already_exists(monkeypatch):
+    pool = FakePool()
+    today = _denver_today()
+    pool.rows[today] = {"day_id": today, "payload": {"day": today, "kept": True},
+                        "written_at": "x", "sources": {}}
+    gathered = {"n": 0}
+
+    async def counting_gather(**_k):
+        gathered["n"] += 1
+        return await _fake_gather_ok()()
+
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", counting_gather)
+    loop = _loop(pool)
+
+    async def run():
+        await loop.start()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        await asyncio.wait_for(start_write, timeout=1)
+        await loop.stop()
+
+    asyncio.run(run())
+    assert gathered["n"] == 0
+    assert pool.rows[today]["payload"]["kept"] is True
+
+
+def test_start_write_failure_logs_arcs_roundup_failed_once(monkeypatch, caplog):
+    pool = FakePool()
+    pool.fail = True
+    monkeypatch.setattr("scripts.arcs_roundup_loop.gather", _fake_gather_ok())
+    loop = _loop(pool)
+
+    async def run():
+        await loop.start()
+        start_write = await _await_named(loop, "arcs_roundup_start")
+        with pytest.raises(RuntimeError):
+            await start_write
+        await loop.stop()
+
+    with caplog.at_level(logging.ERROR):
+        asyncio.run(run())
+    assert caplog.text.count("arcs_roundup_failed") == 1

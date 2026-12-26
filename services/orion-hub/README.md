@@ -4113,6 +4113,9 @@ sky in an iframe made on the first click, and the sky stops drawing while it sho
 - **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
   order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
   Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+  A chat turn that a durable run answered has two ids or more: the message's own, and one per attempt at the answer
+  (`harness_turn_trace.chat_correlation_id`). The list and the replay join them, whichever id you paste. Until an attempt ends,
+  nothing stores the link, so its work stands in the list as background.
 - **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
 - **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
 

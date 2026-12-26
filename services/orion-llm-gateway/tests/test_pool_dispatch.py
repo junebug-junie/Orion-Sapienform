@@ -493,6 +493,11 @@ def test_deep_grant_refuses_rollback_or_incomplete_hardware():
     assert not pool_placement.deep_grant_ready(SimpleNamespace(**{
         **good, "model_file": "Tinfield-1-Q4_K_XL.basalt",
         "profile_name": "tinfield-1-q4kxl-lapilli-2xv100-hecate-eval"}))
+    # The same model approved for the lane (serves_role) takes them, with the same window and cards.
+    swapped = {**good, "model_file": "Tinfield-1-Q4_K_XL.basalt", "profile_name": "tinfield-1-q4kxl-lapilli-2xv100-hecate"}
+    assert pool_placement.deep_grant_ready(SimpleNamespace(**swapped))
+    for field, value in (("model_file", "other.basalt"), ("ctx_per_slot", 131072), ("cards", ["hecate-gpu0"])):
+        assert not pool_placement.deep_grant_ready(SimpleNamespace(**{**swapped, field: value}))
 
 
 # ── a caller's own lease turn id (issue #4740) ────────────────────────────────────────────

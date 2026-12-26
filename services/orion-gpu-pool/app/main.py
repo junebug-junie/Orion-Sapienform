@@ -127,7 +127,7 @@ def debug_lanes(text: str, cfg: PoolConfig) -> dict[str, int]:
 def make_prober(client: httpx.AsyncClient, cfg: PoolConfig, engine_of=lambda role: None):
     """The runtime's prober: each role's backend, and the strict ready contract for a
     launch-managed service (the runtime passes RoleSpec.discovery_path as ``health``). ``engine_of(role)`` names the
-    engine a debug session put there, if any."""
+    engine there when it is not the role's own (PoolRuntime.engine)."""
     async def prober(role, url, kind, health):
         spec = cfg.roles[role]
         return await _probe(client, role, url, kind, health, engine_of(role) or spec.backend, strict=spec.discovery_strict)
@@ -362,7 +362,7 @@ async def lifespan(app: FastAPI):
 
     client = httpx.AsyncClient(timeout=_settings.probe_timeout_sec)
 
-    prober = make_prober(client, cfg, lambda role: runtime.debug.backend(role))   # only the runtime calls it
+    prober = make_prober(client, cfg, lambda role: runtime.engine(role))   # only the runtime calls it
 
     # #3920: the durable copy of every pool event (see app/runtime.py _stream_event). Its own quiet
     # logger: RedisStreamWorkQueue logs every enqueue at INFO, ~33k lines a day here.

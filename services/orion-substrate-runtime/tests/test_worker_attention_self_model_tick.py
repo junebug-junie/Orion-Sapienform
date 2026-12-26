@@ -133,6 +133,22 @@ def test_self_model_tick_persists_real_model(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_5919_the_self_model_log_line_says_whether_the_graph_was_read(monkeypatch, caplog, complete):
+    """The row is written either way, and it cannot say this itself (issue #5128)."""
+    worker = _make_worker(monkeypatch, self_model_enabled=True)
+    fake_store = _fake_store(_pe_node("node:substrate.probe", 0.42))
+    fake_store.snapshot.return_value.scan_receipt.complete = complete
+    with patch(
+        "orion.substrate.graphdb_store.build_substrate_store_from_env",
+        return_value=fake_store,
+    ), caplog.at_level("INFO"):
+        worker._attention_broadcast_tick()
+    worker._store.save_attention_self_model.assert_called_once()
+    line = next(m for m in caplog.messages if "self_model_tick_completed" in m)
+    assert f"graph_read_ok={complete}" in line
+
+
 def test_self_model_generated_at_is_fresh_even_with_stale_field_frame(monkeypatch):
     """Regression, review finding 2026-07-29: reduce_attention_self_model()
     falls back to field_frame.generated_at for the model's own generated_at

@@ -178,3 +178,33 @@ def test_broadcast_tick_history_failure_does_not_break_tick(monkeypatch):
 
     worker._store.save_attention_broadcast.assert_called_once()
     worker._store.save_coalition_dwell.assert_called_once()
+
+
+def _tick_on_a_real_store(monkeypatch, spoil):
+    """The real FalkorDB store, so the receipt the tick reads is the one a load makes."""
+    from orion.substrate.evals.complete_hydration_fixture import CappedClient, build
+
+    client = CappedClient(cap=1000)
+    spoil(client._hydrate_node_rows)
+    worker = _make_worker(monkeypatch)
+    with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=build(client)):
+        worker._attention_broadcast_tick()
+    worker._store.save_attention_broadcast.assert_called_once()
+    return worker._store.save_attention_broadcast_history
+
+
+def test_5919_a_failed_graph_load_writes_no_history_row(monkeypatch, caplog):
+    """The attention_broadcast rung of the ladder watch goes red only because of this."""
+    def every_node_refused(rows):
+        for row in rows:
+            row["node_id"] = None
+
+    _tick_on_a_real_store(monkeypatch, every_node_refused).assert_not_called()
+    assert "substrate_attention_broadcast_history_skipped reason=old_graph_copy" in caplog.text
+
+
+def test_5919_a_load_with_one_refused_node_still_writes_its_history_row(monkeypatch):
+    def one_node_refused(rows):
+        rows[3]["node_id"] = None
+
+    _tick_on_a_real_store(monkeypatch, one_node_refused).assert_called_once()

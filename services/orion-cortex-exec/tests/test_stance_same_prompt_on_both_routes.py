@@ -24,11 +24,12 @@ def _sent(route):
         asyncio.run(call_step_services(bus=MagicMock(), source=ServiceRef(name="test"), step=step, ctx=ctx,
                                        correlation_id="c-1"))
     req = chat.await_args.kwargs["req"]
-    return [m.model_dump() for m in req.messages], {k: req.options.get(k) for k in (
+    return req.route, [m.model_dump() for m in req.messages], {k: req.options.get(k) for k in (
         "temperature", "max_tokens", "response_format", "chat_template_kwargs")}
 
 
 def test_the_fast_lane_is_sent_the_same_words_and_the_same_settings():
-    normal, fast = _sent(None), _sent("quick_turn")
+    (slow_route, *normal), (fast_route, *fast) = _sent(None), _sent("quick_turn")
+    assert (slow_route, fast_route) == ("chat", "quick_turn")    # else both ran on one lane and this proves nothing
     assert TURN in str(normal[0]) and '"defer"' in str(normal[0])
     assert fast == normal

@@ -146,6 +146,9 @@ An independent review of the joined branch, then a second look at the fixes:
 - Finding: two reply clips could play at once after a stalled clip. This was already on main.
   - Fix: closed here.
 
+- Finding: CI showed that the backfill script's copy of the rule for who opened a memory turn was behind the live one. It also showed that this branch had loosened that rule: `unsolicited` inside a text value counted as Orion's outreach, against an existing test.
+  - Fix: the original rule and its test are back. Only the linked full reply is new, in all three copies.
+
 ## Restart required
 
 The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.

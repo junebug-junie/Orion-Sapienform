@@ -27,7 +27,7 @@ from orion_sql_read import argv as sql_argv  # noqa: E402
 TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
 # role -> table -> privileges. A test keeps the service rows equal to config/integration/postgres_table_writers.yaml.
 NEEDS = {
-    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT",)},
+    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT", "SELECT")},
     "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
                         "body_roam_motion_model": ("INSERT",)},
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},

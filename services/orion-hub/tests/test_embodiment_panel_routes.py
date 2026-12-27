@@ -216,6 +216,30 @@ def test_window_roam_and_decision_show_with_their_ages(panel):
     assert out["decision"]["decision"]["chosen"] == "left" and out["decision"]["age_s"] < 2
 
 
+def test_the_overview_and_a_new_roam_still_work_after_a_planner_choice_on_python_3_10(panel, monkeypatch):
+    """Live 2026-12-27: Hub runs Python 3.10, whose fromisoformat refuses "...Z". One planner choice then broke the
+    overview and every roam start. CI runs 3.12, which takes the Z, so the 3.10 rule is put in here."""
+    class Like310(type(datetime)):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Strict(datetime, metaclass=Like310):
+        @classmethod
+        def fromisoformat(cls, text):
+            if text.endswith("Z"):
+                raise ValueError(f"Invalid isoformat string: {text!r}")
+            return datetime.fromisoformat(text)
+
+    at = datetime.now(timezone.utc)
+    panel.presence.ingest_state(car_state(at, session=window(at)))
+    panel.cache.ingest_decision(decision(decided_at=at.isoformat()))
+    monkeypatch.setattr(mod, "datetime", Strict)
+    assert panel.cache.snapshot()["decision"]["decision"]["decided_at"].endswith("Z")
+    assert panel.client.get("/api/embodiment/overview").json()["decision"]["age_s"] < 5
+    start = panel.client.post("/api/embodiment/roam", json={"op": "start", "confirm_orion_stopped": True}, headers=PAGE)
+    assert start.status_code == 200 and start.json()["sent"] is True
+
+
 def test_a_roam_status_that_stopped_coming_reads_quiet_not_live(panel):
     panel.cache.ingest_status(status("cruising", roam_id="roam-1"), received_at=datetime.now(timezone.utc) - timedelta(seconds=30))
     out = panel.client.get("/api/embodiment/overview").json()

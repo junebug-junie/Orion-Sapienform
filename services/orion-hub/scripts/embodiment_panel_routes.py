@@ -341,7 +341,7 @@ class RoamPanelCache:
             roam = {"state": "live" if age is not None and age <= ROAM_STATUS_LIVE_S else "quiet",
                     "age_s": age, "status": status.model_dump(mode="json")}
         if newest:
-            decision: Dict[str, Any] = {"state": "ok", "age_s": _age_s(datetime.fromisoformat(newest[0]["decided_at"]), now),
+            decision: Dict[str, Any] = {"state": "ok", "age_s": _age_s(_ts(newest[0]["decided_at"]), now),
                                         "heard_age_s": _age_s(decision_rx, now), "decision": newest[0]}
         else:
             decision = {"state": "never_heard", "age_s": None, "decision": None,

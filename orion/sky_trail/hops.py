@@ -233,7 +233,10 @@ def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     trail, gaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
     out.trail += trail
     out.gaps += gaps
-    trail, gaps = arc_hop(ev.get("subject_ref"), db)
+    subject = ev.get("subject_ref")
+    if ev.get("source_kind") == "pursuit_moment":      # it has no subject of its own; its arc's subject is the pursuit
+        subject = next((r for r in ev.get("related_refs") or [] if str(r).startswith("pursuit:")), None)
+    trail, gaps = arc_hop(subject, db)
     out.trail += trail
     out.gaps += gaps
     out.trail += related_hops(ev.get("related_refs"))

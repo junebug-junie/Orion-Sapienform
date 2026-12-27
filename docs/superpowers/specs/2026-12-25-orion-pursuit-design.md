@@ -203,7 +203,13 @@ When something works, Orion can save a skill page: what it is for, the steps, an
 
 Built on 2026-12-27 as `wiki skill`, `wiki worked` and `wiki find`, with the forms in `wiki help`. A skill page is a wiki page whose first line ends in `kind:skill`. A page is named `page:<slug>@<version>`. "Last worked" is Orion's own account, kept for the version that was used.
 
-The harness judges a turn when it ends, so a page cannot carry the outside mark when it is saved. The mark is looked up from the writing turn's own record (`harness_turn_trace.run_artifact`) each time the page is opened. A missing record counts as marked. Two limits are known: a shell command that reads the file itself, without `wiki`, shows no mark, and an ordinary wiki page has none.
+The harness judges a turn when it ends, so a page cannot carry the outside mark when it is saved. The mark is looked up from the writing turn's own record (`harness_turn_trace.run_artifact`) each time the page is opened. A missing record counts as marked. The harness also learns from the dig itself which marks it printed, so a turn that saw only the end of the output is marked too. Known limits: a shell command that reads the wiki file itself, without `wiki`, shows no mark; a search in the saved file of a trail can print a line without the mark; an ordinary wiki page has none; and the name of a marked page is still listed (at most 63 small letters, digits and dashes), because Orion needs it to open the page.
+
+### Deploy order for the Temporal arc
+
+orion-hub, orion-thought and orion-dream first, then orion-durable-runs, which writes the arcs. A Hub from before this change refuses a whole closed day that holds a pursuit arc, and the letter of that day then has no day record. An orion-dream from before it can replay a pursuit. Do not roll orion-durable-runs back alone: the old code refuses its stored state and folds again from that day's midnight, so a pursuit that rested or waited since an earlier day is missing until it moves.
+
+One limit: an ending that is stored more than five minutes late (the chronicle's read lag) is not folded, and that arc then stays open.
 
 ## Missing questions
 

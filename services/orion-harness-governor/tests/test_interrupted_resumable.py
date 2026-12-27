@@ -122,7 +122,9 @@ async def test_the_turn_record_carries_stop_reason():
 
 
 @pytest.mark.asyncio
-async def test_the_turn_record_carries_what_outside_content_the_motor_saw():
+async def test_the_turn_record_carries_what_outside_content_the_motor_saw(monkeypatch, tmp_path):
+    from orion.harness.working_notes import keep_shown_marks
+
     """A pursuit's trail is marked from this list. None (nobody knows) and [] (none seen) must stay two different answers."""
     from orion.harness.runner import HarnessRunner
 
@@ -150,6 +152,12 @@ async def test_the_turn_record_carries_what_outside_content_the_motor_saw():
     asked = _request(None).model_copy(update={"user_message": "MARKED TRAIL pursuit_0123456789ab: turn 1 followed outside content"})
     told = await HarnessRunner(AsyncMock(), fcc_runner=motor_with("Read"), fcc_timeout_sec=999).run(asked)
     assert told.outside_content == ["trail:pursuit_0123456789ab"]
+    # A dig printed a mark and the turn saw only the end of the output: the dig's own record says so.
+    asked = _request(None)
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    keep_shown_marks("MARKED PAGE small-picture@2: why", asked.correlation_id)
+    cut = await HarnessRunner(AsyncMock(), fcc_runner=motor_with("Read"), fcc_timeout_sec=999).run(asked)
+    assert cut.outside_content == ["page:small-picture@2"]
     for value in (None, [], ["WebFetch"]):
         cut = await _run(_request("run-1"), _motor(exit_code=-9, grounding_status="fcc_nonzero_exit", outside_content=value))
         assert cut.outside_content == value

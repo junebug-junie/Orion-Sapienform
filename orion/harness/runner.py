@@ -984,6 +984,7 @@ class HarnessRunner:
                     )
                     break
         finally:
+            outside_content.observe_digs(str(request.correlation_id or ""))
             outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.

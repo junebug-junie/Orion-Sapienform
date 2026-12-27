@@ -169,7 +169,7 @@ def test_left_refs_are_looked_for_here(tmp_path, monkeypatch):
 def test_a_skill_step_sends_the_exact_version_of_the_page_and_refuses_one_that_is_not_there(tmp_path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     (tmp_path / "wiki").mkdir()
-    (tmp_path / "wiki" / "small-picture.v2.md").write_text("x")
+    (tmp_path / "wiki" / "small-picture.v2.md").write_text("wiki:small-picture v2 turn:t written:2026-12-27T00:00:00Z kind:skill\nPictures\nsteps\n")
     hub = Hub(STORED)
     run(["note", "used it", "--because", "x", "--kind", "skill", "--ref", "page:small-picture", "--ref", "chat:c1"], hub)
     assert hub.sent[0][2]["refs"] == ["page:small-picture@2", "chat:c1"]

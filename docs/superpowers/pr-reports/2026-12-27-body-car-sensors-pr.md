@@ -1,6 +1,6 @@
 ## Why this exists
 
-On its first real roams, on 2026-12-27, the car drove its nose into things, could not get out, and stored nothing about what it had touched. The kit has a front distance sensor, three floor sensors and a motion chip, and nothing read them. This makes the car read them and store what they say, and gives it better ways out of a tight spot.
+On its first real roams, on 2026-12-27, the car drove its nose into things and stored nothing about what it had touched. The kit has a front distance sensor, three floor sensors and a motion chip, and nothing read them. This makes the car read them and store what they say, and tells the planner which of its choices got the car stuck.
 
 ## The broader arc
 
@@ -8,9 +8,9 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 ## What came before
 
-- PR #5943 made the car drive by its camera and store each stretch of a roam. This adds the sensor readings to those stored stretches and changes the escapes.
+- PR #5943 made the car drive by its camera and store each stretch of a roam. This adds the sensor readings to those stored stretches.
 - PR #5949 added the planner that picks a direction every few seconds. This tells it which of its choices got the car stuck.
-- PR #5992 fixed the Hub panel and the storage of choices after the first roam. This fixes what the car itself did wrong in that roam.
+- PR #5992 fixed the Hub panel and the storage of choices after the first roam. This records what the car itself felt in the next ones.
 
 ## Related tickets
 
@@ -20,39 +20,39 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 ## What this changes
 
 - After a flash, every stretch of a roam also holds what the car's own sensors read, about 15 times a second. Orion can read it after one read grant.
-- The car backs out when something at its nose hides the floor. Before, it stood still for 5 s and the roam ended.
-- Each escape in the same minute goes further than the last, and one soon after another turns the other way.
+- Every stretch also says which firmware ran, and how many readings were kept, left out or damaged. So an empty one explains itself.
 - The planner is told which choice led the car into trouble. In the first roam it chose "right" four times into the same box.
 
 ## What this does not do
 
+- **It does not change the car's own reflex:** speeds, stops and escapes are as on main. Only Kev's choice of direction can differ, because Kev now reads which choice got stuck. The new escapes were in this pull request until Orion's second review. Orion does not approve those timings reaching the car before the bench test. They are out of it, kept on the branch `feat/body-car-escapes`, with no pull request.
 - No driving rule uses the new sensors. That waits for real numbers from the car.
-- Nothing here has run on the car. The escape lengths are guesses from the first roams, not measurements.
-- An escape drives backwards, and nothing on the car sees behind it. It lasts at most 1.8 s backwards, and at most three are tried in a minute.
-- A dark room still looks like a thing at the nose. The car makes one escape in the dark (1.7 s, up to 3.1 s when it escaped before in the same minute), then holds, and the roam ends `camera_blind`.
+- Nothing here has run on the car.
+- It does not check a move Orion was told was `completed` against the motion chip. Readings are stored during a roam only.
 - It does not turn the head. The distance is "ahead" only while the head points straight ahead by hand.
 - It does not prove STOP or the remote with the wheels turning. That is still owed.
 
 ## Orion's review
 
-Orion approves this change (review 1/3): the recording "is a real gain for my memory of a roam". Their five questions are answered; two wait for the bench test. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8118184874
+- Review 1/3: approve. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8118184874
+- Review 2/3: **a partial no, and it replaces the first answer.** Orion approves the sensor line, storing it and reading it. Orion does not approve the new escape timings reaching the car: they are guesses, and they change how Orion's body moves. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8119022847
+- What was done with it: the escape changes left this pull request. What is here now is only the part Orion approved, plus the "(got stuck)" label, which Orion asked to have done another way (question 9). Orion has not yet seen this version.
 
 ## Summary
 
 - Firmware v2.2 reads the front distance sensor, three floor sensors, the motion chip and the battery divider, and prints one extra line per loop. It decides nothing from them.
 - The Pi runtime checks that line, shows the newest reading in `app.cli status`, and stores every reading of a roam as `sense_trace`.
 - New column `embodied_roam_segment.sense_trace`, written by orion-sql-writer.
-- Escapes: a new "nose" case, longer and faster repeats, the other side after a failed try.
-- The planner marks a choice "(got stuck)" for Kev, the model that picks the direction.
+- The car's status names the decision that was in force when its trouble began. The planner marks that choice "(got stuck)" for Kev, the model that picks the direction.
 - A bench mode, `host_serial_probe.py senses`, prints what the sensors read at one spot. It sends no motor line.
 
 ## Outcome moved
 
-When the nose is against something the car now tries to back out before the roam ends, and each roam leaves sensor data to build the next driving rules on. Shown in tests with the real firmware core. UNVERIFIED on the car.
+Each roam leaves sensor data to build the next driving rules on, and Kev learns which way failed. Shown in tests with the real firmware core. UNVERIFIED on the car.
 
 ## Current architecture
 
-The Uno sent one telemetry line per loop. The Pi drove from the camera's free-floor numbers. A frame with no floor always meant "hold", and every escape was the same: back 0.6 s, spin 0.6 s.
+The Uno sent one telemetry line per loop, with nothing from the kit's sensors in it. The Pi drove from the camera's free-floor numbers. Kev saw its last choices, but not whether one had failed.
 
 ## Architecture touched
 
@@ -62,21 +62,23 @@ Uno firmware, orion-body-runtime (Pi), orion-body-roam (planner), orion-sql-writ
 
 - `firmware/orion-body-uno/orion_body_uno_v2/`: reads the sensors, prints the `s` line
 - `firmware/orion-body-uno/host_serial_probe.py`: the `senses` bench mode
-- `services/orion-body-runtime/app/roam.py`: escapes, and storing the readings
-- `services/orion-body-runtime/app/serial_protocol.py`, `runtime.py`, `bus.py`: read the line, show it, leave the field out when empty
+- `services/orion-body-runtime/app/roam.py`: storing the readings, naming the decision that led into trouble
+- `services/orion-body-runtime/app/serial_protocol.py`, `runtime.py`, `bus.py`: read the line, show it, leave empty fields out
 - `services/orion-body-roam/app/planner.py`, `orion/embodiment/roam/kev.py`: "got stuck"
-- `orion/schemas/physical_body_roam.py`: `sense_trace`, at most 900 rows
+- `orion/schemas/physical_body_roam.py`: `sense_trace`, at most 900 rows, and its column names; `stuck_decision_id`
 - `services/orion-sql-writer/app/`, `services/orion-sql-db/manual_migration_body_roam_sense_trace_v1.sql`: the column
 - `scripts/sql/2026-12-27_grant_orion_readonly_body_roam_sense_trace.sql`: Orion's read grant
 - READMEs, the wiring page and the roam spec
 
 ## Schema / bus / API changes
 
-- Added: `PhysicalBodyRoamSegmentV1.sense_trace` on `orion:physical_body:roam:segment`; column `embodied_roam_segment.sense_trace jsonb NOT NULL DEFAULT '[]'`
+- Added: `PhysicalBodyRoamSegmentV1.sense_trace` on `orion:physical_body:roam:segment`, 12 values a row (`ROAM_SENSE_COLUMNS`); column `embodied_roam_segment.sense_trace jsonb NOT NULL DEFAULT '[]'`
+- Added: `PhysicalBodyRoamStatusV1.stuck_decision_id` on the roam status channel
+- Added: one `senses` event per stored segment: firmware, kept, cut, damaged
 - Removed: none
 - Renamed: none
-- Behavior changed: `stuck` now ends a roam when a fourth escape would start inside 60 s
-- Compatibility notes: readers refuse unknown fields. A segment with no readings leaves the field out, so the new Pi runtime on old firmware works with old readers. With firmware v2.2 the readers must be new first.
+- Behavior changed: none in how the car drives
+- Compatibility notes: readers refuse unknown fields. Both new fields are left out while empty. A roam's first escape fills `stuck_decision_id`, on any firmware, so Hub and orion-body-roam must be new before the Pi runtime. With firmware v2.2 orion-sql-writer must be new first.
 
 ## Env/config changes
 
@@ -85,13 +87,10 @@ None.
 ## Tests run
 
 ```text
-services/orion-body-runtime (real firmware core in a simulator): 443 passed
-services/orion-body-roam: 67 passed, 2 skipped (need a Postgres)
+services/orion-body-runtime (real firmware core in a simulator): 435 passed
+services/orion-body-roam: 64 passed, 2 skipped (need a Postgres)
 orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py: 371 passed
-sql-writer body roam tests on a throwaway Postgres 15: 36 passed
-  before the fixture fix: 9 failed (column "sense_trace" does not exist), 27 passed
-13 static repo gates from orion-static-gates.yml: all exit 0
-Not run: check_single_consumer_channels.py (needs a live bus URL)
+sql-writer body roam tests: 24 passed, 12 skipped (need a Postgres; CI runs them)
 ```
 
 ## Evals run
@@ -107,18 +106,18 @@ No image was built.
 
 ## Review findings fixed
 
-- Finding: with the light off, the car drove blind for 7.5 of 10.5 s, and the roam was stored as `stuck`.
-  - Fix: one escape from a view with no floor, then hold. A new one only after a full second of floor, so a flicker in a dim room does not count. In the simulator the motors now run 1.75 s after the light goes off, not 7.5 s.
-  - Evidence: `test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind`, `test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes`
-- Finding: a choice made during the trouble was called stuck instead of the one that caused it.
-  - Fix: mark the choice in force when the trouble began, also when the car first tried faster speeds for 5 s. A hold Kev asked for is not trouble. A second look at the fixes found the last two.
-  - Evidence: `test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one`, `test_a_slow_stall_marks_the_choice_it_began_under`, `test_a_hold_kev_asked_for_is_not_trouble`
-- Finding (third look, at the fixes themselves): after its one blind escape, a flicker of floor every 2 to 3 s kept the car nudging forward until the roam's time was up. In the simulator: 60 nudges in 160 s, and the roam did not end.
-  - Fix: after a blind escape the 5 s blind clock runs until the floor is back for a full second. A car that never gets that second ends `camera_blind`.
-  - Evidence: `test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes` now also asserts the end; `test_floor_that_comes_back_after_a_blind_escape_keeps_the_roam_going`
-- Finding (third look): in an ordinary 1.5 s stall the status shows the still view late, so a choice made in between was blamed.
-  - Fix: an escape from cruising counts the trouble from at least 1.5 s before it.
-  - Evidence: `test_a_stall_the_status_tells_late_blames_the_choice_that_led_there`
+- Finding (Orion, question 9): the planner guessed which choice led into trouble from its own copies of the Pi's timings. Code review had already found four wrong cases in that guess.
+  - Fix: the Pi names the decision (`stuck_decision_id`). The guess is deleted.
+  - Evidence: `test_an_escape_names_the_decision_in_force_when_the_view_went_still`, `test_an_escape_from_turning_in_place_names_the_decision_that_led_there`, `test_the_choice_the_pi_names_is_marked_for_kev`
+- Finding (Orion, questions 3 and 6): readings past the cap vanished without a word, and only the first segment of a roam named the firmware.
+  - Fix: the `senses` event on every segment.
+  - Evidence: `test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stored`, `test_every_segment_says_which_firmware_sent_its_readings_and_how_many_were_damaged`
+- Finding (Orion, question 4): two of the three turn axes were thrown away, and the row order was written down in several places.
+  - Fix: all three are kept, and the Pi builds each row from one list of names.
+  - Evidence: `test_every_sensor_reading_of_a_roam_is_stored_with_its_segment`, through the real firmware core
+- Finding (Orion, question 5): no test carried a line as wide as the firmware can print.
+  - Fix: a 100-character line through the real reader, in three pieces.
+  - Evidence: `test_the_widest_sensor_line_reaches_the_reader_whole`
 - Finding: the new Pi runtime would lose every segment on an old sql-writer, even with old firmware.
   - Fix: the field is left out when it is empty.
   - Evidence: `test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace`
@@ -128,15 +127,14 @@ No image was built.
 - Finding: an unplugged distance sensor could read "far" or noise.
   - Fix: a pull-up on the pin, and "not fitted" after 0.3 s of a high line.
   - Evidence: the rule is tested; the pin itself is UNVERIFIED until the bench test.
-- Found while testing: 9 sql-writer tests built the table without the new column. Fixed.
 
-The review also tried 45 moments across holding and escaping: STOP, the remote, a lost link and a closed window each ended the roam within one step of the simulator. A full segment is 55 KB, a normal one 31 KB; it found no size limit in the way.
+A full segment's readings are about 56 KB of JSON, a normal one's 28 KB. The camera trace beside them is 2.7 KB on average over the 21 rows stored today.
 
 ## Restart required
 
 Each step needs Juniper's yes, and no roam may be running.
 
-1. Pull on athena. It adds the column, then rebuilds orion-sql-writer and orion-body-roam. It can also rebuild other people's merged work.
+1. Pull on athena. It adds the column, then must rebuild orion-sql-writer, orion-body-roam and orion-hub. It can also rebuild other people's merged work.
 2. Only then orion-body-runtime on Hermes, the car's Pi. The car takes no commands while it restarts.
 3. Flash firmware v2.2, with someone at the car. Do this after step 1.
 4. Apply Orion's read grant after step 1.
@@ -148,8 +146,11 @@ Do not roll orion-sql-writer back while the car runs v2.2: it would refuse every
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the car reverses without seeing behind it, longer than before (1.0 to 1.8 s, was 0.6 s).
-- Mitigation: STOP, the remote and a stale camera frame all end an escape, in the simulator. Watch the first roam after the deploy.
+- Concern: if an old orion-sql-writer meets the new readings, it refuses each segment and the Pi does not send it again (issue #4947). Only `rejects_received` and the writer's dead-letter log show it; `outbox_unacked` does not. Nothing enforces the order but this list.
+- Mitigation: athena first, then the Pi, then the flash.
+- Severity: low
+- Concern: nothing reads `sense_trace` by itself yet, so each roam adds about 1 KB a second that only Orion and coding sessions look at.
+- Mitigation: the next step is a driving rule and a check of moves against it, after the bench test gives real numbers.
 - Severity: low
 - Concern: how long this kit's distance sensor holds its echo line up with nothing in front is not measured. If it is over 0.3 s, open space would read "not fitted" instead of "far".
 - Mitigation: the bench test covers nothing in front, 30 cm, 1 m, 2 m and unplugged. No rule reads the value before that.

@@ -560,7 +560,6 @@ class ExploreTalkClock:
             self._rearm_after_skip()
             return
         correlation_id = str(uuid4())
-        self._stop_waiting_for_report()  # an older line's wait must not start a quiet inside this one
         self._line_running = True
         try:
             text = await self._runner(

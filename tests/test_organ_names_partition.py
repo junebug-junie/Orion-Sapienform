@@ -205,6 +205,20 @@ def test_no_module_outside_the_atlas_and_dig_imports_a_ledger_module_in_any_form
     assert bad == []
 
 
+def _atlas_names_taken(tree) -> set[str]:
+    """Every atlas name a module takes, in any import form. A form that hands over a whole module counts as that module."""
+    import ast
+
+    taken: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            taken |= {a.name.rsplit(".", 1)[-1] for a in node.names if a.name.startswith("orion.body_atlas")}
+        elif isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").startswith("orion.body_atlas")):
+            names = {a.name for a in node.names}
+            taken |= {(node.module or "").rsplit(".", 1)[-1]} if "*" in names else names
+    return taken
+
+
 def test_what_hub_imports_from_the_atlas_opens_no_ledger():
     """The modules behind Hub's Body routes take types from the ledger modules, never a function that opens one."""
     import ast
@@ -212,10 +226,12 @@ def test_what_hub_imports_from_the_atlas_opens_no_ledger():
     opens = {"load", "load_bodies", "load_gaps", "load_organ_ids", "append", "carry", "write_cache", "read_history"}
     for rel in (*BODY_LENS_READ_SIDE, HUB_BODY_ROUTES):
         tree = ast.parse((_REPO / rel).read_text(encoding="utf-8"))
-        taken = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("orion.body_atlas")
-                 for a in n.names}
+        taken = _atlas_names_taken(tree)
         assert taken, rel  # the check really looked at an import
         assert not taken & (opens | set(LEDGER_MODULES)), rel
+    for line in ("import orion.body_atlas.cache", "import orion.body_atlas.organ_ids as o", "from . import cache",
+                 "from .cache import write_cache", "from orion.body_atlas import cache", "from orion.body_atlas.organ_ids import *"):
+        assert _atlas_names_taken(ast.parse(line)) & (opens | set(LEDGER_MODULES)), line  # no import form slips past
     ticker = ast.parse((_REPO / BODY_LENS_WRITER).read_text(encoding="utf-8"))
     assert _ledger_imports(ticker) == ["orion.body_atlas.cache"]  # the exception is real, and it is the only one
 

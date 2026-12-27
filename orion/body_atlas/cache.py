@@ -259,6 +259,7 @@ def write_unread_receipt(
                 "written_at": ts,
                 "status": "unread",
                 "detail": detail[:300],
+                "writer_models": models_stamp(),  # this code is what writes the file now
             })
         else:
             receipt = BodyLensCacheV1(

@@ -640,8 +640,8 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
     reading = cap_mod.read_capacities(atlas) if rung == "capacities" else None
     past_snap = None
     oid_records = None
+    history = lens_cache.read_history(home() / "self")
     if projection == "time":
-        history = lens_cache.read_history(home() / "self")
         if history.status == "unread" and rung in ("parts", "organs"):
             raise DigError(f"UNREAD: the earlier days could not be read ({history.detail}). This is not an empty history.")
         snaps, oid_records = history.snapshots, history.organ_ids
@@ -659,7 +659,9 @@ def cmd_body_lens(args: list[str], out: Out) -> str:
         )
         lens = lens_mod.build_lens(
             atlas, spec, capacities=reading, past=past_snap,
-            id_space="carried", organ_id_records=oid_records,
+            # The cache's rule: with no ledger to check against, the live ids are taken as carried.
+            id_space=lens_cache.live_id_space(atlas, history.organ_ids) if history.organ_ids else "carried",
+            organ_id_records=oid_records,
         )
     except (lens_mod.LensError, ValueError) as exc:
         raise DigError(str(exc)) from exc

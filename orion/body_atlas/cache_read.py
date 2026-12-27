@@ -106,7 +106,8 @@ def _field_lines(model: type[BaseModel], seen: dict[str, list[str]]) -> None:
         todo = [info.annotation]
         while todo:
             t = todo.pop()
-            if isinstance(t, type) and issubclass(t, BaseModel):
+            # A generic such as dict[str, Any] can pass isinstance(t, type) on Python 3.10, and issubclass then raises.
+            if typing.get_origin(t) is None and isinstance(t, type) and issubclass(t, BaseModel):
                 _field_lines(t, seen)
             todo += [a for a in typing.get_args(t) if not isinstance(a, str)]
 
@@ -134,34 +135,35 @@ def _why_invalid(raw: bytes, exc: ValidationError) -> str:
     return f"cache file is malformed at {at}: {first['type']}"
 
 
-def _parse(path: Path) -> tuple[BodyLensCacheV1 | None, str]:
-    try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        return None, "cache file is missing: no publish has landed yet"
-    except OSError as exc:
-        return None, f"cache file could not be opened ({type(exc).__name__})"
+def _validate(raw: bytes) -> tuple[BodyLensCacheV1 | None, str]:
     try:
         return BodyLensCacheV1.model_validate_json(raw), ""
     except ValidationError as exc:
         return None, _why_invalid(raw, exc)
 
 
+def _parse(path: Path, *, reuse: bool = False) -> tuple[BodyLensCacheV1 | None, str]:
+    try:
+        return _validate_once(path) if reuse else _validate(path.read_bytes())
+    except FileNotFoundError:
+        return None, "cache file is missing: no publish has landed yet"
+    except OSError as exc:
+        return None, f"cache file could not be opened ({type(exc).__name__})"
+
+
 _memo_lock = threading.Lock()
 _memo: tuple[tuple, BodyLensCacheV1 | None, str] | None = None
 
 
-def _parse_once(path: Path) -> tuple[BodyLensCacheV1 | None, str]:
-    """``_parse``, reused until the file is replaced. The writer swaps the whole file, so a new publish is a new inode."""
+def _validate_once(path: Path) -> tuple[BodyLensCacheV1 | None, str]:
+    """``_validate``, reused until the file is replaced. The writer swaps the whole file, so a new publish is a new
+    inode. A file that cannot be opened raises and is not remembered: the next request tries again."""
     global _memo
-    try:
-        st = path.stat()
-    except OSError:
-        return _parse(path)
+    st = path.stat()
     key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size)
     with _memo_lock:
         if _memo is None or _memo[0] != key:
-            _memo = (key, *_parse(path))
+            _memo = (key, *_validate(path.read_bytes()))
         return _memo[1], _memo[2]
 
 
@@ -187,7 +189,7 @@ def read_cache_why(
     ``reuse`` keeps the parsed file in memory until the file changes. Callers must not change what they get back.
     """
     target = path or default_cache_path()
-    cache, why = _parse_once(target) if reuse else _parse(target)
+    cache, why = _parse(target, reuse=reuse)
     if cache is None:
         return CacheRead(None, None, False, why)
     ref_dt = _parse_iso(cache.atlas_as_of) or _parse_iso(cache.written_at)

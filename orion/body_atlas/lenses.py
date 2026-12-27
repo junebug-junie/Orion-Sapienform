@@ -438,17 +438,14 @@ def _fill_capacities(
 def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> None:
     focus = lens.spec.focus_id
     counts = _host_placed_counts(atlas, parts)
-    organs = list(atlas.organs)
+    in_focus: list[OrganV1] = []
     if focus and focus.startswith("organ:"):
-        organs = [o for o in organs if o.organ_id == focus] or organs
+        in_focus = [o for o in atlas.organs if o.organ_id == focus]
     elif focus and focus.startswith("part:"):
-        found = _organ_of(atlas, focus)
-        organs = [found] if found else organs
+        in_focus = [o for o in atlas.organs if focus in o.members][:1]
     elif focus and focus.startswith("host:"):
-        host_key = focus.removeprefix("host:")
-        placed = [o for o in organs if host_key in o.placement]
-        if placed:
-            organs = placed
+        in_focus = [o for o in atlas.organs if focus.removeprefix("host:") in o.placement]
+    organs = in_focus or list(atlas.organs)
 
     show_members = bool(focus and not focus.startswith("host:") and len(organs) == 1)
     for organ in organs:
@@ -475,9 +472,10 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
             for m in non_hosts:
                 if m not in ordered:
                     ordered.append(m)
+            named = ", then the focused part" if focus in ordered and focus != organ.hub else ""
             lens.counts.append(CountV1(
                 what="members", shown=min(len(ordered), MAX_MEMBER_NODES), total=len(organ.members),
-                picked_by="hub, then strongest first; transient left out",
+                picked_by=f"hub{named}, then strongest first; transient left out",
             ))
             for member_id in ordered[:MAX_MEMBER_NODES]:
                 part = parts[member_id]
@@ -491,7 +489,7 @@ def _fill_organs(lens: BodyLensV1, atlas: BodyAtlasV1, parts: dict[str, PartV1])
                 ))
     lens.counts.append(CountV1(
         what="organs", shown=sum(1 for n in lens.nodes if n.kind == "organ"), total=len(atlas.organs),
-        picked_by="in focus" if focus else "organs of two or more parts",
+        picked_by="in focus" if in_focus else "organs of two or more parts",
     ))
     # Hosts sit on a separate layer; never join organs.
     hosts = _hosts(atlas)
@@ -756,8 +754,6 @@ def _fill_organ_time(
             cites=sorted(past_members),
             facts={"member_count": str(len(past_members)), "kind": "organ"},
         ))
-    lens.counts.append(CountV1(what="members", shown=min(len(now_members), MAX_MEMBER_NODES), total=len(now_members),
-                               picked_by="first by id"))
     for part_id in sorted(now_members)[:MAX_MEMBER_NODES]:
         part = parts.get(part_id)
         status = part.status if part else None
@@ -765,3 +761,5 @@ def _fill_organ_time(
     for part_id in lens.born[:12]:
         if not any(n.id == part_id for n in lens.nodes):
             lens.nodes.append(_node(part_id, "parts", "born", status="live", facts={"status": "born"}))
+    lens.counts.append(CountV1(what="members", shown=sum(1 for n in lens.nodes if n.id in now_members),
+                               total=len(now_members), picked_by="first by id, plus up to 12 born"))

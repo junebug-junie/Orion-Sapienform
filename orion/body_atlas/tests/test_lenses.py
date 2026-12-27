@@ -270,3 +270,56 @@ def test_a_cut_frame_says_how_much_it_shows_and_who_picked_it():
     voyage = build_voyage(atlas)
     assert all("counts" in f for f in voyage["frames"][:7])
     assert voyage["frames"][0]["counts"] == [{"what": "hosts", "shown": 3, "total": 3, "picked_by": ""}]
+
+
+def test_a_focus_that_matches_nothing_is_not_called_in_focus():
+    def organs(focus):
+        lens = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure", focus_id=focus))
+        return next(c for c in lens.counts if c.what == "organs").picked_by
+
+    assert organs("organ:aaaaaaaaaa") == "in focus"
+    assert organs("organ:ffffffffff") == "organs of two or more parts"
+    assert organs("part:no-such-part") == "organs of two or more parts"
+
+
+def test_the_organ_frames_name_the_part_they_moved_up():
+    lens = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure", focus_id="part:r2"))
+    members = next(c for c in lens.counts if c.what == "members")
+    assert members.picked_by.startswith("hub, then the focused part, then strongest first")
+    hub = build_lens(_atlas(), LensSpecV1(rung="organs", projection="structure", focus_id="part:gpu-pool"))
+    assert "focused part" not in next(c for c in hub.counts if c.what == "members").picked_by
+
+
+def test_the_time_lens_counts_every_member_it_draws():
+    """Members past the cap are still drawn when they are newly born, so the count is taken after them."""
+    atlas = _atlas()
+    extra = [PartV1(part_id=f"part:x{i:02d}", name=f"x{i:02d}", kind="service", status="live", declared=True) for i in range(60)]
+    organ = atlas.organs[0]
+    atlas = atlas.model_copy(update={
+        "parts": [*atlas.parts, *extra],
+        "organs": [organ.model_copy(update={"members": [*organ.members, *(p.part_id for p in extra)]})],
+    })
+    members = atlas.organs[0].members
+    past = BodySnapshotV1(
+        episode="2026-12-25", taken_at="2026-12-25T06:00:00+00:00", atlas_as_of="2026-12-25T06:00:00+00:00", parts={},
+        organs=[OrganSnapV1(organ_id=organ.organ_id, members=members[:-5])],
+    )
+    lens = build_lens(atlas, LensSpecV1(rung="organs", projection="time", join_at="2026-12-25"), past=past)
+    count = next(c for c in lens.counts if c.what == "members")
+    drawn = [n for n in lens.nodes if n.id in set(members)]
+    assert count.total == len(members) and count.shown == len(drawn) == 36 + 5
+
+
+def test_the_time_frame_refuses_a_day_from_another_id_space_whichever_side_it_is_on():
+    def day(date, space):
+        return {"taken_at": f"{date}T06:00:00+00:00", "id_space": space,
+                "organs": [{"organ_id": "organ:aaaaaaaaaa", "members": ["part:gpu-pool", "part:gone"]}]}
+
+    days = [day("2026-12-24", "member_hash"), day("2026-12-25", "carried")]
+    carried = build_voyage(_atlas(), snapshots=days, id_space="carried")
+    hashed = build_voyage(_atlas(), snapshots=days, id_space="member_hash")
+    assert [t["mixed_with_now"] for t in carried["frames"][7]["timeline"]] == [True, False]
+    assert [t["mixed_with_now"] for t in hashed["frames"][7]["timeline"]] == [False, True]
+    assert hashed["id_space"] == "member_hash" and hashed["frames"][7]["join_at"].startswith("2026-12-24")
+    only_mixed = build_voyage(_atlas(), snapshots=days[1:], id_space="member_hash")["frames"][7]
+    assert "2026-12-25T06:00:00+00:00 is carried" in only_mixed["note"] and only_mixed["gone"] == []

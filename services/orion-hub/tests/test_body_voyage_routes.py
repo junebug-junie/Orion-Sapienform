@@ -227,3 +227,8 @@ def test_every_frame_says_how_much_of_the_body_it_draws():
     for what in ("'members'", "'hosts'", "'organs'", "'flows'", "'flows between them'", "'born parts named'", "'gone parts named'"):
         assert f"noteDrawn({what}" in JS, what
     assert "bav-counts" in PAGE
+
+
+def test_the_live_id_space_reaches_the_voyage(monkeypatch, tmp_path: Path):
+    _put(monkeypatch, tmp_path, id_space="member_hash")
+    assert _client().get("/api/inner-sky/body-voyage").json()["id_space"] == "member_hash"

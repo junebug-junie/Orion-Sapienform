@@ -24,7 +24,7 @@ def test_core_and_module_tags_move_together_past_citetext():
 
 def test_page_links_assets_that_exist_and_the_core_before_the_module():
     srcs = re.findall(r'<script[^>]+src="/static/([^"?]+)', PAGE)
-    assert srcs == ["js/inner-sky-core.js", "js/body-voyage.js", "js/inner-sky.js"]
+    assert srcs == ["js/inner-sky-core.js", "js/body-voyage-core.js", "js/body-voyage.js", "js/inner-sky.js"]
     for rel in srcs:
         assert (HUB / "static" / rel).is_file(), rel
 

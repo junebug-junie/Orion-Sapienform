@@ -225,8 +225,8 @@ def test_reuse_parses_once_and_sees_the_next_publish(tmp_path: Path, monkeypatch
     target = tmp_path / "body_lens" / "atlas_latest.json"
     C.write_cache(_atlas(), target, snapshots=[])
     calls = []
-    real = CR._parse
-    monkeypatch.setattr(CR, "_parse", lambda p: calls.append(p) or real(p))
+    real = CR._validate
+    monkeypatch.setattr(CR, "_validate", lambda raw: calls.append(1) or real(raw))
     first = CR.read_cache_why(target, reuse=True)
     assert CR.read_cache_why(target, reuse=True).cache is first.cache and len(calls) == 1
     C.write_cache(_atlas("2026-12-27T06:00:00+00:00"), target, snapshots=[])
@@ -243,3 +243,34 @@ def test_every_publish_leaves_one_line_orion_can_read(tmp_path: Path):
     assert [(x["status"], x["detail"], x["parts"], x["organs"], x["snapshots"], x["writer"]) for x in lines] == [
         ("ok", "", 3, 1, 1, "a test"), ("unread", "timeout", 3, 1, 1, "a test")]
     assert lines[0]["bytes"] > 0 and C.last_publish(target.parent) == lines[1]
+
+
+def test_a_file_that_could_not_be_opened_once_is_tried_again(tmp_path: Path, monkeypatch):
+    """One refused open must not leave Hub UNREAD until the next publish, 12 hours later."""
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, snapshots=[])
+
+    def refused(self):
+        raise PermissionError("busy")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", refused)
+        got = CR.read_cache_why(target, reuse=True)
+        assert got.cache is None and "could not be opened (PermissionError)" in got.why
+    assert CR.read_cache_why(target, reuse=True).cache is not None
+
+
+def test_a_failed_refresh_stamps_the_code_that_wrote_the_file(tmp_path: Path):
+    target = tmp_path / "body_lens" / "atlas_latest.json"
+    C.write_cache(_atlas(), target, snapshots=[])
+    raw = json.loads(target.read_text())
+    target.write_text(json.dumps({**raw, "writer_models": "olderbuild00/v1"}))
+    receipt = C.write_unread_receipt("timeout", target)
+    assert receipt.atlas is not None and receipt.writer_models == CR.models_stamp()
+
+
+def test_the_stamp_skips_a_generic_that_looks_like_a_class(monkeypatch):
+    """On Python 3.10 ``isinstance(dict[str, int], type)`` is true and issubclass then raises. No image may crash on it."""
+    real = isinstance
+    monkeypatch.setattr(CR, "isinstance", lambda t, k: True if k is type and "[" in repr(t) else real(t, k), raising=False)
+    assert CR.models_stamp()

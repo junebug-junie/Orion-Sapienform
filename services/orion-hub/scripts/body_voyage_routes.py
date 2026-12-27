@@ -140,6 +140,7 @@ def body_voyage() -> JSONResponse:
         reading=cache.capacities,
         snapshot=snaps[-1] if snaps else None,
         snapshots=snaps,
+        id_space=cache.id_space,
     )
     payload["source"] = "cache"
     payload["cache_as_of"] = cache.atlas_as_of

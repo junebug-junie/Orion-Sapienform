@@ -84,3 +84,21 @@ def test_dig_body_lens_says_unread_when_the_ledgers_are_missing_and_names_the_la
         dig.cmd_body_lens(["organs", "time"], out)
     cache.write_unread_receipt("timeout", cache.default_cache_path(tmp_path), writer="a test")
     assert "(unread)" in dig.cmd_body_lens(["organs"], out)
+
+
+def test_dig_body_lens_checks_the_live_ids_against_the_ledger(monkeypatch, tmp_path: Path):
+    """Live ids the carry ledger has never seen are plain member hashes. They are not joined to a carried day."""
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setattr(dig, "_live_atlas", lambda: _atlas())
+    organ = {"organ_id": "organ:9999999999", "members": ["part:orion-bus", "part:orion-hub"]}
+    snap = {"episode": "2026-12-25", "taken_at": "2026-12-25T12:00:00+00:00", "atlas_as_of": "2026-12-25T12:00:00+00:00",
+            "parts": {}, "organs": [organ]}
+    self_dir = tmp_path / "self"
+    self_dir.mkdir()
+    (self_dir / "reminiscence_body.jsonl").write_text(json.dumps(snap) + "\n")
+    (self_dir / "organ_ids.jsonl").write_text(
+        json.dumps({**organ, "member_hash": "organ:0000000000", "as_of": "2026-11-15T00:00:00+00:00"}) + "\n")
+    out = dig.Out("2026-12-26")
+    assert "(id_space=member_hash" in dig.cmd_body_lens(["organs"], out)
+    with pytest.raises(dig.DigError, match="mixed id_space.*carried.*member_hash"):
+        dig.cmd_body_lens(["organs", "time"], out)

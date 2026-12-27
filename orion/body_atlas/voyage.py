@@ -195,13 +195,15 @@ def build_voyage(
     reading: CapacityReadingV1 | CachedCapacitiesV1 | None = None,
     snapshot: dict[str, Any] | None = None,
     snapshots: list[dict[str, Any]] | None = None,
+    id_space: str = "carried",
 ) -> dict[str, Any]:
     """Project one live atlas into the eight voyage frames.
 
     ``snapshot`` is an optional earlier body snapshot: ``taken_at``, ``parts``,
     ``organs`` (id + members). ``snapshots`` is an optional chronological list
     of recent daily snapshots (newest last) used for the time scrubber. Names
-    on snapshots are ignored.
+    on snapshots are ignored. ``id_space`` is the live atlas's: a day in another
+    id space is never joined to it.
     """
     atlas = _strip_names(_as_atlas(atlas))
     reading = reading or read_capacities(atlas)
@@ -302,11 +304,12 @@ def build_voyage(
             if m not in ordered:
                 ordered.append(m)
         shown = ordered[:6]
-        mem_counts = [_count("members", len(shown), len(organ.members), "hub, then the S2 holder, then strongest first"),
+        named = ", then the S2 holder" if holder in shown and holder != organ.hub else ""
+        mem_counts = [_count("members", len(shown), len(organ.members), f"hub{named}, then strongest first"),
                       _count("hosts", sum(1 for h in hosts if h.status == "live"), len(hosts), "live ones")]
         mem_nodes.append(_node(organ.organ_id, kind="organ", rung="organs", cites=list(organ.members),
                                facts={"member_count": len(organ.members), "hub": organ.hub,
-                                      "member_hash": organ.member_hash}))
+                                      "member_hash": organ.member_hash, "holder": holder}))
         for mid in shown:
             p = parts[mid]
             mem_nodes.append(_node(mid, kind=p.kind, status=p.status, rung="organs",
@@ -440,7 +443,7 @@ def build_voyage(
         s_organs = {o["organ_id"]: o for o in s_organs_list}
         s_match = s_organs.get(organ.organ_id) if organ else None
         inferred = None
-        if s_match is None and organ and s_space == "carried":
+        if s_match is None and organ and s_space == id_space == "carried":
             best = None
             best_j = 0.0
             for cand in s_organs_list:
@@ -450,8 +453,8 @@ def build_voyage(
             if best is not None and best_j >= CARRY_MIN_OVERLAP:
                 s_match = best
                 inferred = {"past_id": best["organ_id"], "now_id": organ.organ_id, "jaccard": round(best_j, 3)}
-        if s_space != "carried":
-            # Mixed join against a pre-cutover member_hash snapshot is refused for diffing; keep readable.
+        if s_space != id_space:
+            # A join across id spaces (a pre-cutover member_hash day, say) is refused for diffing; keep readable.
             timeline.append({
                 "taken_at": s_at,
                 "date": str(s_at)[:10],
@@ -492,9 +495,9 @@ def build_voyage(
                 "inferred_match": None,
             })
 
-    # Prefer the newest carried snapshot as the default active comparison; fall back to newest snapshot.
-    carried_snaps = [t for t in timeline if t["id_space"] == "carried"]
-    active_entry = carried_snaps[-1] if carried_snaps else (timeline[-1] if timeline else None)
+    # Prefer the newest day in the live id space as the default comparison; fall back to the newest snapshot.
+    joinable = [t for t in timeline if not t["mixed_with_now"]]
+    active_entry = joinable[-1] if joinable else (timeline[-1] if timeline else None)
     active_snap = snap_list[-1] if snap_list else None
 
     time_nodes = []
@@ -517,7 +520,7 @@ def build_voyage(
         }
         if organ:
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
-                                    facts={"now_members": len(organ.members), "id_space": "carried"}))
+                                    facts={"now_members": len(organ.members), "id_space": id_space}))
     elif not organ:
         then_at = active_entry["taken_at"] if active_entry else (active_snap.get("taken_at") or active_snap.get("atlas_as_of"))
         time_note = "No focus organ on this read."
@@ -536,18 +539,18 @@ def build_voyage(
         then_at = active_entry["taken_at"]
         if active_entry["mixed_with_now"]:
             time_note = (
-                f"Mixed id_space join refused ({then_at} is member_hash; {atlas.as_of} is carried). "
-                "Earlier snapshots stay readable as member_hash."
+                f"Mixed id_space join refused ({then_at} is {active_entry['id_space']}; {atlas.as_of} is {id_space}). "
+                "The earlier snapshots stay readable."
             )
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
                                     facts={"then_members": 0, "now_members": len(now_members),
                                            "id_space": "mixed"}))
         elif not active_entry["has_organ"]:
-            time_note = (f"{organ.organ_id} is not on the earlier snapshot as that carried id. "
+            time_note = (f"{organ.organ_id} is not on the earlier snapshot under that id. "
                          "A missing snapshot id is not drawn as gone.")
             time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
                                     facts={"then_members": 0, "now_members": len(now_members),
-                                           "id_space": "carried"}))
+                                           "id_space": id_space}))
         else:
             born = list(active_entry["born"])
             gone = list(active_entry["gone"])
@@ -587,7 +590,7 @@ def build_voyage(
     return {
         "schema_version": "body_voyage.v1",
         "atlas_as_of": atlas.as_of,
-        "id_space": "carried",
+        "id_space": id_space,
         "focus": {
             "capacity": "cap:s2",
             "holder": holder,

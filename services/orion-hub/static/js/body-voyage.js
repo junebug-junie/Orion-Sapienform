@@ -8,6 +8,7 @@ import { RenderPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/
 import { UnrealBloomPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/postprocessing/UnrealBloomPass.js/+esm';
 import { OutputPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/postprocessing/OutputPass.js/+esm';
 
+const core = window.OrionBodyVoyageCore; // body-voyage-core.js: the pure half, unit-tested
 const pane = document.getElementById('voyagePane');
 if (pane) {
   const canvas = document.getElementById('bavCanvas');
@@ -108,22 +109,8 @@ if (pane) {
     drawn[what] = { shown, ...opts };
   }
 
-  function countLines(item) {
-    const counts = new Map(((item && item.counts) || []).map((c) => [c.what, { ...c }]));
-    Object.entries(drawn).forEach(([what, d]) => {
-      const c = counts.get(what) || { what, total: d.total };
-      if (c.total == null) return;
-      counts.set(what, { ...c, shown: d.shown, picked_by: d.picked_by || c.picked_by });
-    });
-    return [...counts.values()].filter((c) => c.total > 0).map((c) => {
-      const num = (x) => Number(x).toLocaleString('en-US');
-      const why = c.shown < c.total && c.picked_by ? ` · ${c.picked_by}` : '';
-      return { cut: c.shown < c.total, text: `${num(c.shown)} of ${num(c.total)} ${c.what}${why}` };
-    });
-  }
-
   function drawCounts(item) {
-    const lines = countLines(item);
+    const lines = core.countLines(item && item.counts, drawn);
     if (!lines.length) return;
     const box = el('div', 'bav-counts');
     lines.forEach((l) => box.append(el('div', l.cut ? 'is-cut' : '', l.text)));
@@ -1466,12 +1453,8 @@ if (pane) {
 
       // Inner hub-and-spoke glowing teal nodes inside membrane (cap spokes to 5 so none overlap)
       const explicitHubId = organNode.facts && organNode.facts.hub;
-      // The organ cites its members strongest first; the payload lists nodes by id.
-      const rank = new Map((organNode.cites || []).map((id, i) => [id, i]));
-      const ranked = [...memberNodes].sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9));
-      const hubNode = (explicitHubId && ranked.find((m) => m.id === explicitHubId)) || ranked[0];
-      const spokes = ranked.filter((m) => m !== hubNode).slice(0, 5);
-      noteDrawn('members', spokes.length + (hubNode ? 1 : 0), { picked_by: 'hub, then strongest first' });
+      const { hub: hubNode, spokes, pickedBy } = core.pickSpokes(memberNodes, organNode, item.focus_id, 5);
+      noteDrawn('members', spokes.length + (hubNode ? 1 : 0), { picked_by: pickedBy });
 
       const nodeMat = new THREE.ShaderMaterial({
         uniforms: {
@@ -2120,7 +2103,8 @@ if (pane) {
     const born = isPartsTime ? (item.born || []) : (activeSnap ? (activeSnap.born || []) : (item.born || []));
     const gone = isPartsTime ? (item.gone || []) : (activeSnap ? (activeSnap.gone || []) : (item.gone || []));
     const inferredMatch = activeSnap ? activeSnap.inferred_match : (item.inferred_match || (item.inferred_matches && item.inferred_matches[0]) || null);
-    const mixedWithNow = Boolean(activeSnap && (activeSnap.mixed_with_now || activeSnap.id_space === 'member_hash'));
+    const nowIdSpace = (activeLensPayload && activeLensPayload.id_space) || (data && data.id_space) || 'carried';
+    const mixedWithNow = Boolean(activeSnap && (activeSnap.mixed_with_now || (activeSnap.id_space && activeSnap.id_space !== nowIdSpace)));
     const snapUnread = item.snapshot_unread && !activeSnap;
     const pastUnread = String(item.note || '').startsWith('UNREAD:') ? item.note : 'no earlier snapshot';
     const snapHasOrgan = !snapUnread && !mixedWithNow && (!activeSnap || activeSnap.has_organ !== false) && Boolean(organId);
@@ -2152,9 +2136,9 @@ if (pane) {
           : (snapUnread
             ? `${organId} • ${pastUnread}`
             : (mixedWithNow
-              ? `Mixed id_space join refused: ${compactIso(thenAt)} (member_hash) vs ${compactIso(nowAsOf)} (carried)`
+              ? `Mixed id_space join refused: ${compactIso(thenAt)} (${activeSnap.id_space}) vs ${compactIso(nowAsOf)} (${nowIdSpace})`
               : (!snapHasOrgan
-                ? `${organId} • not on this snapshot as carried id`
+                ? `${organId} • not on this snapshot under that id`
                 : `${inferredMatch ? inferredMatch.past_id : organId} • ${thenMembers} members`))))),
     );
     if (inferredMatch && !isPartsTime) {
@@ -2245,7 +2229,7 @@ if (pane) {
         selectedSnapIdx = s.idx;
         const picked = visibleTimeline[s.idx];
         if (currentSpec && currentSpec.mode === 'lens' && picked) {
-          if (picked.id_space === 'member_hash') {
+          if (picked.id_space && picked.id_space !== nowIdSpace) {
             // Re-render current lens item locally to show the clear mixed id_space refusal banner
             clearScene();
             renderItem(8, item);
@@ -2736,7 +2720,7 @@ if (pane) {
         taken_at: m.taken_at,
         date: m.date,
         id_space: m.id_space,
-        mixed_with_now: m.id_space === 'member_hash',
+        mixed_with_now: Boolean(m.id_space && m.id_space !== (lens.id_space || 'carried')),
         has_organ: isActive ? Boolean(pastOrgan) : true,
         then_members: isActive && pastOrgan ? Number((pastOrgan.facts && pastOrgan.facts.member_count) || 0) : 0,
         now_members: organNode ? Number((organNode.facts && organNode.facts.member_count) || 0) : 0,

@@ -30,7 +30,8 @@ Row = Mapping[str, Any]
 # Company arcs are a fact about the room (someone at the camera), not a stretch of Orion's work.
 # Street arcs are about the outside world (a passer-by, a ring): not a stretch of Orion's work either.
 # Faculty arcs (self-monitor patch 2) are days-long stretches of a track record, not a stretch of work.
-NO_BODY_KINDS = frozenset({"reverie", "company", "street", "faculty"})
+# Pursuit arcs are threads that span days: the turns inside them have arcs of their own.
+NO_BODY_KINDS = frozenset({"reverie", "company", "street", "faculty", "pursuit"})
 POINT_ARC_PAD = timedelta(seconds=30)
 
 

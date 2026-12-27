@@ -280,7 +280,8 @@ ARC_CANDIDATES_MAX = 20
 # constraint whose price binds) is the same kind of body state, several open at once for hours: out
 # of dreams for the same reason.
 # A faculty arc (self-monitor patch 2) is a days-long stretch of a track record: same reason.
-ARC_EXCLUDED_KINDS = frozenset({"sleep", "strain", "binding", "faculty"})
+# A pursuit arc is a days-long thread with no dwell of its own: whether sleep should replay one is not decided, so it does not.
+ARC_EXCLUDED_KINDS = frozenset({"sleep", "strain", "binding", "faculty", "pursuit"})
 
 
 def arc_replay_slots(k: int) -> int:

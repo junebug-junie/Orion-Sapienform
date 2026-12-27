@@ -320,7 +320,7 @@ One build in two pull requests. The first is live at least a day before the seco
 1. **The record.** Tables, verb, `dig pursue`, acts, the now, Inner Sky, the graph and the live box. Orion can open a pursuit and keep a trail. Nothing starts by itself.
 2. **The next turn.** The loop, the budget, rest, the email, the stop, and Prime's four changes.
 
-Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc, and the "Who am I now?" join after issue #5679.
+Then, in order: the red card and the daily letter, skill pages after PR #5967, a Temporal arc (the rules are in `LANE_RULES`, `orion/temporal_self/arcs.py`), and the "Who am I now?" join after issue #5679.
 
 **Prove two things before the first line of code:** that a helper can be told apart from Orion, and that PR #5908 works live. A pursuit inherits that blocker. On 2026-12-26 at 05:27 UTC its table and columns are in the live database, and no want has been held or tried yet. Proven means: one want has a stored `trying` row and an act with `goal_ref=want:<id>` that `dig want` reads back through Orion's own login.
 

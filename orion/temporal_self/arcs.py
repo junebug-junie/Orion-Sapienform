@@ -150,6 +150,10 @@ class ReducerConfig:
     # faculty arc with no row for 2.5x that means the organ stopped (flag off, crash): closed
     # source_stale at its last row, so "broken since" is never asserted past the evidence.
     faculty_stale_sec: float = 2.5 * 12 * 3600.0
+    # Pursuit: one that rests (paused or starved) this long with no pick-up closes as return_window_expired, at its last row. 14 days is
+    # the pursuit design's own review time. One that waits never goes stale: the wait is Orion's stored choice, however far off, and
+    # the store is insert-only in this same database, so there is no producer whose silence could mean anything.
+    pursuit_rest_sec: float = 14 * 86400.0
 
 
 LANE_RULES = {
@@ -189,6 +193,12 @@ LANE_RULES = {
                 "refresh; a change to another notable status closes it and opens the next (process_ended); "
                 "a change to reliable/unknown closes it (process_ended); no row for faculty_stale_sec closes "
                 "it at its last row (source_stale); nothing binds to it by time; spans days"),
+    "pursuit": ("pursuit_moment (this service's own rows), one arc per pursuit, several at once; opens on opened (or on "
+                "picked_up / waiting when none is open); paused or starved suspends it, picked_up or waiting resumes it; "
+                "finished, let_go or stopped closes it (process_ended); resting pursuit_rest_sec with no pick-up closes it at "
+                "its last row (return_window_expired); waiting never goes stale; its moments are points, so it carries no "
+                "dwell; label = Orion's words only once they are known to be free of outside content; nothing binds to it "
+                "by time; spans days"),
 }
 
 
@@ -440,7 +450,7 @@ def _forward_reach(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, cfg: "Red
 # binds to them by time.
 # A street arc is a fact about the outside world: room percepts and Orion's own attention rows in
 # the same seconds are not about it.
-_NO_CONTEXT_KINDS = {"concern", "company", "strain", "street", "binding", "faculty"}
+_NO_CONTEXT_KINDS = {"concern", "company", "strain", "street", "binding", "faculty", "pursuit"}
 
 
 def _covers(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, at: datetime, cfg: "ReducerConfig") -> bool:
@@ -1017,6 +1027,49 @@ def _fold_faculty(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
     _extend(arc, max(t, arc.last_seen_at), ref, accrue=True)
 
 
+PURSUIT_ENDS = frozenset({"finished", "let_go", "stopped"})
+PURSUIT_RESTS = frozenset({"paused", "starved"})
+PURSUIT_GOES_ON = frozenset({"opened", "picked_up", "waiting"})
+PURSUIT_WORDS_UNCHECKED = "words not checked yet, open its trail to read them"
+PURSUIT_WORDS_MARKED = "words that may come from outside content, open its trail to read them"
+
+
+def _fold_pursuit(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:
+    """Pursuit: one arc from the moment Orion took it up until they finished it, let it go, or it was stopped.
+
+    The arc's label is read for days with no mark on its reader, so Orion's words go in only when the first turn's end said that
+    nothing from outside was read. Until then, and when it was, the label says so instead."""
+    assert state.day_id is not None
+    verdict, ref = str(e.payload.get("verdict") or ""), _ref(e)
+    subject = f"pursuit:{e.payload.get('pursuit_id')}"
+    arc = next((a for a in state.arcs.values() if a.kind == "pursuit" and a.subject_ref == subject and a.status != "closed"), None)
+    t = e.occurred_at if arc is None else max(e.occurred_at, arc.last_seen_at)
+    if arc is None:
+        if verdict not in PURSUIT_GOES_ON:
+            return  # its beginning was never folded, and it is not going on: no arc
+        arc = TemporalSelfArcV1(
+            arc_id=arc_id_for(state.day_id, "pursuit", subject, ref), day_id=state.day_id, kind="pursuit", subject_ref=subject,
+            subject_label=PURSUIT_WORDS_UNCHECKED, began_at=t, last_seen_at=t, status="open",
+            segments=[ArcSegmentV1(began_at=t, ended_at=t)], privacy_class=e.privacy_class,
+        )
+        state.arcs[arc.arc_id] = arc
+        _add_evidence(arc, ref)
+    else:
+        _extend(arc, t, ref, accrue=False)
+    mark = e.payload.get("words_mark")
+    if mark == "marked":
+        arc.subject_label = PURSUIT_WORDS_MARKED
+    elif mark == "clean" and arc.subject_label == PURSUIT_WORDS_UNCHECKED:
+        arc.subject_label = clip(str(e.payload.get("words") or ""))
+    if verdict in PURSUIT_ENDS:
+        _close(arc, "process_ended", t)
+    elif verdict in PURSUIT_RESTS:
+        arc.status = "suspended"
+    elif verdict in PURSUIT_GOES_ON and arc.status == "suspended":
+        arc.status = "open"
+        arc.attention_returns += 1
+
+
 def _fold_process(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: ReducerConfig) -> None:
     kind = PROCESS_KINDS[e.source_kind]
     assert state.day_id is not None and e.subject_ref is not None
@@ -1320,6 +1373,8 @@ def _fold_event(state: TemporalSelfStateV1, e: TemporalSelfEventV1, cfg: Reducer
         _fold_binding(state, e)
     elif k == "faculty_status_changed":
         _fold_faculty(state, e)
+    elif k == "pursuit_moment":
+        _fold_pursuit(state, e)
     elif k == "office_session":
         _fold_office_session(state, e)
     elif k in ("dream_hypothesis", "expectation_verdict", "action_outcome"):
@@ -1358,6 +1413,8 @@ def _expire(state: TemporalSelfStateV1, at: datetime, cfg: ReducerConfig) -> Non
             _end_binding(state, arc, "source_stale", arc.last_seen_at)  # unread or producer gone
         if arc.kind == "faculty" and arc.status == "open" and _secs(arc.last_seen_at, at) > cfg.faculty_stale_sec:
             _close(arc, "source_stale", arc.last_seen_at)  # the organ stopped writing keepalives
+        if arc.kind == "pursuit" and arc.status == "suspended" and _secs(arc.last_seen_at, at) > cfg.pursuit_rest_sec:
+            _close(arc, "return_window_expired", arc.last_seen_at)  # rested and was never picked up
 
 
 def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
@@ -1375,7 +1432,7 @@ def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
     for arc in list(state.arcs.values()):
         if arc.day_id != old_day or arc.status == "closed":
             continue
-        last_row_at = arc.last_seen_at
+        last_row_at, resting = arc.last_seen_at, arc.status
         if arc.kind in ("company", "strain", "binding", "faculty") and arc.status == "open":
             # Still open at midnight (the stale timeout already ran at day_end): going on.
             _extend(arc, max(day_end, arc.last_seen_at), None, accrue=True)
@@ -1433,6 +1490,15 @@ def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
                 privacy_class=arc.privacy_class,
             )
             continuations.append(cont)
+        elif arc.kind == "pursuit":
+            continuations.append(TemporalSelfArcV1(
+                arc_id=arc_id_for(next_day, "pursuit", arc.subject_ref, arc.arc_id), day_id=next_day,
+                kind="pursuit", subject_ref=arc.subject_ref, subject_label=arc.subject_label,
+                # last_seen keeps the real last row, so the time it has rested keeps counting from it.
+                began_at=day_end, last_seen_at=last_row_at, status=resting,
+                segments=[ArcSegmentV1(began_at=day_end, ended_at=day_end)],
+                carried_from_previous_day=True, carried_from_arc_id=arc.arc_id, privacy_class=arc.privacy_class,
+            ))
         else:
             state.carry[f"{arc.kind}|{arc.subject_ref}"] = {"arc_id": arc.arc_id, "last_seen": arc.last_seen_at.isoformat()}
     speaking = state.active.get("company")

@@ -177,7 +177,7 @@ async def _ask_stance(turn: ThinTurn, state: _Thinking, *, bus: Any, settings: A
             dict(turn.payload), reading_only=False, utterance_origin=turn.utterance_origin))
     result = await ThoughtClient(bus).react(state.stance_request, correlation_id=rpc_id, timeout_sec=THIN_STANCE_WAIT_SEC)
     state.thought, state.failure = result.thought, result.failure_reason if result.thought is None else None
-    if state.thought is not None and not state.thought.recorded_by_caller:
+    if state.thought is not None and not (state.thought.recorded_by_caller or state.thought.stance_failed):
         # An orion-thought from before the thin turn: it has stored this stance as a decision under the thin id. The
         # unified turn answers, so no decision is stored twice and no no is stored as a go-ahead.
         state.failure = "stance_worker_too_old"

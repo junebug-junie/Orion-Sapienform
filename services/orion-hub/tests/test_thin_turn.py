@@ -391,6 +391,15 @@ async def test_a_no_is_recorded_before_it_is_shown_also_one_without_words(stance
     assert len(bus.rows()) == row
 
 
+@pytest.mark.asyncio
+async def test_a_failed_stance_is_named_as_failed_and_not_as_an_older_orion_thought(stance):
+    from orion.thought.stance_react import build_stance_react_failure_thought
+
+    stance.thought = build_stance_react_failure_thought(correlation_id="c", session_id=None, reason="gpu_unavailable")
+    out = await _Door().run(_turn(), _Bus())
+    assert out.escalates and out.depth.reason == "stance_failed"
+
+
 @pytest.mark.parametrize("disposition", ["proceed", "refuse"])
 @pytest.mark.asyncio
 async def test_an_older_orion_thought_has_stored_the_stance_already_so_the_unified_turn_answers(stance, disposition):

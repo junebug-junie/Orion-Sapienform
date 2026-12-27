@@ -91,7 +91,7 @@ def test_lost_records_are_counted_and_thrown_away_stances_are_not(tables):
         "answered thin turns: 7, of them a no from Orion: 3",
         "no decision stored: 4/7\n  lost-no\n  no-decision\n  no-stored-as-go-ahead\n  only-its-chat-row",
         "of the noes, not stored as a no: 2/3\n  lost-no\n  no-stored-as-go-ahead",
-        "nothing stored of what was held (the kept message, or the writes it starts): 1/7\n  not-kept",
+        "no belief row (the kept message was lost, or that one write failed): 1/7\n  not-kept",
         "to compare, stances of other turns without a belief row: 1/1",
     ]
     # Orion's login has no such column. The report says so, and does not call a no stored that it can not see.

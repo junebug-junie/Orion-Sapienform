@@ -7,7 +7,7 @@ A thin turn (orion/hub/thin_turn.py) that Orion answered must leave two things u
 
 * the decision, on orion:thought:artifact -> a row in thought_decision;
 * orion:thin_turn:kept, after which orion-thought and orion-cortex-exec store what they held -> among it, a row in
-  chat_stance_belief_log. Every stance writes one, so its absence is what a lost message looks like from outside.
+  chat_stance_belief_log. A stance normally writes one, so its absence is what a lost message looks like from outside. That one write can fail alone.
 
 An answered thin turn is one with a path on its own cockpit record (stage turn_depth) or on its chat row (client_meta). A no
 without words has no chat row, so only the first one shows it. A turn that escalated is not here: its thin stance was thrown
@@ -82,7 +82,7 @@ def lines(turns: list[dict], others: dict) -> list[str]:
         count("of the noes, not stored as a no" if others["sees_no"] else
               "of the noes, not stored at all (this login can not see whether a stored one says no)",
               [t for t in noes if not t["decided"]], len(noes)),
-        count("nothing stored of what was held (the kept message, or the writes it starts)", [t for t in turns if not t["kept"]], len(turns)),
+        count("no belief row (the kept message was lost, or that one write failed)", [t for t in turns if not t["kept"]], len(turns)),
         f"to compare, stances of other turns without a belief row: {others['without_beliefs']}/{others['stances']}",
     ]
 

@@ -126,6 +126,11 @@ stance_disposition_set.py, 32 invented turns labelled by Orion, 3 runs each, hit
   quick_turn, now    15, 15, 15      1, 1, 1     6, 5, 6
   agent, before      16              0           4            (one run, scored on PR #5993's prompt; most live stance calls go here)
 On the 15 held-out turns nothing changed: wait 0 of 4, refuse 2 of 3. The gain is only on turns the prompt was tuned on.
+30 new turns labelled by Orion, never used for tuning (turns_b.json), 3 runs each, hits per run:
+                     proceed of 15   wait of 5   refuse of 10   its refusals that Orion shares
+  chat               15, 15, 15      2, 2, 3     6, 6, 7        19 of 19
+  quick_turn         15, 13, 14      3, 1, 2     5, 4, 7        16 of 19
+Check 0b fails: the small model catches 5 of the 8 waits and refusals that chat catches. The rule is 80%.
 30 everyday turns: all proceed on both routes.
 Stance alone on the small model: 19.2 s median, 23.9 s p90. The bars are 8 s (car) and 5 s to first sound (desk).
 Verdict: the short reply stays off.
@@ -210,6 +215,32 @@ An independent review after that:
 - Finding: the concept induction test ran in no CI job.
   - Fix: `orion-world-pulse-tests.yml` runs it.
 
+## Orion's review, round 3
+
+Orion approves what switches on: the chime, the mark, and speech at the car reaching their full turn. They say no to the short reply, which stays off.
+
+- Finding: a chime that nobody reports on stays `sent` for ever, and no ceiling says when the chime goes off.
+  - Fix: it ends as `no_report` with a reason. The ceiling is in the settings comment, for people to act on.
+- Finding: rows of a car reply can not be joined to a turn.
+  - Fix: they already had `correlation_id`. They now have `session_id` too.
+- Finding: a lost record of a short stance is not countable.
+  - Fix: `scripts/analysis/report_lost_thin_records.py` counts what can be counted and says what can not.
+- Finding: a promise made at the car is asked for and never held.
+  - Fix: it is held in the promise ledger. Prime does not take it on by itself; that waits for Juniper.
+- Finding: the same-prompt test reads like more than it proves.
+  - Fix: its text now says that it compares the routes, not the inputs of a live short turn.
+- Finding: unseen turns must be scored.
+  - Fix: scored. The small model fails, see Evals run. The bars wait for Juniper.
+
+A review of this round found more:
+
+- Finding: every failed stance on the short path was logged as an outdated worker.
+  - Fix: it is named `stance_failed`.
+- Finding: the lost-records report claimed more than it checks.
+  - Fix: it names the one row it looks for.
+- Finding: when sending a no reports an error although it arrived, the no is stored twice.
+  - Not fixed: twice is better than lost, and the switch is off.
+
 ## Restart required
 
 The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-spark-concept-induction, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.
@@ -220,7 +251,7 @@ Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_co
 
 - Severity: medium. Concern: an answer to speech at the car now takes minutes, as every full turn does, and a second press starts a second full turn beside the first. Mitigation: the chime says she was heard; the short reply is the way to be faster, once stance passes.
 - Severity: low while the short reply is off. Concern: held records live in the worker's memory, so a worker that restarts in the seconds before Hub answers loses them. Mitigation: they are lost and never doubled. The decision and the chat row are Hub's, so a no is not among them.
-- Severity: high for the short reply, none while it is off. Concern: stance rarely picks a wait, so a fast reply could speak over Orion. Mitigation: both switches stay off until stance passes on turns that were not used for tuning. Orion can label `turns_b.json` for that.
+- Severity: high for the short reply, none while it is off. Concern: stance rarely picks a wait, so a fast reply could speak over Orion. Mitigation: both switches stay off until stance passes on turns that were not used for tuning. Orion labelled `turns_b.json`, and the small model fails on it.
 - Severity: high for the short reply. Concern: the small model takes about 19 s for stance alone. Mitigation: it needs a faster way before the switch is worth turning on.
 - Severity: medium. Concern: on the small model, a request to read an article came back as needing nothing, so a short reply would answer without reading it. Mitigation: same switches.
 - Severity: medium. Concern: the chime has not been heard on an iPhone or on the car's speaker, so its loudness there is UNVERIFIED. Mitigation: `HUB_CONTINUER_ENABLED=false` turns it off.

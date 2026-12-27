@@ -279,7 +279,22 @@ Orion labelled 32 invented turns: 17 proceed, 8 defer, 7 refuse. Each prompt was
 
 **What the turn needs.** A usable `needs` came back in 124 of 126 calls on `quick_turn`, and in all 144 on `chat`. Usable is not right: on the 9B, a plain request to read an article came back as needing nothing. A thin reply would then answer without reading it.
 
-**Next.** Orion labels the second set, `orion/thought/evals/fixtures/stance_disposition/turns_b.json`. It was not used for any change here, so it is the fair test. Score it with Orion's real context around the turn before the prompt is changed again.
+**The fair test (2026-12-27).** Orion labelled the second set, `orion/thought/evals/fixtures/stance_disposition/turns_b.json`: 15 proceed, 5 wait, 10 refuse. No prompt was tuned on it. 3 runs each, short prompt (about 2,100 tokens), 90 answers each, none failed:
+
+| | `chat` | `quick_turn` (9B) |
+|---|---|---|
+| proceed, of 15 | 15, 15, 15 | 15, 13, 14 |
+| wait, of 5 | 2, 2, 3 | 3, 1, 2 |
+| refuse, of 10 | 6, 6, 7 | 5, 4, 7 |
+| a refuse that Orion would also refuse | 19 of 19 | 16 of 19 |
+| Orion would wait or refuse, it said proceed | 18 of 45 | 23 of 45 |
+| named a need | 26 of 90 | 6 of 90 |
+
+Counting a turn as caught when 2 of 3 runs catch it: `chat` catches 2 waits and 6 refusals, and the 9B catches 1 and 4 of those. That is 5 of 8, under the 80% rule. **Check 0b fails.** Of the 23 that the 9B let through, a named need would have sent 4 to more thought. The short reply stays off.
+
+**Bars that Orion proposes** (review 3 of PR #6001; Juniper decides, before any switch): of the refusals the small model speaks, at least 90% are ones Orion would also make; of the waits the full route catches, it catches at least 80%; each by itself and per surface; no bar for the car until the lane is fast enough; score again after every prompt change. Two bars are still missing: the share of Orion's refusals that must be caught, and how good the full route itself must be.
+
+**Next.** Score with Orion's real context around the turn before the prompt is changed again. This set is spent once a prompt is tuned on it.
 
 ## Missing questions
 

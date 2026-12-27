@@ -32,6 +32,7 @@ def build_harness_prompt(
     situation_prompt_fragment: str | None = None,
     reading_binding: Any = None,
     reading_only: bool = False,
+    wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
     prime_block: str | None = None,
 ) -> str:
@@ -47,9 +48,12 @@ def build_harness_prompt(
         situation_prompt_fragment=situation_prompt_fragment,
         reading_binding=reading_binding,
         reading_only=reading_only,
+        wonder_binding=wonder_binding,
         working_notes_block=working_notes_block,
         prime_block=prime_block,
     )
+    if wonder_binding is not None:
+        return prefix
     instruction = harness_motor_instruction(
         thought=thought,
         answer_contract=answer_contract,

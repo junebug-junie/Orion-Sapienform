@@ -2360,15 +2360,35 @@ def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
 
 
 def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
-    """One finished wonder sitting. The label names the outcome, never the page or a position."""
+    """One finished wonder sitting. Names when, which thread, outcome, and whether asked/wanted — never sitting words."""
     sitting_id = str(row.get("sitting_id") or "")
     outcome = str(row.get("outcome") or "")
     if not sitting_id or not outcome:
         return None
-    return _event(kind="wonder_sitting", table="wonder_sitting", ref=sitting_id, at=row.get("finished_at") or row.get("queued_at"),
-                  tz_name=tz_name, subject_ref=None,
-                  label=f"a wonder sitting ended as {outcome}",
-                  payload={"outcome": outcome, "kind": row.get("kind")})
+    thread_id = str(row.get("thread_id") or "").strip() or None
+    asked = bool(row.get("asked_juniper"))
+    wanted = bool(row.get("made_want"))
+    concerned = bool(row.get("made_concern"))
+    suffix_bits = [b for b, flag in (("asked Juniper", asked), ("made a want", wanted), ("handed a concern", concerned)) if flag]
+    on_thread = f" on {thread_id}" if thread_id else ""
+    extra = f" ({', '.join(suffix_bits)})" if suffix_bits else ""
+    return _event(
+        kind="wonder_sitting",
+        table="wonder_sitting",
+        ref=sitting_id,
+        at=row.get("finished_at") or row.get("queued_at"),
+        tz_name=tz_name,
+        subject_ref=None,
+        label=f"a wonder sitting{on_thread} ended as {outcome}{extra}",
+        payload={
+            "outcome": outcome,
+            "kind": row.get("kind"),
+            "thread_id": thread_id,
+            "asked_juniper": asked,
+            "made_want": wanted,
+            "made_concern": concerned,
+        },
+    )
 
 
 def understanding_version(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:

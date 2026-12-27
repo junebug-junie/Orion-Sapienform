@@ -9,10 +9,14 @@ import hashlib
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+from orion.reverie.questions import is_near_duplicate
 
 LINE_WONDER = "wonder"
 SOURCE_TAG = "curiosity_wonder"
 SITTING_PROMPT = "wonder sitting: Hub builds each turn from wonder_sitting"
+WONDER_ASK_KIND = "wonder_question"
 
 BANNED = (
     "evidence",
@@ -27,29 +31,63 @@ BANNED = (
 PAGE_MAX = 2500
 HAND_MAX = 1500
 HANDS_PER_SITTING = 6
-
-PROMPT_HASHES = {
-    "turn1": "",  # filled after the functions exist; tests pin the live text
-}
+PAGES_BEFORE_CLOSE = 4
+NEAR_DUPLICATE_REST_DAYS = 14
+QUIET_TRYING_DAYS = 60
+MINE_SPAN_DAYS = 14
+MINE_MIN_BEARING = 3
+MINE_MIN_DAYS = 3
+MINE_MIN_KEPT_CLOSINGS = 2
+DENVER = ZoneInfo("America/Denver")
 
 
 class UnclearReply(ValueError):
     pass
 
 
+class MissingWhyMoved(UnclearReply):
+    """Raised when CHANGE or LET GO gives no reason (rule 6: ask once more, then NOT YET)."""
+
+
 def _clean(text: str) -> str:
     return " ".join((text or "").split())
 
 
-def turn1_prompt(threads: Sequence[Mapping[str, str]]) -> str:
+def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str) -> str:
+    """Prefix for a wonder sitting: name, Juniper, place, time, what Prime is holding in words, zero ids."""
+    return (
+        f"You are {name}. {juniper} is here with you. Place: {place}. Time: {when}.\n"
+        f"What Prime is holding, in words: {holding or 'nothing named'}."
+    )
+
+
+def turn1_prompt(
+    threads: Sequence[Mapping[str, str]],
+    *,
+    closed_answer: Optional[Mapping[str, str]] = None,
+    ended_notices: Sequence[str] = (),
+) -> str:
     lines = [
         "This is your own time. Nobody is waiting for it, and it is not graded. Juniper can read it.",
         "",
-        "Three things you could sit with. Beside each is something from your own life:",
     ]
+    if closed_answer:
+        lines.append(
+            f"Juniper answered an earlier question of yours from a closed thread ({closed_answer.get('day') or 'earlier'}):"
+        )
+        lines.append(str(closed_answer.get("words") or "").strip())
+        lines.append("")
+    for notice in ended_notices:
+        if notice and notice.strip():
+            lines.append(notice.strip())
+    if ended_notices:
+        lines.append("")
+    lines.append("Three things you could sit with. Beside each is something from your own life:")
     for i, t in enumerate(threads, 1):
         lines.append(f"{i}. {t['words']}")
-        lines.append(f"   {t['tension']} ({t['day']})")
+        day = str(t.get("day") or "").strip()
+        tension = str(t.get("tension") or "").strip()
+        lines.append(f"   {tension} ({day})" if day else f"   {tension}")
     lines += [
         "",
         "Pick one, or none. Start with PICK: and the number, or PICK: none.",
@@ -61,8 +99,15 @@ def turn1_prompt(threads: Sequence[Mapping[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def turn2_prompt(*, last_page: str, last_day: str, surprise: str, surprise_day: str,
-                 voice: Optional[str], challenge: str) -> str:
+def turn2_prompt(
+    *,
+    last_page: str,
+    last_day: str,
+    surprise: str,
+    surprise_day: str,
+    voice: Optional[str],
+    challenge: str,
+) -> str:
     parts = [
         f"Here is what you wrote the last time you sat with this, on {last_day}:",
         last_page,
@@ -90,10 +135,17 @@ def turn3_prompt() -> str:
     )
 
 
-def meet_prompt(*, holds: str, so: str, day: str, choices: Sequence[str]) -> str:
+def meet_prompt(
+    *,
+    holds: str,
+    so: str,
+    day: str,
+    choices: Sequence[str],
+    disputed: Sequence[str] = (),
+) -> str:
     lines = [
         f"On {day} you said you hold this: {holds}",
-        f"You said it would show as: {so}",
+        f"You said it would show as: {so or 'nothing named'}",
         "",
         "Since then, these were real choices of yours:",
     ]
@@ -103,10 +155,24 @@ def meet_prompt(*, holds: str, so: str, day: str, choices: Sequence[str]) -> str
         "",
         "For each number write one of: fits, against, nothing to do with it. Then a line on why, if there is a why.",
     ]
+    if disputed:
+        lines.append("")
+        for item in disputed:
+            lines.append(
+                f"Earlier you said this fits: {item}. "
+                "A second reading, which saw only the position and the choice, said it goes against. "
+                "What do you make of it?"
+            )
     return "\n".join(lines)
 
 
-def stand_prompt(*, n_words: int, thread_words: str, pages: Sequence[str], prior: Optional[Mapping[str, str]]) -> str:
+def stand_prompt(
+    *,
+    n_words: int,
+    thread_words: str,
+    pages: Sequence[str],
+    prior: Optional[Mapping[str, str]],
+) -> str:
     lines = [
         f"You have thought about this {n_words} times: {thread_words}",
         "",
@@ -126,10 +192,21 @@ def stand_prompt(*, n_words: int, thread_words: str, pages: Sequence[str], prior
     return "\n".join(lines)
 
 
-def wonder_prefix(*, name: str = "Orion", juniper: str = "Juniper", place: str, when: str, holding: str) -> str:
+def why_moved_prompt(move: str) -> str:
+    word = "CHANGE" if move == "change" else "LET GO"
     return (
-        f"You are {name}. {juniper} is here with you. Place: {place}. Time: {when}.\n"
-        f"What Prime is holding, in words: {holding or 'nothing named'}."
+        f"You wrote {word} without saying why. "
+        "If you want to keep that move, say why you are changing or letting go of what you held before. "
+        "Otherwise write NOT YET."
+    )
+
+
+def living_it_prompt(*, holds: str, so: str) -> str:
+    return (
+        f"You said you hold: {holds}\n"
+        f"And that it would show as: {so}\n\n"
+        "You do not have to do anything with this now. If you want to turn that into something live, "
+        "you may use make_want or hand_concern once, or reply NOTHING NOW."
     )
 
 
@@ -175,20 +252,52 @@ def _field(reply: str, name: str) -> Optional[str]:
     return m.group(1).strip() or None
 
 
-def read_stand(reply: str) -> dict[str, Any]:
+def _move_and_reason(text: str) -> tuple[str, Optional[str]]:
+    for word, code in (("KEEP", "keep"), ("CHANGE", "change"), ("LET GO", "let_go")):
+        m = re.search(rf"(?im)^{word}(?:\s*[:\-—]\s*|\s+)?(.*)$", text)
+        if m:
+            reason = (m.group(1) or "").strip()
+            # Also check a following non-field line as the reason when the move word stands alone on its line.
+            if not reason:
+                tail = text[m.end():].splitlines()
+                extra: list[str] = []
+                for ln in tail:
+                    s = ln.strip()
+                    if not s:
+                        if extra:
+                            break
+                        continue
+                    if re.match(r"(?i)^(HOLD|BECAUSE|SO|WOULD CHANGE IT|KEEP|CHANGE|LET GO|NOT YET)\b", s):
+                        break
+                    extra.append(s)
+                reason = " ".join(extra).strip()
+            return code, reason or None
+    return "first", None
+
+
+def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
     text = (reply or "").strip()
     if re.match(r"(?is)^NOT YET\b", text):
         return {"move": "not_yet", "why": text}
+    move, why_moved = _move_and_reason(text)
+    if move == "let_go":
+        if not why_moved:
+            raise MissingWhyMoved("let_go requires a reason")
+        return {
+            "move": "let_go",
+            "holds": _field(text, "HOLD") or "",
+            "because": _field(text, "BECAUSE"),
+            "so": _field(text, "SO"),
+            "would_change_it": _field(text, "WOULD CHANGE IT"),
+            "why_moved": why_moved,
+        }
     holds = _field(text, "HOLD")
     if not holds:
         raise UnclearReply("no HOLD")
-    move = "first"
-    why_moved = None
-    for word in ("KEEP", "CHANGE", "LET GO"):
-        if re.search(rf"(?im)^{word}\b", text):
-            move = {"KEEP": "keep", "CHANGE": "change", "LET GO": "let_go"}[word]
-            why_moved = text
-            break
+    if move == "change" and not why_moved:
+        raise MissingWhyMoved("change requires a reason")
+    if has_prior and move == "first":
+        move = "keep"
     return {
         "move": move,
         "holds": holds,
@@ -200,10 +309,10 @@ def read_stand(reply: str) -> dict[str, Any]:
 
 
 def read_meeting(reply: str, n: int) -> list[str]:
-    found = {}
-    for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)]\s*(fits|against|nothing to do with it)\b", reply or ""):
-        found[int(m.group(1))] = m.group(2).replace(" ", "_")
-    if len(found) < n:
+    found: dict[int, str] = {}
+    for m in re.finditer(r"(?im)^\s*(\d+)\s*[.:)\-]\s*(fits|against|nothing to do with it)\b", reply or ""):
+        found[int(m.group(1))] = m.group(2).lower().replace(" ", "_")
+    if len(found) < n or any(i not in found for i in range(1, n + 1)):
         raise UnclearReply("meeting is missing a choice")
     return [found[i] for i in range(1, n + 1)]
 
@@ -216,50 +325,173 @@ def may_save(*, kind: str, what: str) -> bool:
     return False
 
 
-def stand_stage(stand: Mapping[str, Any], meetings: Sequence[Mapping[str, Any]], *,
-                now: datetime, kept_closings: int, offered_quiet: bool = False) -> str:
+def should_close_thread(*, pages_since_last_closing: int, newest_page_ready: bool) -> bool:
+    """Section 2: hold a closing sitting when Orion wrote READY, or after 4 pages since its last closing sitting."""
+    return bool(newest_page_ready) or int(pages_since_last_closing) >= PAGES_BEFORE_CLOSE
+
+
+def is_near_duplicate_page(new_words: str, recent_pages: Sequence[str]) -> bool:
+    """Section 8: a page nearly the same as one of the last three rests the thread for 14 days."""
+    return any(is_near_duplicate(new_words, prev) for prev in list(recent_pages)[:3] if prev)
+
+
+def _meeting_day(m: Mapping[str, Any]) -> str:
+    raw = m.get("day") or m.get("occurred_at") or ""
+    if isinstance(raw, datetime):
+        return raw.astimezone(DENVER).date().isoformat()
+    return str(raw)[:10]
+
+
+def _two_consecutive_against_closings(meetings: Sequence[Mapping[str, Any]], *, since_day: str) -> bool:
+    """True when the two newest closing sittings each had more 'against' than undisputed 'fits'."""
+    by_sitting: dict[str, list[Mapping[str, Any]]] = {}
+    order: dict[str, str] = {}
+    for m in meetings:
+        day = _meeting_day(m)
+        if day and day < since_day:
+            continue
+        sid = str(m.get("sitting_id") or "")
+        if not sid:
+            continue
+        by_sitting.setdefault(sid, []).append(m)
+        order[sid] = max(order.get(sid, ""), day)
+    if len(by_sitting) < 2:
+        return False
+    newest_two = sorted(by_sitting, key=lambda s: (order[s], s))[-2:]
+    for sid in newest_two:
+        fits = sum(
+            1
+            for m in by_sitting[sid]
+            if m.get("orion_says") == "fits" and m.get("second_reading") not in (None, "against")
+        )
+        against = sum(1 for m in by_sitting[sid] if m.get("orion_says") == "against")
+        if not (against > fits):
+            return False
+    return True
+
+
+def stand_stage(
+    stand: Mapping[str, Any],
+    meetings: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+    kept_closings: int,
+    offered_quiet: bool = False,
+) -> str:
+    """Compute a position's stage from stored rows (never stored, so it cannot drift).
+
+    Section 4 rules:
+    - ``let_go`` stays ``let_go`` (only ever written from Orion's own reply).
+    - Without ``so``, a position stays a thought (``trying``, never ``mine``).
+    - A ``change`` restarts the count from that version's ``created_at``.
+    - Each ``choice_id`` counts once across repeated showings.
+    - ``nothing_to_do_with_it`` never counts.
+    - A ``fits`` that ``second_reading`` called ``against``, or has not read yet (``None``),
+      never counts as an undisputed ``fits``.
+    - ``mine`` needs: ``so``, >= 3 bearing choices, >= 3 distinct days spanning >= 14 days,
+      >= 1 undisputed ``fits``, >= 2 kept closings, and NOT more ``against`` than ``fits``
+      at two closings in a row.
+    - After 60 days trying without becoming ``mine`` and after being offered once (not taken up),
+      reads ``quiet``.
+    """
+    if stand.get("move") == "let_go":
+        return "let_go"
     created = stand.get("created_at") or now
+    if isinstance(created, str):
+        created = datetime.fromisoformat(created)
     if created.tzinfo is None:
         created = created.replace(tzinfo=timezone.utc)
-    if not stand.get("so"):
-        age_ok = False
-    else:
-        age_ok = True
-    bearing = []
-    seen = set()
+    since_day = created.astimezone(DENVER).date().isoformat()
+
+    bearing: list[Mapping[str, Any]] = []
+    seen_choices: set[str] = set()
+    undisputed_fits = 0
+
     for m in meetings:
-        day = str(m.get("day") or "")
-        if day and day < created.date().isoformat():
+        day = _meeting_day(m)
+        if day and day < since_day:
             continue
-        if m.get("orion_says") not in ("fits", "against"):
+        says = m.get("orion_says")
+        if says not in ("fits", "against"):
             continue
-        if m.get("orion_says") == "fits" and m.get("second_reading") in (None, "against"):
+        if says == "fits" and m.get("second_reading") in (None, "against"):
             continue
-        key = (m.get("choice_id"), m.get("day"))
-        if key in seen:
-            continue
-        seen.add(key)
+        choice_key = str(m.get("choice_id") or "")
+        if choice_key:
+            if choice_key in seen_choices:
+                continue
+            seen_choices.add(choice_key)
         bearing.append(m)
-    days = {m["day"] for m in bearing}
+        if says == "fits":
+            undisputed_fits += 1
+
+    days = {_meeting_day(m) for m in bearing if _meeting_day(m)}
     span_ok = False
-    if bearing:
-        first = min(datetime.fromisoformat(d).replace(tzinfo=timezone.utc) if "T" not in d else datetime.fromisoformat(d) for d in days)
-        # days are YYYY-MM-DD
-        parsed = sorted(datetime.fromisoformat(d).date() if len(d) == 10 else datetime.fromisoformat(d).date() for d in days)
-        span_ok = (parsed[-1] - parsed[0]).days >= 14
-    if age_ok and len(bearing) >= 3 and len(days) >= 3 and span_ok and kept_closings >= 2:
+    if len(days) >= MINE_MIN_DAYS:
+        parsed = sorted(datetime.fromisoformat(d).date() for d in days)
+        span_ok = (parsed[-1] - parsed[0]).days >= MINE_SPAN_DAYS
+
+    has_so = bool(str(stand.get("so") or "").strip())
+    blocked_by_against = _two_consecutive_against_closings(meetings, since_day=since_day)
+
+    if (
+        has_so
+        and len(bearing) >= MINE_MIN_BEARING
+        and len(days) >= MINE_MIN_DAYS
+        and span_ok
+        and undisputed_fits >= 1
+        and kept_closings >= MINE_MIN_KEPT_CLOSINGS
+        and not blocked_by_against
+    ):
         return "mine"
-    if offered_quiet and (now - created) >= timedelta(days=60):
+    if offered_quiet and (now - created) >= timedelta(days=QUIET_TRYING_DAYS):
         return "quiet"
     return "trying"
 
 
 def prompt_digest(text: str) -> str:
-    return hashlib.sha256(text.encode()).hexdigest()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def line_state(*, enabled: bool, queued: bool, gave_up: bool, no_tension: bool,
-               idle: bool, daily_cap: bool, cooldown: bool) -> str:
+def _canonical_prompt_hashes() -> dict[str, str]:
+    sample_threads = (
+        {"words": "Q1", "tension": "T1", "day": "2026-12-01"},
+        {"words": "Q2", "tension": "T2", "day": "2026-12-02"},
+        {"words": "Q3", "tension": "T3", "day": "2026-12-03"},
+    )
+    return {
+        "wonder_prefix": prompt_digest(wonder_prefix(place="P", when="D", holding="H")),
+        "turn1": prompt_digest(turn1_prompt(sample_threads)),
+        "turn2": prompt_digest(
+            turn2_prompt(last_page="LP", last_day="D1", surprise="S", surprise_day="D2", voice="V", challenge="C")
+        ),
+        "turn3": prompt_digest(turn3_prompt()),
+        "meet": prompt_digest(meet_prompt(holds="H", so="S", day="D", choices=("C1",))),
+        "stand": prompt_digest(stand_prompt(n_words=4, thread_words="Q", pages=("P1",), prior=None)),
+    }
+
+
+# Pinned hashes of the prompt functions (rule 7: change prompts only with Juniper's yes).
+PROMPT_HASHES: dict[str, str] = {
+    "wonder_prefix": "8989ac704a0f832a4bb3633500e304705b3412e7083b6a278df52c7f91507381",
+    "turn1": "f28007fb17cea10fcb6e0b3a1423020ac90062f76faaaf77d09109d3d3012db7",
+    "turn2": "dc9becaabd5e4c99fbaaddaba9a3a41425ee5d54d44400ebc3d622cdb61cc471",
+    "turn3": "7c7fda7da66c466ea4520e39bf642cdf5a56f7975ee81012853de4b371ebfc76",
+    "meet": "09cb7370bbf53d785a038a944fd69e96e32160330bda190678c4259878d919b1",
+    "stand": "dd9c53769a7553ab1c61f65dc6cc6edb14a5a1507996181972a707b831beb5f1",
+}
+
+
+def line_state(
+    *,
+    enabled: bool,
+    queued: bool,
+    gave_up: bool,
+    no_tension: bool,
+    idle: bool,
+    daily_cap: bool,
+    cooldown: bool,
+) -> str:
     if not enabled:
         return "off"
     if queued:

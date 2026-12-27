@@ -886,6 +886,17 @@ SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available
 FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
 """, optional_table="understanding_version", also_requires=("understanding_claim",),
                 optional_columns=(("understanding_version", "stored_at"),)),
+    # Wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, sections 9 & 10):
+    # only metadata (when, which thread, how it ended, whether asked/wanted/concerned) — NEVER words from the sitting.
+    SourceQuery("wonder_sitting", """
+SELECT s.sitting_id, s.kind, s.thread_id, s.queued_at, s.finished_at, s.outcome,
+  (s.asked_id IS NOT NULL) AS asked_juniper,
+  (s.made_want_id IS NOT NULL) AS made_want,
+  (s.made_concern_id IS NOT NULL) AS made_concern
+FROM wonder_sitting s
+WHERE s.finished_at IS NOT NULL AND s.outcome IS NOT NULL
+  AND s.finished_at >= %(lo)s AND s.finished_at < %(hi)s
+""", optional_table="wonder_sitting"),
 )
 
 # Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"

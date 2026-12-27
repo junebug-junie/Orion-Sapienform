@@ -21,7 +21,10 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence
 
 from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
+from orion.curiosity.wonder import WONDER_ASK_KIND
 from orion.reverie.questions import WORD
+
+SHARED_QUESTION_KINDS = (ASK_KIND, WONDER_ASK_KIND)
 
 logger = logging.getLogger("orion-hub.curiosity-ask-juniper")
 
@@ -43,12 +46,27 @@ ONE_TODAY = "she had already been asked one that day"
 ASKED_BEFORE = "she was asked this, or something very close to it, before"
 HAS_A_WANT = "it belongs to something you want, and that has its own way to reach her"
 
+# One-card-a-day and one-open-card limits are shared across curiosity_question and wonder_question
+# (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, section 3 rule 7).
 EARLIER_SQL = (
     "SELECT ask_id, question, source_kind, status, "
     "status = 'open' AND (expires_at IS NULL OR expires_at > now()) AS is_open, "
     "created_at > now() - make_interval(hours => $2) AS is_recent "
-    "FROM orion_ask WHERE status <> 'withdrawn' AND ((source_kind = $1 AND status = 'dismissed') "
-    "OR (source_kind IN ($1, 'person_fact') AND created_at > now() - make_interval(days => $3))) ORDER BY created_at DESC"
+    "FROM orion_ask WHERE status <> 'withdrawn' AND ((source_kind = ANY($1::text[]) AND status = 'dismissed') "
+    "OR (source_kind = ANY($1::text[] || ARRAY['person_fact']) AND created_at > now() - make_interval(days => $3))) "
+    "ORDER BY created_at DESC"
+)
+TAKE_WONDER_SQL = (
+    "UPDATE orion_ask a SET status = CASE WHEN a.status = 'open' THEN 'expired' ELSE a.status END, "
+    "answer_detail = coalesce(a.answer_detail, '{}'::jsonb) "
+    "|| jsonb_build_object('shown_to_run', $2::text, 'claimed_at', now()) "
+    "WHERE a.ask_id IN (SELECT ask_id FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+    "AND (status <> 'open' OR expires_at <= now()) "
+    "AND (answer_detail ->> 'claimed_at' IS NULL "
+    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3)) "
+    "ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
+    "RETURNING a.ask_id, a.question, a.status, a.answer, a.answer_detail, a.created_at, a.source_ref, "
+    "(SELECT s.thread_id FROM wonder_sitting s WHERE s.asked_id = a.ask_id LIMIT 1) AS thread_id"
 )
 # Read through to_jsonb: ``about`` arrives with PR #5908, and its absence means no want can name a run yet.
 # A want's ``about`` holds keys that already exist as a diary event's subject_ref or a memory referent. Of the refs passed
@@ -97,6 +115,10 @@ def ask_id_for(run_id: str) -> str:
     return f"curiosity-question-{run_id}"
 
 
+def wonder_ask_id_for(sitting_id: str) -> str:
+    return f"wonder-question-{sitting_id}"
+
+
 def is_same_question(a: str, b: str) -> bool:
     x, y = set(WORD.findall((a or "").lower())), set(WORD.findall((b or "").lower()))
     return bool(x and y) and len(x & y) / len(x | y) >= SAME_QUESTION_JACCARD
@@ -106,7 +128,7 @@ def name_the_earlier_one(question: str, earlier: List[Any]) -> str:
     """``ASKED_BEFORE`` with the card that blocked it. Pure. A person card is named by id and kind only: those cards are
     not in Orion's view of their questions."""
     row = next(r for r in earlier if is_same_question(question, str(r["question"] or "")))
-    if row["source_kind"] != ASK_KIND:
+    if row["source_kind"] not in SHARED_QUESTION_KINDS:
         return f"{ASKED_BEFORE}: a 'who is this' card ({row['ask_id']})"
     return f'{ASKED_BEFORE}: "{row["question"]}" ({row["ask_id"]})'
 
@@ -117,7 +139,7 @@ def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optio
         return HAS_A_WANT
     if any(is_same_question(question, str(r["question"] or "")) for r in earlier):
         return ASKED_BEFORE
-    mine = [r for r in earlier if r["source_kind"] == ASK_KIND]
+    mine = [r for r in earlier if r["source_kind"] in SHARED_QUESTION_KINDS]
     if any(r["is_open"] for r in mine):
         return ALREADY_OPEN
     if any(r["is_recent"] for r in mine):
@@ -133,7 +155,7 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK_KEY)
-            earlier = await conn.fetch(EARLIER_SQL, ASK_KIND, ONE_A_DAY_HOURS, EARLIER_DAYS)
+            earlier = await conn.fetch(EARLIER_SQL, list(SHARED_QUESTION_KINDS), ONE_A_DAY_HOURS, EARLIER_DAYS)
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
             told = name_the_earlier_one(ask.question, list(earlier)) if reason == ASKED_BEFORE else reason
@@ -190,3 +212,55 @@ async def confirm_answers(pool: Any, *, run_id: str) -> None:
 
 async def release_answers(pool: Any, *, run_id: str) -> None:
     await pool.execute(RELEASE_SQL, ASK_KIND, run_id)
+
+
+async def open_wonder_card(
+    pool: Any, *, sitting_id: str, question: str
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Open one wonder_question card for Juniper, sharing the 1/day and 1-open cap with curiosity_question.
+
+    Returns ``("asked", ask_id, None)``, ``("not_asked", ask_id, reason)``, or ``(None, None, None)``.
+    """
+    q = " ".join((question or "").split())[:500]
+    if not q:
+        return None, None, None
+    ask_id = wonder_ask_id_for(sitting_id)
+    refs = [f"wonder_sitting:{sitting_id}"]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK_KEY)
+            earlier = await conn.fetch(EARLIER_SQL, list(SHARED_QUESTION_KINDS), ONE_A_DAY_HOURS, EARLIER_DAYS)
+            reason = why_not_asked(q, list(earlier), has_want=False)
+            told = name_the_earlier_one(q, list(earlier)) if reason == ASKED_BEFORE else reason
+            detail = {"sitting_id": sitting_id, **({"not_asked": told} if told else {})}
+            stored = await conn.fetchval(
+                INSERT_SQL,
+                ask_id,
+                q,
+                json.dumps(refs),
+                "withdrawn" if reason else "open",
+                EXPIRES_AFTER_DAYS,
+                WONDER_ASK_KIND,
+                f"wonder_sitting:{sitting_id}",
+                json.dumps(detail),
+            )
+    if stored is None:
+        return None, ask_id, None
+    logger.info("wonder_ask_juniper sitting=%s asked=%s reason=%s", sitting_id, reason is None, reason or "-")
+    return ("not_asked" if reason else "asked"), str(stored), reason
+
+
+async def take_wonder_answers(pool: Any, *, sitting_id: str) -> List[Dict[str, Any]]:
+    """Claim every ended wonder_question card (answered, dismissed/passed, or expired past 7 days)."""
+    rows = [dict(r) for r in await pool.fetch(TAKE_WONDER_SQL, WONDER_ASK_KIND, sitting_id, CLAIM_STALE_HOURS)]
+    for row in rows:
+        row["not_asked"] = _detail(row.pop("answer_detail", None)).get("not_asked")
+    return sorted(rows, key=lambda r: r["created_at"])
+
+
+async def confirm_wonder_answers(pool: Any, *, sitting_id: str) -> None:
+    await pool.execute(CONFIRM_SQL, WONDER_ASK_KIND, sitting_id)
+
+
+async def release_wonder_answers(pool: Any, *, sitting_id: str) -> None:
+    await pool.execute(RELEASE_SQL, WONDER_ASK_KIND, sitting_id)

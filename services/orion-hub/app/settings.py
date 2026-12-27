@@ -1432,7 +1432,7 @@ class Settings(BaseSettings):
         default=3, alias="HUB_CURIOSITY_WONDER_DAILY_CAP"
     )
     HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC: float = Field(
-        default=7200.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
+        default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
     # enables showing.chat and showing.prime sittings, writing self:showing:chat and

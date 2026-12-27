@@ -98,7 +98,7 @@ FAMILIES: dict[str, RunActFamily] = {
         "self_inquiry", "durable.self_inquiry", "ask", 86400.0,
         _CURIOSITY_BASIS.format(line="self_inquiry", p99=49700, max=52130, n=157)),
     "wonder": RunActFamily(
-        "wonder", "durable.wonder", "ask", 86400.0,
+        "wonder", "durable.wonder", "infer", 86400.0,
         "artifact_produced (the durable run ends completed) by 86400s after its first GPU pool grant. "
         "ESTIMATE: a wonder sitting is three turns and has no live history yet (2026-12-26)."),
     "self_sense_eval": RunActFamily(

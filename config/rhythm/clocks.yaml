@@ -1011,3 +1011,4 @@ exemptions:
   ORION_HECATE_PROJECT_SESSIONS_TICK_SEC: "hecate project session watchdog tick (wake/ready/heat/deadline check); active only during bounded 3-hour hecate sessions, not a continuous mind clock (spec 2026-12-16 section 5)"
   temporal_kind:pursuit_moment: "one moment of something Orion took up on purpose (opened, a choice, a pause, an ending); written when it happens, not on a period"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"
+  temporal_kind:wonder_sitting: "one finished wonder sitting (opening or closing); rides the curiosity tick when idle and tension exists, up to 3/day, not its own fixed period loop (docs/superpowers/specs/2026-12-25-orion-wonders-design.md)"

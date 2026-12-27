@@ -437,6 +437,10 @@ AGENT_ROUTE_FCC_MODEL_LABEL = fcc_model_for_route("agent")
 assert AGENT_ROUTE_FCC_MODEL_LABEL, "'agent' must resolve to a real FCC model label"
 
 
+WONDER_ROUTE = "wonder"
+WONDER_ROUTE_FCC_MODEL_LABEL = f"{FCC_LLAMACPP_MODEL_PREFIX}{WONDER_ROUTE}"
+
+
 def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     """Is `resolved_fcc_model_label` the agent compute lane's model?
 
@@ -454,7 +458,7 @@ def is_agent_route_model_label(resolved_fcc_model_label: object) -> bool:
     2026-09-07: a single shared dispatch queue let one long agent-lane run block a
     real chat turn for its whole duration.
     """
-    return resolved_fcc_model_label == AGENT_ROUTE_FCC_MODEL_LABEL
+    return resolved_fcc_model_label in (AGENT_ROUTE_FCC_MODEL_LABEL, WONDER_ROUTE_FCC_MODEL_LABEL)
 
 
 DEEP_THINKER_ROUTE = "deep.thinker.v1"
@@ -471,6 +475,8 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     live 2026-12-15: deferred after 271 s and 254 s, hecate idle). Takes the fully resolved label,
     like `is_agent_route_model_label`.
     """
+    if resolved_fcc_model_label == WONDER_ROUTE_FCC_MODEL_LABEL:
+        return WONDER_ROUTE
     if is_agent_route_model_label(resolved_fcc_model_label):
         return "agent"
     if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:

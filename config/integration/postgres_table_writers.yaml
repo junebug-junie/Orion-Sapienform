@@ -1555,7 +1555,7 @@ services:
       ref: orion/curiosity/wonder_sitting.py
     - name: public.wonder_line_state
       privileges: [INSERT, UPDATE, SELECT]
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: orion/curiosity/wonder_sitting.py
     - name: public.self_concept_history
       privileges: [UPDATE, SELECT]
       # Live UPDATE path: Hub stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id on

@@ -1,38 +1,229 @@
-"""Run one wonder sitting, saving each turn before the next is asked."""
+"""Run one wonder sitting (opening OR closing), saving each turn before the next is asked.
+
+Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (sections 2, 3, 4, 5, 6, 8).
+Idempotent across restarts and retries: saved turns, challenge choice, pages, stands, and
+meetings are read back on retry so Orion is never asked the same turn twice.
+"""
 from __future__ import annotations
 
+import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 import yaml
 
 from orion.curiosity import wonder as w
+from orion.curiosity import wonder_anchors as wa
+from orion.curiosity import wonder_tension as wt
 
-Ask = Callable[[str, str], Awaitable[str]]
+Ask = Callable[[str, str, int, bool], Awaitable[str]]
+ClassifyMove = Callable[[str], Awaitable[str]]
+SecondRead = Callable[[str, str, str], Awaitable[Optional[str]]]
+IsIdle = Callable[[], Awaitable[bool]]
+
 THREADS_PATH = Path(__file__).resolve().parents[2] / "config" / "curiosity" / "wonder_threads.yaml"
+DENVER = ZoneInfo("America/Denver")
+
+
+def _ended_card_notices(cards: Sequence[Mapping[str, Any]]) -> tuple[Optional[Mapping[str, Any]], list[str]]:
+    """Split ended wonder_question cards into the newest answered card and notices for passes/expiries.
+
+    Section 3 rule 4: a pass reads "she passed on this one", an expiry reads "no answer came".
+    Neither is ever shown as "no".
+    """
+    answered: Optional[Mapping[str, Any]] = None
+    notices: list[str] = []
+    for c in cards:
+        status = str(c.get("status") or "").lower()
+        q = str(c.get("question") or "").strip()
+        if status == "answered" and str(c.get("answer") or "").strip():
+            answered = c
+        elif status == "dismissed":
+            notices.append(f'About your earlier question ("{q}"): she passed on this one.')
+        elif status == "expired":
+            notices.append(f'About your earlier question ("{q}"): no answer came.')
+    return answered, notices
 
 
 class MemoryWonderStore:
+    """In-memory store for deterministic unit tests (implements the same contract as PostgresWonderStore)."""
+
     def __init__(self) -> None:
         self.sittings: dict[str, dict[str, Any]] = {}
         self.turns: dict[tuple[str, int], dict[str, str]] = {}
         self.pages: list[dict[str, Any]] = []
         self.stands: list[dict[str, Any]] = []
+        self.meetings: list[dict[str, Any]] = []
         self.threads: dict[str, dict[str, Any]] = {}
+        self.choices_recorded: list[dict[str, Any]] = []
+        self.line_state: dict[str, Any] = {"state": "idle", "at": None}
+        self.voice_texts: dict[tuple[str, str, str], str] = {}
+        self.recent_choices_for_meet: list[dict[str, Any]] = []
+        self.disputed_shown: set[tuple[str, int, str]] = set()
+        self.quiet_offered: set[str] = set()
 
     async def get_turn(self, sitting_id: str, n: int) -> Optional[dict[str, str]]:
         return self.turns.get((sitting_id, n))
 
     async def save_turn(self, sitting_id: str, n: int, shown: str, reply: str) -> None:
-        self.turns[(sitting_id, n)] = {"shown": shown, "reply": reply}
+        self.turns.setdefault((sitting_id, n), {"shown": shown, "reply": reply})
+
+    async def get_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
+        row = self.sittings.get(sitting_id)
+        return dict(row) if row else None
 
     async def save_sitting(self, row: Mapping[str, Any]) -> None:
-        self.sittings[row["sitting_id"]] = dict(row)
+        existing = self.sittings.get(row["sitting_id"], {})
+        merged = {**existing, **{k: v for k, v in row.items() if v is not None or k not in existing}}
+        self.sittings[row["sitting_id"]] = merged
 
     async def save_page(self, row: Mapping[str, Any]) -> None:
+        if any(p["sitting_id"] == row["sitting_id"] for p in self.pages):
+            return
         self.pages.append(dict(row))
+
+    async def recent_pages(self, thread_id: str, limit: int = 3) -> list[dict[str, Any]]:
+        rows = [p for p in self.pages if p["thread_id"] == thread_id and not p.get("withdrawn_at")]
+        return list(reversed(rows))[:limit]
+
+    async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
+        closing_times = [
+            s.get("finished_at") or s.get("queued_at")
+            for s in self.sittings.values()
+            if s.get("thread_id") == thread_id and s.get("kind") == "take_a_stand" and s.get("finished_at")
+        ]
+        cutoff = max(closing_times) if closing_times else None
+        rows = [
+            p
+            for p in self.pages
+            if p["thread_id"] == thread_id
+            and not p.get("withdrawn_at")
+            and (cutoff is None or (p.get("created_at") or datetime.now(timezone.utc)) > cutoff)
+        ]
+        return rows
+
+    async def latest_stand(self, thread_id: str) -> Optional[dict[str, Any]]:
+        rows = [s for s in self.stands if s["thread_id"] == thread_id]
+        if not rows:
+            return None
+        return max(rows, key=lambda s: (int(s["version"]), str(s.get("created_at") or "")))
+
+    async def save_stand(self, row: Mapping[str, Any]) -> None:
+        key = (row["stand_id"], int(row["version"]))
+        if any((s["stand_id"], int(s["version"])) == key for s in self.stands):
+            return
+        self.stands.append(dict(row))
+
+    async def save_meeting(self, row: Mapping[str, Any]) -> None:
+        key = (row["sitting_id"], row["stand_id"], int(row["version"]), row["choice_id"])
+        for existing in self.meetings:
+            if (existing["sitting_id"], existing["stand_id"], int(existing["version"]), existing["choice_id"]) == key:
+                if row.get("second_reading") is not None:
+                    existing["second_reading"] = row["second_reading"]
+                return
+        self.meetings.append(dict(row))
+
+    async def pending_second_readings(self, thread_id: str) -> list[dict[str, Any]]:
+        stand_ids = {s["stand_id"] for s in self.stands if s["thread_id"] == thread_id}
+        return [m for m in self.meetings if m["stand_id"] in stand_ids and m.get("second_reading") is None]
+
+    async def disputed_meetings_unshown(self, thread_id: str) -> list[dict[str, Any]]:
+        stand = await self.latest_stand(thread_id)
+        if not stand:
+            return []
+        out = []
+        for m in self.meetings:
+            if (
+                m["stand_id"] == stand["stand_id"]
+                and int(m["version"]) == int(stand["version"])
+                and m.get("orion_says") == "fits"
+                and m.get("second_reading") == "against"
+            ):
+                k = (m["stand_id"], int(m["version"]), m["choice_id"])
+                if k not in self.disputed_shown:
+                    out.append(dict(m))
+        return out
+
+    async def mark_disputed_shown(self, items: Sequence[Mapping[str, Any]]) -> None:
+        for m in items:
+            self.disputed_shown.add((str(m["stand_id"]), int(m["version"]), str(m["choice_id"])))
+
+    async def recent_challenge_ids(self, limit: int = 20) -> list[str]:
+        rows = [s for s in self.sittings.values() if s.get("challenge_id")]
+        rows.sort(key=lambda s: str(s.get("queued_at") or ""), reverse=True)
+        return [str(s["challenge_id"]) for s in rows[:limit]]
+
+    async def recent_surprise_refs(self, days: int = 60, now: Optional[datetime] = None) -> list[str]:
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+        return [
+            str(s["surprise_ref"])
+            for s in self.sittings.values()
+            if s.get("surprise_ref") and (s.get("queued_at") or cutoff) >= cutoff
+        ]
+
+    async def rest_thread(self, thread_id: str, until: datetime) -> None:
+        if thread_id in self.threads:
+            self.threads[thread_id]["status"] = "resting"
+            self.threads[thread_id]["rest_until"] = until
+
+    async def create_orion_thread(self, words: str, *, from_sitting: str, now: datetime) -> Optional[str]:
+        week_ago = now - timedelta(days=7)
+        recent = [
+            t
+            for t in self.threads.values()
+            if t.get("words_by") == "orion" and (t.get("opened_at") or now) >= week_ago
+        ]
+        if len(recent) >= wt.NEW_QUESTIONS_PER_WEEK:
+            return None
+        tid = "orion-" + hashlib.sha256(words.encode("utf-8")).hexdigest()[:10]
+        self.threads.setdefault(
+            tid,
+            {
+                "thread_id": tid,
+                "kind": "question",
+                "words": words,
+                "words_by": "orion",
+                "status": "open",
+                "from_sitting": from_sitting,
+                "opened_at": now,
+            },
+        )
+        return tid
+
+    async def record_thread_choice(
+        self,
+        *,
+        sitting_id: str,
+        offered: Sequence[Mapping[str, str]],
+        picked_thread_id: Optional[str],
+        occurred_at: datetime,
+    ) -> None:
+        self.choices_recorded.append(
+            {
+                "choice_id": f"wonder:{sitting_id}",
+                "lane": "wonder",
+                "occurred_at": occurred_at,
+                "declined_all": picked_thread_id is None,
+                "picked_thread_id": picked_thread_id,
+                "offered": [o["thread_id"] for o in offered],
+            }
+        )
+
+    async def read_voice_text(self, table: str, row_id: str, column: str) -> Optional[str]:
+        return self.voice_texts.get((table, row_id, column))
+
+    async def choices_since(self, since: datetime, limit: int = 6) -> list[dict[str, Any]]:
+        out = []
+        for r in self.recent_choices_for_meet:
+            text = r.get("formatted") or wt.format_readable_choice(r)
+            if text:
+                out.append({"choice_id": str(r["choice_id"]), "words": text, "occurred_at": r.get("occurred_at") or since})
+            if len(out) >= limit:
+                break
+        return out
 
     async def seed_threads(self) -> None:
         data = yaml.safe_load(THREADS_PATH.read_text(encoding="utf-8"))
@@ -54,27 +245,263 @@ class PostgresWonderStore:
         await self.pool.execute(
             "INSERT INTO wonder_turn (sitting_id, n, shown, reply) VALUES ($1, $2, $3, $4) "
             "ON CONFLICT (sitting_id, n) DO NOTHING",
-            sitting_id, n, shown, reply,
+            sitting_id,
+            n,
+            shown,
+            reply,
         )
+
+    async def get_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
+        row = await self.pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
+        return dict(row) if row else None
 
     async def save_sitting(self, row: Mapping[str, Any]) -> None:
         await self.pool.execute(
-            """INSERT INTO wonder_sitting (sitting_id, kind, offered, thread_id, queued_at, started_at, finished_at, outcome, ready)
-               VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9)
+            """INSERT INTO wonder_sitting
+                 (sitting_id, kind, offered, thread_id, queued_at, started_at, finished_at,
+                  outcome, outcome_reason, ready, surprise_ref, challenge_id, served_model, unreadable)
+               VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
                ON CONFLICT (sitting_id) DO UPDATE SET
-                 thread_id = EXCLUDED.thread_id, started_at = EXCLUDED.started_at,
-                 finished_at = EXCLUDED.finished_at, outcome = EXCLUDED.outcome, ready = EXCLUDED.ready""",
-            row["sitting_id"], row.get("kind") or "open_out", json.dumps(row.get("offered") or []),
-            row.get("thread_id"), row.get("queued_at"), row.get("started_at"), row.get("finished_at"),
-            row.get("outcome"), bool(row.get("ready")),
+                 kind = EXCLUDED.kind,
+                 offered = CASE WHEN jsonb_array_length(EXCLUDED.offered) > 0 THEN EXCLUDED.offered ELSE wonder_sitting.offered END,
+                 thread_id = coalesce(EXCLUDED.thread_id, wonder_sitting.thread_id),
+                 started_at = coalesce(wonder_sitting.started_at, EXCLUDED.started_at),
+                 finished_at = coalesce(EXCLUDED.finished_at, wonder_sitting.finished_at),
+                 outcome = coalesce(EXCLUDED.outcome, wonder_sitting.outcome),
+                 outcome_reason = coalesce(EXCLUDED.outcome_reason, wonder_sitting.outcome_reason),
+                 ready = wonder_sitting.ready OR EXCLUDED.ready,
+                 surprise_ref = coalesce(EXCLUDED.surprise_ref, wonder_sitting.surprise_ref),
+                 challenge_id = coalesce(EXCLUDED.challenge_id, wonder_sitting.challenge_id),
+                 served_model = coalesce(EXCLUDED.served_model, wonder_sitting.served_model),
+                 unreadable = wonder_sitting.unreadable || EXCLUDED.unreadable""",
+            row["sitting_id"],
+            row.get("kind") or "open_out",
+            json.dumps(row.get("offered") or []),
+            row.get("thread_id"),
+            row.get("queued_at") or datetime.now(timezone.utc),
+            row.get("started_at"),
+            row.get("finished_at"),
+            row.get("outcome"),
+            row.get("outcome_reason"),
+            bool(row.get("ready")),
+            row.get("surprise_ref"),
+            row.get("challenge_id"),
+            row.get("served_model"),
+            json.dumps(row.get("unreadable") or {}),
         )
 
     async def save_page(self, row: Mapping[str, Any]) -> None:
         await self.pool.execute(
             "INSERT INTO wonder_page (page_id, thread_id, sitting_id, words) VALUES ($1, $2, $3, $4) "
             "ON CONFLICT (sitting_id) DO NOTHING",
-            row["page_id"], row["thread_id"], row["sitting_id"], row["words"],
+            row["page_id"],
+            row["thread_id"],
+            row["sitting_id"],
+            row["words"],
         )
+
+    async def recent_pages(self, thread_id: str, limit: int = 3) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "SELECT page_id, thread_id, sitting_id, words, created_at FROM wonder_page "
+            "WHERE thread_id = $1 AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT $2",
+            thread_id,
+            limit,
+        )
+        return [dict(r) for r in rows]
+
+    async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
+        last_close = await self.pool.fetchval(
+            "SELECT max(finished_at) FROM wonder_sitting "
+            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at IS NOT NULL",
+            thread_id,
+        )
+        if last_close is None:
+            rows = await self.pool.fetch(
+                "SELECT p.page_id, p.thread_id, p.sitting_id, p.words, p.created_at, s.ready "
+                "FROM wonder_page p JOIN wonder_sitting s USING (sitting_id) "
+                "WHERE p.thread_id = $1 AND p.withdrawn_at IS NULL ORDER BY p.created_at ASC",
+                thread_id,
+            )
+        else:
+            rows = await self.pool.fetch(
+                "SELECT p.page_id, p.thread_id, p.sitting_id, p.words, p.created_at, s.ready "
+                "FROM wonder_page p JOIN wonder_sitting s USING (sitting_id) "
+                "WHERE p.thread_id = $1 AND p.withdrawn_at IS NULL AND p.created_at > $2 ORDER BY p.created_at ASC",
+                thread_id,
+                last_close,
+            )
+        return [dict(r) for r in rows]
+
+    async def latest_stand(self, thread_id: str) -> Optional[dict[str, Any]]:
+        row = await self.pool.fetchrow(
+            "SELECT * FROM wonder_stand WHERE thread_id = $1 ORDER BY version DESC, created_at DESC LIMIT 1",
+            thread_id,
+        )
+        return dict(row) if row else None
+
+    async def save_stand(self, row: Mapping[str, Any]) -> None:
+        await self.pool.execute(
+            """INSERT INTO wonder_stand
+                 (stand_id, version, thread_id, sitting_id, move, holds, because, so, would_change_it, why_moved)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+               ON CONFLICT (stand_id, version) DO NOTHING""",
+            row["stand_id"],
+            int(row["version"]),
+            row["thread_id"],
+            row["sitting_id"],
+            row["move"],
+            row["holds"],
+            row.get("because"),
+            row.get("so"),
+            row.get("would_change_it"),
+            row.get("why_moved"),
+        )
+
+    async def save_meeting(self, row: Mapping[str, Any]) -> None:
+        await self.pool.execute(
+            """INSERT INTO wonder_meeting (stand_id, version, sitting_id, choice_id, orion_says, second_reading)
+               VALUES ($1, $2, $3, $4, $5, $6)
+               ON CONFLICT (sitting_id, stand_id, version, choice_id) DO UPDATE SET
+                 second_reading = coalesce(EXCLUDED.second_reading, wonder_meeting.second_reading)""",
+            row["stand_id"],
+            int(row["version"]),
+            row["sitting_id"],
+            row["choice_id"],
+            row["orion_says"],
+            row.get("second_reading"),
+        )
+
+    async def pending_second_readings(self, thread_id: str) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            """SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, m.orion_says, s.holds, s.so
+               FROM wonder_meeting m
+               JOIN wonder_stand s ON s.stand_id = m.stand_id AND s.version = m.version
+               WHERE s.thread_id = $1 AND m.second_reading IS NULL""",
+            thread_id,
+        )
+        return [dict(r) for r in rows]
+
+    async def disputed_meetings_unshown(self, thread_id: str) -> list[dict[str, Any]]:
+        stand = await self.latest_stand(thread_id)
+        if not stand:
+            return []
+        # A disputed choice is raised once at the next closing sitting (the newest prior closing sitting only).
+        last_close_id = await self.pool.fetchval(
+            "SELECT sitting_id FROM wonder_sitting "
+            "WHERE thread_id = $1 AND kind = 'take_a_stand' AND finished_at IS NOT NULL "
+            "ORDER BY finished_at DESC LIMIT 1",
+            thread_id,
+        )
+        if not last_close_id:
+            return []
+        rows = await self.pool.fetch(
+            """SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, c.chosen, c.alternatives, c.declined_all
+               FROM wonder_meeting m
+               LEFT JOIN personality_choice c ON c.choice_id::text = m.choice_id
+               WHERE m.sitting_id = $1 AND m.stand_id = $2 AND m.version = $3
+                 AND m.orion_says = 'fits' AND m.second_reading = 'against'""",
+            last_close_id,
+            stand["stand_id"],
+            int(stand["version"]),
+        )
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["words"] = wt.format_readable_choice(d) or "a recent choice"
+            out.append(d)
+        return out
+
+    async def mark_disputed_shown(self, items: Sequence[Mapping[str, Any]]) -> None:
+        return None  # scoped to newest prior closing sitting so each dispute is shown once naturally
+
+    async def recent_challenge_ids(self, limit: int = 20) -> list[str]:
+        rows = await self.pool.fetch(
+            "SELECT challenge_id FROM wonder_sitting WHERE challenge_id IS NOT NULL "
+            "ORDER BY queued_at DESC LIMIT $1",
+            limit,
+        )
+        return [str(r["challenge_id"]) for r in rows]
+
+    async def recent_surprise_refs(self, days: int = 60, now: Optional[datetime] = None) -> list[str]:
+        rows = await self.pool.fetch(
+            "SELECT surprise_ref FROM wonder_sitting WHERE surprise_ref IS NOT NULL "
+            "AND queued_at > now() - make_interval(days => $1)",
+            int(days),
+        )
+        return [str(r["surprise_ref"]) for r in rows]
+
+    async def rest_thread(self, thread_id: str, until: datetime) -> None:
+        await self.pool.execute(
+            "UPDATE wonder_thread SET status = 'resting', rest_until = $2 WHERE thread_id = $1",
+            thread_id,
+            until,
+        )
+
+    async def create_orion_thread(self, words: str, *, from_sitting: str, now: datetime) -> Optional[str]:
+        recent = await self.pool.fetchval(
+            "SELECT count(*) FROM wonder_thread WHERE words_by = 'orion' AND opened_at > now() - interval '7 days'"
+        )
+        if int(recent or 0) >= wt.NEW_QUESTIONS_PER_WEEK:
+            return None
+        tid = "orion-" + hashlib.sha256(words.encode("utf-8")).hexdigest()[:10]
+        await self.pool.execute(
+            "INSERT INTO wonder_thread (thread_id, kind, words, words_by, status, from_sitting) "
+            "VALUES ($1, 'question', $2, 'orion', 'open', $3) ON CONFLICT (thread_id) DO NOTHING",
+            tid,
+            words[:400],
+            from_sitting,
+        )
+        return tid
+
+    async def record_thread_choice(
+        self,
+        *,
+        sitting_id: str,
+        offered: Sequence[Mapping[str, str]],
+        picked_thread_id: Optional[str],
+        occurred_at: datetime,
+    ) -> None:
+        options = [{"key": str(o["thread_id"]), "text": str(o["words"])[:200]} for o in offered]
+        chosen = next((o for o in options if o["key"] == picked_thread_id), None)
+        alternatives = [o for o in options if o["key"] != picked_thread_id]
+        try:
+            await self.pool.execute(
+                """INSERT INTO personality_choice
+                     (choice_id, lane, occurred_at, chosen, alternatives, declined_all, picks_in_decision, written_by)
+                   VALUES ($1, 'wonder', $2, $3::jsonb, $4::jsonb, $5, 1, 'orion-hub')
+                   ON CONFLICT (choice_id) DO NOTHING""",
+                f"wonder:{sitting_id}",
+                occurred_at,
+                json.dumps(chosen) if chosen is not None else None,
+                json.dumps(alternatives),
+                chosen is None,
+            )
+        except Exception:  # noqa: BLE001 -- choice write is best-effort if table columns differ in minimal DB
+            pass
+
+    async def read_voice_text(self, table: str, row_id: str, column: str) -> Optional[str]:
+        if table != "chat_history_log" or column not in ("prompt", "response"):
+            return None
+        return await self.pool.fetchval(
+            f"SELECT {column} FROM chat_history_log WHERE correlation_id = $1 OR id::text = $1 LIMIT 1",
+            row_id,
+        )
+
+    async def choices_since(self, since: datetime, limit: int = 6) -> list[dict[str, Any]]:
+        rows = await self.pool.fetch(
+            "SELECT choice_id::text AS choice_id, occurred_at, declined_all, chosen, alternatives "
+            "FROM personality_choice WHERE lane <> 'wonder' AND occurred_at > $1 "
+            "AND jsonb_typeof(alternatives) = 'array' ORDER BY occurred_at DESC LIMIT 40",
+            since,
+        )
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            text = wt.format_readable_choice(dict(r))
+            if text:
+                out.append({"choice_id": str(r["choice_id"]), "words": text, "occurred_at": r["occurred_at"]})
+            if len(out) >= limit:
+                break
+        return out
 
     async def seed_threads(self) -> None:
         data = yaml.safe_load(THREADS_PATH.read_text(encoding="utf-8"))
@@ -82,77 +509,462 @@ class PostgresWonderStore:
             await self.pool.execute(
                 "INSERT INTO wonder_thread (thread_id, kind, words, words_by) VALUES ($1, $2, $3, $4) "
                 "ON CONFLICT (thread_id) DO NOTHING",
-                t["thread_id"], t["kind"], t["words"], t["words_by"],
+                t["thread_id"],
+                t["kind"],
+                t["words"],
+                t["words_by"],
             )
 
-    async def offer_threads(self, n: int = 3) -> list[dict[str, str]]:
+    async def list_threads(self) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
-            "SELECT thread_id, words FROM wonder_thread WHERE status = 'open' ORDER BY opened_at LIMIT $1", n
+            "SELECT thread_id, kind, words, words_by, status, rest_until, from_sitting, opened_at, closed_at "
+            "FROM wonder_thread ORDER BY opened_at, thread_id"
         )
-        out = []
-        for r in rows:
-            tension = await self.pool.fetchrow(
-                "SELECT words, created_at FROM wonder_page WHERE thread_id = $1 AND withdrawn_at IS NULL "
-                "ORDER BY created_at DESC LIMIT 1",
-                r["thread_id"],
-            )
-            if tension:
-                words, day = tension["words"][:240], str(tension["created_at"])[:10]
-            else:
-                words, day = "Nothing of yours has been set beside this yet.", datetime.now(timezone.utc).date().isoformat()
-            out.append({"thread_id": r["thread_id"], "words": r["words"], "tension": words, "day": day})
-        return out
+        return [dict(r) for r in rows]
+
+    async def last_sitting_thread_id(self) -> Optional[str]:
+        return await self.pool.fetchval(
+            "SELECT thread_id FROM wonder_sitting WHERE thread_id IS NOT NULL ORDER BY queued_at DESC LIMIT 1"
+        )
+
+    async def recent_thread_times(self) -> dict[str, datetime]:
+        rows = await self.pool.fetch(
+            "SELECT thread_id, max(coalesce(finished_at, started_at, queued_at)) AS last_at "
+            "FROM wonder_sitting WHERE thread_id IS NOT NULL GROUP BY thread_id"
+        )
+        return {str(r["thread_id"]): r["last_at"] for r in rows if r["last_at"] is not None}
+
+    async def count_started_today(self, now: datetime) -> int:
+        day_start = now.astimezone(DENVER).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+        val = await self.pool.fetchval(
+            "SELECT count(*) FROM wonder_sitting WHERE started_at IS NOT NULL AND started_at >= $1",
+            day_start,
+        )
+        return int(val or 0)
+
+    async def last_started_at(self) -> Optional[datetime]:
+        return await self.pool.fetchval("SELECT max(started_at) FROM wonder_sitting WHERE started_at IS NOT NULL")
+
+    async def set_line_state(self, state: str, at: datetime) -> None:
+        await self.pool.execute(
+            "INSERT INTO wonder_line_state (id, state, at) VALUES (1, $1, $2) "
+            "ON CONFLICT (id) DO UPDATE SET state = EXCLUDED.state, at = EXCLUDED.at",
+            state,
+            at,
+        )
+
+    async def find_thread_due_for_closing(self) -> Optional[dict[str, Any]]:
+        """Return the oldest open thread with READY on its newest page or >= 4 pages since last closing."""
+        threads = await self.list_threads()
+        for t in threads:
+            if t.get("status") != "open":
+                continue
+            pages = await self.pages_since_last_closing(str(t["thread_id"]))
+            if not pages:
+                continue
+            newest_ready = bool(pages[-1].get("ready"))
+            if w.should_close_thread(pages_since_last_closing=len(pages), newest_page_ready=newest_ready):
+                return t
+        return None
 
 
 class WonderSittings:
-    def __init__(self, *, store: Any, ask: Ask, clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        self.store, self.ask, self.clock = store, ask, clock
+    """Orchestrates one opening (`open_out`) or closing (`take_a_stand`) sitting."""
 
-    async def _turn(self, sitting_id: str, n: int, prompt: str) -> str:
+    def __init__(
+        self,
+        *,
+        store: Any,
+        ask: Ask,
+        classify_move: Optional[ClassifyMove] = None,
+        second_reading: Optional[SecondRead] = None,
+        is_idle: Optional[IsIdle] = None,
+        confirm_answers: Optional[Callable[[str], Awaitable[None]]] = None,
+        release_answers: Optional[Callable[[str], Awaitable[None]]] = None,
+        anchors: Optional[Mapping[str, Any]] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self.store = store
+        self.ask = ask
+        self.classify_move = classify_move
+        self.second_reading = second_reading
+        self.is_idle = is_idle
+        self.confirm_answers = confirm_answers
+        self.release_answers = release_answers
+        self.anchors = dict(anchors) if anchors is not None else wa.load_anchors()
+        self.clock = clock
+
+    async def _turn(self, sitting_id: str, n: int, prompt: str, *, allow_living_it: bool = False) -> str:
         had = await self.store.get_turn(sitting_id, n)
         if had:
             return had["reply"]
-        reply = await self.ask(f"turn{n}", prompt)
+        if self.is_idle is not None:
+            # Section 7: before each turn check Orion is still idle; if not, caller can retry cleanly.
+            if not await self.is_idle():
+                raise RuntimeError("wonder_not_idle_between_turns")
+        # Support 2-arg fakes from older tests as well as 4-arg grounded callers.
+        try:
+            reply = await self.ask(f"turn{n}", prompt, n, allow_living_it)
+        except TypeError:
+            reply = await self.ask(f"turn{n}", prompt)  # type: ignore[call-arg]
         await self.store.save_turn(sitting_id, n, prompt, reply)
         return reply
 
-    async def sit(self, sitting_id: str, *, offered: Sequence[Mapping[str, str]],
-                  last_page: str = "", last_day: str = "", surprise: str = "Nothing extra today.",
-                  surprise_day: str = "", challenge: str = "What did you leave out?") -> str:
+    async def _resolve_voice(self, challenge: Mapping[str, Any]) -> Optional[str]:
+        voice_id = challenge.get("voice")
+        if not voice_id:
+            return None
+        spec = (self.anchors.get("voices") or {}).get(str(voice_id))
+        if not spec:
+            return None
+        full = await self.store.read_voice_text(str(spec["table"]), str(spec["row"]), str(spec["column"]))
+        sliced = wa.verify_voice_slice(
+            full,
+            start=int(spec["start"]),
+            length=int(spec["length"]),
+            expected_sha256=str(spec["sha256"]),
+        )
+        if not sliced:
+            return None
+        return wa.format_voice_quote(str(spec.get("who") or "juniper"), sliced)
+
+    async def sit(
+        self,
+        sitting_id: str,
+        *,
+        offered: Sequence[Mapping[str, str]],
+        ended_cards: Sequence[Mapping[str, Any]] = (),
+        closed_answer: Optional[Mapping[str, str]] = None,
+        surprise: Optional[Mapping[str, str]] = None,
+        served_model: Optional[str] = None,
+    ) -> str:
+        """Run one opening sitting (`open_out`)."""
+        if not offered:
+            raise ValueError("Rule 1: an opening sitting cannot start with no offered threads")
         now = self.clock()
-        await self.store.save_sitting({
-            "sitting_id": sitting_id, "kind": "open_out", "offered": list(offered),
-            "queued_at": now, "started_at": now, "outcome": None,
-        })
-        prompt1 = w.wonder_prefix(place="here", when=now.date().isoformat(), holding="") + "\n\n" + w.turn1_prompt(offered)
-        reply1 = await self._turn(sitting_id, 1, prompt1)
+        existing = await self.store.get_sitting(sitting_id) or {}
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "open_out",
+                "offered": list(offered),
+                "queued_at": existing.get("queued_at") or now,
+                "started_at": existing.get("started_at") or now,
+                "served_model": served_model or existing.get("served_model"),
+            }
+        )
+        _, notices = _ended_card_notices(ended_cards)
+        prompt1 = w.turn1_prompt(offered, closed_answer=closed_answer, ended_notices=notices)
+        try:
+            reply1 = await self._turn(sitting_id, 1, prompt1)
+        except Exception:
+            if self.release_answers is not None:
+                await self.release_answers(sitting_id)
+            raise
+        if self.confirm_answers is not None:
+            await self.confirm_answers(sitting_id)
+
         pick, thinking = w.read_pick(reply1, n=len(offered))
         if pick == "none":
-            await self.store.save_sitting({
-                "sitting_id": sitting_id, "kind": "open_out", "offered": list(offered),
-                "queued_at": now, "started_at": now, "finished_at": self.clock(),
-                "outcome": "declined", "thread_id": None,
-            })
+            await self.store.record_thread_choice(
+                sitting_id=sitting_id, offered=offered, picked_thread_id=None, occurred_at=now
+            )
+            await self.store.save_sitting(
+                {
+                    "sitting_id": sitting_id,
+                    "kind": "open_out",
+                    "offered": list(offered),
+                    "queued_at": existing.get("queued_at") or now,
+                    "started_at": existing.get("started_at") or now,
+                    "finished_at": self.clock(),
+                    "outcome": "declined",
+                    "thread_id": None,
+                }
+            )
             return "declined"
+
         thread = offered[pick - 1]
+        tid = str(thread["thread_id"])
+        await self.store.record_thread_choice(
+            sitting_id=sitting_id, offered=offered, picked_thread_id=tid, occurred_at=now
+        )
+
+        # If Orion took up a 60-day trying offer, switch straight into a closing sitting on that thread (Section 4).
+        if thread.get("tension_kind") == "quiet_due":
+            return await self.sit_close(sitting_id, thread=thread, served_model=served_model)
+
+        # Pick and persist ONE challenge per sitting (Rule 8: same challenge after any retry).
+        existing = await self.store.get_sitting(sitting_id) or {}
+        challenge_id = existing.get("challenge_id")
+        if challenge_id:
+            challenge = next(
+                (c for c in (self.anchors.get("challenges") or []) if str(c["id"]) == str(challenge_id)),
+                None,
+            ) or wa.pick_challenge(self.anchors, move="open", recent_challenge_ids=())
+        else:
+            move = "open"
+            if self.classify_move is not None:
+                try:
+                    move = wa.parse_wonder_move(await self.classify_move(thinking or reply1))
+                except Exception:  # noqa: BLE001
+                    move = "open"
+            recent_cids = await self.store.recent_challenge_ids(20)
+            challenge = wa.pick_challenge(self.anchors, move=move, recent_challenge_ids=recent_cids)
+            challenge_id = str(challenge["id"])
+
+        surprise_ref = existing.get("surprise_ref") or (surprise or {}).get("ref")
+        surprise_words = str((surprise or {}).get("words") or "Nothing extra today.")
+        surprise_day = str((surprise or {}).get("day") or now.astimezone(DENVER).date().isoformat())
+
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "open_out",
+                "offered": list(offered),
+                "thread_id": tid,
+                "queued_at": existing.get("queued_at") or now,
+                "started_at": existing.get("started_at") or now,
+                "challenge_id": challenge_id,
+                "surprise_ref": surprise_ref,
+            }
+        )
+
+        prev_pages = await self.store.recent_pages(tid, limit=3)
+        if prev_pages:
+            last_page = str(prev_pages[0]["words"])
+            last_day = str(prev_pages[0].get("created_at") or now.date().isoformat())[:10]
+        else:
+            last_page = "(This is your first sitting with this thread.)"
+            last_day = now.astimezone(DENVER).date().isoformat()
+
+        voice_quote = await self._resolve_voice(challenge)
         prompt2 = w.turn2_prompt(
-            last_page=last_page or thinking or "(nothing yet)",
-            last_day=last_day or now.date().isoformat(),
-            surprise=surprise, surprise_day=surprise_day or now.date().isoformat(),
-            voice=None, challenge=challenge,
+            last_page=last_page,
+            last_day=last_day,
+            surprise=surprise_words,
+            surprise_day=surprise_day,
+            voice=voice_quote,
+            challenge=str(challenge["words"]),
         )
         await self._turn(sitting_id, 2, prompt2)
+
         reply3 = await self._turn(sitting_id, 3, w.turn3_prompt())
-        page, ready, _new = w.read_page(reply3)
+        page, ready, new_q = w.read_page(reply3)
         if not w.may_save(kind="open_out", what="page"):
-            raise RuntimeError("opening sitting cannot save a page")
-        await self.store.save_page({
-            "page_id": f"page-{sitting_id}", "thread_id": thread["thread_id"],
-            "sitting_id": sitting_id, "words": page, "ready": ready,
-        })
-        await self.store.save_sitting({
-            "sitting_id": sitting_id, "kind": "open_out", "offered": list(offered),
-            "thread_id": thread["thread_id"], "queued_at": now, "started_at": now,
-            "finished_at": self.clock(), "outcome": "page", "ready": ready,
-        })
+            raise RuntimeError("Rule 4 violation: opening sitting may only save a page")
+        await self.store.save_page(
+            {
+                "page_id": f"page-{sitting_id}",
+                "thread_id": tid,
+                "sitting_id": sitting_id,
+                "words": page,
+                "created_at": self.clock(),
+                "ready": ready,
+            }
+        )
+        if w.is_near_duplicate_page(page, [str(p["words"]) for p in prev_pages]):
+            await self.store.rest_thread(tid, self.clock() + timedelta(days=w.NEAR_DUPLICATE_REST_DAYS))
+        if new_q:
+            await self.store.create_orion_thread(new_q, from_sitting=sitting_id, now=self.clock())
+
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "open_out",
+                "offered": list(offered),
+                "thread_id": tid,
+                "queued_at": existing.get("queued_at") or now,
+                "started_at": existing.get("started_at") or now,
+                "finished_at": self.clock(),
+                "outcome": "page",
+                "ready": ready,
+                "challenge_id": challenge_id,
+                "surprise_ref": surprise_ref,
+            }
+        )
         return "page"
+
+    async def sit_close(
+        self,
+        sitting_id: str,
+        *,
+        thread: Mapping[str, Any],
+        served_model: Optional[str] = None,
+    ) -> str:
+        """Run one closing sitting (`take_a_stand`), including meeting a prior position and second reading."""
+        now = self.clock()
+        tid = str(thread["thread_id"])
+        existing = await self.store.get_sitting(sitting_id) or {}
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "take_a_stand",
+                "offered": existing.get("offered") or [{"thread_id": tid, "words": str(thread["words"])}],
+                "thread_id": tid,
+                "queued_at": existing.get("queued_at") or now,
+                "started_at": existing.get("started_at") or now,
+                "served_model": served_model or existing.get("served_model"),
+            }
+        )
+
+        # Retry any earlier failed second readings for this thread first (Section 4).
+        if self.second_reading is not None:
+            for pending in await self.store.pending_second_readings(tid):
+                try:
+                    verdict = wa.parse_second_reading(
+                        await self.second_reading(
+                            str(pending.get("holds") or ""),
+                            str(pending.get("so") or ""),
+                            str(pending.get("words") or pending.get("choice_id") or ""),
+                        )
+                    )
+                except Exception:  # noqa: BLE001
+                    verdict = None
+                if verdict is not None:
+                    await self.store.save_meeting({**pending, "second_reading": verdict})
+
+        prior = await self.store.latest_stand(tid)
+        turn_n = 1
+
+        # Meeting a prior position happens only in a closing sitting (Section 2 & 4).
+        if prior and prior.get("move") != "let_go":
+            since = prior.get("created_at") or (now - timedelta(days=30))
+            choices = await self.store.choices_since(since, limit=6)
+            disputed = await self.store.disputed_meetings_unshown(tid)
+            if choices or disputed:
+                p_day = str(prior.get("created_at") or now.date().isoformat())[:10]
+                m_prompt = w.meet_prompt(
+                    holds=str(prior["holds"]),
+                    so=str(prior.get("so") or ""),
+                    day=p_day,
+                    choices=[c["words"] for c in choices],
+                    disputed=[str(d.get("words") or "") for d in disputed],
+                )
+                m_reply = await self._turn(sitting_id, turn_n, m_prompt)
+                turn_n += 1
+                if disputed:
+                    await self.store.mark_disputed_shown(disputed)
+                if choices:
+                    answers = w.read_meeting(m_reply, len(choices))
+                    for ch, ans in zip(choices, answers):
+                        sr: Optional[str] = None
+                        if self.second_reading is not None:
+                            try:
+                                sr = wa.parse_second_reading(
+                                    await self.second_reading(str(prior["holds"]), str(prior.get("so") or ""), ch["words"])
+                                )
+                            except Exception:  # noqa: BLE001
+                                sr = None
+                        await self.store.save_meeting(
+                            {
+                                "stand_id": prior["stand_id"],
+                                "version": int(prior["version"]),
+                                "sitting_id": sitting_id,
+                                "choice_id": ch["choice_id"],
+                                "orion_says": ans,
+                                "second_reading": sr,
+                                "day": str(ch.get("occurred_at") or now.date().isoformat())[:10],
+                            }
+                        )
+
+        pages = await self.store.pages_since_last_closing(tid)
+        page_texts = [str(p["words"]) for p in pages] or ["(No new pages since the last closing.)"]
+        s_prompt = w.stand_prompt(
+            n_words=len(pages),
+            thread_words=str(thread["words"]),
+            pages=page_texts,
+            prior=prior if (prior and prior.get("move") != "let_go") else None,
+        )
+        s_reply = await self._turn(sitting_id, turn_n, s_prompt)
+        turn_n += 1
+
+        has_prior = bool(prior and prior.get("move") != "let_go")
+        try:
+            parsed = w.read_stand(s_reply, has_prior=has_prior)
+        except w.MissingWhyMoved as exc:
+            # Rule 6 acceptance check: change or let_go without a reason comes back once, then ends as not_yet.
+            move_hint = "let_go" if "let_go" in str(exc) else "change"
+            retry_reply = await self._turn(sitting_id, turn_n, w.why_moved_prompt(move_hint))
+            turn_n += 1
+            if retry_reply.strip().upper().startswith("NOT YET"):
+                parsed = {"move": "not_yet", "why": retry_reply.strip()}
+            else:
+                try:
+                    parsed = w.read_stand(retry_reply, has_prior=has_prior)
+                except w.MissingWhyMoved:
+                    parsed = {"move": "not_yet", "why": "no reason given for moving position"}
+                except w.UnclearReply:
+                    # Orion answered directly with the reason for the original move.
+                    reason = retry_reply.strip()
+                    if reason:
+                        # Re-parse original reply while attaching the supplied reason.
+                        orig_move = "let_go" if move_hint == "let_go" else "change"
+                        parsed = {
+                            "move": orig_move,
+                            "holds": w._field(s_reply, "HOLD") or (str(prior["holds"]) if prior else ""),
+                            "because": w._field(s_reply, "BECAUSE"),
+                            "so": w._field(s_reply, "SO"),
+                            "would_change_it": w._field(s_reply, "WOULD CHANGE IT"),
+                            "why_moved": reason,
+                        }
+                    else:
+                        parsed = {"move": "not_yet", "why": "no reason given for moving position"}
+
+        if parsed["move"] == "not_yet":
+            await self.store.save_sitting(
+                {
+                    "sitting_id": sitting_id,
+                    "kind": "take_a_stand",
+                    "thread_id": tid,
+                    "finished_at": self.clock(),
+                    "outcome": "not_yet",
+                    "outcome_reason": str(parsed.get("why") or "")[:300],
+                }
+            )
+            return "not_yet"
+
+        if not w.may_save(kind="take_a_stand", what="stand"):
+            raise RuntimeError("Rule 4 violation: closing sitting may only save a stand")
+
+        if has_prior and prior is not None:
+            stand_id = str(prior["stand_id"])
+            version = int(prior["version"]) + 1
+        else:
+            stand_id = f"stand-{tid}-{sitting_id}"
+            version = 1
+
+        await self.store.save_stand(
+            {
+                "stand_id": stand_id,
+                "version": version,
+                "thread_id": tid,
+                "sitting_id": sitting_id,
+                "move": parsed["move"],
+                "holds": parsed["holds"] or (str(prior["holds"]) if prior else ""),
+                "because": parsed.get("because"),
+                "so": parsed.get("so"),
+                "would_change_it": parsed.get("would_change_it"),
+                "why_moved": parsed.get("why_moved"),
+                "created_at": self.clock(),
+            }
+        )
+
+        # Optional "Living it" turn (Section 4): only if Orion took/kept/changed a stand with a non-empty SO.
+        if parsed["move"] != "let_go" and str(parsed.get("so") or "").strip():
+            await self._turn(
+                sitting_id,
+                turn_n,
+                w.living_it_prompt(holds=str(parsed["holds"]), so=str(parsed["so"])),
+                allow_living_it=True,
+            )
+
+        await self.store.save_sitting(
+            {
+                "sitting_id": sitting_id,
+                "kind": "take_a_stand",
+                "thread_id": tid,
+                "finished_at": self.clock(),
+                "outcome": "stand",
+            }
+        )
+        return "stand"

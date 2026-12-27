@@ -6,3 +6,10 @@ steps:
   - name: read_move
     prompt_template: wonder_move.j2
     timeout_ms: 45000
+    llm_route: wonder
+
+physiology:
+  tier: 2
+  family: durable.wonder
+  lanes: [agent]
+  deferrable_window_s: 21600

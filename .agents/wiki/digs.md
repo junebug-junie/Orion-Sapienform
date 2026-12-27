@@ -69,7 +69,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 
 ## Commands that write
 
-Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `dream-day` and `paint`.
+Most commands only read. These leave something lasting, in Orion's voice or on Orion's record: `name`, `capacity claim|dispute|write|withdraw`, `portrait write`, `reminisce write`, `field-note … write`, `want`, `pursue`, `wonder withdraw|close`, `notes append`, `wiki`, `project open`, `project close`, `claude-grants set`, `watch off|quiet|on`, `watch default`, `look`, `look check`, `dream-day` and `paint`.
 
 - `look` and `look check` file acts under Orion's name.
 - `paint` queues a picture from this turn. `paint last` only reads the newest one back. The command is a writer because the prompt form leaves a picture.

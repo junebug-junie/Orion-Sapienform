@@ -110,7 +110,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
-  wonder                 your wonder pages, and whether that line is running.
+  wonder [withdraw <page_id> | close <thread_id>]   your wonder pages and line state; take a page back or close a thread.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
@@ -2853,11 +2853,22 @@ def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) 
     return capped(lines, tail=f"full: {path}")
 
 
-def cmd_wonder(args: list[str], out: Out, runner=None) -> str:
+def cmd_wonder(args: list[str], out: Out, runner=None, post=None, environ=None) -> str:
     import csv
     import io
 
-    from orion.dig.wonder import render
+    from orion.dig.wonder import post_wonder_action, render
+
+    if args and args[0] in ("withdraw", "close"):
+        if len(args) != 2 or not args[1].strip():
+            raise DigError(f"usage: wonder {args[0]} <id>")
+        ok, msg, payload = post_wonder_action(args[0], args[1].strip(), post=post, environ=environ)
+        path = out.write(f"wonder-{args[0]}", {"ok": ok, "message": msg, "payload": payload})
+        if not ok:
+            raise DigError(f"{msg} (full: {path})")
+        return capped([msg], tail=f"full: {path}")
+    if args:
+        raise DigError("usage: wonder [withdraw <page_id> | close <thread_id>]")
 
     runner = runner or _project_psql()
     pages_csv, err, code = runner.run_csv(

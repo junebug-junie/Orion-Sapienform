@@ -163,7 +163,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     out = Path(args.out).expanduser()
     resolved = out.resolve()
-    if "Orion-Sapienform" in resolved.parts:
+    if resolved == REPO.resolve() or resolved.is_relative_to(REPO.resolve()) or "Orion-Sapienform" in resolved.parts:
         raise SystemExit("practice writes outside the repo")
 
     import benchmark_understanding_prompt as bench

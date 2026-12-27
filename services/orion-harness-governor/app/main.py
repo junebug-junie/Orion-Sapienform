@@ -277,6 +277,8 @@ async def health() -> JSONResponse:
             "claude_tools_alive": (None if not settings.orion_bus_enabled
                                    else _task_alive(getattr(app.state, "claude_tools_task", None))),
             "claude_tools_enabled": settings.claude_tools_enabled,
+            # Wonder sittings (design section 13): Hub refuses to start a sitting until this is true.
+            "wonder_binding": True,
         }
     )
 

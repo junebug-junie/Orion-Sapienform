@@ -34,7 +34,7 @@ def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error()
     import_stmt = "from orion.hub.turn_orchestrator import run_unified_turn"
     assert import_stmt in source
 
-    idx = source.index(import_stmt)
+    idx = source.index(import_stmt, source.index("async def _run_lane("))
     # The import must sit inside a try block, not be a bare statement --
     # look at what immediately precedes it.
     preceding = source[max(0, idx - 200) : idx]
@@ -66,7 +66,7 @@ def test_unified_path_emits_turn_started_after_correlation_id() -> None:
     following = source[idx : idx + 900]
     assert '"kind": "turn_started"' in following
     assert '"correlation_id": trace_id' in following
-    assert '"mode": client_mode' in following
+    assert '"mode": FLUID_MODE if fluid else client_mode' in following
     assert "_safe_ws_send_json" in following
     # turn_started must land before run_unified_turn is invoked.
     run_idx = source.index("run_unified_turn(", idx + len(marker))

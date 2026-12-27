@@ -47,6 +47,8 @@ SELECT jsonb_build_object('k','chat_turn','id',id,'correlation_id',correlation_i
       THEN client_meta->'attachments' ELSE '[]'::jsonb END) WITH ORDINALITY AS x(a, n)
     WHERE x.a->>'origin' IN ('daydream', 'dream', 'asked', 'file') AND x.a->>'sha256' ~ '^[0-9a-fA-F]{64}$'
     HAVING count(*) > 0), '{}'::jsonb)
+  || jsonb_strip_nulls(jsonb_build_object('turn_depth', client_meta->>'turn_depth',
+    'parent_correlation_id', client_meta->>'parent_correlation_id', 'revises_parent', client_meta->>'revises_parent'))
 FROM chat_history_log WHERE created_at >= (:start)::timestamptz AT TIME ZONE 'UTC' AND created_at < (:end)::timestamptz AT TIME ZONE 'UTC';
 
 SELECT json_build_object('k','curiosity_run','run_id',d.run_id,'turn_started_at',d.turn_started_at,

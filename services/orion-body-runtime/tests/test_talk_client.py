@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
-from app.talk_client import TalkClient, talk_enabled
+from app.talk_client import TalkClient, pump_replies, talk_enabled
 
 
 def test_switch_off_by_default(monkeypatch):
@@ -89,6 +90,7 @@ def test_hello_claim_carries_lease_and_no_session_id(monkeypatch):
         ws_url="ws://hub.invalid/ws",
         lease_id_provider=lambda: "lease-9",
         capture_fn=_capture,
+        capture_ended_fn=lambda: time.monotonic() - 2.0,
     )
 
     async def _main():
@@ -109,6 +111,8 @@ def test_hello_claim_carries_lease_and_no_session_id(monkeypatch):
     clip = sent[1]
     assert clip["audio"] == "AAAA"
     assert clip["audio_origin"] == "car"
+    assert 2000 <= clip["speech_ended_ms_ago"] < 4000, "her speech ended before this send, and Hub is told when"
+    assert "mode" not in clip, "which lane answers is Hub's to say"
     assert "session_id" not in clip
 
 
@@ -137,7 +141,7 @@ def test_audio_response_plays_and_other_frames_do_not():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: played.append(b64), stop)
+            pump_replies(ws, lambda b64: played.append(b64), stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -171,7 +175,7 @@ def test_playback_report_echoes_chunk_position():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: None, stop)
+            pump_replies(ws, lambda b64: None, stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -188,13 +192,15 @@ def test_playback_failure_is_logged_not_raised():
     class _WS:
         def __init__(self):
             self.sent = []
+            self.read = False
 
         async def send(self, raw):
             self.sent.append(json.loads(raw))
 
         async def recv(self):
-            if self.sent:
+            if self.read:  # one frame: the client reads on while a clip plays
                 await asyncio.sleep(3600)
+            self.read = True
             return json.dumps({"audio_response": "QUFB", "correlation_id": "corr-1"})
 
     def _boom(_b64):
@@ -204,7 +210,7 @@ def test_playback_failure_is_logged_not_raised():
 
     async def _main():
         stop = asyncio.Event()
-        task = asyncio.create_task(TalkClient._pump_replies(ws, _boom, stop))
+        task = asyncio.create_task(pump_replies(ws, _boom, stop))
         await asyncio.sleep(0.2)
         stop.set()
         task.cancel()
@@ -296,7 +302,7 @@ def test_playback_report_stamps_the_device_used():
     async def _main():
         stop = asyncio.Event()
         task = asyncio.create_task(
-            TalkClient._pump_replies(ws, lambda b64: "card4 (Jieli USB Audio)", stop)
+            pump_replies(ws, lambda b64: "card4 (Jieli USB Audio)", stop)
         )
         await asyncio.sleep(0.2)
         stop.set()
@@ -346,19 +352,81 @@ def test_aplay_names_the_measured_device_and_refuses_a_moved_card(monkeypatch, t
     monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
     ran = {}
 
-    def _fake_run(args, **kw):
-        ran["args"] = list(args)
+    class _P:
+        returncode = 0
 
-        class _P:
-            returncode = 0
+        def __init__(self, args, **kw):
+            ran["args"] = list(args)
 
-        return _P()
+        def communicate(self, data, timeout):
+            ran["data"] = data
 
-    monkeypatch.setattr("app.talk_client.subprocess.run", _fake_run)
+    monkeypatch.setattr("app.talk_client.subprocess.Popen", _P)
     device = _aplay_b64("QUFB")
     assert device.startswith("card4 (Jieli")
     assert ran["args"][:2] == ["aplay", "-q"]
-    assert "plughw:4,0" in ran["args"]
+    assert "plughw:4,0" in ran["args"] and ran["data"] == b"AAA"
+
+
+def test_aplay_is_cut_off_when_the_mic_opens(monkeypatch, tmp_path):
+    """A real process stands in for aplay: it takes the clip and sounds for 5 s."""
+    import time as _time
+    import threading
+
+    from app import talk_client
+
+    monkeypatch.setenv("ORION_BODY_PROC_ASOUND", str(_fake_asound(tmp_path)))
+    monkeypatch.setenv("ORION_BODY_AUDIO_CARD", "4")
+    fake = tmp_path / "bin" / "aplay"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\ncat > /dev/null\nexec sleep 5\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:/usr/bin:/bin")
+    monkeypatch.setattr(talk_client, "MIC_LOCK", str(tmp_path / "mic.lock"))
+    threading.Timer(0.3, talk_client.mic_open.set).start()
+    began = _time.monotonic()
+    try:
+        _aplay = talk_client._aplay_b64
+        try:
+            _aplay("QUFB" * 100_000)
+            assert False, "it played to its end, into her clip"
+        except talk_client.CutOff:
+            assert _time.monotonic() - began < 2
+    finally:
+        talk_client.mic_open.clear()
+
+
+def test_a_socket_that_hub_closed_is_opened_again(monkeypatch):
+    """The clock-only client never sends a clip, so nothing but the reader sees that Hub is gone."""
+    import sys
+    import types
+
+    opened = []
+
+    class _WS:
+        async def __aenter__(self):
+            opened.append(1)
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def send(self, raw): ...
+
+        async def recv(self):
+            raise OSError("gone")
+
+    fake = types.ModuleType("websockets")
+    fake.connect = lambda url, **kw: _WS()
+    monkeypatch.setitem(sys.modules, "websockets", fake)
+    client = TalkClient(ws_url="ws://hub.invalid/ws", lease_id_provider=lambda: "l", capture_fn=lambda: None)
+
+    async def _main():
+        try:
+            await asyncio.wait_for(client._run_once(asyncio.Event()), 3)
+        except ConnectionError:
+            return True
+    assert asyncio.run(_main()) and opened == [1]
 
 
 # --------------------------------------------------------------------------
@@ -549,3 +617,94 @@ def test_capture_meta_fn_failure_does_not_eat_the_clip(monkeypatch):
     clip = sent[1]
     assert clip["audio"] == "AAAA"
     assert "client_audio_meta" not in clip
+
+
+def _pump(frames, *, clip_sec=0.0, gaps=None):
+    """Feed frames to the client, each after its gap. Returns (what it played, what it reported)."""
+    import time as _time
+
+    played, sent = [], []
+
+    class _WS:
+        def __init__(self):
+            self.left = list(zip(gaps or [0.0] * len(frames), frames))
+
+        async def send(self, raw):
+            sent.append(json.loads(raw))
+
+        async def recv(self):
+            if not self.left:
+                await asyncio.sleep(3600)
+            gap, frame = self.left.pop(0)
+            await asyncio.sleep(gap)
+            return json.dumps(frame)
+
+    def _play(b64):
+        _time.sleep(clip_sec)
+        played.append(b64)
+
+    async def _main():
+        task = asyncio.create_task(pump_replies(_WS(), _play, asyncio.Event()))
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if len(sent) == len(frames):
+                break
+        task.cancel()
+
+    asyncio.run(_main())
+    return played, sent
+
+
+def _heard(cid="continuer-1", within=3):
+    return {"kind": "continuer", "audio_response": "HEARD", "correlation_id": cid, "play_within_sec": within}
+
+
+def _reply(corr="corr-1"):
+    return {"audio_response": "REPLY", "correlation_id": corr, "chunk_index": 0, "chunk_total": 1}
+
+
+def test_a_continuer_alone_is_played_and_reported_under_its_own_id():
+    played, sent = _pump([_heard()])
+    assert played == ["HEARD"]
+    assert sent == [{"type": "playback_done", "audio_origin": "car", "ok": True, "correlation_id": "continuer-1"}]
+
+
+def test_a_continuer_behind_a_playing_reply_is_dropped_when_the_next_part_is_here():
+    played, sent = _pump([_reply("a"), _heard(), _reply("b")], clip_sec=0.1, gaps=[0, 0.02, 0.02])
+    assert played == ["REPLY", "REPLY"]
+    assert [(r["correlation_id"], r["ok"], r.get("reason")) for r in sent] == [
+        ("a", True, None), ("continuer-1", False, "newer_clip"), ("b", True, None)]
+
+
+def test_a_continuer_that_waited_too_long_is_dropped_and_a_reply_never_is():
+    played, sent = _pump([_reply("a"), _heard(within=0.05)], clip_sec=0.2, gaps=[0, 0.02])
+    assert played == ["REPLY"] and sent[1]["reason"] == "late"
+    played, _ = _pump([_reply("a"), _reply("b")], clip_sec=0.1)
+    assert played == ["REPLY", "REPLY"]
+
+
+def test_a_continuer_does_not_sound_into_her_next_clip():
+    from app import cli
+    from app.talk_client import mic_open
+
+    seen = []
+
+    class _Proc:
+        returncode = 0
+
+        def terminate(self): ...
+        def communicate(self, timeout=None):
+            return b"", b""
+
+    def keys(_n=iter(["\n", "\n"])):
+        seen.append(mic_open.is_set())
+        return next(_n)
+
+    cli._capture_loop(5, stop_check=lambda: False, read_key=keys, spawn=_Proc, clock=lambda: 0.0)
+    assert seen == [False, True] and not mic_open.is_set(), "open only while arecord runs"
+    import threading
+
+    mic_open.set()
+    threading.Timer(0.3, mic_open.clear).start()
+    played, sent = _pump([_heard(), _reply()])
+    assert played == ["REPLY"] and sent[0]["reason"] == "mic_open", "the reply came once she had finished"

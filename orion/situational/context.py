@@ -9,7 +9,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Optional, get_args
 from zoneinfo import ZoneInfo
 
 from .conversation_clock import classify_conversation_phase
@@ -717,8 +717,9 @@ def _situation_cache_key(ctx: dict[str, Any], cfg: SituationSettings) -> str:
     # surface_context), so the key never needed to distinguish it. Making
     # the field observable is what made the key wrong -- a real review
     # finding, not a hypothetical.
-    modality = _build_surface_context(ctx).input_modality
-    key = f"{session_key}:{modality}:{_presence_cache_fingerprint(ctx, cfg)}"
+    # The surface is in the brief too: the Hub chat and the Embodiment panel share one session.
+    where = _build_surface_context(ctx)
+    key = f"{session_key}:{where.surface}:{where.input_modality}:{_presence_cache_fingerprint(ctx, cfg)}"
     # The GPU pool placement is per turn (one turn holds agent, the next agent-gpu2), so a
     # cached brief must never carry another turn's "you are running on" line.
     placement = _gpu_placement_from_ctx(ctx)
@@ -2179,6 +2180,9 @@ async def _build_room_perception_context(
 def _build_surface_context(ctx: dict[str, Any]) -> SurfaceContextV1:
     md = ctx.get("metadata") if isinstance(ctx.get("metadata"), dict) else {}
     surface = str((md.get("surface_context") or {}).get("surface") or "hub_desktop")
+    if surface not in get_args(SurfaceContextV1.model_fields["surface"].annotation):
+        # A page this build does not know (the game page sends "retro"). Refusing it would drop the whole brief.
+        surface = "unknown"
     input_modality = str((md.get("surface_context") or {}).get("input_modality") or "typed")
     return SurfaceContextV1(surface=surface, input_modality=input_modality)  # type: ignore[arg-type]
 

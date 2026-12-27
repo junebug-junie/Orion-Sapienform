@@ -394,6 +394,8 @@ def finish_arecord(proc) -> str | None:
     import base64
     import subprocess
 
+    global LAST_CAPTURE_ENDED
+    LAST_CAPTURE_ENDED = time.monotonic()
     try:
         proc.terminate()
     except Exception:
@@ -497,6 +499,8 @@ def _resolve_capture_card(card: str, env: dict) -> str:
 # The device string resolved by the most recent _spawn_arecord (None until a
 # capture starts). Process-local by design: one talk process, one mic path.
 LAST_CAPTURE_DEVICE: str | None = None
+# time.monotonic() when the most recent recording was stopped: the end of her speech, as near as the car knows it.
+LAST_CAPTURE_ENDED: float | None = None
 
 
 def _capture_meta() -> dict | None:
@@ -544,31 +548,37 @@ def _spawn_arecord():
 
 
 def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
+    from app.talk_client import mic_open
+
     while True:
         key = read_key()
         if key == "":
             return None
         if key == "\n":
             break
+    mic_open.open_quietly()
     try:
-        proc = spawn()
-    except OSError as exc:
-        print(f"capture failed to start: {exc}", file=sys.stderr)
-        return None
-    start = clock()
-    try:
-        while clock() - start < max_sec:
-            key = read_key()
-            if key == "" or key == "\n":
-                break
-    except Exception as exc:  # noqa: BLE001
-        print(f"capture aborted: {exc}", file=sys.stderr)
         try:
-            proc.kill()
-        except Exception:
-            pass
-        return None
-    return finish_arecord(proc)
+            proc = spawn()
+        except OSError as exc:
+            print(f"capture failed to start: {exc}", file=sys.stderr)
+            return None
+        start = clock()
+        try:
+            while clock() - start < max_sec:
+                key = read_key()
+                if key == "" or key == "\n":
+                    break
+        except Exception as exc:  # noqa: BLE001
+            print(f"capture aborted: {exc}", file=sys.stderr)
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return None
+        return finish_arecord(proc)
+    finally:
+        mic_open.clear()
 
 
 def _live_lease_id(sess: dict) -> str | None:
@@ -675,6 +685,7 @@ def cmd_talk(args: argparse.Namespace) -> int:
             lease_id_provider=lease_provider,
             capture_fn=lambda: capture_held_clip(stop_check=capture_stop.is_set),
             capture_meta_fn=_capture_meta,
+            capture_ended_fn=lambda: LAST_CAPTURE_ENDED,
         )
         run_task = asyncio.create_task(client.run_forever(stop))
         # Ending the session stops the mic and the speaker path: poll the

@@ -626,6 +626,7 @@ class HarnessRunner:
             reading_only=getattr(request, "reading_only", False),
             working_notes_block=working_notes_block,
             prime_block=getattr(request, "prime_block", None),
+            first_reply=getattr(request, "first_reply", None),
         )
 
         lived_block: dict[str, Any] | None = None

@@ -519,7 +519,7 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   const mic = [];
   let ready = true;
   globalThis.OrionHubChat = {ready: () => ready, say: async (...args) => { said.push(args); bubble('You', args[0]); },
-    startTalking: () => mic.push('start'), stopTalking: () => mic.push('stop')};
+    startTalking: (surface) => mic.push('start ' + surface), stopTalking: () => mic.push('stop')};
   t.after(() => { delete globalThis.OrionHubChat; });
   const panel = P.mount();
   await panel.open();
@@ -530,7 +530,7 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   page.q('chat-input').value = 'go find the door';
   page.q('send').click();
   await page.tick();
-  assert.deepEqual(said, [['go find the door']], 'her own words: no history source');
+  assert.deepEqual(said, [['go find the door', undefined, undefined, 'hub_embodiment']], 'her own words, no history source, sent from this panel');
   assert.equal(page.q('chat-input').value, '');
   assert.match(chat.textContent, /You: go find the door/);
   ready = false;
@@ -544,7 +544,15 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   button.dispatchEvent(new page.dom.window.Event('pointerdown', {cancelable: true}));
   button.dispatchEvent(new page.dom.window.Event('pointerup'));
   button.dispatchEvent(new page.dom.window.Event('pointerup'));
-  assert.deepEqual(mic, ['start', 'stop'], 'hold starts, letting go stops, once');
+  assert.deepEqual(mic, ['start hub_embodiment', 'stop'], 'hold starts, letting go stops, once');
+  const heard = (surface) => page.doc.dispatchEvent(new page.dom.window.CustomEvent('orion-hub-heard', {detail: {surface}}));
+  const atOnce = globalThis.setTimeout; // the harness runs timers at once, and this one takes the note away
+  globalThis.setTimeout = () => 0;
+  heard('hub_embodiment');
+  assert.equal(page.q('chat-note').textContent, 'Hub got your words.');
+  heard('car');
+  assert.equal(page.q('chat-note').textContent, 'Hub got your words from the car.');
+  globalThis.setTimeout = atOnce;
   const main = page.doc.getElementById('textToSpeechToggle');
   let changed = 0;
   main.addEventListener('change', () => { changed += 1; });
@@ -556,6 +564,23 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   page.q('car-mic').click();
   await page.tick();
   assert.deepEqual(page.calls.find((c) => c.path === '/api/embodiment/operator').body, {op: 'talk', talk_seconds: 5});
+});
+
+test('the short answer first is there only while the Hub offers it, and is the Hub picker itself', {skip}, async (t) => {
+  const page = harness(t);
+  let on = null;
+  globalThis.OrionHubChat = {ready: () => true, say: async () => {}, fluid: () => on, setFluid: (value) => { on = value; }};
+  t.after(() => { delete globalThis.OrionHubChat; });
+  const panel = P.mount();
+  await panel.open();
+  const box = page.q('fluid');
+  assert.equal(box.parentElement.style.display, 'none', 'the switch is off: nothing to choose');
+  on = false;
+  await panel.open();
+  assert.equal(box.parentElement.style.display, '');
+  box.checked = true;
+  box.dispatchEvent(new page.dom.window.Event('change'));
+  assert.deepEqual([on, box.checked], [true, true]);
 });
 
 test('the camera says it is not reachable, and stops asking when the view is off or the panel is closed', {skip}, async (t) => {

@@ -1073,7 +1073,7 @@ def test_sweep_closes_dispatched_lines_with_no_verdict():
     engine = _SweepEngine(
         probe_rows=[("CHECK ((decision = 'spoke' OR decision = "
                      "'playback_line_unresolved'))",)],
-        sweep_rows=[("corr-crash", "lease-9", 2, 0)],
+        sweep_rows=[("corr-crash", "lease-9", 2, 0, "thread-9")],
     )
     store = ExploreTalkStore(engine_getter=lambda: engine)
     assert store.sweep_unresolved(window_hours=12) == 1
@@ -1082,7 +1082,7 @@ def test_sweep_closes_dispatched_lines_with_no_verdict():
     row = inserts[0]
     assert row["decision"] == "playback_line_unresolved"
     assert row["reason"] == "hub_restart"
-    assert row["correlation_id"] == "corr-crash"
+    assert (row["correlation_id"], row["session_id"]) == ("corr-crash", "thread-9")
     import json
     extra = json.loads(row["result_json"])
     assert extra["chunks_accepted"] == 2
@@ -1158,16 +1158,16 @@ def test_clock_line_registers_at_dispatch():
     source = WS_PATH.read_text(encoding="utf-8")
     runner = source[source.index("async def run_car_clock_line"):]
     runner = runner[: runner.index("def car_turn_running")]
-    assert "register_line_at_send(correlation_id, lease_id=lease_id)" in runner
-    assert "_clock_will_tts = dispatch_tts_reply(" in runner
-    assert "if _clock_will_tts:" in runner
+    assert "register_line_at_send(correlation_id, lease_id=lease_id, connection_id=connection_id)" in runner
+    assert " will_tts = dispatch_tts_reply(" in runner
+    assert "if will_tts:" in runner
 
 
 def test_both_car_voice_lanes_pass_the_correlation_id():
-    """Static pin: both car-lane dispatch call sites pass correlation_id, so
-    her-voice lines get registered at send like clock lines."""
+    """Static pin: every car-lane dispatch call site (the full turn, a claimed PR, the classic lane) passes
+    correlation_id, so her-voice lines get registered at send like clock lines."""
     source = WS_PATH.read_text(encoding="utf-8")
-    assert source.count("note_car_turn_dispatch(") == 2
+    assert source.count("note_car_turn_dispatch(") == 3
     for site in ("_orion_will_tts", "will_tts, correlation_id=trace_id"):
         assert site in source
 
@@ -1186,3 +1186,223 @@ def test_talk_unit_exists_and_readme_names_the_install():
     assert "systemctl enable --now orion-body-talk" in readme
     assert "systemctl is-active orion-body-talk" in readme
     assert "clock_armed" in readme
+
+
+# --------------------------------------------------------------------------
+# a car that never reports playback (idea t-360d56)
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def car(monkeypatch):
+    """One attached car socket, its rows, and a short wait for its report."""
+    rows = _RecordingStore()
+    monkeypatch.setattr(et, "store", rows)
+    c, _ = _clock(rows, quiet=300.0)
+    c._report_timeout = lambda: 0.05
+    monkeypatch.setattr(et, "clock", c)
+    monkeypatch.setattr(et, "_playback_lines", {})
+    monkeypatch.setattr(et, "_car_sockets", {"conn-car": {"lease_id": "lease-1"}})
+    return et, c, rows
+
+
+def _unresolved(rows):
+    return [kw for decision, kw in rows.rows if decision == "playback_line_unresolved"]
+
+
+def test_a_reply_that_is_never_reported_closes_its_line_and_starts_the_quiet(car):
+    et, c, rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_user_turn("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_turns_over("conn-car")
+        assert c._timer is None and et.car_is_speaking()
+        await asyncio.sleep(0.15)
+        assert c._timer is not None, "the quiet must start without the report"
+        assert [r["reason"] for r in _unresolved(rows)] == ["report_timeout"]
+        assert not et.car_is_speaking()
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        assert len(_unresolved(rows)) == 1
+        assert not any(d == "playback_line_complete" for d, _ in rows.rows), "a late report gives no second verdict"
+    _run(main())
+
+
+def test_a_reported_reply_is_not_called_overdue(car):
+    et, c, rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        assert c._report_timer is None and c._timer is not None
+        await asyncio.sleep(0.15)
+        assert _unresolved(rows) == []
+    _run(main())
+
+
+def test_a_turn_with_nothing_to_play_starts_the_quiet_again(car):
+    """She held talk, the clip had no words in it: nothing will ever be reported."""
+    et, c, rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_user_turn("conn-car")
+        assert c._timer is None
+        et.note_turns_over("conn-car")
+        assert c._timer is not None
+    _run(main())
+
+
+def test_an_overdue_older_line_does_not_start_the_quiet_inside_her_turn(car):
+    et, c, rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_user_turn("conn-car")
+        await asyncio.sleep(0.15)
+        assert [r["reason"] for r in _unresolved(rows)] == ["report_timeout"]
+        assert c._timer is None, "her turn still runs"
+        et.note_turns_over("conn-car")
+        assert c._timer is not None
+    _run(main())
+
+
+def test_two_clock_lines_never_run_at_once(car):
+    """The last part of a reply failed, the quiet it left behind started a clock line, and that line is slow. The
+    wait for a report must not start another quiet, and another line, inside it."""
+    et, c, rows = car
+    c._report_timeout = lambda: 0.05
+    c._quiet_sec = lambda: 0.04
+    c._lease_state = lambda: _State(_Sess())
+    running, most, begun = 0, 0, 0
+
+    async def slow(**_kw):
+        nonlocal running, most, begun
+        running, begun = running + 1, begun + 1
+        most = max(most, running)
+        await asyncio.sleep(0.3)
+        running -= 1
+        return "One short question."
+    c._runner = slow
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=2)
+        et.note_device_playback("conn-car", ok=False, correlation_id="corr-1", chunk_index=1, chunk_total=2)
+        await asyncio.sleep(0.1)
+        assert running == 1
+        et.note_device_playback("conn-car", ok=True, correlation_id="other", chunk_index=0, chunk_total=2)
+        await asyncio.sleep(0.15)
+        assert (most, begun) == (1, 1)
+        await asyncio.sleep(0.2)
+        assert begun == 2, "the line went nowhere (no speech service), so the next quiet still came"
+        c.detach_car_socket()
+    _run(main())
+
+
+def test_a_line_the_car_could_not_play_at_all_still_ends_in_a_quiet(car):
+    et, c, _rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_device_playback("conn-car", ok=False, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        assert c._timer is None, "nothing was heard, so not at once"
+        await asyncio.sleep(0.15)
+        assert c._timer is not None
+    _run(main())
+
+
+# --------------------------------------------------------------------------
+# Several car sockets under one lease: one stays open for the clock, and each
+# press of Talk opens one until its answer has played.
+# --------------------------------------------------------------------------
+
+
+def test_a_talk_socket_that_closes_gives_the_clock_back_with_its_quiet(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("clock", lease_id="lease-1")
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press")
+        et.note_car_turn_dispatch("press", True, correlation_id="answer")
+        et.note_device_playback("press", ok=True, correlation_id="answer", chunk_index=0, chunk_total=1)
+        quiet = c._timer
+        assert quiet is not None
+        et.drop_car_socket("press")
+        assert c.armed_connection == "clock" and c._timer is quiet, "the quiet after her answer runs on"
+        et.drop_car_socket("clock")
+        assert c.armed_connection is None and c._timer is None, "the last socket takes the clock with it"
+    _run(main())
+
+
+def test_a_socket_that_closes_leaves_the_other_reply_alone(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        for cid in ("first", "second"):
+            et.register_car_socket(cid, lease_id="lease-1")
+        et.note_car_turn_dispatch("first", True, correlation_id="answer-1")
+        et.note_car_turn_dispatch("second", True, correlation_id="answer-2")
+        et.drop_car_socket("first")
+        assert c.armed_connection == "second", "the clock was not the first one's to take"
+        assert [r["correlation_id"] for r in _unresolved(rows)] == ["answer-1"]
+        et.note_device_playback("second", ok=True, correlation_id="answer-2", chunk_index=0, chunk_total=1)
+        assert [kw["correlation_id"] for d, kw in rows.rows if d == "playback_line_complete"] == ["answer-2"]
+        et.drop_car_socket("second")
+        assert len(_unresolved(rows)) == 1
+    _run(main())
+
+
+def test_a_press_that_hub_refuses_does_not_end_the_quiet(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("clock", lease_id="lease-1")
+        et.note_device_playback("clock", ok=True, correlation_id="line", chunk_index=0, chunk_total=1)
+        quiet = c._timer
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press", opens_turn=False)    # its hello
+        et.drop_car_socket("press")
+        assert quiet is not None and c._timer is quiet and c.armed_connection == "clock"
+    _run(main())
+
+
+def test_the_quiet_after_her_answer_starts_whichever_socket_holds_the_clock(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+
+    async def main():
+        et.register_car_socket("press", lease_id="lease-1")
+        et.note_user_turn("press")
+        et.register_car_socket("clock", lease_id="lease-1")    # it connected again during her turn
+        et.note_turns_over("clock")
+        assert c._timer is None, "that socket is idle; her turn on the other one is not over"
+        et.note_car_turn_dispatch("press", True, correlation_id="answer")
+        et.note_turns_over("press")
+        et.note_device_playback("press", ok=True, correlation_id="answer", chunk_index=0, chunk_total=1)
+        et.drop_car_socket("press")
+        assert c._timer is not None and c.armed_connection == "clock"
+    _run(main())
+
+
+def test_no_clock_line_while_an_answer_plays_on_another_socket(car, monkeypatch):
+    et, c, rows = car
+    monkeypatch.setattr(et, "_car_sockets", {})
+    c._lease_state = lambda: _State(_Sess())
+
+    async def main():
+        for cid in ("first", "second"):
+            et.register_car_socket(cid, lease_id="lease-1")
+        et.note_car_turn_dispatch("first", True, correlation_id="long-answer")
+        await c._tick()
+        assert rows.rows[-1][0] == "skipped_turn_running" and c._timer is not None, "asked again after the next quiet"
+    _run(main())

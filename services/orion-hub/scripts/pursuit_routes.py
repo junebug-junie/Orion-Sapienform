@@ -77,6 +77,8 @@ def _turn_mark(request: Request, turn_id: Optional[str]) -> tuple[Optional[str],
     turn = live_turns.lookup(turn_id, max_age_s=live_turns.LONGEST_TURN_S)
     if turn is None:
         return None, "this turn was stopped" if live_turns.is_stopped(turn_id) else "this turn is not running on this Hub now"
+    if turn.at_the_car:
+        return None, "this turn came from the car. A pursuit is read and chosen in Juniper's Hub chat or in one of Orion's own runs"
     mark = turn_origin(turn)
     return (mark, None) if mark else (None, "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)")
 

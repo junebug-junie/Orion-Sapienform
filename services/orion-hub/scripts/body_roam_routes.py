@@ -77,10 +77,22 @@ def _answer(status: str, reason: str, detail: str, **extra: Any) -> dict[str, An
     return out
 
 
+# The deeper turn behind a short reply is Juniper's chat, and it may stop the car. It can not set it moving.
+DEEPER_TURN_REFUSAL = ("this turn goes on behind a short reply Juniper already heard, and she may have moved on, so it can not "
+                       "set the car moving. She can ask again")
+
+# Speech from the car reaches Orion's full turn (Juniper, 2026-12-27). It brings no right to move the car with it.
+# It may stop a roam: a stop sets nothing moving. It is no emergency stop, because the turn takes minutes.
+CAR_TURN_REFUSAL = ("this turn came from the car, and what is said there can not start or steer the car. It can stop a roam. "
+                    "Juniper can ask for more in her Hub chat; to stop the car at once she has her remote and the panel's STOP")
+
+
 def turn_origin(turn: live_turns.LiveTurn) -> Optional[str]:
     """The origin mark for the verb: "juniper" for her chat turn, "orion" for Orion's own run, else None."""
-    if turn.browser_turn_outside_docker:
+    if turn.browser_turn_outside_docker or turn.deeper_turn:
         return CHAT_ORIGIN
+    if turn.at_the_car:    # her words there, or a clock line: Orion's own
+        return CHAT_ORIGIN if turn.origin == CHAT_ORIGIN else OWN_RUN_ORIGIN
     if turn.origin == OWN_RUN_ORIGIN:
         return OWN_RUN_ORIGIN
     return None
@@ -123,11 +135,15 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
                            "stopped")
         return _refuse(req, "origin_not_allowed", f"turn {req.turn_id} is not a chat turn running on this Hub now",
                        "not_live")
+    if turn.at_the_car and req.op != "stop":
+        return _refuse(req, "origin_not_allowed", CAR_TURN_REFUSAL, "said_at_the_car")
     origin = turn_origin(turn)
     if origin is None:
         return _refuse(req, "origin_not_allowed",
                        "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)",
                        "not_orions_turn")
+    if turn.deeper_turn and req.op != "stop":
+        return _refuse(req, "origin_not_allowed", DEEPER_TURN_REFUSAL, "deeper_turn")
     if not _verb_in_this_build():
         return _refuse(req, "verb_not_deployed", f"{ROAM_VERB} is not in this build; nothing was sent to the car",
                        "verb_not_deployed")

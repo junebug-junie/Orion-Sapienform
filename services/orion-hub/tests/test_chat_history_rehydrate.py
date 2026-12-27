@@ -88,7 +88,9 @@ def test_row_created_at_becomes_ts_on_both_halves() -> None:
         {"role": "user", "content": "untimed"},
     ]
     sql = inspect.getsource(fetch_recent_rows)
-    assert "SELECT prompt, response, created_at FROM chat_history_log" in sql
+    assert "SELECT prompt, response, created_at, correlation_id FROM chat_history_log" in sql
+    # Which turn a line is of, for a connection that still holds the same line (merge_live_lines).
+    assert [m["turn_id"] for m in rows_to_history_messages([{**rows[0], "correlation_id": "c1"}], max_turns=10)] == ["c1", "c1"]
 
 
 def test_half_rows_contribute_one_message_each() -> None:
@@ -354,7 +356,8 @@ def test_unified_turn_call_sites_keep_message_times() -> None:
 
     scripts_dir = Path(rehydrate_mod.__file__).resolve().parent
     ws = (scripts_dir / "websocket_handler.py").read_text()
-    unified = ws[ws.index("run_unified_turn(") : ws.index("with_biometrics=_with_biometrics", ws.index("run_unified_turn("))]
+    lane = ws[ws.index("async def _run_lane(") :]
+    unified = lane[: lane.index("with_biometrics=_with_biometrics", lane.index("run_unified_turn("))]
     assert "keep_timestamps=True" in unified
     assert re.search(r'"role": "user",\s*"content": transcript,\s*"ts": datetime\.now\(timezone\.utc\)', ws)
 
@@ -805,7 +808,8 @@ def test_blend_wired_on_both_paths_after_restore() -> None:
 
     ws = (scripts_dir / "websocket_handler.py").read_text()
     assert "turn_history = await blend_history_with_other_chats(" in ws
-    unified = ws[ws.index("run_unified_turn(") : ws.index("with_biometrics=_with_biometrics", ws.index("run_unified_turn("))]
+    lane = ws[ws.index("async def _run_lane(") :]
+    unified = lane[: lane.index("with_biometrics=_with_biometrics", lane.index("run_unified_turn("))]
     assert "history=turn_history" in unified, "the unified lane must read the blended copy"
 
     api = (scripts_dir / "api_routes.py").read_text()

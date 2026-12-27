@@ -163,6 +163,7 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
             assert c.exec_driver_sql(D.MARKS_SQL).all() == []
             [v4] = c.exec_driver_sql(R.ROWS_SQL, {"since": NOW - timedelta(days=1), "version": "memory_use.v4"}).mappings()
             assert (v4["used"], v4["named"]) == ([], 1)
+            assert c.exec_driver_sql(R.VOIDED_SQL).scalars().all() == [WORLD.CANAL]
         assert void(3, "restore") is True and one(current) == (WORLD.CANAL,)
         assert one("SELECT count(*) FROM memory_mark") == (3,)  # nothing was deleted
     finally:

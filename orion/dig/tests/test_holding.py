@@ -189,3 +189,14 @@ def test_marks_shows_the_memory_and_the_replys_words_and_finds_by_word():
     line = H.cmd_marks(["kiln"], Store())[0][2]
     assert "The kiln cooled overnight." in line and 'It said: "the kiln cooled"' in line and "reply 1 " in line
     assert H.cmd_marks(["bakery"], Store())[0][0].startswith("marks: 0")
+
+
+def test_a_flag_after_the_reason_is_a_flag_and_never_voids_another_mark():
+    for args in (["--undo", "used", "--reply", "1", "--because", "I did."], ["used", "--because", "I did.", "--reply", "1", "--undo"]):
+        assert H.parse_unmark(args) == ("restore", USED, "chat_history_log:1", "I did.")
+    s = Store()
+    s.marks.append({**s.marks[0], "output_ref": "chat_history_log:2"})
+    s.unmark("used", "--because", "No.", "--reply", "1")
+    s.unmark("used", "--because", "I did use it.", "--undo")
+    assert [(v["output_ref"], v["action"], v["because"]) for v in s.voids] == [
+        ("chat_history_log:1", "void", "No."), ("chat_history_log:1", "restore", "I did use it.")]

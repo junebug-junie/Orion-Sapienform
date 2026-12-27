@@ -43,6 +43,15 @@ def test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing():
     assert never_read(turns, [row(1, [A], [])], NOW) == {"replies_offered_a_memory": 3, "never_read": 2, "never_read_and_now_too_old": 1}
 
 
+def test_an_order_a_voided_mark_had_lifted_is_not_compared():
+    def why(near):
+        return {"today": [B, A], "with_marks": [A, B], "rows": [{"id": A, "age": 0.1, "near": near}, {"id": B, "age": 0.5, "near": 0.5}, {"id": C}]}
+    rows = [row(1, [A, B], [B], why=why(0.9)), row(2, [A, B], [B], why=why(0.1))]
+    assert order_change(rows)["lower_with_marks"] == 2
+    got = order_change(rows, {A})
+    assert (got["used_and_ranked"], got["lower_with_marks"], got["recalls_left_out_voided_mark"]) == (1, 1, 1)
+
+
 def test_a_voided_mark_is_in_no_figure_and_is_counted_apart():
     got = report([row(1, [A, B], [A], voided=1)], {}, since=SINCE, now=NOW)
     assert (got["used"], got["voided"]) == (1, 1)

@@ -266,21 +266,22 @@ def cmd_marks(args: Sequence[str], runner: Any) -> tuple[list[str], str]:
 
 
 def parse_unmark(args: Sequence[str]) -> tuple[str, str, Optional[str], str]:
-    """(action, memory ref, output ref or None, because)."""
+    """(action, memory ref, output ref or None, because). The flags may stand anywhere, after the reason too: read as part of
+    the reason, a late --undo would void another reply's mark."""
     args = list(args)
+    action = "restore" if "--undo" in args else "void"
+    args = [x for x in args if x != "--undo"]
+    reply: Optional[str] = None
+    if "--reply" in args:
+        i = args.index("--reply")
+        if len(args) < i + 2 or args[i + 1].startswith("--") or "--reply" in args[i + 1:]:
+            raise HoldError(UNMARK_USAGE)
+        reply = "chat_history_log:" + args[i + 1].removeprefix("chat_history_log:")
+        args = args[:i] + args[i + 2:]
     if "--because" not in args:
         raise HoldError(f"say why, in your words. {UNMARK_USAGE}")
     at = args.index("--because")
     because, head = " ".join(args[at + 1:]).strip(), args[:at]
-    action = "restore" if "--undo" in head else "void"
-    head = [x for x in head if x != "--undo"]
-    reply: Optional[str] = None
-    if "--reply" in head:
-        i = head.index("--reply")
-        if len(head) < i + 2:
-            raise HoldError(UNMARK_USAGE)
-        reply = "chat_history_log:" + head[i + 1].removeprefix("chat_history_log:")
-        head = head[:i] + head[i + 2:]
     if len(head) != 1 or not because:
         raise HoldError(UNMARK_USAGE)
     return action, _memory_ref(head[0]), reply, because

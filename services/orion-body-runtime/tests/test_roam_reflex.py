@@ -176,19 +176,120 @@ def test_stuck_escape_back_then_spin_then_cruise_and_three_escapes_end_the_roam(
     state, t, events, d = _stuck_then_escape(state, 0.0, top)
     assert 1.5 <= t <= 2.0 and (d.left, d.right) == (-110, -110), "back up first"
     assert [e[0] for e in events] == ["stuck", "escape"]
-    # Back for 0.6 s, then a spin, then cruising again.
-    state, d = reflex(state, Seen(now=t + 0.5, free=OPEN, shift_px=0.0, last_left=-110, last_right=-110), top)
-    assert (d.left, d.right, d.phase) == (-110, -110, "escaping")
+    # Back for 1.0 s, then a spin of 0.7 s, then cruising again.
     state, d = reflex(state, Seen(now=t + 0.75, free=OPEN, shift_px=0.0, last_left=-110, last_right=-110), top)
+    assert (d.left, d.right, d.phase) == (-110, -110, "escaping")
+    state, d = reflex(state, Seen(now=t + 1.0, free=OPEN, shift_px=0.0, last_left=-110, last_right=-110), top)
     assert d.phase == "escaping" and d.left == -d.right != 0, "spin in place"
-    state, d = reflex(state, Seen(now=t + 1.25, free=OPEN, shift_px=3.0, last_left=110, last_right=-110), top)
+    state, d = reflex(state, Seen(now=t + 1.75, free=OPEN, shift_px=3.0, last_left=110, last_right=-110), top)
     assert d.phase == "cruising" and d.end is None, "one escape does not end the roam"
-    # Two more inside the minute: after the third escape runs out, the roam ends "stuck".
+    # Two more inside the minute. The third gets its chance: the car may drive on after it.
     for n in (2, 3):
-        state, t, _ev, d = _stuck_then_escape(state, t + 1.25, top)
-        state, d = reflex(state, Seen(now=t + 1.25, free=OPEN, shift_px=0.0, last_left=110, last_right=-110), top)
-        assert (d.end == "stuck") is (n == 3), n
-    assert (d.left, d.right) == (0, 0)
+        state, t, _ev, d = _stuck_then_escape(state, t + 1.75, top)
+        state, d = reflex(state, Seen(now=t + 3.25, free=OPEN, shift_px=3.0, last_left=110, last_right=-110), top)
+        assert d.end is None and d.phase == "cruising", n
+        t += 1.5
+    # Still stuck after it: a fourth is not tried, the roam ends.
+    while d.end is None:
+        t += 0.25
+        state, d = reflex(state, Seen(now=t + 1.75, free=OPEN, shift_px=0.0, last_left=110, last_right=110), top)
+    assert d.end == "stuck" and (d.left, d.right) == (0, 0) and len(state.escape_times) == 3
+    assert [w for w, _ in d.events] == ["stuck"], "stuck a fourth time, and no fourth escape"
+
+
+def test_each_escape_goes_further_and_the_second_is_faster_and_the_other_way():
+    paces = paces_from({}, 200, stored={"slow": 200, "cruise": 200})
+    state, t = Reflex(phase="cruising", hold_why=None), 0.0
+    seen_runs = []
+    for _ in range(3):
+        # Still on a middling floor (no learning there) until the escape starts.
+        while True:
+            t += 0.25
+            state, d = reflex(state, Seen(now=t, free=(0.5,) * 9, shift_px=0.0, last_left=110, last_right=110), paces)
+            if d.phase == "escaping":
+                break
+        back = spin = 0
+        speed, way = abs(d.left), None
+        while d.phase == "escaping":
+            if d.left == d.right:
+                back += 1
+            else:
+                spin, way = spin + 1, "right" if d.left > 0 else "left"
+            t += 0.05
+            state, d = reflex(state, Seen(now=t, free=(0.5,) * 9, shift_px=3.0, last_left=d.left, last_right=d.right), paces)
+        seen_runs.append((round(back * 0.05, 1), round(spin * 0.05, 1), speed, way))
+    for (back_s, spin_s, _v, _w), (want_back, want_spin) in zip(seen_runs, [(1.0, 0.7), (1.4, 1.0), (1.8, 1.3)]):
+        assert abs(back_s - want_back) < 0.11 and abs(spin_s - want_spin) < 0.11, seen_runs   # 0.05 s steps
+    assert [v for _b, _s, v, _w in seen_runs] == [110, 150, 150], "slow first, then the cruise speed"
+    assert [w for *_x, w in seen_runs] == ["right", "left", "right"], "the last side did not work: try the other"
+
+
+def test_a_later_escape_goes_to_the_freer_side_again():
+    top = paces_from({}, 110)
+    state = Reflex(phase="cruising", hold_why=None, last_dir=1, escape_times=(0.0,))
+    state, t, events, _d = _stuck_then_escape(state, 25.0, top)
+    assert ("escape", "right") in events, "25 s later: a new place, so the freer side counts (equal: right)"
+
+
+# ------------------------------------------------------------------ a thing at the nose
+def _nose(state, now, **kw):
+    return reflex(state, Seen(now=now, free=None, floor_hidden=True, shift_px=kw.pop("shift_px", 0.0), **kw), P)
+
+
+def test_a_fresh_frame_with_no_floor_right_after_driving_backs_the_car_out():
+    left_open = (1.0, 1.0, 1.0, 0.8, 0.8, 0.8, 0.3, 0.3, 0.3)
+    state, kw = cruising()
+    state, d = step(state, now=1.0, free=left_open, **kw)
+    state, d = _nose(state, 1.25, **kw)
+    assert (d.left, d.right, d.phase) == (0, 0, "holding") and d.events == (("blind", None),), "hold first"
+    state, d = _nose(state, 1.5)
+    assert d.phase == "holding" and d.events == ()
+    state, d = _nose(state, 1.75)
+    assert d.phase == "escaping" and (d.left, d.right) == (-110, -110)
+    assert d.events == (("nose", 0.5), ("escape", "left")), "the side that was freer in the last frame with floor"
+    # It runs to its end while the camera still sees no floor.
+    state, d = _nose(state, 2.75, last_left=-110, last_right=-110)
+    assert (d.left, d.right) == (-110, 110)
+    # Floor again: drive on.
+    state, d = step(state, now=3.5, last_left=-110, last_right=110)
+    assert d.phase == "cruising" and d.left > 0 and d.right > 0 and state.nose_since is None
+
+
+def test_a_stale_frame_still_holds_also_in_an_escape():
+    state, kw = cruising()
+    state, d = step(state, now=1.0, **kw)
+    for i in range(12):
+        state, d = step(state, now=1.25 + 0.25 * i, free=None)
+        assert (d.left, d.right, d.phase) == (0, 0, "holding"), i
+    state = Reflex(phase="escaping", hold_why=None, escape_started=5.0, escape_dir=1, escape_times=(5.0,))
+    state, d = step(state, now=5.25, free=None, last_left=-110, last_right=-110)
+    assert (d.left, d.right, d.phase) == (0, 0, "holding")
+
+
+def test_no_floor_without_driving_before_it_is_only_a_dark_view():
+    state = Reflex()
+    for i in range(20):
+        state, d = _nose(state, 0.25 * i)
+        assert (d.left, d.right, d.phase) == (0, 0, "holding"), "a car that stood still has nothing at its nose to leave"
+
+
+def test_a_hold_from_the_planner_wins_over_the_nose():
+    state, kw = cruising()
+    state, d = step(state, now=1.0, **kw)
+    for i in range(6):
+        state, d = _nose(state, 1.25 + 0.25 * i, pace="hold", **(kw if i == 0 else {}))
+        assert (d.left, d.right, d.phase) == (0, 0, "holding")
+
+
+def test_a_nose_that_stays_hidden_ends_stuck_after_three_tries():
+    state, kw = cruising()
+    state, d = step(state, now=0.0, **kw)
+    t = 0.0
+    while d.end is None:
+        t += 0.25
+        state, d = _nose(state, t, last_left=d.left, last_right=d.right)
+        assert t < 30.0
+    assert d.end == "stuck" and len(state.escape_times) == 3
 
 
 def test_escapes_more_than_a_minute_apart_do_not_end_the_roam():
@@ -196,7 +297,7 @@ def test_escapes_more_than_a_minute_apart_do_not_end_the_roam():
     state, t = Reflex(phase="cruising", hold_why=None), 0.0
     for _ in range(4):
         state, t, _ev, d = _stuck_then_escape(state, t, top)
-        state, d = reflex(state, Seen(now=t + 1.25, free=OPEN, shift_px=3.0, last_left=110, last_right=-110), top)
+        state, d = reflex(state, Seen(now=t + 2.5, free=OPEN, shift_px=3.0, last_left=110, last_right=-110), top)
         assert d.end is None and d.phase == "cruising"
         t += 40.0     # at most two escapes ever fall inside one minute
 
@@ -211,7 +312,7 @@ def test_the_escape_spins_toward_the_freer_side():
         if d.phase == "escaping":
             break
     assert ("escape", "left") in d.events
-    _, spin = reflex(state, Seen(now=t + 0.75, free=free, shift_px=0.0, last_left=-110, last_right=-110), top)
+    _, spin = reflex(state, Seen(now=t + 1.25, free=free, shift_px=0.0, last_left=-110, last_right=-110), top)
     assert (spin.left, spin.right) == (-110, 110)
 
 

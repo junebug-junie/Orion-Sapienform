@@ -54,7 +54,7 @@ MESSAGE_ONLY_FIELDS = frozenset({"kind", "schema_version", "body_id"})
 _SEGMENT_COLUMNS = (
     "segment_id", "roam_id", "lease_id", "seq_no", "started_by", "intent", "why", "correlation_id", "started_at",
     "ended_at", "uno_session", "speed_ceiling", "trace", "events", "driven_share", "shift_px_total", "stuck_count",
-    "escapes", "decision_ids", "look_before", "look_after", "roam_ended_reason",
+    "escapes", "decision_ids", "look_before", "look_after", "roam_ended_reason", "sense_trace",
 )
 _DECISION_COLUMNS = (
     "decision_id", "roam_id", "correlation_id", "decided_at", "intent", "look_sha256", "look_taken_at", "caption",

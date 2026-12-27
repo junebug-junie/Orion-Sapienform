@@ -116,6 +116,15 @@ class RoamView:
     def active(self) -> bool:
         return bool(self.status.roam_id) and self.status.phase in ACTIVE_PHASES
 
+    def take_status(self, status: PhysicalBodyRoamStatusV1, mono: float) -> None:
+        """The roam's newest status. When the car had to escape since the last one, the choice in force is
+        marked, so Kev is told which way did not work."""
+        if status.escapes > self.status.escapes and self.recent_choices:
+            last = self.recent_choices[-1]
+            if not last.endswith(kev_mod.GOT_STUCK):
+                self.recent_choices[-1] = last + kev_mod.GOT_STUCK
+        self.status, self.received_mono = status, mono
+
     def age_s(self, mono: float) -> float:
         return mono - self.received_mono
 

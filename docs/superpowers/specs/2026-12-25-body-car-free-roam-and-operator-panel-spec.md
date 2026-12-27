@@ -85,7 +85,8 @@ The runtime adds a roam driver beside the single-command path:
 
 - It sends a motor line 4 times a second with a 600 ms life. A crash, a hang or a lost serial line stops the car within 0.6 s.
 - Speeds: pace words map to speeds in the Pi table (slow, cruise, fast), scaled down as the free floor ahead shrinks, never above the window ceiling. The turn comes from where the free floor is widest, leaned by the steer in force.
-- Stuck: motors on and camera shift near zero for 1.5 s. Then escape: back up, turn toward the freer side. Three escapes in 60 s ends the roam (`stuck`).
+- Stuck: motors on and camera shift near zero for 1.5 s. Then escape: back up, turn toward the freer side. Three escapes in 60 s are tried; a fourth ends the roam (`stuck`). Each goes further than the last, and one soon after another turns the other way (changed 2026-12-27, numbers in the runtime README).
+- Nose: a fresh frame that shows no floor, right after driving, means a thing at the bumper hides it. Hold 0.5 s, then escape. A stale frame always holds.
 - Learning on the Pi: when a pace speed gives no camera shift on open floor, the Pi raises that pace's floor speed a step and keeps the number in its store. This is how the car finds the speed that moves it.
 - One `PhysicalBodyRoamSegmentV1` per stretch of at most 30 s.
 
@@ -106,7 +107,7 @@ If a stage fails, the decision is stored with `chosen_by=reflex_only` and the re
 
 Tables (orion-sql-writer; columns mirror the shapes):
 
-- `embodied_roam_segment` (`segment_id` primary key, `roam_id`, `lease_id`, `seq_no`, `started_by`, `intent`, `why`, `correlation_id`, `started_at`, `ended_at`, `uno_session`, `speed_ceiling`, `trace` jsonb, `events` jsonb, `driven_share`, `shift_px_total`, `stuck_count`, `escapes`, `decision_ids` jsonb, `look_before`, `look_after`, `roam_ended_reason`, `node`, `received_at`, `stored_at`)
+- `embodied_roam_segment` (`segment_id` primary key, `roam_id`, `lease_id`, `seq_no`, `started_by`, `intent`, `why`, `correlation_id`, `started_at`, `ended_at`, `uno_session`, `speed_ceiling`, `trace` jsonb, `events` jsonb, `driven_share`, `shift_px_total`, `stuck_count`, `escapes`, `decision_ids` jsonb, `look_before`, `look_after`, `roam_ended_reason`, `node`, `received_at`, `stored_at`, `sense_trace` jsonb: the car's own sensors, added 2026-12-27)
 - `body_roam_decision` (`decision_id` primary key, `roam_id`, `correlation_id`, `decided_at`, `intent`, `look_sha256`, `look_taken_at`, `caption`, `place_id`, `place_is_new`, `options` jsonb, `chosen_by`, `chosen`, `probabilities` jsonb, `kev_latency_ms`, `bias`, `pace`, `outcome`, `timings_ms` jsonb, `stored_at`)
 - `body_place` (`place_id` primary key, `first_seen_at`, `last_seen_at`, `visits`, `caption`, `sample_look_sha256`, `embedding` jsonb, `embedding_model`)
 - `body_roam_motion_model`, the fitted speed table (`model_id` primary key, `fitted_at`, `segments`, `samples`, `bins` jsonb, `fitted_by`). orion-body-roam writes it, one row per fit.
@@ -152,7 +153,7 @@ No E_STOP button is fitted. What stops the car:
 4. No fresh camera frame for 0.5 s: the car holds. For 5 s: the roam ends (`camera_blind`).
 5. The bus is unreachable for 10 s: the roam ends (`bus_lost`), because STOP could not arrive.
 6. Free floor ahead below the stop line: no forward motion.
-7. Stuck three times in a minute: the roam ends.
+7. Stuck a fourth time in a minute, after three escapes: the roam ends.
 8. The window and the roam each have a clock.
 
 What does not stop it: a drop the camera reads as floor, glass, a dark room. Close the door or block the stairs.
@@ -176,7 +177,7 @@ What does not stop it: a drop the camera reads as floor, glass, a dark room. Clo
 1. Window closed: a roam start is refused with a reason, and no motor line is sent.
 2. Window open, roam started from the panel: the status stream shows `cruising`, the motors are told speeds above 100, and Juniper, watching the car, labels it moved. The camera shift is stored beside her label. It is not proof by itself: it is not calibrated.
 3. An object placed ahead: the free floor ahead drops, the car slows and turns away. It does not touch the object at cruise pace. (Attended, once.)
-4. Car held off the ground or against a wall: `escaping` shows within 2 s, and after three escapes the roam ends `stuck`.
+4. Car held off the ground or against a wall: `escaping` shows within 2 s, and when three escapes did not free it the roam ends `stuck`.
 5. Remote stick moved: the roam ends `rc_takeover` within one telemetry line.
 6. STOP pressed: motors at zero within 1 s, roam ended `stopped_by_juniper`.
 7. Planner: decisions stored with a caption, options and a Kev choice; a steer shows on the status within 1 s of the decision.

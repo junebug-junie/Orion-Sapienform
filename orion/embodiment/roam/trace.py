@@ -69,7 +69,8 @@ def _rows(trace: Any) -> list[list[int]]:
 
 def stuck_times_ms(trace: Any, events: Any) -> list[int]:
     """Times the car was found stuck: each "stuck" event, and each row where the
-    phase turns to escaping (the Pi escapes only after it found itself stuck)."""
+    phase turns to escaping (the Pi escapes only after it found itself stuck, or something hid the
+    floor right at its nose)."""
     times: list[int] = []
     for ev in events or []:
         if isinstance(ev, Sequence) and not isinstance(ev, (str, bytes)) and len(ev) == 3 and ev[1] == "stuck":

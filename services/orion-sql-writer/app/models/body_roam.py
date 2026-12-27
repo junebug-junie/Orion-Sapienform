@@ -39,6 +39,8 @@ class EmbodiedRoamSegmentSQL(Base):
     node = Column(String)
     received_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
     stored_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    # Added by manual_migration_body_roam_sense_trace_v1.sql.
+    sense_trace = Column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
 
 
 class BodyRoamDecisionSQL(Base):

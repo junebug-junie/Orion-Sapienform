@@ -111,7 +111,9 @@ Orion drives the car by themselves, from the camera, while a **roam window** is 
 **A roam.** A `start` on `orion:physical_body:roam:request` names the window's `lease_id`, an intent and a reason. The loop then runs about four times a second:
 
 1. Read Retina's `/nav` answer (polled on its own thread while a window is open): nine free-floor numbers and the view shift.
-2. `reflex(state, seen, paces)` decides the two motor speeds. It is a pure function. Open floor: drive at the pace speed. Less floor ahead: slower, and turn toward the freest side (a turn only slows the inner wheel). Floor ahead under 0.25: no forward motion, turn in place until it is over 0.40. No frame newer than 0.5 s, or `floor_seen` false: stop and hold. Motors on and the view still for 1.5 s: stuck, so back up 0.6 s and spin 0.6 s.
+2. `reflex(state, seen, paces)` decides the two motor speeds. It is a pure function. Open floor: drive at the pace speed. Less floor ahead: slower, and turn toward the freest side (a turn only slows the inner wheel). Floor ahead under 0.25: no forward motion, turn in place until it is over 0.40. No frame newer than 0.5 s: stop and hold, always. A fresh frame that shows no floor (`floor_seen` false): stop and hold, and after 0.5 s of it, if the motors were on in the last 3 s, escape: something is at the nose and hides the floor. Motors on and the view still for 1.5 s: stuck, so escape.
+
+   **An escape** backs up 1.0 s and spins 0.7 s toward the freer side. Each earlier escape in the last 60 s adds 0.4 s and 0.3 s. From the second one on it uses the cruise speed. Within 20 s of the last one it spins the other way. These numbers are guesses from the first roams (2026-12-27), not measured on the car.
 3. Send one `m` line with a 600 ms TTL and a new `seq`. The next line replaces it in the firmware with no stop between. If the loop hangs, the TTL stops the car.
 
 A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`hold`, `slow`, `cruise`, `fast`) and how long it holds. The newest steer wins; an expired one is dropped. One asked for more than 3 s before it arrives is refused (`request_stale`) and leaves the steer in force alone, so the Pi and athena clocks must agree to within that. A steer never carries a speed, and the reflex still stops for a wall.
@@ -126,12 +128,14 @@ A `steer` (from the planner) only leans the reflex: `bias` -1..1, a pace word (`
 | `stopped_by_juniper` / `stopped_by_orion` | a stop from the panel or the Pi / from Orion |
 | `window_closed` / `window_expired` | the window was closed / ran out |
 | `time_up` | the roam's own `max_seconds` (default 600) |
-| `stuck` | three escapes inside 60 s. Turning in place for 4 s with no rise in the free floor ahead counts as one |
-| `camera_blind` | no usable frame for 5 s, or motors on with no measured view shift for 3 s (the stuck rule cannot see then) |
+| `stuck` | three escapes were tried inside 60 s and a fourth would start. Turning in place for 4 s with no rise in the free floor ahead counts as one |
+| `camera_blind` | no usable frame for 5 s, or motors on with no measured view shift for 3 s (the stuck rule cannot see then). Neither clock runs during an escape |
 | `bus_lost` | nothing reached the bus for 10 s, or a request listener was off the bus for 3 s (a STOP could not arrive). A listener that hears nothing from Redis for 6 s, not even an answer to its ping every 2 s, counts as off |
 | `link_lost` / `uno_session_changed` / `estop` | the serial link, a Uno reset, the e-stop |
 | `fault` | a Uno fault bit, a refused or unanswered motor line, a loop error |
 | `runtime_restart` | the daemon is stopping, or it died in the middle of the roam and the next start closed it (below) |
+
+**The car's own sensors** (firmware v2.2). Every reading during a roam is stored with its segment as `sense_trace`: `[t_ms, dist_cm, line_left, line_middle, line_right, acc_x_mg, acc_y_mg, acc_z_mg, turn_z_dps, volt_raw]`, about 15 rows a second. `null` means not read, `dist_cm` -1 means nothing within 2 m. `app.cli status` shows the newest reading under `senses`. No driving rule reads them yet: that waits for real numbers from the car. sql-writer and orion-body-roam must know the field before this runtime sends it, or every segment is rejected and lost.
 
 **Her hand holds.** No E_STOP is fitted, so the remote and STOP are the stops Juniper has. After a roam ends `rc_takeover` or `stopped_by_juniper` (and after any STOP from the panel), a roam start by Orion is refused `held_after_<reason>`. A roam start of hers, or a new window, clears it. Orion's single moves in the window are held the same way (`admission:held_after_<reason>`); a jog of hers clears it too. A stop also cancels a start, jog or open_window that was still waiting for the loop when it arrived (`stop_arrived_first`). A stop or close_window the Pi cannot read as a valid request (a field from a newer Hub) still stops the car. Her roam stop ends the running roam whichever roam id it names.
 
@@ -172,7 +176,7 @@ python -m app.cli roam forget      # clear the learned pace floors (--pace slow:
 
 `firmware/orion-body-uno/orion_body_uno_v2/` (protocol v2). The daemon refuses motion on v1.x.
 
-The build decides the speed cap. v2.0 clamps at 120, v2.1 at 255. The daemon reads the build from the Uno's hello reply (`fw=`) and never sends a v2.0 Uno a speed above 120: the request is refused (`gate:range`, `admission:above_speed_ceiling`, or `ceiling_above_firmware_cap` on a window). So the new runtime is safe on the old firmware, only slow. Flash v2.1 to get the roam speeds: `firmware/orion-body-uno/README.md`. `status` and `roam-status` print `speed_cap`.
+The build decides the speed cap. v2.0 clamps at 120, v2.1 and v2.2 at 255. v2.2 also prints the sensor line. The daemon reads the build from the Uno's hello reply (`fw=`) and never sends a v2.0 Uno a speed above 120: the request is refused (`gate:range`, `admission:above_speed_ceiling`, or `ceiling_above_firmware_cap` on a window). So the new runtime is safe on the old firmware, only slow. Flash v2.1 to get the roam speeds: `firmware/orion-body-uno/README.md`. `status` and `roam-status` print `speed_cap`.
 
 ## Attended nudge (operator present, wheels clear)
 

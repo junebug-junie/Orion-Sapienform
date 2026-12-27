@@ -217,6 +217,25 @@ def test_the_second_look_at_the_same_view_is_a_known_place_and_kev_sees_the_last
     assert rig.places.places()[0].visits == 2
 
 
+def test_a_choice_the_car_had_to_escape_from_is_marked_for_kev():
+    """On 2026-12-27 Kev chose "right" four times into the same box: nothing told it the car got stuck."""
+    async def go():
+        rig = await started(Rig())
+        rig.world.kev_choice = "right"
+        await rig.svc.on_envelope(env(status(escapes=1)))     # before any choice: nothing to mark
+        await rig.svc.tick()
+        await rig.svc.on_envelope(env(status(escapes=1)))     # no new escape
+        await rig.svc.tick()
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=2)))
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=3)))   # marked once, not twice
+        await rig.svc.tick()
+        return rig
+
+    bodies = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]]
+    assert [b["state"]["recent_choices"] for b in bodies] == [[], ["right"], ["right", "right (got stuck)"]]
+    assert "got stuck" in bodies[0]["questions"][kev_mod.QUESTION_ID]["instructions"]
+
+
 def test_kev_names_the_detector_word_the_intent_means():
     async def go():
         rig = Rig()

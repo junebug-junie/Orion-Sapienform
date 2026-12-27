@@ -44,6 +44,9 @@ ROAM_WINDOW_MAX_MIN = 240
 ROAM_MAX_SECONDS = 3600
 ROAM_FREE_SECTORS = 9
 ROAM_TRACE_MAX_SAMPLES = 240
+# The Uno prints its sensors about 15 times a second, so a 30 s segment has about 450 readings.
+ROAM_SENSE_TRACE_MAX_ROWS = 900
+ROAM_SENSE_TRACE_WIDTH = 10
 ROAM_STEER_MAX_TTL_S = 20.0
 
 OperatorOp = Literal[
@@ -343,6 +346,11 @@ class PhysicalBodyRoamSegmentV1(BaseModel):
     uno_session: Optional[str] = None
     speed_ceiling: int = Field(ge=1, le=ROAM_SPEED_HARD_MAX)
     trace: list[list[int]] = Field(max_length=ROAM_TRACE_MAX_SAMPLES)
+    # What the car's own sensors read (firmware v2.2 and newer), every reading, about 15 a second:
+    # [t_ms, dist_cm, line_left, line_middle, line_right, acc_x_mg, acc_y_mg, acc_z_mg, turn_z_dps, volt_raw].
+    # null: not read. dist_cm -1: nothing within 2 m. The line values are raw 0..1023. volt_raw is the battery
+    # divider's raw reading, not volts. Empty: the firmware is older than v2.2, or nothing arrived.
+    sense_trace: list[list[Optional[int]]] = Field(default_factory=list, max_length=ROAM_SENSE_TRACE_MAX_ROWS)
     # [t_ms, event word, detail] in order.
     events: list[list[Any]] = Field(default_factory=list, max_length=200)
     # Time-weighted share of the segment with the motors on, 0..1.
@@ -363,6 +371,13 @@ class PhysicalBodyRoamSegmentV1(BaseModel):
     def _trace_rows(cls, v: list[list[int]]) -> list[list[int]]:
         if any(len(row) != 6 for row in v):
             raise ValueError("trace rows are [t_ms, left, right, free_ahead_pct, shift_px_x10, phase_code]")
+        return v
+
+    @field_validator("sense_trace")
+    @classmethod
+    def _sense_rows(cls, v: list[list[Optional[int]]]) -> list[list[Optional[int]]]:
+        if any(len(row) != ROAM_SENSE_TRACE_WIDTH or row[0] is None for row in v):
+            raise ValueError("sense_trace rows are [t_ms, dist_cm, 3 line, 3 acc, turn_z, volt]")
         return v
 
     @field_validator("events")

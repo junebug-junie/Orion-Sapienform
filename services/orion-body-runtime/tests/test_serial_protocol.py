@@ -3,6 +3,7 @@ from app.serial_protocol import (
     HelloReply,
     MotorAck,
     MotorNak,
+    Senses,
     Telemetry,
     format_motor_v2,
     format_stop,
@@ -27,6 +28,16 @@ def test_parse_v2_lines():
     assert parse_line("ack m 3 abc 40 40 200") == MotorAck(left=40, right=40, ttl_ms=200, seq=3, cmd_id="abc")
     assert parse_line("nak m 3 abc replay") == MotorNak(seq=3, cmd_id="abc", reason="replay")
     assert parse_line("ok stop") == "ok_stop"
+
+
+def test_parse_the_sensor_line():
+    assert parse_line("s dist=42 line=610,598,-1 acc=12,-30,1004 gyr=1,-2,35 volt=700 up=99") == Senses(
+        dist_cm=42, line=(610, 598, None), acc_mg=(12, -30, 1004), gyr_dps=(1, -2, 35), volt_raw=700, up_ms=99)
+    far = parse_line("s dist=far line=0,0,0 acc=nf gyr=nf volt=0 up=1")
+    assert (far.dist_cm, far.acc_mg, far.gyr_dps) == (-1, None, None), "far is -1, never 0"
+    assert parse_line("s dist=nf line=0,0,0 acc=nf gyr=nf volt=0 up=1").dist_cm is None
+    # Two lines run together on the wire is not a reading.
+    assert parse_line("s dist=4 line=0,0,0 acc=nf gyr=nf volt=0 up=1t mode=pi") is None
 
 
 def test_format_motor_v2_ok_and_rejects():

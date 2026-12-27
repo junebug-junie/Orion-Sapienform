@@ -2000,7 +2000,9 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/body_roam.py
     - name: public.body_roam_decision
-      privileges: [INSERT]
+      # SELECT: the upsert is ON CONFLICT (decision_id) DO NOTHING; ON CONFLICT needs SELECT on the
+      # conflict target. INSERT-only made every decision write die on permission denied (2026-12-26).
+      privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/body_roam.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]

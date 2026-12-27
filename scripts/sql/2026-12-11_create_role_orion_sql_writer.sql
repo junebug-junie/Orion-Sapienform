@@ -77,7 +77,11 @@ GRANT SELECT, INSERT, UPDATE ON public.act_downstream_use TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.action_outcomes TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.aitown_chat_history_log TO orion_sql_writer;
 GRANT SELECT, INSERT ON public.attention_loop_outcome TO orion_sql_writer;
-GRANT INSERT ON public.body_roam_decision TO orion_sql_writer;
+-- SELECT is not optional here: the writer upserts with ON CONFLICT (decision_id) DO NOTHING, and every
+-- ON CONFLICT form needs SELECT on the conflict-target columns. INSERT alone = "permission denied for
+-- table body_roam_decision" on every decision, silently. Found 2026-12-26: roam-886e5ffd764b4a8d stored
+-- places and segments but zero decisions; 24 refused writes in orion-athena-sql-writer logs.
+GRANT SELECT, INSERT ON public.body_roam_decision TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE ON public.bus_fallback_alert_state TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.bus_fallback_log TO orion_sql_writer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.bus_tract TO orion_sql_writer;

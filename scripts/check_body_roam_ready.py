@@ -27,7 +27,10 @@ from orion_sql_read import argv as sql_argv  # noqa: E402
 TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
 # role -> table -> privileges. A test keeps the service rows equal to config/integration/postgres_table_writers.yaml.
 NEEDS = {
-    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT",)},
+    # body_roam_decision needs SELECT too: the writer's upsert is ON CONFLICT (decision_id) DO NOTHING,
+    # and ON CONFLICT requires SELECT on the conflict target. The old ("INSERT",) row let this gate pass
+    # while every decision write died on permission denied (roam-886e5ffd764b4a8d, 2026-12-26).
+    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT", "SELECT")},
     "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
                         "body_roam_motion_model": ("INSERT",)},
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},

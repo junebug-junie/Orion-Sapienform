@@ -43,6 +43,8 @@ TURNS_A_DAY, TURNS_IN_A_ROW = 8, 4      # Juniper, 2026-12-25. Review after two 
 TICK_SEC = 15.0
 STARVED_AFTER = timedelta(hours=24)
 RUN_DEADLINE = timedelta(hours=28)      # past the starving, so a turn that began late keeps its whole time and its retries
+PASS_TIMEOUT_SEC = 120.0                # a pass that hangs is cut off, and the next one starts. What it left half done is mended then
+STALLED_AFTER = timedelta(minutes=5)    # no whole pass for this long: nothing starts, so nothing may say that it does
 END_GRACE = timedelta(minutes=2)        # Hub reports a turn's end next to its answer. After this nobody will
 OUTSIDE_WAITS = (WAIT_JUNIPER_CHAT, WAIT_NEXT_TOUCH)    # what arrived was not Orion's own making. A record: may be, so it does not count
 DAY_HELD = f"the limit of {TURNS_A_DAY} turns a day that start by themselves"
@@ -119,11 +121,24 @@ class PursuitTurns:
         self.counts: dict[str, int] = {}
         self.last_error: Optional[str] = None
         self.last_pass_at: Optional[datetime] = None
+        self._since, self._said_stalled = desk.now(), False
         self._tasks: set[asyncio.Task] = set()
-        desk.turns_start, desk.on_stopped = self.on, self.stopped
+        desk.turns_start, desk.on_stopped = self.starting, self.stopped
 
     def on(self) -> bool:
         return self.enabled and self.runs() is not None
+
+    def stalled(self) -> bool:
+        return self.on() and self.desk.now() - (self.last_pass_at or self._since) >= STALLED_AFTER
+
+    def starting(self) -> bool:
+        """Whether a due choice really starts a turn: switched on, and the loop still passes. Orion's list, Prime's frame and the card say this,
+        and a want is quiet for its waiting pursuit only while it holds (app/want_life.py)."""
+        stalled = self.stalled()
+        if stalled and not self._said_stalled:
+            logger.error("pursuit_turns_stalled last_pass_at=%s last_error=%s", self.last_pass_at, self.last_error)
+        self._said_stalled = stalled
+        return self.on() and not stalled
 
     # --- one pass ----------------------------------------------------------------------------------------------------
 
@@ -346,7 +361,7 @@ class PursuitTurns:
     async def run_forever(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             try:
-                await self.tick()
+                await asyncio.wait_for(self.tick(), PASS_TIMEOUT_SEC)
             except Exception as exc:  # noqa: BLE001 -- the next pass tries again; /health says what is wrong
                 if self.last_error != type(exc).__name__:
                     logger.warning("pursuit_turns_failed err=%s", type(exc).__name__)
@@ -357,7 +372,7 @@ class PursuitTurns:
                 pass
 
     def health(self) -> dict[str, Any]:
-        return {"on": self.on(), "counts": dict(self.counts), "last_error": self.last_error,
+        return {"on": self.on(), "stalled": self.stalled(), "counts": dict(self.counts), "last_error": self.last_error,
                 "last_pass_at": self.last_pass_at.isoformat() if self.last_pass_at else None}
 
     def _count(self, key: str) -> None:

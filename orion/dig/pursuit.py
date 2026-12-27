@@ -256,7 +256,7 @@ def list_lines(got: dict[str, Any], now: datetime) -> list[str]:
     live = [OrionPursuitV1.model_validate(p) for p in got["live"]]
     resting = [OrionPursuitV1.model_validate(p) for p in got["resting"]]
     out = [f"{len(live)} of {MAX_OPEN} open. " + ("Turns start by themselves when a choice is due." if got["turns_start_by_themselves"] else
-                                                  "Turns do not start by themselves yet: a later turn of yours can pick one up.")]
+                                                  "Turns do not start by themselves now: a later turn of yours can pick one up.")]
     for p in live:
         now_doing = "a turn is on it now" if p.active_turn_id else choice_words(p.next_kind, p.wake_at, p.wait_ref)
         if p.state == "waiting" and not p.active_turn_id:

@@ -122,7 +122,7 @@ def test_the_list_the_trail_and_a_stop(opened):
     page, api, name = opened
     tile, cards = page.locator('[data-hub-tile="pursuits"]'), page.locator("#pursuitsList > [data-pursuit-id]")
     expect(tile.locator("[data-hub-tile-count]")).to_have_text("1")
-    expect(page.locator("#pursuitsStatus")).to_have_text("1 going on, 1 paused, 1 starved. Turns do not start by themselves yet.")
+    expect(page.locator("#pursuitsStatus")).to_have_text("1 going on, 1 paused, 1 starved. Turns do not start by themselves now.")
     expect(cards).to_have_count(5)
     assert page.locator("#pursuitsCard").is_visible() and not page.locator("#wantsCard").is_visible()
     expect(page.locator(f'[data-pursuit-id="{PAUSED}"]')).to_contain_text("Paused for 3 days")

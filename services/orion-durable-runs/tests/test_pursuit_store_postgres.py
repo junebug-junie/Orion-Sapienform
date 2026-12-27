@@ -111,7 +111,7 @@ async def test_a_turn_that_ends_with_no_choice_leaves_it_paused_and_next_steps_c
 async def test_a_choice_is_kept_through_the_end_and_the_answer_says_turns_do_not_start_yet(w):
     pid = await w.open()
     a = await w.act("next", next="at", at=T + timedelta(hours=3))
-    assert a.status == "stored" and "do not start by themselves yet" in a.summary
+    assert a.status == "stored" and "do not start by themselves now" in a.summary
     assert (await w.act("next", next="at", at=T + timedelta(hours=3))).moment_id == a.moment_id   # cortex sent it twice
     await w.end()
     p = await w.state(pid)

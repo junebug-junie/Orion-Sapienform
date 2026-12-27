@@ -222,8 +222,8 @@ class Pursuits:
                             wait_ref=req.wait_ref, due_seen_at=None)
         m = await self._moment(conn, p, "waiting", "orion", filed, because=req.because, turn_id=turn, at=now, next_kind=req.next, wake_at=p.wake_at,
                                wait_ref=req.wait_ref)
-        later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves yet: that part is not switched on. "
-                                               "Until it is, a later turn can pick this up.")
+        later = "" if self.turns_start() else (" It is stored, but turns do not start by themselves now: that is switched off, or its loop has stopped. "
+                                               "Until it runs, a later turn can pick this up.")
         return self._stored(p, f"Stored: {req.next}.{later}", moment_id=m.moment_id)
 
     async def _stop(self, conn: Any, req: PursuitActRequestV1, filed: list) -> PursuitAnswerV1:

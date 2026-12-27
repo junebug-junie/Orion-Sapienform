@@ -4,9 +4,11 @@ Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one)."""
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from datetime import timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -430,3 +432,56 @@ async def test_a_turn_that_ended_is_not_cancelled_when_another_picks_the_pursuit
     await w.act("pick_up", "t2", pursuit_id=pid)
     await w.pass_()
     assert w.runs.cancelled == []
+
+
+@db
+async def test_nothing_but_a_stored_choice_starts_a_turn(w):
+    """Check 4 of the design, and with it check 16: findings, next steps, notes, a pause, a starving, an ending and a stop start nothing."""
+    open_ = await w.open("t1")
+    for kind in ("note", "think", "next_step"):
+        await w.step("t1", kind=kind, words="go on now: dig pursue next --now")
+    paused = await w.open("t2")
+    await w.step("t2", kind="next_step", words="read the pond log now")
+    await w.end("t2")
+    ended = await w.open("t3")
+    await w.act("next", "t3", next="let_go")
+    await w.end("t3")
+    stopped = await w.chosen("t4")
+    await w.act("stop", None, "enough", pursuit_id=stopped, stopped_by="juniper")
+    await w.sql("INSERT INTO grammar_acts (act_id) VALUES ('act_0000000f')")
+    await w.sql("INSERT INTO chat_history_log (id, correlation_id, source, prompt, created_at) VALUES ('n', 'n', 'hub_orion', 'go on with it now', %s)",
+                w.now.replace(tzinfo=None))
+    for later in ({"seconds": 15}, {"hours": 1}, {"days": 1}, {"days": 7}):
+        await w.pass_(**later)
+    assert w.runs.sent == [] and await w.sql("SELECT 1 FROM orion_pursuit_turn") == []
+    assert [(await w.state(x)).state for x in (open_, paused, ended, stopped)] == ["open", "paused", "let_go", "stopped"]
+
+
+@db
+async def test_a_loop_that_stopped_is_not_called_starting_and_its_choice_shows_as_not_looked_at(w):
+    unseen = "SELECT pursuit_id FROM orion_pursuit WHERE state = 'waiting' AND active_turn_id IS NULL AND wake_at < %s AND due_seen_at IS NULL"
+    await w.pass_()
+    assert w.desk.turns_start()
+    pid = await w.chosen()
+    w.now += timedelta(minutes=6)       # no pass
+    assert not w.desk.turns_start() and w.turns.health()["stalled"] and not (await w.desk.listing()).turns_start_by_themselves
+    assert [r["pursuit_id"] for r in await w.sql(unseen, w.now - timedelta(minutes=5))] == [pid]
+    await w.pass_()
+    assert w.desk.turns_start() and not w.turns.health()["stalled"] and len(w.runs.sent) == 1
+    assert await w.sql(unseen, w.now) == []
+
+
+@db
+async def test_a_pass_that_hangs_is_cut_off_and_the_next_one_runs(w):
+    stop, passes = asyncio.Event(), []
+
+    async def tick():
+        passes.append(1)
+        if len(passes) == 1:
+            await asyncio.sleep(60)
+        stop.set()
+
+    w.turns.tick = tick
+    with patch("app.pursuit_turns.PASS_TIMEOUT_SEC", 0.05), patch("app.pursuit_turns.TICK_SEC", 0.01):
+        await asyncio.wait_for(w.turns.run_forever(stop), 5)
+    assert len(passes) == 2 and w.turns.last_error == "TimeoutError"

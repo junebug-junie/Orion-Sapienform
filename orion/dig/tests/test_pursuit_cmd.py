@@ -197,7 +197,7 @@ def test_the_list_says_open_then_paused_and_starved_with_ages():
            "turns_start_by_themselves": False, "marked": []}
     _, lines, _ = run([], Hub(got))
     text = "\n".join(lines)
-    assert lines[0].startswith("1 of 5 open. Turns do not start by themselves yet") and "opened 3 h ago" in text and "next chat" in text
+    assert lines[0].startswith("1 of 5 open. Turns do not start by themselves now") and "opened 3 h ago" in text and "next chat" in text
     assert "0 paused, 1 starved." in text and f"{PID2}, starved for 3 days" in text
     assert f"  > words of {PID} # heading" in lines
 

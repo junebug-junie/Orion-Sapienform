@@ -63,7 +63,7 @@ def frame_lines(listed: PursuitListV1, now: datetime) -> Optional[list[str]]:
     if (more := len(listed.resting) - RESTING_SHOWN) > 0:
         out.append(f"- {more} older resting one{'' if more == 1 else 's'} not shown")
     if not listed.turns_start_by_themselves:
-        out.append("(No turn starts by itself now: that is switched off.)")
+        out.append("(No turn starts by itself now: that is switched off, or its loop has stopped.)")
     return out
 
 

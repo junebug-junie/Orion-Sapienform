@@ -80,7 +80,7 @@
     if (p.state === "waiting") return held + "Orion chose to " + choice(p.next_kind, p.wake_at, p.wait_ref) + ", because “" + fold(p.next_because) + "”." +
       (p.active_turn_id ? "" : " Waiting for " + since + (isDue(p, now) ? ", due since " + when(p.wake_at) : p.wake_at ? ", not due yet" : "") + ".") +
       (startsAlone || p.active_turn_id || p.next_kind !== "wait" ? "" : " Nothing checks yet whether that has come.") +
-      (startsAlone ? "" : " Turns do not start by themselves yet, so this waits until a later turn picks it up.");
+      (startsAlone ? "" : " Turns do not start by themselves now, so this waits until a later turn picks it up.");
     return held + "Orion has not said yet what is next.";
   }
 
@@ -97,7 +97,7 @@
     // While no turn starts by itself nothing can starve, so a zero would say something nobody checked.
     const starved = n("starved") || body.turns_start_by_themselves ? ", " + n("starved") + " starved." : ".";
     return live.length + " going on, " + n("paused") + " paused" + starved +
-      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves yet" + (n("starved") ? "." : ", so none can starve."));
+      (body.turns_start_by_themselves ? "" : " Turns do not start by themselves now" + (n("starved") ? "." : ", so none can starve."));
   }
 
   function quote(doc, label, text, cls) {

@@ -15,7 +15,7 @@ A link Orion drew by hand (a mark that names a want and a record) becomes a touc
 
 **One timer.** While a turn holds an open pursuit for a want (app/pursuit_store.py), the want makes no offer, not for its plan and not for a need
 that rose: Orion is on it now. Touches are still kept, and what came due meanwhile is offered after the turn. A pursuit that waits quiets its
-want too, because its own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false nothing starts, so then it does not.
+want too, because its own choice starts the next turn (app/pursuit_turns.py). With ORION_PURSUIT_ENABLED=false, or when that loop has not passed for 5 minutes, nothing starts, so then it does not.
 
 Code never holds, changes or drops a want. ORION_WANT_OFFERS_ENABLED=false stops step 2 at once, plans too; touches are still kept,
 and a plan that came due meanwhile fires when it is on again. Until the migration and its grants are in place the loop says so once and waits.

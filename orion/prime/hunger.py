@@ -405,9 +405,10 @@ HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
 # is_own_pursuit_act: neither a choice Orion made in a pursuit nor a turn it started wakes Prime.
+_OWN_PURSUIT_IN = ", ".join("'" + a + "'" for a in OWN_PURSUIT_ACTORS)     # apart: Python 3.10 reads no quote of the same kind inside an f-string
 HUNGER_OWN_PURSUIT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
-                      f" AND coalesce(e.payload_json->>'target_id', '') IN ({', '.join(f"'{a}'" for a in OWN_PURSUIT_ACTORS)}))")
+                      f" AND coalesce(e.payload_json->>'target_id', '') IN ({_OWN_PURSUIT_IN}))")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
 # Durable-runs runs HUNGER_COUNTS_SQL on psycopg (and Hub's seed path does not use this clause); using left()

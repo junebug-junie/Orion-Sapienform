@@ -183,7 +183,9 @@ clocks:
       Looks for a choice Orion stored in a pursuit that is due, every 15 s
       (services/orion-durable-runs/app/pursuit_turns.py TICK_SEC). A pass that
       finds nothing due writes no row, so orion_pursuit_turn holds the turns and
-      not the passes. Measure table UNVERIFIED.
+      not the passes. Measure table UNVERIFIED. A stopped loop still shows in the rows:
+      a pursuit with state waiting, no active_turn_id, wake_at more than 5 minutes
+      ago and due_seen_at NULL was due and nobody looked. An idle loop has none.
 
   orion-mind.prime_tick:
     organ: prime

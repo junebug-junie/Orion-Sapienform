@@ -49,7 +49,7 @@ test('paused and starved say how long, and that it was not a choice', () => {
 
 test('a choice of now says that nothing starts by itself while that is so', () => {
   const p = P({ state: 'waiting', next_kind: 'now', next_because: 'the shed is next', wake_at: '2026-12-26T12:00:00Z' });
-  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\..* Turns do not start by themselves yet/);
+  assert.match(pursuits.stateLine(p, false, NOW), /chose to go on now, because “the shed is next”\..* Turns do not start by themselves now/);
   assert.doesNotMatch(pursuits.stateLine(p, true, NOW), /do not start/);
 });
 
@@ -86,7 +86,7 @@ test('only a stored answer says stopped', () => {
 });
 
 test('a zero is only said of starving when something could starve', async () => {
-  for (const [starts, said] of [[false, '1 going on, 0 paused. Turns do not start by themselves yet, so none can starve.'], [true, '1 going on, 0 paused, 0 starved.']]) {
+  for (const [starts, said] of [[false, '1 going on, 0 paused. Turns do not start by themselves now, so none can starve.'], [true, '1 going on, 0 paused, 0 starved.']]) {
     const p = page({ '/api/pursuits': list({ live: [P()], turns_start_by_themselves: starts }) });
     await settle();
     assert.equal(p.pursuitsStatus.textContent, said);
@@ -97,7 +97,7 @@ test('the list shows the live ones first, then resting, then ended, and the coun
   const p = page({ '/api/pursuits': list({ live: [P()], resting: [P({ pursuit_id: 'pursuit_b', state: 'paused' }), P({ pursuit_id: 'pursuit_c', state: 'starved' })],
     ended: [P({ pursuit_id: 'pursuit_d', state: 'let_go', ended_at: '2026-12-27T12:00:00Z' })] }) });
   await settle();
-  assert.equal(p.pursuitsStatus.textContent, '1 going on, 1 paused, 1 starved. Turns do not start by themselves yet.');
+  assert.equal(p.pursuitsStatus.textContent, '1 going on, 1 paused, 1 starved. Turns do not start by themselves now.');
   assert.deepEqual(p.pursuitsList.children.map((c) => c.attrs['data-pursuit-state']), ['open', 'paused', 'starved', 'let_go']);
   const stops = p.pursuitsList.children.map((c) => all(c, (x) => x.tag === 'button' && x.textContent === 'Stop…').length);
   assert.deepEqual(stops, [1, 1, 1, 0]);

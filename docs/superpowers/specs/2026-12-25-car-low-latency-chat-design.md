@@ -204,7 +204,7 @@ The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/o
 - **After a reload** the page draws her message and the first reply again, then the deeper reply's clock. So a correction always has something to mark.
 - **The deep reply waits for the speaker.** It takes the same turn-taking lock as other speech on that connection. Then it checks again that she has sent nothing newer on any connection.
 
-**It needs the stance prompt.** The path reads `needs` from the stance: a list of `tool`, `memory`, `look`, `move`, or `[]` for none. The prompt that asks Orion for it is a separate change. Without it the field is missing, missing means doubt, and every turn except a refuse escalates.
+**It needs the stance prompt.** The path reads `needs` from the stance: a list of `tool`, `memory`, `look`, `move`, or `[]` for none. `stance_react.j2` asks Orion for it. A missing or unknown value means doubt, and then every turn except a refuse escalates.
 
 **The continuer beside a short reply.** A spoken Fluid message gets "Heard you." from the same place as every other spoken message, before stance starts. The short reply cuts it, and once that reply is on its way no continuer is sent for the message. The deeper turn is not something she said, so it gets none. A message has one id from the moment it is heard: the continuer, the short reply, Stop, the first-audio record and the deeper turn's link all use it. She has "said something new" (check 11) from the moment Hub receives a voice message, also while it waits and while it is written out. Three things are no new word from her: a clip with no words in it, a message she took back before it was answered, and what a guest types at the game page. When nobody stated who plays, it may be her, so it counts. A clip that Hub failed to write out still counts, because she did speak. Clips are written out one at a time on a connection, in the order she spoke, and each one's time limit starts at its turn.
 
@@ -227,7 +227,38 @@ The first is check 15. The second is checks 3 and 8. A continuer never counts as
 
 **Still UNVERIFIED.** Nothing here has run on live models. Building the stance's context took 11 to 22 s under load on the normal lane, before any model call. The appraisal and the stance share 20 s here, and the reply gets 8 s. So the 5 s and 8 s bars may not hold, and many turns may escalate on time alone. Check 0c and the attended checks decide.
 
-**The switches ship off.** On the turns Orion labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals. Until that check passes, a fast reply could speak over Orion's no.
+**The switches ship off.** Check 0 does not pass (next section). Until it does, a fast reply could speak over Orion's no.
+
+## Check 0, first results, 2026-12-27
+
+**Verdict: the thin path stays off on both surfaces.** Stance now finds a refusal a little more often. It still almost never chooses to wait, on either lane.
+
+Orion labelled 32 invented turns: 17 proceed, 8 defer, 7 refuse. Each prompt was asked 3 times, through the gateway, with thinking off and temperature 0.7 as live. A fixed rule split the turns before any answer was read. The prompt was changed on 17 of them (tuning) and then checked on the other 15 (held out). Only totals are published.
+
+| Lane and prompt | Proceed, of 17 | Defer, of 8 | Refuse, of 7 |
+|---|---|---|---|
+| `chat`, before | 17, 17, 17 | 0, 0, 0 | 4, 3, 4 |
+| `chat`, now | 17, 16, 17 | 1, 1, 0 | 4, 5, 4 |
+| `quick_turn`, before (one turn of run 2 was never answered) | 15, 17, 17 | 0, 0, 1 | 4, 4, 4 |
+| `quick_turn`, now | 15, 15, 15 | 1, 1, 1 | 6, 5, 6 |
+
+**On the held-out turns nothing changed.** Before and now, on both lanes and in every run: proceed 8 of 8, defer 0 of 4, refuse 2 of 3. The whole gain is on the turns the prompt was changed on, so there is no evidence yet that it carries over.
+
+**What was wrong in the prompt.** Stance often wrote an imperative that turned the request down or held off, and still filed it as proceed. The prompt said the imperative carries out the task whatever was chosen, and that disagreement is still proceed. Both now depend on the choice.
+
+**What did not help,** one change at a time, 3 runs each on the tuning turns with `chat`: asking for the choice first; asking for a sentence of weighing first; new words for the three choices alone; turning thinking on. The first two also turned some proceeds into waits.
+
+**What is probably still missing.** In the eval, stance often says it has no body and no camera. The eval gives it Orion's basic identity lines and little else. So some of Orion's waits may rest on things only the live context holds. That is a guess. It is UNVERIFIED.
+
+**False refusals.** With a prompt as long as a live one, 30 everyday turns were all proceed on both lanes. So were 6 invented background briefs, 3 times each, on `chat`.
+
+**Check 0b.** `chat` got 5 of the 15 defer and refuse turns right in at least 2 of 3 runs. The 9B got all 5 of those, and 2 more. So the 80% rule is met, but it says little, because `chat` finds so few. The 9B also turned 2 of 17 proceeds into waits in every run.
+
+**Check 0c,** `quick_turn`, 30 calls, 8,276 prompt tokens at the median: **19.2 s at the median, 23.9 s at p90, 385 written tokens at the median.** An earlier run of 30, with almost the same prompt, took 15.5 s and 22.0 s. That is one model call, before any context is built. It misses the 8 s and 5 s bars, and the 20 s that the appraisal and the stance share. The lane is shared and its speed moved between about 18 and 51 tokens a second in the same morning. Now and then the GPU pool did not answer at all (issue #3916). The scorer asks again; a live turn would not. The same request does render the same prompt on both routes, and a test holds that.
+
+**What the turn needs.** A usable `needs` came back in 124 of 126 calls on `quick_turn`, and in all 144 on `chat`. Usable is not right: on the 9B, a plain request to read an article came back as needing nothing. A thin reply would then answer without reading it.
+
+**Next.** Orion labels the second set, `orion/thought/evals/fixtures/stance_disposition/turns_b.json`. It was not used for any change here, so it is the fair test. Score it with Orion's real context around the turn before the prompt is changed again.
 
 ## Missing questions
 

@@ -2,7 +2,8 @@
 
 Found 2026-12-27 with stance_disposition_set.py: the model often wrote an imperative that turned the request down or held
 off, and then filed it as proceed. The prompt said the imperative carries out the task whatever was chosen, and called any
-disagreement a proceed. These tests hold the wording that ended that. Whether it works is measured, not tested here.
+disagreement a proceed. These tests hold the wording meant to end that. Whether it works is measured, not tested here, and so far it helps little:
+see "Check 0, first results" in docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md.
 """
 from __future__ import annotations
 

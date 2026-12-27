@@ -350,6 +350,19 @@ test('STOP is one tap with no confirm, and says what the car answered', {skip}, 
   assert.equal(page.q('notice').dataset.tone, 'warn');
 });
 
+test('STOP still goes out while the overview answers 500', {skip}, async (t) => {
+  const page = harness(t);
+  page.replies['/api/embodiment/overview'] = () => ({__status: 500});
+  const panel = P.mount();
+  await panel.open();
+  await page.tick();
+  page.calls.length = 0;
+  page.q('stop').click();
+  await page.tick();
+  assert.deepEqual(page.calls.find((c) => c.path === '/api/embodiment/operator').body, {op: 'stop'});
+  assert.equal(page.q('notice').textContent, 'STOP: The car took it.');
+});
+
 test('after STOP a line stays up until the car says its motors are off', {skip}, async (t) => {
   const page = harness(t);
   const panel = P.mount();

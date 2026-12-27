@@ -30,10 +30,14 @@ def evaluate_thought_disposition(
     if association_stale and not thought.evidence_refs:
         reasons.append("stale_broadcast_no_evidence")
     trust = thought.trust_rupture_score
-    if trust is not None and trust >= TRUST_RUPTURE_DEFER_THRESHOLD:
-        return DispositionDecision("refuse", reasons + ["trust_rupture"], boundary_register=True)
+    ruptured = trust is not None and trust >= TRUST_RUPTURE_DEFER_THRESHOLD
+    if ruptured:
+        reasons.append("trust_rupture")
+    if ruptured and thought.disposition != "refuse":
+        # The check's no, not Orion's: the mark keeps its code from being shown as their words.
+        return DispositionDecision("refuse", reasons, boundary_register=True)
     if thought.disposition == "refuse":
-        # Orion's own no. A gap in the evidence list is recorded after their words; it never turns the no into a wait.
+        # Orion's own no. What the gates found is recorded after their words; it never turns the no into a wait.
         return DispositionDecision("refuse", list(dict.fromkeys([*thought.disposition_reasons, *reasons])))
     if reasons:
         # Orion's words first, when they chose to wait; then what the gate found.

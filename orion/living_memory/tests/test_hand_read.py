@@ -40,3 +40,5 @@ def test_the_rule_is_more_than_half_either_way(hand, model, verdict):
 def test_every_reader_of_marks_takes_the_newest_reading_only():
     for path in ("services/orion-recall/app/lived_marks.py", "orion/dig/holding.py"):
         assert CURRENT_MARK in re.sub(r"\s+", " ", (REPO / path).read_text(encoding="utf-8")), path
+    not_voided = CURRENT_MARK.split(" LIMIT 1) AND ")[1]
+    assert not_voided in re.sub(r"\s+", " ", (REPO / "orion/living_memory/report.py").read_text(encoding="utf-8"))

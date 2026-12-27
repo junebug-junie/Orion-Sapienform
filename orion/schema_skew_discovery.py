@@ -95,6 +95,12 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "Bash in the governor); orion-recall cites matching lines from the shared /mnt/orion-fcc/self mount "
         "(app/self_ledger.py, issue #4546)",
     ),
+    "orion.body_atlas.reminiscence:BodySnapshotV1": (
+        "orion-harness-governor",
+        "`dig reminisce` in Orion's turns (Bash in the governor) appends $ORION_DIG_HOME/self/reminiscence_body.jsonl; "
+        "orion-durable-runs' body lens ticker reads it (orion/body_atlas/cache.py), and Hub builds the same model from "
+        "the ids in the cache file, never from the ledger",
+    ),
     "orion.schemas.dream_day:DreamDayReadV1": (
         "orion-harness-governor",
         "Orion's dream.day turn writes $ORION_DIG_HOME/self/dream_day/<day>.json with `dig dream-day <day>` "

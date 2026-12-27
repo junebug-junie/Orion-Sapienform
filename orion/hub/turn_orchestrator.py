@@ -1350,10 +1350,11 @@ async def _execute_unified_turn_body(
     handed back or persisted.
 
     `urgent=True` is an operator-assigned run (a typed `CuriosityUrgentSeedV1`
-    on the turn request, never inferred from message text): a stance
-    defer/refuse is overridden to proceed with an `urgent_override:<original>`
-    reason, and an unavailable stance is a `turn_error` (the run fails), never
-    a deferral.
+    on the turn request, never inferred from message text): a stance defer is
+    overridden to proceed with an `urgent_override:defer` reason, and an
+    unavailable stance is a `turn_error` (the run fails), never a deferral. A
+    refuse is Orion's no and ends an urgent turn like any other (Juniper,
+    2026-12-26).
 
     `retrieval_query` is what recall should search for on this turn (a
     self-initiated turn's standing question, a reading's source and claim).
@@ -1783,15 +1784,12 @@ async def _execute_unified_turn_body(
                 "reason": timeout_reason,
             }
         ]
-    if urgent and thought.disposition in ("defer", "refuse"):
-        original = thought.disposition
-        logger.info(
-            "urgent_stance_override correlation_id=%s original=%s", correlation_id, original
-        )
+    if urgent and thought.disposition == "defer":    # never a refuse: that is Orion's no
+        logger.info("urgent_stance_override correlation_id=%s original=defer", correlation_id)
         thought = thought.model_copy(
             update={
                 "disposition": "proceed",
-                "disposition_reasons": [*thought.disposition_reasons, f"urgent_override:{original}"],
+                "disposition_reasons": [*thought.disposition_reasons, "urgent_override:defer"],
             }
         )
     if thought.disposition in ("defer", "refuse"):

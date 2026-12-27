@@ -263,6 +263,15 @@ def refusal_words(frame: Any) -> str | None:
     return "" if frame.get("boundary_register") or words == "refuse" else words
 
 
+def refused_error(frame: Any) -> str | None:
+    """The one error a caller writes for a turn that ended in a refuse, else None: the mark, then Orion's words. A no by
+    the trust check carries that check's name, whatever other gate codes the frame holds, so no code reads as their words."""
+    words = refusal_words(frame)
+    if words is None:
+        return None
+    return f"{TURN_REFUSED_PREFIX}{words or ('trust_rupture' if frame.get('boundary_register') else 'refuse')}"
+
+
 class ThoughtEventV1(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 

@@ -434,7 +434,7 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
             return {**update, "harness_turn_meta": turn_meta}
         except Exception as exc:  # noqa: BLE001 -- refusal, timeout, empty/short letter, transport: the shared policy
             # A failed turn may be the pool's (it took the hold back mid-turn): replay, no attempt.
-            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
+            replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"}, exc)
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             update = await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},

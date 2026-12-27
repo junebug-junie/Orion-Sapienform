@@ -67,6 +67,13 @@ def test_a_refuse_survives_every_gate_and_keeps_its_words_first(gap, code):
     assert out.reasons == [WORDS, code]
 
 
+def test_a_trust_rupture_does_not_swallow_the_words_of_a_no_orion_chose():
+    own = _gate(disposition="refuse", disposition_reasons=[WORDS], trust_rupture_score=0.9)
+    assert (own.disposition, own.reasons, own.boundary_register) == ("refuse", [WORDS, "trust_rupture"], False)
+    check = _gate(disposition="proceed", trust_rupture_score=0.9)
+    assert (check.disposition, check.reasons, check.boundary_register) == ("refuse", ["trust_rupture"], True)
+
+
 def test_a_chosen_wait_keeps_its_words_first_when_evidence_is_missing():
     out = _gate(disposition="defer", disposition_reasons=["Not until you have slept."], evidence_refs=[])
     assert out.disposition == "defer"

@@ -1937,6 +1937,7 @@ services:
     - public.memory_crystallizations
     - public.memory_hold_event
     - public.memory_mark
+    - public.memory_mark_void
     - public.memory_use_reading
     - public.person
     - public.person_fact
@@ -2008,6 +2009,10 @@ services:
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/living_memory_persist.py
       primary_basis: only writer
+    - name: public.memory_mark_void
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
     - name: public.memory_use_reading
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/living_memory_persist.py
@@ -2021,8 +2026,9 @@ services:
     - name: public.embodied_roam_segment
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/body_roam.py
+    # SELECT: INSERT ... ON CONFLICT (decision_id) reads that column, so INSERT alone is refused (live 2026-12-27).
     - name: public.body_roam_decision
-      privileges: [INSERT]
+      privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/models/body_roam.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]

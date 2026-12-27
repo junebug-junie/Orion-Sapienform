@@ -27,8 +27,8 @@ Provenance: `.env_example` → `docker-compose.yml` → `settings.py`
 | `TTS_MODEL_NAME` | `tts_models/multilingual/multi-dataset/xtts_v2` | Coqui model id. |
 | `TTS_USE_GPU` | `true` | Pass GPU flag to Coqui. |
 | `TTS_DEFAULT_LANGUAGE` | `en` | Default language code. |
-| `TTS_DEFAULT_SPEAKER` | `Ana Florence` | Built-in XTTS speaker name -- used only when `TTS_DEFAULT_SPEAKER_WAV` is unset (see below). |
-| `TTS_DEFAULT_SPEAKER_WAV` | `/models/voices/orion_reference_v2.wav` | Reference `.wav` under `TTS_VOICE_PROFILE_DIR`. **Full resolve order is `options.speaker_wav` > `options.speaker` > `TTS_DEFAULT_SPEAKER_WAV` > `voice_id` > `TTS_DEFAULT_SPEAKER`** -- note this key outranks a per-request `voice_id`, not just `TTS_DEFAULT_SPEAKER`. Live default since 2026-08-29 (see "Changing the voice" below); the `.wav` itself is a host asset, not checked into git. |
+| `TTS_DEFAULT_SPEAKER` | `Ana Florence` | Built-in XTTS speaker name. Active live default since 2026-12-27 (used whenever `TTS_DEFAULT_SPEAKER_WAV` is unset or empty). |
+| `TTS_DEFAULT_SPEAKER_WAV` | *(empty)* | Optional reference `.wav` or chunk directory under `TTS_VOICE_PROFILE_DIR`. **Full resolve order is `options.speaker_wav` > `options.speaker` > `TTS_DEFAULT_SPEAKER_WAV` > `voice_id` > `TTS_DEFAULT_SPEAKER`** -- when non-empty, this key outranks a per-request `voice_id`, not just `TTS_DEFAULT_SPEAKER`. Cleared on 2026-12-27 to return to `Ana Florence` (host reference clips remain on disk for rollback; see "Changing the voice" below). |
 | `TTS_SPLIT_SENTENCES` | `true` | XTTS sentence splitting. |
 | `TTS_VOICE_PROFILE_DIR` | `/models/voices` | Voice profile mount inside container. |
 | `CHANNEL_TTS_INTAKE` | `orion:tts:intake` | Input channel. |
@@ -417,11 +417,11 @@ Wrap as `legacy.message` on `orion:tts:intake` if not using typed envelopes.
 
 Kind: `tts.synthesize.request`, `reply_to`: `orion:tts:result:<uuid>`.
 
-> **Inert under the current live config.** `TTS_DEFAULT_SPEAKER_WAV` is set,
-> and it outranks `voice_id` (`app/tts.py:89` before `:96`). This request
-> synthesizes with `orion_reference_v2.wav` and returns `"speaker": null`;
-> the `voice_id` is echoed into metadata but not used. To actually select a
-> built-in speaker per request, unset `TTS_DEFAULT_SPEAKER_WAV`.
+> **When voice cloning is enabled:** if `TTS_DEFAULT_SPEAKER_WAV` is non-empty,
+> it outranks `voice_id` (`app/tts.py`), so this request synthesizes with the
+> reference voice, returns `"speaker": null`, and merely echoes `voice_id` in
+> metadata. With `TTS_DEFAULT_SPEAKER_WAV` empty (the live default since
+> 2026-12-27), `voice_id` selects the built-in speaker as shown.
 
 ### 3. Reference voice via `options.speaker_wav`
 
@@ -447,11 +447,11 @@ Kind: `tts.synthesize.request`, `reply_to`: `orion:tts:result:<uuid>`.
 }
 ```
 
-> **Inert under the current live config.** `TTS_DEFAULT_SPEAKER_WAV` is set,
-> and it outranks `voice_id` (`app/tts.py:89` before `:96`). This request
-> synthesizes with `orion_reference_v2.wav` and returns `"speaker": null`;
-> the `voice_id` is echoed into metadata but not used. To actually select a
-> built-in speaker per request, unset `TTS_DEFAULT_SPEAKER_WAV`.
+> **When voice cloning is enabled:** if `TTS_DEFAULT_SPEAKER_WAV` is non-empty,
+> it outranks `voice_id` (`app/tts.py`), so this request synthesizes with the
+> reference voice, returns `"speaker": null`, and merely echoes `voice_id` in
+> metadata. With `TTS_DEFAULT_SPEAKER_WAV` empty (the live default since
+> 2026-12-27), `voice_id` selects the built-in speaker as shown.
 
 ## Replies
 

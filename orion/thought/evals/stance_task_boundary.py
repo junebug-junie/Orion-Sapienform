@@ -18,6 +18,17 @@ from orion.cognition.prompt_render import prompt_environment
 
 from orion.schemas.thought import ThoughtEventV1
 from orion.thought.coalition import canonicalize_turn_refs
+from orion.thought.stance_react import normalize_stance_react_raw
+
+
+def chosen_answer(raw: dict) -> dict:
+    """The model's own proceed, defer or refuse, read as live stance reads it (case, spacing, length). ``choice`` is
+    None when it wrote none of the three. Live takes a missing one as proceed; a test must not count that as a choice."""
+    if not isinstance(raw, dict) or not str(raw.get('disposition') or '').strip():
+        return {'choice': None, 'choice_words': []}
+    read = normalize_stance_react_raw(raw)
+    known = read['disposition'] in ('proceed', 'defer', 'refuse')
+    return {'choice': read['disposition'] if known else None, 'choice_words': read['disposition_reasons'] if known else []}
 
 
 def assess_response(raw: dict, correlation: str) -> dict:
@@ -43,8 +54,8 @@ def assess_response(raw: dict, correlation: str) -> dict:
     )}
 
 
-async def evaluate(args: argparse.Namespace) -> dict:
-    task = args.task_file.read_text(encoding='utf-8')
+async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
+    task = args.task_file.read_text(encoding='utf-8') if task is None else task
     correlation = str(uuid.uuid4())
     anchor = f'hub:turn:{correlation}'
     prompt = prompt_environment().from_string(args.template.read_text(encoding='utf-8')).render(
@@ -63,6 +74,8 @@ async def evaluate(args: argparse.Namespace) -> dict:
     }
     if args.reasoning_effort:
         body['chat_template_kwargs'] = {'reasoning_effort': args.reasoning_effort}
+    elif getattr(args, 'no_thinking', False):    # as live stance is sent (orion-thought build_stance_react_context)
+        body['chat_template_kwargs'] = {'enable_thinking': False}
     report = {'correlation_id': correlation, 'prompt_chars': len(prompt),
               'temporal_self_cue': bool(args.temporal_self_cue),
               'requested_reasoning_effort': args.reasoning_effort or 'worker_default',
@@ -97,10 +110,13 @@ async def evaluate(args: argparse.Namespace) -> dict:
     try:
         await asyncio.wait_for(collect(), timeout=args.timeout)
         raw = json.loads(''.join(content))
+        report.update(chosen_answer(raw))    # before the strict check below, which refuses what live stance would repair
         report.update(assess_response(raw, correlation))
         report['passed'] = report.get('finish_reason') == 'stop' and report['valid_stance']
     except Exception as exc:
         report['error'] = type(exc).__name__
+        # Refused, timed out, cut off or unreachable: the model never finished an answer, so nothing here is its choice.
+        report['unanswered'] = report.get('finish_reason') is None
         if isinstance(exc, httpx.HTTPStatusError):
             report['http_status'] = exc.response.status_code
     report['elapsed_sec'] = round(time.monotonic() - started, 2)

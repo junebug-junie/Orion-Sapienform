@@ -31,6 +31,7 @@ from orion.world_pulse_read.durable import (
     release_claim,
 )
 from orion.schemas.world_pulse_read import WorldPulseReadHandoffV1, WorldPulseReadSeedV1
+from orion.schemas.thought import TURN_REFUSED_PREFIX, refused_error
 from orion.substrate.adapters.world_pulse_read import map_world_pulse_read_handoff_to_substrate
 from orion.substrate.materializer import SubstrateGraphMaterializer
 from orion.world_pulse_read.queue import (
@@ -167,10 +168,11 @@ def _reason_from_non_final_frame(frames: list[Any]) -> str:
             return f"turn_error:{detail[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         return "turn_error"
     if frame_type == "turn_deferred":
+        refused = refused_error(last)
+        if refused is not None:
+            # A no to this reading. Its own label, so the retry policy never asks again.
+            return refused[: len(TURN_REFUSED_PREFIX) + _FAIL_REASON_DETAIL_MAX_LEN]
         reason = str(last.get("reason") or "").strip()
-        if last.get("disposition") == "refuse":
-            # Orion said no to this reading. Its own label, so the retry policy never asks again.
-            return f"turn_refused:{(reason or 'refuse')[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         if reason:
             return f"turn_deferred:{reason[:_FAIL_REASON_DETAIL_MAX_LEN]}"
         return "turn_deferred"

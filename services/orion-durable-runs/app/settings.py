@@ -654,6 +654,11 @@ class Settings(BaseSettings):
     # The reminiscence ledger's directory inside this container: the same /mnt/orion-fcc/self bind mount the
     # field-notes poller uses (docker-compose.yml mounts PR_FIELD_NOTES_SELF_HOST at PR_FIELD_NOTES_LEDGER_DIR).
     reminiscence_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="REMINISCENCE_LEDGER_DIR")
+    # Scheduled structure-only body lens cache for Hub (PR #5952): writes atlas_latest.json here,
+    # never under self/. Hub mounts /mnt/orion-fcc read-only and reads only this cache file.
+    body_lens_cache_enabled: bool = Field(True, alias="BODY_LENS_CACHE_ENABLED")
+    body_lens_cache_dir: str = Field("/mnt/orion-fcc/body_lens", alias="BODY_LENS_CACHE_DIR")
+    body_lens_cache_refresh_sec: float = Field(21600.0, ge=300.0, alias="BODY_LENS_CACHE_REFRESH_SEC")
     # The full-history clone `dig reminisce` reads (orion/dig ORION_DIG_REPO), mounted read-only. The tick
     # counts main's commits per week in it, so a run of weeks with no commit is joined onto the next week
     # that has one (the dig's rule, orion/body_atlas/reminiscence.py pick_period). Unreadable -> no run that

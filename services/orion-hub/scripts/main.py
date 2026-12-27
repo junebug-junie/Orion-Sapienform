@@ -49,6 +49,7 @@ from scripts.world_pulse_read_routes import page_router as reading_page_router, 
 from scripts.exo_exploration_routes import router as exo_exploration_router
 from scripts.self_brain_routes import router as self_brain_router
 from scripts.inner_sky_routes import router as inner_sky_router
+from scripts.body_voyage_routes import router as body_voyage_router
 from scripts.mind_atlas_routes import router as mind_atlas_router
 from scripts.mind_view_routes import router as mind_view_router
 from scripts.dev_universe_routes import router as dev_universe_router
@@ -2624,6 +2625,7 @@ app.include_router(reading_page_router)
 app.include_router(exo_exploration_router)
 app.include_router(self_brain_router)
 app.include_router(inner_sky_router)
+app.include_router(body_voyage_router)
 app.include_router(mind_atlas_router)
 app.include_router(mind_view_router)
 app.include_router(dev_universe_router)

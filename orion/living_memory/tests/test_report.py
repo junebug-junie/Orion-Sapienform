@@ -9,9 +9,9 @@ SINCE = NOW - timedelta(days=56)
 A, B, C, D = (f"episode_memory:{x}" for x in "abcd")
 
 
-def row(days_ago, offered, used, *, why=None, status="read", claimed=()):
+def row(days_ago, offered, used, *, why=None, status="read", claimed=(), voided=0):
     return {"output_ref": f"chat_history_log:{days_ago}", "output_at": NOW - timedelta(days=days_ago), "status": status, "offered": offered,
-            "used": used, "decoys": [D], "decoys_claimed": list(claimed), "whys": [why] if why else None}
+            "used": used, "named": len(used) + voided, "decoys": [D], "decoys_claimed": list(claimed), "whys": [why] if why else None}
 
 
 def test_order_counts_only_used_memories_that_both_orders_ranked():
@@ -43,9 +43,39 @@ def test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing():
     assert never_read(turns, [row(1, [A], [])], NOW) == {"replies_offered_a_memory": 3, "never_read": 2, "never_read_and_now_too_old": 1}
 
 
+def test_an_order_a_voided_mark_had_lifted_is_not_compared():
+    def why(near):
+        return {"today": [B, A], "with_marks": [A, B], "rows": [{"id": A, "age": 0.1, "near": near}, {"id": B, "age": 0.5, "near": 0.5}, {"id": C}]}
+    rows = [row(1, [A, B], [B], why=why(0.9)), row(2, [A, B], [B], why=why(0.1))]
+    assert order_change(rows)["lower_with_marks"] == 2
+    rows[0]["whys"][0]["at"] = rows[1]["whys"][0]["at"] = (NOW - timedelta(days=5)).isoformat()
+    void = {"ref": A, "counted_from": NOW - timedelta(days=9), "counted_until": NOW - timedelta(days=3)}
+    got = order_change(rows, [void])
+    assert (got["used_and_ranked"], got["lower_with_marks"], got["recalls_left_out_voided_mark"], got["recalls_compared"]) == (1, 1, 1, 1)
+    # Before the mark or after the void, whatever lifted the memory was another, true mark.
+    for days in (10, 2):
+        rows[0]["whys"][0]["at"] = (NOW - timedelta(days=days)).isoformat()
+        assert order_change(rows, [void])["recalls_left_out_voided_mark"] == 0
+
+
+def test_a_voided_mark_is_in_no_figure_and_is_counted_apart():
+    got = report([row(1, [A, B], [A], voided=1)], {}, since=SINCE, now=NOW)
+    assert (got["used"], got["voided"]) == (1, 1)
+
+
 def test_a_memory_marked_again_and_again_is_named_and_both_error_rates_stand_together():
     rows = [row(1, [A, B], [A]), row(2, [A], [A]), row(3, [B], [B], claimed=[D])]
     hand = {"replies_read_by_hand": 20, "missed_rate": 0.2, "wrong_rate": 0.1, "decoy_rate_same_replies": 0.02, "verdict": "go", "per_reply": []}
     got = report(rows, {}, since=SINCE, now=NOW, hand=hand)
     assert got["most_marked"] == [(A, 2), (B, 1)] and got["decoy_rate"] == 0.333 and got["hand_read"]["wrong_rate"] == 0.1
     assert "no go" in report(rows, {}, since=SINCE, now=NOW)["hand_read"]
+
+
+def test_too_few_or_too_many_left_out_recalls_decide_nothing():
+    why = {"today": [A], "with_marks": [A], "rows": [{"id": A, "age": 0.1, "near": 0.9}], "at": NOW.isoformat()}
+    void = {"ref": A, "counted_from": NOW - timedelta(days=9), "counted_until": NOW}
+    clean = {**why, "rows": []}
+    def of(clean_n, left_n):
+        return order_change([row(1, [A], [A], why=clean)] * clean_n + [row(1, [A], [A], why=why)] * left_n, [void])
+    assert of(100, 25)["can_decide"] is True and of(100, 25)["left_out_share"] == 0.2
+    assert of(99, 0)["can_decide"] is False and of(100, 26)["can_decide"] is False

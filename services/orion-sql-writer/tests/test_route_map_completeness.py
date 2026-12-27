@@ -30,6 +30,7 @@ MODEL_MAP = worker.MODEL_MAP
 SPECIAL_KINDS = {
     "memory.use_reading.v1",  # app/living_memory_persist.py: checked against the stored rows first
     "memory.hold.v1",
+    "memory.mark_void.v1",
     "grammar.event.v1",  # dedicated grammar ledger path
 }
 

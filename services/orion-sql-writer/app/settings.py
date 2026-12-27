@@ -1242,8 +1242,8 @@ class Settings(BaseSettings):
                              "orion:physical_body:roam:segment", "orion:body_roam:decision"):
             if body_channel not in channels:
                 channels.append(body_channel)
-        # Living memory: a stale .env still stores what a reply used and what Orion holds.
-        for living_memory_channel in ("orion:memory:use_reading", "orion:dig:memory_hold"):
+        # Living memory: a stale .env still stores what a reply used, what Orion holds and which marks they voided.
+        for living_memory_channel in ("orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"):
             if living_memory_channel not in channels:
                 channels.append(living_memory_channel)
         if "orion:dig:want" not in channels:

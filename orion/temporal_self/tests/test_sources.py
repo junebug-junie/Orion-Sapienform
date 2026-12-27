@@ -67,6 +67,27 @@ def test_only_the_chat_detector_may_use_the_types_named_as_her_words():
     assert not written, f"{written}: these would be named as Juniper's words"
 
 
+def test_a_deeper_reply_is_orions_and_points_at_the_first_one():
+    row = {"id": "2", "session_id": "s", "created_at": T, "has_prompt": False, "turn_depth": "thin_then_deep",
+           "parent_correlation_id": "first", "revises_parent": "true"}
+    e = S.chat_turn(row)
+    assert e.payload["speaker"] == "orion" and e.subject_ref is None, "it never reads as her speaking"
+    assert (e.payload["parent_correlation_id"], e.payload["revises_parent"]) == ("first", True)
+    assert "chat_turn:first" in e.related_refs
+    assert "revises_parent" not in S.chat_turn({**row, "revises_parent": None}).payload
+    first = S.chat_turn({**row, "id": "first", "has_prompt": True, "parent_correlation_id": None, "revises_parent": None})
+    assert first.payload["speaker"] == "juniper" and "parent_correlation_id" not in first.payload
+    assert "turn_depth" not in S.chat_turn({**row, "turn_depth": None}).payload
+
+
+def test_the_timeline_says_which_answer_was_revised():
+    from orion.temporal_self.now import _deeper_words
+
+    assert _deeper_words({}) == ""
+    assert "revises" not in _deeper_words({"parent_correlation_id": "p", "revises_parent": False})
+    assert "revises" in _deeper_words({"parent_correlation_id": "p", "revises_parent": True})
+
+
 def test_chat_turn_copies_no_text():
     e = S.chat_turn({"id": "1", "session_id": "s", "created_at": T, "prompt": "SECRET", "response": "SECRET",
                      "correlation_id": "c"})

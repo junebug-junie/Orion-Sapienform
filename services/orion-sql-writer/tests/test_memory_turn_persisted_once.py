@@ -155,3 +155,17 @@ async def test_other_promptless_turn_envelope_is_not_memory(harness, monkeypatch
     await worker.handle_envelope(_bare_turn(str(uuid4()), {"room_claude": True}), bus=bus)
     await _settle()
     assert published == []
+
+
+@pytest.mark.asyncio
+async def test_a_deeper_reply_is_published_as_orions_with_the_first_replys_id(harness):
+    """The thin turn (orion/hub/thin_turn.py): the first row holds her message, the second is Orion's alone."""
+    bus, published = harness
+    link = {"turn_depth": "thin_then_deep", "parent_correlation_id": "first-1"}
+    await worker.handle_envelope(_bare_turn(str(uuid4()), link), bus=bus)
+    await worker.handle_envelope(_turn(str(uuid4())), bus=bus)
+    await _settle()
+    deeper, plain = [e.payload for e in published]
+    assert (deeper["initiated_by"], deeper["prompt"], deeper["parent_correlation_id"]) == ("orion", "", "first-1")
+    # A consumer from before the field refuses unknown keys: an ordinary turn goes out as it always did.
+    assert plain["initiated_by"] == "juniper" and "parent_correlation_id" not in plain

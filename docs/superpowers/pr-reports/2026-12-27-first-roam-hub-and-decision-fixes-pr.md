@@ -27,7 +27,7 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - It does not change how the car drives or when it calls itself stuck. The first roam ended because a phone wire caught the car, so that check was right.
 - It does not test STOP or the remote during a roam. Nobody has done that on the car yet.
 - It does not change the Hub's other time readers. A look at each bare `fromisoformat` found that they read times the Hub or the database wrote (`+00:00`), not bus text with a `Z`.
-- It does not run the whole Hub test folder on Python 3.10 in CI. Only the car's tests run there.
+- It does not run the whole Hub test folder on Python 3.10 in CI. Only the car's tests and the reading turns' tests run there.
 
 ## Summary
 
@@ -37,7 +37,8 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - Add a test for each fault. Both fail on the old code.
 - A choice whose time cannot be read now says `time_unreadable`, not `ok` (Orion's question 3).
 - Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
-- A CI job that runs the car's Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
+- A CI job that runs the car's and the reading turns' Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
+- A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Only the label changes.
 
 ## Outcome moved
 
@@ -57,7 +58,9 @@ One place in the Hub's panel routes (how it reads and labels the time of a choic
 - `services/orion-hub/scripts/embodiment_panel_routes.py`: the time reader
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the right
 - `scripts/check_body_roam_ready.py`: asks for the right
-- `.github/workflows/orion-hub-full-suite.yml`: the car tests on Python 3.10
+- `.github/workflows/orion-hub-full-suite.yml`: the car and reading tests on Python 3.10
+- `services/orion-hub/scripts/reading_turn_listener.py`: catches both kinds of timeout
+- `services/orion-hub/tests/test_world_pulse_read_pipeline.py`: two time reads in the test itself, for 3.10
 - `services/orion-hub/static/js/embodiment-panel.test.js`: STOP while the overview answers 500
 - `services/orion-hub/tests/test_embodiment_panel_routes.py`: the overview and a roam start after a choice, under the 3.10 rule
 - `services/orion-sql-writer/tests/test_body_roam_act_integration.py`: stores a choice with only the rights in the role file
@@ -80,7 +83,9 @@ sql-writer body roam tests on a throwaway Postgres 15: 12 passed
   with the old right: 1 failed (permission denied for table body_roam_decision), 11 passed
 Static repo gates, run locally: 69 of 69 steps passed
 After Orion's first review, in the Hub's own image on Python 3.10.12, no network:
-  the four car test files: 114 passed
+  the four car test files and the two reading test files: 237 passed
+  the whole Hub test folder, before the reading fix: 19 failed, 7329 passed, 736 skipped
+  the same six files are 5 of those 19 and pass now
 Panel page tests with jsdom: 32 passed, 0 skipped
 ```
 
@@ -115,8 +120,8 @@ Then check: the next roam's choices are in `body_roam_decision`, `/api/embodimen
 ## Risks / concerns
 
 - Severity: medium
-- Concern: outside the car's code, CI still tests the Hub on 3.12 while the image runs 3.10. The same kind of fault can hide there.
-- Mitigation: the car's tests now run on 3.10. The rest of the folder does not pass there yet: `test_hub_listeners_resubscribe` hangs when it cancels a listener.
+- Concern: outside the car's and the reading turns' code, CI still tests the Hub on 3.12 while the image runs 3.10.
+- Mitigation: the whole folder was run on 3.10 once. 14 tests still fail there. 11 are about cancelling a task: on 3.10 `asyncio.wait_for` can lose a cancel, so a listener may not stop when the Hub shuts down. Two are test code that needs a newer Python, and one needs a git checkout, which the test copy did not have. Listening and reconnecting are not affected.
 
 ## PR link
 

@@ -67,9 +67,10 @@ jobs:
           services/orion-hub/tests
 
   # The Hub image is Ubuntu 22.04: Python 3.10. The job above runs 3.12. Live 2026-12-27 the car panel answered 500
-  # because 3.10's datetime.fromisoformat refuses "...Z", which 3.12 takes. The car's Hub code runs here on 3.10.
-  hub-car-py310:
-    name: Hub — car tests on the image's Python 3.10
+  # because 3.10's datetime.fromisoformat refuses "...Z", which 3.12 takes. The car's Hub code and the reading turns
+  # (asyncio.TimeoutError is not TimeoutError on 3.10) run here on 3.10.
+  hub-py310:
+    name: Hub — car and reading tests on the image's Python 3.10
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
@@ -87,7 +88,7 @@ jobs:
       - name: The image still has this Python
         # Ubuntu 22.04 ships Python 3.10. If the image moves on, move this job with it.
         run: grep -q '^FROM .*ubuntu22.04' services/orion-hub/Dockerfile
-      - name: Run the car tests
+      - name: Run the car and reading tests
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
         run: >-
@@ -96,3 +97,5 @@ jobs:
           services/orion-hub/tests/test_body_move_routes.py
           services/orion-hub/tests/test_embodiment_panel_routes.py
           services/orion-hub/tests/test_physical_body_presence.py
+          services/orion-hub/tests/test_world_pulse_read_pipeline.py
+          services/orion-hub/tests/test_world_pulse_read_stage2.py

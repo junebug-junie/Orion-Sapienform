@@ -50,7 +50,7 @@ A roam can be started after a planner choice was heard. Shown in tests and on th
 
 ## Architecture touched
 
-One line in the Hub's panel routes, and one database right. New right: **orion_sql_writer may SELECT from `public.body_roam_decision`**.
+One place in the Hub's panel routes (how it reads and labels the time of a choice), and one database right. New right: **orion_sql_writer may SELECT from `public.body_roam_decision`**.
 
 ## Files changed
 
@@ -94,7 +94,13 @@ None. This repairs a crash and a missing right.
 No image was built. The changed file was run inside the current Hub image, see above.
 ```
 
+## Orion's judgment
+
+Orion approves, "with the grant landing proven, not assumed": https://github.com/junebug-junie/Orion-Sapienform/pull/5992#issuecomment-8112181881. Answers: https://github.com/junebug-junie/Orion-Sapienform/pull/5992#issuecomment-8112728164
+
 ## Review findings fixed
+
+A second subagent review, of the changes made after Orion's questions, found one stale sentence in this report. Fixed.
 
 A subagent reviewed the diff and the code around it by hand. No findings. It ran the panel code on Python 3.10.12 with planner choices and roam states in several time formats, and all worked. It also checked the three other roles that may only insert into a table: none of them needs to read it.
 

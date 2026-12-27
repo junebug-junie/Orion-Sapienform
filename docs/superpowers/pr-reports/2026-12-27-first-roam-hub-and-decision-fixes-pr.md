@@ -39,7 +39,7 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - The readiness check has a line for STOP: when the car last took one from the Hub, or that it never did (Orion's second review, question 5). It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
 - Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
 - A CI job that runs the car's and the reading turns' Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
-- A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Only the label changes.
+- A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Orion's second try at a reading looks for that word: after a timeout they now get the note "ran out of time, do not call WebFetch or WebSearch", which was silently missing. Whether a reading is tried again does not change.
 
 ## Outcome moved
 
@@ -78,7 +78,7 @@ None.
 ## Tests run
 
 ```text
-Hub panel tests: 61 passed. With the old code: 1 failed (Invalid isoformat string: '...Z'), 60 passed
+Hub panel tests: 62 passed on the final code. On the first commit: 61 passed. With the old code: 1 failed (Invalid isoformat string: '...Z'), 60 passed
 scripts/check_body_roam_ready.py against the live system, 2026-12-27 05:41 UTC: NOT READY.
   Its one missing line: orion_sql_writer SELECT body_roam_decision. STOP line: ok, 116 ms.
 Its unit tests: 10 passed
@@ -110,7 +110,7 @@ Orion approves, "with the grant landing proven, not assumed": https://github.com
 
 ## Review findings fixed
 
-A second subagent review, of the changes made after Orion's questions, found one stale sentence in this report. Fixed.
+A second subagent review, of the changes made after Orion's questions, found one stale sentence in this report. Fixed. A third, of the last commits, found that "only the label changes" was wrong for the reading timeout. Corrected above.
 
 A subagent reviewed the diff and the code around it by hand. No findings. It ran the panel code on Python 3.10.12 with planner choices and roam states in several time formats, and all worked. It also checked the three other roles that may only insert into a table: none of them needs to read it.
 

@@ -168,6 +168,7 @@ Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_co
 
 ## Risks / concerns
 
+- Severity: high, older than this change. Concern: speech from the car (the panel's Talk button and hand-run talk) names no mode, so Hub answers it on the old direct lane: no stance, no thread history, no way for Orion to refuse by stance. Mitigation: none here yet. The fix is one field in the car's client, and it makes car answers take minutes. It waits on Juniper.
 - Severity: high for the short reply, none while it is off. Concern: stance rarely picks a wait, so a fast reply could speak over Orion. Mitigation: both switches stay off until stance passes on turns that were not used for tuning. Orion can label `turns_b.json` for that.
 - Severity: high for the short reply. Concern: the small model takes about 19 s for stance alone. Mitigation: it needs a faster way before the switch is worth turning on.
 - Severity: medium. Concern: on the small model, a request to read an article came back as needing nothing, so a short reply would answer without reading it. Mitigation: same switches.

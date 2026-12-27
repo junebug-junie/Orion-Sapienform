@@ -2793,12 +2793,15 @@ async def execute_unified_turn(**kwargs: Any) -> list[dict[str, Any]]:
     retro = isinstance(surface, Mapping) and surface.get("surface") == "retro"
     # A deeper turn behind a short reply can not move the car: she may have moved on (design 2026-12-25, question 10).
     # It is still her chat, so its other rights stay (live_turns.LiveTurn.deeper_turn).
+    # Only a turn of the car's socket has a turn_origin (Hub stamps it there). What was said at the car moves nothing,
+    # whatever surface the message claims.
+    at_the_car = bool(kwargs.get("turn_origin"))
     her_browser_turn = (caller_outside_docker and kwargs.get("utterance_origin") == "juniper"
-                        and is_browser_surface_turn(payload) and not retro)
+                        and is_browser_surface_turn(payload) and not retro and not at_the_car)
     deeper = deep_parent_of(kwargs.get("client_meta")) is not None
     try:
         with live_turns.opened(kwargs.get("correlation_id"), browser_turn_outside_docker=her_browser_turn and not deeper,
-                               deeper_turn=her_browser_turn and deeper, origin=kwargs.get("utterance_origin")):
+                               deeper_turn=her_browser_turn and deeper, at_the_car=at_the_car, origin=kwargs.get("utterance_origin")):
             return await _execute_unified_turn_body(**kwargs)
     except BaseException:
         if state["viewed"] and not state["logged"]:

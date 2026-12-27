@@ -311,6 +311,21 @@ def test_an_error_on_the_way_does_not_hide_an_answer_that_still_comes():
     assert _send(hub) == ("answer_played", ["t1-0"])
 
 
+@pytest.mark.parametrize("known", [True, False])
+def test_the_clip_says_how_long_ago_her_speech_ended(known):
+    """Counted to the send, with the time it took to reach Hub. Hub's own clock starts only when the clip arrives."""
+    class _Slow(_Hub):
+        async def __aenter__(self):
+            await asyncio.sleep(0.3)
+            return await super().__aenter__()
+
+    hub = _Slow(READY, HELLO_DONE, NO_THREAD)
+    _send(hub, ended_at=time.monotonic() - 1.0 if known else None)
+    [clip] = [m for m in hub.got if "audio" in m]
+    assert (1300 <= clip["speech_ended_ms_ago"] < 3000) if known else ("speech_ended_ms_ago" not in clip)
+    assert "mode" not in clip, "which lane answers is Hub's to say"
+
+
 def test_a_result_that_can_not_be_told_does_not_end_the_listening():
     async def send(*_a, on_sent, **_kw):
         on_sent()
@@ -318,7 +333,7 @@ def test_a_result_that_can_not_be_told_does_not_end_the_listening():
 
     def broken(_res):
         raise RuntimeError("bus is down")
-    res = talk_once.talk(2, "l", env={}, record=lambda s: ("CLIP", None), send=send, on_result=broken)
+    res = talk_once.talk(2, "l", env={}, record=lambda s: ("CLIP", None, None), send=send, on_result=broken)
     assert res["listen_ended"] == "answer_played"
 
 
@@ -329,6 +344,6 @@ def test_talk_says_why_it_stopped_listening():
         return "socket_closed"
 
     told = []
-    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("CLIP", None), send=send, on_result=told.append,
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("CLIP", None, None), send=send, on_result=told.append,
                          lease_live=lambda: False)
     assert res["sent"] is True and res["listen_ended"] == "socket_closed" and "listen_ended" not in told[0]

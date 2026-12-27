@@ -189,6 +189,11 @@ class ConnectionLanes:
         """When her newest word came off this socket ("": none yet), also while it waits for its lane."""
         return max([self._heard_until, *(m.received_at for m in self._open if m.is_new_word)])
 
+    def being_answered(self, session_id: Any) -> List[Dict[str, Any]]:
+        """Her messages in this thread that a turn is answering now, as other turns see them."""
+        return [dict(m.history_item) for m in self._open
+                if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
+
     def took_back(self, item: Dict[str, Any]) -> bool:
         """This line of the history is no new word of hers."""
         return (any(item is line for line in self._not_words)

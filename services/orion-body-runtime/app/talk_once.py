@@ -29,7 +29,7 @@ import time
 import uuid
 from typing import Any, Callable, Optional
 
-from app.talk_client import HUB_WS_ENV, _aplay_b64, mic_open, pump_replies
+from app.talk_client import HUB_WS_ENV, _aplay_b64, mic_open, pump_replies, speech_ended
 
 logger = logging.getLogger("orion-body.talk_once")
 
@@ -39,8 +39,9 @@ SPEECH_NEWS_S = 10.0
 
 
 def record_clip(seconds: float, *, spawn: Optional[Callable[[], Any]] = None,
-                sleep: Callable[[float], None] = time.sleep) -> tuple[Optional[str], Optional[dict]]:
-    """(base64 wav, capture meta) for one clip of the car mic. The clip is None when arecord gave no wav.
+                sleep: Callable[[float], None] = time.sleep) -> tuple[Optional[str], Optional[dict], Optional[float]]:
+    """(base64 wav, capture meta, time.monotonic() at the recording's end) for one clip of the car mic. The clip is None
+    when arecord gave no wav.
     Raises RuntimeError when the mic card is unset or is not a USB capture card (same check as explore-talk)."""
     from app import cli
 
@@ -51,7 +52,7 @@ def record_clip(seconds: float, *, spawn: Optional[Callable[[], Any]] = None,
         clip = cli.finish_arecord(proc)
     finally:
         mic_open.clear()
-    return clip, cli._capture_meta()
+    return clip, cli._capture_meta(), cli.LAST_CAPTURE_ENDED
 
 
 class _Answer:
@@ -113,7 +114,7 @@ class _Answer:
         return None
 
 
-async def send_clip(ws_url: str, lease_id: str, clip_b64: str, meta: Optional[dict], *,
+async def send_clip(ws_url: str, lease_id: str, clip_b64: str, meta: Optional[dict], *, ended_at: Optional[float] = None,
                     on_sent: Callable[[], None], play_fn: Callable[[str], Any] = _aplay_b64,
                     lease_live: Callable[[], bool] = lambda: True, connect: Optional[Callable[..., Any]] = None) -> str:
     """Connect as the car, send the clip, then play what Hub sends back until the answer is over. Returns why it stopped
@@ -130,6 +131,7 @@ async def send_clip(ws_url: str, lease_id: str, clip_b64: str, meta: Optional[di
                      "client_turn_id": answer.turn_id, "disable_tts": False}
         if meta:
             msg["client_audio_meta"] = meta
+        msg.update(speech_ended(ended_at))
         await ws.send(json.dumps(msg))
         on_sent()
         sent_at = time.monotonic()
@@ -174,7 +176,7 @@ def talk(seconds: float, lease_id: str, *, env: Optional[dict] = None, record: C
                     logger.exception("talk_once_result_not_told")
 
     try:
-        clip, meta = record(seconds)
+        clip, meta, ended_at = record(seconds)
     except Exception as exc:  # noqa: BLE001 - a bad mic card is an answer, not a crash
         result.update(reason="mic_failed", error=f"{type(exc).__name__}: {exc}"[:300])
         tell()
@@ -193,7 +195,8 @@ def talk(seconds: float, lease_id: str, *, env: Optional[dict] = None, record: C
 
     try:
         result["listen_ended"] = asyncio.run(
-            send(str(e.get(HUB_WS_ENV, "")), lease_id, clip, meta, on_sent=sent, lease_live=lease_live))
+            send(str(e.get(HUB_WS_ENV, "")), lease_id, clip, meta, ended_at=ended_at, on_sent=sent,
+                 lease_live=lease_live))
     except Exception as exc:  # noqa: BLE001
         if result["sent"]:
             result["listen_ended"] = f"{type(exc).__name__}: {exc}"[:300]

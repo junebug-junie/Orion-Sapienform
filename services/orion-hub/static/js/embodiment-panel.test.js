@@ -549,9 +549,9 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   const atOnce = globalThis.setTimeout; // the harness runs timers at once, and this one takes the note away
   globalThis.setTimeout = () => 0;
   heard('hub_embodiment');
-  assert.equal(page.q('chat-note').textContent, 'Heard you.');
+  assert.equal(page.q('chat-note').textContent, 'Hub got your words.');
   heard('car');
-  assert.equal(page.q('chat-note').textContent, 'The car heard you.');
+  assert.equal(page.q('chat-note').textContent, 'Hub got your words from the car.');
   globalThis.setTimeout = atOnce;
   const main = page.doc.getElementById('textToSpeechToggle');
   let changed = 0;

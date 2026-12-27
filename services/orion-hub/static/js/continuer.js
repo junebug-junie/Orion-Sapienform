@@ -1,5 +1,5 @@
 (function (global) {
-  // The continuer: the short "Heard you." that Hub sends when it has her words, long before Orion's reply.
+  // The continuer: the short soft chime that Hub sends when it has her words, long before Orion's reply. A sound, never speech.
   // This part decides whether the clip may still play. It has no DOM and no audio, so it is unit-testable.
   // app.js owns the playing and gives the hooks:
   //   blockedBy(own)    why no clip may start now ('mic_open', 'voice_off', 'voice_busy'), or null. own: the player holds
@@ -8,7 +8,7 @@
   //   play(clip)        start it. app.js asks wanted(id) again just before the first sound, then calls started(id)
   //   cut()             end the clip that is playing
   //   report(message)   tell Hub what happened, once per clip
-  // A clip never waits: it plays now or never. A late "Heard you." would sound like an answer.
+  // A clip never waits: it plays now or never. A late chime would sound like the start of an answer.
   const LATE_MS = 3000;
 
   const HANDOVER_MS = 500;

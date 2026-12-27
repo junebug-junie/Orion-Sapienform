@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.continuer import CONTINUER_STATUSES, SPOKEN_SURFACES, ContinuerStore
+from scripts.continuer import CONTINUER_STATUSES, SPEECH_ENDS_FROM, SPOKEN_SURFACES, ContinuerStore
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
@@ -40,7 +40,8 @@ def engine():
 def _row(**over):
     return {"continuer_id": "continuer-1", "correlation_id": "c1", "session_id": "s1", "surface": "hub_desktop",
             "speech_ended_at": T0, "heard_at": T0 + timedelta(seconds=1), "sent_at": T0 + timedelta(seconds=1),
-            "status": "sent", "reason": None, "line_key": "heard_you", "audio_ms": 800, **over}
+            "status": "sent", "reason": None, "sound_key": "chime", "audio_ms": 420,
+            "speech_end_from": "surface", **over}
 
 
 def test_rows_and_the_report(engine, caplog):
@@ -62,8 +63,31 @@ def test_rows_and_the_report(engine, caplog):
         assert (first[0], first[1], float(first[2])) == ("continuer", "played", 1.5)
         sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
         import report_time_to_first_sound as report
-        desk = next(r for r in report.read(conn, days=36500) if r["surface"] == "hub_desktop")
+        desk = next(r for r in report.read(conn, days=36500) if (r["surface"], r["speech_end_from"]) == ("hub_desktop", "surface"))
         assert (desk["spoken"], desk["played"], desk["within_2s"]) == (2, 1, 1) and float(desk["median_sec"]) == 1.5
+
+
+def test_the_report_never_mixes_two_clocks_and_shows_what_it_does_not_know(engine, caplog):
+    """The car said when her speech ended on two messages, and nothing on two others: those start at their arrival."""
+    store = ContinuerStore(engine_getter=lambda: engine)
+    for i, (clock, sec) in enumerate([("surface", 3.0), ("surface", None), ("arrival", 0.5), ("arrival", 0.7)]):
+        store.insert(**_row(continuer_id=f"c{i}", surface="car", speech_end_from=clock))
+        if sec is not None:
+            store.outcome(f"c{i}", status="played", reason=None, played_at=T0 + timedelta(seconds=sec))
+    store.insert(**_row(continuer_id="off", surface="car", status="skipped", reason="voice_off", sent_at=None, sound_key=None))
+    store.insert(**_row(continuer_id="bad", surface="car", speech_end_from="guess"))
+    store.insert(**_row(continuer_id="words", surface="car", sound_key="heard_you"))
+    store._thread.shutdown(wait=True)
+    assert caplog.text.count("continuer_store_failed") == 2, "a third clock, and a spoken line, are not taken"
+    sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
+    import report_time_to_first_sound as report
+    with engine.connect() as conn:
+        rows = {r["speech_end_from"]: r for r in report.read(conn, days=36500)}
+    assert set(rows) == set(SPEECH_ENDS_FROM)
+    assert [float(rows[c]["median_sec"]) for c in ("surface", "arrival")] == [3.0, 0.6]
+    said, arrived = report.line(rows["surface"]), report.line(rows["arrival"])
+    assert "spoken=3 played=1" in said and "no_report=1/2 (50%)" in said and "as the surface measured it" in said
+    assert "no_report=0/2 (0%)" in arrived and "arrival at Hub" in arrived
 
 
 def test_hub_can_write_it_with_its_own_login(engine, caplog):

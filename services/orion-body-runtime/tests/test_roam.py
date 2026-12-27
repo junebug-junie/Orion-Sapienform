@@ -1166,10 +1166,10 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
 
     def fake_record(seconds):
         seen["seconds"] = seconds
-        return "UklGRg==", {"capture_device": "card1 (C920)"}
+        return "UklGRg==", {"capture_device": "card1 (C920)"}, 12.5
 
-    async def fake_send(url, lease_id, clip, meta, *, on_sent, lease_live):
-        seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta)
+    async def fake_send(url, lease_id, clip, meta, *, ended_at, on_sent, lease_live):
+        seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta, ended_at=ended_at)
         on_sent()
 
     monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
@@ -1183,7 +1183,7 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
     assert len(rep) == 1 and rep[0]["ok"] is True and rep[0]["op"] == "talk"
     assert rep[0]["detail"]["sent"] is True and rep[0]["detail"]["capture_device"] == "card1 (C920)"
     assert seen == {"seconds": 4.0, "url": "ws://hub.test/ws", "lease_id": lease_id, "clip": "UklGRg==",
-                    "meta": {"capture_device": "card1 (C920)"}}
+                    "meta": {"capture_device": "card1 (C920)"}, "ended_at": 12.5}
     assert rig.motor_lines() == [], "talk never moves the car"
 
 
@@ -1249,14 +1249,14 @@ def test_talk_once_says_why_nothing_was_sent():
 
     res = talk_once.talk(2, "window:j:1", env={}, record=no_mic, send=never)
     assert res["sent"] is False and res["reason"] == "mic_failed" and "AUDIO_MIC" in res["error"]
-    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: (None, None), send=never)
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: (None, None, None), send=never)
     assert res["sent"] is False and res["reason"] == "no_audio_captured"
 
     async def hub_down(*a, **kw):
         raise ConnectionRefusedError("hub not listening")
 
     told = []
-    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("UklGRg==", None), send=hub_down,
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("UklGRg==", None, None), send=hub_down,
                          on_result=told.append)
     assert res["sent"] is False and res["reason"] == "hub_unreachable" and len(told) == 1
 
@@ -1275,8 +1275,10 @@ def test_record_clip_opens_the_mic_only_for_the_seconds_asked(monkeypatch):
             return b"RIFF" + b"\0" * 200, b""
 
     proc, slept = Proc(), []
-    clip, _meta = talk_once.record_clip(3.0, spawn=lambda: proc, sleep=slept.append)
+    before = time.monotonic()
+    clip, _meta, ended_at = talk_once.record_clip(3.0, spawn=lambda: proc, sleep=slept.append)
     assert slept == [3.0] and proc.terminated and clip.startswith("UklGR")
+    assert before <= ended_at <= time.monotonic(), "the moment the recording stopped"
 
 
 # ------------------------------------------------------------------ the Pi CLI and its socket ops

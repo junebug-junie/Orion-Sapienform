@@ -1347,7 +1347,7 @@
     doc.addEventListener(CHAT_EVENT, () => { if (state.open) syncChat(); });
     // Hub has her words. The answer can take minutes, so say that they arrived.
     doc.addEventListener(HEARD_EVENT, (event) => {
-      const words = event.detail && event.detail.surface === 'car' ? 'The car heard you.' : 'Heard you.';
+      const words = event.detail && event.detail.surface === 'car' ? 'Hub got your words from the car.' : 'Hub got your words.';
       chatNote.textContent = words;
       root.setTimeout(() => { if (chatNote.textContent === words) chatNote.textContent = ''; }, HEARD_NOTE_MS);
     });

@@ -74,6 +74,7 @@ class TalkClient:
         capture_fn: Callable[[], Optional[str]],
         play_fn: Optional[Callable[[str], None]] = None,
         capture_meta_fn: Optional[Callable[[], Optional[dict]]] = None,
+        capture_ended_fn: Callable[[], Optional[float]] = lambda: None,
         env: Optional[dict] = None,
     ) -> None:
         e = env if env is not None else os.environ
@@ -86,6 +87,7 @@ class TalkClient:
         # from _spawn_arecord rides the clip upload as client_audio_meta, and
         # Hub writes it as a capture_device_reported tick row.
         self._capture_meta_fn = capture_meta_fn
+        self._capture_ended_fn = capture_ended_fn
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         """Reconnect loop. Exits when ``stop`` is set (session ended / switch
@@ -141,18 +143,28 @@ class TalkClient:
                             meta = None
                         if meta:
                             msg["client_audio_meta"] = meta
+                    ended_at = self._capture_ended_fn()
                     async with send_lock:
+                        msg.update(speech_ended(ended_at))
                         await ws.send(json.dumps(msg))
                     logger.info("talk_client_clip_sent b64_chars=%d", len(clip))
             finally:
                 recv_task.cancel()
 
 
+def speech_ended(ended_at: Optional[float]) -> dict:
+    """What Hub's page sends too: how long before this send her speech ended, on our own clock. Without it Hub can only
+    count from the message's arrival. Nothing is sent when the end is not known."""
+    if ended_at is None:
+        return {}
+    return {"speech_ended_ms_ago": max(0, round((time.monotonic() - ended_at) * 1000))}
+
+
 async def pump_replies(ws: Any, play_fn: Callable[[str], Any], stop: asyncio.Event, *,
                        on_frame: Optional[Callable[[dict], None]] = None,
                        on_played: Optional[Callable[[dict, bool], None]] = None) -> None:
     """Read the socket and play what Hub sends, one clip at a time and in order. Reading goes on while a clip plays, so a
-    continuer (Hub's short "Heard you.") can be dropped when something newer is already here. ``on_frame`` sees every
+    continuer (Hub's short chime) can be dropped when something newer is already here. ``on_frame`` sees every
     frame, ``on_played`` every clip once its report is out, with whether the speaker took it."""
     player = _Player(ws, play_fn, on_played)
     playing = asyncio.create_task(player.run())

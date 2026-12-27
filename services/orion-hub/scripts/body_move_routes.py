@@ -148,6 +148,10 @@ async def body_move(req: BodyMoveRequest, request: Request) -> dict[str, Any]:
         from scripts.body_roam_routes import DEEPER_TURN_REFUSAL
 
         return _refuse(req, turn, "origin_not_allowed", DEEPER_TURN_REFUSAL, "deeper_turn")
+    if turn.at_the_car:
+        from scripts.body_roam_routes import CAR_TURN_REFUSAL
+
+        return _refuse(req, turn, "origin_not_allowed", CAR_TURN_REFUSAL, "said_at_the_car")
     if not turn.browser_turn_outside_docker:
         return _refuse(req, turn, "origin_not_allowed",
                        "this turn did not come from Juniper's Hub chat (a background, API or game turn)",

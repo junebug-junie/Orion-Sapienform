@@ -1,16 +1,16 @@
-"""Real-browser check of "Heard you.", in Chromium, Firefox and WebKit (Safari's engine).
+"""Real-browser check of the continuer, the chime that says her voice was heard, in Chromium, Firefox and WebKit (Safari's engine).
 
 Loads the real index.html and app.js. Every /api/* call is answered here and the chat websocket is a mock, so no Hub,
 bus or database is touched. The press on the mic is a real mouse press, because that is what the browsers' sound
 rules look at. The microphone itself is a tone made in the page: only Chromium has a fake one.
 
-  1. She holds the button, speaks, lets go. When Hub's continuer arrives, a sound starts at once: no chime, no queue.
-     Her message shows "heard you", and the page reports "played".
+  1. She holds the button, speaks, lets go. When Hub's continuer arrives, the chime starts at once: no queue, and not
+     the page's own chime in front of it. Her message shows the mark, and the page reports "played".
   2. The reply arrives while the clip still plays: the clip stops before the reply's first sound.
   3. The reply is there first: the continuer stays silent.
   4. She presses the mic again: an unplayed continuer stays silent.
   5. Read aloud off, and a page that may not make sound yet: silent, and the page says why.
-  6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says she was heard.
+  6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says that Hub got her words.
   7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
      neither the short reply nor the deeper one behind it.
   8. A second continuer replaces one that still sounds.
@@ -33,7 +33,7 @@ import wave
 from pathlib import Path
 
 HUB = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(HUB)]
 ORIGIN = "http://localhost:59999"
 
 PAGE_SETUP = """() => {
@@ -72,6 +72,7 @@ def _wav(seconds: float) -> str:
 
 def run(p, engine: str) -> list:
     from claude_address_browser import render_index
+    from scripts.continuer import CHIME
 
     failures: list = []
     index_html = render_index()
@@ -165,8 +166,10 @@ def run(p, engine: str) -> list:
         until(lambda: len(sent) > before)
         return sent[-1] if len(sent) > before else {}
 
-    def heard(cid: str, turn: dict, *, clip: bool = True, seconds: float = 0.8, surface: str = "hub_desktop") -> None:
-        extra = {"audio_response": _wav(seconds), "play_within_sec": 3, "tts_meta": {"duration_sec": seconds}} if clip else {}
+    def heard(cid: str, turn: dict, *, clip: bool = True, seconds: float | None = None, surface: str = "hub_desktop") -> None:
+        """What Hub sends, with its own chime. ``seconds``: a longer silent clip, to see one being cut."""
+        extra = {"audio_response": _wav(seconds) if seconds else CHIME.audio_b64, "play_within_sec": 3,
+                 "tts_meta": {"content_type": "audio/wav", "duration_sec": seconds or CHIME.duration_sec}} if clip else {}
         frame({"kind": "continuer", "continuer_id": cid, "correlation_id": cid, "turn_correlation_id": f"corr-{cid}",
                "client_turn_id": turn.get("client_turn_id"), "surface": surface, **extra})
 
@@ -211,11 +214,12 @@ def run(p, engine: str) -> list:
     if len(voice()) > before:
         waited = voice()[-1]["at"] - began
         check(waited < 700, f"at once ({waited:.0f} ms after the frame)")
-    check(page.evaluate("() => window.__notes") == notes, "with no chime in front of it")
+        check(voice()[-1]["len"] == round(CHIME.duration_sec, 1), f"it is Hub's chime, whole ({voice()[-1]['len']} s)")
+    check(page.evaluate("() => window.__notes") == notes, "without the page's own chime in front of it")
     check(until(lambda: ("continuer-1", "played", None) in reports), f"the page reports it {reports}")
     mark = page.locator('#conversation [data-role="user"]', has_text="Spoken one").locator(".om-turn-heard")
-    check(mark.count() == 1 and mark.inner_text() == "heard you", "her message shows the mark")
-    check("Heard you." not in page.inner_text("#conversation"), "the spoken line is not written into the chat")
+    check(mark.count() == 1 and mark.inner_text() == "Hub got your words", "her message shows the mark, in Hub's name")
+    check(page.locator('#conversation [data-role="assistant"]').count() == 0, "nothing of it stands in the chat as Orion's")
     page.wait_for_timeout(1200)
     close(one, "corr-continuer-1")
 
@@ -271,10 +275,10 @@ def run(p, engine: str) -> list:
     before = len(voice())
     heard("continuer-6", panel, surface="hub_embodiment")
     check(until(lambda: len(voice()) == before + 1), "and it is heard with the panel open")
-    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "Heard you."), "the panel says so too")
+    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "Hub got your words."), "the panel says so too")
     heard("continuer-7", {}, clip=False, surface="car")
-    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "The car heard you.") and
-          page.inner_text("#status") == "The car heard you.", "a car message shows on the panel and in the chat's status line")
+    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "Hub got your words from the car.") and
+          page.inner_text("#status") == "Hub got your words from the car.", "a car message shows on the panel and in the chat's status line")
     close(panel, "corr-continuer-6")
     page.fill('[data-emb="chat-input"]', "Typed in the panel")
     page.press('[data-emb="chat-input"]', "Enter")

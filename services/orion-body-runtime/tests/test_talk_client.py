@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 from app.talk_client import TalkClient, pump_replies, talk_enabled
 
@@ -89,6 +90,7 @@ def test_hello_claim_carries_lease_and_no_session_id(monkeypatch):
         ws_url="ws://hub.invalid/ws",
         lease_id_provider=lambda: "lease-9",
         capture_fn=_capture,
+        capture_ended_fn=lambda: time.monotonic() - 2.0,
     )
 
     async def _main():
@@ -109,6 +111,8 @@ def test_hello_claim_carries_lease_and_no_session_id(monkeypatch):
     clip = sent[1]
     assert clip["audio"] == "AAAA"
     assert clip["audio_origin"] == "car"
+    assert 2000 <= clip["speech_ended_ms_ago"] < 4000, "her speech ended before this send, and Hub is told when"
+    assert "mode" not in clip, "which lane answers is Hub's to say"
     assert "session_id" not in clip
 
 

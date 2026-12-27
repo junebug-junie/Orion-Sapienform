@@ -92,7 +92,7 @@ let audioWatchdogId = null;
 const voicePulse = window.OrionVoiceCues.createWaitingPulse({ getContext: () => audioContext });
 const speechGate = window.OrionVoiceCues.createSpeechGate();
 let speechHoldTimer = null;
-// "Heard you." before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
+// The chime before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
 let continuer = null;
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
@@ -13162,7 +13162,7 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     voiceCapture.surface = surface;
-    continuer.drop('newer_message'); // she speaks again: an older "Heard you." must not sound into the mic
+    continuer.drop('newer_message'); // she speaks again: an older chime must not sound into the mic
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
     voiceCapture.starting = true;
@@ -13323,7 +13323,7 @@ document.addEventListener("DOMContentLoaded", () => {
       isPlayingAudio = true;
       syncVoicePulse();
       playingCorr = clip.corr;
-      playAudio(clip, false); // no chime: it would cost a second of the two
+      playAudio(clip, false); // without the chime that goes before a reply: it would cost a second of the two
     },
     cut: () => { try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ } },
     report: (message) => {
@@ -13331,18 +13331,18 @@ document.addEventListener("DOMContentLoaded", () => {
     },
   });
 
-  // The small mark on her message. What she says at the car has no message on this page, so the status line says it.
+  // The small mark on her message. It names Hub, so it can not read as Orion's words. What she says at the car has no message on this page, so the status line says it.
   function showHeard(frame) {
     const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
     if (turn && turn.controls && !turn.heard) {
       turn.heard = document.createElement('span');
       turn.heard.className = 'om-turn-heard';
       turn.heard.setAttribute('role', 'status');
-      turn.heard.textContent = 'heard you';
-      turn.heard.title = 'Your words arrived. This is not Orion\'s answer.';
+      turn.heard.textContent = 'Hub got your words';
+      turn.heard.title = 'Orion has not read them yet.';
       turn.controls.insertBefore(turn.heard, turn.controls.firstChild);
     }
-    if (frame.surface === 'car') updateStatus('The car heard you.');
+    if (frame.surface === 'car') updateStatus('Hub got your words from the car.');
     document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
   }
 

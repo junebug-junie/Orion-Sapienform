@@ -85,6 +85,7 @@ class _Model:
         self.finished: list[str] = []
         self.corr: dict[str, str] = {}
         self.sent_at: dict[str, str] = {}
+        self.asked: dict[str, dict] = {}
         self._end: dict[str, asyncio.Future] = {}
 
     async def __call__(self, websocket, *, user_message, correlation_id, continuity_messages, **_kw):
@@ -92,6 +93,7 @@ class _Model:
         self.saw[user_message] = continuity_messages
         self.corr[user_message] = correlation_id
         self.sent_at[user_message] = _kw["user_sent_at"]
+        self.asked[user_message] = _kw
         self._end[user_message] = asyncio.get_running_loop().create_future()
         reply = await self._end[user_message]
         frames = [{"type": "final", "correlation_id": correlation_id, "llm_response": reply}] if reply else []

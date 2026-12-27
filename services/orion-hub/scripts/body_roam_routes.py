@@ -81,6 +81,10 @@ def _answer(status: str, reason: str, detail: str, **extra: Any) -> dict[str, An
 DEEPER_TURN_REFUSAL = ("this turn goes on behind a short reply Juniper already heard, and she may have moved on, so it can not "
                        "set the car moving. She can ask again")
 
+# Speech from the car reaches Orion's full turn (Juniper, 2026-12-27). It brings no right to move the car with it.
+CAR_TURN_REFUSAL = ("this turn came from the car, and what is said there can not start, stop or steer the car. Juniper can ask in "
+                    "her Hub chat; her remote and the panel's STOP work as always")
+
 
 def turn_origin(turn: live_turns.LiveTurn) -> Optional[str]:
     """The origin mark for the verb: "juniper" for her chat turn, "orion" for Orion's own run, else None."""
@@ -128,6 +132,8 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
                            "stopped")
         return _refuse(req, "origin_not_allowed", f"turn {req.turn_id} is not a chat turn running on this Hub now",
                        "not_live")
+    if turn.at_the_car:
+        return _refuse(req, "origin_not_allowed", CAR_TURN_REFUSAL, "said_at_the_car")
     origin = turn_origin(turn)
     if origin is None:
         return _refuse(req, "origin_not_allowed",

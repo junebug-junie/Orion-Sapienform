@@ -47,7 +47,7 @@ def test_a_replaced_entry_is_not_removed_by_the_older_turn():
     assert live_turns.lookup("c1") is not None and live_turns.lookup("c1") is not outer
 
 
-def _run_turn(monkeypatch, *, utterance_origin, payload, caller_outside_docker=True):
+def _run_turn(monkeypatch, *, utterance_origin, payload, caller_outside_docker=True, turn_origin=None):
     seen = {}
 
     async def body(**kwargs):
@@ -57,7 +57,7 @@ def _run_turn(monkeypatch, *, utterance_origin, payload, caller_outside_docker=T
 
     monkeypatch.setattr(to, "_execute_unified_turn_body", body)
     asyncio.run(to.execute_unified_turn(correlation_id="corr-9", utterance_origin=utterance_origin, payload=payload,
-                                        caller_outside_docker=caller_outside_docker))
+                                        caller_outside_docker=caller_outside_docker, turn_origin=turn_origin))
     assert "caller_outside_docker" not in seen["kwargs"]  # never reaches the turn body
 
     return seen["turn"]
@@ -85,6 +85,14 @@ def test_a_browser_shaped_turn_from_a_docker_caller_is_not_hers(monkeypatch):
     turn = _run_turn(monkeypatch, utterance_origin="juniper", payload={"surface_context": {"surface": "hub_desktop"}},
                      caller_outside_docker=False)
     assert turn is not None and turn.browser_turn_outside_docker is False
+
+
+@pytest.mark.parametrize("payload", [{}, {"surface_context": {"surface": "hub_desktop"}}])
+@pytest.mark.parametrize("origin", ["car_voice", "typed"])
+def test_what_is_said_at_the_car_is_never_a_browser_turn(monkeypatch, payload, origin):
+    """The car's own program could write a surface too. The turn origin is what Hub stamped on the checked socket."""
+    turn = _run_turn(monkeypatch, utterance_origin="juniper", payload=payload, turn_origin=origin)
+    assert (turn.browser_turn_outside_docker, turn.deeper_turn, turn.at_the_car) == (False, False, True)
 
 
 def test_a_retro_game_turn_cannot_move_the_car(monkeypatch):

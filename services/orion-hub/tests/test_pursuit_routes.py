@@ -120,6 +120,8 @@ def test_a_turn_that_is_not_running_or_was_stopped_or_is_not_orions_is_refused(h
         assert "stopped" in ask()
     with turn("", False):
         assert "API or game turn" in ask()
+    with turn("juniper", False, at_the_car=True):
+        assert "came from the car" in ask(), "the true reason: it is her turn, and no game or API one"
     assert not hub.cortex.sent and not hub.runs.sent
 
 

@@ -1,18 +1,21 @@
-"""The continuer: "Heard you." within two seconds of her speech, on every surface that hears her (scripts/continuer.py).
+"""The continuer: a chime within two seconds of her speech, on every surface that hears her (scripts/continuer.py).
 
 Most of these run the real websocket_endpoint. Only the speech service, the turn and the database are stand-ins.
 """
 from __future__ import annotations
 
 import asyncio
-import re
+import base64
+import io
+import math
+import struct
 import time
+import wave
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from orion.schemas.cortex.contracts import CortexChatResult, CortexClientResult
 from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.tts import TTSResultPayload
 
@@ -21,7 +24,7 @@ from test_turn_lanes import _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub i
 
 # Other test files drop ``scripts.*`` while pytest collects. This is the copy that ``wh`` uses.
 mod = _SCRIPTS["scripts.continuer"]
-CONTINUER_LINES, Clip, ContinuerClips = mod.CONTINUER_LINES, mod.Clip, mod.ContinuerClips
+CHIME = mod.CHIME
 Continuers, ContinuerStore = mod.Continuers, mod.ContinuerStore
 speech_end_of, spoken_surface = mod.speech_end_of, mod.spoken_surface
 
@@ -68,15 +71,13 @@ class _Voice:
 
 @pytest.fixture
 def talk(hub, monkeypatch):  # noqa: F811
-    """hub, with a voice, clips that are ready, and rows we can read."""
-    clips = ContinuerClips()
-    clips._clips = {key: Clip(key, text, f"CLIP-{key}", 0.8) for key, text in CONTINUER_LINES}
+    """hub, with a voice, and rows we can read."""
     rows, voice = _Rows(), _Voice()
-    monkeypatch.setattr(wh, "continuers", Continuers(clips=clips, store=rows))
+    monkeypatch.setattr(wh, "continuers", Continuers(store=rows))
     monkeypatch.setattr(hub.main, "tts_client", voice)
     for name, value in {"HUB_CONTINUER_ENABLED": True, "HUB_CONTINUER_PLAY_WITHIN_SEC": 3.0}.items():
         monkeypatch.setattr(wh.settings, name, value, raising=False)
-    return SimpleNamespace(run=hub, rows=rows, voice=voice, clips=clips, main=hub.main)
+    return SimpleNamespace(run=hub, rows=rows, voice=voice, main=hub.main)
 
 
 def _spoken(clip: str, surface: str = "hub_desktop", **extra) -> dict:
@@ -89,22 +90,40 @@ def _continuers(page) -> list[dict]:
     return [f for f in page.frames if f.get("kind") == "continuer"]
 
 
-# ---- the lines -------------------------------------------------------------------------------------------------
+# ---- the sound -------------------------------------------------------------------------------------------------
 
-def test_no_line_speaks_for_orion():
-    """Orion has not read the message yet. No "I", no yes, no promise, no look."""
-    for _, text in CONTINUER_LINES:
-        words = set(re.findall(r"[a-z']+", text.lower()))
-        assert not words & {"i", "i'm", "i'll", "me", "my", "we", "yes", "ok", "okay", "sure", "looking", "checking", "on", "will"}
-        assert 0 < len(text) < 40
+def _samples() -> tuple[int, list[int]]:
+    with wave.open(io.BytesIO(CHIME.wav)) as wav:
+        assert (wav.getnchannels(), wav.getsampwidth(), wav.getcomptype()) == (1, 2, "NONE"), "what aplay and a browser take"
+        frames = wav.getnframes()
+        return wav.getframerate(), list(struct.unpack(f"<{frames}h", wav.readframes(frames)))
 
 
-def test_two_in_a_row_are_never_the_same():
-    clips = ContinuerClips()
-    clips._clips = {key: Clip(key, text, "A", 0.8) for key, text in CONTINUER_LINES}
-    keys = [clips.next().line_key for _ in range(9)]
-    assert all(a != b for a, b in zip(keys, keys[1:]))
-    assert set(keys) == {key for key, _ in CONTINUER_LINES}
+def test_the_chime_is_short_soft_and_has_no_click():
+    rate, samples = _samples()
+    assert len(samples) / rate == CHIME.duration_sec < 0.6
+    assert base64.b64decode(CHIME.audio_b64) == CHIME.wav
+    peak = max(map(abs, samples)) / 32768
+    rms = math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768
+    assert 0.1 < peak < 0.25, "well under a voice, and not silence"
+    assert 0.02 < rms < 0.1
+    edge = int(rate * 0.003)
+    assert samples[0] == samples[-1] == 0
+    assert max(map(abs, samples[:edge] + samples[-edge:])) < 0.03 * 32768, "it swells and fades: a hard edge is a click"
+    steepest = max(abs(a - b) for a, b in zip(samples, samples[1:]))
+    assert steepest < 2 * math.pi * 880 / rate * peak * 32768 * 1.2, "no jump inside it, only the two notes"
+
+
+def test_it_is_a_sound_and_never_speech(talk):
+    """Nothing speaks as Orion before Orion has read the message. The frame holds no words, and no speech is asked for."""
+    async def scenario(page, model):
+        page.send(_spoken("clip"))
+        await _until(lambda: _continuers(page))
+        frame = _continuers(page)[0]
+        assert base64.b64decode(frame["audio_response"]) == CHIME.wav
+        assert not {"tts_source_text", "text", "llm_response"} & set(frame)
+        assert talk.voice.spoken == [] and talk.rows.only["sound_key"] == "chime"
+    talk.run(scenario)
 
 
 # ---- through the socket ----------------------------------------------------------------------------------------
@@ -116,18 +135,18 @@ def test_a_spoken_message_is_acknowledged_while_the_turn_still_runs(talk, surfac
         await _until(lambda: _continuers(page) and model.started)
         frame = _continuers(page)[0]
         assert model.finished == [], "the turn has not answered"
-        assert frame["audio_response"].startswith("CLIP-") and frame["surface"] == surface
+        assert frame["audio_response"] == CHIME.audio_b64 and frame["surface"] == surface
         assert frame["client_turn_id"] == "clip"
         row = talk.rows.only
         assert row["surface"] == surface and row["status"] == "sent" and row["played_at"] is None
         # Joined to her chat row, under an id of its own.
         assert row["correlation_id"] == model.corr["words of clip"] == frame["turn_correlation_id"]
         assert frame["correlation_id"] == frame["continuer_id"] != row["correlation_id"]
+        assert row["speech_end_from"] == "surface"
         assert timedelta(milliseconds=400) <= row["heard_at"] - row["speech_ended_at"] < timedelta(seconds=2)
         page.send({"type": "continuer_report", "continuer_id": frame["continuer_id"], "status": "played"})
         await _until(lambda: talk.rows.only["status"] == "played")
         assert talk.rows.only["played_at"] >= row["heard_at"]
-        assert talk.voice.spoken == [], "the clip was ready; nothing was made for it"
     talk.run(scenario)
 
 
@@ -141,8 +160,8 @@ def test_the_continuer_is_in_no_history_and_no_prompt(talk):
         await _until(lambda: len(model.started) == 2)
         seen = " ".join(str(m.get("content")) for m in model.saw["words of two"])
         assert "The reply." in seen
-        assert not any(text in seen for _, text in CONTINUER_LINES)
-        assert not any(text in str(f.get("llm_response")) for f in page.frames for _, text in CONTINUER_LINES)
+        assert [m["role"] for m in model.saw["words of two"] if m["role"] != "system"] == ["user", "assistant", "user"]
+        assert "continuer" not in seen and "chime" not in seen
     talk.run(scenario)
 
 
@@ -178,12 +197,10 @@ def test_a_newer_spoken_message_silences_a_continuer_that_is_not_out_yet(talk):
     talk.run(scenario)
 
 
-@pytest.mark.parametrize("why", ["send_breaks", "store_breaks", "no_clips"])
+@pytest.mark.parametrize("why", ["send_breaks", "store_breaks"])
 def test_a_continuer_that_fails_never_fails_the_turn(talk, monkeypatch, why):
     if why == "store_breaks":
         monkeypatch.setattr(talk.rows, "insert", lambda **_k: 1 / 0)
-    if why == "no_clips":
-        talk.clips._clips = {}
 
     async def scenario(page, model):
         if why == "send_breaks":
@@ -200,8 +217,21 @@ def test_a_continuer_that_fails_never_fails_the_turn(talk, monkeypatch, why):
         await _until(lambda: page.closed() == ["clip"])
         assert any(f.get("llm_response") == "The reply." for f in page.frames)
         assert not any(f.get("type") == "turn_error" for f in page.frames)
-        if why == "no_clips":
-            assert "audio_response" not in _continuers(page)[0] and talk.rows.only["reason"] == "no_clip"
+    talk.run(scenario)
+
+
+def test_the_chime_plays_when_no_speech_can_be_made(talk, monkeypatch):
+    async def broken(_req):
+        raise RuntimeError("the speech service is down")
+    monkeypatch.setattr(talk.voice, "speak", broken)
+
+    async def scenario(page, model):
+        page.send(_spoken("clip"))
+        await _until(lambda: _continuers(page) and model.started)
+        assert _continuers(page)[0]["audio_response"] == CHIME.audio_b64 and talk.rows.only["status"] == "sent"
+        model.finish("words of clip", "The reply.")
+        await _until(lambda: page.closed() == ["clip"])
+        assert any(f.get("llm_response") == "The reply." for f in page.frames)
     talk.run(scenario)
 
 
@@ -258,9 +288,9 @@ def test_the_car_hears_it_and_its_report_is_not_a_reply_report(talk, monkeypatch
 
         async def tell(frame):
             told.append(frame)
-        wh._ACTIVE_TURNS_BY_CONNECTION["her-page"] = SimpleNamespace(tell=tell, idle=True)
+        wh._ACTIVE_TURNS_BY_CONNECTION["her-page"] = SimpleNamespace(tell=tell, idle=True, being_answered=lambda sid: [])
         try:
-            page.send({"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1", "mode": "orion"})
+            page.send({"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1"})
             await _until(lambda: _continuers(page) and model.started)
             frame = _continuers(page)[0]
             assert frame["surface"] == "car" and frame["audio_response"]
@@ -293,40 +323,13 @@ def car(monkeypatch):
 
 CAR_HELLO = {"type": "car_hello", "audio_origin": "car", "car_lease_id": "lease-1"}
 CAR_CLIP = {"audio": "car", "audio_origin": "car", "car_lease_id": "lease-1", "client_turn_id": "car-1", "disable_tts": False}
-ORION = {"mode": "orion"}
-
-
-def _chat(answer: str):
-    """The classic lane's model call."""
-    async def chat(_req, correlation_id):
-        return CortexChatResult(final_text=answer, cortex_result=CortexClientResult(
-            ok=True, mode="brain", verb="chat_general", status="success", final_text=answer, correlation_id=correlation_id))
-    return SimpleNamespace(chat=chat)
-
-
-def test_the_car_can_tell_when_the_answer_of_the_classic_lane_is_over(talk, car, monkeypatch):
-    """The clip exactly as orion-body-runtime sends it. It names no mode, so Hub does not run the unified turn."""
-    monkeypatch.setattr(talk.main, "cortex_client", _chat("The answer."))
-
-    async def scenario(page, model):
-        page.send(CAR_HELLO)
-        page.send(CAR_CLIP)
-        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames))
-        assert model.started == []
-        await _until(lambda: page.closed() == [None, "car-1"])
-        corr = next(f["correlation_id"] for f in page.frames if f.get("client_turn_id") == "car-1" and f.get("kind") == "turn_closed")
-        about = [f for f in page.frames if f.get("correlation_id") == corr and (
-            f.get("audio_response") or str(f.get("kind")).startswith("tts_"))]
-        assert [f.get("kind") for f in about] == ["tts_pending", None, "tts_finished"]
-        assert (about[1]["chunk_index"], about[1]["chunk_total"]) == (0, 1)
-    talk.run(scenario)
 
 
 def test_the_car_can_tell_when_its_answer_is_over(talk, car):
     """The frames that orion-body-runtime's app/talk_once.py listens for, from the unified turn."""
     async def scenario(page, model):
         page.send(CAR_HELLO)
-        page.send({**CAR_CLIP, **ORION})
+        page.send(CAR_CLIP)
         await _until(lambda: model.started)
         limit = page.frames[0]["longest_turn_sec"]
         assert limit > wh.settings.HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC, "no turn Hub still waits for is given up"
@@ -344,6 +347,106 @@ def test_the_car_can_tell_when_its_answer_is_over(talk, car):
     talk.run(scenario)
 
 
+@pytest.mark.parametrize("extra", [{}, {"mode": "brain"}, {"mode": "fluid"}])
+def test_what_she_says_at_the_car_goes_to_orions_full_turn(talk, car, monkeypatch, extra):
+    """The Pi's clip names no mode, and Hub decides: also for an older program there. It can not ask for another lane."""
+    async def thread(history, *, session_id):
+        assert session_id == "sid-lanes"
+        history[1:] = [{"role": "user", "content": "typed before"}, {"role": "assistant", "content": "answered before"}]
+        return 2
+    monkeypatch.setattr(wh, "_rehydrate_connection_history", thread)
+    monkeypatch.setattr(wh.settings, "HUB_THIN_TURN_DESK_ENABLED", True, raising=False)
+
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        page.send({**CAR_CLIP, **extra})
+        await _until(lambda: model.started == ["words of car"])
+        asked = model.asked["words of car"]
+        assert (asked["turn_origin"], asked["session_id"], asked["utterance_origin"]) == ("car_voice", "sid-lanes", "juniper")
+        assert asked["payload"]["mode"] == "orion"
+        said = [(m["role"], m["content"]) for m in model.saw["words of car"] if m["role"] != "system"]
+        assert said == [("user", "typed before"), ("assistant", "answered before"), ("user", "words of car")], "the thread, once"
+        model.finish("words of car", "The answer.")
+        await _until(lambda: talk.voice.spoken == ["The answer."])
+        page.send({**CAR_CLIP, **extra, "client_turn_id": "car-2", "audio": "again"})
+        await _until(lambda: model.started == ["words of car", "words of again"])
+        said = [m["content"] for m in model.saw["words of again"] if m["role"] != "system"]
+        assert said == ["typed before", "answered before", "words of again"], "read again from the saved thread, not added to"
+    talk.run(scenario)
+
+
+def test_a_second_press_of_talk_runs_beside_the_first_and_knows_of_it(talk, car):
+    """Each press has a socket of its own. The first turn takes minutes; the second one is not lost and not answered twice."""
+    async def scenario(page, model):
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started == ["words of car"])
+        second = type(page)()
+        socket = asyncio.create_task(wh.websocket_endpoint(second))
+        try:
+            second.send(CAR_HELLO)
+            second.send({**CAR_CLIP, "audio": "more", "client_turn_id": "car-2"})
+            await _until(lambda: model.started == ["words of car", "words of more"])
+            said = [m for m in model.saw["words of more"] if m["role"] != "system"]
+            assert [m["content"] for m in said] == ["words of car", "words of more"] and said[0]["still_answering"]
+            model.finish("words of more", "Second.")
+            await _until(lambda: "car-2" in second.closed())
+            model.finish("words of car", "First.")
+            await _until(lambda: page.closed() == ["car-1"])
+            await _until(lambda: talk.voice.spoken == ["Second.", "First."])
+            for socket_page, words in ((page, "First."), (second, "Second.")):
+                await _until(lambda: any(f.get("tts_source_text") == words for f in socket_page.frames))
+                assert [f["tts_source_text"] for f in socket_page.frames if f.get("tts_source_text")] == [words], "each on its own socket"
+        finally:
+            second.leave()
+            await asyncio.wait_for(socket, 5)
+    talk.run(scenario)
+
+
+def test_a_no_from_orion_is_said_at_the_car(talk, car, monkeypatch):
+    import orion.hub.turn_orchestrator as orch
+
+    async def refuse(page, *, correlation_id, **_kw):
+        frame = {"type": "turn_deferred", "disposition": "refuse", "reason": "I would rather not.", "correlation_id": correlation_id}
+        await page.send_json(frame)
+        return [frame]
+    monkeypatch.setattr(orch, "run_unified_turn", refuse)
+
+    async def scenario(page, model):
+        page.send(CAR_CLIP)
+        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames))
+        assert talk.voice.spoken == ["I would rather not."]
+        assert [f["tts_source_text"] for f in page.frames if f.get("tts_source_text")] == ["I would rather not."]
+    talk.run(scenario)
+
+
+def test_the_quiet_clock_waits_out_a_long_turn_and_starts_after_its_sound(talk, car, monkeypatch):
+    import scripts.explore_talk as et
+    ticks: list = []
+    monkeypatch.setattr(et.store, "record", lambda decision, **kw: ticks.append(decision))
+    monkeypatch.setattr(et.clock, "_enabled", lambda: True)
+    monkeypatch.setattr(et.clock, "_quiet_sec", lambda: 300.0)
+
+    async def scenario(page, model):
+        page.send(CAR_HELLO)
+        await _until(lambda: page.closed() == [None])
+        et.clock.note_playback_done(page.connection_id)
+        assert et.clock._timer is not None, "the quiet of an earlier answer is running"
+        page.send(CAR_CLIP)
+        await _until(lambda: model.started)
+        cid = _continuers(page)[0]["continuer_id"]
+        page.send({"type": "playback_done", "audio_origin": "car", "ok": True, "correlation_id": cid})
+        await _until(lambda: talk.rows.only["status"] == "played")
+        assert et.clock._timer is None and wh.car_turn_running(), "no line of the clock's while her turn runs, and none after the chime"
+        model.finish("words of car", "The answer.")
+        await _until(lambda: any(f.get("kind") == "tts_finished" for f in page.frames) and "car-1" in page.closed())
+        assert et.clock._timer is None, "the answer has not sounded yet"
+        page.send({"type": "playback_done", "audio_origin": "car", "ok": True, "correlation_id": model.corr["words of car"],
+                   "chunk_index": 0, "chunk_total": 1})
+        await _until(lambda: et.clock._timer is not None)
+        et.clock.detach_car_socket()
+    talk.run(scenario)
+
+
 def test_a_car_clip_that_hub_refuses_gets_an_error_and_no_turn_closed(talk, car):
     car.clear()
 
@@ -358,7 +461,7 @@ def test_a_car_clip_that_hub_refuses_gets_an_error_and_no_turn_closed(talk, car)
 def test_an_answer_for_a_car_that_is_gone_is_not_spoken(talk, car):
     """Live chat: the turn runs to its end and is saved, and there is no socket to speak on."""
     async def scenario(page, model):
-        page.send({**CAR_CLIP, **ORION})
+        page.send(CAR_CLIP)
         await _until(lambda: model.started)
         page.leave()
         await _quiet()
@@ -426,35 +529,7 @@ def test_nothing_is_confirmed_for_a_message_that_was_dropped(talk):
     talk.run(scenario)
 
 
-# ---- the clips -------------------------------------------------------------------------------------------------
-
-def test_clips_are_made_until_they_all_exist_and_a_too_long_one_is_refused(monkeypatch):
-    monkeypatch.setattr(mod, "_WARM_RETRY_SEC", (0.01,))
-    calls: list[str] = []
-
-    class _Speech:
-        async def speak(self, req):
-            calls.append(req.text)
-            if len(calls) == 1:
-                raise TimeoutError("still loading")
-            seconds = 6.0 if len(calls) == 2 else 0.9
-            return TTSResultPayload(audio_b64="QQ==", duration_sec=seconds, metadata=VOICE)
-
-    async def main():
-        clips = ContinuerClips()
-        clips.start_warming(_Speech())
-        await asyncio.wait_for(clips._task, 5)
-        assert clips.ready == len(CONTINUER_LINES)
-        assert all(c.duration_sec == 0.9 for c in clips._clips.values())
-        made = len(calls)
-        clips.note_voice(dict(VOICE))
-        assert clips._task.done() and len(calls) == made, "the same voice: nothing to do"
-        clips.note_voice({**VOICE, "speaker_wav_basename": "voice_b"})
-        assert clips.next() is None, "never the old voice beside the new one"
-        await asyncio.wait_for(clips._task, 5)
-        assert clips.ready == len(CONTINUER_LINES)
-    asyncio.run(main())
-
+# ---- the rows --------------------------------------------------------------------------------------------------
 
 def test_a_database_that_hangs_holds_nobody():
     """Hub has one event loop. A write here must not stop it."""
@@ -494,7 +569,9 @@ def test_the_readers_of_surface_know_the_embodiment_panel():
 @pytest.mark.parametrize("ms, seconds", [(400, 0.4), (None, 0), ("400", 0), (-5, 0), (True, 0), (10**9, 0)])
 def test_speech_end_comes_from_the_page_or_is_the_arrival(ms, seconds):
     now = datetime(2026, 12, 27, tzinfo=timezone.utc)
-    assert now - speech_end_of({"speech_ended_ms_ago": ms}, now) == timedelta(seconds=seconds)
+    ended, who = speech_end_of({"speech_ended_ms_ago": ms}, now)
+    assert now - ended == timedelta(seconds=seconds)
+    assert who == ("surface" if seconds else "arrival"), "a time that is only the arrival says so"
 
 
 def test_each_clip_waits_for_its_turn_in_order_and_its_time_starts_then(talk, monkeypatch):

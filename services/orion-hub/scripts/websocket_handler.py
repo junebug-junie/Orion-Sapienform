@@ -676,6 +676,20 @@ async def _rehydrate_connection_history(
         return 0
 
 
+async def _thread_for_the_car(history: List[Dict[str, Any]], *, session_id: Any, connection_id: str) -> None:
+    """What was said before, for a turn from the car. The car speaks into her browser's thread, but each press of Talk has
+    a new socket, and none of the car's sockets hears what the browser's says. So the thread is read back for every turn.
+    A message of hers that another socket is still answering has no row yet: it comes from that socket's own list."""
+    thread = history[:1]
+    if await _rehydrate_connection_history(thread, session_id=session_id):
+        history[:] = thread
+    for other, lanes in list(_ACTIVE_TURNS_BY_CONNECTION.items()):
+        for item in lanes.being_answered(session_id) if other != connection_id else ():
+            hers = [line.get("content") for line in history if line.get("role") == "user"]
+            if not hers or hers[-1] != item.get("content"):    # its row can be saved a moment before its turn is over
+                history.append(item)
+
+
 async def drain_queue(
     websocket: WebSocket,
     queue: asyncio.Queue,
@@ -943,7 +957,6 @@ async def synthesize_tts_reply(
             result.duration_sec,
             result.metadata,
         )
-        continuers.clips.note_voice(result.metadata)
         return {
             "audio_response": result.audio_b64,
             "correlation_id": correlation_id,
@@ -1360,7 +1373,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 _await_first_audio(
                     TurnDepthV1(correlation_id=message.correlation_id, depth=frames[0]["turn_depth"], reason="first_audio",
                                 surface="desk"),
-                    sent_at=speech_end_of(data, datetime.fromisoformat(message.received_at)).isoformat())
+                    sent_at=speech_end_of(data, datetime.fromisoformat(message.received_at))[0].isoformat())
 
         async def start_deep(deep_id: str, first_reply: str) -> bool:
             depth = TurnDepthV1(correlation_id=deep_id, depth=THIN_THEN_DEEP, reason="behind_first_reply", surface="desk",
@@ -1468,7 +1481,7 @@ async def websocket_endpoint(websocket: WebSocket):
             if settings.HUB_CONTINUER_ENABLED and not data.get("no_write", settings.HUB_DEFAULT_NO_WRITE):
                 continuers.not_heard(
                     surface=spoken_surface(data, is_car=is_car), correlation_id=message.turn_id, session_id=session_id,
-                    speech_ended_at=speech_end_of(data, received_at), reason=reason)
+                    speech_ended=speech_end_of(data, received_at), reason=reason)
 
         try:
             audio_byte_len = len(base64.b64decode(data.get("audio") or "", validate=False))
@@ -1546,7 +1559,7 @@ async def websocket_endpoint(websocket: WebSocket):
             connection_id=connection_id, ticket=ticket, send=page.send_json,
             surface=spoken_surface(data, is_car=is_car), correlation_id=str(message.turn_id),
             client_turn_id=message.client_turn_id, session_id=data.get("session_id"),
-            speech_ended_at=speech_end_of(data, received_at), heard_at=heard_at,
+            speech_ended=speech_end_of(data, received_at), heard_at=heard_at,
             voice_on=not data.get("disable_tts", False), speaker_busy=is_car and explore_talk.car_is_speaking(),
             over=lambda: message.closed or message.stopped or message.replied,
             play_within_sec=float(settings.HUB_CONTINUER_PLAY_WITHIN_SEC),
@@ -1710,6 +1723,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 "content": transcript,
                 "ts": datetime.now(timezone.utc).isoformat(),
             }
+            if explore_talk.is_car_socket(connection_id):
+                await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id)
             history.append(her_item)
             # What this turn sees, frozen now. Another lane's reply can land on
             # `history` during the awaits below. It would then sit after her
@@ -3032,6 +3047,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
                 elif data.get("text_input") or data.get("text") or data.get("content"):
                     data["turn_origin"] = explore_talk.TURN_ORIGIN_TYPED
+                # What she says at the car goes to Orion's full turn (Juniper, 2026-12-27). Hub decides it, here and
+                # nowhere else: the car's program names no mode, and an older one on the Pi is right too.
+                if any(data.get(k) for k in ("audio", "text_input", "text", "content")):
+                    data["mode"] = "orion"
             if endogenous_outreach is not None:
                 # Set for EVERY mode. active_turn["correlation_id"] is only
                 # populated by the unified orion/agent lane, so the

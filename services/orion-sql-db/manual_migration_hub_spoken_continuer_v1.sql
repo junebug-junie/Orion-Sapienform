@@ -11,7 +11,10 @@
 -- Hub writes as orion_hub: the pull grants it from config/integration/postgres_table_writers.yaml.
 --
 -- Time to first sound = played_at - speech_ended_at. Never put the two values of speech_end_from in one median.
--- played_at is null when the surface never reported. That means unknown, not silent.
+--
+-- Every row ends. 'sent' is only the short wait for the surface's word (2 minutes, NO_REPORT_AFTER_SEC in continuer.py).
+-- Then it is 'no_report': nobody knows whether it played, which is not silence. The first word counts: a report that comes
+-- later changes nothing here and is one line in the Hub log.
 
 create table if not exists hub_spoken_continuer (
     continuer_id text primary key,
@@ -28,13 +31,16 @@ create table if not exists hub_spoken_continuer (
     heard_at timestamptz not null,
     sent_at timestamptz,
     played_at timestamptz,
-    status text not null check (status in ('sent', 'played', 'skipped', 'failed')),
+    status text not null check (status in ('sent', 'played', 'skipped', 'failed', 'no_report')),
     -- Why it was not sent or did not play, for example voice_off, voice_busy, newer_message, reply_first, autoplay_blocked.
+    -- For no_report, why nobody said: overdue, connection_closed, too_many_open, hub_restarted.
     reason text,
     -- Which fixed sound was sent. It is never speech: nothing speaks as Orion before Orion has read the message.
     sound_key text check (sound_key = 'chime'),
     audio_ms integer,
-    created_at timestamptz not null default now()
+    created_at timestamptz not null default now(),
+    -- Only a chime that a surface reported has a time.
+    check (played_at is null or status = 'played')
 );
 
 create index if not exists idx_hub_spoken_continuer_heard_at on hub_spoken_continuer (heard_at desc);

@@ -21,6 +21,7 @@ services/orion-body-runtime/app/talk_client.py for the car): never over a voice,
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import logging
@@ -37,14 +38,21 @@ logger = logging.getLogger("orion-hub.continuer")
 
 SpokenSurface = Literal["hub_desktop", "hub_embodiment", "car", "unknown"]
 SPOKEN_SURFACES: tuple[str, ...] = get_args(SpokenSurface)
-ContinuerStatus = Literal["sent", "played", "skipped", "failed"]
+# sent: on its way, and the surface may still say what became of it. no_report: it never said, so nobody knows.
+ContinuerStatus = Literal["sent", "played", "skipped", "failed", "no_report"]
 CONTINUER_STATUSES: tuple[str, ...] = get_args(ContinuerStatus)
+# Why there is no report. overdue: none came in time. connection_closed: its page or car went away first.
+# too_many_open: it was the oldest of _OPEN_MAX. hub_restarted: the Hub that sent it is gone.
+NoReportWhy = Literal["overdue", "connection_closed", "too_many_open", "hub_restarted"]
 # Whose word there is for the moment her speech ended: the surface's, or only the time her message came in at Hub.
 SpeechEndFrom = Literal["surface", "arrival"]
 SPEECH_ENDS_FROM: tuple[str, ...] = get_args(SpeechEndFrom)
 
 ID_PREFIX = "continuer-"
 _OPEN_MAX = 256
+# A chime starts within HUB_CONTINUER_PLAY_WITHIN_SEC (3 s) or never, and lasts under a second. A report that takes two
+# minutes is lost, not slow.
+NO_REPORT_AFTER_SEC = 120.0
 _REASON_MAX = 64
 
 _RATE = 24_000
@@ -105,7 +113,8 @@ class ContinuerStore:
 
         return get_engine()
 
-    def _run(self, sql: str, params: Dict[str, Any]) -> None:
+    def _run(self, sql: str, params: Dict[str, Any], after: Optional[Callable[[int], None]] = None) -> None:
+        """``after`` gets the number of rows the statement changed."""
         try:
             import sqlalchemy
 
@@ -113,7 +122,9 @@ class ContinuerStore:
             if engine is None:
                 return
             with engine.begin() as conn:
-                conn.execute(sqlalchemy.text(sql), params)
+                changed = conn.execute(sqlalchemy.text(sql), params).rowcount
+            if after is not None:
+                after(changed)
         except Exception as exc:  # noqa: BLE001 -- a missing row must not cost her the turn
             logger.warning("continuer_store_failed id=%s err=%s", params.get("continuer_id"), exc)
 
@@ -126,12 +137,26 @@ class ContinuerStore:
             ":status, :reason, :sound_key, :audio_ms)", row)
 
     def outcome(self, continuer_id: str, *, status: str, reason: Optional[str], played_at: Optional[datetime]) -> None:
-        # Only a clip that is still "sent" can get an outcome: the first report is the one that counts.
+        # Only a clip that is still "sent" can get an outcome: the first one counts. So a row closed as no_report never
+        # turns into "played" later; what came too late is one log line.
+        def after(changed: int) -> None:
+            if not changed:
+                logger.info("continuer.report_ignored id=%s status=%s reason=%s: the row is closed", continuer_id, status, reason)
         self._thread.submit(
             self._run,
             "update hub_spoken_continuer set status = :status, reason = :reason, played_at = :played_at "
             "where continuer_id = :continuer_id and status = 'sent'",
-            {"continuer_id": continuer_id, "status": status, "reason": reason, "played_at": played_at})
+            {"continuer_id": continuer_id, "status": status, "reason": reason, "played_at": played_at}, after)
+
+    def close_unreported(self, why: NoReportWhy, *, sent_before: datetime) -> None:
+        """Close every row still "sent" from before then, also one whose own close did not reach the database."""
+        def after(changed: int) -> None:
+            if changed:
+                logger.info("continuer.no_report count=%d reason=%s", changed, why)
+        self._thread.submit(
+            self._run,
+            "update hub_spoken_continuer set status = 'no_report', reason = :why "
+            "where status = 'sent' and sent_at < :sent_before", {"why": why, "sent_before": sent_before}, after)
 
 
 @dataclass
@@ -164,6 +189,7 @@ class Continuers:
 
     def __init__(self, *, store: ContinuerStore) -> None:
         self.store = store
+        self.no_report_after_sec = NO_REPORT_AFTER_SEC
         self._newest: Dict[str, int] = {}  # connection -> how many spoken messages it has sent
         self._sent: Dict[str, _Sent] = {}
 
@@ -203,8 +229,9 @@ class Continuers:
                              tts_meta={"content_type": "audio/wav", "duration_sec": chime.duration_sec})
                 # Before the send, so a report that comes back at once finds it.
                 while len(self._sent) >= _OPEN_MAX:
-                    self._sent.pop(next(iter(self._sent)))
+                    self._no_report(next(iter(self._sent)), "too_many_open")
                 self._sent[continuer_id] = _Sent(connection_id, chime.duration_sec, save)
+                asyncio.get_running_loop().call_later(self.no_report_after_sec, self._overdue, continuer_id)
             status = "sent" if chime is not None else "skipped"
             sent_at = datetime.now(timezone.utc)
             if save:
@@ -246,10 +273,15 @@ class Continuers:
 
     def report(self, connection_id: str, message: Mapping[str, Any], *, from_car: bool = False) -> None:
         """What a surface did with the chime. A page says so when it starts. The car says so when it has ended, so its
-        own length is taken off."""
+        own length is taken off.
+
+        The first word counts. One that comes after the row was closed (no_report) changes nothing: the row says that Hub
+        did not know in time, which stays true, and the late word is a log line."""
         continuer_id = message.get("correlation_id") if from_car else message.get("continuer_id")
         sent = self._sent.get(continuer_id) if self.is_id(continuer_id) else None
         if sent is None or sent.connection_id != connection_id:
+            if self.is_id(continuer_id):
+                logger.info("continuer.report_ignored id=%s conn=%s: not open on this connection", continuer_id[:_REASON_MAX], connection_id)
             return
         self._sent.pop(continuer_id, None)
         if not sent.stored:
@@ -269,7 +301,25 @@ class Continuers:
     def forget_connection(self, connection_id: str) -> None:
         self._newest.pop(connection_id, None)
         for continuer_id in [k for k, v in self._sent.items() if v.connection_id == connection_id]:
-            self._sent.pop(continuer_id, None)
+            self._no_report(continuer_id, "connection_closed")
+
+    def hub_started(self) -> None:
+        """The Hub that sent a chime before now is gone, and with it the only list a report could be matched to."""
+        self.store.close_unreported("hub_restarted", sent_before=datetime.now(timezone.utc))
+
+    def _no_report(self, continuer_id: str, why: NoReportWhy) -> bool:
+        sent = self._sent.pop(continuer_id, None)
+        if sent is not None and sent.stored:
+            try:
+                self.store.outcome(continuer_id, status="no_report", reason=why, played_at=None)
+            except Exception as exc:  # noqa: BLE001 -- this also runs while a socket is cleaned up
+                logger.warning("continuer_store_failed id=%s err=%s", continuer_id, exc)
+        return sent is not None
+
+    def _overdue(self, continuer_id: str) -> None:
+        if self._no_report(continuer_id, "overdue"):
+            self.store.close_unreported(
+                "overdue", sent_before=datetime.now(timezone.utc) - timedelta(seconds=self.no_report_after_sec))
 
 
 continuers = Continuers(store=ContinuerStore())

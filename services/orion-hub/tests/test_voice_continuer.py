@@ -9,9 +9,11 @@ import base64
 import io
 import math
 import struct
+import sys
 import time
 import wave
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -43,6 +45,11 @@ class _Rows:
     def outcome(self, continuer_id, **fields) -> None:
         if self.rows[continuer_id]["status"] == "sent":
             self.rows[continuer_id].update(fields)
+
+    def close_unreported(self, why, *, sent_before) -> None:
+        for row in self.rows.values():
+            if row["status"] == "sent" and row["sent_at"] < sent_before:
+                row.update(status="no_report", reason=why)
 
     @property
     def only(self) -> dict:
@@ -347,6 +354,16 @@ def test_the_car_can_tell_when_its_answer_is_over(talk, car):
     talk.run(scenario)
 
 
+def test_a_page_can_not_say_that_it_is_the_car(talk):
+    """Hub's stamp says where she spoke, and with it whose promises are held. A client's own word for it is dropped."""
+    async def scenario(page, model):
+        page.send({**_msg("typed"), "turn_origin": "car_voice"})
+        await _until(lambda: "typed" in model.started)
+        assert not model.asked["typed"].get("turn_origin")
+        model.finish("typed")
+    talk.run(scenario)
+
+
 @pytest.mark.parametrize("extra", [{}, {"mode": "brain"}, {"mode": "fluid"}])
 def test_what_she_says_at_the_car_goes_to_orions_full_turn(talk, car, monkeypatch, extra):
     """The Pi's clip names no mode, and Hub decides: also for an older program there. It can not ask for another lane."""
@@ -599,6 +616,91 @@ def test_a_report_counts_once_and_only_from_its_own_connection(talk):
         assert (talk.rows.only["status"], talk.rows.only["reason"]) == ("skipped", "autoplay_blocked")
         assert page.closed() == [], "a report is not a message: it starts and closes nothing"
     talk.run(scenario)
+
+
+def _state(row: dict) -> tuple:
+    return row["status"], row["reason"], row["played_at"]
+
+
+def test_a_chime_nobody_reported_on_is_closed_and_a_late_word_does_not_make_it_played(talk, caplog):
+    caplog.set_level("INFO")
+
+    async def scenario(page, model):
+        wh.continuers.no_report_after_sec = 0.05
+        page.send(_spoken("clip"))
+        await _until(lambda: _continuers(page))
+        await _until(lambda: _state(talk.rows.only) == ("no_report", "overdue", None))
+        page.send({"type": "continuer_report", "continuer_id": _continuers(page)[0]["continuer_id"], "status": "played"})
+        await _until(lambda: "continuer.report_ignored" in caplog.text)
+        assert _state(talk.rows.only) == ("no_report", "overdue", None)
+        assert not wh.continuers._sent
+    talk.run(scenario)
+
+
+def test_a_chime_whose_page_went_away_is_closed_with_its_connection(talk):
+    """Hub ends the connection when its running turn has ended. A turn longer than the limit is the overdue case above."""
+    async def scenario(page, model):
+        page.send(_spoken("clip"))
+        await _until(lambda: _continuers(page))
+        page.leave()
+        model.finish("words of clip")
+        await _until(lambda: _state(talk.rows.only) == ("no_report", "connection_closed", None))
+    talk.run(scenario)
+
+
+def test_a_chime_that_was_reported_stays_as_reported(talk):
+    async def scenario(page, model):
+        wh.continuers.no_report_after_sec = 0.2
+        page.send(_spoken("clip"))
+        await _until(lambda: _continuers(page))
+        page.send({"type": "continuer_report", "continuer_id": _continuers(page)[0]["continuer_id"], "status": "played"})
+        await _until(lambda: talk.rows.only["status"] == "played")
+        await asyncio.sleep(0.3)
+        page.leave()
+        await _quiet()
+        assert talk.rows.only["status"] == "played" and talk.rows.only["played_at"]
+        model.finish("words of clip")
+    talk.run(scenario)
+
+
+def test_when_too_many_are_open_the_oldest_is_closed_and_not_forgotten(monkeypatch):
+    monkeypatch.setattr(mod, "_OPEN_MAX", 2)
+    rows = _Rows()
+
+    async def send(_frame):
+        return True
+
+    async def three():
+        continuers, now = Continuers(store=rows), datetime.now(timezone.utc)
+        for i in range(3):
+            await continuers.acknowledge(
+                connection_id="page", ticket=continuers.spoken_message("page"), send=send, surface="hub_desktop",
+                correlation_id=f"c{i}", client_turn_id=None, session_id="s", speech_ended=(now, "surface"), heard_at=now,
+                voice_on=True, speaker_busy=False, over=lambda: False, play_within_sec=3.0)
+    asyncio.run(three())
+    assert [_state(r) for r in rows.rows.values()] == [("no_report", "too_many_open", None), ("sent", None, None), ("sent", None, None)]
+
+
+def test_hub_closes_what_the_hub_before_it_left_open_when_it_starts():
+    source = (Path(wh.__file__).parent / "main.py").read_text(encoding="utf-8")
+    assert source.count("_continuers.hub_started()") == 1
+
+
+def test_the_settings_say_the_same_ceiling_as_the_report():
+    root = Path(wh.__file__).resolve().parents[3]
+    sys.path.insert(0, str(root / "scripts" / "analysis"))
+    from report_time_to_first_sound import CEILINGS, ceilings
+    assert set(CEILINGS) == set(mod.SPOKEN_SURFACES)
+    page, car = CEILINGS["hub_desktop"], CEILINGS["car"]
+    assert page == CEILINGS["hub_embodiment"] == CEILINGS["unknown"]
+    rule = f"{page[0]:.0%} of at least {page[1]} chimes on a page, {car[0]:.0%} of at least {car[1]} at the car"
+    for name in ("app/settings.py", ".env_example"):
+        assert rule in (root / "services/orion-hub" / name).read_text(encoding="utf-8")
+    row = {"surface": "car", "sent": 39, "no_report": 39}
+    assert "too few" in ceilings([row])[0]
+    assert "under" in ceilings([{**row, "sent": 40, "no_report": 10}])[0]
+    # Both clocks of one surface are one share: the ceiling is about the surface.
+    assert "OVER" in ceilings([{**row, "sent": 20, "no_report": 6}, {**row, "sent": 20, "no_report": 5}])[0]
 
 
 @pytest.mark.parametrize("what, reason", [("silence", "no_words"), ("breaks", "stt_failed")])

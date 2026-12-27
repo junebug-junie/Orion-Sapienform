@@ -1461,6 +1461,13 @@ async def startup_event():
                 _pursuit_ends.settle_lost(datetime.now(timezone.utc))
             except Exception:
                 logger.warning("pursuit_turn_end_not_wired", exc_info=True)
+            # A chime the Hub before this one sent has no list left that its report could be matched to.
+            try:
+                from scripts.continuer import continuers as _continuers
+
+                _continuers.hub_started()
+            except Exception:
+                logger.warning("continuer_rows_not_closed", exc_info=True)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
             # off; wiring it here changes no behavior while off -- every entry

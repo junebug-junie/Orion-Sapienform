@@ -2011,9 +2011,9 @@ async def _execute_unified_turn_body(
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
     # this view can open promise acts (``_publish_promise_acts``), so this one test is the act-opening
-    # rule too: Juniper's own turn, sent from a Hub browser surface (``_promise_ledger_applies``).
+    # rule too: Juniper's own turn, from a Hub browser surface or said at the car (``_promise_ledger_applies``).
     promise_view = None
-    if _promise_ledger_applies(utterance_origin, payload, cfg):
+    if _promise_ledger_applies(utterance_origin, payload, cfg, turn_origin=turn_origin):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id or correlation_id)
@@ -2635,7 +2635,7 @@ async def settle_saved_reply(
 
     source_label = str(payload.get("chat_history_source") or "hub_orion")
     promise_view = None
-    if open_acts and run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings):
+    if open_acts and run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings, turn_origin=turn_origin):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id)
@@ -2737,17 +2737,26 @@ async def _publish_reply_say_act(
         return False
 
 
-def _promise_ledger_applies(utterance_origin: str | None, payload: Mapping[str, Any] | None, cfg: Any) -> bool:
+# What Hub stamps on a message of hers from the car's checked socket: spoken, or typed there. Not ``car_clock``: Orion's own line.
+_HER_WORDS_AT_THE_CAR = frozenset({"car_voice", "typed"})
+
+
+def _promise_ledger_applies(utterance_origin: str | None, payload: Mapping[str, Any] | None, cfg: Any,
+                            *, turn_origin: str | None = None) -> bool:
     """Whether this turn gets the pre-turn promise view, and so whether its reply can open promise acts.
 
     Juniper's own turn (``utterance_origin == "juniper"``) sent from a Hub browser surface
     (``is_browser_surface_turn``: the payload carries ``surface_context``, the rule the report's guard
     counts by, ``JUNIPER_INGRESS_PREDICATE``), with both ledger flags on. Orion's own turns (curiosity,
     session round-ups, Prime's ``intention.carry``) are ``utterance_origin="orion"``; ``/api/chat`` turns
-    (a coding session's note, an eval) carry no surface. Neither is a promise made to Juniper."""
+    (a coding session's note, an eval) carry no surface. Neither is a promise made to Juniper.
+
+    What she says at the car counts too (Orion's third review, PR #6001): the car names no surface, but Hub stamps
+    ``turn_origin`` on that socket only. This gives the turn no right over the car or a pursuit: those are
+    ``live_turns.LiveTurn``, where such a turn stays ``at_the_car``."""
     from orion.regulation.juniper_turns import is_browser_surface_turn
 
-    return (utterance_origin == "juniper" and is_browser_surface_turn(payload)
+    return (utterance_origin == "juniper" and (is_browser_surface_turn(payload) or turn_origin in _HER_WORDS_AT_THE_CAR)
             and bool(getattr(cfg, "HUB_PROMISE_LEDGER_ENABLED", True))
             and bool(getattr(cfg, "HUB_ACT_LEDGER_ENABLED", True)))
 
@@ -2830,7 +2839,7 @@ async def _publish_promise_acts(
     """Intention ledger D2 (shadow until #3531): the promise acts of the reply Juniper just got.
 
     Only Juniper's own turns: the caller passes the pre-turn ``promise_view`` only when
-    ``_promise_ledger_applies`` (Juniper's turn from a Hub browser surface, the same rule as the judge's
+    ``_promise_ledger_applies`` (Juniper's turn from a Hub browser surface or the car, the same rule as the judge's
     view and the report's guard), and the reply act's guards
     (hub_orion, not unsolicited) apply too, except that a rest note's reply counts (orion/rest_mode/notes.py). Opens one ``hub.promise``
     act per firm promise in this reply and one per earlier offer this message accepted; closes each

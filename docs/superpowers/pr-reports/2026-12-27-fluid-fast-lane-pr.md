@@ -39,7 +39,8 @@ Built, and switched off:
 - A short reply, or the full turn behind it, can not move the car.
 - What is said at the car can not set the car moving or aim it, and can not open a pursuit. The refusal says why.
 - What is said at the car can stop a roam, but that is not an emergency stop: the full turn takes minutes. To stop the car at once, use the remote or the panel's STOP.
-- Promises Orion makes in a turn from the car do not reach the promise ledger. It reads only turns from a browser page.
+- A promise Orion makes to her at the car is in the promise ledger, like one from her browser chat. But Prime does not take it on by itself: its hand-back still knows her chat only by the browser page.
+- It does not say why a record of a short turn is missing, only that it is (`report_lost_thin_records.py`).
 - A Hub restart loses the list of messages that were heard and not answered.
 - Not yet verified on the running system, on Juniper's phone or at the real car.
 
@@ -77,10 +78,10 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 
 ## Schema / bus / API changes
 
-- Added: `TurnDepthV1`, `ThinReplyV1`, `StanceHarnessSliceV1.needs`, the surface `hub_embodiment`, table `hub_spoken_continuer` (with `speech_end_from` and `sound_key`), channel `orion:thin_turn:kept` with `ThinTurnKeptV1`, and `turn_depth`, `parent_correlation_id` and `revises_parent` inside `client_meta`, and `ThoughtEventV1.recorded_by_caller`. Hub is now a second producer of `orion:thought:artifact`, only for short answers
+- Added: `TurnDepthV1`, `ThinReplyV1`, `StanceHarnessSliceV1.needs`, the surface `hub_embodiment`, table `hub_spoken_continuer` (with `speech_end_from`, `sound_key` and the status `no_report`), channel `orion:thin_turn:kept` with `ThinTurnKeptV1`, and `turn_depth`, `parent_correlation_id` and `revises_parent` inside `client_meta`, and `ThoughtEventV1.recorded_by_caller`. Hub is now a second producer of `orion:thought:artifact`, only for short answers
 - Removed: none
 - Renamed: none
-- Behavior changed: a voice message is transcribed on arrival. At the car, the quiet clock waits up to 300 s for a playback report, also with both short-reply switches off. That is intended. A clip from the car runs the full turn whatever `mode` it names.
+- Behavior changed: a voice message is transcribed on arrival. At the car, the quiet clock waits up to 300 s for a playback report, also with both short-reply switches off. That is intended. A clip from the car runs the full turn whatever `mode` it names. Her turns at the car read and write the promise ledger. A client can no longer name `turn_origin` itself. The rows of a reply at the car name her thread (`session_id`).
 - Compatibility notes: a new page on an old Hub is safe. An old cortex-exec behind a new Hub loses the time, presence and place on Quick and Story turns from the embodiment page. So cortex-exec goes before Hub.
 
 ## Env/config changes

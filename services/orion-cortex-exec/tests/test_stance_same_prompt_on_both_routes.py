@@ -1,5 +1,9 @@
-"""One stance request renders one prompt, whichever route it names (check 0c of
-docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md): the text sent to the gateway is compared, not the context."""
+"""The route by itself changes nothing in the prompt cortex-exec sends for a stance (check 0c of
+docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md): the text sent to the gateway is compared, not the context.
+
+Both routes get the same context here. So this proves that naming the fast route does not change the rendering. It does NOT
+prove that a live thin turn has the context of a full turn, and it has not: it comes without Mind colouring and without the
+intent head start (services/orion-thought/app/bus_listener.py), and its recall leaves lived memory out (app/pcr_chat_memory.py)."""
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch

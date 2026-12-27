@@ -2853,8 +2853,13 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
   a chime stayed silent. Times by the surface's clock and times from the message's arrival are printed apart:
 
   ```bash
-  POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 7
+  POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 14
   ```
+
+  A chime no surface reported on is closed as `no_report` after 2 minutes, when its connection ends, or when Hub starts
+  again. It means "nobody knows". The report says when a surface is over its ceiling and the chime should go back off.
+- `POSTGRES_URI=... python3 scripts/analysis/report_lost_thin_records.py` counts answered short turns whose decision, or what
+  was held for them, never reached its table.
 
 - Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
   a sound device; on a server, start PulseAudio with a null sink first.

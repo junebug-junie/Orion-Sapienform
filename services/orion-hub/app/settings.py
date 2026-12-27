@@ -1954,6 +1954,9 @@ class Settings(BaseSettings):
 
     # The continuer (scripts/continuer.py): a short soft chime on the surface where she spoke, within about 2 s of
     # the end of her speech. Never speech. Not a reply, not saved as chat. Off: no sound and no mark until the reply.
+    # The chime goes back off (this switch, for every surface at once) when report_time_to_first_sound.py says over 14 days
+    # that a surface is over its ceiling of no_report: 10% of at least 50 chimes on a page, 25% of at least 40 at the car.
+    # Then nobody knows whether it helps her. People do it; nothing switches by itself.
     HUB_CONTINUER_ENABLED: bool = Field(default=True, alias="HUB_CONTINUER_ENABLED")
     # A continuer that could not start within this time of its arrival is dropped. A late one would sound like an answer.
     HUB_CONTINUER_PLAY_WITHIN_SEC: float = Field(default=3.0, gt=0.0, alias="HUB_CONTINUER_PLAY_WITHIN_SEC")

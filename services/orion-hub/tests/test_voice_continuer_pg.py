@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.continuer import CONTINUER_STATUSES, SPEECH_ENDS_FROM, SPOKEN_SURFACES, ContinuerStore
+from scripts.continuer import CONTINUER_STATUSES, SPEECH_ENDS_FROM, SPOKEN_SURFACES, Continuers, ContinuerStore
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
@@ -86,8 +86,39 @@ def test_the_report_never_mixes_two_clocks_and_shows_what_it_does_not_know(engin
     assert set(rows) == set(SPEECH_ENDS_FROM)
     assert [float(rows[c]["median_sec"]) for c in ("surface", "arrival")] == [3.0, 0.6]
     said, arrived = report.line(rows["surface"]), report.line(rows["arrival"])
-    assert "spoken=3 played=1" in said and "no_report=1/2 (50%)" in said and "as the surface measured it" in said
+    assert "spoken=3 played=1" in said and "no_report=0/1 (0%)" in said and "waiting=1" in said and "as the surface measured it" in said
     assert "no_report=0/2 (0%)" in arrived and "arrival at Hub" in arrived
+
+
+def test_a_row_nobody_reported_on_is_closed_and_never_becomes_played(engine, caplog):
+    """In the database itself: also a row whose own close was lost, and one of a Hub that is gone."""
+    import sqlalchemy
+    caplog.set_level("INFO")
+    store = ContinuerStore(engine_getter=lambda: engine)
+    for name, sec in (("lost", 0), ("new", 60), ("played", 0)):
+        store.insert(**_row(continuer_id=name, sent_at=T0 + timedelta(seconds=sec)))
+    store.outcome("played", status="played", reason=None, played_at=T0)
+    store.close_unreported("overdue", sent_before=T0 + timedelta(seconds=30))
+    store.outcome("lost", status="played", reason=None, played_at=T0 + timedelta(seconds=200))
+
+    def rows():
+        with engine.connect() as conn:
+            return {r[0]: tuple(r[1:]) for r in conn.exec_driver_sql(
+                "select continuer_id, status, reason, played_at is not null from hub_spoken_continuer")}
+    store._thread.submit(lambda: None).result()
+    assert rows() == {"lost": ("no_report", "overdue", False), "new": ("sent", None, False), "played": ("played", None, True)}
+    assert "continuer.report_ignored id=lost status=played" in caplog.text
+    Continuers(store=store).hub_started()
+    store._thread.shutdown(wait=True)
+    assert rows()["new"] == ("no_report", "hub_restarted", False) and rows()["played"][0] == "played"
+    assert "continuer_store_failed" not in caplog.text
+    with pytest.raises(sqlalchemy.exc.IntegrityError), engine.begin() as conn:
+        conn.exec_driver_sql("update hub_spoken_continuer set played_at = now() where continuer_id = 'lost'")
+    sys.path.insert(0, str(ROOT / "scripts" / "analysis"))
+    import report_time_to_first_sound as report
+    with engine.connect() as conn:
+        said = report.line(report.read(conn, days=36500)[0])
+    assert "no_report=2/3 (67%)" in said and "no_report:overdue=1" in said and "no_report:hub_restarted=1" in said
 
 
 def test_hub_can_write_it_with_its_own_login(engine, caplog):

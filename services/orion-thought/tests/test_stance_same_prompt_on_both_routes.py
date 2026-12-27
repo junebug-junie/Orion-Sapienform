@@ -1,4 +1,9 @@
-"""The fast lane reads the same stance prompt as the normal lane: a no may depend on the model, never on a thinner question.
+"""The route by itself changes nothing in what orion-thought asks for a stance.
+
+These tests hand both routes the same inputs. So they prove that naming the fast route takes nothing out of the request and
+adds nothing to it. They do NOT prove that a live thin turn has the inputs of a full turn, and it has not: run_stance_react
+gives it no Mind colouring and no intent head start (app/bus_listener.py), and cortex-exec recalls for it without lived memory
+(services/orion-cortex-exec/app/pcr_chat_memory.py). So a no on the fast lane can come from a thinner question.
 
 Check 0c of docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md. The other half, cortex-exec, is
 services/orion-cortex-exec/tests/test_stance_same_prompt_on_both_routes.py.

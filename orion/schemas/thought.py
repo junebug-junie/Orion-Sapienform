@@ -321,6 +321,9 @@ class ThoughtEventV1(BaseModel):
     stance_failed: bool = False
     # On orion-thought's answer to a thin request only: it did not put this decision on orion:thought:artifact, so the
     # caller does, if it answers with it (orion/hub/thin_turn.py). An older orion-thought says nothing here and does put it.
+    # It means whose job the record is. It does not mean that the record exists: the caller may throw the stance away, or
+    # its message may be lost. Whether a decision was stored is read from thought_decision, never from this flag
+    # (scripts/analysis/report_lost_thin_records.py), and the stored one always says false.
     recorded_by_caller: bool = False
 
     stance_harness_slice: StanceHarnessSliceV1

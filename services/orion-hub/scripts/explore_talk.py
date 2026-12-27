@@ -216,7 +216,8 @@ class ExploreTalkStore:
                         " count(*) filter (where t.decision = "
                         "   'playback_device_accepted') as accepted, "
                         " count(*) filter (where t.decision = "
-                        "   'playback_device_failed') as failed "
+                        "   'playback_device_failed') as failed, "
+                        " max(t.session_id) as session_id "
                         "from explore_talk_tick_log t "
                         "where t.correlation_id is not null "
                         " and t.decided_at >= now() "
@@ -244,6 +245,7 @@ class ExploreTalkStore:
                 "playback_line_unresolved",
                 reason="hub_restart",
                 lease_id=row[1],
+                session_id=row[4],
                 correlation_id=cid,
                 extra={
                     "chunks_total": None,  # unknown after a crash: no report said
@@ -982,14 +984,15 @@ def register_line_at_send(correlation_id: str, *, lease_id: Optional[str], conne
         return  # a re-dispatch for one correlation_id would double-register
     _playback_lines[cid] = {
         "total": None, "ok": 0, "bad": 0, "decided": 0,
-        "lease_id": lease_id, "device": None, "news_at": time.monotonic(), "connection_id": connection_id,
+        "lease_id": lease_id, "session_id": _car_thread(connection_id), "device": None, "news_at": time.monotonic(),
+        "connection_id": connection_id,
     }
     # The durable half of the send-time registration: a Hub crash loses the
     # in-memory map, and the sweep needs to tell "this line was dispatched
     # and died with the process" from "this spoke row never reached audio at
     # all". Only a dispatched correlation_id is swept as an unresolved LINE.
     store.record(
-        "playback_line_dispatched", lease_id=lease_id, correlation_id=cid,
+        "playback_line_dispatched", lease_id=lease_id, session_id=_playback_lines[cid]["session_id"], correlation_id=cid,
     )
 
 
@@ -1019,6 +1022,12 @@ def note_capture_device(
         session_id=entry.get("session_id"),
         extra={"device": dev[:120]},
     )
+
+
+def _car_thread(connection_id: Optional[str]) -> Optional[str]:
+    """The chat thread this car socket speaks into. Read when the line is sent: she may be in another one by the time its
+    verdict is written."""
+    return (_car_sockets.get(connection_id or "") or {}).get("session_id")
 
 
 def _chunk_extra(chunk_index: Optional[int], chunk_total: Optional[int]) -> Dict[str, Any]:
@@ -1073,7 +1082,8 @@ def _note_line_chunk(
         line = _playback_lines.setdefault(
             cid,
             {"total": int(chunk_total), "ok": 0, "bad": 0, "decided": 0,
-             "lease_id": lease_id, "device": None, "news_at": time.monotonic(), "connection_id": connection_id},
+             "lease_id": lease_id, "session_id": _car_thread(connection_id), "device": None, "news_at": time.monotonic(),
+             "connection_id": connection_id},
         )
     elif has_total and line["total"] is None:
         line["total"] = int(chunk_total)
@@ -1106,6 +1116,7 @@ def _note_line_chunk(
         decision,
         reason=None if line["bad"] == 0 else f"{line['bad']}_of_{line['total']}_chunks_failed",
         lease_id=line["lease_id"] or lease_id,
+        session_id=line.get("session_id"),
         correlation_id=cid,
         extra=extra,
     )
@@ -1131,6 +1142,7 @@ def _record_unresolved(cid: str, line: Dict[str, Any], *, reason: str) -> None:
         "playback_line_unresolved",
         reason=reason,
         lease_id=line.get("lease_id"),
+        session_id=line.get("session_id"),
         correlation_id=cid,
         extra={
             "chunks_total": line["total"],

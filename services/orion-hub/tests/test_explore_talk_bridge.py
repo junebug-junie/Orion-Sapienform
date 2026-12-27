@@ -1073,7 +1073,7 @@ def test_sweep_closes_dispatched_lines_with_no_verdict():
     engine = _SweepEngine(
         probe_rows=[("CHECK ((decision = 'spoke' OR decision = "
                      "'playback_line_unresolved'))",)],
-        sweep_rows=[("corr-crash", "lease-9", 2, 0)],
+        sweep_rows=[("corr-crash", "lease-9", 2, 0, "thread-9")],
     )
     store = ExploreTalkStore(engine_getter=lambda: engine)
     assert store.sweep_unresolved(window_hours=12) == 1
@@ -1082,7 +1082,7 @@ def test_sweep_closes_dispatched_lines_with_no_verdict():
     row = inserts[0]
     assert row["decision"] == "playback_line_unresolved"
     assert row["reason"] == "hub_restart"
-    assert row["correlation_id"] == "corr-crash"
+    assert (row["correlation_id"], row["session_id"]) == ("corr-crash", "thread-9")
     import json
     extra = json.loads(row["result_json"])
     assert extra["chunks_accepted"] == 2

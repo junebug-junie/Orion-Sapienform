@@ -1,4 +1,5 @@
 -- Orion reads when a spoken message was heard, whether the chime played, and what became of it (question 1 on PR #6001).
+-- status 'no_report' with its reason is in it: nobody knows whether that chime played.
 -- Times, surface and codes only: the table holds none of Juniper's words. Every column is named. Nothing here is randomized.
 -- WAITS FOR JUNIPER'S YES (the standing yes covers it).
 -- Apply after services/orion-sql-db/manual_migration_hub_spoken_continuer_v1.sql and after the merge:

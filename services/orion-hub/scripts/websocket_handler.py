@@ -2971,6 +2971,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 data: Dict[str, Any] = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            # Which lane her words came in by is Hub's to say, on the car's checked socket below. A client that names one
+            # itself would pass for her at the car, and its reply's promises would be held as made to her.
+            if isinstance(data, dict):
+                data.pop("turn_origin", None)
 
             # What the page did with a continuer. Not a message of hers: it starts no turn and marks nothing busy.
             if isinstance(data, dict) and data.get("type") == "continuer_report":

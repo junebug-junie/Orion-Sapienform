@@ -1224,7 +1224,7 @@ def test_a_reply_that_is_never_reported_closes_its_line_and_starts_the_quiet(car
         assert c._timer is not None, "the quiet must start without the report"
         assert [r["reason"] for r in _unresolved(rows)] == ["report_timeout"]
         assert not et.car_is_speaking()
-        et.note_device_playback("conn-car", ok=True, reason=None, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=1)
         assert len(_unresolved(rows)) == 1
         assert not any(d == "playback_line_complete" for d, _ in rows.rows), "a late report gives no second verdict"
     _run(main())
@@ -1236,7 +1236,7 @@ def test_a_reported_reply_is_not_called_overdue(car):
     async def main():
         c.attach_car_socket("conn-car")
         et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
-        et.note_device_playback("conn-car", ok=True, reason=None, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=1)
         assert c._report_timer is None and c._timer is not None
         await asyncio.sleep(0.15)
         assert _unresolved(rows) == []

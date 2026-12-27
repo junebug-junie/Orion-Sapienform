@@ -53,7 +53,8 @@ def main() -> int:
     if not rows:
         print(f"No spoken message in the last {args.days} days.")
     for r in rows:
-        print(f"{r['surface']}: spoken={r['spoken']} played={r['played']} median={r['median_sec']}s p90={r['p90_sec']}s "
+        times = f"median={r['median_sec']}s p90={r['p90_sec']}s" if r["played"] else "median=unknown p90=unknown"
+        print(f"{r['surface']}: spoken={r['spoken']} played={r['played']} {times} "
               f"within_2s={r['within_2s']} no_sound: {r['no_sound'] or 'none'}")
     return 0
 

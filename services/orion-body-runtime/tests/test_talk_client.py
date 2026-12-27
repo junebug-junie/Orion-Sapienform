@@ -188,13 +188,15 @@ def test_playback_failure_is_logged_not_raised():
     class _WS:
         def __init__(self):
             self.sent = []
+            self.read = False
 
         async def send(self, raw):
             self.sent.append(json.loads(raw))
 
         async def recv(self):
-            if self.sent:
+            if self.read:  # one frame: the client reads on while a clip plays
                 await asyncio.sleep(3600)
+            self.read = True
             return json.dumps({"audio_response": "QUFB", "correlation_id": "corr-1"})
 
     def _boom(_b64):

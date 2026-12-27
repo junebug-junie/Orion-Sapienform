@@ -186,6 +186,8 @@ clocks:
       not the passes. Measure table UNVERIFIED. A stopped loop still shows in the rows:
       a pursuit with state waiting, no active_turn_id, wake_at more than 5 minutes
       ago and due_seen_at NULL was due and nobody looked. An idle loop has none.
+      So does an orion_pursuit_turn row with claimed_at more than 5 minutes ago,
+      ended_at NULL and no durable_admission_runs row: claimed, never sent.
 
   orion-mind.prime_tick:
     organ: prime

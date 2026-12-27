@@ -289,6 +289,23 @@ async def test_endings_name_only_what_exists_and_are_looked_at_again(w):
 
 
 @db
+async def test_a_trail_is_not_what_its_ending_left_behind(w):
+    pid = await w.open()
+    mine = (await w.step(kind="next_step", words="read the pond log")).step_id
+    other = await w.open("t2", words="other")
+    theirs = (await w.step("t2", words="a note")).step_id
+    [m] = (await w.desk.trail(pid)).moments
+    for ref in (f"step:{mine}", f"step:{theirs}", f"pursuit:{pid}", f"act:{m.act_id}"):
+        a = await w.act("next", next="finish", left_refs=[f"pursuit:{other}", ref])
+        assert a.status == "refused" and "on a trail" in a.reason, ref
+    assert (await w.state(pid)).state == "open"
+    await w.sql("INSERT INTO grammar_acts (act_id) VALUES ('act_0000000a')")
+    assert (await w.act("next", next="finish", left_refs=["act:act_0000000a"])).status == "stored"
+    text = (await w.desk.trail(pid)).text
+    assert "Next steps left open when it ended" in text and "you left yourself" not in text
+
+
+@db
 async def test_a_stop_ends_it_keeps_the_trail_and_only_primes_is_an_act(w):
     pid, two = await w.open(), await w.open("t2", words="two")
     await w.step()

@@ -485,3 +485,34 @@ async def test_a_pass_that_hangs_is_cut_off_and_the_next_one_runs(w):
     with patch("app.pursuit_turns.PASS_TIMEOUT_SEC", 0.05), patch("app.pursuit_turns.TICK_SEC", 0.01):
         await asyncio.wait_for(w.turns.run_forever(stop), 5)
     assert len(passes) == 2 and w.turns.last_error == "TimeoutError"
+
+
+@db
+async def test_a_choice_made_long_before_the_loop_first_ran_is_fresh_when_it_is_first_seen(w):
+    pid = await w.chosen()
+    await w.pass_(days=3)
+    t = await w.row(pid)
+    assert t["due_at"] == t["claimed_at"] == w.now and t["choice_at"] < w.now - timedelta(days=2) and len(w.runs.sent) == 1
+    await w.pass_(hours=23)
+    assert (await w.state(pid)).state == "waiting"
+    await w.pass_(hours=2)
+    assert (await w.state(pid)).state == "starved"
+
+
+@db
+async def test_a_choice_is_seen_and_claimed_or_held_in_one_write_and_a_claim_that_was_never_sent_shows(w):
+    pid = await w.chosen()
+    with patch.object(w.turns, "_claim", side_effect=RuntimeError("down")):
+        w.now += timedelta(seconds=15)
+        await w.turns.tick()
+    assert await w.sql("SELECT 1 FROM orion_pursuit_turn") == [] and (await w.state(pid)).due_seen_at is None
+    unsent = ("SELECT t.run_id FROM orion_pursuit_turn t LEFT JOIN durable_admission_runs r USING (run_id)"
+              " WHERE t.claimed_at < %s AND t.ended_at IS NULL AND r.run_id IS NULL")
+    w.runs.up = False
+    w.now += timedelta(seconds=15)
+    await w.turns.tick()
+    w.now += timedelta(minutes=6)       # and then the loop stopped
+    assert [r["run_id"] for r in await w.sql(unsent, w.now - timedelta(minutes=5))] == [(await w.row(pid))["run_id"]]
+    w.runs.up = True
+    await w.pass_()
+    assert await w.sql(unsent, w.now) == [] and len(set(w.runs.sent)) == 1

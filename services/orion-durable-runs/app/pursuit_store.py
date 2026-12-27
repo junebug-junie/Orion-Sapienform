@@ -204,7 +204,7 @@ class Pursuits:
         if req.next != "let_go" and not (p.active_turn_id == turn and p.state in LIVE_STATES):
             raise Refused(f"this turn does not hold it. Pick it up first: dig pursue pick-up {p.pursuit_id}")
         if ending:
-            left = await self._left(conn, req.left_refs, req.seen_in_sandbox)
+            left = await self._left(conn, p, req.left_refs, req.seen_in_sandbox)
             p = await self._set(conn, p, **self._own_number(p, turn, now), state=ending, state_at=now, ended_at=now, next_kind=None, next_because=None, wake_at=None, wait_ref=None,
                                 due_seen_at=None, left_refs=[x.model_dump() for x in left])
             m = await self._moment(conn, p, ending, "orion", filed, because=req.because, turn_id=turn, at=now, left_refs=left)
@@ -507,7 +507,10 @@ class Pursuits:
         if not any(w.want_id == want_id for w in held_wants(events)):
             raise Refused(f"{want_id} is not a want you hold now. Hold it first (dig want hold), or open the pursuit without it")
 
-    async def _left(self, conn: Any, refs: Sequence[str], seen: Sequence[str]) -> list[PursuitLeftRefV1]:
+    async def _left(self, conn: Any, p: OrionPursuitV1, refs: Sequence[str], seen: Sequence[str]) -> list[PursuitLeftRefV1]:
+        """A pursuit's own record is no work it left behind: a step of any trail, the pursuit itself, its moments and the acts of its choices.
+        An act that a step names as the try itself is work, and counts."""
+        own = {p.pursuit_id, p.opening_act_id, *(x for m in await self._moments(conn, p.pursuit_id) for x in (m.moment_id, m.act_id))} - {None}
         out = []
         for ref in refs:
             if ref.split(":", 1)[0] in SANDBOX_KINDS:
@@ -515,6 +518,9 @@ class Pursuits:
                     raise Refused(f"{ref} is not in your sandbox")
                 out.append(PursuitLeftRefV1(ref=ref, status="there", checked_by="dig"))
                 continue
+            if ref.split(":", 1)[0] == "step" or any(x in ref for x in own):
+                raise Refused(f"{ref} is a note or a choice on a trail, and not something this left behind. Name what exists apart from the trail, or end "
+                              "with no --left: then it is shown as told only, which is fine")
             status, why = await self._look(conn, ref)
             if status == "gone":
                 raise Refused(f"not on record: {why}. Name only what exists")

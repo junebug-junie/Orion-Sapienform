@@ -161,7 +161,8 @@ def trail_text(pursuit: OrionPursuitV1, moments: Sequence[OrionPursuitMomentV1],
         out.append(left_line(left_now if left_now is not None else pursuit.left_refs))
     todo = open_next_steps(steps)
     if todo:
-        out += ["", "Next steps you left yourself. They are notes, not orders:"]
+        out += ["", "Next steps left open when it ended. They are notes, and nothing had to come of them:" if pursuit.state in ("finished", "let_go", "stopped")
+                else "Next steps you left yourself. They are notes, not orders:"]
         for s in todo[:NEXT_STEPS_SHOWN]:
             out += [f"[{s.step_id}]" + (" written after outside content" if s.turn_no in marked else ""), quote(s.words), f"  because {quote(s.because)}"]
         if len(todo) > NEXT_STEPS_SHOWN:

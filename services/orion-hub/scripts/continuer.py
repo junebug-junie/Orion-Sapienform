@@ -284,6 +284,17 @@ class Continuers:
             logger.warning("continuer_failed corr=%s err=%s", correlation_id, exc, exc_info=True)
             return None
 
+    def not_heard(self, *, surface: str, correlation_id: str, session_id: Optional[str], speech_ended_at: datetime,
+                  reason: str) -> None:
+        """She spoke and Hub got no words out of it. The page shows the error; this row keeps the message in the count."""
+        try:
+            self.store.insert(
+                continuer_id=f"{ID_PREFIX}{uuid4()}", correlation_id=correlation_id, session_id=session_id,
+                surface=surface, speech_ended_at=speech_ended_at, heard_at=datetime.now(timezone.utc), sent_at=None,
+                status="skipped", reason=reason, line_key=None, audio_ms=None)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("continuer_failed corr=%s err=%s", correlation_id, exc, exc_info=True)
+
     @staticmethod
     def is_id(value: Any) -> bool:
         return isinstance(value, str) and value.startswith(ID_PREFIX)

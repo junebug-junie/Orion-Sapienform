@@ -197,3 +197,6 @@ def test_cache_key_separates_spoken_from_typed() -> None:
     # Same modality + same session must still share a key, or the cache
     # stops working entirely.
     assert _situation_cache_key(spoken_ctx, cfg) == _situation_cache_key(dict(spoken_ctx), cfg)
+    # The Embodiment panel shares the Hub chat's session, and the brief says where she is.
+    panel_ctx = {**spoken_ctx, "metadata": {"surface_context": {"surface": "hub_embodiment", "input_modality": "spoken"}}}
+    assert _situation_cache_key(spoken_ctx, cfg) != _situation_cache_key(panel_ctx, cfg)

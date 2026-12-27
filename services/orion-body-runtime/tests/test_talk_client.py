@@ -615,3 +615,30 @@ def test_a_continuer_that_waited_too_long_is_dropped_and_a_reply_never_is():
     assert played == ["REPLY"] and sent[1]["reason"] == "late"
     played, _ = _pump([_reply("a"), _reply("b")], clip_sec=0.1)
     assert played == ["REPLY", "REPLY"]
+
+
+def test_a_continuer_does_not_sound_into_her_next_clip():
+    from app import cli
+    from app.talk_client import mic_open
+
+    seen = []
+
+    class _Proc:
+        returncode = 0
+
+        def terminate(self): ...
+        def communicate(self, timeout=None):
+            return b"", b""
+
+    def keys(_n=iter(["\n", "\n"])):
+        seen.append(mic_open.is_set())
+        return next(_n)
+
+    cli._capture_loop(5, stop_check=lambda: False, read_key=keys, spawn=_Proc, clock=lambda: 0.0)
+    assert seen == [False, True] and not mic_open.is_set(), "open only while arecord runs"
+    mic_open.set()
+    try:
+        played, sent = _pump([_heard(), _reply()])
+    finally:
+        mic_open.clear()
+    assert played == ["REPLY"] and sent[0]["reason"] == "mic_open"

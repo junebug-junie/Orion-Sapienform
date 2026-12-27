@@ -48,10 +48,8 @@ PAGE_SETUP = """() => {
   window.__notes = 0;
   const note = OscillatorNode.prototype.start;
   OscillatorNode.prototype.start = function (at) { if (!this.__mic) window.__notes += 1; return note.call(this, at); };
-  const media = navigator.mediaDevices || {};
-  if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', {value: media});
-  media.getUserMedia = async () => {
-    window.__mics = (window.__mics || 0) + 1;
+  // On the prototype: WebKit can collect navigator.mediaDevices, and what was set on it goes too.
+  MediaDevices.prototype.getUserMedia = async () => {
     const ctx = new AudioContext(), osc = ctx.createOscillator(), out = ctx.createMediaStreamDestination();
     osc.__mic = true; osc.connect(out); osc.start();
     return out.stream;
@@ -268,7 +266,8 @@ def run(p, engine: str) -> list:
     check(until(lambda: len(voice()) == before + 1), "and it is heard with the panel open")
     check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "Heard you."), "the panel says so too")
     heard("continuer-7", {}, clip=False, surface="car")
-    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "The car heard you."), "a car message shows on the panel, without a sound")
+    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "The car heard you.") and
+          page.inner_text("#status") == "The car heard you.", "a car message shows on the panel and in the chat's status line")
     close(panel, "corr-continuer-6")
     page.fill('[data-emb="chat-input"]', "Typed in the panel")
     page.press('[data-emb="chat-input"]', "Enter")

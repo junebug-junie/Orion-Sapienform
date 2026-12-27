@@ -276,6 +276,7 @@ class ConnectionLanes:
         for message in lane.waiting:
             if message.resume is not None:
                 continue    # its run goes on without this page
+            message.closed = True  # its words may still be on their way: nothing is to be confirmed now
             # A dropped message gets no chat row, so this line is the only trace of it.
             logger.warning(
                 "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",

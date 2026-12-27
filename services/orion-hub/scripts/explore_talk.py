@@ -337,6 +337,8 @@ class ExploreTalkClock:
         self._report_timer: Optional[asyncio.TimerHandle] = None
         # Her turn cancelled the quiet and nothing has started it again yet.
         self._her_turn = False
+        # A clock line's own turn runs. It is in no lane, so ``turn_running_getter`` does not see it.
+        self._line_running = False
         self._quiet_sec = quiet_sec_getter
         self._enabled = enabled_getter
         self._lease_state = lease_state_getter
@@ -412,9 +414,13 @@ class ExploreTalkClock:
         self._stop_waiting_for_report()
         self._report_timer = loop.call_later(float(self._report_timeout()), self._report_overdue, correlation_id)
 
-    def playback_settled(self) -> None:
-        """Every part of the line was reported. The quiet runs from the last accepted part."""
+    def playback_settled(self, *, accepted: bool) -> bool:
+        """Every part of the line was reported. The quiet runs from the last accepted part. When the car accepted no
+        part of it nothing has started the quiet, so the wait goes on and starts it. Returns whether it is settled."""
+        if not accepted and self._timer is None:
+            return False
         self._stop_waiting_for_report()
+        return True
 
     def _report_overdue(self, correlation_id: str) -> None:
         self._report_timer = None
@@ -450,6 +456,8 @@ class ExploreTalkClock:
             return
         if self._latched_off or not self._enabled():
             return
+        if self._line_running:
+            return  # every way that line ends starts the next quiet, or the wait for its report
         quiet = float(self._quiet_sec())
         if quiet <= 0:
             # Zero means Orion only answers her. No clock line ever.
@@ -524,7 +532,7 @@ class ExploreTalkClock:
             self._store.record("skipped_no_runner", lease_id=lease_id)
             self._rearm_after_skip()
             return
-        if self._turn_running():
+        if self._turn_running() or self._line_running:
             # A slow turn can take five minutes; the clock waits. The gate is
             # "any live turn on any socket", so a browser-tab turn in flight at
             # tick time skips this one -- and the same gap is re-armed here,
@@ -552,6 +560,8 @@ class ExploreTalkClock:
             self._rearm_after_skip()
             return
         correlation_id = str(uuid4())
+        self._stop_waiting_for_report()  # an older line's wait must not start a quiet inside this one
+        self._line_running = True
         try:
             text = await self._runner(
                 connection_id=self._connection_id,
@@ -570,6 +580,8 @@ class ExploreTalkClock:
             # loop, and the failure is stored either way.
             self._rearm_after_skip()
             return
+        finally:
+            self._line_running = False
         if not str(text or "").strip():
             # An empty line is a failed tick (spec).
             self._store.record(
@@ -596,6 +608,8 @@ class ExploreTalkClock:
                 ).hexdigest(),
             },
         )
+        if self._timer is None and self._report_timer is None and not self._her_turn:
+            self._rearm_after_skip()  # nothing went to the speaker, so no report will start the quiet
 
 
 # Process singletons. Hub startup wires the runner and getters; tests build
@@ -912,12 +926,10 @@ def note_device_playback(
         lease_id=lease_id, device=device,
     )
     line = _playback_lines.get(str(correlation_id or "").strip())
-    if line is None:
+    if line is None or (line["decided"] and clock.playback_settled(accepted=ok)):
         return
-    if line["decided"] and ok:
-        clock.playback_settled()
-    elif start_quiet:
-        # More parts to come, or the last one failed: the next report may be the one that is lost.
+    if start_quiet:
+        # More parts to come: the next report may be the one that is lost.
         clock.expect_playback_report(connection_id, str(correlation_id))
 
 

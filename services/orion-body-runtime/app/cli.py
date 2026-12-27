@@ -544,6 +544,8 @@ def _spawn_arecord():
 
 
 def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
+    from app.talk_client import mic_open
+
     while True:
         key = read_key()
         if key == "":
@@ -556,6 +558,7 @@ def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
         print(f"capture failed to start: {exc}", file=sys.stderr)
         return None
     start = clock()
+    mic_open.set()
     try:
         while clock() - start < max_sec:
             key = read_key()
@@ -568,6 +571,8 @@ def _capture_loop(max_sec, *, stop_check, read_key, spawn, clock) -> str | None:
         except Exception:
             pass
         return None
+    finally:
+        mic_open.clear()
     return finish_arecord(proc)
 
 

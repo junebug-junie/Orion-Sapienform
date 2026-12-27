@@ -1,7 +1,7 @@
 """The real migration and the real statements of scripts/continuer.py, against a throwaway Postgres.
 
     docker run -d --rm --name pg -e POSTGRES_PASSWORD=t -p 127.0.0.1:55511:5432 postgres:16-alpine
-    ORION_TEST_PG_URI=postgresql://postgres:t@127.0.0.1:55511/postgres pytest tests/test_continuer_pg.py
+    ORION_TEST_PG_URI=postgresql://postgres:t@127.0.0.1:55511/postgres pytest tests/test_voice_continuer_pg.py
 
 It DROPS hub_spoken_continuer.
 """

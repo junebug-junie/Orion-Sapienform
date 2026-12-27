@@ -717,8 +717,9 @@ def _situation_cache_key(ctx: dict[str, Any], cfg: SituationSettings) -> str:
     # surface_context), so the key never needed to distinguish it. Making
     # the field observable is what made the key wrong -- a real review
     # finding, not a hypothetical.
-    modality = _build_surface_context(ctx).input_modality
-    key = f"{session_key}:{modality}:{_presence_cache_fingerprint(ctx, cfg)}"
+    # The surface is in the brief too: the Hub chat and the Embodiment panel share one session.
+    where = _build_surface_context(ctx)
+    key = f"{session_key}:{where.surface}:{where.input_modality}:{_presence_cache_fingerprint(ctx, cfg)}"
     # The GPU pool placement is per turn (one turn holds agent, the next agent-gpu2), so a
     # cached brief must never carry another turn's "you are running on" line.
     placement = _gpu_placement_from_ctx(ctx)

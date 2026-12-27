@@ -14,10 +14,15 @@ import pytest
 
 from orion.schemas.situation import SurfaceContextV1
 from orion.schemas.tts import TTSResultPayload
-from scripts import continuer as mod
-from scripts.continuer import CONTINUER_LINES, Clip, ContinuerClips, Continuers, ContinuerStore, speech_end_of, spoken_surface
 
+from test_durable_chat_delivery import _SCRIPTS, _one_set_of_modules  # noqa: F401 -- a fixture for every test here
 from test_turn_lanes import _msg, _quiet, _until, hub, wh  # noqa: F401 -- hub is the fixture
+
+# Other test files drop ``scripts.*`` while pytest collects. This is the copy that ``wh`` uses.
+mod = _SCRIPTS["scripts.continuer"]
+CONTINUER_LINES, Clip, ContinuerClips = mod.CONTINUER_LINES, mod.Clip, mod.ContinuerClips
+Continuers, ContinuerStore = mod.Continuers, mod.ContinuerStore
+speech_end_of, spoken_surface = mod.speech_end_of, mod.spoken_surface
 
 VOICE = {"model_name": "xtts", "speaker_wav_basename": "voice_a", "speaker_wav_count": 7}
 
@@ -283,6 +288,48 @@ def test_a_report_counts_once_and_only_from_its_own_connection(talk):
         await _quiet()
         assert (talk.rows.only["status"], talk.rows.only["reason"]) == ("skipped", "autoplay_blocked")
         assert page.closed() == [], "a report is not a message: it starts and closes nothing"
+    talk.run(scenario)
+
+
+@pytest.mark.parametrize("what, reason", [("silence", "no_words"), ("breaks", "stt_failed")])
+def test_words_that_were_not_understood_are_said_at_once_also_behind_a_long_turn(talk, monkeypatch, what, reason):
+    async def scenario(page, model):
+        page.send(_spoken("first"))
+        await _until(lambda: model.started == ["words of first"])
+        hear = talk.voice.transcribe
+
+        async def transcribe(req):
+            if what == "breaks":
+                raise RuntimeError("STT error: broken")
+            return SimpleNamespace(text="", metadata={})
+        monkeypatch.setattr(talk.voice, "transcribe", transcribe)
+        page.send(_spoken("mumble"))
+        await _until(lambda: any(f.get("error") for f in page.frames))
+        assert model.finished == [], "the first turn still runs"
+        row = next(r for r in talk.rows.rows.values() if r["reason"] == reason)
+        assert row["status"] == "skipped" and row["surface"] == "hub_desktop"
+        monkeypatch.setattr(talk.voice, "transcribe", hear)
+        model.finish("words of first", "ok")
+        await _until(lambda: page.closed() == ["first", "mumble"])
+        assert len([f for f in page.frames if f.get("error")]) == 1, "told once"
+        assert model.started == ["words of first"], "no words, no turn"
+    talk.run(scenario)
+
+
+def test_nothing_is_confirmed_for_a_message_that_was_dropped(talk):
+    async def scenario(page, model):
+        page.send(_spoken("first"))
+        await _until(lambda: model.started == ["words of first"] and talk.rows.rows)
+        talk.voice.hold["second"] = asyncio.Event()
+        page.send(_spoken("second"))
+        await _until(lambda: "second" in talk.voice.asked)
+        page.leave()
+        await _until(lambda: page.client_state != wh.WebSocketState.CONNECTED)
+        await _quiet()
+        talk.voice.hold["second"].set()
+        await _quiet()
+        assert len(talk.rows.rows) == 1, "the dropped message was never heard as far as she knows"
+        model.finish("words of first")
     talk.run(scenario)
 
 

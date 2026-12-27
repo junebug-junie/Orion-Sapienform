@@ -13029,6 +13029,7 @@ document.addEventListener("DOMContentLoaded", () => {
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
           surface_context: { surface: spokenOn, input_modality: 'spoken' },
+          speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
           social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -13052,9 +13053,7 @@ document.addEventListener("DOMContentLoaded", () => {
           audioPayload.verbs = ['chat_kids_story'];
         }
         const turn = startTurn('ws');
-        socket.send(JSON.stringify({
-          ...audioPayload, client_turn_id: turn.id, speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
-        }));
+        socket.send(JSON.stringify({ ...audioPayload, client_turn_id: turn.id }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
@@ -13259,7 +13258,7 @@ document.addEventListener("DOMContentLoaded", () => {
     },
   });
 
-  // The small mark on her message. The car has no message on this page, so it is only told to whoever listens.
+  // The small mark on her message. What she says at the car has no message on this page, so the status line says it.
   function showHeard(frame) {
     const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
     if (turn && turn.controls && !turn.heard) {
@@ -13270,6 +13269,7 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.heard.title = 'Your words arrived. This is not Orion\'s answer.';
       turn.controls.insertBefore(turn.heard, turn.controls.firstChild);
     }
+    if (frame.surface === 'car') updateStatus('The car heard you.');
     document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
   }
 

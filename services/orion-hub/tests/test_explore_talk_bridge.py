@@ -1196,7 +1196,6 @@ def test_talk_unit_exists_and_readme_names_the_install():
 @pytest.fixture
 def car(monkeypatch):
     """One attached car socket, its rows, and a short wait for its report."""
-    import scripts.explore_talk as et
     rows = _RecordingStore()
     monkeypatch.setattr(et, "store", rows)
     c, _ = _clock(rows, quiet=300.0)
@@ -1267,5 +1266,52 @@ def test_an_overdue_older_line_does_not_start_the_quiet_inside_her_turn(car):
         assert [r["reason"] for r in _unresolved(rows)] == ["report_timeout"]
         assert c._timer is None, "her turn still runs"
         et.note_turns_over("conn-car")
+        assert c._timer is not None
+    _run(main())
+
+
+def test_two_clock_lines_never_run_at_once(car):
+    """The last part of a reply failed, the quiet it left behind started a clock line, and that line is slow. The
+    wait for a report must not start another quiet, and another line, inside it."""
+    et, c, rows = car
+    c._report_timeout = lambda: 0.05
+    c._quiet_sec = lambda: 0.04
+    c._lease_state = lambda: _State(_Sess())
+    running, most, begun = 0, 0, 0
+
+    async def slow(**_kw):
+        nonlocal running, most, begun
+        running, begun = running + 1, begun + 1
+        most = max(most, running)
+        await asyncio.sleep(0.3)
+        running -= 1
+        return "One short question."
+    c._runner = slow
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_device_playback("conn-car", ok=True, correlation_id="corr-1", chunk_index=0, chunk_total=2)
+        et.note_device_playback("conn-car", ok=False, correlation_id="corr-1", chunk_index=1, chunk_total=2)
+        await asyncio.sleep(0.1)
+        assert running == 1
+        et.note_device_playback("conn-car", ok=True, correlation_id="other", chunk_index=0, chunk_total=2)
+        await asyncio.sleep(0.15)
+        assert (most, begun) == (1, 1)
+        await asyncio.sleep(0.2)
+        assert begun == 2, "the line went nowhere (no speech service), so the next quiet still came"
+        c.detach_car_socket()
+    _run(main())
+
+
+def test_a_line_the_car_could_not_play_at_all_still_ends_in_a_quiet(car):
+    et, c, _rows = car
+
+    async def main():
+        c.attach_car_socket("conn-car")
+        et.note_car_turn_dispatch("conn-car", will_tts=True, correlation_id="corr-1")
+        et.note_device_playback("conn-car", ok=False, correlation_id="corr-1", chunk_index=0, chunk_total=1)
+        assert c._timer is None, "nothing was heard, so not at once"
+        await asyncio.sleep(0.15)
         assert c._timer is not None
     _run(main())

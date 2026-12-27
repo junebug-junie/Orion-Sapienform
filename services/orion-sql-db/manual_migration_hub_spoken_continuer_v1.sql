@@ -1,5 +1,5 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-hub
--- One row per spoken message to Orion: the short "heard you" clip that plays before any reply exists.
+-- One row per spoken message to Orion, also when nothing could play: the short "heard you" clip that plays before any reply exists.
 -- Design: docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md ("Continuer").
 --
 -- Why a table of its own: a continuer is not a reply and not Orion's words. It must not be in chat_history_log, in
@@ -20,6 +20,7 @@ create table if not exists hub_spoken_continuer (
     session_id text,
     surface text not null check (surface in ('hub_desktop', 'hub_embodiment', 'car', 'unknown')),
     speech_ended_at timestamptz not null,
+    -- When Hub had her words, or knew that it would get none (reason no_words, stt_timeout, stt_failed, stt_unavailable).
     heard_at timestamptz not null,
     sent_at timestamptz,
     played_at timestamptz,

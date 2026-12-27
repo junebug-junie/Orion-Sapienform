@@ -32,6 +32,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -218,10 +219,16 @@ class TalkClient:
                 logger.warning("talk_client_playback_report_failed err=%s", exc)
 
 
+# Set while arecord runs (app.cli._capture_loop). A continuer must not sound into her next clip.
+mic_open = threading.Event()
+
+
 def _continuer_skip_reason(msg: dict, *, waited: float, newer_clip: bool) -> Optional[str]:
     """Why a continuer must stay silent now, or None. A clip of a reply is always played."""
     if msg.get("kind") != "continuer":
         return None
+    if mic_open.is_set():
+        return "mic_open"
     if newer_clip:
         return "newer_clip"
     limit = msg.get("play_within_sec")

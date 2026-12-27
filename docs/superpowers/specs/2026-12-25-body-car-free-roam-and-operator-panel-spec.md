@@ -106,7 +106,7 @@ If a stage fails, the decision is stored with `chosen_by=reflex_only` and the re
 
 Tables (orion-sql-writer; columns mirror the shapes):
 
-- `embodied_roam_segment` (`segment_id` primary key, `roam_id`, `lease_id`, `seq_no`, `started_by`, `intent`, `why`, `correlation_id`, `started_at`, `ended_at`, `uno_session`, `speed_ceiling`, `trace` jsonb, `events` jsonb, `driven_share`, `shift_px_total`, `stuck_count`, `escapes`, `decision_ids` jsonb, `look_before`, `look_after`, `roam_ended_reason`, `node`, `received_at`, `stored_at`)
+- `embodied_roam_segment` (`segment_id` primary key, `roam_id`, `lease_id`, `seq_no`, `started_by`, `intent`, `why`, `correlation_id`, `started_at`, `ended_at`, `uno_session`, `speed_ceiling`, `trace` jsonb, `events` jsonb, `driven_share`, `shift_px_total`, `stuck_count`, `escapes`, `decision_ids` jsonb, `look_before`, `look_after`, `roam_ended_reason`, `node`, `received_at`, `stored_at`, `sense_trace` jsonb: the car's own sensors, added 2026-12-27)
 - `body_roam_decision` (`decision_id` primary key, `roam_id`, `correlation_id`, `decided_at`, `intent`, `look_sha256`, `look_taken_at`, `caption`, `place_id`, `place_is_new`, `options` jsonb, `chosen_by`, `chosen`, `probabilities` jsonb, `kev_latency_ms`, `bias`, `pace`, `outcome`, `timings_ms` jsonb, `stored_at`)
 - `body_place` (`place_id` primary key, `first_seen_at`, `last_seen_at`, `visits`, `caption`, `sample_look_sha256`, `embedding` jsonb, `embedding_model`)
 - `body_roam_motion_model`, the fitted speed table (`model_id` primary key, `fitted_at`, `segments`, `samples`, `bins` jsonb, `fitted_by`). orion-body-roam writes it, one row per fit.

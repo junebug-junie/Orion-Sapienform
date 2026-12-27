@@ -38,14 +38,14 @@ from pydantic import ValidationError
 from app.body_state import ROAM_SOURCE, ActiveCommand, _ts
 from app.bus import decode_action_request, envelope_json
 from app.motion_gate import TELEMETRY_FRESH_S, MotionRequest
-from app.serial_protocol import MAX_TTL_MS, MotorAck, MotorNak, Telemetry, format_motor_v2, format_stop
+from app.serial_protocol import MAX_TTL_MS, MotorAck, MotorNak, Senses, Telemetry, format_motor_v2, format_stop
 from app.session import (
     ENDED_BY_OPERATOR, REQUEST_MAX_AGE_S, TAKEOVER_WINDOW_S, WINDOW_CLOSED, Lease, _flag, clean_who, new_window_lease,
 )
 from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1
 from orion.schemas.physical_body_roam import (
-    ROAM_FREE_SECTORS, ROAM_MAX_SECONDS, ROAM_TRACE_MAX_SAMPLES, ROAM_WINDOW_MAX_MIN, OperatorOp,
+    ROAM_FREE_SECTORS, ROAM_MAX_SECONDS, ROAM_SENSE_COLUMNS, ROAM_SENSE_TRACE_MAX_ROWS, ROAM_TRACE_MAX_SAMPLES, ROAM_WINDOW_MAX_MIN, OperatorOp,
     PhysicalBodyOperatorReplyV1, PhysicalBodyOperatorRequestV1, PhysicalBodyRoamRequestV1,
     PhysicalBodyRoamSegmentV1, PhysicalBodyRoamStatusV1, PhysicalBodyRoamSteerV1,
 )
@@ -487,6 +487,9 @@ class Segment:
     start_mono: float
     last_mono: float
     trace: list[list[int]] = field(default_factory=list)
+    senses: list[list[Optional[int]]] = field(default_factory=list)
+    senses_cut: int = 0      # readings past the row cap, left out
+    senses_bad: int = 0      # sensor lines that arrived damaged, dropped
     events: list[list[Any]] = field(default_factory=list)
     on_s: float = 0.0
     shift_total: float = 0.0
@@ -509,6 +512,7 @@ class Run:
     ends_mono: float
     uno_session: str
     seg: Segment
+    firmware: Optional[str] = None
     reflex: Reflex = field(default_factory=Reflex)
     phase: str = "holding"
     left: int = 0
@@ -521,6 +525,12 @@ class Run:
     stuck_count: int = 0
     escapes: int = 0
     segments_stored: int = 0
+    # Which decision led the car into trouble (still view, or turning in place): the one in force when it began.
+    tick_decision_id: Optional[str] = None     # of the steer in force at the end of the last tick
+    in_trouble: bool = False
+    turning: bool = False                      # the trouble is a turn in place
+    trouble_decision_id: Optional[str] = None
+    stuck_decision_ids: list[str] = field(default_factory=list)   # newest last, each once
     lines_sent: int = 0
     # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
     # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
@@ -846,7 +856,7 @@ class RoamDriver:
         self.run = Run(roam_id=roam_id, lease_id=ls.lease_id, started_by=started_by, intent=intent.strip()[:280],
                        why=(why or "").strip()[:280] or None, correlation_id=correlation_id,
                        started_wall=wall, started_mono=now, ends_wall=wall + length, ends_mono=now + length,
-                       uno_session=tr.hello.session,
+                       uno_session=tr.hello.session, firmware=tr.hello.fw,
                        seg=Segment(seq_no=0, start_wall=wall, start_mono=now, last_mono=now))
         self.ended = None
         # The first stored event: what each pace word means in this roam, and which of them the car learned.
@@ -912,6 +922,47 @@ class RoamDriver:
             self.end("estop")
         elif t.fault:
             self.end("fault", detail=f"uno_fault:{t.fault}")
+
+    def on_senses(self, s: Senses) -> None:
+        """One reading of the car's own sensors. Kept with the running segment, and only that: no driving rule
+        reads it. Readings past the row cap are left out and counted (at 15 a second a segment fills half of it)."""
+        r = self.run
+        if r is None:
+            return
+        if len(r.seg.senses) >= ROAM_SENSE_TRACE_MAX_ROWS:
+            r.seg.senses_cut += 1
+            return
+        acc, gyr = s.acc_mg or (None,) * 3, s.gyr_dps or (None,) * 3
+        row = dict(t_ms=self._t_ms(r, self.rt.mono()), dist_cm=s.dist_cm,
+                   line_left=s.line[0], line_middle=s.line[1], line_right=s.line[2],
+                   acc_x_mg=acc[0], acc_y_mg=acc[1], acc_z_mg=acc[2],
+                   turn_x_dps=gyr[0], turn_y_dps=gyr[1], turn_z_dps=gyr[2], volt_raw=s.volt_raw)
+        r.seg.senses.append([row[name] for name in ROAM_SENSE_COLUMNS])
+
+    def on_damaged_senses(self) -> None:
+        if self.run is not None:
+            self.run.seg.senses_bad += 1
+
+    def _note_trouble(self, r: Run, now: float, drive: Drive, shift_px: Optional[float]) -> None:
+        """Remember which decision was in force when the car's trouble (a still view, or turning in place) began, for
+        the escape that may follow 1.5 to 5 s later: a new decision can fall in between. What this tick sees happened
+        under the decision of the tick before. A hold or an escape does not end trouble: only a turn that opened the
+        floor does, or the car seen moving. r.phase is still the phase of the tick before."""
+        if any(word == "escape" for word, _ in drive.events):
+            blamed = r.trouble_decision_id if r.in_trouble else r.tick_decision_id
+            # Stored for every escape, also with no decision to blame (null: the car was on its own reflex).
+            r.seg.events.append([self._t_ms(r, now), "stuck_choice", blamed])
+            if blamed is not None:
+                r.stuck_decision_ids = [d for d in r.stuck_decision_ids if d != blamed][-9:] + [blamed]
+            r.in_trouble, r.trouble_decision_id, r.turning = True, blamed, False
+        elif drive.phase in ("cruising", "avoiding"):
+            if r.reflex.still_since is not None or r.reflex.avoid_since is not None or drive.learned is not None:
+                if not r.in_trouble:
+                    r.in_trouble, r.trouble_decision_id = True, r.tick_decision_id
+                r.turning = drive.phase == "avoiding"
+            elif r.turning or (r.phase == "cruising" and shift_px is not None and shift_px >= STALL_SHIFT_PX):
+                r.in_trouble = r.turning = False
+        r.tick_decision_id = r.steer.decision_id if r.steer is not None else None
 
     def on_ack(self, p: MotorAck) -> bool:
         r = self.run
@@ -1023,6 +1074,7 @@ class RoamDriver:
         ceiling = int(ls.speed_ceiling or ROAM_DEFAULT_CEILING)
         self._prove_learning(r, peak)
         r.reflex, drive = reflex(r.reflex, seen, self.paces(ceiling))
+        self._note_trouble(r, now, drive, peak)
         self._account(r, now)
         for word, detail in drive.events:
             r.seg.events.append([self._t_ms(r, now), word, detail])
@@ -1150,13 +1202,19 @@ class RoamDriver:
         seg, rt = r.seg, self.rt
         dur = max(0.0, now - seg.start_mono)
         segment_id = f"{r.roam_id}-{seg.seq_no:04d}"
+        # On every segment, so an empty sense_trace explains itself: old firmware, or a line that never came.
+        about_senses = [self._t_ms(r, now), "senses", {"firmware": r.firmware, "kept": len(seg.senses),
+                                                       "cut": seg.senses_cut, "damaged": seg.senses_bad}]
+        events = seg.events[:199]
+        events.insert(len(events) - (1 if events and events[-1][1] == "ended" else 0), about_senses)   # "ended" stays last
         try:
             row = PhysicalBodyRoamSegmentV1(
                 segment_id=segment_id, roam_id=r.roam_id, lease_id=r.lease_id, seq_no=seg.seq_no,
                 started_by=r.started_by, intent=r.intent, why=r.why, correlation_id=r.correlation_id,
                 started_at=_ts(seg.start_wall), ended_at=_ts(seg.start_wall + dur), uno_session=r.uno_session,
                 speed_ceiling=self._ceiling(),
-                trace=seg.trace[:ROAM_TRACE_MAX_SAMPLES], events=seg.events[:200],
+                trace=seg.trace[:ROAM_TRACE_MAX_SAMPLES], sense_trace=seg.senses,
+                events=events,
                 driven_share=round(min(1.0, seg.on_s / dur), 3) if dur > 0 else 0.0,
                 shift_px_total=round(seg.shift_total, 2), stuck_count=seg.stuck_count, escapes=seg.escapes,
                 decision_ids=list(seg.decision_ids), roam_ended_reason=ended_reason)
@@ -1244,6 +1302,7 @@ class RoamDriver:
             data.update(roam_id=shown.roam_id, started_by=shown.started_by, intent=shown.intent,
                         started_at=_ts(shown.started_wall), ends_at=_ts(shown.ends_wall),
                         stuck_count=shown.stuck_count, escapes=shown.escapes,
+                        stuck_decision_ids=list(shown.stuck_decision_ids),
                         segments_stored=shown.segments_stored)
         if r is not None:
             data.update(phase=r.phase, left=r.left, right=r.right)

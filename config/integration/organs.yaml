@@ -205,9 +205,9 @@ organs:
     families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
-    # Living memory build 1 (2026-12-25): a hold is Orion's choice (dig hold / letgo), filed as the act orion.memory_hold. A use
+    # Living memory build 1 (2026-12-25): a hold (dig hold / letgo) and a void of a false mark (dig unmark) are Orion's choices, filed as the act orion.memory_hold. A use
     # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
-    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold"]
+    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold", "orion:dig:memory_mark_void"]
     # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
     # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
     # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a

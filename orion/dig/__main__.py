@@ -113,16 +113,17 @@ path of a file with the full result; read only what you need from that file.
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
+  marks [<words>]       replies said to use a memory; unmark <id> --because "<why>": not so.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
-  wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.
-  wiki <slug>            open one scratch page and log the open.
+  wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
+  wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
-  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -305,19 +306,26 @@ def snapshot_root(day: date) -> Path:
     return path
 
 
+EXPORT_TIMEOUT_SEC = 300.0
+
+
 def _export(sha: str, target: Path, meta: dict) -> None:
     """Extract into a private temp folder, mark it, then rename into place; never half a target."""
     partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=past_dir()))
     try:
-        proc = subprocess.Popen(["git", "-C", str(repo()), "archive", "--format=tar", sha],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-            tar.extractall(partial, filter="data")
-        if proc.wait() != 0:
-            raise DigError(f"git archive {sha[:10]} failed: {proc.stderr.read().decode()[:300]}")
+        # To a file, not a pipe: tarfile stops at the end mark, and git then waited for good to write the padding after it
+        # whenever the pipe was small (issue #5313).
+        with tempfile.TemporaryFile(dir=past_dir()) as tar_file:
+            done = subprocess.run(["git", "-C", str(repo()), "archive", "--format=tar", sha],
+                                  stdout=tar_file, stderr=subprocess.PIPE, timeout=EXPORT_TIMEOUT_SEC)
+            if done.returncode != 0:
+                raise DigError(f"git archive {sha[:10]} failed: {done.stderr.decode()[:300]}")
+            tar_file.seek(0)
+            with tarfile.open(fileobj=tar_file, mode="r:") as tar:
+                tar.extractall(partial, filter="data")
         (partial / MARKER).write_text(json.dumps(meta), encoding="utf-8")
         partial.rename(target)
-    except (OSError, tarfile.TarError) as exc:
+    except (OSError, tarfile.TarError, subprocess.TimeoutExpired) as exc:
         raise DigError(f"export of {sha[:10]} failed: {exc}") from exc
     finally:
         if partial.exists():
@@ -2964,6 +2972,8 @@ def cmd_wiki(args: list[str], out: Out) -> str:
     """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
     from orion.dig import wiki
 
+    if args in (["help"], ["--help"], ["-h"]):
+        return wiki.USAGE
     try:
         slug, lines, full = wiki.run(args)
     except wiki.WikiError as exc:
@@ -3034,13 +3044,17 @@ def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
 
 
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
-    """`fading`, `hold`, `letgo`: what is getting hard to reach, and what Orion keeps (orion/dig/holding.py)."""
+    """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
     from orion.dig import holding
 
     runner = runner or _project_psql()
     try:
         if command == "fading":
             lines, full = holding.cmd_fading(args, runner)
+        elif command == "marks":
+            lines, full = holding.cmd_marks(args, runner)
+        elif command == "unmark":
+            lines, full = holding.run_unmark(args, runner, **kwargs)
         else:
             lines, full = holding.run_hold("hold" if command == "hold" else "release", args, runner, **kwargs)
     except holding.HoldError as exc:
@@ -3241,7 +3255,7 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wants(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
-        elif ns.command in ("fading", "hold", "letgo"):
+        elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)

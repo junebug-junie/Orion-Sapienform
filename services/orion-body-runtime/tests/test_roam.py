@@ -40,7 +40,7 @@ class V20Sim(SimTransport):
     """A car that still runs firmware v2.0: the boot and hello lines say so."""
 
     def read_lines(self, timeout_s: float) -> list[str]:
-        return [line.replace("fw=v2.1", "fw=v2.0").replace("orion-body-uno v2.1", "orion-body-uno v2.0")
+        return [line.replace("fw=v2.2", "fw=v2.0").replace("orion-body-uno v2.2", "orion-body-uno v2.0")
                 for line in super().read_lines(timeout_s)]
 
 
@@ -379,6 +379,190 @@ def test_end_stuck_after_three_escapes(rig):
     assert sum(s["stuck_count"] for s in segs) == 3 and sum(s["escapes"] for s in segs) == 3
     assert (1, -1) in {(l // 110, r // 110) for l, r in speeds(rig)} or (-1, 1) in {
         (l // 110, r // 110) for l, r in speeds(rig)}, "each escape spins after backing up"
+
+
+# ------------------------------------------------------------------ the car's own sensors
+
+def about_senses(seg: dict) -> dict:
+    found = [e[2] for e in seg["events"] if e[1] == "senses"]
+    assert len(found) == 1
+    return found[0]
+
+
+def test_every_sensor_reading_of_a_roam_is_stored_with_its_segment(rig):
+    """Through the real firmware core: the "s" line it prints is what the segment holds."""
+    rig.boot()
+    assert rig.rt.senses is None and rig.rt.senses_view() is None
+    rig.tr._send_raw("#sense 42 610 598 -1 1 12 -30 1004 1 -2 35 700")
+    rig.start_roam()
+    rig.run(2.0)
+    rig.tr._send_raw("#sense -1 610 598 604 0 0 0 0 0 0 0 698")     # beyond 2 m, and the motion chip gone
+    rig.run(1.0)
+    view = rig.rt.senses_view()
+    assert view["dist_cm"] == -1 and view["acc_mg"] is None and view["age_s"] == 0.0
+    assert rig.rt.roam.run.phase == "cruising", "a reading changes no driving rule"
+    rig.operator("stop")
+    seg = assert_ended(rig, "stopped_by_juniper")[0]
+    rows = seg["sense_trace"]
+    assert about_senses(seg) == {"firmware": "v2.2", "kept": len(rows), "cut": 0, "damaged": 0}
+    assert 55 <= len(rows) <= 62, "every reading, one per firmware step"
+    assert rows[0][1:] == [42, 610, 598, None, 12, -30, 1004, 1, -2, 35, 700]
+    assert rows[-1][1:] == [-1, 610, 598, 604, None, None, None, None, None, None, 698]
+    assert [r[0] for r in rows] == sorted(r[0] for r in rows) and 0 <= rows[0][0] <= 100
+
+
+def test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.operator("stop")
+    seg = assert_ended(rig, "stopped_by_juniper")[0]
+    assert "sense_trace" not in seg, "left out, so a sql-writer that does not know the field yet still stores the row"
+    assert about_senses(seg)["kept"] == 0 and about_senses(seg)["firmware"], "an empty one says which firmware ran"
+
+
+def test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stored(rig, monkeypatch):
+    monkeypatch.setattr(roam_mod, "ROAM_SENSE_TRACE_MAX_ROWS", 5)
+    rig.boot()
+    rig.tr._send_raw("#sense 42 1 2 3 0 0 0 0 0 0 0 700")
+    rig.start_roam()
+    rig.run(1.0)
+    rig.operator("stop")
+    seg = assert_ended(rig, "stopped_by_juniper")[0]
+    assert len(seg["sense_trace"]) == 5
+    assert about_senses(seg)["kept"] == 5 and about_senses(seg)["cut"] >= 10, "a cut segment says so"
+
+
+def test_every_segment_says_which_firmware_sent_its_readings_and_how_many_were_damaged(rig):
+    rig.boot()
+    rig.tr._send_raw("#sense 206 1023 1023 1023 1 -2000 -2000 -2000 -500 -500 -500 1023")   # the widest numbers
+    rig.start_roam()
+    rig.run(1.0)
+    rig.rt._on_line("s dist=42 line=1,2,3 acc=nf gyr=nf volt=7")     # cut on the wire
+    rig.run(31.0)
+    rig.operator("stop")
+    first, second = assert_ended(rig, "stopped_by_juniper")
+    assert (about_senses(first)["damaged"], about_senses(second)["damaged"]) == (1, 0)
+    assert about_senses(first)["firmware"] == about_senses(second)["firmware"] == "v2.2"
+    assert about_senses(second)["kept"] == len(second["sense_trace"]) > 0
+    assert first["sense_trace"][0][1:] == [206, 1023, 1023, 1023, -2000, -2000, -2000, -500, -500, -500, 1023]
+
+
+# ------------------------------------------------------------------ which decision led into trouble
+def steered(rig, roam_id, decision_id):
+    st = rig.roam_req("steer", chooser="planner", roam_id=roam_id, bias=0.0, pace="cruise", steer_ttl_s=6.0,
+                      decision_id=decision_id)
+    assert st["accepted"], st
+
+
+def test_an_escape_names_the_decision_in_force_when_the_view_went_still(rig):
+    lease_id = rig.open_window(speed_ceiling=110)     # no faster speed to try first
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-into-the-box")
+    rig.run(1.0)
+    assert all("stuck_decision_ids" not in s for s in rig.statuses()), "left out until there is one"
+    rig.fake.nav_shift = 0.0
+    rig.run(0.8)
+    steered(rig, roam_id, "d-too-late")               # chosen while the car already stood still
+    rig.run(1.7)
+    st = rig.statuses()[-1]
+    assert st["escapes"] == 1 and st["stuck_decision_ids"] == ["d-into-the-box"]
+    rig.operator("stop")
+    assert [e[2] for seg in rig.segments() for e in seg["events"] if e[1] == "stuck_choice"] == ["d-into-the-box"]
+
+
+def test_an_escape_from_turning_in_place_names_the_decision_that_led_there(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    steered(rig, roam_id, "d-into-the-corner")
+    rig.run(0.6)
+    rig.fake.nav_free = [0.1] * 9                     # boxed in: the turn opens nothing
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    steered(rig, roam_id, "d-too-late")
+    rig.run(4.0)
+    assert rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
+
+
+def boxed_in(rig, decision_id="d-into-the-corner") -> str:
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    steered(rig, roam_id, decision_id)
+    rig.run(0.6)
+    rig.fake.nav_free = [0.1] * 9
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    return roam_id
+
+
+def test_a_hold_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
+    roam_id = boxed_in(rig)
+    st = rig.roam_req("steer", chooser="planner", roam_id=roam_id, bias=0.0, pace="hold", steer_ttl_s=6.0,
+                      decision_id="d-hold")
+    assert st["accepted"]
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "holding"
+    steered(rig, roam_id, "d-after")
+    rig.run(5.0)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
+
+
+def test_a_dark_flicker_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
+    roam_id = boxed_in(rig)
+    steered(rig, roam_id, "d-too-late")
+    rig.fake.nav_floor_seen = False
+    rig.run(0.4)
+    assert rig.rt.roam.run.phase == "holding"
+    rig.fake.nav_floor_seen = True
+    rig.run(5.0)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
+
+
+def test_a_choice_that_came_during_an_escape_is_not_blamed_for_the_same_box(rig):
+    roam_id = boxed_in(rig)
+    while rig.rt.roam.run.phase != "escaping":
+        rig.run(0.1)
+    steered(rig, roam_id, "d-in-the-escape")
+    rig.run(6.0)
+    assert rig.rt.roam.run.escapes == 2 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
+
+
+def test_a_turn_that_opened_the_floor_ends_the_trouble(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-first")
+    rig.run(0.6)
+    free = rig.fake.nav_free
+    rig.fake.nav_free = [0.1] * 9
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    rig.fake.nav_free, rig.fake.nav_shift = free, None      # floor again, and the shift not measured for a moment
+    rig.run(0.8)
+    steered(rig, roam_id, "d-second")
+    rig.run(0.6)
+    rig.fake.nav_shift = 0.0
+    rig.run(2.5)
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-second"]
+
+
+def test_a_choice_that_expired_before_the_trouble_is_not_blamed(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-long-ago")
+    rig.run(8.0)
+    rig.fake.nav_shift = 0.0
+    rig.run(2.5)
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_ids" not in rig.statuses()[-1]
+
+
+def test_an_escape_with_no_steer_before_it_names_none(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    rig.fake.nav_shift = 0.0
+    rig.start_roam(lease_id)
+    rig.run(2.2)
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_ids" not in rig.statuses()[-1]
 
 
 def test_end_camera_blind_holds_first(rig):

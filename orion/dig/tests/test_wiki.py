@@ -165,6 +165,7 @@ def test_every_wiki_form_without_a_turn_id_is_refused(world, capsys, monkeypatch
     monkeypatch.delenv("ORION_TURN_CORRELATION_ID", raising=False)
     for argv in (
         ["wiki"],
+        ["wiki", "--include-archived"],
         ["wiki", SLUG],
         ["wiki", "write", SLUG, TITLE, BODY],
         ["wiki", "history", SLUG],
@@ -180,6 +181,7 @@ def test_the_kill_switch_refuses_every_form(world, capsys, monkeypatch):
     monkeypatch.setenv("ORION_DIG_WIKI_ENABLED", "0")
     for argv in (
         ["wiki"],
+        ["wiki", "--include-archived"],
         ["wiki", SLUG],
         ["wiki", "write", SLUG, TITLE, BODY],
         ["wiki", "history", SLUG],
@@ -313,12 +315,24 @@ def test_built_prompt_does_not_carry_a_fixture_wiki_body(world, monkeypatch):
     assert "wiki:cats" not in prompt
 
 
-@pytest.mark.parametrize("slug", ["write", "history"])
+@pytest.mark.parametrize("slug", ["write", "history", "help"])
 def test_a_command_word_is_refused_as_a_slug(world, capsys, slug):
     code, out, err = run(capsys, "wiki", "write", slug, TITLE, BODY)
     assert code != 0
     assert "wiki command" in (out + err)
     assert not (wiki_dir(world) / f"{slug}.md").exists()
+
+
+@pytest.mark.parametrize("flag", ["help", "--help", "-h"])
+def test_wiki_help_prints_usage_without_touching_wiki_disk(world, capsys, monkeypatch, flag):
+    monkeypatch.delenv("ORION_TURN_CORRELATION_ID", raising=False)
+    code, out, err = run(capsys, "wiki", flag)
+    assert code == 0, err
+    assert "wiki [--include-archived]" in out
+    assert "wiki write <slug>" in out
+    assert "full:" not in out
+    assert not wiki_dir(world).exists()
+    assert not (world / "home" / "dig").exists()
 
 
 def test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten(world, capsys):
@@ -331,3 +345,118 @@ def test_a_title_that_later_hits_the_denylist_is_withheld_until_rewritten(world,
     assert run(capsys, "wiki", "write", SLUG, TITLE, BODY)[0] == 0
     code, out, err = run(capsys, "wiki")
     assert TITLE in out and "title withheld" not in out
+
+
+def test_archive_hides_unused_pages_keeps_recently_opened_and_restores_on_open(world, capsys):
+    from datetime import datetime, timezone
+    from orion.dig import wiki as wiki_mod
+
+    wdir = wiki_dir(world)
+    wdir.mkdir(parents=True)
+    # Two pages written 40 days ago: one stays unused, one has an Orion-turn open 5 days ago,
+    # and a third has only a null-turn_id open (which must NOT save it).
+    old_written = "2026-11-10T00:00:00Z"
+    for slug, title in (("stale-draft", "Old Draft"), ("kept-by-turn", "Kept Draft"), ("null-open", "Null Open")):
+        stored = f"wiki:{slug} v1 turn:{TURN} written:{old_written}\n{title}\nBody for {slug}.\n"
+        (wdir / f"{slug}.md").write_text(stored, encoding="utf-8")
+        (wdir / f"{slug}.v1.md").write_text(stored, encoding="utf-8")
+    (wdir / ".opens.jsonl").write_text(
+        json.dumps({"slug": "kept-by-turn", "version": 1, "turn_id": "unprompted-turn-9", "opened_at": "2026-12-22T00:00:00Z"}) + "\n"
+        + json.dumps({"slug": "null-open", "version": 1, "turn_id": None, "opened_at": "2026-12-25T00:00:00Z"}) + "\n",
+        encoding="utf-8",
+    )
+
+    now = datetime(2026, 12, 27, 0, 0, 0, tzinfo=timezone.utc)
+    res = wiki_mod.archive_unused(now=now, days=30)
+    assert res["checked"] == 3
+    assert set(res["archived_slugs"]) == {"stale-draft", "null-open"}
+    assert res["archived"] == 2
+    # Running again is idempotent: no duplicate status lines.
+    res2 = wiki_mod.archive_unused(now=now, days=30)
+    assert res2["archived"] == 0 and res2["skipped_archived"] == 2
+
+    # Default `wiki` hides archived pages and says how many are hidden.
+    code, out, err = run(capsys, "wiki")
+    assert code == 0, err
+    assert "kept-by-turn" in out
+    assert "stale-draft" not in out and "null-open" not in out
+    assert "2 archived" in out and "--include-archived" in out
+
+    # `--include-archived` shows them marked ARCHIVED.
+    code, out, err = run(capsys, "wiki", "--include-archived")
+    assert code == 0, err
+    assert "stale-draft" in out and "ARCHIVED" in out
+
+    # `wiki history` does NOT restore an archived page and does NOT log an open.
+    opens_before = len((wdir / ".opens.jsonl").read_text(encoding="utf-8").splitlines())
+    code, out, err = run(capsys, "wiki", "history", "stale-draft")
+    assert code == 0, err
+    assert len((wdir / ".opens.jsonl").read_text(encoding="utf-8").splitlines()) == opens_before
+    assert wiki_mod._statuses(wdir)["stale-draft"]["status"] == "archived"
+
+    # Opening `stale-draft` prints it, logs an open, and restores it to draft.
+    code, out, err = run(capsys, "wiki", "stale-draft")
+    assert code == 0, err
+    assert "Body for stale-draft." in out
+    assert "restored" in out
+    assert wiki_mod._statuses(wdir)["stale-draft"]["status"] == "draft"
+    code, out, err = run(capsys, "wiki")
+    assert "stale-draft" in out and "1 archived" in out
+
+
+def test_archive_unused_does_not_create_wiki_dir_when_absent(world):
+    from orion.dig import wiki as wiki_mod
+
+    res = wiki_mod.archive_unused()
+    assert res == {"checked": 0, "archived": 0, "skipped_archived": 0, "archived_slugs": []}
+    assert not wiki_dir(world).exists()
+
+
+def test_archived_pages_still_count_toward_200_page_cap_and_write_restores(world, capsys):
+    from datetime import datetime, timezone
+    from orion.dig import wiki as wiki_mod
+
+    wdir = wiki_dir(world)
+    wdir.mkdir(parents=True)
+    old_written = "2026-10-01T00:00:00Z"
+    for i in range(200):
+        slug = f"p{i:03d}"
+        stored = f"wiki:{slug} v1 turn:{TURN} written:{old_written}\nT\nBody {i}.\n"
+        (wdir / f"{slug}.md").write_text(stored, encoding="utf-8")
+        (wdir / f"{slug}.v1.md").write_text(stored, encoding="utf-8")
+    res = wiki_mod.archive_unused(now=datetime(2026, 12, 27, tzinfo=timezone.utc), days=30)
+    assert res["archived"] == 200
+    # Archived pages can be restored on open and stay in the guard, so page 201 is still refused.
+    code, out, err = run(capsys, "wiki", "write", "p200", "T", "Would be page 201.")
+    assert code != 0 and "200" in (out + err)
+    # Rewriting an archived page restores it to draft.
+    code, out, err = run(capsys, "wiki", "write", "p000", "T", "Rewritten body.")
+    assert code == 0, err
+    assert wiki_mod._statuses(wdir)["p000"]["status"] == "draft"
+
+
+def test_shelf_readers_never_write_opens_or_status_and_list_omits_bodies(world, capsys):
+    from orion.dig import wiki as wiki_mod
+
+    assert run(capsys, "wiki", "write", SLUG, TITLE, f"{BODY} See [[other-page]].")[0] == 0
+    assert run(capsys, "wiki", "write", SLUG, TITLE, "Second version body text.")[0] == 0
+    assert not opens_path(world).exists()
+    assert not (wiki_dir(world) / ".status.jsonl").exists()
+
+    listing = wiki_mod.shelf_list()
+    assert listing["wiki_dir_present"] is True
+    assert len(listing["pages"]) == 1
+    item = listing["pages"][0]
+    assert item["slug"] == SLUG and item["version"] == 2 and item["archived"] is False
+    assert "body" not in item
+
+    page = wiki_mod.shelf_page(SLUG)
+    assert page["body"] == "Second version body text."
+    assert len(page["versions"]) == 2
+    assert not opens_path(world).exists()
+    assert not (wiki_dir(world) / ".status.jsonl").exists()
+
+    v1 = wiki_mod.shelf_version(SLUG, 1)
+    assert BODY in v1["body"] and v1["version"] == 1
+    assert not opens_path(world).exists()
+    assert not (wiki_dir(world) / ".status.jsonl").exists()

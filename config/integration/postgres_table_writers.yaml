@@ -1918,6 +1918,7 @@ services:
     - public.memory_crystallizations
     - public.memory_hold_event
     - public.memory_mark
+    - public.memory_mark_void
     - public.memory_use_reading
     - public.person
     - public.person_fact
@@ -1986,6 +1987,10 @@ services:
       ref: services/orion-sql-writer/app/living_memory_persist.py
       primary_basis: only writer
     - name: public.memory_mark
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/living_memory_persist.py
+      primary_basis: only writer
+    - name: public.memory_mark_void
       privileges: [INSERT, SELECT]
       ref: services/orion-sql-writer/app/living_memory_persist.py
       primary_basis: only writer

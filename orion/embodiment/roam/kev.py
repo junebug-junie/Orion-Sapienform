@@ -22,12 +22,14 @@ from orion.schemas.physical_body_roam import BodyRoamOptionV1
 
 QUESTION_ID = "roam_direction"
 RECENT_CHOICES_KEPT = 5
+GOT_STUCK = " (got stuck)"   # added to a recent choice when the car had to escape after it
 INSTRUCTIONS = (
     "A small robot car is roaming a home. Choose which way it goes next. "
     "state.intent says what the roam is for; follow it. "
     "Prefer an option that holds what the intent names. "
     "Otherwise prefer free floor, and views that are new over views seen many times. "
     "Do not keep repeating a choice that state.recent_choices shows has not changed the view. "
+    "A recent choice that says it got stuck led the car into something: prefer another way. "
     "Choose hold only when no direction serves the intent or the intent asks to stay."
 )
 

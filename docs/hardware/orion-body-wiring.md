@@ -45,6 +45,20 @@ Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_
 mode=<rc|pi|stop> steer=<n> throttle=<n> left=<n> right=<n>
 ```
 
+### The kit's own sensors (firmware v2.2, 2026-12-27)
+
+Pins read from ELEGOO's stock V4.0 source. **UNVERIFIED on this car** until the bench test. Juniper said on 2026-12-27 that the front "eyes" are plugged in and clear.
+
+| Sensor | Uno pins |
+|---|---|
+| Front distance (the two "eyes", on the head) | trigger 13, echo 12 |
+| Line sensors under the nose: left, middle, right | A2, A1, A0 |
+| Battery divider | A3 (raw reading only, not volts) |
+| Motion chip | I2C (A4, A5), address 0x68 |
+
+- **A0 has two claims.** The planned E_STOP sense wire uses A0 too. When it is fitted, the right line sensor must be unplugged.
+- **The head turns.** Its left-right motor belongs on pin 10 and its up-down motor on pin 11 in the stock kit. The remote's receiver holds both today, so nothing drives the head and it can sit at any angle. Point it straight ahead by hand before trusting a distance.
+
 ### Arbitration (v1.1 truth)
 
 1. RC sticks outside deadzone **and** RC link present → RC wins; any Pi command is cleared.
@@ -168,6 +182,8 @@ Firmware loop ≈ two `pulseIn(..., 25000)` (up to 25 ms each) + `delay(20)` ≈
 | `stop` serial | Send `stop` on USB | ≤ one loop after line parsed (~70 ms) + USB/host scheduling (**UNVERIFIED** host lag) |
 | TTL expiry | Wait | Remaining TTL (≤ 1000 ms) + ≤ one loop |
 | TX on, sticks centered | — | **No** inhibit except stick out of deadzone, `stop`, or TTL expiry. Centered TX does **not** block Pi. |
+
+Firmware v2.2 also listens for the distance echo, so its loop can be longer: about 90 to 100 ms worst case, from the code, not measured. Read that number where the table says ~70 ms.
 
 RC-path human reaction time is outside this table (operator → stick).
 

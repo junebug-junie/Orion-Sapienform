@@ -227,11 +227,12 @@ The shelf sits beside the existing memory-pages card. Scratch pages and core pag
 The open log from swing 1 is the input. Archive is a daily deterministic pass. No LLM. No GPU lease.
 
 - The governor writes `wiki/.status.jsonl`. Durable-runs today mounts only `/mnt/orion-fcc/self` and the repo clone, so it cannot write the wiki folder unless a later patch adds that mount. Prefer the governor.
-- A scratch page with no Orion-turn `wiki <slug>` open for 30 days is marked `archived` in `wiki/.status.jsonl`. An Orion-turn open is a `.opens.jsonl` line with a non-null `turn_id`.
+- A scratch page with no Orion-turn write and no Orion-turn `wiki <slug>` open for 30 days (`max(written_at, last_turn_open) <= now - 30d`) is marked `archived` in `wiki/.status.jsonl`. An Orion-turn open is a `.opens.jsonl` line with a non-null `turn_id`. Using `max(written_at, last_turn_open)` gives every new or rewritten page a 30-day window before it can archive, instead of archiving a fresh page on its first night.
 - `wiki` hides archived pages. `wiki --include-archived` shows them.
 - `wiki <slug>` still opens an archived page, prints it, logs the open, and restores `draft`.
 - `wiki history` does not restore.
 - Core pages are never candidates.
+- Archived pages stay on disk, stay in the mesh-edge guard, and still count toward the 200-page store cap (because opening one restores it, and keeping archived files inside the 200-page cap keeps total files inside the mesh-edge guard's 12,000-file / 100 MB safety ceiling). Hitting 200 refuses a 201st distinct slug with an explicit error while still allowing updates to existing slugs (including rewriting an archived slug); a capacity or retire path before approaching 200 slugs is left open for a later design with Juniper.
 - The 30-day window is provisional. Re-measure from real open rates after two weeks of log data.
 
 `.status.jsonl` line:
@@ -243,6 +244,18 @@ The open log from swing 1 is the input. Archive is a daily deterministic pass. N
 A later restore appends `{"slug":"...","status":"draft","at":"...","reason":"opened"}`. The last line for a slug wins.
 
 Ship `ORION_WIKI_ARCHIVE_ENABLED=true` only after swing 1 has been live long enough to have opens. Until then the pass stays off, so a new wiki is not archived before Orion has learned the command.
+
+**Archive enable runbook and receipt (when flipping `ORION_WIKI_ARCHIVE_ENABLED=true` later, with Juniper's yes):**
+
+1. **Verify deployed-but-off first:** `docker logs orion-athena-harness-governor | grep wiki_archive` prints `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false` (distinguishing deployed-and-off from not-deployed).
+2. **Pre-flip visibility:** Before flipping the flag on, add a visible guard-usage count (`files / 12,000`, `bytes / 100 MB`, live pages `/ 200`, and STALE count) to `orion.dig wiki` (and/or Hub's `/api/wiki` status line) so headroom is visible before `mesh_edge_wiki_cap_exceeded`.
+3. **Flip and recreate (not `docker restart`):** Set `ORION_WIKI_ARCHIVE_ENABLED` in `services/orion-harness-governor/.env` (and `.env_example` if changing the default) to **exactly `true` or `false`** (`settings.py` parses it as a pydantic `bool` at import time, so a malformed value such as `maybe` raises a `ValidationError` and prevents the governor from starting). Then **recreate** the container (`docker compose up -d --force-recreate` or `rebuild_services_from_git_diff.sh --services orion-harness-governor`) because Compose reads `env_file` at container creation and `run_wiki_archive_loop` checks `is_enabled` once at startup.
+4. **Wait 5 minutes (`FIRST_DELAY_SEC = 300`):** The first pass runs 300 seconds after startup, then every `ORION_WIKI_ARCHIVE_INTERVAL_SEC` (default `86400`).
+5. **Log receipts (check all three via `grep wiki_archive`):**
+   - `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>` proves the pass ran (even when `archived=0`).
+   - `wiki_archive_loop_error` (with traceback) proves the loop is enabled and tried to run, but the pass raised — check `docker logs orion-athena-harness-governor | grep wiki_archive_loop_error` so a failing pass is never mistaken for "still off" (neither `wiki_archive_loop_off` nor `wiki_archive_pass` prints when a pass raises).
+   - `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false` proves the flag is still off.
+6. **Disk receipt (when `archived > 0`):** `/mnt/orion-fcc/wiki/.status.jsonl` appends `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` per archived slug.
 
 ### Swing 4 — idea 4, fold emits `[[slug]]`
 
@@ -357,6 +370,7 @@ Still open, and not blocking swing 1:
 
 - After two weeks of live scratch opens, does the open count justify turning Phase 2 dry-run on? That decision waits on the log.
 - Should wiki writes and opens later become cortex acts? Swing 1 leaves that debt named. Graduation still needs Juniper-spoke opens, so a page used only in unprompted turns will not graduate. That is intentional.
+- Before the wiki approaches the 200-slug cap, how should capacity grow (raising the cap alongside a measured mesh-edge guard ceiling bump, or adding an explicit retire/tombstone path that keeps mesh-edge privacy)? Not needed yet (live store has 1 page on 2026-12-27), and left for a later design with Juniper. That design must also bound STALE file growth explicitly (today STALE slugs are exempt from the 200-page `live` count while staying in the 12,000-file / 100 MB mesh-edge guard ceiling) and raise `MAX_WIKI_GUARD_FILES` / `MAX_WIKI_GUARD_BYTES` in the same change if `MAX_PAGES` ever rises. Before flipping `ORION_WIKI_ARCHIVE_ENABLED=true`, expose current wiki file/byte/STALE counts in `orion.dig wiki` (and/or Hub) so headroom is visible before `mesh_edge_wiki_cap_exceeded`.
 
 ## Proposed schema / API changes
 
@@ -459,7 +473,7 @@ If 16–18 cannot be run, the PR report writes `UNVERIFIED`.
 ### Later swings
 
 19. Hub lists a fixture scratch page and does not write `.opens.jsonl`.
-20. Archive marks a page with no Orion-turn open for 30 days. An open in an unprompted Orion turn keeps the page. `wiki <slug>` restores it. A core page is never marked.
+20. Archive marks a page whose latest write and latest Orion-turn open are both older than 30 days (`max(written_at, last_turn_open) <= now - 30d`). A newly written page within 30 days is kept. An open in an unprompted Orion turn keeps the page. `wiki <slug>` restores it. A core page is never marked.
 21. A fold fixture may store `[[lately]]`. A heading line is still refused.
 22. Phase 2 dry-run: 3 Juniper-spoke turns list a candidate; 2 turns do not; AI Town only does not. Apply false writes no `page:concept:*` row.
 23. Graduation dry-run lists a scratch page with 3 Juniper-spoke opens and skips one with 2. Apply false writes no concept page. Apply rewrites from cited records; an uncited sentence in the guarded page is refused. `wiki_graduate` is accepted by sql-writer before the first row.
@@ -494,4 +508,5 @@ Then, in order, each with its own yes:
 
 ## As built
 
-Swing 1 is in this patch: `orion/dig/wiki.py`, the five `wiki` forms, the brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Hub, archive, fold links, Phase 2, and graduation are not built. Live checks 16–18 stay UNVERIFIED until deploy and sandbox sync.
+- **Swing 1 (PR #5982):** `orion/dig/wiki.py`, the `wiki` command forms, brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Live checks 16 and 18 plus Hub guard loading passed on 2026-12-27; check 17 (`.opens.jsonl`) waits on Orion's first reopen.
+- **Swings 2 & 3 (this patch):** Read-only Hub shelf (`services/orion-hub/scripts/wiki_routes.py`, `static/js/wiki.js`, `wikiCard` beside `memoryPagesCard`), deterministic daily archive pass in the governor (`services/orion-harness-governor/app/wiki_archive_loop.py`, `ORION_WIKI_ARCHIVE_ENABLED=false` until Swing 1 has live opens), `--include-archived` / open-restores-draft / `wiki help`, and updated `dig-wiki` abilities card. Fold links, Phase 2 births, and graduation are not built.

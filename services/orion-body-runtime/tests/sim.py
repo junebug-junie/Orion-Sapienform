@@ -49,6 +49,7 @@ class SimTransport:
         self.proc: subprocess.Popen | None = None
         self.plugged = True
         self.boots = 0
+        self.sensing = False
         self.raw_written: list[str] = []
         self.rc = "lost"
         self.estop = False
@@ -93,7 +94,8 @@ class SimTransport:
             if not line:
                 continue
             out.append(line)
-            if line.startswith("t "):
+            # The car prints telemetry first, then its sensor line.
+            if line.startswith("s " if self.sensing else "t "):
                 return out
 
     # --- test hooks ----------------------------------------------------
@@ -129,6 +131,7 @@ class SimTransport:
 
     def _send_raw(self, line: str) -> None:
         assert self.proc and self.proc.stdin
+        self.sensing = self.sensing or line.startswith("#sense ")
         self.proc.stdin.write(line + "\n")
         self.proc.stdin.flush()
 

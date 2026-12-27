@@ -32,6 +32,7 @@ pytestmark = pytest.mark.integration
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1.sql"
+SENSE_TRACE = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_sense_trace_v1.sql"
 ROLLBACK = REPO_ROOT / "services" / "orion-sql-db" / "manual_migration_body_roam_v1_rollback.sql"
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 # 8 s with the motors on, camera shift 3 px per second: the roam moved.
@@ -56,7 +57,7 @@ def session():
         conn.execute(text(f"CREATE SCHEMA {schema}"))
     engine = create_engine(uri, connect_args={"options": f"-csearch_path={schema}"})
     with engine.begin() as conn:
-        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION):
+        for stmt in (L10_DDL + ";" + RUNG3_DDL).split(";") + _statements(MIGRATION) + _statements(SENSE_TRACE):
             if stmt.strip():
                 conn.execute(text(stmt))
     Base.metadata.create_all(bind=engine, tables=[GrammarActSQL.__table__, GrammarEventSQL.__table__,

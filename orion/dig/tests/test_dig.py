@@ -162,7 +162,8 @@ def dig_help_cap() -> int:
     # 7700 -> 8000 (2026-12-26): `pursue` added two lines (spec 2026-12-25-orion-pursuit-design.md) and `arcs` added one line (spec 2026-12-25-dev-arcs-roundup-design.md); help is at 7978.
     # 8000 -> 8400 (2026-12-26): `wiki` added four lines (scratch wiki swing 1; help is at 8304).
     # Stays 8400 (2026-12-27): `body lens` added one line (PR #5991).
-    return 8400
+    # 8400 -> 8600 (2026-12-27): `marks` and `unmark` added one line (living memory, PR #5995) and `wiki [--include-archived]` / `wiki help` / restore notes (PR #5999); help is at 8532 with both.
+    return 8600
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

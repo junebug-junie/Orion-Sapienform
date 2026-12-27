@@ -108,6 +108,10 @@ services:
       - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
       # Scratch wiki (orion/dig/wiki.py). 0 = every wiki form refuses. Files stay.
       - ORION_DIG_WIKI_ENABLED=${ORION_DIG_WIKI_ENABLED:-true}
+      # Scratch wiki daily archive pass (Swing 3, app/wiki_archive_loop.py). Ships false until Swing 1 has live opens.
+      - ORION_WIKI_ARCHIVE_ENABLED=${ORION_WIKI_ARCHIVE_ENABLED:-false}
+      - ORION_WIKI_ARCHIVE_DAYS=${ORION_WIKI_ARCHIVE_DAYS:-30}
+      - ORION_WIKI_ARCHIVE_INTERVAL_SEC=${ORION_WIKI_ARCHIVE_INTERVAL_SEC:-86400}
       # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
       - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
       # Orion's own GitHub identity (sandbox push auth reads it from env;

@@ -68,7 +68,8 @@ families:
     tier: 0
     priority: perception
     note: >-
-      Orion keeping a memory from fading, or letting it go, from inside a turn (`dig hold` / `dig letgo`, orion/dig/holding.py,
+      Orion keeping a memory from fading, or letting it go, from inside a turn (`dig hold` / `dig letgo`), or saying a mark on one is false
+      (`dig unmark`, orion/dig/holding.py,
       living memory build 1, 2026-12-25). A choice made inside a turn that already won its slot, like orion.look: never bids.
   orion.look_check:
     tier: 0

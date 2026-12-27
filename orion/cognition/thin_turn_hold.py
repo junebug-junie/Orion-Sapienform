@@ -1,8 +1,8 @@
 """What a thin turn's workers would write down as Orion's, kept back until Hub says it answered with that stance.
 
 The thin turn (orion/hub/thin_turn.py) asks for a stance and may throw it away: it escalates, runs out of time, or
-Juniper takes her message back. The unified turn then asks again. If the first stance had already been stored as Orion's
-decision, attention or thought, one message would count as two. So orion-thought and orion-cortex-exec hold those writes
+Juniper takes her message back. The unified turn then asks again. If the first stance had already marked Orion's
+attention, beliefs or thought, one message would count as two. So orion-thought and orion-cortex-exec hold those writes
 here, and do them when Hub publishes ``orion:thin_turn:kept``. Then they carry the chat turn's own id. A stance nobody
 answered with is never written after ``HOLD_SEC``, and leaves memory when the next thin turn comes: no message is needed
 for that, so a Hub that stopped leaves nothing either.
@@ -10,7 +10,8 @@ for that, so a Hub that stopped leaves nothing either.
 Records of cost and of the run itself (gateway, exec grammar, cognition trace, recall telemetry, reasoning call) are not
 held: the work was done. They carry the thin request's own id.
 
-In this process only. A restart in the seconds between loses the writes of one kept turn; the chat row is Hub's and stays.
+In this process only. A restart in the seconds between, or a lost message, loses the writes of one kept turn. The decision
+itself is therefore not held here: Hub has it, and publishes it (``orion:thought:artifact``). The chat row is Hub's too.
 """
 
 from __future__ import annotations
@@ -49,20 +50,26 @@ def _drop_old(now: float) -> None:
         del _kept[key]
 
 
+async def _do(what: str, write: Write, kept: ThinTurnKeptV1, bus: Any) -> bool:
+    try:
+        result = write(kept, bus)
+        if inspect.isawaitable(result):
+            await result
+        return True
+    except Exception:  # noqa: BLE001 -- she has her answer; what is missing is in the log
+        logger.warning("thin_turn_kept_write_failed corr=%s what=%s", kept.correlation_id, what, exc_info=True)
+        return False
+
+
 def hold(thin_correlation_id: Any, what: str, write: Write) -> None:
     now = time.monotonic()
     _drop_old(now)
     key = str(thin_correlation_id)
     if key in _kept:
         _, kept, bus = _kept[key]
-        try:
-            result = write(kept, bus)
-            if inspect.isawaitable(result):
-                task = asyncio.ensure_future(result)
-                _late.add(task)
-                task.add_done_callback(_late.discard)
-        except Exception:  # noqa: BLE001
-            logger.warning("thin_turn_kept_write_failed corr=%s what=%s", kept.correlation_id, what, exc_info=True)
+        task = asyncio.ensure_future(_do(what, write, kept, bus))
+        _late.add(task)
+        task.add_done_callback(_late.discard)
         return
     if key not in _held:
         while len(_held) >= MAX_TURNS:    # oldest first
@@ -89,13 +96,7 @@ async def keep(kept: ThinTurnKeptV1, bus: Any) -> int:
     _, writes = _held.pop(kept.thin_correlation_id, (0.0, []))
     done = 0
     for what, write in writes:
-        try:
-            result = write(kept, bus)
-            if inspect.isawaitable(result):
-                await result
-            done += 1
-        except Exception:  # noqa: BLE001 -- she has her answer; what is missing is in the log
-            logger.warning("thin_turn_kept_write_failed corr=%s what=%s", kept.correlation_id, what, exc_info=True)
+        done += await _do(what, write, kept, bus)
     if writes:
         logger.info("thin_turn_kept corr=%s thin_corr=%s writes=%s/%s", kept.correlation_id, kept.thin_correlation_id, done, len(writes))
     return done

@@ -60,31 +60,21 @@ async def _ask(monkeypatch, bus, route):
 
 
 @pytest.mark.asyncio
-async def test_a_stance_that_was_thrown_away_is_nobodys_decision(monkeypatch):
-    """Escalate, timeout and Stop look the same from here: Hub says nothing."""
+async def test_a_thin_stance_is_left_to_hub_and_hub_is_told_so(monkeypatch):
+    """Hub publishes it when it answers with it, and may throw it away: here it is nobody's decision, kept or not."""
     bus = _Bus()
     await _ask(monkeypatch, bus, "quick_turn")
+    assert bus.sent[0][1].payload["recorded_by_caller"] is True
+    await _hear(bus, thin_turn_hold.THIN_TURN_KEPT_KIND, ThinTurnKeptV1(correlation_id=CHAT, thin_correlation_id=THIN))
     assert bus.artifacts() == []
-
-
-@pytest.mark.parametrize("no,stored", [(None, ("proceed", [])), ("I would rather not.", ("refuse", ["I would rather not."]))])
-@pytest.mark.asyncio
-async def test_a_kept_one_is_stored_once_as_the_chat_turns(monkeypatch, no, stored):
-    bus = _Bus()
-    await _ask(monkeypatch, bus, "quick_turn")
-    for _ in range(2):
-        await _hear(bus, thin_turn_hold.THIN_TURN_KEPT_KIND,
-                    ThinTurnKeptV1(correlation_id=CHAT, thin_correlation_id=THIN, reply_refusal=no))
-    [kept] = bus.artifacts()
-    assert (str(kept.correlation_id), kept.payload["correlation_id"]) == (CHAT, CHAT)
-    assert (kept.payload["disposition"], kept.payload["disposition_reasons"]) == stored
 
 
 @pytest.mark.asyncio
 async def test_a_full_turns_stance_is_stored_at_once(monkeypatch):
     bus = _Bus()
     await _ask(monkeypatch, bus, None)
-    assert len(bus.artifacts()) == 1
+    [stored] = bus.artifacts()
+    assert stored.payload["recorded_by_caller"] is False
 
 
 @pytest.mark.parametrize("route,at_once", [("quick_turn", 0), (None, 1)])

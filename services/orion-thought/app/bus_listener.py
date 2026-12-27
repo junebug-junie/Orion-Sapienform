@@ -764,17 +764,6 @@ def _log_stance_prepare_overlap(
     )
 
 
-async def _publish_kept_thought(
-    kept: ThinTurnKeptV1, bus: OrionBusAsync, thought: ThoughtEventV1, causality: list[str]
-) -> None:
-    changes: dict[str, Any] = {"correlation_id": kept.correlation_id}
-    if kept.reply_refusal:    # the short reply said no after the stance had said go on
-        changes |= {"disposition": "refuse", "disposition_reasons": [kept.reply_refusal]}
-    await bus.publish(settings.channel_thought_artifact, BaseEnvelope(
-        kind="thought.event.v1", source=_source(), correlation_id=_envelope_correlation_id(kept.correlation_id),
-        causality_chain=causality, payload=thought.model_copy(update=changes).model_dump(mode="json")))
-
-
 async def handle_stance_react_request(
     bus: OrionBusAsync,
     request: StanceReactRequestV1,
@@ -786,6 +775,11 @@ async def handle_stance_react_request(
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     thought = await run_stance_react(request, bus=bus)
+    # The artifact is Orion's decision to every reader. Hub may still throw a thin turn's stance away and ask again, so
+    # for that one Hub publishes the artifact itself, when it answers with it.
+    thin_turn = is_thin_turn_route(request.llm_route)
+    if thin_turn:
+        thought = thought.model_copy(update={"recorded_by_caller": True})
     payload = thought.model_dump(mode="json")
     envelope = BaseEnvelope(
         kind="thought.event.v1",
@@ -794,11 +788,6 @@ async def handle_stance_react_request(
         causality_chain=causality,
         payload=payload,
     )
-    # The artifact is Orion's decision to every reader. A thin turn may still throw its stance away and ask again, so
-    # that one waits for Hub's word (held before the reply goes out: Hub answers only after it).
-    thin_turn = is_thin_turn_route(request.llm_route)
-    if thin_turn:
-        hold(request.correlation_id, "thought_artifact", lambda kept, kept_bus: _publish_kept_thought(kept, kept_bus, thought, causality))
     await bus.publish(reply_to, envelope)
     if not thin_turn:
         await bus.publish(settings.channel_thought_artifact, envelope)
@@ -806,7 +795,7 @@ async def handle_stance_react_request(
         "stance_react complete corr=%s reply=%s artifact=%s disposition=%s",
         corr,
         reply_to,
-        "held" if thin_turn else settings.channel_thought_artifact,
+        "left_to_hub" if thin_turn else settings.channel_thought_artifact,
         thought.disposition,
     )
     return thought

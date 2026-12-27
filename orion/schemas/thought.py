@@ -319,6 +319,9 @@ class ThoughtEventV1(BaseModel):
     # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
     # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
     stance_failed: bool = False
+    # On orion-thought's answer to a thin request only: it did not put this decision on orion:thought:artifact, so the
+    # caller does, if it answers with it (orion/hub/thin_turn.py). An older orion-thought says nothing here and does put it.
+    recorded_by_caller: bool = False
 
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None

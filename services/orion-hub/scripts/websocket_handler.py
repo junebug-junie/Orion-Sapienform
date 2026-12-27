@@ -677,18 +677,18 @@ async def _rehydrate_connection_history(
         return 0
 
 
-async def _thread_for_the_car(history: List[Dict[str, Any]], *, session_id: Any, connection_id: str, turns: int) -> None:
+async def _thread_for_the_car(history: List[Dict[str, Any]], *, session_id: Any, connection_id: str, turns: int) -> List[Dict[str, Any]]:
     """What was said before, for a turn from the car. The car speaks into her browser's thread, but each press of Talk has
     a new socket, and none of the car's sockets hears what the browser's says. So the thread is read back for every turn.
-    What has no row yet is added: this socket's own lines, and her messages that another socket is still answering."""
+    This socket's own lines that have no row yet stay. Returned: her messages that another socket is still answering. They
+    are for this one turn only: that socket does not tell this one when such a message is answered or taken back."""
     thread = history[:1]
     if await _rehydrate_connection_history(thread, session_id=session_id):
         merge_live_lines(thread, history[1:], own=True)
         history[:] = thread
-    for other, lanes in list(_ACTIVE_TURNS_BY_CONNECTION.items()):
-        if other != connection_id:
-            merge_live_lines(history, lanes.being_answered(session_id))
     trim_history_window(history, turns)
+    return [item for other, lanes in list(_ACTIVE_TURNS_BY_CONNECTION.items()) if other != connection_id
+            for item in lanes.being_answered(session_id)]
 
 
 def _tell_open_pages(history: List[Dict[str, Any]], her_item: Dict[str, Any], *, session_id: Any, turns: int) -> None:
@@ -1740,15 +1740,18 @@ async def websocket_endpoint(websocket: WebSocket):
             # A voice message was given its id when it was heard (_hear): its continuer already carries it.
             trace_id = message.turn_id or str(uuid.uuid4())
             her_item["turn_id"] = trace_id    # as its saved row (merge_live_lines)
+            elsewhere = []
             if explore_talk.is_car_socket(connection_id):
-                await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id, turns=turns)
-            history.append(her_item)
+                elsewhere = await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id, turns=turns)
             # What this turn sees, frozen now. Another lane's reply can land on
             # `history` during the awaits below. It would then sit after her
             # message, and turn_orchestrator takes her message out of the
             # recent-conversation block only when it is the last item, so she
             # would read as having said it twice.
             history_now = [dict(item) for item in history]
+            merge_live_lines(history_now, elsewhere)
+            history_now.append(dict(her_item))
+            history.append(her_item)
             # The mark other lanes' turns see on her message until this turn is
             # over (turn_lanes._finish removes it, whatever way the turn ends).
             her_item[STILL_ANSWERING_KEY] = True

@@ -46,8 +46,8 @@ class LiveTurn:
     # Juniper's Hub chat too, but the deeper turn behind a short reply. It has all the rights of her chat turn but one: it
     # can not set the car moving, because she may have moved on. browser_turn_outside_docker is false for it.
     deeper_turn: bool = False
-    # Her words came from the car itself (its microphone, or text typed there). Her chat too, but it has no right over the
-    # car or over a pursuit. browser_turn_outside_docker is false for it.
+    # Her words came from the car itself (its microphone, or text typed there). Her chat too, but it can not set
+    # the car moving or steer it (it can stop a roam), and it has no right over a pursuit. browser_turn_outside_docker is false for it.
     at_the_car: bool = False
     origin: str = ""          # utterance_origin as the turn started ("" when none): for refusal logs
     moves_sent: int = 0

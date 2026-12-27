@@ -31,7 +31,7 @@ def _thought(*, needs: Any = (), disposition: str = "proceed", reasons: Any = ()
     return ThoughtEventV1(
         event_id="t-thin-1", correlation_id=MESSAGE_ID, session_id="s", created_at=datetime.now(timezone.utc),
         imperative="Answer directly.", tone="warm", strain_refs=[], evidence_refs=[], disposition=disposition,
-        disposition_reasons=list(reasons),
+        disposition_reasons=list(reasons), recorded_by_caller=True,
         stance_harness_slice=StanceHarnessSliceV1(
             task_mode="direct_response", conversation_frame="mixed", answer_strategy="direct",
             needs=None if needs is None else list(needs), **slice_fields))
@@ -359,8 +359,45 @@ async def test_hub_says_once_which_stance_it_answered_with(stance, no, by_reply)
     await _Door().run(_turn(), bus)
     [kept] = bus.sent("thin.turn.kept.v1")
     assert kept == {"schema_version": "thin.turn.kept.v1", "correlation_id": MESSAGE_ID,
-                    "thin_correlation_id": stance.requests[0].correlation_id, "reply_refusal": no}
+                    "thin_correlation_id": stance.requests[0].correlation_id}
     assert [c for c, e in bus.published if e.kind == "thin.turn.kept.v1"] == ["orion:thin_turn:kept"]
+    [(channel, envelope)] = [(c, e) for c, e in bus.published if e.kind == "thought.event.v1"]
+    assert (channel, str(envelope.correlation_id)) == ("orion:thought:artifact", MESSAGE_ID)
+    decision = ThoughtEventV1.model_validate(envelope.payload)
+    assert (decision.correlation_id, decision.event_id, decision.recorded_by_caller) == (MESSAGE_ID, "t-thin-1", False)
+    assert (decision.disposition, decision.disposition_reasons) == (("refuse", [no]) if by_reply else ("proceed", []))
+
+
+@pytest.mark.parametrize("reasons,row", [(["I would rather not."], 1), ([], 0)])
+@pytest.mark.parametrize("fails", [0, 1])
+@pytest.mark.asyncio
+async def test_a_no_is_recorded_before_it_is_shown_also_one_without_words(stance, reasons, row, fails):
+    """Without words there is no chat row: the decision is all that is left of it."""
+    stance.thought, bus, door = _thought(disposition="refuse", reasons=reasons), _Bus(), _Door()
+    publish, left = bus.publish, [fails]
+
+    async def flaky(channel, envelope):
+        if envelope.kind == "thought.event.v1":
+            if left[0]:
+                left[0] -= 1
+                raise ConnectionError("bus")
+            door.order.append("recorded")
+        await publish(channel, envelope)
+    bus.publish = flaky
+    await door.run(_turn(), bus)
+    assert door.order == (["shown", "recorded"] if fails else ["recorded", "shown"])
+    [decision] = bus.sent("thought.event.v1")
+    assert (decision["correlation_id"], decision["disposition"], decision["disposition_reasons"]) == (MESSAGE_ID, "refuse", reasons)
+    assert len(bus.rows()) == row
+
+
+@pytest.mark.parametrize("disposition", ["proceed", "refuse"])
+@pytest.mark.asyncio
+async def test_an_older_orion_thought_has_stored_the_stance_already_so_the_unified_turn_answers(stance, disposition):
+    stance.thought = _thought(disposition=disposition).model_copy(update={"recorded_by_caller": False})
+    bus, door = _Bus(), _Door()
+    out = await door.run(_turn(), bus)
+    assert out.escalates and out.depth.reason == "stance_worker_too_old" and door.shown == [] and bus.published == []
 
 
 @pytest.mark.asyncio
@@ -553,7 +590,8 @@ def test_no_gpu_for_the_short_path_spends_no_attempt_of_the_durable_message(dura
 
     monkeypatch.setattr(wh.settings, "HUB_THIN_TURN_DESK_ENABLED", True, raising=False)
     stance.thought = build_stance_react_failure_thought(
-        correlation_id=MESSAGE_ID, session_id="s", reason="stance_react_failed: gpu_pool_unavailable")
+        correlation_id=MESSAGE_ID, session_id="s", reason="stance_react_failed: gpu_pool_unavailable").model_copy(
+        update={"recorded_by_caller": True})
     stance.gate = asyncio.Event()
 
     async def scenario(page, world):

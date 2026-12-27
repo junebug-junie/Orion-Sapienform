@@ -49,8 +49,6 @@ class ThinTurnKeptV1(BaseModel):
     correlation_id: str = Field(min_length=1, max_length=128)
     # The id the stance and the short reply were asked under.
     thin_correlation_id: str = Field(min_length=1, max_length=128)
-    # Orion's words when the short reply said no after the stance had said go on: the decision was that no.
-    reply_refusal: Optional[str] = Field(default=None, max_length=THIN_REPLY_MAX_CHARS)
 
 
 class ThinReplyV1(BaseModel):

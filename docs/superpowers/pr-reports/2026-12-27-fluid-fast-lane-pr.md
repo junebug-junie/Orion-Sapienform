@@ -37,7 +37,8 @@ Built, and switched off:
 - It does not switch on the short reply. Stance still misses nearly all of the turns where Orion would wait, and the small model is too slow so far.
 - It does not make the full turn faster. She hears the chime and then still waits minutes for the answer. At the car that is new: the old direct lane was faster.
 - A short reply, or the full turn behind it, can not move the car.
-- What is said at the car can not move, aim or stop the car, and can not open a pursuit. The refusal says why. Her Hub chat, her remote and the panel's STOP work as before.
+- What is said at the car can not set the car moving or aim it, and can not open a pursuit. The refusal says why.
+- What is said at the car can stop a roam, but that is not an emergency stop: the full turn takes minutes. To stop the car at once, use the remote or the panel's STOP.
 - Promises Orion makes in a turn from the car do not reach the promise ledger. It reads only turns from a browser page.
 - A Hub restart loses the list of messages that were heard and not answered.
 - Not yet verified on the running system, on Juniper's phone or at the real car.
@@ -46,7 +47,7 @@ Built, and switched off:
 
 - New `services/orion-hub/scripts/continuer.py` and `static/js/continuer.js`: the sign of hearing: one chime computed in code, with no model and no speech service. The four spoken lines of the first version are gone, with their warm-up and retries.
 - Hub sends every clip and text from the car's checked socket to the full turn, so an older program on the Pi is right too. The car's clients say how long ago her speech ended.
-- New `orion/cognition/thin_turn_hold.py` and the channel `orion:thin_turn:kept`: workers hold what a short stance would record as Orion's until Hub says it answered with it.
+- New `orion/cognition/thin_turn_hold.py` and the channel `orion:thin_turn:kept`: workers hold what a short stance would record as Orion's until Hub says it answered with it. The decision itself Hub publishes on `orion:thought:artifact`, a no before it is shown.
 - Voice messages are transcribed when they arrive, one at a time per connection, not when their turn starts.
 - New `orion/hub/thin_turn.py` and the cortex verb `thin_reply`: one short path, called by Fluid and by the car clock.
 - `stance_react.j2` asks what a turn needs, and no longer says that the imperative carries out the task whatever was chosen.
@@ -100,7 +101,7 @@ orion-body-runtime, whole folder: 477 passed
 orion-thought, one file at a time: 758 passed
 orion-cortex-exec, one file at a time (the whole folder does not collect, on main either): 11 files fail, the same 11 as on main
 hub_spoken_continuer on a real Postgres, also as Hub's own login: 3 passed. The read grant applies on it.
-Each new rule was taken out once, in a copy: its test failed (moves, aims, stops and pursuits from the car, the
+Each new rule was taken out once, in a copy: its test failed (moves, aims and pursuits from the car, the
 thread, the open page, the held stance, the clock of the car's clients)
 
 Earlier in the branch, on the short path alone:
@@ -192,6 +193,19 @@ A review of this round found more, all fixed:
 - Finding: "Review PR ..." said at the car was taken, and answered with silence.
   - Fix: the answer is spoken there.
 
+An independent review after that:
+
+- Finding: a page's open message was copied into the car connection's own lines, so later clips read it as unanswered.
+  - Fix: it is seen by that one turn only.
+- Finding: Orion's no could be missing from `thought_decision`, because its only copy waited in orion-thought's memory.
+  - Fix: Hub publishes the decision, before a no is shown, also for a no without words. With an older orion-thought the full turn answers.
+- Finding: a held record that failed late was not logged.
+  - Fix: it is, with the turn's id.
+- Finding: a stop said at the car was refused.
+  - Fix: it is allowed. It sets nothing moving.
+- Finding: the concept induction test ran in no CI job.
+  - Fix: `orion-world-pulse-tests.yml` runs it.
+
 ## Restart required
 
 The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-spark-concept-induction, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.
@@ -201,7 +215,7 @@ Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_co
 ## Risks / concerns
 
 - Severity: medium. Concern: an answer to speech at the car now takes minutes, as every full turn does, and a second press starts a second full turn beside the first. Mitigation: the chime says she was heard; the short reply is the way to be faster, once stance passes.
-- Severity: low while the short reply is off. Concern: held records live in the worker's memory, so a worker that restarts in the seconds before Hub answers loses them. Mitigation: they are lost and never doubled; the chat row itself is Hub's.
+- Severity: low while the short reply is off. Concern: held records live in the worker's memory, so a worker that restarts in the seconds before Hub answers loses them. Mitigation: they are lost and never doubled. The decision and the chat row are Hub's, so a no is not among them.
 - Severity: high for the short reply, none while it is off. Concern: stance rarely picks a wait, so a fast reply could speak over Orion. Mitigation: both switches stay off until stance passes on turns that were not used for tuning. Orion can label `turns_b.json` for that.
 - Severity: high for the short reply. Concern: the small model takes about 19 s for stance alone. Mitigation: it needs a faster way before the switch is worth turning on.
 - Severity: medium. Concern: on the small model, a request to read an article came back as needing nothing, so a short reply would answer without reading it. Mitigation: same switches.

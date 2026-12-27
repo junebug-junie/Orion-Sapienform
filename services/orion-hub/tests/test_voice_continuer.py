@@ -402,9 +402,59 @@ def test_the_thread_for_the_car_loses_and_doubles_nothing(monkeypatch, own, save
         "car": SimpleNamespace(being_answered=lambda sid: pytest.fail("its own")),
         "page": SimpleNamespace(being_answered=lambda sid: open_elsewhere if sid == "s" else [])})
     history = [{"role": "system", "content": "p"}, *own]
-    asyncio.run(wh._thread_for_the_car(history, session_id="s", connection_id="car", turns=10))
-    assert [m["content"] for m in history[1:]] == seen
+    elsewhere = asyncio.run(wh._thread_for_the_car(history, session_id="s", connection_id="car", turns=10))
+    assert elsewhere == open_elsewhere and not any(item is line for item in history for line in elsewhere)
+    now = [dict(item) for item in history]
+    wh.merge_live_lines(now, elsewhere)
+    assert [m["content"] for m in now[1:]] == seen
     assert all(any(line is item for item in history) for line in own), "a running turn finds its own line again"
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+def test_a_message_of_the_page_is_open_at_the_car_only_while_it_is_open(talk, car, monkeypatch, taken_back):
+    """Two clips on one car socket. Between them the page's turn ends: the second clip must not still see it as unanswered."""
+    saved: list[dict] = []
+
+    async def rows(history, *, session_id):
+        history.extend(dict(row) for row in saved)
+        return len(saved)
+    monkeypatch.setattr(wh, "_rehydrate_connection_history", rows)
+
+    async def scenario(page, model):
+        async def cancel(*, correlation_id, **_kw):
+            model.finish("typed at the desk")
+        monkeypatch.setattr(wh, "cancel_in_flight_turn", cancel)
+        page.send(_msg("typed at the desk"))
+        await _until(lambda: model.started == ["typed at the desk"])
+        pi = type(page)()
+        socket = asyncio.create_task(wh.websocket_endpoint(pi))
+        try:
+            pi.send(CAR_HELLO)
+            pi.send(CAR_CLIP)
+            await _until(lambda: "words of car" in model.started)
+            first = [m for m in model.saw["words of car"] if m["role"] != "system"]
+            assert [m["content"] for m in first] == ["typed at the desk", "words of car"] and first[0]["still_answering"]
+            if taken_back:
+                await wh.cancel_turns_for_connection(page.connection_id, bus=None, client_turn_id="typed at the desk")
+            else:
+                model.finish("typed at the desk", "Desk answer.")
+                corr = model.corr["typed at the desk"]
+                saved.extend(_line(role, words, 1, corr) for role, words in (("user", "typed at the desk"), ("assistant", "Desk answer.")))
+            await _until(lambda: page.closed() == ["typed at the desk"])
+            model.finish("words of car", "Car answer.")
+            await _until(lambda: "car-1" in pi.closed())
+            pi.send({**CAR_CLIP, "client_turn_id": "car-2", "audio": "again"})
+            await _until(lambda: "words of again" in model.started)
+            second = [m for m in model.saw["words of again"] if m["role"] != "system"]
+            assert [m["content"] for m in second] == [*([] if taken_back else ["typed at the desk", "Desk answer."]),
+                                                       "words of car", "Car answer.", "words of again"]
+            assert not any(m.get("still_answering") for m in second)
+            model.finish("words of again", "Again.")
+            await _until(lambda: "car-2" in pi.closed())
+        finally:
+            pi.leave()
+            await asyncio.wait_for(socket, 5)
+    talk.run(scenario)
 
 
 def test_an_open_page_knows_what_was_said_at_the_car(talk, car, monkeypatch):

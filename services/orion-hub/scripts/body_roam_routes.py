@@ -82,14 +82,17 @@ DEEPER_TURN_REFUSAL = ("this turn goes on behind a short reply Juniper already h
                        "set the car moving. She can ask again")
 
 # Speech from the car reaches Orion's full turn (Juniper, 2026-12-27). It brings no right to move the car with it.
-CAR_TURN_REFUSAL = ("this turn came from the car, and what is said there can not start, stop or steer the car. Juniper can ask in "
-                    "her Hub chat; her remote and the panel's STOP work as always")
+# It may stop a roam: a stop sets nothing moving. It is no emergency stop, because the turn takes minutes.
+CAR_TURN_REFUSAL = ("this turn came from the car, and what is said there can not start or steer the car. It can stop a roam. "
+                    "Juniper can ask for more in her Hub chat; to stop the car at once she has her remote and the panel's STOP")
 
 
 def turn_origin(turn: live_turns.LiveTurn) -> Optional[str]:
     """The origin mark for the verb: "juniper" for her chat turn, "orion" for Orion's own run, else None."""
     if turn.browser_turn_outside_docker or turn.deeper_turn:
         return CHAT_ORIGIN
+    if turn.at_the_car:    # her words there, or a clock line: Orion's own
+        return CHAT_ORIGIN if turn.origin == CHAT_ORIGIN else OWN_RUN_ORIGIN
     if turn.origin == OWN_RUN_ORIGIN:
         return OWN_RUN_ORIGIN
     return None
@@ -132,7 +135,7 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
                            "stopped")
         return _refuse(req, "origin_not_allowed", f"turn {req.turn_id} is not a chat turn running on this Hub now",
                        "not_live")
-    if turn.at_the_car:
+    if turn.at_the_car and req.op != "stop":
         return _refuse(req, "origin_not_allowed", CAR_TURN_REFUSAL, "said_at_the_car")
     origin = turn_origin(turn)
     if origin is None:

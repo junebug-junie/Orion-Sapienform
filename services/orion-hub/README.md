@@ -2844,7 +2844,8 @@ every clip, and `{"kind": "tts_finished"}` when no more clips will come, also af
 - The sound is computed in code when Hub loads, so it plays also when the speech service can not make speech.
 - It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
 - What she says at the car runs as Orion's full turn in her open thread, whatever the car's program asks for. Hub
-  refuses that turn every move of the car (`why_code=said_at_the_car`).
+  refuses that turn a move, a roam start and a new aim (`why_code=said_at_the_car`). It can stop a roam, in minutes: the
+  remote and the panel's STOP are the fast ones.
 - Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
 - At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
   line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.

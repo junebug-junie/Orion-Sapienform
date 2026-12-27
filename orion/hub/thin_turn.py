@@ -11,7 +11,9 @@ answers ``escalate``, runs the unified turn exactly as it did before this existe
 
 Nothing is shown, spoken or recorded before the path is settled, so an escalated turn leaves no trace here. The two
 services that work on the stance hold what they would store as Orion's until ``_keep_stance`` says that it was answered with
-(orion/cognition/thin_turn_hold.py): one thrown away after an escalate, a timeout or a Stop never counts. Anything that fails, times out or is unclear escalates. Only a chosen refuse is Orion's no; a failed stance is not.
+(orion/cognition/thin_turn_hold.py): one thrown away after an escalate, a timeout or a Stop never counts. The decision
+itself this module publishes, a no before it is shown. Anything that fails, times out or is unclear escalates. Only a chosen
+refuse is Orion's no; a failed stance is not.
 This path has no motor and no entry in ``live_turns``, so it can not move the car.
 """
 
@@ -49,6 +51,7 @@ logger = logging.getLogger("orion.hub.thin_turn")
 
 EXEC_REQUEST_CHANNEL = "orion:cortex:exec:request:chat"
 EXEC_RESULT_PREFIX = "orion:exec:result"
+THOUGHT_ARTIFACT_CHANNEL = "orion:thought:artifact"
 # The pre-turn check and the stance together. After this the unified turn answers.
 THIN_STANCE_WAIT_SEC = 20.0
 THIN_REPLY_WAIT_SEC = 8.0
@@ -174,6 +177,10 @@ async def _ask_stance(turn: ThinTurn, state: _Thinking, *, bus: Any, settings: A
             dict(turn.payload), reading_only=False, utterance_origin=turn.utterance_origin))
     result = await ThoughtClient(bus).react(state.stance_request, correlation_id=rpc_id, timeout_sec=THIN_STANCE_WAIT_SEC)
     state.thought, state.failure = result.thought, result.failure_reason if result.thought is None else None
+    if state.thought is not None and not state.thought.recorded_by_caller:
+        # An orion-thought from before the thin turn: it has stored this stance as a decision under the thin id. The
+        # unified turn answers, so no decision is stored twice and no no is stored as a go-ahead.
+        state.failure = "stance_worker_too_old"
 
 
 def _reply_context(turn: ThinTurn, thought: ThoughtEventV1, *, deeper: bool) -> dict[str, Any]:
@@ -334,8 +341,12 @@ async def run_thin_turn(
             return ThinOutcome(decided(ESCALATE, "deep_not_started"))
 
     outcome = ThinOutcome(decided(path, reason), frames=[{**frame, "turn_depth": path}], text=text)
+    # A no is on its way to the table before she hears it. It is one publish, and tried again when it failed.
+    recorded = refused(outcome) and await _record_decision(turn, outcome, thought, bus=bus, settings=settings)
     await show(outcome.frames, text)
-    await _keep_stance(turn, outcome, bus=bus, settings=settings)
+    if not recorded:
+        await _record_decision(turn, outcome, thought, bus=bus, settings=settings)
+    await _keep_stance(turn, bus=bus, settings=settings)
     try:
         await _record(turn, outcome, state, bus=bus, settings=settings, send_hops=send_hops)
     except Exception:  # noqa: BLE001 -- she has the reply; what is missing is in the log
@@ -356,11 +367,11 @@ async def _record(turn: ThinTurn, outcome: ThinOutcome, state: _Thinking, *, bus
         conversation_phase = situation.get("conversation_phase")
         await keep_chat_turn_fact(bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=turn.message_id, value=conversation_phase)
     meta = {**turn.client_meta, **depth_meta(depth)}
-    refused = depth.reason in ("stance_refused", "reply_refused")
+    no = refused(outcome)
     if outcome.text and not (turn.payload.get("no_write") or turn.payload.get("x_no_write")):
-        await _save_row(turn, outcome.text, bus=bus, settings=settings, meta=meta, refused=refused,
+        await _save_row(turn, outcome.text, bus=bus, settings=settings, meta=meta, refused=no,
                         conversation_phase=conversation_phase)
-        if not refused:
+        if not no:
             await unified._publish_reply_say_act(
                 bus, correlation_id=turn.message_id, session_id=turn.session_id, source_label="hub_orion", client_meta=meta)
 
@@ -374,7 +385,7 @@ async def _record(turn: ThinTurn, outcome: ThinOutcome, state: _Thinking, *, bus
         await unified.publish_appraisal(bus, correlation_id=turn.message_id, bundle=state.bundle)
     await unified._publish_unified_turn_chat_grammar(
         bus=bus, correlation_id=turn.message_id, session_id=turn.session_id, user_message=turn.user_message,
-        repair_bundle=state.bundle, stance_disposition="refuse" if refused else thought.disposition,
+        repair_bundle=state.bundle, stance_disposition="refuse" if no else thought.disposition,
         stance_disposition_reasons=list(thought.disposition_reasons), stance_boundary_register=bool(thought.boundary_register),
         settings=settings)
 
@@ -396,17 +407,37 @@ async def _record(turn: ThinTurn, outcome: ThinOutcome, state: _Thinking, *, bus
         await send_hops(hops)
 
 
-async def _keep_stance(turn: ThinTurn, outcome: ThinOutcome, *, bus: Any, settings: Any) -> None:
-    """She has this answer, so the stance behind it is Orion's: orion-thought and cortex-exec now store what they held."""
+def refused(outcome: ThinOutcome) -> bool:
+    return outcome.depth.reason in ("stance_refused", "reply_refused")
+
+
+async def _send(channel: str, kind: str, payload: Any, turn: ThinTurn, *, bus: Any, settings: Any) -> None:
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
-    kept = ThinTurnKeptV1(
-        correlation_id=turn.message_id, thin_correlation_id=_rpc_correlation_id(turn.message_id),
-        reply_refusal=outcome.text if outcome.depth.reason == "reply_refused" else None)
+    await bus.publish(channel, BaseEnvelope(
+        kind=kind, correlation_id=turn.message_id, payload=payload.model_dump(mode="json"),
+        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME)))
+
+
+async def _record_decision(turn: ThinTurn, outcome: ThinOutcome, thought: ThoughtEventV1, *, bus: Any, settings: Any) -> bool:
+    """The stance behind this answer is Orion's decision on this message: on the channel, and as the row, of any other.
+    Hub does it because only Hub knows, and a wait in a worker's memory could lose Orion's no. Also for a no without words."""
+    changes: dict[str, Any] = {"correlation_id": turn.message_id, "recorded_by_caller": False}
+    if outcome.depth.reason == "reply_refused":    # the short reply said no after the stance had said go on
+        changes |= {"disposition": "refuse", "disposition_reasons": [outcome.text]}
     try:
-        await bus.publish(THIN_TURN_KEPT_CHANNEL, BaseEnvelope(
-            kind=THIN_TURN_KEPT_KIND, correlation_id=turn.message_id, payload=kept.model_dump(mode="json"),
-            source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME)))
+        await _send(THOUGHT_ARTIFACT_CHANNEL, "thought.event.v1", thought.model_copy(update=changes), turn, bus=bus, settings=settings)
+        return True
+    except Exception:  # noqa: BLE001 -- she gets the answer
+        logger.error("thin_turn_decision_not_recorded corr=%s refused=%s", turn.message_id, refused(outcome), exc_info=True)
+        return False
+
+
+async def _keep_stance(turn: ThinTurn, *, bus: Any, settings: Any) -> None:
+    """She has this answer, so the stance behind it is Orion's: orion-thought and cortex-exec now store what they held."""
+    try:
+        await _send(THIN_TURN_KEPT_CHANNEL, THIN_TURN_KEPT_KIND, ThinTurnKeptV1(
+            correlation_id=turn.message_id, thin_correlation_id=_rpc_correlation_id(turn.message_id)), turn, bus=bus, settings=settings)
     except Exception:  # noqa: BLE001 -- the rest of the turn is still recorded
         logger.warning("thin_turn_keep_not_sent corr=%s", turn.message_id, exc_info=True)
 

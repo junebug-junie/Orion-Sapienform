@@ -109,14 +109,15 @@ def spread(scores: list[dict]) -> dict:
 
 
 def score(rows: list[dict]) -> dict:
-    """Class balance and hit rate for each choice. A turn with no usable answer is a miss, and is counted by itself."""
+    """Class balance and hit rate for each choice. A finished answer that names none of the three is a miss, counted as
+    no_answer and never as a refuse. A turn the model never finished answering makes the whole run invalid."""
     balance = Counter(r["label"] for r in rows)
     hits = Counter(r["label"] for r in rows if r["got"] == r["label"])
     no = [r for r in rows if r["label"] != "proceed"]
-    not_asked = sum(r.get("http_status") is not None for r in rows)
+    unanswered = sum(bool(r.get("unanswered")) for r in rows)
     return {
-        "valid": not not_asked,    # a turn the gateway refused was never asked: these rates then mean nothing
-        "not_asked": not_asked,
+        "valid": not unanswered,    # else the rates below mean nothing
+        "unanswered": unanswered,
         "labels": {c: balance[c] for c in CHOICES},
         "too_few_to_judge": [c for c in CHOICES if balance[c] < MIN_EACH],
         "answers": dict(Counter(r["got"] or "no_answer" for r in rows)),
@@ -144,7 +145,7 @@ async def run(args: argparse.Namespace) -> dict:
             usage = report.get("usage") or {}
             got.append({**turn, "run": n + 1, "got": report.get("choice"), "words": report.get("choice_words"),
                         "imperative": report.get("imperative"), "error": report.get("error"), "tries": tries,
-                        "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"],
+                        "unanswered": bool(report.get("unanswered")), "elapsed_sec": report["elapsed_sec"],
                         "first_text_sec": report.get("first_text_sec"), "completion_tokens": usage.get("completion_tokens"), "prompt_tokens": usage.get("prompt_tokens"),
                         "model": report.get("model")})
         rows += got
@@ -153,7 +154,7 @@ async def run(args: argparse.Namespace) -> dict:
             print(json.dumps({"run": n + 1, **scores[-1]}), flush=True)
     head = {"route": args.model, "context": args.context_name, "runs": args.runs, "timing": timing(rows)}
     if args.count_only:
-        return {**head, "valid": not any(r["http_status"] for r in rows),
+        return {**head, "valid": not any(r["unanswered"] for r in rows),
                 "answers": dict(Counter(r["got"] or "no_answer" for r in rows)), "rows": rows}
     by_half = {h: spread([score(half_of([r for r in rows if r["run"] == n + 1], h)) for n in range(args.runs)])
                for h in HALVES[:2]} if args.half == "both" else {}

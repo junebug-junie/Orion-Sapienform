@@ -114,7 +114,7 @@ This is the part Juniper asked to be complete. "First" means the first build is 
 | **Body economy, GPU pool, rest** | Each turn bids, and waits when the house is resting | First |
 | **Emails to Juniper** | Through the existing gate | First |
 | **Orion's read access** | Orion can open their own trails | First |
-| **Daily letter** | Lists pursuits, because it reads only Prime's acts today | Second |
+| **Daily letter** | Lists what was touched that day, in Orion's words (`orion/orion_day/pursuit_day.py`). Built 2026-12-27 | Second |
 | **"Who am I now?"** | Held out while its trial runs (issue #5679), then joined | Later |
 | **Predictions, feeling, memory, personality, attention** | Read endings, never each step | Later |
 

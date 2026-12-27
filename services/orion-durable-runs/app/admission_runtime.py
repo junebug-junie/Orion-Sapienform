@@ -282,6 +282,7 @@ def _role_dsn(uri: str) -> str:
 
 from app.admitted_graph import LISTENER_WAIT_HOLD_KEY, HoldLost, HoldYielded
 from app.pursuit_now import PursuitNow
+from app.pursuit_store import keep_marked_shown
 from app.pursuit_turns import PursuitTurnRunner
 
 # release() reasons of a pool take-back (HoldLost / HoldPreempted / HoldYielded): the node goes
@@ -423,6 +424,7 @@ class AdmissionRuntime:
                 publish_journal=lambda entry: runner._publish_journal(entry),
                 load_brief=self._orion_day_brief,
                 read_letter_inputs=lambda window_end: read_orion_letter_inputs(self.pool, window_end),
+                mark_pursuits_shown=lambda turn_id, ids: keep_marked_shown(self.pool, turn_id, ids),
             ), admission_deps, runner._checkpointer),
             # Dream carry-through (2026-10-10). Late-bound: text/finish steps go to orion-dream through
             # the runner; image hops are child reverie.visual runs submitted to this same runtime.

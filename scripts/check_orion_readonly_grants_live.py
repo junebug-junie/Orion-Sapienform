@@ -2,57 +2,63 @@
 """Issue #4040: are the orion_readonly grants and orion_scope views in scripts/sql live?
 
 WHAT THIS IS
-    A privilege census. It reads every ``scripts/sql/*.sql`` file, takes the
-    ``GRANT``/``REVOKE`` to orion_readonly and the ``CREATE OR REPLACE VIEW
-    orion_scope.<v>`` out of them, replays them in file order into an expectation,
-    and compares that expectation with the live database. A grant file is a
-    promise; this is the only thing that checks the promise was kept.
+    A privilege census. It replays every ``scripts/sql/*.sql`` grant file into an
+    expectation and grades that expectation against the live database, using the same
+    functions Postgres itself uses. A grant file is a promise; this is the only thing
+    that checks the promise was kept.
 
-WHY IT EXISTS
-    The grant files are not on the post-pull auto-apply allowlist (GRANT and
-    CREATE VIEW are refused there), so each one is applied by hand. Nine separate
-    PR reviews landed on this same gap (#4036, #4228, #4316, #4753, #4784, #4838,
-    #5257, #5291, #5778, #5977): the file is merged, nobody applies it, or it is
-    applied and a later drop-and-recreate loses it, and nothing notices.
-    ``scripts/check_sql_migrations_applied.py`` covers ``services/orion-sql-db/
-    manual_migration_*.sql`` only. ``scripts/check_orion_readonly_view_live.py``
-    checks one view. ``scripts/check_orion_readonly_blind_live.py`` checks both
-    directions but only for a hand-kept list of 44 of the ~190 files, and
-    ``granted_relations()`` returns nothing for ``GRANT SELECT (a, b) ON t``, so
-    three files already in that list silently check nothing.
+    The parser is NOT here. It reuses ``readonly_expected()`` from
+    scripts/apply_service_grants.py (merged by PR #5969), which already handles
+    comma-separated targets, column lists, ALL PRIVILEGES, ALL TABLES IN SCHEMA,
+    dollar-quoted bodies and nested comments. Juniper's review of the first version of
+    this file (PR #6000, 2026-12-27) caught that my own regexes silently dropped 17
+    grant/revoke statements and every ``WITH (security_barrier = true)`` view; a second
+    parser next to a good one is how those gaps were made. What is added here is the
+    live grading, in both directions:
 
-WHAT IT ASSERTS
-    forward   every relation a file opens to orion_readonly is open live
-              (whole-table OR any column -- a column-only grant counts)
-    reverse   every relation a file closes with REVOKE is closed live
-    views     every orion_scope view a file creates exists, and where the file
-              names its columns, the live column list equals the file's, in order
-    schema    GRANT USAGE ON SCHEMA and GRANT EXECUTE ON FUNCTION are live
-    path      the search_path=orion_scope, public role setting is live
-    named     every reads_as_orion_readonly / scan_exempt entry in
-              config/integration/postgres_table_writers.yaml resolves (orion_scope
-              first, then public -- a refusal in public is not a failure when the
-              orion_scope view of the same name is readable, which is how
-              orion-explorer reads grammar_acts, temporal_self_event,
-              harness_turn_trace and scout_look) and is readable
+      forward    every (relation, column) a file opens is open live
+                 (a public relation also counts through its orion_scope view of the
+                 same name -- that is what the role's search_path reads first)
+      reverse-1  every REVOKE a file made and no later file took back is closed live
+      reverse-2  every privilege held live by orion_readonly in public/orion_scope
+                 that NO file opened is a finding (a hand-run grant; this is what
+                 caught five prediction/hardware/explore grants and memory_mark_void
+                 open with no scripts/sql file behind them, live 2026-12-27)
+      blind      every table named by orion/blind_registry.py that is held live with
+                 no file opening it is a finding (blind_grant_unfiled)
+      writes     orion_readonly holds INSERT/UPDATE/DELETE/TRUNCATE on nothing in
+                 public or orion_scope (the 2026-12-06 project revokes included)
+      defaults   every ``ALTER DEFAULT PRIVILEGES ... REVOKE ... FROM orion_readonly``
+                 in the files is live in pg_default_acl (issue #4085's lock; the first
+                 live run found it NOT applied -- new tables were open to the role)
+      views      every orion_scope view a file creates exists, is readable, and where
+                 the file names its columns, the live column list equals the file's.
+                 View shape when the file does not name columns belongs to
+                 scripts/check_orion_readonly_blind_live.py -- this census never claims
+                 column parity from an empty list (PR #6000 review, blind-arm finding 2).
+      schema     GRANT USAGE ON SCHEMA and GRANT EXECUTE ON FUNCTION are live
+      path       the search_path=orion_scope, public role setting is live
+      named      every reads_as_orion_readonly / scan_exempt entry in
+                 config/integration/postgres_table_writers.yaml resolves (orion_scope
+                 first, then public)
 
 An opened relation that is refused live and has no covering orion_scope view is a
 FAILURE unless it carries a written reason in KNOWN_CLOSED below. A reason names the
 file or issue that closed it on purpose. An empty reason is refused by the test.
+A live privilege with no file behind it is exempted only the same way, in UNFILED_OK.
 
-ROLE
-    Best is a superuser, because it is the only role that can rule out everything it
-    is asked about. Connection order: --dsn, then $ORION_GRANTS_LIVE_PG_DSN, then the
-    host admin parameters every host-side check uses ($ORION_PG_HOST/PORT/USER/
-    PASSWORD/DB, the scripts/check_service_role_ready.py open_connection defaults --
-    this is what the post-pull rebuild runs as, so it needs no new env), then the read
-    DSN the other live checks use ($ORION_READONLY_PG_DSN, $ORION_CURIOSITY_PG_DSN,
-    then this checkout's .env, then the primary checkout's .env). The header prints
-    connected_as=<who>, so a census run as a non-admin role is visible on the page.
-    Nothing is read through information_schema (it filters by privilege); every column
-    list comes from pg_attribute, which does not. The one assertion a non-superuser
-    genuinely cannot settle -- a search_path that might be coming from a per-session
-    SET or the database default -- is printed as UNVERIFIABLE instead of passing quietly.
+ROLE AND CREDENTIALS (the D1 contract; PR #6000 review, sandbox finding 2)
+    No new environment key, and no superuser fallback on a host that has a read door.
+    Connection order: --dsn, then $ORION_MESH_EDGE_PG_DSN (the governor's documented
+    orion_readonly DSN, .env_example), then $ORION_READONLY_PG_DSN, then
+    $ORION_CURIOSITY_PG_DSN, then those keys in this checkout's .env or the primary
+    checkout's. Only when none of those connect does it fall back to the host admin
+    parameters scripts/check_service_role_ready.py open_connection uses -- that is what
+    the post-pull rebuild on athena has, and the header prints connected_as=<who> so a
+    census run as postgres is visible on the page. A superuser sees pg_db_role_setting
+    completely; the read role cannot rule out a per-session SET, and says UNVERIFIABLE
+    instead of passing quietly. Nothing is read through information_schema (it filters
+    by privilege); column lists come from pg_attribute and privileges from aclexplode.
 
 EXIT CODES (same convention as scripts/check_postgres_live_drift.py)
     0  every assertion held, or this host runs no sql-db to census
@@ -73,30 +79,42 @@ RUN
                                                                     post-pull line: ok ... or
                                                                     failed kinds=... findings=N
     make check-grants-live                                         # on demand from the Makefile
-The post-pull rebuild runs it after migrations as postgres and logs one
+The post-pull rebuild runs it after migrations with $CHECK_PY and logs one
 ``GRANT_CHECK ok|failed|skipped ...`` line in ~/.orion/post_pull_rebuild.log; scripts/check_rebuild_log.py
 reports it at session start after two identical failures (#4303's rule). A failed census does NOT
 fail a deploy: a missing read grant degrades Orion's digs, it breaks no service.
-Tests point it at a scratch database with --dsn/--role/--sql-dir; that is how the
-"dropping one grant makes this fail" rule in the ticket is enforced.
+WHERE THE TESTS RUN: tests/test_orion_readonly_grants_live_pg.py points this script at a throwaway
+database (BLIND_ARM_GUARD_TEST_POSTGRES_URI in CI, else a local initdb cluster) and runs on the
+orion-readonly-blind-guard workflow; without that workflow's step it only runs by hand -- the step is
+in the PR body because the session PAT cannot push workflow files.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 SQL_DIR = ROOT / "scripts" / "sql"
 WRITERS_YAML = ROOT / "config" / "integration" / "postgres_table_writers.yaml"
 READ_ROLE = "orion_readonly"
-READ_DSN_ENV = "ORION_READONLY_PG_DSN"
-READ_DSN_ALT_ENV = "ORION_CURIOSITY_PG_DSN"
-ADMIN_DSN_ENV = "ORION_GRANTS_LIVE_PG_DSN"
+
+# The parser, not a copy of it (PR #6000 review, blind-arm finding 3).
+for _p in (str(ROOT), str(ROOT / "scripts")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from apply_orion_readonly_grant import _sql_body  # noqa: E402  strips comments AND quoted text
+from apply_service_grants import (_ALL_IN_SCHEMA, _PRIVILEGE, _REVOKE_READONLY,  # noqa: E402
+                                  _names as _as_names, readonly_expected)
+
+# Documented read DSNs only. The first version added ORION_GRANTS_LIVE_PG_DSN, a
+# superuser key in no .env_example; the review refused it and it is gone.
+READ_DSN_ENVS = ("ORION_MESH_EDGE_PG_DSN", "ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 
 # A relation a grant file opens and the live database keeps shut, accepted with a
 # written reason. Key: relation as written in the file, lowercased, schema-qualified.
@@ -104,13 +122,20 @@ ADMIN_DSN_ENV = "ORION_GRANTS_LIVE_PG_DSN"
 # KNOWN_OPEN (a check that is always red hides the next leak). Keep this list short
 # and each line true: an entry here is the only way a merged grant can stay unapplied
 # without the check exiting 1, and the test refuses an empty reason.
-#
-# Nothing is listed today. The two findings this check made on its first live run
-# (2026-12-27) are both drift, not decisions: public.orion_pursuit_turn has a merged
-# grant file and no apply receipt, and public.memory_crystallizations is still readable
-# although scripts/sql/scope_orion_readonly_off_aitown.sql revokes it to filter AI Town
-# rows out of my own reads. Exempting either would be this check failing at its job.
 KNOWN_CLOSED: dict[str, str] = {}
+
+# A privilege held live by orion_readonly that no scripts/sql file opened, accepted
+# with a written reason (same rule as KNOWN_CLOSED: a reason or no exemption). The only
+# entry today is the one measured live 2026-12-27 with no grant statement anywhere in
+# the repo: pg_stat_statements is readable, but every other role's query text renders
+# '<insufficient privilege>' and queryid is NULL for this role (PR #4838 round 3), so it
+# leaks no statement text; it was granted by hand, long ago. Juniper to confirm or revoke.
+UNFILED_OK: dict[str, str] = {
+    "public.pg_stat_statements": "hand-granted; other roles' statements render "
+                                 "'<insufficient privilege>' for this role (PR #4838); "
+                                 "Juniper to confirm or revoke (issue #4040)",
+    "public.pg_stat_statements_info": "same hand-grant as pg_stat_statements; no statement text",
+}
 
 # Relations the ticket's own history says are refused in public and read through
 # the orion_scope view of the same name. Not exempt -- this is their normal shape;
@@ -120,42 +145,36 @@ _VIEW_COVERS = "covered by orion_scope view"
 # ---------------------------------------------------------------- parsing ----
 
 _LINE_COMMENT = re.compile(r"--[^\n]*")
-_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
-# A dollar-quoted body is not a sequence of statements: a DO block's semicolons are
-# inside one statement, and splitting on them invents fragments. The ten
-# scripts/sql/2026-12-11_create_role_*.sql files and the blind-arm files use them; a
-# block that mentions the read role is reported as unparsed instead of being guessed at.
+# A dollar-quoted body is not a sequence of statements, and _sql_body keeps those bodies
+# (they are code, not comments). This census does not replay what is inside a DO block;
+# it says which files have one that names the read role, so silence here is never read
+# as "nothing to check". scripts/check_orion_readonly_blind_live.py owns arm logic.
 _DOLLAR_BODY = re.compile(r"\$[A-Za-z_0-9]*\$.*?\$[A-Za-z_0-9]*\$", re.S)
-_GRANT_RE = re.compile(
-    r"""^\s*(?P<kind>grant|revoke)\s+
-        (?P<priv>select|usage|execute|all)\s*(?:\([^)]*\))?\s+
-        on\s+(?P<obj>schema|table|sequence|function|view)?\s*
-        (?P<names>[^.]+?[^,;()]*?)\s+(?P<dir>to|from)\s+(?P<roles>[^;]*)""",
-    re.I | re.X,
-)
-_GRANT_COLS = re.compile(r"^\s*(?:grant|revoke)\s+select\s*\((?P<cols>[^)]*)\)\s+on\s+", re.I)
+# (security_barrier = true) and friends sit between the view name and AS; the first
+# version required AS right after the name and skipped all seven barrier views
+# (PR #6000 review, blind-arm finding 1).
 _VIEW_RE = re.compile(
     r"""^\s*create\s+(?:or\s+replace\s+)?(?:recursive\s+)?view\s+
         (?P<name>[a-z_][\w."]*\.[a-z_][\w."]*)\s*
-        (?:\((?P<cols>[^)]*)\))?\s+as\b""",
+        (?:\((?P<cols>[^)]*)\))?\s*
+        (?:with\s*\([^)]*\)\s*)?as\b""",
     re.I | re.X,
 )
-_SEARCH_PATH_RE = re.compile(r"(?:alter\s+role|set\s+role)[^;]*search_path", re.I)
-
-
-def _strip_comments(text: str) -> str:
-    """Comments are not statements. apply_orion_readonly_grant.py has the same rule
-    ("a role in a comment does not count"): half the verify snippets at the bottom of
-    a grant file are has_table_privilege() calls that name orion_readonly."""
-    return _BLOCK_COMMENT.sub(" ", _LINE_COMMENT.sub(" ", text))
+_USAGE_RE = re.compile(r"^(?P<kind>grant|revoke)\s+usage\s+on\s+schema\s+(?P<names>.+?)\s+(?:to|from)\s+(?P<roles>.+)$", re.I)
+_EXECUTE_RE = re.compile(r"^(?P<kind>grant|revoke)\s+execute\s+on\s+function\s+(?P<names>.+?)\s+(?:to|from)\s+(?P<roles>.+)$", re.I)
+_SEARCH_PATH_RE = re.compile(r"alter\s+role\s+[^\s;]+\s+(?:in\s+database\s+[^\s]+\s+)?set\s+search_path", re.I)
+_DEFAULT_REVOKE_RE = re.compile(
+    r"^alter\s+default\s+privileges\s+(?:for\s+role\s+(?P<forrole>[a-z_][\w$]*)\s+)?in\s+schema\s+"
+    r"(?P<schema>[a-z_][\w$]*)\s+revoke\s+(?P<privs>select|all(?:\s+privileges)?)\s+on\s+tables\s+from\s+(?P<who>.+)$",
+    re.I)
 
 
 def _statements(text: str) -> list[str]:
-    return [s.strip() for s in _strip_comments(text).split(";") if s.strip()]
-
-
-def _dollar_bodies(text: str) -> list[str]:
-    return _DOLLAR_BODY.findall(_LINE_COMMENT.sub(" ", text))
+    """Statements from the file body, with comments and quoted text removed by the same
+    _sql_body the apply script uses, and DO-block bodies cut before splitting so a
+    semicolon inside $$ ... $$ invents no fragments (PR #6000 review, blind-arm 4)."""
+    no_dollar = _DOLLAR_BODY.sub(" ", _sql_body(text))
+    return [s.strip() for s in no_dollar.split(";") if s.strip()]
 
 
 def _qualify(name: str) -> str:
@@ -163,96 +182,141 @@ def _qualify(name: str) -> str:
     return f"public.{n}" if "." not in n else n
 
 
-def _names(blob: str) -> list[str]:
+def _fn_names(blob: str) -> list[str]:
     out: list[str] = []
     for chunk in blob.split(","):
-        # a function target like f(a int, b text) -- the arg types are not names
-        base = re.split(r"\(", chunk, 1)[0]
+        base = re.split(r"\(", chunk, 1)[0]  # f(a int, b text): the arg types are not names
         if base.strip():
             out.append(_qualify(base))
     return out
 
 
-def _cols(blob: Optional[str]) -> list[str]:
-    if not blob:
-        return []
-    return [c.strip().strip('"').lower() for c in blob.split(",") if c.strip()]
+def _mentions_read(roles_blob: str) -> bool:
+    return any(n.lower().replace('"', "") == READ_ROLE for n in _as_names(roles_blob))
 
 
-def expectations(sql_dir: Path = SQL_DIR) -> dict:
-    """Replay every grant file in file order into what the live role should be able to do.
-
-    Postgres column privileges are cumulative across GRANTs and a whole-table REVOKE
-    drops the column grants with them, so this replays rather than taking a last-write
-    snapshot: whole-table grants/revokes set the ceiling, column grants/revokes add and
-    remove columns under it.
-    """
-    tables: dict[str, dict] = {}
+def parse_files(files: list[tuple[str, str]]) -> dict:
+    """Everything the live lanes ask about beyond the grant/revoke expectation, from
+    (name, text) pairs in replay order. The grant/revoke expectation itself comes from
+    readonly_expected(); this adds only what that parser is not about: views, schema
+    USAGE, function EXECUTE, search_path, ALTER DEFAULT PRIVILEGES, and which files hold
+    an unreplayable DO block."""
     views: dict[str, dict] = {}
     schema_usage: dict[str, dict] = {}
     functions: dict[str, dict] = {}
-    search_path = False
-
-    def table(rel: str) -> dict:
-        return tables.setdefault(rel, {"whole": None, "cols": set(), "file": None,
-                                       "col_files": {}, "kind": "table"})
-
+    defaults: list[dict] = []
     unparsed: list[str] = []
-    for path in sorted(p for p in sql_dir.glob("*.sql")):
+    search_path = False
+    for rel_name, text in files:
+        for body in _DOLLAR_BODY.findall(_LINE_COMMENT.sub(" ", text)):
+            if re.search(r"\b" + READ_ROLE + r"\b", body, re.I):
+                unparsed.append(rel_name)
+        for st in _statements(text):
+            st = " ".join(st.split())
+            m = _VIEW_RE.match(st)
+            if m:
+                v = _qualify(m.group("name"))
+                cols = [c.strip().strip('"').lower() for c in (m.group("cols") or "").split(",") if c.strip()]
+                views[v] = {"cols": cols, "file": rel_name}
+                continue
+            if _SEARCH_PATH_RE.search(st) and READ_ROLE in st.lower():
+                search_path = True
+            m = _USAGE_RE.match(st)
+            if m and _mentions_read(m.group("roles")):
+                for nm in _fn_names(m.group("names")):
+                    schema_usage[nm.split(".")[-1]] = {"usage": m.group("kind").lower() == "grant",
+                                                       "file": rel_name}
+                continue
+            m = _EXECUTE_RE.match(st)
+            if m and _mentions_read(m.group("roles")):
+                for nm in _fn_names(m.group("names")):
+                    functions[nm] = {"execute": m.group("kind").lower() == "grant", "file": rel_name}
+                continue
+            m = _DEFAULT_REVOKE_RE.match(st)
+            if m and _mentions_read(m.group("who")):
+                defaults.append({"forrole": (m.group("forrole") or "").lower(),
+                                 "schema": m.group("schema").lower(), "file": rel_name})
+    return {"views": views, "schema_usage": schema_usage, "functions": functions,
+            "defaults": defaults, "search_path": search_path, "unparsed": sorted(set(unparsed))}
+
+
+def revoked_pairs(files: list[tuple[str, str]]) -> dict[str, dict]:
+    """Relations a file REVOKEs read from the role, keyed by relation; value cols=None
+    means the whole table. A later GRANT in replay order takes it back, so only what
+    stays revoked is graded reverse-1. Same regexes as the parser: ALL PRIVILEGES,
+    per-column revokes, ALL TABLES IN SCHEMA."""
+    out: dict[str, dict] = {}
+    for rel_name, text in files:
+        for part in _sql_body(text).split(";"):
+            st = " ".join(part.split())
+            r = _REVOKE_READONLY.match(st)
+            if not r or not _mentions_read(r["who"]):
+                continue
+            p = _PRIVILEGE.search(r["privs"])
+            if not p or r["privs"].upper().startswith("GRANT OPTION FOR"):
+                continue  # REVOKE INSERT takes no read away
+            everywhere = _ALL_IN_SCHEMA.match(r["rels"])
+            if everywhere:
+                for sch in _as_names(everywhere["schemas"]):
+                    out.setdefault(f"schema:{sch.lower()}", {"cols": None, "file": rel_name})
+                continue
+            cols = {c.strip().strip('"').lower() for c in _as_names(p["cols"])} if p["cols"] else None
+            for rel in (_n if "." in _n else f"public.{_n}" for _n in _as_names(r["rels"])):
+                rel = rel.lower()
+                cur = out.setdefault(rel, {"cols": set(), "file": rel_name})
+                if cols is None:
+                    cur["cols"] = None
+                elif cur["cols"] is not None:
+                    cur["cols"] |= cols
+    return out
+
+
+def grant_files(sql_dir: Path = SQL_DIR) -> list[tuple[str, str]]:
+    """(repo-relative name, text) for every grant file, in replay order (name sort).
+
+    scripts/sql/ is the door: apply_orion_readonly_grant.py receipts each file there.
+    services/orion-sql-db/manual_migration_*.sql also carry GRANTs to this role inside
+    DO blocks -- 136 statements, and five live grants with no scripts/sql file behind
+    them trace to those migrations (live 2026-12-27). They are census'd too, so reverse-2
+    does not cry wolf at applied migrations; a DO block's internals stay unreplayable
+    (said as a note), so for those files only the top-level statements parse."""
+    out: list[tuple[str, str]] = []
+    for path in sorted(sql_dir.glob("*.sql")):
         try:
             rel_name = path.relative_to(ROOT).as_posix()
         except ValueError:
             rel_name = path.name  # a test's --sql-dir lives outside the checkout
-        text = path.read_text(encoding="utf-8", errors="replace")
-        for body in _dollar_bodies(text):
-            # A DO block can grant, revoke, or branch on an arm; this census does not
-            # replay those. Say which file, so silence here is never read as "nothing to check".
-            if re.search(r"\b" + READ_ROLE + r"\b", body, re.I):
-                unparsed.append(rel_name)
-        for st in _statements(text):
-            m = _VIEW_RE.match(st)
-            if m:
-                v = _qualify(m.group("name"))
-                views[v] = {"cols": _cols(m.group("cols")), "file": rel_name}
-                continue
-            if _SEARCH_PATH_RE.search(st) and READ_ROLE in st.lower():
-                search_path = True
-            g = _GRANT_RE.match(st)
-            if not g:
-                continue
-            if not re.search(r"\b" + READ_ROLE + r"\b", g.group("roles"), re.I):
-                continue
-            kind, priv, obj = g.group("kind").lower(), g.group("priv").lower(), (g.group("obj") or "").lower()
-            # The keyword decides direction, not the preposition: `REVOKE ... ON t FROM r`
-            # and `REVOKE ... ON t TO r` both close (TO only matters for grant options).
-            opened = kind == "grant"
-            closed = kind == "revoke"
-            cm = _GRANT_COLS.match(st)
-            cols = _cols(cm.group("cols")) if cm else []
-            for name in _names(g.group("names")):
-                if obj == "schema":
-                    schema_usage.setdefault(name, {"usage": None, "file": rel_name})
-                    if priv in ("usage", "all"):
-                        schema_usage[name] = {"usage": opened, "file": rel_name}
-                    continue
-                if obj == "function" or priv == "execute":
-                    functions[name] = {"execute": opened, "file": rel_name}
-                    continue
-                if priv == "all":
-                    cols = []
-                t = table(name)
-                t["file"] = rel_name
-                if cols:
-                    for c in cols:
-                        (t["cols"].add(c) if opened else t["cols"].discard(c))
-                        t["col_files"][c] = rel_name
-                else:
-                    t["whole"] = opened
-                    if closed:
-                        t["cols"] = set()   # a whole-table REVOKE drops column grants too
-                        t["col_files"] = {}
-    return {"tables": tables, "views": views, "schema_usage": schema_usage,
-            "functions": functions, "search_path": search_path, "unparsed": sorted(set(unparsed))}
+        out.append((rel_name, path.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
+def migration_files(root: Path = ROOT) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for path in sorted((root / "services" / "orion-sql-db").glob("manual_migration_*.sql")):
+        out.append((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
+# A permissive scan of EVERY grant statement naming the read role, including inside DO
+# blocks (which _sql_body strips and readonly_expected therefore cannot replay). This is
+# an exemption list for reverse-2 only, never an expectation: a sloppy match here means a
+# hand-run grant can hide behind a migration that mentions it, which is why the finding
+# text names the file it traced to.
+_ANY_GRANT = re.compile(
+    r"GRANT\s+(?:SELECT|ALL(?:\s+PRIVILEGES)?)\s*(?:\([^)]*\)\s*)?ON\s+(?:TABLE\s+)?"
+    r"([A-Za-z_][\w$\".]*(?:\s*,\s*[A-Za-z_][\w$\".]*)*)\s+TO\s+[^;]*\borion_readonly\b",
+    re.I)
+
+
+def filed_anywhere(files: list[tuple[str, str]]) -> dict[str, str]:
+    """relation -> the file that mentions opening it, anywhere in the text (DO blocks
+    included). Used only to keep reverse-2 from crying wolf at applied migrations."""
+    out: dict[str, str] = {}
+    for rel_name, text in files:
+        for m in _ANY_GRANT.finditer(_LINE_COMMENT.sub(" ", text)):
+            for nm in m.group(1).split(","):
+                out.setdefault(_qualify(nm), rel_name)
+    return out
 
 
 # ----------------------------------------------------------------- live ------
@@ -273,10 +337,9 @@ def _dsn_from_env_file(path: Path, var: str) -> Optional[str]:
     return None
 
 
-def find_dsn(root: Path = ROOT, which: str = "all") -> list[tuple[str, str]]:
-    """The DSNs this checkout offers, env first, then its .env, then the primary checkout's
-    (a worktree has no .env of its own). ``which`` picks admin-only or read-only candidates,
-    so the caller can prefer the admin role without trying the read DSN first."""
+def find_dsn(root: Path = ROOT) -> list[tuple[str, str]]:
+    """The documented read DSNs this checkout offers, env first, then its .env, then the
+    primary checkout's (a worktree has no .env of its own). No admin key: see ROLE."""
     env_files = [root / ".env"]
     try:
         common = subprocess.run(["git", "-C", str(root), "rev-parse", "--path-format=absolute",
@@ -285,16 +348,13 @@ def find_dsn(root: Path = ROOT, which: str = "all") -> list[tuple[str, str]]:
             env_files.append(Path(common).parent / ".env")
     except (OSError, subprocess.CalledProcessError):
         pass
-    wanted = {"admin": (ADMIN_DSN_ENV,),
-              "read": (READ_DSN_ENV, READ_DSN_ALT_ENV),
-              "all": (ADMIN_DSN_ENV, READ_DSN_ENV, READ_DSN_ALT_ENV)}[which]
     out: list[tuple[str, str]] = []
-    for var in wanted:
+    for var in READ_DSN_ENVS:
         val = os.environ.get(var, "").strip()
-        if val:
+        if val and all(val != seen for seen, _ in out):
             out.append((val, var))
     for path in env_files:
-        for var in wanted:
+        for var in READ_DSN_ENVS:
             val = _dsn_from_env_file(path, var)
             if val and all(val != seen for seen, _ in out):
                 out.append((val, f"{path.parent.name}/{path.name}:{var}"))
@@ -302,16 +362,13 @@ def find_dsn(root: Path = ROOT, which: str = "all") -> list[tuple[str, str]]:
 
 
 def admin_connection() -> tuple[object, str]:
-    """The host admin parameters every host-side check uses (scripts/check_service_role_ready.py
-    open_connection: $ORION_PG_HOST/PORT/USER/PASSWORD/DB, default localhost:55432 conjourney as
-    postgres). This is the role the ticket asks for, and the one the post-pull rebuild has.
-
-    (None, why) when they do not connect. From inside a container the host's 127.0.0.1 is not
-    this container's loopback, so a published 55432 refuses here and a container-network DSN is
-    the only thing reachable -- said plainly rather than reported as a failed census."""
+    """LAST resort: the host admin parameters every host-side check uses
+    (scripts/check_service_role_ready.py open_connection). The post-pull rebuild on athena
+    runs as this role because the read DSNs are not in its environment; connected_as=
+    makes that visible. From inside a container the host's 127.0.0.1 is not this
+    container's loopback, so a published 55432 refuses here -- said plainly rather than
+    reported as a failed census."""
     try:
-        if str(ROOT / "scripts") not in sys.path:
-            sys.path.insert(0, str(ROOT / "scripts"))
         from check_service_role_ready import open_connection  # noqa: E402
     except ImportError as exc:
         return None, f"admin params unavailable: {' '.join(str(exc).split())}"
@@ -319,15 +376,6 @@ def admin_connection() -> tuple[object, str]:
         return open_connection(), "ORION_PG_*"
     except Exception as exc:  # ConnectError, plus anything psycopg2 raises
         return None, f"admin params: {' '.join(str(exc).split())}"
-
-
-def who_am_i(conn) -> str:
-    try:
-        with conn.cursor() as cur:
-            cur.execute("select current_user")
-            return str(cur.fetchone()[0])
-    except Exception:
-        return "unknown"
 
 
 def connect(dsn: str):
@@ -343,8 +391,31 @@ def connect(dsn: str):
     return conn
 
 
-def live_state(conn) -> dict:
-    """Everything the census asks about, in three round trips."""
+def who_am_i(conn) -> str:
+    try:
+        with conn.cursor() as cur:
+            cur.execute("select current_user")
+            return str(cur.fetchone()[0])
+    except Exception:
+        return "unknown"
+
+
+def blind_tables() -> Optional[set[str]]:
+    """Bare table names orion/blind_registry.py keeps closed. None when the registry
+    cannot load -- the caller must say so, never skip the lane quietly."""
+    try:
+        spec = importlib.util.spec_from_file_location("orion_blind_registry", ROOT / "orion" / "blind_registry.py")
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        return set(mod.closed_columns())
+    except Exception:  # noqa: BLE001 -- a registry that will not load is reported, not hidden
+        return None
+
+
+def live_state(conn, role: str = READ_ROLE) -> dict:
+    """Everything the census asks about live, in six round trips. pg_attribute and
+    aclexplode, never information_schema (it redacts what the asking role cannot see)."""
     with conn.cursor() as cur:
         cur.execute("select current_user, current_database()")
         who, db = cur.fetchone()
@@ -360,6 +431,7 @@ def live_state(conn) -> dict:
         cur.execute(
             """
             select n.nspname||'.'||c.relname, c.relkind,
+                   c.relacl is null,
                    coalesce((select json_agg(a.attname::text order by a.attnum)
                                from pg_attribute a
                               where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped), '[]'::json)
@@ -368,22 +440,103 @@ def live_state(conn) -> dict:
                and c.relkind in ('r','p','v','m','f')
             """
         )
-        rels = {r[0]: {"kind": r[1], "cols": r[2]} for r in cur.fetchall()}
+        rels = {r[0]: {"kind": r[1], "default_acl": bool(r[2]), "cols": r[3]} for r in cur.fetchall()}
+        # every privilege the role is GRANTED by name on those relations, at table level
         cur.execute(
             """
-            select n.nspname||'.'||p.proname,
-                   has_function_privilege(%s, p.oid, 'EXECUTE')
-              from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+            select n.nspname||'.'||c.relname, a.privilege_type
+              from pg_class c
+              join pg_namespace n on n.oid = c.relnamespace
+              join lateral aclexplode(c.relacl) a on true
              where n.nspname in ('public','orion_scope')
-            """, (READ_ROLE,)
+               and c.relkind in ('r','p','v','m','f')
+               and a.grantee = %s::regrole
+            """, (role,)
         )
-        funcs = {r[0]: r[1] for r in cur.fetchall()}
-    return {"who": who, "db": db, "settings": settings, "rels": rels, "funcs": funcs}
+        table_priv: dict[str, set[str]] = {}
+        for relname, priv in cur.fetchall():
+            table_priv.setdefault(relname, set()).add(priv)
+        # ...and at column level (attacl is NULL when no column grant exists)
+        cur.execute(
+            """
+            select n.nspname||'.'||c.relname, ae.attname, a.privilege_type
+              from pg_class c
+              join pg_namespace n on n.oid = c.relnamespace
+              join pg_attribute ae on ae.attrelid = c.oid and ae.attnum > 0 and not ae.attisdropped
+              join lateral aclexplode(ae.attacl) a on true
+             where n.nspname in ('public','orion_scope')
+               and c.relkind in ('r','p','v','m','f')
+               and a.grantee = %s::regrole
+            """, (role,)
+        )
+        col_priv: dict[tuple[str, str], set[str]] = {}
+        for relname, attname, priv in cur.fetchall():
+            col_priv.setdefault((relname, attname), set()).add(priv)
+        # effective privileges via has_*_privilege, which also see role memberships and
+        # default grants that aclexplode on pg_class alone misses (the census must grade
+        # what the role can actually do, not only who it was granted by). Table level:
+        cur.execute(
+            """
+            select n.nspname||'.'||c.relname,
+                   has_table_privilege(%s, c.oid, 'SELECT'),
+                   has_any_column_privilege(%s, c.oid, 'SELECT'),
+                   has_table_privilege(%s, c.oid, 'INSERT'),
+                   has_table_privilege(%s, c.oid, 'UPDATE'),
+                   has_table_privilege(%s, c.oid, 'DELETE'),
+                   has_table_privilege(%s, c.oid, 'TRUNCATE')
+              from pg_class c join pg_namespace n on n.oid = c.relnamespace
+             where n.nspname in ('public','orion_scope')
+               and c.relkind in ('r','p','v','m','f')
+            """, (role,) * 6)
+        effective: dict[str, tuple[bool, bool]] = {}
+        writes: dict[str, set[str]] = {}
+        for rel, sel, any_c, ins, upd, dele, trunc in cur.fetchall():
+            effective[rel] = (bool(sel), bool(any_c))
+            held = {p for p, h in (("INSERT", ins), ("UPDATE", upd), ("DELETE", dele), ("TRUNCATE", trunc)) if h}
+            if held:
+                writes[rel] = held
+        # effective COLUMN privileges, membership-aware, only where one could exist: a
+        # column with an attacl, or any column of a relation the role holds whole.
+        cur.execute(
+            """
+            select n.nspname||'.'||c.relname, ae.attname,
+                   has_column_privilege(%s, c.oid, ae.attnum, 'SELECT'),
+                   has_column_privilege(%s, c.oid, ae.attnum, 'INSERT'),
+                   has_column_privilege(%s, c.oid, ae.attnum, 'UPDATE')
+              from pg_class c
+              join pg_namespace n on n.oid = c.relnamespace
+              join pg_attribute ae on ae.attrelid = c.oid and ae.attnum > 0 and not ae.attisdropped
+             where n.nspname in ('public','orion_scope')
+               and c.relkind in ('r','p','v','m','f')
+               and (ae.attacl is not null or has_table_privilege(%s, c.oid, 'SELECT')
+                    or has_table_privilege(%s, c.oid, 'INSERT') or has_table_privilege(%s, c.oid, 'UPDATE'))
+            """, (role, role, role, role, role, role))
+        col_eff: dict[tuple[str, str], set[str]] = {}
+        for rel, att, sel, ins, upd in cur.fetchall():
+            held = {p for p, h in (("SELECT", sel), ("INSERT", ins), ("UPDATE", upd)) if h}
+            if held:
+                col_eff[(rel, att)] = held
+        cur.execute(
+            """
+            select d.defaclrole::regrole::text, n.nspname, d.defaclobjtype, d.defaclacl::text
+              from pg_default_acl d join pg_namespace n on n.oid = d.defaclnamespace
+            """
+        )
+        defaults = [{"forrole": r[0], "schema": r[1], "objtype": r[2], "acl": r[3]} for r in cur.fetchall()]
+        # ...and what the role would get on a NEW table in each schema, asked of Postgres
+        # itself: a default grant to PUBLIC counts for it, and only an explicit empty
+        # entry (orion_readonly=/postgres) takes that back. aclexplode returns no row for
+        # an empty entry, so the lock is graded from the raw acl text, not exploded rows.
+    return {"who": who, "db": db, "settings": settings, "rels": rels,
+            "table_priv": table_priv, "col_priv": col_priv, "effective": effective,
+            "writes": writes, "col_eff": col_eff, "defaults": defaults}
 
 
-def apply_receipts(cur) -> dict[str, str]:
+def apply_receipts(cur) -> Optional[dict[str, str]]:
     """grant file -> 'applied <date> by <who>' from scripts/apply_orion_readonly_grant.py's
-    own ledger (PR #5881). Absent table or no rights on it = no cross-check, said as such."""
+    own ledger (PR #5881). None when the table or its rights are missing -- callers say
+    "apply-receipt table unreadable", which is not the same claim as "never applied"
+    (PR #6000 review 1/3, Q5; the first version's "" key was never looked up)."""
     try:
         cur.execute("select to_regclass('public.orion_read_grant_applied')::text")
         if cur.fetchone()[0] is None:
@@ -395,153 +548,333 @@ def apply_receipts(cur) -> dict[str, str]:
         """)
         return {r[0]: r[1] for r in cur.fetchall()}
     except Exception:
-        return {"": "apply-receipt table not readable by this role"}
+        return None
 
 
-def census(exp: dict, conn, role: str = READ_ROLE) -> tuple[list[str], list[str], list[str]]:
-    """(failures, notes, unverifiable). A failure names the relation and the file that opened it."""
+def _receipt(receipts: Optional[dict[str, str]], file: str) -> str:
+    if receipts is None:
+        return "apply-receipt table unreadable by this role"
+    return receipts.get(file, "no apply receipt")
+
+
+# ------------------------------------------------------------------ census ----
+
+def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, dict],
+           live: dict, conn, role: str = READ_ROLE,
+           receipts: Optional[dict[str, str]] = None,
+           blind: Optional[set[str]] = None,
+           anywhere: Optional[dict[str, str]] = None) -> tuple[list[str], list[str], list[str]]:
+    """(failures, notes, unverifiable). A failure names the relation and the file that
+    opened it, or says no file did."""
     fails: list[str] = []
     notes: list[str] = []
     unver: list[str] = []
-    live = live_state(conn)
-    covering = {v for v, info in exp["views"].items()}
+    rels = live["rels"]
+    tpriv = live["table_priv"]
+    cpriv = live["col_priv"]
+    eff = live["effective"]
+
+    def whole_held(rel: str) -> bool:
+        return eff.get(rel, (False, False))[0]
+
+    def any_held(rel: str) -> bool:
+        e = eff.get(rel)
+        return bool(e and (e[0] or e[1]))
+
+    def col_held(rel: str, col: str) -> bool:
+        return whole_held(rel) or "SELECT" in live["col_eff"].get((rel, col), set())
+
+    def view_of(rel: str) -> str:
+        return "orion_scope." + rel.split(".")[-1]
+
+    want_whole = {rel for (rel, col) in want if col == ""}
+    want_pairs = set(want)
+
+    # ---- forward: every (relation, column) a file opened is open live ----------
+    missing_rel: dict[str, str] = {}
+    missing_cols: dict[str, dict[str, str]] = {}
+    for (rel, col), src in sorted(want.items()):
+        view = view_of(rel)
+        if col == "":
+            if whole_held(rel):
+                continue
+            if view in rels and whole_held(view):
+                notes.append(f"{_VIEW_COVERS} {rel} ({view} readable; {src})")
+                continue
+            if not any_held(rel) and view in rels and any_held(view):
+                notes.append(f"{_VIEW_COVERS} {rel} ({view} readable by column; {src})")
+                continue
+        else:
+            if col_held(rel, col):
+                continue
+            if view in rels and (whole_held(view) or "SELECT" in cpriv.get((view, col), set())):
+                continue  # the search_path reads the view first; per-column cover is normal
+        if rel not in rels:
+            if view not in rels:
+                missing_rel.setdefault(rel, src)
+            continue
+        if col == "":
+            missing_rel.setdefault(rel, src)
+        else:
+            missing_cols.setdefault(rel, {})[col] = src
+    for rel, src in sorted(missing_rel.items()):
+        if rel in KNOWN_CLOSED:
+            if not KNOWN_CLOSED[rel]:
+                fails.append(f"exemption_unexplained {rel} (listed in KNOWN_CLOSED with no written "
+                             "reason; the ticket's rule is: exempt only with a reason)")
+                continue
+            notes.append(f"KNOWN_CLOSED {rel} ({KNOWN_CLOSED[rel]})")
+            continue
+        if rel not in rels and view_of(rel) in rels:
+            notes.append(f"{_VIEW_COVERS} {rel} ({view_of(rel)} live, base table absent; {src})")
+            continue
+        fails.append(f"grant_missing {rel} (opened by {src}, {role} cannot SELECT it live; "
+                     f"{_receipt(receipts, src)})")
+    said = {f.split(" ", 2)[1] for f in fails}
+    for rel, cols in sorted(missing_cols.items()):
+        if rel in said:
+            continue  # one gap, not two: the table lane already named this relation
+        head = sorted(cols)[:8]
+        more = f" (+{len(cols) - len(head)} more)" if len(cols) > len(head) else ""
+        srcs = sorted(set(cols.values()))
+        fails.append(f"grant_columns_missing {rel} ({len(cols)} column(s) shut: "
+                     f"{','.join(head)}{more}; opened by {','.join(srcs)}, {role} cannot read them; "
+                     f"{_receipt(receipts, srcs[0])})")
+
+    # ---- reverse-1: every REVOKE that stayed revoked is closed live ------------
+    for rel, info in sorted(revokes.items()):
+        if rel.startswith("schema:"):
+            notes.append(f"all_in_schema_revoke {rel[len('schema:'):]} ({info['file']}; not enumerable "
+                         "from a file -- reverse-2 grades what it leaves open)")
+            continue
+        cols = info["cols"]
+        # A later GRANT in replay order took it back: it is in want, and the forward
+        # lane already graded it. (This is why memory_crystallizations' Dec 6 re-grant
+        # sorts after the undated scope file and wins -- filename order, Juniper's Q6.)
+        if cols is None and rel in want_whole:
+            continue
+        if cols is not None and all((rel, c) in want_pairs for c in cols):
+            continue
+        if rel not in rels:
+            continue  # nothing to hold; a missing relation is the forward lane's view lane's job
+        if cols is None:
+            if whole_held(rel):
+                fails.append(f"revoke_not_live {rel} (closed by {info['file']}, still readable; "
+                             f"{_receipt(receipts, info['file'])})")
+            elif any_held(rel):
+                leaked = sorted({c for (r, c) in live["col_eff"]
+                                 if r == rel and "SELECT" in live["col_eff"][(r, c)]
+                                 and (rel, c) not in want_pairs})[:8]
+                if leaked:
+                    fails.append(f"revoke_columns_not_live {rel} (whole-table REVOKE by {info['file']}; "
+                                 f"column grant(s) live with no file behind them: {','.join(leaked)})")
+        else:
+            leaked = sorted(c for c in cols if col_held(rel, c))
+            if leaked:
+                fails.append(f"revoke_columns_not_live {rel} (closed by {info['file']}; "
+                             f"still readable: {','.join(leaked[:8])})")
+
+    # ---- reverse-2: a privilege live with no file behind it --------------------
+    def filed_whole(rel: str) -> bool:
+        if rel in want_whole:
+            return True
+        return rel.startswith("public.") and view_of(rel) in want_whole
+
+    def filed_col(rel: str, col: str) -> bool:
+        if (rel, col) in want_pairs or rel in want_whole:
+            return True
+        if not rel.startswith("public."):
+            return False
+        return (view_of(rel), col) in want_pairs or view_of(rel) in want_whole
+
+    # Enumerated from the effective sets, not only from aclexplode rows: a privilege that
+    # reaches the role through a role membership is just as unfiled as one granted to it
+    # by name, and aclexplode filtered by grantee would miss it.
+    unfiled: list[str] = []
+    for rel in sorted(eff):
+        if not eff[rel][0] or filed_whole(rel):
+            continue
+        # A relation a file REVOKEs and the database keeps open is reverse-1's finding
+        # (revoke_not_live), not an unfiled grant: the file explains it. Reporting both
+        # would double-count one gap.
+        if rel in revokes:
+            continue
+        if rel in UNFILED_OK:
+            if not UNFILED_OK[rel]:
+                fails.append(f"exemption_unexplained {rel} (listed in UNFILED_OK with no written reason)")
+                continue
+            notes.append(f"UNFILED_OK {rel} ({UNFILED_OK[rel]})")
+            continue
+        unfiled.append(rel)
+    unfiled_cols: dict[str, list[str]] = {}
+    for (rel, col), privs in sorted(live["col_eff"].items()):
+        # a whole relation exempted in UNFILED_OK covers its columns too (one finding per
+        # relation, and the exemption was written about the relation as a whole)
+        if ("SELECT" not in privs or rel in unfiled or rel in UNFILED_OK or filed_col(rel, col)):
+            continue
+        unfiled_cols.setdefault(rel, []).append(col)
+
+    # blind_registry lane: a closed table readable with no file opening it is the worst
+    # shape of the same finding (PR #6000 review, blind-arm 4).
+    if blind is None:
+        unver.append("blind lane: orion/blind_registry.py could not be loaded; no blind-table "
+                     "reverse check ran")
+    else:
+        for rel in list(unfiled):
+            if rel.split(".")[-1] in blind:
+                fails.append(f"blind_grant_unfiled {rel} ({role} holds SELECT, {rel.split('.')[-1]} is "
+                             "in orion/blind_registry.py, and no scripts/sql file opened it)")
+                unfiled.remove(rel)
+        for rel in list(unfiled_cols):
+            if rel.split(".")[-1] in blind:
+                cols = unfiled_cols.pop(rel)
+                fails.append(f"blind_grant_unfiled {rel} ({len(cols)} column(s): {','.join(cols[:8])}; "
+                             f"{rel.split('.')[-1]} is in orion/blind_registry.py, no file opened it)")
+    # A privilege traced to a migration's DO block is repo-sourced and auto-applied by
+    # the pull (apply_post_pull_migrations), so it is not drift -- but it is off the
+    # receipted door, so it is named as a note, never silently filed. A privilege traced
+    # only to a scripts/sql DO block IS unapplied: apply_orion_readonly_grant.py refuses
+    # DO blocks, so nothing receipts it. Anything with no file at all is the hand-run
+    # grant this lane exists to catch.
+    def migration_filed(rel: str) -> bool:
+        return bool(anywhere) and rel in anywhere and anywhere[rel].startswith("services/")
+
+    for rel in list(unfiled):
+        if migration_filed(rel):
+            notes.append(f"grant_from_migration_file {rel} ({anywhere[rel]} opens it in a DO block; "
+                         "the pull applies that, but the grant has no apply receipt -- move it to "
+                         "scripts/sql)")
+            unfiled.remove(rel)
+    for rel in list(unfiled_cols):
+        if migration_filed(rel):
+            notes.append(f"grant_columns_from_migration_file {rel} ({anywhere[rel]} opens columns in a "
+                         "DO block; no apply receipt -- move it to scripts/sql)")
+            unfiled_cols.pop(rel)
+    for rel in unfiled:
+        trace = ""
+        if anywhere and rel in anywhere:
+            trace = (f" traced to {anywhere[rel]}, whose DO block the apply script refuses; a grant "
+                     "belongs in scripts/sql with an apply receipt;")
+        fails.append(f"grant_unfiled {rel} ({role} holds SELECT live; no scripts/sql grant file "
+                     f"opened it -- a hand-run grant;{trace} exempt only in UNFILED_OK with a reason)")
+    for rel, cols in sorted(unfiled_cols.items()):
+        trace = ""
+        if anywhere and rel in anywhere:
+            trace = f" traced to {anywhere[rel]} (a DO block there);"
+        fails.append(f"grant_columns_unfiled {rel} ({len(cols)} column(s): {','.join(cols[:8])}; "
+                     f"no scripts/sql grant file opened them;{trace})")
+
+    # ---- writes: this role writes nothing (effective, membership-aware) ---------
+    for rel in sorted(live["writes"]):
+        for priv in sorted(live["writes"][rel]):
+            fails.append(f"write_privilege {rel} ({role} holds {priv}; the read login writes "
+                         "nothing -- scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql "
+                         "revokes these)")
+    for (rel, col), privs in sorted(live["col_eff"].items()):
+        for priv in ("INSERT", "UPDATE"):
+            if priv in privs:
+                fails.append(f"write_privilege {rel}.{col} ({role} holds column {priv})")
+
+    # ---- default privileges (issue #4085) ---------------------------------------
+    # Graded by EFFECT, not by the presence of a pg_default_acl row: `ALTER DEFAULT
+    # PRIVILEGES ... REVOKE SELECT ON TABLES FROM orion_readonly` stores no row when there
+    # is nothing to revoke (psql warns "no privileges could be revoked"), so demanding the
+    # row would be a permanent false finding. The promise is "new tables are not readable
+    # by Orion by default", and that is checkable: no default ACL may grant the role
+    # SELECT, and no relation running on pure defaults (relacl IS NULL) may be selectable.
+    for d in parsed["defaults"]:
+        rows = [x for x in live["defaults"]
+                if x["schema"] == d["schema"] and x["objtype"] == "r"
+                and (not d["forrole"] or x["forrole"] == d["forrole"])]
+        bad = next((x["acl"] for x in rows if x["acl"] and f"{role}=" in x["acl"]
+                    and "r" in x["acl"].split(f"{role}=", 1)[1].split("/", 1)[0]), None)
+        if bad:
+            fails.append(f"default_privileges_wrong {d['schema']} (a default ACL grants {role} SELECT "
+                         f"on new tables, against {d['file']}: {bad[:80]})")
+        elif not rows:
+            notes.append(f"default_lock_unrecorded {d['schema']} ({d['file']} promised the #4085 lock; "
+                         "pg_default_acl holds no row for it -- Postgres' own defaults already withhold "
+                         "SELECT from new tables, and the effect is checked below)")
+    for rel in sorted(live["rels"]):
+        if live["rels"][rel].get("default_acl") and eff.get(rel, (False, False))[0]:
+            fails.append(f"default_privileges_leak {rel} (runs on Postgres' default ACL and "
+                         f"{role} can SELECT it -- a default grant to PUBLIC or the role)")
+
+    # ---- views ------------------------------------------------------------------
+    for view, info in sorted(parsed["views"].items()):
+        if view not in rels:
+            pub = rels.get("public." + view.split(".")[-1], {})
+            if pub.get("kind") == "v":
+                fails.append(f"view_schema {view} (created by {info['file']}, live in public only)")
+            elif pub:
+                fails.append(f"view_missing {view} (created by {info['file']}; only its base "
+                             f"table is live, in public)")
+            else:
+                fails.append(f"view_missing {view} (created by {info['file']})")
+            continue
+        # Readability is asserted only where the role was promised it. scripts/sql/
+        # 2026-12-22_grant_services_attention_win_carry.sql creates a security_barrier view
+        # in public and grants it to SERVICES; asserting orion_readonly could read it would
+        # invent a failure. Existence and shape are asserted either way. A gap the forward
+        # lane already named is one finding, not two (said = relations already reported).
+        promised = (view, "") in want_pairs or any(c == "" for (v, c) in want_pairs if v == view) \
+            or view in want_whole
+        if promised and not whole_held(view) and view not in said:
+            fails.append(f"view_unreadable {view} (created by {info['file']}, {role} cannot SELECT it)")
+        elif not promised and not any_held(view):
+            notes.append(f"view_not_for_role {view} ({info['file']} created it for a service login; "
+                         f"{role} holds no grant on it -- existence and shape checked, not readability)")
+        if info["cols"]:
+            got = list(rels[view]["cols"])
+            if got != info["cols"]:
+                fails.append(f"view_columns {view} live={','.join(got)} file={','.join(info['cols'])} ({info['file']})")
+
+    # ---- schema USAGE / function EXECUTE (live, one round trip) -------------------
     with conn.cursor() as cur:
-        receipts = apply_receipts(cur)
-        for rel, t in sorted(exp["tables"].items()):
-            view = "orion_scope." + rel.split(".")[-1]
-            if t["whole"] is False:
-                cur.execute("select has_table_privilege(%s, to_regclass(%s), 'SELECT')", (role, rel))
-                if cur.fetchone()[0] is True:
-                    fails.append(f"revoke_not_live {rel} (closed by {t['file']}, still readable)")
-                continue
-            cur.execute("select to_regclass(%s)::text", (rel,))
-            exists = cur.fetchone()[0]
-            if exists is None:
-                if view in live["rels"]:
-                    notes.append(f"{_VIEW_COVERS} {rel} ({view} live, base table absent; {t['file']})")
-                    continue
-                why = KNOWN_CLOSED.get(rel)
-                if why:
-                    notes.append(f"KNOWN_CLOSED {rel} ({why})")
-                    continue
-                if rel in KNOWN_CLOSED:
-                    fails.append(f"exemption_unexplained {rel} (listed in KNOWN_CLOSED with no written "
-                                 "reason; the ticket's rule is: exempt only with a reason)")
-                    continue
-                fails.append(f"relation_missing {rel} (opened by {t['file']}, no such relation live; "
-                             f"{receipts.get(t['file'], 'no apply receipt')})")
-                continue
-            cur.execute("select has_table_privilege(%s, %s::regclass, 'SELECT')", (role, rel))
-            whole = cur.fetchone()[0]
-            if whole:
-                continue
-            cur.execute("select has_any_column_privilege(%s, %s::regclass, 'SELECT')", (role, rel))
-            any_col = cur.fetchone()[0]
-            if any_col:
-                continue
-            if view in covering and view in live["rels"]:
-                notes.append(f"{_VIEW_COVERS} {rel} ({view} readable; {t['file']})")
-                continue
-            if rel in KNOWN_CLOSED:
-                if not KNOWN_CLOSED[rel]:
-                    fails.append(f"exemption_unexplained {rel} (listed in KNOWN_CLOSED with no written "
-                                 "reason; the ticket's rule is: exempt only with a reason)")
-                    continue
-                notes.append(f"KNOWN_CLOSED {rel} ({KNOWN_CLOSED[rel]})")
-                continue
-            src = t["file"] or ",".join(sorted(set(t["col_files"].values())))
-            # The receipt lane (PR #5881) says whether this file was ever applied, which is
-            # the difference between "nobody ran it" and "it was applied and then lost".
-            fails.append(f"grant_missing {rel} (opened by {src}, {role} cannot SELECT it live; "
-                         f"{receipts.get(src, 'no apply receipt')})")
-        # Columns a file names. scripts/check_orion_readonly_blind_live.py's granted_relations()
-        # swallows the column list (PR #5977 review, point 2), so three files already in its
-        # GRANT_FILES parse to nothing and their forward check never runs. One round trip here
-        # asserts each named column, which is what a column-only grant actually promises.
-        # A relation the whole-table lane already named is one gap, not two: the first live run
-        # printed grant_missing and grant_columns_missing for public.orion_pursuit_turn. Every
-        # table-lane finding names its relation as the second token, so that is the dedup key.
-        said = {f.split(" ", 2)[1] for f in fails}
-        pairs = [(rel, c) for rel, t in exp["tables"].items() for c in sorted(t["cols"]) if rel not in said]
-        if pairs:
-            cur.execute(
-                """
-                select w.rel, w.col, has_column_privilege(%s, to_regclass(w.rel), w.col, 'SELECT')
-                  from unnest(%s::text[], %s::text[]) as w(rel, col)
-                 where to_regclass(w.rel) is not null
-                """, (role, [p[0] for p in pairs], [p[1] for p in pairs]))
-            # One finding per relation, not per column. The post-pull line names relations, and
-            # every column of one unapplied file is one gap, not seventeen: the first live run
-            # (2026-12-27) printed 17 findings for public.orion_pursuit_turn and buried the two
-            # real ones underneath it.
-            shut: dict[str, list[str]] = {}
-            for rel, col, ok in cur.fetchall():
-                if ok or exp["tables"][rel]["whole"] is True:
-                    continue
-                shut.setdefault(rel, []).append(col)
-            for rel, cols in sorted(shut.items()):
-                files = sorted({exp["tables"][rel]["col_files"].get(c, "?") for c in cols})
-                head = cols[:8]
-                more = f" (+{len(cols) - len(head)} more)" if len(cols) > len(head) else ""
-                fails.append(f"grant_columns_missing {rel} ({len(cols)} column(s) shut: "
-                             f"{','.join(head)}{more}; opened by {','.join(files)}, {role} cannot read them; "
-                             f"{receipts.get(files[0], 'no apply receipt')})")
-        for view, info in sorted(exp["views"].items()):
-            cur.execute("select to_regclass(%s)::text", (view,))
-            got = cur.fetchone()[0]
-            if got is None:
-                # Kind, not mere existence: a view is normally named after its base table, so
-                # `public.<view name>` almost always exists as a TABLE. Calling that "created in the
-                # wrong schema" would be a false failure on every healthy database; only a public
-                # VIEW of that name says the CREATE VIEW landed in the wrong schema.
-                pub = live["rels"].get("public." + view.split(".")[-1], {})
-                if pub.get("kind") == "v":
-                    fails.append(f"view_schema {view} (created by {info['file']}, live in public only)")
-                elif pub:
-                    fails.append(f"view_missing {view} (created by {info['file']}; only its base "
-                                 f"table is live, in public)")
-                else:
-                    fails.append(f"view_missing {view} (created by {info['file']})")
-                continue
-            cur.execute("select has_table_privilege(%s, %s::regclass, 'SELECT')", (role, view))
-            if not cur.fetchone()[0]:
-                fails.append(f"view_unreadable {view} (created by {info['file']}, {role} cannot SELECT it)")
-            if info["cols"]:
-                cols = live["rels"].get(view, {}).get("cols") or []
-                if list(cols) != info["cols"]:
-                    fails.append(f"view_columns {view} live={','.join(cols)} file={','.join(info['cols'])} ({info['file']})")
-        for sch, info in sorted(exp["schema_usage"].items()):
-            if info["usage"] is None:
-                continue
-            cur.execute("select has_schema_privilege(%s, %s, 'USAGE')", (role, sch.split(".")[-1]))
+        for sch, info in sorted(parsed["schema_usage"].items()):
+            cur.execute("select has_schema_privilege(%s, %s, 'USAGE')", (role, sch))
             if bool(cur.fetchone()[0]) != info["usage"]:
                 fails.append(f"schema_usage {sch} (expected {info['usage']}, from {info['file']})")
-        for fn, info in sorted(exp["functions"].items()):
-            got = live["funcs"].get(fn)
-            if got is None:
-                fails.append(f"function_missing {fn} (granted by {info['file']})")
-            elif bool(got) != info["execute"]:
+        for fn, info in sorted(parsed["functions"].items()):
+            # a bare name is not a regprocedure when the function is overloaded or the
+            # file omitted arg types; resolve by proname and grade every overload.
+            try:
+                cur.execute("select p.oid::regprocedure, has_function_privilege(%s, p.oid, 'EXECUTE') "
+                            "from pg_proc p join pg_namespace n on n.oid=p.pronamespace "
+                            "where n.nspname||'.'||p.proname = %s", (role, fn))
+                rows = cur.fetchall()
+            except Exception:
+                rows = []
+            if not rows:
+                fails.append(f"function_missing {fn} (granted by {info['file']}; no such function live)")
+                continue
+            got = all(bool(r[1]) for r in rows)
+            if got != info["execute"]:
                 fails.append(f"function_execute {fn} (expected {info['execute']}, from {info['file']})")
-        if exp["search_path"]:
-            want = "orion_scope,public"
-            paths = [c["item"].split("=", 1)[1].strip().replace(" ", "")
-                     for c in live["settings"] if c["role"] == role and c["item"].startswith("search_path=")]
-            if not paths:
-                # pg_db_role_setting is complete for a superuser and only for one: read as the census
-                # role, an absent row cannot tell "not set" from "set somewhere this role cannot see".
-                if live["who"] == "postgres":
-                    fails.append(f"search_path_missing {role} (a file grants {role} a search_path and "
-                                 f"pg_db_role_setting has no such row, seen as postgres; without it a bare "
-                                 f"name like grammar_acts resolves to public, where it is refused)")
-                else:
-                    unver.append(f"search_path {role}: pg_db_role_setting is readable and has no search_path "
-                                 "row; the setting could come from a per-session SET or the database default, "
-                                 "which no role but a superuser can rule out")
-            elif want not in paths:
-                fails.append(f"search_path {role} live={paths} expected={want!r} (a lost setting sends "
-                             "Orion's reads of bare names like grammar_acts to public, where they are refused)")
+
+    # ---- search_path -------------------------------------------------------------
+    if parsed["search_path"]:
+        want = "orion_scope,public"
+        paths = [c["item"].split("=", 1)[1].strip().replace(" ", "")
+                 for c in live["settings"] if c["role"] == role and c["item"].startswith("search_path=")]
+        if not paths:
+            # pg_db_role_setting is complete for a superuser and only for one: read as the census
+            # role, an absent row cannot tell "not set" from "set somewhere this role cannot see".
+            if live["who"] == "postgres":
+                fails.append(f"search_path_missing {role} (a file grants {role} a search_path and "
+                             f"pg_db_role_setting has no such row, seen as postgres; without it a bare "
+                             f"name like grammar_acts resolves to public, where it is refused)")
+            else:
+                unver.append(f"search_path {role}: pg_db_role_setting is readable and has no search_path "
+                             "row; the setting could come from a per-session SET or the database default, "
+                             "which no role but a superuser can rule out")
+        elif want not in paths:
+            fails.append(f"search_path {role} live={paths} expected={want!r} (a lost setting sends "
+                         "Orion's reads of bare names like grammar_acts to public, where they are refused)")
     return fails, notes, unver
 
+
+# ------------------------------------------------------------- named registry ----
 
 def named_entries(path: Path = WRITERS_YAML) -> list[tuple[str, str]]:
     """reads_as_orion_readonly + scan_exempt entries: (relation, key). Missing yaml -> [].
@@ -633,12 +966,14 @@ def check_named(conn, entries: list[tuple[str, str]], role: str) -> tuple[list[s
 
 
 def open_a_connection(args) -> tuple[object, str, list[str]]:
-    """(conn, where_it_came_from, why_the_others_did_not_work). Admin role first: the census is
-    a privilege census, and the read role is the last thing that should run it."""
+    """(conn, where_it_came_from, why_the_others_did_not_work). Documented read DSNs first;
+    the host admin params only when none of them connect (D1 contract, PR #6000 review
+    sandbox finding 2 -- the first version put a superuser key first and fell back to TCP
+    postgres/postgres, which is what the review refused)."""
     tried: list[str] = []
     if args.dsn is not None:
         return connect(args.dsn), "--dsn", tried
-    for dsn, where in find_dsn(which="admin"):
+    for dsn, where in find_dsn():
         try:
             return connect(dsn), where, tried
         except CannotCheck as exc:
@@ -647,11 +982,6 @@ def open_a_connection(args) -> tuple[object, str, list[str]]:
     if conn is not None:
         return conn, note, tried
     tried.append(note)
-    for dsn, where in find_dsn(which="read"):
-        try:
-            return connect(dsn), where, tried
-        except CannotCheck as exc:
-            tried.append(f"{where}: {exc}")
     return None, "", tried
 
 
@@ -660,7 +990,6 @@ def host_has_sql_db() -> bool:
     other post-pull live steps use; an unknown answer counts as True, so a census that cannot connect on a
     host that should reach a database is reported, never skipped in silence."""
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from check_orion_readonly_view_live import this_host_runs_sql_db  # noqa: PLC0415
     except Exception:  # noqa: BLE001 -- a helper import failing must not change the verdict
         return True
@@ -669,10 +998,13 @@ def host_has_sql_db() -> bool:
 
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="#4040 grant/view live census")
-    ap.add_argument("--dsn", default=None, help="connection string (default: %s, then the host admin "
-                                                "params, then %s / %s, then .env)" % (ADMIN_DSN_ENV, READ_DSN_ENV, READ_DSN_ALT_ENV))
+    ap.add_argument("--dsn", default=None, help="connection string (default: %s, then the other "
+                                                "documented read DSNs, then .env, then the host admin "
+                                                "params)" % READ_DSN_ENVS[0])
     ap.add_argument("--role", default=READ_ROLE, help="role being censused (default: %s)" % READ_ROLE)
     ap.add_argument("--sql-dir", default=str(SQL_DIR), help="directory of grant files (default: scripts/sql)")
+    ap.add_argument("--no-migrations", action="store_true", help="do not census services/orion-sql-db/"
+                                                                 "manual_migration_*.sql (tests use this)")
     ap.add_argument("--writers", default=str(WRITERS_YAML), help="writer registry whose "
                                                 "reads_as_orion_readonly / scan_exempt entries are checked too "
                                                 "(default: config/integration/postgres_table_writers.yaml)")
@@ -706,11 +1038,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     except CannotCheck as exc:
         return could_not_run("connection_failed", str(exc))
     if conn is None:
-        return could_not_run("dsn_unusable", " | ".join(tried[-3:]) + f" (or set {ADMIN_DSN_ENV})")
+        return could_not_run("dsn_unusable", " | ".join(tried[-3:]))
     who = who_am_i(conn)
-    exp = expectations(sql_dir)
+    files = grant_files(sql_dir)
+    if not args.no_migrations and sql_dir == SQL_DIR:
+        files = files + migration_files()
+    want = readonly_expected(files)
+    parsed = parse_files(files)
+    revokes = revoked_pairs(files)
+    blind = blind_tables()
     try:
-        fails, notes, unver = census(exp, conn, args.role)
+        with conn.cursor() as cur:
+            receipts = apply_receipts(cur)
+        live = live_state(conn, args.role)
+        anywhere = filed_anywhere(files)
+        fails, notes, unver = census(want, parsed, revokes, live, conn, args.role, receipts, blind,
+                                     anywhere)
         named = named_entries(Path(args.writers))
         if not Path(args.writers).is_file():
             notes.append(f"writers_registry_missing {args.writers} (the named lane checked nothing)")
@@ -723,7 +1066,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     kinds = list(dict.fromkeys(f.split(" ", 1)[0] for f in fails))
     head = kinds[:6]
     tail = f" +{len(kinds) - len(head)}_kinds" if len(kinds) > len(head) else ""
-    counts = (f"tables={len(exp['tables'])} views={len(exp['views'])} named={len(named)} "
+    counts = (f"tables={len({r for (r, _c) in want})} views={len(parsed['views'])} named={len(named)} "
               f"notes={len(notes)} unverifiable={len(unver)}")
 
     if args.line:
@@ -733,17 +1076,17 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     print(f"grants_live_check censused={args.role} connected_as={who} via={src}")
     if who != "postgres" and not args.machine:
-        print(f"  note  ran as {who}, not a superuser: pg_attribute is read directly so column "
+        print(f"  note  ran as {who}, not a superuser: pg_attribute and aclexplode are read directly so "
               "lists are not filtered by privilege, and anything this role genuinely cannot "
               "rule out is printed as UNVERIFIABLE below")
     if tried and not args.machine:
         for t in tried:
             print(f"  note  dsn_tried {t}")
     if not args.machine:
-        print(f"parsed files={len(list(sql_dir.glob('*.sql')))} tables={len(exp['tables'])} "
-              f"views={len(exp['views'])} schemas={len(exp['schema_usage'])} functions={len(exp['functions'])} "
-              f"dollar_blocks={len(exp['unparsed'])}")
-    for f in exp["unparsed"]:
+        print(f"parsed files={len(files)} tables={len({r for (r, _c) in want})} views={len(parsed['views'])} "
+              f"schemas={len(parsed['schema_usage'])} functions={len(parsed['functions'])} "
+              f"defaults={len(parsed['defaults'])} dollar_blocks={len(parsed['unparsed'])}")
+    for f in parsed["unparsed"]:
         if not args.machine:
             print(f"  note  dollar_block_not_replayed {f} (a DO block names {args.role}; "
                   "scripts/check_orion_readonly_blind_live.py owns the arm lane)")

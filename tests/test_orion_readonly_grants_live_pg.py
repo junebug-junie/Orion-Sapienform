@@ -43,25 +43,37 @@ def _dsn(c: dict) -> str:
 
 
 # One grant file, one of each shape the census is asked to replay: a whole-table grant, a
-# column-only grant, a REVOKE that must stay closed, a view with a declared column list, schema
-# USAGE, and the search_path the role is promised. The ALTER ROLE is IN DATABASE on purpose: a
-# cluster-wide role setting would leak into every other test on a shared CI server, and pg drops
-# the pg_db_role_setting row when the throwaway database is dropped.
+# column-only grant, a REVOKE that must stay closed, a view with a declared column list, a
+# security_barrier view (the first version's regex skipped all seven live ones -- PR #6000
+# review, blind-arm 1), an EXECUTE grant, schema USAGE, and the search_path the role is
+# promised. The ALTER ROLE is IN DATABASE on purpose: a cluster-wide role setting would leak
+# into every other test on a shared CI server, and pg drops the pg_db_role_setting row when
+# the throwaway database is dropped.
 GRANTS = """\
 -- test grant file for issue #4040
 CREATE TABLE public.roam_decision (id text, why text, decided_at timestamptz);
 CREATE TABLE public.roam_signal (id text, body text);
 CREATE TABLE public.memory_crystallizations (id text, note text);
+-- named like real entries in orion/blind_registry.py: the blind lane must see these by name
+CREATE TABLE public.dream_hypothesis (id text, arm text);
+CREATE TABLE public.curiosity_offer_decisions (id text, arm text);
 
 GRANT SELECT ON public.roam_decision TO orion_readonly;
 GRANT SELECT (id) ON public.roam_signal TO orion_readonly;
 REVOKE SELECT ON public.memory_crystallizations FROM orion_readonly;
+REVOKE ALL ON public.dream_hypothesis FROM orion_readonly;
 
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 CREATE OR REPLACE VIEW orion_scope.roam_decision (id, why) AS
     SELECT id, why FROM public.roam_decision;
 GRANT SELECT ON orion_scope.roam_decision TO orion_readonly;
+
+-- the shape that hid seven live views from the first version's parser
+CREATE OR REPLACE VIEW public.attention_win_offered WITH (security_barrier = true) AS
+    SELECT decided_at FROM public.roam_decision;
+CREATE FUNCTION public.strip_keys(j jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT j $$;
+GRANT EXECUTE ON FUNCTION public.strip_keys(jsonb) TO orion_readonly;
 
 ALTER ROLE orion_readonly IN DATABASE {dbname} SET search_path = orion_scope, public;
 
@@ -116,7 +128,7 @@ def test_applied_grants_pass(db, capsys):
     rc = _run(adm, sql_dir, writers)
     out = capsys.readouterr().out
     assert rc == 0, out
-    assert "GRANT_CHECK ok tables=4 views=1 named=2" in out, out
+    assert "GRANT_CHECK ok tables=3 views=2 named=2" in out, out
 
 
 def test_dropping_one_grant_makes_the_check_fail(db, capsys):
@@ -235,6 +247,92 @@ def test_an_exemption_without_a_reason_does_not_exempt(db, capsys):
         mod.KNOWN_CLOSED.pop("public.roam_decision", None)
 
 
+def test_a_hand_run_grant_no_file_touches_is_a_finding(db, capsys):
+    """The reverse enumeration PR #6000 review 1/3 (Q3) and the blind-arm finding 4 asked
+    for: a privilege held live that no scripts/sql file opened is reported, not invisible.
+    This is the shape that hid five prediction/hardware grants and memory_mark_void."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "GRANT SELECT ON public.roam_signal TO orion_readonly")  # whole table, no file does this
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "grant_unfiled public.roam_signal" in out, out
+
+
+def test_a_grant_on_a_blind_table_with_no_revoke_file_is_named(db, capsys):
+    """orion/blind_registry.py is the anchor (review, blind-arm 4): dream_hypothesis and
+    curiosity_offer_decisions are closed there. A stray grant on one of them, with no file
+    at all, must read as blind_grant_unfiled -- the worst shape of the same gap."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "GRANT SELECT ON public.curiosity_offer_decisions TO orion_readonly")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "blind_grant_unfiled public.curiosity_offer_decisions" in out, out
+
+
+def test_a_column_grant_on_a_revoked_blind_table_is_caught(db, capsys):
+    """The whole-table REVOKE stays closed while a column grant leaks under it -- exactly
+    what the old has_table_privilege-only check passed silently (review, blind-arm 4)."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "GRANT SELECT (id) ON public.dream_hypothesis TO orion_readonly")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert ("blind_grant_unfiled public.dream_hypothesis" in out
+            or "revoke_columns_not_live public.dream_hypothesis" in out), out
+
+
+def test_a_write_privilege_fails_the_census(db, capsys):
+    """The read login writes nothing (review, sandbox finding 3). GRANT INSERT on one
+    scratch table must fail the census."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "GRANT INSERT ON public.roam_signal TO orion_readonly")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "write_privilege public.roam_signal" in out, out
+
+
+def test_a_security_barrier_view_is_parsed_and_its_grant_graded(db, capsys):
+    """The first version's _VIEW_RE demanded AS right after the name and missed all seven
+    live WITH (security_barrier = true) views (review, blind-arm 1). The fixture has one;
+    dropping its grant must be a finding, which proves it was parsed."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "GRANT SELECT ON public.attention_win_offered TO orion_readonly")
+    _exec(adm, "REVOKE SELECT ON public.attention_win_offered FROM orion_readonly")
+    # the view exists and is readable-by-file only if parsed; make it promised, then break it
+    (sql_dir / "2026-12-27_grant_test_lane.sql").write_text(
+        (sql_dir / "2026-12-27_grant_test_lane.sql").read_text()
+        + "\nGRANT SELECT ON public.attention_win_offered TO orion_readonly;\n")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "grant_missing public.attention_win_offered" in out, out
+
+
+def test_a_dollar_block_semicolon_invents_no_statement(db, capsys):
+    """_statements() must not split inside DO $$ ... $$ (review, blind-arm 4). A DO block
+    that mentions the role is reported as unparsed; its inner semicolons create no bogus
+    findings."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    (sql_dir / "2026-12-27_dollar_lane.sql").write_text("""\
+DO $$ BEGIN
+  EXECUTE 'GRANT SELECT ON public.roam_decision TO orion_readonly;';
+END $$;
+""")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 0, out  # the DO block is named as not replayed, and nothing inside it is graded
+    assert "dollar_block_not_replayed" in out, out
+
+
 def test_the_post_pull_line_is_one_of_the_three_words(db, capsys):
     """scripts/rebuild_services_from_git_diff.sh captures this and greps
     `^(ok|failed|skipped) `; a payload that starts any other way becomes
@@ -248,4 +346,4 @@ def test_the_post_pull_line_is_one_of_the_three_words(db, capsys):
     rc = _run(adm, sql_dir, writers, "--line")
     line = capsys.readouterr().out.strip()
     assert rc == 1 and line.startswith("failed kinds=grant_missing "), line
-    assert " findings=" in line and " tables=4 " in line, line
+    assert " findings=" in line and " tables=3 " in line, line

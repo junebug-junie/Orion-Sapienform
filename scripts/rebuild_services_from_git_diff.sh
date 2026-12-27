@@ -773,7 +773,8 @@ check_blind_gate() {
 # allowlist, so each one is applied by hand; a merged file nobody applied, or an applied grant a
 # later drop-and-recreate lost, is silent. Nine PR reviews landed on that gap (#4036, #4228, #4316,
 # #4753, #4784, #4838, #5257, #5291, #5778, #5977). scripts/check_orion_readonly_grants_live.py
-# --line prints one ok|failed|skipped payload, which goes to the run log as GRANT_CHECK, where
+# --line prints one ok|failed|skipped payload, run with $CHECK_PY (the venv python; athena's bare
+# python3 has no psycopg2), which goes to the run log as GRANT_CHECK, where
 # scripts/check_rebuild_log.py reports the same failure on two consecutive runs at session start
 # (#4303's rule). It sits after apply_deferred_migrations so a table created by a migration deferred
 # to this run is not read as a missing relation. Read-only, and it never fails the run: a lost read
@@ -788,7 +789,7 @@ check_grant_live() {
         line="failed reason=helper_missing"
     else
         # 300, not 1500: this census is four round trips and the parse of 189 files, about 12 s live.
-        line=$(cd "$REPO_ROOT" && timeout 300 python3 "$helper" --line </dev/null 2>&1 \
+        line=$(cd "$REPO_ROOT" && timeout 300 "$CHECK_PY" "$helper" --line </dev/null 2>&1 \
                | awk 'NF' | grep -E '^(ok|failed|skipped) ' | tail -n 1) || true
         [ -n "$line" ] || line="failed reason=helper_printed_nothing"
     fi

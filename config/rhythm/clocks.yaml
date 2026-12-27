@@ -856,6 +856,7 @@ exemptions:
   MESH_GUARDIAN_STABILITY_INTERVAL_SEC: "mesh stability probe"
   MESH_GUARDIAN_GPU_PROBE_INTERVAL_SEC: "mesh GPU probe"
   HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC: "harness sandbox file sync"
+  ORION_WIKI_ARCHIVE_INTERVAL_SEC: "scratch wiki daily archive housekeeping, not a mind loop"
   SQL_WRITER_FALLBACK_WATCH_INTERVAL_SEC: "sql-writer fallback watch, not a mind loop"
   SELF_MONITOR_PROBE_INTERVAL_SEC: "self-monitor probe of other processes, not the metacog tick"
   COCREATION_SIGNALS_GIT_DELTA_POLL_INTERVAL_SEC: "dev-telemetry git poll, not a mind loop"

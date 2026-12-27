@@ -3,6 +3,12 @@
 
     ORION_BUS_URL=redis://<host>:6379/0 python3 scripts/check_body_roam_ready.py
 
+    python3 scripts/check_body_roam_ready.py --sensors
+
+--sensors asks one thing: may the car's runtime and its v2.2 firmware be touched? They send fields that older readers
+refuse, and a refused segment is lost (issue #4947). The column, Orion's read right on it, and the code inside the running
+containers must all be there. It prints one line each, and exit 0 is the only yes.
+
 Exit 0: every part is there. Exit 1: a part is missing, and its line names the step. Exit 2: nothing is known to be
 missing, but a part could not be read. No answer is not ready.
 
@@ -86,6 +92,34 @@ def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
     ]
 
 
+# container -> what reads the car's messages in it. The process in it started from the image this looks into.
+SENSOR_READERS = ("orion-athena-sql-writer", "orion-athena-body-roam", "orion-athena-hub")
+
+
+def sensors(run: Callable[[list[str]], str] = _run) -> list[Line]:
+    sql = ("SELECT json_build_object('column', count(*) > 0, 'orion', coalesce(bool_or("
+           "has_column_privilege('orion_readonly', attrelid, attnum, 'SELECT')), false)) FROM pg_attribute "
+           "WHERE attrelid = to_regclass('public.embodied_roam_segment') AND attname = 'sense_trace' AND NOT attisdropped")
+    try:
+        got = json.loads(run(sql_argv(sql)))
+        lines: list[Line] = [
+            (got["column"], "column embodied_roam_segment.sense_trace" + (
+                "" if got["column"] else ": not there. Apply manual_migration_body_roam_sense_trace_v1.sql")),
+            (got["orion"], "Orion can read sense_trace" + (
+                "" if got["orion"] else ": no. Apply 2026-12-27_grant_orion_readonly_body_roam_sense_trace.sql"))]
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        lines = [(None, f"database not read: {exc}")]
+    ask = ("import orion.schemas.physical_body_roam as m; "
+           "print('stuck_decision_ids' in m.PhysicalBodyRoamStatusV1.model_fields and hasattr(m, 'ROAM_SENSE_COLUMNS'))")
+    for name in SENSOR_READERS:
+        try:
+            new = run(["docker", "exec", name, "python3", "-c", ask]).split()[-1:] == ["True"]
+            lines.append((new, f"{name} runs code that knows the new fields" + ("" if new else ": no, it needs a rebuild")))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            lines.append((None, f"{name} not read: {exc}"))
+    return lines
+
+
 def stop(run: Callable[[list[str]], str] = _run) -> Line:
     """Did the car take the newest STOP from the Hub, and was that lately? Taken means the car said yes. It does not
     prove how fast the wheels stood still, and not that it was moving."""
@@ -153,13 +187,15 @@ def planner(get: Callable[[str], dict] = _get) -> list[Line]:
             (h.get("place_store") == "up", f"orion-body-roam place_store={h.get('place_store')}")]
 
 
-def verdict(lines: list[Line]) -> int:
+def verdict(lines: list[Line], what: str = "mind side") -> int:
     for ok, text in lines:
         print(f"{'ok     ' if ok else 'UNKNOWN' if ok is None else 'MISSING'} {text}")
     code = 1 if any(ok is False for ok, _ in lines) else 2 if any(ok is None for ok, _ in lines) else 0
-    print({0: "READY (mind side)", 1: "NOT READY", 2: "NOT KNOWN"}[code])
+    print({0: f"READY ({what})", 1: "NOT READY", 2: "NOT KNOWN"}[code])
     return code
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--sensors"]:
+        raise SystemExit(verdict(sensors(), "the car may send its sensors"))
     raise SystemExit(verdict([*database(), stop(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

@@ -96,7 +96,7 @@ class RoamService:
             return
         now = self._mono()
         if self.roam is not None and self.roam.roam_id == status.roam_id:
-            self.roam.status, self.roam.received_mono = status, now
+            self.roam.take_status(status, now)
         else:
             logger.info("roam_seen roam_id=%s started_by=%s", status.roam_id, status.started_by)
             self.roam = RoamView(status=status, received_mono=now,

@@ -1061,7 +1061,9 @@ class RoamDriver:
         r.last_tick = now
         changed = False
         nav = self._fresh_nav()
-        if nav is None and r.phase != "escaping":   # an escape may drive blind: it is short, and at most three run in a minute
+        # An escape may drive blind: it is short, and at most three run in a minute. After one without floor in view
+        # this clock runs until the floor is back for FLOOR_BACK_S: a flicker of floor must not restart it.
+        if (nav is None or r.reflex.nose_tried) and r.phase != "escaping":
             if r.blind_since is None:
                 r.blind_since = now
             if now - r.blind_since >= BLIND_END_S:

@@ -81,8 +81,8 @@ None.
 ## Tests run
 
 ```text
-services/orion-body-runtime (real firmware core in a simulator): 442 passed
-services/orion-body-roam: 65 passed, 2 skipped (need a Postgres)
+services/orion-body-runtime (real firmware core in a simulator): 443 passed
+services/orion-body-roam: 67 passed, 2 skipped (need a Postgres)
 orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py: 371 passed
 sql-writer body roam tests on a throwaway Postgres 15: 36 passed
   before the fixture fix: 9 failed (column "sense_trace" does not exist), 27 passed
@@ -109,6 +109,12 @@ No image was built.
 - Finding: a choice made during the trouble was called stuck instead of the one that caused it.
   - Fix: mark the choice in force when the trouble began, also when the car first tried faster speeds for 5 s. A hold Kev asked for is not trouble. A second look at the fixes found the last two.
   - Evidence: `test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one`, `test_a_slow_stall_marks_the_choice_it_began_under`, `test_a_hold_kev_asked_for_is_not_trouble`
+- Finding (third look, at the fixes themselves): after its one blind escape, a flicker of floor every 2 to 3 s kept the car nudging forward until the roam's time was up. In the simulator: 60 nudges in 160 s, and the roam did not end.
+  - Fix: after a blind escape the 5 s blind clock runs until the floor is back for a full second. A car that never gets that second ends `camera_blind`.
+  - Evidence: `test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes` now also asserts the end; `test_floor_that_comes_back_after_a_blind_escape_keeps_the_roam_going`
+- Finding (third look): in an ordinary 1.5 s stall the status shows the still view late, so a choice made in between was blamed.
+  - Fix: an escape from cruising counts the trouble from at least 1.5 s before it.
+  - Evidence: `test_a_stall_the_status_tells_late_blames_the_choice_that_led_there`
 - Finding: the new Pi runtime would lose every segment on an old sql-writer, even with old firmware.
   - Fix: the field is left out when it is empty.
   - Evidence: `test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace`

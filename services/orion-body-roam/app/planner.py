@@ -130,6 +130,8 @@ class RoamView:
         the newest: an escape starts up to 4 s after that, and a new choice can fall in between."""
         if status.escapes > self.status.escapes:
             began = self.trouble_since if self.trouble_since is not None else mono - STUCK_AFTER_S
+            if self.status.phase == "cruising":   # the view was still this long before; a status can tell it later
+                began = min(began, mono - STUCK_AFTER_S)
             led_there = [c for c in self.choices if c[0] <= began]
             if led_there:
                 led_there[-1][2] = True

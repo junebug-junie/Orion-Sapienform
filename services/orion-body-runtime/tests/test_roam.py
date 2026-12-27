@@ -420,10 +420,20 @@ def test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes(rig):
         rig.fake.nav_floor_seen = True
         rig.run(0.25)
         rig.fake.nav_floor_seen = False
-    run = rig.rt.roam.run
-    words = [e[1] for e in run.seg.events] if run is not None else [
-        e[1] for seg in assert_ended(rig, "camera_blind") for e in seg["events"]]
+    # The roam ends: each flicker is one more nudge forward into whatever hides the floor.
+    words = [e[1] for seg in assert_ended(rig, "camera_blind") for e in seg["events"]]
     assert words.count("escape") == 1
+
+
+def test_floor_that_comes_back_after_a_blind_escape_keeps_the_roam_going(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
+    rig.run(1.1)
+    assert rig.rt.roam.run.phase == "escaping"
+    rig.fake.nav_floor_seen, rig.fake.nav_shift = True, 3.0
+    rig.run(10.0)
+    assert rig.rt.roam.run is not None and rig.rt.roam.run.phase == "cruising"
 
 
 def test_a_nose_that_clears_between_escapes_still_ends_stuck_after_three(rig):

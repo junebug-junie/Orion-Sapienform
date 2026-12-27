@@ -720,3 +720,24 @@ def test_a_place_that_was_not_stored_leaves_no_save_time_in_the_row():
     assert "save_place" not in d.timings_ms and d.place_is_new is True
     assert (rig.svc.planner.place_saves_ok, rig.svc.planner.place_saves_failed) == (0, 1)  # /health shows it
     assert len(rig.steers()) == 1  # it still steers
+
+
+@pytest.mark.parametrize("told_after", [0.02, 0.62])
+def test_a_stall_the_status_tells_late_blames_the_choice_that_led_there(told_after):
+    """The car stops on "right", Kev chooses "left" 0.4 s later, and only then does a status show the still view."""
+    async def go():
+        rig = await started(Rig())
+        rig.world.kev_choice = "right"
+        await rig.svc.tick()
+        rig.clock.t += 2.0
+        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=3.0)))
+        rig.clock.t += 0.5
+        rig.world.kev_choice = "left"
+        await rig.svc.tick()
+        rig.clock.t += told_after
+        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=0.1)))
+        rig.clock.t += 1.12 - told_after
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, left=-120, right=-120)))
+        return list(rig.svc.roam.recent_choices)
+
+    assert run(go()) == ["right (got stuck)", "left"]

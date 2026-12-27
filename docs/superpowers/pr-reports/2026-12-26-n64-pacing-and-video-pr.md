@@ -37,8 +37,19 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 ## Outcome moved
 
 - Paced real-worker FPS on operator save states inside `orion-retro-retro` (`--cpus 20`):
-  - `goldeneye-007`: 42.1 fps -> 59.7 fps (`stutters=0`, `overruns=0`)
-  - `majoras-mask`: 43.5 fps -> 59.2 fps (`stutters=0`, `overruns=0`)
+  - `goldeneye-007`: 42.1 fps -> 59.7 fps
+  - `majoras-mask`: 43.5 fps -> 59.2 fps
+- **Stutter and overrun counts cannot be compared across this change.** The old pacer counted any frame past its deadline and wrote `stutter` after three in a row. The new pacer counts a frame only when the loop is more than ~50 ms behind, and clears the count only when it has caught up. Part of "zero stutters" is that new definition. Compare `paced_fps` instead.
+- Live fps before this change, for the after-deploy comparison. Source: the retained evidence journals from 2026-12-01 on, frames divided by seconds between `applied` rows 5 to 8 s apart, pauses excluded:
+
+  | Game | Windows | p10 | p50 | p90 |
+  |---|---|---|---|---|
+  | `goldeneye-007-unlocked` | 1822 | 39.1 | 46.5 | 57.5 |
+  | `goldeneye-007` | 100 | 42.5 | 46.0 | 54.1 |
+  | `majoras-mask` | 1744 | 42.3 | 47.6 | 52.8 |
+
+- The distribution of single-frame times was not recorded before or after. The benchmark kept only the mean, so that comparison is UNMEASURED.
+- Input latency in the worker: new `input_age_ms` on each non-script `applied` evidence row, from receipt by the service to the end of the frame that used the input. On the simulated Majora's Mask cadence (38 + 4 + 4 ms) the worst case is 46.0 ms with the new pacer and 54.7 ms with the old one. The loop reads input right before each frame, so running behind removes sleep and queues nothing. On a real game this is UNVERIFIED until the deploy.
 
 ## Current architecture
 
@@ -46,6 +57,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 
 ## Architecture touched
 
+- `services/orion-retro/app/control.py` (`Arbiter.submit` keeps the receipt time of the oldest waiting input)
 - `orion/retro/probe.py` (`CoreProbe._validate_video`, `CoreProbe._video`)
 - `services/orion-retro/app/media.py` (`MediaProbe._video`, `MediaProbe.restore`, `MediaProbe.refresh_frame_hash`)
 - `services/orion-retro/app/worker.py` (`DEADLINE_SLIP_FRAMES`, frame pacer loop, load/overrun resets, 10 Hz `refresh_frame_hash`)
@@ -69,6 +81,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 - Added: none
 - Removed: none
 - Renamed: none
+- Added to evidence journal rows only: `input_age_ms` on `applied` rows from a controller (not script rows, not the browser reply).
 - Behavior changed: N64 video frames stream at native ~320x237 (`Unfiltered`) instead of decimated 320x240 (`Filtered`); `MediaProbe` updates `frame_hash` on 10 Hz status ticks rather than every 60 Hz `retro_run` callback.
 - Compatibility notes: `orion/retro/frames.py` and Hub's `retro-panel.js` dynamically handle arbitrary `<= 512x512` dimensions; N64 save-state compatibility (`rom_sha256` + `core_sha256`) is unchanged and verified by restoring existing operator `.state` files.
 
@@ -85,7 +98,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 
 ```text
 PYTHONPATH=<wt>:<wt>/services/orion-retro .venv/bin/python -m pytest tests/retro services/orion-retro/tests -q
--> 298 passed in 6.93s
+-> 300 passed in 6.95s (2026-12-27, with the two input-age tests)
 
 PYTHONPATH=<wt>:<wt>/services/orion-hub .venv/bin/python -m pytest services/orion-hub/tests/test_retro_frames.py services/orion-hub/tests/retro -q
 -> 291 passed in 6.00s
@@ -159,6 +172,14 @@ scripts/safe_docker_build.sh orion-retro up -d --build --force-recreate
 - Concern: `mupen64plus-angrylion-vioverlay: Unfiltered` produces sharper native 320x237 pixels without N64's original VI blur/dedithering; some players prefer the softer `Filtered` look on dithered scenes.
 - Mitigation: Isolated to one option in `services/orion-retro/settings.py`; reverting that single option keeps the frame-pacer and Python video speedups intact (~83+ fps core speed).
 
+- Severity: Low
+- Concern: End-to-end controller-to-screen latency is UNVERIFIED. `input_age_ms` leaves out the browser legs, the every-other-frame video publish, and the game's own input lag. After a real stall, up to 3 catch-up frames still run without sleep.
+- Mitigation: After the deploy, read `input_age_ms` from one real GoldenEye sitting.
+
+- Severity: Medium (exists before this PR)
+- Concern: The evidence folder holds 1.83 GB of its 2.15 GB hard limit (85%, 2026-12-27). At the limit the service ends the session, and nothing evicts old journals. It grew about 0.32 GB in December so far. `input_age_ms` adds about 20 bytes to each controller row.
+- Mitigation: None here. Juniper decides whether to archive old journals or raise the limit.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/5989
@@ -166,3 +187,7 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/5989
 ## Orion's review 1/3
 
 Orion approved PR #5989 with checks ([review 1/3 comment](https://github.com/junebug-junie/Orion-Sapienform/pull/5989#issuecomment-8107087810)); we measured `Filtered` vs `Unfiltered` on `orion/retro/frames.py`'s 32x28 `luma_grid`, fixed `MediaProbe._video` to clear `frame_hash = None` on each new frame so `step()` never returns a stale digest, and replied on thread `7e46863c3fea`.
+
+## Orion's review 2/3
+
+Orion approved again and asked about latency, comparable counts and the status-hash test. This added `input_age_ms`, the note on stutter counts and the live fps baseline above. The status-hash test already asserted the sent row's `frame_hash`; swapping send and refresh makes it fail.

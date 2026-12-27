@@ -253,9 +253,15 @@ def run(commands, urgent, replies, stop, settings, game, session, generation, me
                 if not authority.leases and (neutral or time.monotonic() >= acquire_deadline):
                     state = 'paused'; paused_by = 'no_controller'
                     record('transition', state=state, reason='no_controller')
+                rendered = time.monotonic()
                 for event in applied:
                     scripted.annotate(event)
-                    record('applied', **event)
+                    # Worker-side input latency, journal only: receipt by this service to the
+                    # end of the frame that used it. The browser legs and the game's own lag
+                    # are not in it. Script rows skip it: no controller, and most of the bytes.
+                    age = {} if 'policy_id' in event else dict(input_age_ms=round(
+                        (rendered-authority.leases[event['port']]['received'])*1000, 1))
+                    record('applied', **event, **age)
                     if 'policy_id' in event:
                         send(dict(kind='applied', **event, frame=frame))
                     request = pending.pop(event['port'], None)

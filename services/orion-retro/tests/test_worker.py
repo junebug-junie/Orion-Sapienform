@@ -394,6 +394,59 @@ def test_degraded_uneven_n64_cadence_still_stutters_and_overruns(monkeypatch, tm
     assert any(r['kind'] == 'transition' and r.get('reason') == 'deadline_overrun' for r in log)
 
 
+def test_slip_window_does_not_queue_input_behind_late_frames(monkeypatch, tmp_path):
+    # Orion's review question: does up to 50 ms of slip add controller latency? The loop
+    # reads input right before each frame, so running behind skips the sleep and adds no
+    # queue. Majora's cadence (38 + 4 + 4 ms) by hand: the worst press lands at the start
+    # of the last cheap frame and waits 4 (rest of it) + 4 (sleep) + 38 (its own frame) =
+    # 46 ms. The old pacer slept 12.7 ms there, so its worst case was 54.7 ms.
+    commands = queue.Queue(); held = {}; seq = [0]
+    clock = SimpleNamespace(now=0.0, loops=0)
+    class Stop:
+        def is_set(self): return clock.loops >= 120
+    def press():
+        if not held: return
+        seq[0] += 1
+        commands.put_nowait(dict(op='input', id=f'i{seq[0]}', connection='one', received_at=clock.now,
+                                 data=dict(port=0, lease=held['lease'], epoch=held['epoch'], seq=seq[0], mask=0)))
+    def sleep(seconds):
+        clock.now += max(seconds, 0.0); clock.loops += 1
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    class Core:
+        identity = {'test_only': True}; av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+        video_frames = 0; audio_samples = 0; frame_hash = 'fixture'; buttons = (0, 0)
+        def __init__(self, *args): pass
+        def step(self, *masks):
+            press()  # just after this frame read its input: the longest possible wait
+            self.video_frames += 1
+            clock.now += 0.038 if self.video_frames % 3 == 1 else 0.004
+        def close(self): pass
+    monkeypatch.setattr(worker, 'CoreProbe', Core)
+    replies = []
+    class Replies:
+        def put_nowait(self, row):
+            replies.append(row)
+            if row.get('id') == 'g1': held.update(row['result'])
+    commands.put_nowait(dict(op='control', id='g1', connection='one', data=dict(port=0, action='acquire'), received_at=0.0))
+    worker.run(commands, queue.Queue(), Replies(), Stop(), Settings(artifacts=tmp_path),
+               {'path': tmp_path/'unused.nes', 'ports': [0], 'game_id': 'test'}, 'session', 'generation')
+    ages = [r['input_age_ms'] for r in evidence_rows(tmp_path) if r['kind'] == 'applied']
+    assert len(ages) > 100
+    assert max(ages) == 46.0
+    # Journal only: the reply the browser sees keeps its shape.
+    assert not any('input_age_ms' in (r.get('result') or {}) for r in replies)
+
+
+def test_input_age_counts_from_the_oldest_waiting_input():
+    from app.control import Arbiter
+    authority = Arbiter([0]); grant = authority.control('one', 0, 'acquire', 0.0); authority.frame(0.0)
+    def submit(seq, now): authority.submit('one', dict(grant, seq=seq, mask=0), now)
+    submit(1, 1.0); submit(2, 1.01)  # both wait for the same frame
+    assert authority.leases[0]['received'] == 1.0
+    authority.frame(1.02); submit(3, 1.03)
+    assert authority.leases[0]['received'] == 1.03
+
+
 def test_streaming_worker_calls_refresh_frame_hash_on_status_ticks(monkeypatch, tmp_path):
     # Review regression: worker.run(..., media=...) must invoke refresh_frame_hash() when
     # emitting 10 Hz status rows so live status.json never stays stuck at frame_hash=None.

@@ -196,7 +196,8 @@ request fields cannot select identities. No Hub authentication is claimed.
 - GET `/games/{game_id}/saves`: saves newest first, with frame, played frames,
   UTC time and `compatible` (ROM and core SHA-256 both match).
 - POST `/sessions` with optional `save_id`: start a fresh session from a save.
-- GET `/sessions/{id}/evidence`: last 256 applied inputs and local artifact ID;
+- GET `/sessions/{id}/evidence`: last 256 applied inputs and local artifact ID (the journal's
+  controller rows also carry `input_age_ms`: receipt by this service to the end of the frame that used it);
   full journal remains operator-local. Tokens are never journaled.
 
 Only NES button bits are accepted, including A=256, B=1, Start=8, Right=128.

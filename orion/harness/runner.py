@@ -635,6 +635,7 @@ class HarnessRunner:
             wonder_binding=wonder_binding,
             working_notes_block=None if wonder_binding is not None else working_notes_block,
             prime_block=None if wonder_binding is not None else getattr(request, "prime_block", None),
+            first_reply=None if wonder_binding is not None else getattr(request, "first_reply", None),
         )
 
         lived_block: dict[str, Any] | None = None

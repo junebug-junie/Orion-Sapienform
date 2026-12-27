@@ -206,6 +206,10 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
     written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
     daydream picture before that, so there is nothing to back-fill.
+
+    ``turn_depth``: which path answered, on a turn that came near the short path (orion/hub/turn_depth.py). A deeper
+    reply behind a short one has no words of hers, so it is Orion's and opens no conversation. It names the first row,
+    in the payload and in ``related_refs``, and says whether it revises it. No ``revises_parent``: not known.
     """
     session = row.get("session_id") or None
     speaker = _speaker(row)
@@ -216,11 +220,21 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     shown = _shown_to_juniper(row)
     if shown:
         payload["shown_to_juniper"] = shown
+    related = [str(session)] if session else []
+    depth, parent = row.get("turn_depth"), row.get("parent_correlation_id")
+    if depth:
+        payload["turn_depth"] = str(depth)
+    if depth == "thin_then_deep" and parent and speaker == "orion":
+        payload["parent_correlation_id"] = str(parent)
+        revises = str(row.get("revises_parent")).lower()
+        if revises in ("true", "false"):
+            payload["revises_parent"] = revises == "true"
+        related.append(f"chat_turn:{parent}")
     return _event(
         kind="chat_turn", table="chat_history_log", ref=row.get("id"), at=row.get("created_at"),
         tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
         subject_ref=session if speaker == "juniper" else None,
-        related_refs=[str(session)] if session else [],
+        related_refs=related,
         privacy_class="juniper_chat", payload=payload,
     )
 

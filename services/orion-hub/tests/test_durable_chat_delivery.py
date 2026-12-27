@@ -33,14 +33,32 @@ from test_turn_lanes import _msg, _Page, _quiet, _until, hub  # noqa: F401 -- hu
 _SCRIPTS = {name: module for name, module in sys.modules.items() if name.split(".")[0] == "scripts"}
 
 
+def _forget_the_rest() -> None:
+    """Drop every ``scripts.*`` module outside this set, also from its package: a patch by dotted name looks there."""
+    for name in [n for n in sys.modules if n.split(".")[0] == "scripts" and n not in _SCRIPTS]:
+        del sys.modules[name]
+    for package in [m for m in _SCRIPTS.values() if hasattr(m, "__path__")]:
+        for attr, value in list(vars(package).items()):
+            if getattr(value, "__name__", None) == f"{package.__name__}.{attr}" and value.__name__ not in _SCRIPTS:
+                delattr(package, attr)
+
+
 @pytest.fixture(autouse=True)
-def _one_set_of_modules(monkeypatch):
+def _one_set_of_modules():
     """Some test files drop ``scripts.*`` from sys.modules when they are collected. An import inside Hub would then load a
     second copy, and a message in one copy's registry is not in the other's."""
-    for name in [n for n in sys.modules if n.split(".")[0] == "scripts" and n not in _SCRIPTS]:
-        monkeypatch.delitem(sys.modules, name)
-    for name, module in _SCRIPTS.items():
-        monkeypatch.setitem(sys.modules, name, module)
+    before = {n: m for n, m in sys.modules.items() if n.split(".")[0] == "scripts"}
+    _forget_the_rest()
+    sys.modules.update(_SCRIPTS)
+    yield
+    _forget_the_rest()
+    for name in _SCRIPTS:
+        sys.modules.pop(name, None)
+    sys.modules.update(before)
+    for name, module in before.items():
+        parent, _, attr = name.rpartition(".")
+        if parent in before:
+            setattr(before[parent], attr, module)
 
 
 ACCEPTED = {"accepted": True, "live_may_answer": False, "attempts": 1, "error": None}

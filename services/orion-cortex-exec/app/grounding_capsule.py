@@ -7,6 +7,7 @@ from typing import Any, Dict
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
 from orion.schemas.context_provenance import CONTEXT_PROVENANCE_REGISTRY
+from orion.llm.routes import is_thin_turn_route
 from orion.memory.pages.anchor import CTX_KEY_ANCHOR as CORE_PAGE_ANCHOR_CTX_KEY, anchor_page_from_payload
 from orion.memory.pages.juniper import CTX_KEY_JUNIPER as CORE_PAGE_JUNIPER_CTX_KEY, core_page_from_payload
 from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
@@ -446,7 +447,8 @@ async def assemble_stance_grounding(
     lived_task = asyncio.create_task(
         run_lived_relevance(
             ctx,
-            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)),
+            # Only the unified turn's motor reads the pick, and a thin stance is waited on for seconds.
+            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)) and not is_thin_turn_route(ctx.get("llm_route")),
             embed_url=str(getattr(cfg, "lived_relevance_embed_url", "") or ""),
             redis=redis,
         )

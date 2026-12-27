@@ -572,7 +572,7 @@ def test_a_roam_ask_with_no_verb_in_the_build_is_refused_and_not_sent(monkeypatc
 
     has_it = any((Path(r) / "verbs" / f"{roam_mod.ROAM_VERB}.yaml").is_file() for r in roots)
     assert roam_mod._verb_in_this_build() is has_it
-    turn = SimpleNamespace(browser_turn_outside_docker=True, origin=None)
+    turn = SimpleNamespace(browser_turn_outside_docker=True, deeper_turn=False, at_the_car=False, origin=None)
     monkeypatch.setattr(roam_mod, "_verb_in_this_build", lambda: False)
     monkeypatch.setattr(roam_mod, "is_docker_network_caller", lambda host: True)
     monkeypatch.setattr(roam_mod.live_turns, "lookup", lambda turn_id: turn)
@@ -862,7 +862,7 @@ def test_the_button_sits_next_to_rest_mode_and_the_page_loads_the_panel():
         assert wanted == "embodimentPanelStyle" or html.count(f'id="{wanted}"') == 1, wanted
     app_js = (HUB / "static" / "js" / "app.js").read_text(encoding="utf-8")
     assert "new CustomEvent('orion-hub-chat-message'" in app_js and "CHAT_EVENT = 'orion-hub-chat-message'" in panel_js
-    assert "startTalking: () => startRecording()" in app_js and "stopTalking: () => stopRecording()" in app_js
+    assert "startTalking: (surface) => startRecording(surface)" in app_js and "stopTalking: () => stopRecording()" in app_js
     assert "new WebSocket" not in panel_js, "the panel uses the Hub chat's socket, never its own"
 
 

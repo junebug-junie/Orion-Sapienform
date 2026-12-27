@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from datetime import datetime
 
 import pytest
@@ -1349,10 +1350,10 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
 
     def fake_record(seconds):
         seen["seconds"] = seconds
-        return "UklGRg==", {"capture_device": "card1 (C920)"}
+        return "UklGRg==", {"capture_device": "card1 (C920)"}, 12.5
 
-    async def fake_send(url, lease_id, clip, meta, *, on_sent):
-        seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta)
+    async def fake_send(url, lease_id, clip, meta, *, ended_at, on_sent, lease_live):
+        seen.update(url=url, lease_id=lease_id, clip=clip, meta=meta, ended_at=ended_at)
         on_sent()
 
     monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
@@ -1366,8 +1367,59 @@ def test_talk_records_sends_and_answers_from_its_own_thread(rig, monkeypatch):
     assert len(rep) == 1 and rep[0]["ok"] is True and rep[0]["op"] == "talk"
     assert rep[0]["detail"]["sent"] is True and rep[0]["detail"]["capture_device"] == "card1 (C920)"
     assert seen == {"seconds": 4.0, "url": "ws://hub.test/ws", "lease_id": lease_id, "clip": "UklGRg==",
-                    "meta": {"capture_device": "card1 (C920)"}}
+                    "meta": {"capture_device": "card1 (C920)"}, "ended_at": 12.5}
     assert rig.motor_lines() == [], "talk never moves the car"
+
+
+def test_talk_can_be_pressed_again_while_the_first_answer_is_on_its_way(rig, monkeypatch):
+    import threading
+
+    from app import talk_once
+
+    mic, answer, live, calls = threading.Event(), threading.Event(), [], []
+
+    def talk(seconds, lease_id, *, on_result, lease_live):
+        calls.append(lease_id)
+        mic.wait(5)
+        on_result({"sent": True, "reason": None})
+        answer.wait(5)
+        live.append(lease_live())
+        return {"sent": True, "listen_ended": "answer_played"}
+
+    monkeypatch.setenv("ORION_BODY_TALK_ENABLED", "true")
+    monkeypatch.setenv("ORION_BODY_HUB_WS_URL", "ws://hub.test/ws")
+    monkeypatch.setattr(talk_once, "talk", talk)
+    lease_id = rig.open_window()
+    assert rig.operator("talk", talk_seconds=3, request_id="one") is None
+    assert rig.operator("talk", talk_seconds=3, request_id="too-soon")["reason"] == "talk_busy", "the mic is still hers"
+    mic.set()
+    until = time.time() + 5
+    while not [r for r in rig.replies() if r["request_id"] == "one"] and time.time() < until:
+        time.sleep(0.01)
+    first = rig.rt.roam._talk
+    assert first.is_alive(), "still listening for its answer"
+    assert rig.operator("talk", talk_seconds=3, request_id="two") is None
+    second = rig.rt.roam._talk
+    assert second is not first and first.is_alive()
+    until = time.time() + 5
+    while not [r for r in rig.replies() if r["request_id"] == "two"] and time.time() < until:
+        time.sleep(0.01)
+    assert calls == [lease_id, lease_id]
+    mic.clear()
+    assert rig.operator("talk", talk_seconds=3, request_id="three") is None
+    answer.set()
+    first.join(5)
+    answer.clear()
+    assert rig.operator("talk", talk_seconds=3, request_id="four")["reason"] == "talk_busy", "the first answer ended, not her clip"
+    mic.set()
+    third = rig.rt.roam._talk
+    live.clear()
+    assert rig.operator("close_window")["ok"] is True
+    assert rig.open_window() != lease_id
+    answer.set()
+    second.join(5)
+    third.join(5)
+    assert not second.is_alive() and live == [False], "their window closed, so both stop listening; a new one is not theirs"
 
 
 def test_talk_once_says_why_nothing_was_sent():
@@ -1381,14 +1433,14 @@ def test_talk_once_says_why_nothing_was_sent():
 
     res = talk_once.talk(2, "window:j:1", env={}, record=no_mic, send=never)
     assert res["sent"] is False and res["reason"] == "mic_failed" and "AUDIO_MIC" in res["error"]
-    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: (None, None), send=never)
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: (None, None, None), send=never)
     assert res["sent"] is False and res["reason"] == "no_audio_captured"
 
     async def hub_down(*a, **kw):
         raise ConnectionRefusedError("hub not listening")
 
     told = []
-    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("UklGRg==", None), send=hub_down,
+    res = talk_once.talk(2, "window:j:1", env={}, record=lambda s: ("UklGRg==", None, None), send=hub_down,
                          on_result=told.append)
     assert res["sent"] is False and res["reason"] == "hub_unreachable" and len(told) == 1
 
@@ -1407,8 +1459,10 @@ def test_record_clip_opens_the_mic_only_for_the_seconds_asked(monkeypatch):
             return b"RIFF" + b"\0" * 200, b""
 
     proc, slept = Proc(), []
-    clip, _meta = talk_once.record_clip(3.0, spawn=lambda: proc, sleep=slept.append)
+    before = time.monotonic()
+    clip, _meta, ended_at = talk_once.record_clip(3.0, spawn=lambda: proc, sleep=slept.append)
     assert slept == [3.0] and proc.terminated and clip.startswith("UklGR")
+    assert before <= ended_at <= time.monotonic(), "the moment the recording stopped"
 
 
 # ------------------------------------------------------------------ the Pi CLI and its socket ops

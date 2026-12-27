@@ -170,5 +170,6 @@ async def test_worker_subscribes_both_channels_and_reconnects_when_step_channel_
     monkeypatch.setattr(bus_listener, "OrionBusAsync", _FakeBus)
     monkeypatch.setattr(bus_listener, "_PUBSUB_IDLE_POLLS_BEFORE_HEALTH", 1)
     await asyncio.wait_for(bus_listener.run_bus_worker(stop), timeout=5)
-    assert subscribed == [(bus_listener.settings.channel_thought_request, REVERIE_VISUAL_STEP_CHANNEL)]
+    assert subscribed == [
+        (bus_listener.settings.channel_thought_request, REVERIE_VISUAL_STEP_CHANNEL, bus_listener.THIN_TURN_KEPT_CHANNEL)]
     assert stop.is_set()

@@ -79,6 +79,7 @@ class ShadowTurn:
     is_command: bool
     legacy_close_reason: Optional[str]
     initiated_by: str = "juniper"
+    parent_correlation_id: Optional[str] = None
 
     @classmethod
     def from_turn(
@@ -103,6 +104,7 @@ class ShadowTurn:
             is_command=is_workflow_command_turn(turn.response),
             legacy_close_reason=legacy_close_reason,
             initiated_by=turn.initiated_by,
+            parent_correlation_id=turn.parent_correlation_id,
         )
 
     @classmethod
@@ -118,6 +120,7 @@ class ShadowTurn:
             is_command=bool(entry.get("is_command")),
             legacy_close_reason=entry.get("legacy_close_reason"),
             initiated_by=entry.get("initiated_by") or "juniper",
+            parent_correlation_id=entry.get("parent_correlation_id"),
         )
 
     def entry(self, *, v2_boundary: bool, v2_reason: str) -> dict[str, Any]:
@@ -131,6 +134,8 @@ class ShadowTurn:
             "is_command": self.is_command,
             "legacy_close_reason": self.legacy_close_reason,
             "initiated_by": self.initiated_by,
+            # Orion's deeper reply names the turn it goes on from.
+            **({"parent_correlation_id": self.parent_correlation_id} if self.parent_correlation_id else {}),
             "v2_boundary": v2_boundary,
             "v2_reason": v2_reason,
         }

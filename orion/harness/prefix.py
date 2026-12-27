@@ -434,6 +434,7 @@ def compile_harness_prefix(
     working_notes_block: str | None = None,
     now: datetime | None = None,
     prime_block: str | None = None,
+    first_reply: str | None = None,
 ) -> str:
     """Orion capability: motor-context assembly for the unified turn.
 
@@ -546,6 +547,14 @@ def compile_harness_prefix(
         tz, tz_label = _juniper_tz()
         parts.append(f"Current time: {_format_local_time(now_utc, tz)} ({tz_label})")
         parts.append(f"User message: {user_message.strip()}")
+        if first_reply:
+            # The deeper reply behind a short one (orion/hub/thin_turn.py).
+            parts.append(
+                "You already gave this short reply to this message, in your own voice, a moment ago:\n"
+                f"<first_reply>\n{first_reply.strip()}\n</first_reply>\n"
+                "This turn is the deeper reply to the same message. Do not say the short reply again. "
+                "If what you find now changes what you said there, say so plainly."
+            )
         parts.append(HARNESS_STANCE_GUIDANCE_HEADER)
     parts.extend(stance_lines)
 

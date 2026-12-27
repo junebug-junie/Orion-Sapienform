@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List
 
 from orion.cognition.recall_query import RECALL_QUERY_MODE_KEY
+from orion.cognition.thin_turn_hold import held_for_thin_turn
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import ServiceRef
 
@@ -92,6 +93,7 @@ def _structured_output_expected(verb_name: str | None) -> bool:
         "curiosity_compactor_digest_v1",
         "memory_graph_suggest",
         "stance_react",
+        "thin_reply",
         "harness_finalize_reflect",
         "substrate.inspect",
         "substrate.summarize",
@@ -1644,7 +1646,10 @@ class PlanRunner:
         model_used = _last_model_used(step_results)
         if model_used:
             metadata["model"] = model_used
-        await mark_orion_turn(str(ctx.get("session_id") or "global"))
+        # "Orion spoke last, then" is read by the next stance. A thin turn's counts once Hub has answered with it.
+        turn_session = str(ctx.get("session_id") or "global")
+        if not held_for_thin_turn(ctx, "orion_turn", lambda _kept, _bus: mark_orion_turn(turn_session)):
+            await mark_orion_turn(turn_session)
 
         record_assembled_grammar(
             ctx,

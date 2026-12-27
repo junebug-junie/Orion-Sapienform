@@ -315,8 +315,10 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_
 #: (orion/harness/finalize.py build_finalize_reflect_context).
 # `metacog_perception` (2026-12-25): vision-council scene interpretation reaches
 # cortex-exec as this override. Dropped, the hop would fall through to `quick`.
+# `quick_turn` (2026-12-27): the thin turn (orion/hub/thin_turn.py) names it for its stance and its reply. Dropped here,
+# that stance would run on `chat`, the slow lane the thin turn exists to leave.
 CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset(
-    {"quick_embodied", "judge", "understanding_judge", "metacog_perception"}
+    {"quick_embodied", "judge", "understanding_judge", "metacog_perception", "quick_turn"}
 )
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
@@ -482,3 +484,14 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     if resolved_fcc_model_label == DEEP_THINKER_FCC_MODEL_LABEL:
         return DEEP_THINKER_ROUTE
     return None
+
+
+# The thin turn (orion/hub/thin_turn.py) names this route for its stance and its reply. It is no setting: by this name
+# orion-thought and orion-cortex-exec know such a request, skip the slow context, and keep back what they would store as
+# Orion's until Hub has answered with it (orion/cognition/thin_turn_hold.py).
+THIN_STANCE_ROUTE = "quick_turn"
+
+
+def is_thin_turn_route(route: object) -> bool:
+    """The caller asked for the thin turn's route: a stance with a few seconds to answer in."""
+    return isinstance(route, str) and route.strip().lower() == THIN_STANCE_ROUTE

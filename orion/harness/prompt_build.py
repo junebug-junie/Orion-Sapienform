@@ -35,6 +35,7 @@ def build_harness_prompt(
     wonder_binding: dict[str, Any] | None = None,
     working_notes_block: str | None = None,
     prime_block: str | None = None,
+    first_reply: str | None = None,
 ) -> str:
     prefix = compile_harness_prefix(
         thought,
@@ -51,6 +52,7 @@ def build_harness_prompt(
         wonder_binding=wonder_binding,
         working_notes_block=working_notes_block,
         prime_block=prime_block,
+        first_reply=first_reply,
     )
     if wonder_binding is not None:
         return prefix

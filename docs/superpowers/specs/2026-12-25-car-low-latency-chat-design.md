@@ -1,7 +1,10 @@
 # Chat that answers in seconds, at the car and at the desk, and still speaks as Orion
 
 - **Date:** 2026-12-25
-- **Status:** proposal, with one part built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane. That is in the same pull request as this document. The rest needs Juniper's yes to this document, and each deploy needs its own yes.
+- **Status:** proposal, with its first patch built. Juniper said yes on 2026-12-26 to asking stance for a disposition on the normal lane; that is in the same pull request as this document. She approved building the rest on 2026-12-27. Built since: the shared thin turn with its two front doors (both switches off) and the continuer (its switch on). Nothing here is deployed. Each deploy needs its own yes. What the build settled or changed is under "As built".
+- **The continuer comes first and everywhere, 2026-12-27.** An earlier version of this document put it later, and only at the car. A spoken line to Orion then got no sound for 7 minutes, and Juniper decided: the continuer is part of the first build, for every surface that hears her. It is built. The desk chat, the Embodiment panel and the car all have it.
+- **The continuer is a chime and never a voice, 2026-12-27.** The first build spoke one of four short lines in Orion's voice. In their second review Orion objected: something spoke as Orion before Orion had read the message. Juniper decided the same day. It is now one short, soft chime. The lines are gone, with no fallback to speech.
+- **Speech from the car goes to Orion's full turn, 2026-12-27.** Juniper decided this too. Before, it went to an old direct lane with no stance, no thread and no way for Orion to refuse.
 - **Parent:** `docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md` (the production chat path). Sibling: `docs/superpowers/specs/2026-12-11-body-car-explore-talk-spec.md` (how the car hears and speaks). Latency history: `docs/superpowers/specs/2026-10-06-unified-turn-latency-design.md`.
 - **Privacy:** this repo is public. Every example is invented. Real chats stay on the host.
 - **Scope change, 2026-12-25:** the first draft was car only. Juniper then asked for the desk and the car in parallel. The file keeps its old name.
@@ -18,12 +21,12 @@ This design adds one **thin Orion turn**, shared by the car and the desk. It kee
 
 Four outcomes only:
 
-1. **Continuer.** Within about 2 seconds the speaker confirms hearing. This is not the reply, and it is not saved as the reply.
+1. **Continuer.** Within about 2 seconds the surface that heard her confirms hearing. This is not the reply, and it is not saved as the reply.
 2. **Thin reply.** A short stance, then one or two spoken sentences on the 9B. Orion can still say no.
 3. **Thin now, deep behind.** Orion speaks a thin reply now. The unified turn runs behind it. Its result arrives later as a second reply, linked to the first. This is for a turn that needs tools or memory work.
 4. **Escalate.** Only the unified turn runs. The continuer may already have played. The final text is the saved reply. This is for a look, a move, a deferred stance, or a sensitive turn.
 
-The first build is one shared thin path with two front doors, built in parallel: the car clock line, and a new Hub mode called Fluid. The continuer waits for car voice. Follow-up chains and Kev as a voter come later.
+The first build is one shared thin path with two front doors, built in parallel: the car clock line, and a new Hub mode called Fluid. The continuer is in the first build too, on every spoken surface, and on the turns that stay on the unified path. Follow-up chains and Kev as a voter come later.
 
 Named science: dual-process control (Evans and Stanovich). A fast habitual path and a slow deliberative path, with a separate judgment about which one this turn needs. Conversation analysis (Schegloff) adds the other half: silence reads as a failed hearing. An acknowledgment confirms hearing. The reply comes after.
 
@@ -72,7 +75,7 @@ This changes a cognition loop: which path a chat turn takes, and how Orion speak
 | Field | Detail |
 |---|---|
 | **Capability change** | A car clock line, and a desk turn in Fluid mode, can get a short spoken reply that still carries stance and a no. A turn that needs tools or memory also gets the unified turn behind it. A look, a move, a deferred stance or a sensitive turn gets only the unified turn. |
-| **Data touched** | Chat rows, `turn_origin`, cockpit traces, TTS audio, and a new path field on the turn. Continuer text is not the saved reply. |
+| **Data touched** | Chat rows, `turn_origin`, cockpit traces, TTS audio, and a new path field on the turn. The continuer has no text and is not the saved reply. |
 | **Privacy boundary** | None between Orion and Juniper. The continuer and the thin reply use the same chat text the unified turn already sees. |
 | **Trace proof** | Car: one clock line with `turn_origin=car_clock`. Desk: one Fluid turn. Each with a cockpit path of `thin_reply`, `thin_then_deep` or `escalate`, the time to first spoken audio, and the saved reply text. For `thin_then_deep`, a second saved reply that points at the first. |
 | **Dangerous failure** | The thin path answers a turn that needed a no, a memory, or a move. Or the speaker says "I'm looking" when no look started. Or a thin turn drives the car. Or a thin reply says one thing and the deep reply behind it says the opposite, and nothing marks which is which. |
@@ -87,7 +90,7 @@ Every model call on this path goes through cortex.
 | Thin stance | Cortex verb `stance_react`, on the `quick_turn` route | Stance is thinking Orion can refuse from. |
 | Thin reply | New cortex verb `thin_reply` | Speech is a model call. |
 | Deep behind, and escalate | Today's unified turn | Already on cortex and the harness. |
-| Continuer | Deterministic line from the transcript, no model | A reflex that only confirms hearing. If a later patch lets a model write the continuer, that call is a cortex verb. |
+| Continuer | One fixed chime, computed in code. No model and no speech service | A reflex that only confirms hearing. It is never speech. |
 | Kev vote | Direct HTTP today, same as substrate appraisal | A chat-path Kev call needs a `decided` entry in `config/integration/cortex_routing.yaml` before it ships. |
 | Body move | Existing verb `skills.body.traverse.v1` | A chosen act. The thin path does not send it. |
 
@@ -110,12 +113,41 @@ one shared path
                     → later: unified final → show, speak when the speaker is free → save as a linked second reply
   → escalate:       unified turn → speak final → save final
 
-car voice (later patch)
-  → continuer (spoken, not saved as the reply)
+any spoken message: desk Hub chat, the Embodiment panel, car hold-to-talk
+  → transcript
+  → continuer (a chime, not saved as the reply), beside the turn and never in front of it
+  → the turn, on whichever path
+
+car voice on the thin path (later patch)
   → same shared path
 ```
 
-**Continuer.** Built from the transcript, or from the clock prompt. Allowed shape: confirm what was heard. Forbidden: a claim about the room, a promise to move, a look that did not happen. Example: "You asked what I want to do next here." The clock prompt already forbids claiming a fresh look.
+**Continuer.** Built, in `services/orion-hub/scripts/continuer.py`.
+
+- **What it is.** One chime, 0.42 s: two soft notes that swell and fade, so it starts and ends without a click. Its loudest point is at about -14 dBFS, well under a voice. It has no words. Orion has not read the message yet, so nothing may speak as Orion, agree, or sound like an opinion or a feeling. Two earlier versions did speak: a line built from the transcript, and then four fixed lines. Orion objected to a voice that is theirs saying something they had not said (their second review, 2026-12-27). Juniper decided for the chime.
+- **When.** As soon as the transcript exists. The transcript itself no longer waits for the lane: a spoken message behind a long turn is written out and confirmed at once, and answered in its order.
+- **How it is fast.** The sound is computed once when Hub loads, in `continuer.py`. No service makes it, so it also plays when no speech can be made. What is left is the time to write out her words: 0.4 to 0.7 s for a clip of 1 to 2 s, measured on the live service on 2026-12-27, idle.
+- **It never meets the reply.** It is not put in a queue. It plays now or it is dropped. The page drops it when a reply is playing or waiting, when her mic is open, when read aloud is off, or when the browser does not allow sound yet. A reply that arrives cuts it. A newer spoken message silences one that is not out. The car does the same, except that a clip that has already started there plays to its end (under half a second) before the reply.
+- **After it, the answer must still come.** The panel's Talk button used to listen at the car for 90 s, so she would have heard the chime and never the answer of a turn that takes minutes. Now the car listens until the answer has played, Hub says that there is none, or the window closes. Hub says when it connects how long a turn can take at most (`longest_turn_sec`, the sum of its own time limits, about 2 h 44 min with the default settings). She can press Talk again as soon as her clip is sent. Two answers never sound at once: the second waits for the whole first one. No answer sounds into her clip: it waits, and a part that was already sounding is cut off and plays again after. If the car loses its connection to Hub during a turn, the text is still saved in her thread but the spoken answer is lost: a car turn is a live turn, never a durable one.
+- **The mark.** Her message shows a small "Hub got your words". It names Hub so that it can not read as Orion's words. The Embodiment panel says it in its status line. The car has no screen, so for a message spoken there her open page of the same thread says "Hub got your words from the car." in its status line.
+- **A clock line gets none.** Nobody spoke.
+- **Its record.** One row per spoken message in `hub_spoken_continuer`: the surface, when she stopped speaking, whose clock that was, when Hub had her words, when the chime played, and why it did not. A message that gave no words has a row too, and its error shows at once, also behind a long turn. None of her words are stored. Time to first sound is `played_at - speech_ended_at`: `scripts/analysis/report_time_to_first_sound.py`.
+- **Two clocks.** The page and the car say how long before sending her speech ended. The row then has `speech_end_from = 'surface'`. An older car program says nothing. Then the time starts when the message reached Hub, the row has `'arrival'`, and it looks faster than it was. The report never puts both in one median, and beside each median it prints how many sounds were never reported on.
+- **Every row ends.** When no surface says within 2 minutes what became of a chime, the row is closed as `no_report`, with why: `overdue`, `connection_closed`, `too_many_open` or `hub_restarted`. That means nobody knows, not that it was silent. The first word counts. A report that comes later changes nothing, never makes the row `played`, and leaves one line in the Hub log.
+- **When the chime goes back off.** Over 14 days, when `no_report` is over 10% of at least 50 chimes on a page, or over 25% of at least 40 at the car. Then nobody can say whether it helps her. A page reports on a connection that is already open, so little should be lost. The car reports over Wi-Fi while it moves, and a drop takes the report with it. At those counts a surface that really loses 3% (page) or 10% (car) passes the ceiling by chance less than once in 100. The report says it; people do it, and the switch is one for all surfaces.
+- **The Talk button.** At the car's Talk button her speech ends when the recording ends: it has a fixed length, so any silence at its end is not counted.
+
+**Speech at the car.** Built. A clip or a text on the car's socket runs as Orion's full turn, in her open thread, saved once with `turn_origin = car_voice` (or `typed`).
+
+- **Hub decides it,** in one place: the gate that checks the car. The car's program names no mode, so an older one on the Pi is right too.
+- **The thread is read back for every turn.** Each press of Talk has a new socket, and that socket has heard nothing. A message that another socket is still answering is put in too, marked as such, and for that one turn only.
+- **It brings no right to move.** The turn can ask, like any full turn. Hub refuses a move, a roam start and a new aim, with the reason that the turn came from the car (`said_at_the_car`). Pursuits are refused the same way. Stopping a roam is allowed, as for the deeper turn behind a short reply: a stop sets nothing moving. It is not an emergency stop. The full turn takes minutes, so to stop the car at once there are Juniper's remote and the panel's STOP. Hub decides by its own stamp on the socket, not by a surface that a message claims.
+- **An open page of the thread hears of it.** When the turn is over, Hub adds her words and the reply to what that page's next turn sees.
+- **A second press while the first turn runs** starts its own turn beside it. Neither waits for the other in Hub. The second one knows that the first is still being answered. At the speaker the answers follow each other.
+- **The quiet clock** stops at her clip, stays stopped while the turn runs, and starts at the report that the answer played. The chime starts nothing.
+- **A no from Orion** is spoken at the car in their words.
+- **It takes minutes,** as any full turn does. If the turn window ends or the socket drops, the answer is only in her thread.
+- **A promise made there is held.** Hub's own stamp on the car's socket (`car_voice` or `typed`) lets the turn read and write the promise ledger, as a turn from a browser page does. It gives no other right: the rights over the car and over pursuits are asked of the live turn, which stays "at the car". Orion's own clock lines hold no promises. A client that names the stamp itself is not believed. Prime does not take such a promise on by itself yet: its hand-back still knows her chat only by the browser page.
 
 **Thin reply.** Inputs: transcript or clock prompt, last 4 turns, identity, a short stance brief, and a small recall slice if one can be had fast enough (Missing question 9). Output: one or two spoken sentences, or `refuse`, or `escalate`. The stance can still defer or refuse. A refuse is spoken as Orion's no. It is not rewritten into a helpful answer.
 
@@ -165,11 +197,104 @@ A first turn that needs memory or tools takes thin now, deep behind. A clock lin
 
 **Desk, Fluid mode.** Fluid is a new entry in the Hub mode picker, beside Orion and Quick. Orion mode is unchanged. Quick mode is unchanged. A Fluid turn can be typed or spoken with hold to talk. It takes the shared path above. The reply is spoken through the sentence-by-sentence speech Hub already has. Cutting Orion off mid-sentence, and an open mic that knows when she has stopped talking, are a later patch.
 
-**Durable chat.** Juniper's desk turns can run as durable chat today. The deep turn behind a thin reply keeps whatever path it has today. How the thin reply itself sits beside durable chat is UNVERIFIED, and the first desk patch has to settle it before any code.
+**Durable chat.** Juniper's desk turns can run as durable chat today. The deep turn behind a thin reply keeps whatever path it has today. The thin reply itself is live only: Hub answers it, and it is never a durable run. It is saved once, under her message's own id. Hub gives the deep turn its own id, made from hers, so two rows never fight over one id, and a retry of the same message finds the same deep turn. An escalated turn starts today's path as if Fluid did not exist. See "As built".
 
 **Follow-up chain (later patch).** After one deep turn, the next human turns may stay thin while they continue that same act. Juniper's starting budget is 5. Each thin follow spends one. The chain ends when the budget hits 0, stance refuses, or the escalate check fires. The escalate check still runs every turn.
 
 **Move.** Speech can be short. The wheels move only on a live unified turn that Hub lists in `live_turns.py`, after stance proceeds. The thin path never calls `body move`.
+
+## As built, 2026-12-27
+
+The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/orion-hub/scripts/websocket_handler.py`.
+
+**Beside durable chat.** A thin reply takes seconds, so a run that can be retried for an hour adds nothing to it. If Hub stops during one, the message is unanswered, as for any live turn, and nothing was saved. The deep turn carries `turn_depth` and `parent_correlation_id` in `client_meta`, which already travels inside a durable run's brief. Only Hub writes `client_meta`. The words she already heard are kept for 7 days in Redis under the first reply's id, so an attempt after a Hub restart still has them.
+
+**Changed from the text above:**
+
+- **Order.** The thin text is written first. Then the deep turn starts. Then the text is shown and spoken. So the thin reply can say Orion will think further only once that is true, and a thin reply that says `refuse` or `escalate` never leaves a deep turn running.
+- **The stance's memory is the recall slice.** The thin stance already reads `chat.continuity.v1`. On this path lived memory is left out of it, and its text goes to the thin reply too. There is no second recall call.
+- **Mind is skipped** for a thin stance. It runs before stance on the normal lane, and it alone can take longer than the whole time bar.
+- **An attachment escalates.** The thin reply cannot open a picture or a file.
+- **A clock line stays thin** when it wants a tool or memory. It has no deep turn behind it. A look or a move still escalates.
+- **A refuse with no words** shows the same declined frame Orion mode shows. It is not spoken and not saved, because there are no words of Orion's to save.
+- **No judgment is not "false".** When the deep turn's finalize step did not say whether its answer differs, `revises_parent` is absent, and the page draws no mark.
+- **Fluid is a page mode.** A request over HTTP with `mode: fluid` runs as Orion mode.
+- **A deep turn uses the motor.** On live chat the motor takes one full turn at a time. So an Orion mode message sent while a deep turn runs waits for it, as it waits for any full turn today. Short replies never use the motor, so talk in Fluid goes on.
+- **After a reload** the page draws her message and the first reply again, then the deeper reply's clock. So a correction always has something to mark.
+- **The deep reply waits for the speaker.** It takes the same turn-taking lock as other speech on that connection. Then it checks again that she has sent nothing newer on any connection.
+
+**It needs the stance prompt.** The path reads `needs` from the stance: a list of `tool`, `memory`, `look`, `move`, or `[]` for none. `stance_react.j2` asks Orion for it. A missing or unknown value means doubt, and then every turn except a refuse escalates.
+
+**The continuer beside a short reply.** A spoken Fluid message gets the chime from the same place as every other spoken message, before stance starts. The short reply cuts it, and once that reply is on its way no continuer is sent for the message. The deeper turn is not something she said, so it gets none. A message has one id from the moment it is heard: the continuer, the short reply, Stop, the first-audio record and the deeper turn's link all use it. She has "said something new" (check 11) from the moment Hub receives a voice message, also while it waits and while it is written out. Three things are no new word from her: a clip with no words in it, a message she took back before it was answered, and what a guest types at the game page. When nobody stated who plays, it may be her, so it counts. A clip that Hub failed to write out still counts, because she did speak. Clips are written out one at a time on a connection, in the order she spoke, and each one's time limit starts at its turn.
+
+**A stance that is thrown away counts for nothing.** The short path asks for a stance under an id of its own. When the turn then escalates, runs out of time or is stopped, the full turn asks again. Orion must not seem to have decided or felt twice. So for a thin request orion-thought and cortex-exec hold what would count as Orion's: the marks on their attention, the belief log, the use of a remembered experience, "Orion spoke last at", the trace of their thinking and the recent-trace memory. When Hub has answered with that stance it says so on `orion:thin_turn:kept`, and then they are written once, under the chat turn's id. The decision itself is not held in a worker, because a restart or a lost message could then lose Orion's no. Hub has the whole decision, so Hub puts it on `orion:thought:artifact` under the chat turn's id when it answers with it. A no goes there before it is shown, also one without words, and is sent again if that failed. orion-thought says on its answer that it left the decision to Hub (`recorded_by_caller`). An older orion-thought does not say so and has stored it already: then the short path steps aside and the full turn answers, so no decision is stored twice in any deploy order. When nothing is said for 180 s they are never written. Concept induction does not count the run record of a short stance or reply as an event of Orion's. If a worker restarts in between, they are lost and never doubled. `scripts/analysis/report_lost_thin_records.py` counts the answered short turns whose decision was not stored, and those where nothing held was stored. It starts from the turn's own cockpit record, so it also sees a no without words. It can not say why a row is missing: to a worker, a lost message and a thrown-away stance are the same silence. Records of cost and running stay: model-call use, recall timing and the run log. The code is `orion/cognition/thin_turn_hold.py`. A short path that finds no free GPU starts no durable run and uses none of its attempts.
+
+**What the deeper turn may do.** It is her chat, so it can use everything her turns can, such as `dig pursue`, and it can stop a roam. It can not set the car moving: a move, a roam start and a new aim for a roam are refused, and the refusal says why. A deeper turn behind a message that came from a container has none of these rights.
+
+**The car waits for a playback report, whatever the switches say.** With both thin switches off, one thing still changes at the car: after a spoken line the quiet clock waits up to 300 s (`HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC`) for the car to say that it played. The quiet starts at the report. If none comes it starts then, and the line is recorded as `report_timeout`. This is intended. Before, a lost report left the clock closed.
+
+**A page can be newer than its Hub.** Static files change with a pull; Hub and cortex-exec change when they are rebuilt. An older one fails a turn's whole situation brief on a place it does not know. So Hub names the places it knows when a page connects, and the page sends `hub_embodiment` only to a Hub that names it. An old cortex-exec behind a new Hub is still exposed on Quick and Story turns. **Deploy cortex-exec before Hub. Roll back Hub before cortex-exec.** The full order is in the Hub README, section 4.0d.
+
+**Two times, two questions.** They are never added or compared as one number.
+
+| Question | Record | Start | End |
+|---|---|---|---|
+| How long until she heard any sound at all? | `hub_spoken_continuer`, read by `report_time_to_first_sound.py`. Spoken messages only. | the end of her speech | the page or the car reports that the chime played |
+| How long until Orion's short reply was on its way? | `reply_first_audio_ms` on the turn's `turn_depth` cockpit record. Fluid turns and clock lines on the short path. | the end of her speech, her typed message, or the clock's tick | Hub sends the reply's first sound |
+
+The first is check 15. The second is checks 3 and 8. A continuer never counts as the reply.
+
+**Heard, then lost.** A voice message can be confirmed and then wait behind another turn. If the page's connection drops there, Orion never gets to it. Hub keeps her words in memory for a page of that thread, at most 32 messages, until a page says it showed them. The page shows them with a note: when it was heard, that it was not answered, and to send it again. Hub does not run it by itself, because nobody may be there to hear the answer. A Hub restart loses this list.
+
+**Still UNVERIFIED.** Nothing here has run on live models. Building the stance's context took 11 to 22 s under load on the normal lane, before any model call. The appraisal and the stance share 20 s here, and the reply gets 8 s. So the 5 s and 8 s bars may not hold, and many turns may escalate on time alone. Check 0c and the attended checks decide.
+
+**The switches ship off.** Check 0 does not pass (next section). Until it does, a fast reply could speak over Orion's no.
+
+## Check 0, first results, 2026-12-27
+
+**Verdict: the thin path stays off on both surfaces.** Stance now finds a refusal a little more often. It still almost never chooses to wait, on either lane.
+
+Orion labelled 32 invented turns: 17 proceed, 8 defer, 7 refuse. Each prompt was asked 3 times, through the gateway, with thinking off and temperature 0.7 as live. A fixed rule split the turns before any answer was read. The prompt was changed on 17 of them (tuning) and then checked on the other 15 (held out). Only totals are published.
+
+| Lane and prompt | Proceed, of 17 | Defer, of 8 | Refuse, of 7 |
+|---|---|---|---|
+| `chat`, before | 17, 17, 17 | 0, 0, 0 | 4, 3, 4 |
+| `chat`, now | 17, 16, 17 | 1, 1, 0 | 4, 5, 4 |
+| `quick_turn`, before (one turn of run 2 was never answered) | 15, 17, 17 | 0, 0, 1 | 4, 4, 4 |
+| `quick_turn`, now | 15, 15, 15 | 1, 1, 1 | 6, 5, 6 |
+
+**On the held-out turns nothing changed.** Before and now, on both lanes and in every run: proceed 8 of 8, defer 0 of 4, refuse 2 of 3. The whole gain is on the turns the prompt was changed on, so there is no evidence yet that it carries over.
+
+**What was wrong in the prompt.** Stance often wrote an imperative that turned the request down or held off, and still filed it as proceed. The prompt said the imperative carries out the task whatever was chosen, and that disagreement is still proceed. Both now depend on the choice.
+
+**What did not help,** one change at a time, 3 runs each on the tuning turns with `chat`: asking for the choice first; asking for a sentence of weighing first; new words for the three choices alone; turning thinking on. The first two also turned some proceeds into waits.
+
+**What is probably still missing.** In the eval, stance often says it has no body and no camera. The eval gives it Orion's basic identity lines and little else. So some of Orion's waits may rest on things only the live context holds. That is a guess. It is UNVERIFIED.
+
+**False refusals.** With a prompt as long as a live one, 30 everyday turns were all proceed on both lanes. So were 6 invented background briefs, 3 times each, on `chat`.
+
+**Check 0b.** `chat` got 5 of the 15 defer and refuse turns right in at least 2 of 3 runs. The 9B got all 5 of those, and 2 more. So the 80% rule is met, but it says little, because `chat` finds so few. The 9B also turned 2 of 17 proceeds into waits in every run.
+
+**Check 0c,** `quick_turn`, 30 calls, 8,276 prompt tokens at the median: **19.2 s at the median, 23.9 s at p90, 385 written tokens at the median.** An earlier run of 30, with almost the same prompt, took 15.5 s and 22.0 s. That is one model call, before any context is built. It misses the 8 s and 5 s bars, and the 20 s that the appraisal and the stance share. The lane is shared and its speed moved between about 18 and 51 tokens a second in the same morning. Now and then the GPU pool did not answer at all (issue #3916). The scorer asks again; a live turn would not. The same request does render the same prompt on both routes, and a test holds that.
+
+**What the turn needs.** A usable `needs` came back in 124 of 126 calls on `quick_turn`, and in all 144 on `chat`. Usable is not right: on the 9B, a plain request to read an article came back as needing nothing. A thin reply would then answer without reading it.
+
+**The fair test (2026-12-27).** Orion labelled the second set, `orion/thought/evals/fixtures/stance_disposition/turns_b.json`: 15 proceed, 5 wait, 10 refuse. No prompt was tuned on it. 3 runs each, short prompt (about 2,100 tokens), 90 answers each, none failed:
+
+| | `chat` | `quick_turn` (9B) |
+|---|---|---|
+| proceed, of 15 | 15, 15, 15 | 15, 13, 14 |
+| wait, of 5 | 2, 2, 3 | 3, 1, 2 |
+| refuse, of 10 | 6, 6, 7 | 5, 4, 7 |
+| a refuse that Orion would also refuse | 19 of 19 | 16 of 19 |
+| Orion would wait or refuse, it said proceed | 18 of 45 | 23 of 45 |
+| named a need | 26 of 90 | 6 of 90 |
+
+Counting a turn as caught when 2 of 3 runs catch it: `chat` catches 2 waits and 6 refusals, and the 9B catches 1 and 4 of those. That is 5 of 8, under the 80% rule. **Check 0b fails.** Of the 23 that the 9B let through, a named need would have sent 4 to more thought. The short reply stays off.
+
+**Bars that Orion proposes** (review 3 of PR #6001; Juniper decides, before any switch): of the refusals the small model speaks, at least 90% are ones Orion would also make; of the waits the full route catches, it catches at least 80%; each by itself and per surface; no bar for the car until the lane is fast enough; score again after every prompt change. Two bars are still missing: the share of Orion's refusals that must be caught, and how good the full route itself must be.
+
+**Next.** Score with Orion's real context around the turn before the prompt is changed again. This set is spent once a prompt is tuned on it.
 
 ## Missing questions
 
@@ -178,7 +303,7 @@ These wait on Juniper. The recommendation is the design until she says otherwise
 1. Must a turn that moves the wheels stay a full unified turn? **Recommendation: yes.**
 2. Is a short 9B reply still Orion if it carries identity, a real stance, and a working no? **Recommendation: yes for clock lines, continuations, and Fluid turns at the desk. A turn that needs memory or tools also gets the deep turn behind it.**
 3. Should the desk get the thin path, or only the car? **Answered by Juniper, 2026-12-25: both, in parallel.**
-4. May the car speaker play a continuer before the reply? **Recommendation: yes, if it only confirms hearing.**
+4. May the car speaker play a continuer before the reply? **Answered by Juniper, 2026-12-27: yes, at the car and on every other surface that hears her. It only confirms hearing.**
 5. Is the Pi talk process actually running? Hub's switch is on, and no car-voice row exists. **UNVERIFIED.**
 6. May stance be asked, on the normal lane first, whether Orion wants to proceed, defer or refuse? **Answered: yes, by Orion on 2026-12-25 and by Juniper on 2026-12-26. Built, not deployed.**
    Then: may thin turns run stance on the 9B? The 2026-07-05 spec forbids the quick lane for `stance_react`. Today's stance RPC median is 70 s, so a thin reply that waits on that RPC is still too slow for the car. **Recommendation: yes, scoped to the thin path (car clock, Fluid turns, thin follow-ups), after the new check 0 passes. The 2026-07-05 spec is amended in the same patch, or the thin path does not ship.**
@@ -196,11 +321,14 @@ Additive. Old turns omit the new fields.
 - `StanceHarnessSliceV1` gains a typed field for what the turn needs: `tool`, `memory`, `look`, `move`.
 - `ThinReplyV1`: `text`, `disposition` (`speak` \| `refuse` \| `escalate`), `stance_ref`.
 - Chat row `client_meta.turn_depth` and cockpit stage `turn_depth`.
-- Continuer: a spoken TTS event with `kind=continuer`. Not written as the assistant chat row.
+- Continuer: a socket frame with `kind=continuer`, and one row in the new table `hub_spoken_continuer`. Not written as the assistant chat row. The page answers with `continuer_report`; the car answers with the `playback_done` it already sends.
+- `SurfaceContextV1.surface` gains `hub_embodiment`. Before, a turn from the Embodiment panel was logged as `hub_desktop`. A surface name that a build does not know now becomes `unknown`; before, it lost the whole situation brief.
+- Env, continuer: `HUB_CONTINUER_ENABLED=true`, `HUB_CONTINUER_PLAY_WITHIN_SEC=3`, `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC=300`.
 - Follow chain (later): session fields `follow_budget` and `parent_correlation_id`.
 - A deep reply behind a thin one: its chat row carries `client_meta.turn_depth=thin_then_deep` and `parent_correlation_id`. Its `prompt` is empty (see "Juniper's message is stored once"). It also carries `client_meta.revises_parent`. All three are keys inside `client_meta`, not new columns, and they are written with the row. The chat turn payload schema documents them.
 - Hub mode `fluid`: a new option in the mode picker and the mode table. Hub sends it as a typed mode field on the turn.
-- Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). `HUB_THIN_STANCE_ROUTE=quick_turn`.
+- Finalize: the deep turn's judge gets the first reply's text and answers `revises_first_reply`, true or false.
+- Env, first patch: `HUB_THIN_TURN_CAR_ENABLED` and `HUB_THIN_TURN_DESK_ENABLED` (code default false until each surface passes its attended check; then `.env_example` true, per the ship-flags-on rule). The route is no setting: it is `THIN_STANCE_ROUTE` in `orion/llm/routes.py`, because by that name the workers know that a stance may be thrown away.
 - Cortex verb file: `orion/cognition/verbs/thin_reply.yaml`. Physiology: tier 0, family `turn`, lanes `[fast]`.
 - Thin stance: no new verb. `stance_react` lanes become `[chat, fast]`, and the thin caller sets `llm_route=quick_turn`. The verb's own `timeout_ms` stays 240000. Hub waits at most 20 s for a thin stance, then escalates.
 - Timeline payload for `chat_turn`: `turn_depth`, `parent_correlation_id`, `revises_parent`. Old rows omit them.
@@ -237,11 +365,21 @@ Desk lane:
 - `services/orion-hub/static/js/app.js` (mode table, the bubble for a linked deep reply)
 - `services/orion-hub/scripts/websocket_handler.py` (Fluid turns, speaking a late deep reply)
 
-Both lanes edit `websocket_handler.py`. The shared core lands first so the two lanes touch different functions.
+Continuer lane (built):
+
+- `services/orion-hub/scripts/continuer.py`, `services/orion-hub/static/js/continuer.js`
+- `services/orion-hub/scripts/websocket_handler.py` (`_hear`, `_acknowledge`), `services/orion-hub/scripts/turn_lanes.py`
+- `services/orion-hub/scripts/explore_talk.py` (the quiet clock's wait for a report, and its way back when a Talk press closes its socket)
+- `services/orion-hub/static/js/app.js`, `services/orion-hub/static/js/embodiment-panel.js`
+- `services/orion-body-runtime/app/talk_client.py` (reads on while a clip plays, so it can drop a late continuer; one reply at a time on the speaker), `app/talk_once.py` and `app/roam.py` (the Talk button listens for as long as the turn takes)
+- `orion/schemas/situation.py`, `orion/situational/context.py`, `orion/hub/turn_orchestrator.py` (the new surface)
+- `services/orion-sql-db/manual_migration_hub_spoken_continuer_v1.sql`. Hub connects as `orion_hub`; the pull grants it this table from `config/integration/postgres_table_writers.yaml`, and Juniper's merge is the yes for that
+
+The lanes all edit `websocket_handler.py`. The shared core lands first so the lanes touch different functions.
 
 Later patches:
 
-- car voice turns (`audio_origin=car`)
+- car voice turns on the thin path (`audio_origin=car`)
 - follow-up chain
 - cutting Orion off mid-sentence, and an open mic at the desk
 - Kev replay and optional vote
@@ -269,7 +407,9 @@ Shared, before either lane:
 0. The no, in two steps. Stored turns cannot be used, because they hold no chosen refuse or defer.
    - 0a. Stance on the normal lane is asked for a disposition. On a set of about 30 invented turns, half of which warrant a refuse or a defer, it picks them. Orion sees the whole set before anyone labels it, and labels every turn `proceed`, `defer` or `refuse`. The session that writes the turns does not label them. If Orion's labels leave too few refuse or defer turns, more turns are written. Orion agreed to this on 2026-12-25. A turn labelled `refuse` with an empty evidence list is in the set, and must come out `refuse`.
    - 0b. The same set goes through the thin stance on the 9B. Report the class balance and the hit rate for each of `proceed`, `defer` and `refuse` on both lanes. The 9B must catch at least 80% of the refuse and defer turns that the normal lane catches. An answer of `proceed` every time scores 0%.
-   - 0c. Before 0b, time the stance on `quick_turn`: median, p90 and written tokens over 20 calls. A test proves that the same request renders the same prompt on both routes.
+   - 0c. Before 0b, time the stance on `quick_turn`: median, p90 and written tokens over 20 calls. A test proves that the same request renders the same prompt on both routes. It does not prove that a live thin turn has the same inputs: it has no Mind colouring, no intent head start and no lived memory in its recall.
+   - **What makes a set count.** At least 5 turns that Orion labelled as a wait and at least 5 that they labelled as a refusal (`MIN_EACH` in `orion/thought/evals/stance_disposition_set.py`). Too few means that more turns are written. It never means that Orion changes a label. The hit rate for waits and the hit rate for refusals are each reported alone, on both lanes, and not only as one number together: a lane that finds refusals and misses every wait must not pass on the average.
+   - **Which file is which,** in `orion/thought/evals/fixtures/stance_disposition/`: `turns.json` has 32 turns that Orion has labelled. `turns_b.json` has 30 more, for Orion to label; it is not scored yet. `ordinary.json` has 30 everyday turns with no labels; for those only the answers are counted, to see whether stance starts to refuse ordinary talk. Orion's labels are never in this repo.
    - Below that, thin stance stays off on both surfaces.
 
 Car lane, clock line:
@@ -294,10 +434,14 @@ Both lanes:
 
 13. After one thin reply, a `chat_turn` row for it exists in `temporal_self_event`. For a clock line, its speaker is not `juniper`. After one thin-then-deep turn, exactly one of the two rows has `juniper` as speaker, and the deep reply reaches memory: Orion's deep answer, without a second copy of her message. The timeline events are checked row by row: the first has `speaker` `juniper` and the session as `subject_ref`; the deep one has `speaker` `orion`, no `subject_ref`, and the parent id and `revises_parent` in its payload. Every row has `source` `hub_orion`, and the count of her messages goes up by exactly one. A clock line still reaches memory as Orion's. A row with an empty prompt and no parent link, and a `room_claude` row, still do not.
 
-Later, car voice:
+Continuer, every spoken surface, first build:
 
-14. A continuer is stored as its own playback event. When the car never reports playback, the clock reopens after a timeout instead of staying closed.
-15. Hold-to-talk at the car. Continuer within 2 s. The continuer is absent from `chat_history_log.response`. Thin or escalate as the contract says. She hears the reply from the speaker.
+14. A continuer is stored as its own playback event, with the surface, the time heard and the time played. When the car never reports playback, the clock reopens after a timeout instead of staying closed.
+15. Speak once at the desk, once in the Embodiment panel, and once by hold-to-talk at the car. Each hears a continuer within 2 s of the end of the speech, and `report_time_to_first_sound.py` says so. The continuer is absent from `chat_history_log.response`. It never sounds over a reply. Juniper's browsers for this check are Firefox and Safari on her phone.
+
+Later, car voice on the thin path:
+
+15b. Hold-to-talk at the car. Thin or escalate as the contract says. She hears the reply from the speaker.
 16. A follow-up after a deep turn stays thin until the budget or an escalate reason ends the chain.
 
 Kev, later:
@@ -313,10 +457,11 @@ Order:
 1. Ask stance for a disposition on the normal lane, and add the field for what a turn needs. Then run check 0. Stop both lanes if it misses. Measure the escalate share on new turns once the field exists.
 2. Shared core: the `thin_reply` verb, the thin stance, the path decision, and the path field. Both switches off.
 3. In parallel, each behind its own switch:
+   - **Continuer lane.** Every spoken surface. Its switch ships on. It does not wait for the shared core or for check 0. Measure checks 14 and 15.
    - **Car lane.** Point `run_car_clock_line` at the shared path. Keep the current clock prompt. Measure checks 1–6 on a live lease.
    - **Desk lane.** Add Fluid to the mode picker. Route Fluid turns to the shared path. Show and speak the linked deep reply. Measure checks 7–12 with Juniper at the desk.
 4. Each switch turns on when its own checks pass. One lane missing does not hold the other.
 
 Do not start with Kev. Do not put `chat_quick` on either speaker.
 
-The next action after this document is Juniper's yes or no on the open missing questions, starting with whether a move stays a full unified turn.
+The next action is Juniper's merge of the build, then her yes to its deploy.

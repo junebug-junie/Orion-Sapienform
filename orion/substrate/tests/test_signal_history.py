@@ -27,8 +27,8 @@ T0 = datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc)
 
 def test_exactly_the_six_nodes_with_honest_kinds():
     assert set(SIGNAL_NODE_IDS) == set(ALARM_NODE_IDS) | {PERCEPTION_NODE_ID, PERCEPTION_WALKWAY_NODE_ID}
-    # Six since 2026-12-07: node:substrate.room_arrival joined the alarms (issue #4537).
-    assert len(SIGNAL_NODE_IDS) == 6
+    # Seven since Feeling Patch 2: node:substrate.feeling joined the alarms.
+    assert len(SIGNAL_NODE_IDS) == 7
     for node_id in ALARM_NODE_IDS:
         assert signal_kind_for(node_id) == SIGNAL_KIND_ALARM
     assert signal_kind_for(PERCEPTION_NODE_ID) == SIGNAL_KIND_SCENE_CHANGE

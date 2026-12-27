@@ -22,7 +22,8 @@ SCORED_HORIZONS_MAX_MIN = 15
 MIN_SHARE = 0.05  # a reading with less of a joint miss than this is not worth naming
 SERIES = {"node:prediction.room": "office.temp_c", "node:prediction.body": "athena.cabinet_temp_c"}
 JOINT_FAMILY = {"node:prediction.room_joint": "family_a_room", "node:prediction.body_joint": "family_a_body"}
-LABEL_KIND = {"node:substrate.street": "street_event", "node:substrate.room_arrival": "room_arrival"}
+LABEL_KIND = {"node:substrate.street": "street_event", "node:substrate.room_arrival": "room_arrival",
+              "node:substrate.feeling": "feeling_transition"}
 UNITS = {"_c": " °C", "_pct": " %", "_ppm": " ppm", "_watts": " W", "_mm": " mm"}
 
 

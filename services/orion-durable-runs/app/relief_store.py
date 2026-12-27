@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 from orion.physiology.body import EnergyHour, EnergyPrice
 from orion.physiology.need_history import Tick, bind_lookup, build_series
 from orion.physiology.relief import ActClose, ReliefEstimate, estimate_relief, untested_rows
-from orion.prime.hunger import HUNGER_COUNTS_SQL, HUNGER_USED_SQL, OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR
+from orion.prime.hunger import HUNGER_COUNTS_SQL_RELIEF, HUNGER_USED_SQL, OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR
 
 logger = logging.getLogger("orion-durable-runs.relief_store")
 
@@ -72,7 +72,7 @@ SELECT e.occurred_at, e.surprise_nats,
   FROM temporal_self_event e
  WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(hi)s AND e.surprise_nats >= %(bar)s
    AND e.source_kind <> ALL(%(own)s) AND e.source_kind = ANY(%(registered)s)
-   AND {HUNGER_COUNTS_SQL}
+   AND {HUNGER_COUNTS_SQL_RELIEF}
  ORDER BY e.occurred_at
 """
 INSERT_SQL = """

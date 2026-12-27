@@ -447,6 +447,16 @@ for slack by design.
 | `PRIME_LOOK_DAILY_LIMIT` | `6` | looks in any 24 h |
 | `PRIME_LOOK_TIMEOUT_SEC` | `90` | how long an answer may take, 30 to 120 |
 
+### Prime sees Orion's pursuits and can stop one (2026-12-26)
+
+Rules: `orion/prime/pursuits.py`. Loop side: `app/prime_pursuit_side.py`. Design: `docs/superpowers/specs/2026-12-25-orion-pursuit-design.md`.
+
+- **What Prime reads.** Once a thought, `GET /pursuits` on orion-durable-runs. The section WHAT YOU ARE PURSUING lists what goes on or rests. With none, nothing is
+  shown. A read that failed says so. Words written after outside content are left out.
+- **The one move**, `stop_pursuit` `{pursuit_id, why}`, is offered only in a thought that was shown a pursuit. It goes through cortex (`skills.pursuit.v1`) and the
+  thought waits up to 20 s. Stored, refused and unknown are three answers, and unknown is never told as a stop. orion-durable-runs files the act.
+- **It does not ask the act gate,** and the section has no switch of its own. `ORION_PURSUIT_ENABLED=false` on orion-durable-runs stops turns from starting; the section stays.
+
 ### Prime's concerns from funded event wants (2026-11-04, patch 2)
 
 `PRIME_CONCERNS_FROM_EVENT_WANTS` (default true): the frame's ATTENTION section (Temporal Self arcs,

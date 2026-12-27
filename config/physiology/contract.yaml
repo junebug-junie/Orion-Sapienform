@@ -433,7 +433,7 @@ readers:
     reason: "Feeling Patch 0 read-only historical replay over orion_readonly Postgres rows; gates nothing"
   - module: services/orion-durable-runs/app/feeling_store.py
     role: display
-    reason: "Feeling Patch 1 shadow runtime reader (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): reads live arousal exclusively through orion.regulation.arousal_read/arousal_view plus stored physiology_state lanes; shadow-only, gates nothing"
+    reason: "Feeling Patch 2 runtime reader (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md): reads live arousal exclusively through orion.regulation.arousal_read/arousal_view plus stored physiology_state lanes. feeling_transition is a decision input for Attention and Understanding when their switches are on."
 
 sources:
   - module: scripts/analysis/sample_body_economy_bids.py

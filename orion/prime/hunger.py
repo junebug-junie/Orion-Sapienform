@@ -107,10 +107,12 @@ from typing import Any, Collection, Iterable, Literal, Mapping, Optional, Sequen
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.act_consequence import ACT_CONSEQUENCE_READERS_LIVE
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
 from orion.prime.wants import (NEED_FAMILY, NEED_REF, WANT_FAMILY, WANT_REF, is_need_offer, is_offer_of, need_brought, need_of, offer_of, plan_came_due,
                                want_id_of)
+from orion.schemas.orion_pursuit import PURSUIT_ACTOR, PURSUIT_FAMILY
 from orion.schemas.temporal_self import sql_model_cite
 
 NeedName = Literal["horizon", "surprise", "connection", "learning"]
@@ -341,12 +343,25 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
             and (payload.get("dispatch_kind"), payload.get("target_id")) == PRIME_THOUGHT_ACT)
 
 
+# A choice in a pursuit (orion/pursuit/acts.py: open, pick up, what is next, stop) and the run of a turn it started by itself
+# (services/orion-durable-runs/app/run_acts.py) are never a surprise for Prime either. Orion's own work
+# would become a need, and the 2026-12-08 rule says it must not (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md, Prime,
+# "Not a wake"). An act row carries its actor as target_id (orion/grammar/act_ledger.py). The act stays in the diary; only hunger skips it.
+OWN_PURSUIT_ACTORS = (PURSUIT_ACTOR, PURSUIT_FAMILY)
+
+
+def is_own_pursuit_act(source_kind: Any, payload: Any) -> bool:
+    return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
+            and payload.get("target_id") in OWN_PURSUIT_ACTORS and str(payload.get("dispatch_kind") or "").startswith("act:"))
+
+
 # An act that bets output_used (act consequence bets Patch 1b) is held out of the surprise need until Patch 3. The
 # spec's rule: hunger must not read the output_used posterior until at least 3 organs cite act output and no one of
 # them holds more than 70% of the cites. Today every credited use comes from one site, the chat stance's day
 # citations (#4295), so a use of an act whose family is priced near the 0.01 floor would score ~4.6 nats and wake
 # Prime on a single reader's habit (Orion's review of #4263, round 2, question 3). Counted in the log line
-# (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate.
+# (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate, and only while
+# ACT_CONSEQUENCE_READERS_LIVE is True (orion/act_consequence.py; ships False). While the switch is off the hold stays.
 # Fails closed (Orion's review of #4263, round 3, question 4): an act row whose payload names no signal is held too.
 # Every act close since the act-surprise switch carries signal_id (the column is in substrate_action_outcomes' dedup
 # key, and the action_outcome reader copies it), so only a row from an unknown path lacks it; holding it means an
@@ -356,12 +371,18 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 HELD_ACT_SIGNAL = "output_used"
 
 
-def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
+def is_held_output_used_act(source_kind: Any, payload: Any, *,
+                           citing: Optional[dict[str, Any]] = None,
+                           live: Optional[bool] = None) -> bool:
     if str(source_kind or "") != "action_outcome" or not isinstance(payload, dict):
         return False
-    if payload.get("signal_id") == HELD_ACT_SIGNAL:
+    # Fails closed even when ACT_CONSEQUENCE_READERS_LIVE is True and the citing gate is open.
+    if str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id"):
         return True
-    return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
+    if payload.get("signal_id") != HELD_ACT_SIGNAL:
+        return False
+    from orion.act_consequence import hold_output_used
+    return hold_output_used(live=live, citing=citing)
 
 
 # An unusual change a sentinel saw (issue #5158). It counts only when SENTINEL_HUNGER_ROAD is true in
@@ -383,13 +404,34 @@ HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# is_own_pursuit_act: neither a choice Orion made in a pursuit nor a turn it started wakes Prime.
+_OWN_PURSUIT_IN = ", ".join("'" + a + "'" for a in OWN_PURSUIT_ACTORS)     # apart: Python 3.10 reads no quote of the same kind inside an f-string
+HUNGER_OWN_PURSUIT = ("(e.source_kind = 'action_outcome'"
+                      " AND coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                      f" AND coalesce(e.payload_json->>'target_id', '') IN ({_OWN_PURSUIT_IN}))")
 # is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
 # and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
-HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
-                           " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
-                           " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
-                           " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
-HUNGER_COUNTS_SQL = f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}"
+# Durable-runs runs HUNGER_COUNTS_SQL on psycopg (and Hub's seed path does not use this clause); using left()
+# avoids driver-specific percent escaping altogether. A real-Postgres fixture holds a no-signal act row
+# (services/orion-durable-runs/tests/test_prime_hunger_sql_postgres.py).
+_HUNGER_NO_SIGNAL_ACT_SQL = ("(e.source_kind = 'action_outcome'"
+                             " AND left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'"
+                             " AND coalesce(e.payload_json->>'signal_id', '') = '')")
+_HUNGER_HELD_OUTPUT_USED_SQL = ("(e.source_kind = 'action_outcome'"
+                                " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                                " OR (left(coalesce(e.payload_json->>'dispatch_kind', ''), 4) = 'act:'"
+                                " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), hunger SQL still holds output_used and no-signal acts.
+# When the switch is on, SQL lets output_used rows through so is_held_output_used_act can apply the citing-organ gate,
+# while no-signal act rows stay held in SQL (and fail closed in Python too).
+HUNGER_HELD_OUTPUT_USED = _HUNGER_NO_SIGNAL_ACT_SQL if ACT_CONSEQUENCE_READERS_LIVE else _HUNGER_HELD_OUTPUT_USED_SQL
+HUNGER_COUNTS_SQL = (f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_OWN_PURSUIT} AND NOT {HUNGER_HELD_OUTPUT_USED}"
+                     f" AND {SENTINEL_COUNTS_SQL}")
+# Relief still holds output_used even if the switch flips: the learner is not a Patch 3 hunger reader.
+HUNGER_COUNTS_SQL_RELIEF = (
+    f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_OWN_PURSUIT} AND NOT {_HUNGER_HELD_OUTPUT_USED_SQL}"
+    f" AND {SENTINEL_COUNTS_SQL}"
+)
 # Which use ends a surprise's pull (alias u). A cite that code expanded does not: a stance arc cite ('...|arc:<id>', #4097) and a
 # reverie seed cite ('...|seed:<ref>', #4090), #4186. A cite by any organ does, Understanding's too.
 HUNGER_USED_SQL = sql_model_cite("u.citing_ref")
@@ -464,7 +506,17 @@ def surprise_needs(inputs: Optional[dict[str, Any]], *, sentinel_road: bool = Fa
         head = f"{s.get('organ') or '?'}: "
         tail = (f" -- {float(s['surprise_nats']):.2f} nats: "
                 f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}")
-        extra = "; nobody has used it yet"
+        from orion.act_consequence import readers_live
+        verdict = str(s.get("verdict") or "")
+        if readers_live() and str(s.get("signal_id") or "") == HELD_ACT_SIGNAL:
+            if verdict.endswith("true") or s.get("claim_upheld") is True:
+                extra = "; this output was used"
+            elif verdict.endswith("false") or s.get("claim_upheld") is False:
+                extra = "; this output was not used"
+            else:
+                extra = "; nobody has used it yet"
+        else:
+            extra = "; nobody has used it yet"
         cite = f" [experience:{s['event_id']}]"
         # What gives way when the line is too long (compute_needs cuts content at CONTENT_CAP): first the stock
         # "nobody has used it yet", then the label, then the explanation; never the cite. The cite is bookkeeping
@@ -573,20 +625,26 @@ def damp_factor(needs: PrimeNeedsStateV1, key: str, now: datetime) -> float:
 def compute_needs(state: PrimeStateV1, now: datetime, inputs: Optional[dict[str, Any]], *,
                   taken_on: Iterable[str] = (), horizon_of: Optional[Any] = None,
                   events: Optional[dict[str, Any]] = None, evidence_clock: bool = False,
-                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False) -> list[NeedV1]:
+                  learning: Optional[dict[str, Any]] = None, sentinel_road: bool = False,
+                  readers_live: Optional[bool] = None) -> list[NeedV1]:
     """Every need with drive above 0, strongest (damped) first. ``inputs``: the durable-runs hunger read
     (TemporalHungerInputsV1 as a dict; None = unread). ``events``: the funded event wants Prime read this tick.
     ``learning``: the orion-prediction GET /learning-progress read (None = unread). ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
+    from orion.act_consequence import use_drop_needs
     raw = [*horizon_needs(state, now, taken_on=taken_on, horizon_of=horizon_of, evidence_clock=evidence_clock),
            *event_horizon_needs(state, now, events),
-           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning)]
+           *surprise_needs(inputs, sentinel_road=sentinel_road), *connection_needs(inputs, now), *learning_needs(learning),
+           *use_drop_needs([
+               d.model_dump() if hasattr(d, "model_dump") else d
+               for d in ((inputs or {}).get("use_drops") or [])
+           ], live=readers_live)]
     out = []
     for name, drive, content, ref, recover, *extra in raw:
         drive = _clamp(drive)
         if drive <= 0.0:
             continue
         experience = extra[0] if extra else None
-        damp_as = extra[1] if len(extra) > 1 else None
+        damp_as = extra[1][:REF_CAP] if len(extra) > 1 and extra[1] is not None else None
         damped = _clamp(drive * damp_factor(state.needs, damp_as or name, now))
         out.append(NeedV1(name=name, drive=drive, damped=damped, content=content[:CONTENT_CAP], ref=ref[:REF_CAP],
                           recover_sec=recover, experience=experience, damp_as=damp_as))
@@ -608,8 +666,12 @@ def may_fire(need: NeedV1, needs: PrimeNeedsStateV1) -> bool:
     return f is None or need.drive >= f.drive + MIN_RISE - 1e-9
 
 
+USE_DROP_REARM_WINDOW = timedelta(days=14)  # both 7-day drop windows are newer than the last wake
+
+
 def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_read: bool = True,
-                  hunger_read: bool = True, learning_read: bool = True) -> PrimeStateV1:
+                  hunger_read: bool = True, learning_read: bool = True,
+                  now: Optional[datetime] = None) -> PrimeStateV1:
     """Guard 5's memory: for every content line that fired, keep the lowest raw drive seen since. A line absent now
     counts as drive 0 only where its absence means it fell:
 
@@ -617,7 +679,9 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
     * an event want's line: only when the event wants were read this tick (``events_read``);
     * connection: only when the hunger read is current (``hunger_read``);
     * learning: only when the learning-progress read is current (``learning_read``): the series read flat again;
-    * surprise: never. An experience's surprisal is fixed; it leaves the read when cited, aged out or cut by the
+    * use_drop (``surprise:use_drop:<actor>``): only when the hunger read is current AND both 7-day windows are newer
+      than the last wake (``USE_DROP_REARM_WINDOW``), so a flapping citing gate cannot re-fire the same drop mid-week;
+    * other surprise: never. An experience's surprisal is fixed; it leaves the read when cited, aged out or cut by the
       read's cap, none of which is the same surprise becoming calm.
     An unread source is unknown, not calm, and must not re-arm its lines."""
     if not state.needs.fired:
@@ -639,6 +703,9 @@ def track_troughs(state: PrimeStateV1, needs_now: Sequence[NeedV1], *, events_re
             d = 0.0 if hunger_read else f.drive
         elif name == "learning":
             d = 0.0 if learning_read else f.drive
+        elif name == "surprise" and ref.startswith("use_drop:"):
+            window_fresh = now is not None and (now - f.at) >= USE_DROP_REARM_WINDOW
+            d = 0.0 if (hunger_read and window_fresh) else f.drive
         else:
             d = f.drive
         if d < f.drive:
@@ -682,7 +749,11 @@ def track_rises(state: PrimeStateV1, needs_now: Sequence[NeedV1], offers: Mappin
     read = {"connection": hunger_read, "learning": learning_read}
 
     def over(key: str, at: datetime) -> bool:
-        return key not in now_drive and key != silence and read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
+        if key in now_drive or key == silence:
+            return False
+        if key.startswith("surprise:use_drop:"):
+            return hunger_read and (now - at) >= USE_DROP_REARM_WINDOW
+        return read.get(key.partition(":")[0], now - at >= BUDGET_WINDOW)
 
     reached = {key: at for key, at in state.needs.reached.items() if not over(key, at)}
     fired = state.needs.fired
@@ -899,7 +970,7 @@ __all__ = [
     "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "STATED_BET_KINDS",
     "SURPRISAL_KIND",
     "PRIME_THOUGHT_ACT", "SURPRISE_BAR_FLOOR", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
-    "is_own_thought_act", "pick_surprises", "chance_words",
+    "is_own_pursuit_act", "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",
     "prune", "shown_needs", "surprise_drive", "thoughts_in_window", "track_troughs", "woke_prefix",

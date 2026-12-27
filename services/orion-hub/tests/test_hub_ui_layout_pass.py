@@ -145,6 +145,7 @@ def test_expand_modal_clones_and_refuses_to_open_on_nothing() -> None:
     body = _slice(js, "function openChatMessageExpandModal", "function closeChatMessageExpandModal")
     assert "cloneNode(true)" in body
     assert "if (!nodes.length) return;" in body
+    assert "built.map((n) => n.textContent" in body
 
 
 # --- Elapsed turn timer ----------------------------------------------------
@@ -341,7 +342,9 @@ def test_ekg_card_is_a_drawer_with_toggle_rail_and_script() -> None:
 def test_harness_trace_becomes_a_modal_button_not_an_inline_card() -> None:
     js = _js()
     body = _slice(js, "function addHarnessButton(", "// ── Chat attachments")
-    assert "openChatMessageExpandModal('FCC harness', [panel]" in body
+    assert "openChatMessageExpandModal('FCC harness'" in body
+    assert "bindLiveClaudeTracePanel" in body
+    assert "cloneNode(true)" in body
     assert "if (panel) addHarnessButton(messageEl, panel);" in js
     trace = (REPO_ROOT / "services/orion-hub/static/js/agent-claude-trace.js").read_text(encoding="utf-8")
     assert "panel.parentNode.removeChild(panel)" in trace

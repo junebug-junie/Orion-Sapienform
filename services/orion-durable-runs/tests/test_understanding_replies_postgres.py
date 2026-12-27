@@ -104,7 +104,8 @@ def test_switched_off_a_run_is_what_it_was_and_needs_no_new_table():
         first = await add_turn(pool, "t1", at=t - 30 * MINUTE)
         run_brief = UnderstandingRunBriefV1.model_validate(brief(first, t))
         now = now_utc()
-        plain = await gather_run(pool, bus().redis.get, run_brief, "mind-understanding-1", now=now)
+        # FEELING_UNDERSTANDING_ENABLED ships on, so a run also says its half and what its window held.
+        plain = await gather_run(pool, bus().redis.get, run_brief, "mind-understanding-1", now=now, feeling_transitions=True)
         model = Model({"claims": [claim()]})
         rt = boot(pool, saver, store, gpu, model)
         assert rt.understanding_replies is None

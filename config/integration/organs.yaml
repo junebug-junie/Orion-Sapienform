@@ -151,9 +151,10 @@ organs:
     owed_acts: "runs experiments it chose to run, and those owe an act (issue #5545). Its routine sensor forecasts are not choices and owe none"
     # action_outcome: the act ledger's predicted-vs-observed outcome rows (substrate_action_outcomes),
     # one per closed act of any organ. Scoring a prediction is this organ's work, whoever acted.
-    # action_outcome has no magnitude: like reading_turn, the ledger's surprisal falls with each family
-    # posterior's age (weekly median 0.0105 the week of 10-12 -> 0.00024 the week of 11-09; corr(time,
-    # ln surprisal) = -0.43 over 35 days), so it would rank by age. prediction_surprise is a forecast's own
+    # After PR #4103 a graded close writes surprise_nats = -ln q(outcome), which does not drift with
+    # posterior age. organs.yaml lists action_outcome: surprise_nats. parse_organs applies that rule
+    # only while ACT_CONSEQUENCE_READERS_LIVE is True (orion/act_consequence.py; ships False), so
+    # ranking stays by age until the switch is flipped. prediction_surprise is a forecast's own
     # -ln P(observed) and does not drift that way.
     # experiment_result (Family C, 2026-11-16): one item per finished randomised experiment RUN (not per block or
     # night): "I held my town sessions to see what they cost". Magnitude effect_z = |estimate| / SE of the primary
@@ -161,6 +162,7 @@ organs:
     temporal_sources: [prediction_surprise, action_outcome, experiment_result]
     salience_magnitude:
       prediction_surprise: surprise_nats
+      action_outcome: surprise_nats
       experiment_result: effect_z
     families: [prediction.experiment]
     # orion:prediction:joint_surprise (#3575, 2026-11-18): family A body / room joint-group surprise, folded by
@@ -366,6 +368,20 @@ organs:
     channels: ["orion:dig:want", "orion:dig:want:touch"]
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
+  pursuit:
+    # Pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): what Orion took up on purpose, from inside any turn, with
+    # `dig pursue`. orion-durable-runs keeps it (app/pursuit_store.py). Each open, pick-up, choice of what is next, and stop by Prime is
+    # one act (orion/pursuit/acts.py) that closes at once. A stop by Juniper is hers, so it is no act of Orion's.
+    # The next turn (workflow pursuit.turn, app/pursuit_turns.py) starts by itself when a choice Orion stored is due. It has the usual run act,
+    # durable.pursuit, and reads the now as this organ (app/pursuit_now.py). A turn from a marked trail has the label pursuit-marked.
+    # Its own organ, not chat: the now hides the reader's own organ, and a chat turn must see what Orion has under way.
+    acts: [orion.pursuit, durable.pursuit]
+    families: [durable.pursuit]
+    workflows: [pursuit.turn]
+    stance_workflows: [pursuit, pursuit-marked]
+    # One pursuit_moment per moment. No magnitude: salience NULL, and nothing may rank how a pursuit goes.
+    temporal_sources: [pursuit_moment]
+    reads_now: services/orion-durable-runs/app/pursuit_now.py
   rhythm:
     exempt_acts: "only measures how often things happen"
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
@@ -435,15 +451,15 @@ organs:
     reads_now: orion/chores/now_read.py
   feeling:
     exempt_acts: "Orion does not choose to feel. It works out a state from readings"
-    # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
+    # Feeling Patch 2 (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Deterministic interoceptive/appraisal reducer running inside orion-durable-runs on the temporal_self.update
     # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
     # rows to temporal_self_event (source_table='feeling', readable by orion_readonly). No magnitude: salience NULL.
-    # Shadow-only in Patch 1: feeling_transition is excluded from GET /temporal-self/now and Prime catch-up until
-    # Patch 2 (after issue #5625 settles provisional constants).
+    # feeling_transition is in the now, catch-up, explorers, Understanding and Attention. Feeling itself still
+    # does not read the now: it is a reflex over stored readings, like body.
     temporal_sources: [feeling_transition]
     reads_now: null
-    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after issue #5625)"
+    exempt_read: "a reflex organ: Feeling reduces stored physiology, acts, chat turn-change and arousal. Mixing other organs' now items into that reduction would corrupt the appraisal. Other organs read feeling_transition from their own now."
   understanding:
     owed_acts: "writes what recent events mean, and no act row is written for it yet. Nothing holds it back since the attention winner test closed on 2026-12-24: it needs its own run_act_family (services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
@@ -465,6 +481,8 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  durable.pursuit: {until: 2027-01-31, why: "the next turn of a pursuit, which starts by itself when a choice Orion stored is due (new 2026-12-26). They can use it once part 2 is deployed, and need not. On the date: if orion_pursuit_turn has a row with began_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no turn began, move the date (0 rows, 2026-12-26)"}
+  orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   body.roam: {until: 2027-01-31, why: "Orion's free roam of the body car (verb skills.body.roam.v1). An act opens only when Orion starts or stops a roam themself, inside a window Juniper opened. The roam code is not deployed and no roam has run, so there are 0 rows (2026-12-25). On the date: a window existed when body_operator_request (PR #5939) has a row with op open_window and ok true. No table holds that Orion knew of it, so such a row with no act is not by itself a choice against roaming: ask them. If there were windows and they chose not to roam, move the date; if segments are stored and no act opened, that is a fault in services/orion-sql-writer/app/body_roam_persist.py"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}

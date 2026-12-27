@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict
 
 from orion.prime import gate
 from orion.schemas.prime_gate import (
-    PRIME_GATE_CURIOSITY_PATH, PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PrimeGateCuriosityV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+    PRIME_GATE_CURIOSITY_PATH, PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PURSUIT, PURSUIT_ASK, PrimeGateCuriosityV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
 )
 from scripts.prime_presence_routes import _client
 from scripts.rest_mode_routes import CSRF_HEADER_VALUE
@@ -70,6 +70,8 @@ def _page(title: str, body: str) -> HTMLResponse:
 
 
 def _now_words(row: dict[str, Any]) -> str:
+    if row["kind"] in (PURSUIT, PURSUIT_ASK):  # this row is only about the email, so its "done" says nothing about the pursuit
+        return "on the card \"Orion's pursuits\", which says how it stands"
     if row["state"] == "starting" and row.get("gpu_at"):
         return "working, on the GPU"
     return STATE_WORDS.get(row["state"], row["state"])
@@ -84,6 +86,8 @@ def record_page(rec: dict[str, Any]) -> HTMLResponse:
         ("Decided", _at(rec["decided_at"]), False), ("Accepted", _at(rec["started_at"]), False), ("Got the GPU", _at(rec["gpu_at"]) if rec.get("gpu_at") else None, False), ("Ended", _at(rec["ended_at"]), False),
         ("Stop asked", _at(rec["stop_asked_at"]) if rec["stop_asked_at"] else None, False), ("Run", rec["run_id"], False),
         ("Thought", rec["thought_id"], False), ("Record", rec["gate_id"], False)]
+    if rec["kind"] == PURSUIT_ASK:
+        rows[2:2] = [("The question, in Orion's words", rec["question"], True)]
     if rec.get("asked"):
         asked = rec["asked"]
         rows[2:2] = [("The question, in Orion's words", rec["question"], True),
@@ -117,7 +121,7 @@ def list_page(acts: list[dict[str, Any]], bad: list[dict[str, Any]]) -> HTMLResp
     out = ["<h2>Emails Hub cannot say arrived (last 14 days)</h2><ul>" + ("".join(_email_line(e, link=True) for e in bad) or "<li>none</li>") + "</ul>",
            "<h2>What Orion did</h2><ul>"]
     for a in acts:
-        what = a["subject"] or a["concern_name"] or str(a["kind"]).replace("_", " ")
+        what = a["subject"] or (a["question"] if a["kind"] == PURSUIT_ASK else None) or a["concern_name"] or str(a["kind"]).replace("_", " ")
         reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped", "undecided", "promise_left", "not_confirmed") else ""
         found = f"<br>Found: <q>{escape(a['found'])}</q>" if a.get("found") else ""
         out.append(f'<li><a href="/prime/gate/{escape(a["gate_id"], quote=True)}">{escape(str(what))}</a><br>{escape(_at(a["decided_at"]))}: '

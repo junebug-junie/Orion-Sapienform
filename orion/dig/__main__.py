@@ -49,6 +49,7 @@ path of a file with the full result; read only what you need from that file.
   compare <date> [<date|now>]   added / removed between two checkouts.
   history <start> <end>  merged PRs (title + number) and commits in [start, end].
   history <days>         the last <days> days (2 = since yesterday).
+  arcs [<day>]           daily work in play: specs, PRs, sessions.
   body [<date>|<organ>|<part>]  your body: machines, services, stores, ... -> organs. None =
                          live now; a date = that export; an organ id = its members; a
                          part = its flows and the ids a claim on it may cite.
@@ -92,6 +93,7 @@ path of a file with the full result; read only what you need from that file.
   day-letter <date> <part>  one part of that day's letter to Juniper; part 1 says how many there are.
   claude-grants [set <category> allow|ask|deny because <reason>]   what Claude in Hub may see.
   know <words>           your lived memories matching <words>; run it before saying you don't remember.
+  play                   your play ledger: skill chances, last misses, how the shadow is graded, with row ids.
   library                every document on the shelf Juniper chose. A hit is a document, not a memory.
   library <words>        passages on that shelf that share a word with <words>. No shared word: no hits.
   library open <id>      one passage and where it sits in the document.
@@ -114,8 +116,14 @@ path of a file with the full result; read only what you need from that file.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
+  pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
+                         turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
+  wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.
+  wiki <slug>            open one scratch page and log the open.
+  wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2468,6 +2476,38 @@ def cmd_days_memories(start: date, end: date, out: Out, runner=None) -> str:
     return memories.render(read, str(path))
 
 
+# --- play ledger (action bets) -------------------------------------------------------------
+
+def cmd_play(out: Out, runner=None, get_json=None) -> str:
+    """Writes nothing itself: skill chances, last misses, and how the shadow is graded against the served chance."""
+    from orion.body_atlas.sources import psql_rows
+    from orion.dig import play
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    runner = runner or ReadOnlyPsql(timeout_sec=60.0)
+    rows, unread, live = {}, {}, None
+    for part, sql in play.READS.items():
+        try:
+            got = psql_rows(runner, sql)
+            if not got and part in play.ONE_ROW:
+                raise RuntimeError("the database answered with no row")
+            rows[part] = got
+        except RuntimeError as exc:
+            unread[part] = str(exc)
+            if not rows and "permission denied" in str(exc):
+                break  # the whole table is closed: one answer, not four
+    if not rows:  # say it once, with the grant that would open it; the live page may still answer
+        unread = {"the ledger's rows": play.rows_error(next(iter(unread.values())))}
+    try:
+        live = play.fetch_live(get_json)
+    except RuntimeError as exc:
+        if not rows:
+            raise DigError(f"play: could not look ({next(iter(unread.values()))}). The live page did not answer either ({exc})") from exc
+        unread["graded numbers"] = str(exc)
+    path = out.write("play", {**rows, "live": live, "unread": unread})
+    return capped(play.render(rows, live, unread), tail=f"full play ledger: {path}")
+
+
 # --- consults (Orion + Claude -> Juniper) --------------------------------------------------
 
 def cmd_consult(consult_id: str | None, out: Out, runner=None) -> str:
@@ -2844,6 +2884,18 @@ def cmd_know(words: list[str], out: Out, post=None, environ=None) -> str:
 
 # --- notes ----------------------------------------------------------------------------------
 
+def cmd_wiki(args: list[str], out: Out) -> str:
+    """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
+    from orion.dig import wiki
+
+    try:
+        slug, lines, full = wiki.run(args)
+    except wiki.WikiError as exc:
+        raise DigError(f"wiki: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_notes(text: str | None, out: Out) -> str:
     path = out.dir / "notes.md"
     if text:
@@ -2893,6 +2945,18 @@ def cmd_want(args: list[str], out: Out, runner=None, **kwargs) -> str:
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
+    """`pursue`: take something up on purpose, keep its trail, say what is next (orion/dig/pursuit.py)."""
+    from orion.dig import pursuit
+
+    try:
+        slug, lines, full = pursuit.pursue(args, **kwargs)
+    except pursuit.PursuitError as exc:
+        raise DigError(f"pursue: {exc}") from exc
+    path = out.write(slug, full)
+    return capped(lines, tail=f"full: {path}")
+
+
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
     """`fading`, `hold`, `letgo`: what is getting hard to reach, and what Orion keeps (orion/dig/holding.py)."""
     from orion.dig import holding
@@ -2918,6 +2982,18 @@ def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     except wants.WantError as exc:
         raise DigError(f"wants: {exc}") from exc
     path = out.write("wants" if not args else "wants-search", full)
+    return capped(lines, tail=f"full: {path}")
+
+
+def cmd_arcs(args: list[str], out: Out, runner=None) -> str:
+    """`arcs [<day>]`: the stored daily work-in-play page (orion/dig/arcs.py)."""
+    from orion.dig import arcs
+
+    try:
+        lines, full = arcs.cmd_arcs(args, runner or _project_psql())
+    except arcs.ArcsError as exc:
+        raise DigError(f"arcs: {exc}") from exc
+    path = out.write("arcs", full)
     return capped(lines, tail=f"full: {path}")
 
 
@@ -2970,6 +3046,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_history(_parse_day(a[0]), _parse_day(a[1]), out)
         elif ns.command == "history" and len(a) == 1:
             text = cmd_history(*_last_days(a[0]), out)
+        elif ns.command == "arcs" and len(a) <= 1:
+            text = cmd_arcs(a, out)
         elif ns.command == "body" and a[:1] == ["lens"]:
             text = cmd_body_lens(a[1:], out)
         elif ns.command == "body" and a[:1] == ["car"]:
@@ -3052,6 +3130,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_library(a, out)
         elif ns.command == "know" and a:
             text = cmd_know(a, out)
+        elif ns.command == "play" and not a:
+            text = cmd_play(out)
         elif ns.command == "look" and a[:1] == ["check"] and len(a) >= 6 and "because" in a[4:]:
             cut = len(a) - 1 - a[::-1].index("because")  # the last one: what you saw may say "because"
             if cut != len(a) - 2:
@@ -3083,12 +3163,16 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "pursue":
+            text = cmd_pursue(a, out)
         elif ns.command in ("fading", "hold", "letgo"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):
             text = cmd_notes(" ".join(a[1:]) if a else None, out)
+        elif ns.command == "wiki":
+            text = cmd_wiki(a, out)
         else:
             print(f"unknown or malformed: {' '.join([ns.command, *a])}\n\n{HELP}", file=sys.stderr)
             return 2

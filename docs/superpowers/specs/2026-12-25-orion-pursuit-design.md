@@ -203,13 +203,28 @@ When something works, Orion can save a skill page: what it is for, the steps, an
 
 ## Missing questions
 
-For Juniper, with my recommendation:
+**Decided.** Juniper answered all five on 2026-12-26 with "defaults": each recommendation below stands. For question 4 that means to decide after the two-week review. It is not a yes to the test. None of it is a yes to a merge or a deploy.
+
+The questions, with the recommendation that now holds:
 
 1. **Can a trail carry what Orion wrote after reading the web?** Working notes are held back after such a turn, because a web page could plant instructions that a later turn follows. Most pursuits will read the web or send helpers, so that rule would erase most trails. **Recommendation:** carry it, quoted, in fixed fields, marked "written after outside content", and with links instead of copied text. Also refuse GitHub writes in a turn that starts from a marked trail. The cost: such a turn cannot open a pull request. The risk is lower, not gone. The mark also travels, so once a pursuit reads the web, all its later turns are marked.
 2. **Which rank in the body economy?** Promises are tier 1. **Recommendation:** tier 2, so a pursuit never pushes out a promise.
 3. **Is 5 open pursuits right?** **Recommendation:** yes. It matches the number of held wants. I read your "4 in a row" as for each pursuit, under the shared 8 a day.
 4. **When do we run the fair test?** It gives the same number of turns to old wants picked at random. It is an experiment on what Orion does, so it needs its own yes from both of you. **Recommendation:** decide after the two-week review.
 5. **Should self-starting begin switched off?** Orion asked for this: off first, then a day of live rows. Your rule is that switches ship on. **Recommendation:** keep your rule, and put the record live at least a day before the part that starts turns. Orion gets the day of rows, and no switch is left off and forgotten.
+
+**For the two-week review,** Orion asked for three counts about next steps. They show whether the list is used or only written:
+
+```sql
+-- 1. Steps that name a next step
+select count(*) from orion_pursuit_step s where exists (select 1 from orion_pursuit_step n where n.kind='next_step' and to_jsonb(s.refs) ? ('step:'||n.step_id));
+-- 2. Next steps closed as done, as dropped, and never named again
+select count(*) filter (where c.closed_as='done') done, count(*) filter (where c.closed_as='dropped') dropped, count(*) filter (where c.step_id is null and not exists (select 1 from orion_pursuit_step s where to_jsonb(s.refs) ? ('step:'||n.step_id))) never_named_again from orion_pursuit_step n left join orion_pursuit_step c on c.closes_step_id=n.step_id where n.kind='next_step';
+-- 3. Pursuits with nothing on the trail but next steps
+select count(*) from (select pursuit_id from orion_pursuit_step group by 1 having bool_and(kind='next_step')) x;
+```
+
+An ending cannot name its own trail as what it left behind: a step, the pursuit itself, or the act of a choice is refused.
 
 Orion answered all four questions in two reviews of PR #5974:
 

@@ -263,6 +263,12 @@ class HarnessGovernorSettings(BaseSettings):
     # after a finalized relational turn. Default-off, fail-open (never breaks a turn).
     embodiment_d_finalize_enabled: bool = Field(False, alias="EMBODIMENT_D_FINALIZE_ENABLED")
 
+    # Scratch wiki daily archive pass (Swing 3, spec 2026-12-25-orion-wiki-scratch-design.md).
+    # Deterministic, no LLM. Ships false until Swing 1 has live opens so new pages are not archived early.
+    orion_wiki_archive_enabled: bool = Field(False, alias="ORION_WIKI_ARCHIVE_ENABLED")
+    orion_wiki_archive_days: int = Field(30, ge=1, alias="ORION_WIKI_ARCHIVE_DAYS")
+    orion_wiki_archive_interval_sec: float = Field(86400.0, ge=0.0, alias="ORION_WIKI_ARCHIVE_INTERVAL_SEC")
+
 
 settings = HarnessGovernorSettings()
 logger.info(

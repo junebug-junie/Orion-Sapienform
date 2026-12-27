@@ -1,6 +1,6 @@
-"""Scratch wiki: lasting pages Orion writes, versions, and reopens.
+"""Scratch wiki: lasting pages Orion writes, versions, reopens, and archives.
 
-Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md (swing 1).
+Spec: docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md (swings 1–3).
 A scratch page is not a memory and not a core page. Chat prompts do not paste it.
 """
 from __future__ import annotations
@@ -12,7 +12,7 @@ import os
 import re
 import stat
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -27,20 +27,23 @@ MAX_BYTES = 8000
 MAX_PAGES = 200
 MAX_VERSIONS = 50
 MAX_TITLE = 80
+ARCHIVE_DAYS_DEFAULT = 30
 TURN_ENV = "ORION_TURN_CORRELATION_ID"
 FLAG_ENV = "ORION_DIG_WIKI_ENABLED"
-# `wiki write` and `wiki history` are commands, so a page with one of these names could never be opened.
-RESERVED_SLUGS = frozenset({"write", "history"})
+ARCHIVE_FLAG_ENV = "ORION_WIKI_ARCHIVE_ENABLED"
+ARCHIVE_DAYS_ENV = "ORION_WIKI_ARCHIVE_DAYS"
+# `write`, `history`, and `help` are commands, so a page with one of these names could never be opened.
+RESERVED_SLUGS = frozenset({"write", "history", "help"})
 TITLE_WITHHELD = "(title withheld: it now has a private word; write this page again with a new title)"
 VERSION_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.v(\d+)\.md$")
 CURRENT_NAME = re.compile(r"^([a-z0-9][a-z0-9-]{0,62})\.md$")
 
 USAGE = (
-    "usage: wiki\n"
+    "usage: wiki [--include-archived]\n"
     "       wiki <slug>\n"
     '       wiki write <slug> "<title>" "<body>"\n'
-    "       wiki history <slug>\n"
-    "       wiki history <slug> <n>"
+    "       wiki history <slug> [<n>]\n"
+    "       wiki help"
 )
 
 
@@ -82,8 +85,40 @@ def _denylist(environ: dict | None = None) -> set[str] | None:
     return hashes or None
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _utc_now(now: datetime | None = None) -> str:
+    dt = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc(raw: str | None) -> datetime | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def archive_enabled(environ: dict | None = None) -> bool:
+    """Swing 3 flag. Ships off until swing 1 has live opens, so new pages are not archived early."""
+    env = os.environ if environ is None else environ
+    return (env.get(ARCHIVE_FLAG_ENV) or "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def archive_days(environ: dict | None = None) -> int:
+    env = os.environ if environ is None else environ
+    raw = str(env.get(ARCHIVE_DAYS_ENV) or "").strip()
+    if not raw:
+        return ARCHIVE_DAYS_DEFAULT
+    try:
+        val = int(raw)
+    except ValueError:
+        return ARCHIVE_DAYS_DEFAULT
+    return max(1, val)
 
 
 def _require_ready(environ: dict | None = None) -> str:
@@ -165,7 +200,7 @@ def _current_pages(root: Path) -> list[Path]:
         return []
     out = []
     for path in root.iterdir():
-        if path.name.startswith("."):
+        if path.name.startswith(".") or path.is_symlink():
             continue
         if CURRENT_NAME.fullmatch(path.name) and path.is_file():
             out.append(path)
@@ -177,37 +212,109 @@ def _versions(root: Path, slug: str) -> list[tuple[int, Path]]:
     if not root.is_dir():
         return found
     for path in root.iterdir():
+        if path.is_symlink():
+            continue
         m = VERSION_NAME.fullmatch(path.name)
         if m and m.group(1) == slug and path.is_file():
             found.append((int(m.group(2)), path))
     return sorted(found)
 
 
-def _parse_page(text: str) -> tuple[str, int, str, str, str]:
+def _parse_page_full(text: str) -> tuple[str, int, str, str, str, str]:
     m = META_RE.match(text)
     if not m:
         raise WikiError("wiki page is missing its metadata line")
     rest = text[m.end():]
     title, _, body = rest.partition("\n")
-    return m.group(1), int(m.group(2)), m.group(3), title, body.rstrip("\n")
+    return m.group(1), int(m.group(2)), m.group(3), m.group(4), title, body.rstrip("\n")
+
+
+def _parse_page(text: str) -> tuple[str, int, str, str, str]:
+    slug, version, turn, _written, title, body = _parse_page_full(text)
+    return slug, version, turn, title, body
 
 
 def _open_counts(root: Path) -> dict[str, int]:
     path = root / ".opens.jsonl"
     counts: dict[str, int] = {}
-    if not path.is_file():
+    if not path.is_file() or path.is_symlink():
         return counts
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.strip():
             continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(row, dict):
+            continue
         slug = str(row.get("slug") or "")
         if slug:
             counts[slug] = counts.get(slug, 0) + 1
     return counts
+
+
+def _latest_turn_opens(root: Path) -> dict[str, datetime]:
+    """Latest Orion-turn open per slug (non-null, non-empty turn_id only). Drives Swing 3 archive survival."""
+    path = root / ".opens.jsonl"
+    latest: dict[str, datetime] = {}
+    if not path.is_file() or path.is_symlink():
+        return latest
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("slug") or "").strip()
+        tid = row.get("turn_id")
+        if not slug or not isinstance(tid, str) or not tid.strip():
+            continue
+        dt = _parse_utc(row.get("opened_at"))
+        if dt is None:
+            continue
+        prev = latest.get(slug)
+        if prev is None or dt > prev:
+            latest[slug] = dt
+    return latest
+
+
+def _statuses(root: Path) -> dict[str, dict]:
+    """Last status line per slug from wiki/.status.jsonl. Missing slugs default to draft."""
+    path = root / ".status.jsonl"
+    out: dict[str, dict] = {}
+    if not path.is_file() or path.is_symlink():
+        return out
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("slug") or "").strip()
+        status = str(row.get("status") or "").strip()
+        if slug and status:
+            out[slug] = row
+    return out
+
+
+def _append_status(root: Path, slug: str, status: str, reason: str, *, now: datetime | None = None) -> dict:
+    """Append one status line to wiki/.status.jsonl. Caller must hold _lock(root)."""
+    row = {
+        "slug": slug,
+        "status": status,
+        "at": _utc_now(now),
+        "reason": reason,
+    }
+    with (root / ".status.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row) + "\n")
+    return row
 
 
 def _stale_slugs(root: Path, hashes: set[str] | None) -> set[str]:
@@ -221,23 +328,38 @@ def _stale_slugs(root: Path, hashes: set[str] | None) -> set[str]:
     return stale
 
 
-def _page_record(path: Path, counts: dict[str, int], stale: set[str], hashes: set[str] | None) -> dict:
-    text = path.read_text(encoding="utf-8")
-    slug, version, _turn, title, _body = _parse_page(text)
-    if hashes and _hit_lines(title, hashes):   # the denylist grew after this page was written
+def _page_record(
+    path: Path,
+    counts: dict[str, int],
+    stale: set[str],
+    hashes: set[str] | None,
+    statuses: dict[str, dict] | None = None,
+    *,
+    withhold_title: bool = True,
+) -> dict:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    slug, version, _turn, written, title, _body = _parse_page_full(text)
+    if withhold_title and hashes and _hit_lines(title, hashes):   # the denylist grew after this page was written
         title = TITLE_WITHHELD
+    st = path.stat()
+    status_row = (statuses or {}).get(slug) or {}
+    status = str(status_row.get("status") or "draft")
+    written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
     return {
         "slug": slug,
         "title": title,
         "version": version,
         "opens": counts.get(slug, 0),
         "stale": slug in stale,
-        "written_at": path.stat().st_mtime,
-        "bytes": path.stat().st_size,
+        "status": status,
+        "archived": status == "archived",
+        "written_at": st.st_mtime,
+        "updated_at": _utc_now(written_dt),
+        "bytes": st.st_size,
     }
 
 
-def list_pages(environ: dict | None = None) -> tuple[list[str], dict]:
+def list_pages(environ: dict | None = None, *, include_archived: bool = False) -> tuple[list[str], dict]:
     _require_ready(environ)
     root = wiki_root(environ)
     hashes = _denylist(environ)
@@ -245,15 +367,25 @@ def list_pages(environ: dict | None = None) -> tuple[list[str], dict]:
         raise WikiError("the personal-terms list could not be read, so wiki slugs cannot be checked")
     counts = _open_counts(root)
     stale = _stale_slugs(root, hashes)
-    pages = [_page_record(path, counts, stale, hashes) for path in _current_pages(root)]
-    pages.sort(key=lambda row: row["written_at"], reverse=True)
+    statuses = _statuses(root)
+    all_pages = [_page_record(path, counts, stale, hashes, statuses) for path in _current_pages(root)]
+    all_pages.sort(key=lambda row: row["written_at"], reverse=True)
+    hidden_archived = sum(1 for row in all_pages if row["archived"]) if not include_archived else 0
+    pages = all_pages if include_archived else [row for row in all_pages if not row["archived"]]
     lines = ["Scratch wiki pages (newest write first). A scratch page is not a memory."]
     if not pages:
-        lines.append("no wiki pages yet")
+        lines.append("no active wiki pages" if hidden_archived else "no wiki pages yet")
     for row in pages:
-        mark = " STALE" if row["stale"] else ""
-        lines.append(f"{row['slug']}  {row['title']}  opens:{row['opens']}{mark}")
-    return lines, {"pages": pages}
+        marks = []
+        if row["archived"]:
+            marks.append("ARCHIVED")
+        if row["stale"]:
+            marks.append("STALE")
+        suffix = (" " + " ".join(marks)) if marks else ""
+        lines.append(f"{row['slug']}  {row['title']}  opens:{row['opens']}{suffix}")
+    if hidden_archived:
+        lines.append(f"({hidden_archived} archived; pass --include-archived to show)")
+    return lines, {"pages": pages, "hidden_archived": hidden_archived}
 
 
 def open_page(slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
@@ -278,17 +410,23 @@ def open_page(slug: str, environ: dict | None = None) -> tuple[list[str], dict]:
         "turn_id": tid,
         "opened_at": _utc_now(),
     }
+    restored = False
     with _lock(root):
         with (root / ".opens.jsonl").open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
+        if (_statuses(root).get(slug) or {}).get("status") == "archived":
+            _append_status(root, slug, "draft", "opened")
+            restored = True
     counts = _open_counts(root)
     lines = [text.rstrip("\n"), f"opens: {counts.get(slug, 0)}"]
+    if restored:
+        lines.append("status: restored from archived to draft")
     if links:
         lines.append("links: " + ", ".join(links))
     if missing:
         lines.append("missing: " + ", ".join(missing))
     return lines, {"slug": slug, "version": version, "title": title, "body": body,
-                   "links": links, "missing": missing, "open": line}
+                   "links": links, "missing": missing, "open": line, "restored": restored}
 
 
 def write_page(slug: str, title: str, body: str, environ: dict | None = None) -> tuple[list[str], dict]:
@@ -326,6 +464,7 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None) ->
         pages = _current_pages(root)
         exists = (root / f"{slug}.md").is_file()
         # A STALE slug cannot be rewritten, so it must not keep a usable place.
+        # Archived pages can be restored on open and stay in the mesh-edge guard, so they keep their slot.
         live = [path for path in pages if path.stem not in stale]
         if not exists and len(live) >= MAX_PAGES:
             raise WikiError(f"wiki already holds {MAX_PAGES} pages; page {MAX_PAGES + 1} is refused")
@@ -342,6 +481,8 @@ def write_page(slug: str, title: str, body: str, environ: dict | None = None) ->
             raise WikiError(f"stored page would be {size} bytes; the cap is {MAX_BYTES}")
         _write_atomic(version_path, stored)
         _write_atomic(root / f"{slug}.md", stored)
+        if (_statuses(root).get(slug) or {}).get("status") == "archived":
+            _append_status(root, slug, "draft", "written")
     return (
         [f"wrote wiki:{slug} v{next_n} ({size} bytes)", f"full: {root / f'{slug}.md'}"],
         {"slug": slug, "version": next_n, "bytes": size, "path": str(root / f"{slug}.md")},
@@ -376,9 +517,189 @@ def history(slug: str, version: int | None = None, environ: dict | None = None) 
     return [text.rstrip("\n")], {"slug": slug, "version": version, "text": text}
 
 
+def archive_unused(
+    environ: dict | None = None,
+    *,
+    now: datetime | None = None,
+    days: int | None = None,
+) -> dict:
+    """Swing 3 deterministic pass: archive scratch pages with no Orion-turn open for ``days`` days.
+
+    No LLM, no GPU lease. Core pages never live in wiki/ and are never candidates.
+    Does not create wiki/ if Orion has not written a page yet.
+    """
+    root = wiki_root(environ)
+    if not root.is_dir():
+        return {"checked": 0, "archived": 0, "skipped_archived": 0, "archived_slugs": []}
+    window_days = archive_days(environ) if days is None else max(1, int(days))
+    ref_now = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    cutoff = ref_now - timedelta(days=window_days)
+    checked = 0
+    skipped_archived = 0
+    archived_slugs: list[str] = []
+    with _lock(root):
+        statuses = _statuses(root)
+        turn_opens = _latest_turn_opens(root)
+        for path in sorted(_current_pages(root)):
+            slug = path.stem
+            if slug.startswith("page:") or ":" in slug:
+                continue
+            status = str((statuses.get(slug) or {}).get("status") or "draft")
+            if status == "archived":
+                skipped_archived += 1
+                continue
+            if status != "draft":
+                continue
+            checked += 1
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+                _s, _v, _t, written, _title, _body = _parse_page_full(text)
+            except (OSError, WikiError):
+                continue
+            written_dt = _parse_utc(written) or datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+            last_open = turn_opens.get(slug)
+            last_activity = max(written_dt, last_open) if last_open is not None else written_dt
+            if last_activity <= cutoff:
+                _append_status(root, slug, "archived", f"unused_{window_days}d", now=ref_now)
+                archived_slugs.append(slug)
+    return {
+        "checked": checked,
+        "archived": len(archived_slugs),
+        "skipped_archived": skipped_archived,
+        "archived_slugs": archived_slugs,
+    }
+
+
+def _require_readable_shelf(root: Path) -> bool:
+    """True when wiki/ exists and is readable; False when parent is readable and wiki/ does not exist yet."""
+    if not root.parent.is_dir() or not os.access(root.parent, os.R_OK | os.X_OK):
+        raise WikiError("wiki folder unreadable")
+    if not root.exists():
+        return False
+    if not root.is_dir() or not os.access(root, os.R_OK | os.X_OK):
+        raise WikiError("wiki folder unreadable")
+    return True
+
+
+def shelf_list(environ: dict | None = None) -> dict:
+    """Swing 2 read-only Hub listing: metadata only, no bodies, never writes .opens.jsonl or .status.jsonl."""
+    root = wiki_root(environ)
+    if not _require_readable_shelf(root):
+        return {"pages": [], "wiki_dir_present": False}
+    hashes = _denylist(environ)
+    counts = _open_counts(root)
+    stale = _stale_slugs(root, hashes)
+    statuses = _statuses(root)
+    pages = []
+    for path in _current_pages(root):
+        try:
+            rec = _page_record(path, counts, stale, hashes, statuses, withhold_title=False)
+        except (OSError, WikiError):
+            continue
+        pages.append({
+            "slug": rec["slug"],
+            "title": rec["title"],
+            "version": rec["version"],
+            "updated_at": rec["updated_at"],
+            "archived": rec["archived"],
+            "status": rec["status"],
+            "stale": rec["stale"],
+            "opens": rec["opens"],
+            "bytes": rec["bytes"],
+        })
+    pages.sort(key=lambda row: (row["updated_at"], row["slug"]), reverse=True)
+    return {"pages": pages, "wiki_dir_present": True}
+
+
+def shelf_page(slug: str, environ: dict | None = None) -> dict:
+    """Swing 2 read-only Hub page view: body, versions, missing links. Never logs an open or restores archive."""
+    slug = _check_slug(slug)
+    root = wiki_root(environ)
+    if not _require_readable_shelf(root):
+        raise FileNotFoundError(slug)
+    path = root / f"{slug}.md"
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(slug)
+    text = path.read_text(encoding="utf-8", errors="replace")
+    _s, version, turn, written, title, body = _parse_page_full(text)
+    st = path.stat()
+    written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
+    links = LINK_RE.findall(body)
+    missing = [name for name in links if (root / f"{name}.md").is_symlink() or not (root / f"{name}.md").is_file()]
+    counts = _open_counts(root)
+    statuses = _statuses(root)
+    hashes = _denylist(environ)
+    status = str((statuses.get(slug) or {}).get("status") or "draft")
+    versions = []
+    for n, vpath in _versions(root, slug):
+        try:
+            vst = vpath.stat()
+            vtext = vpath.read_text(encoding="utf-8", errors="replace")
+            _vs, _vn, _vt, vwritten, _vtitle, _vbody = _parse_page_full(vtext)
+            vdt = _parse_utc(vwritten) or datetime.fromtimestamp(vst.st_mtime, timezone.utc)
+            versions.append({"version": n, "written_at": _utc_now(vdt), "bytes": vst.st_size})
+        except (OSError, WikiError):
+            continue
+    return {
+        "slug": slug,
+        "title": title,
+        "version": version,
+        "turn_id": turn,
+        "updated_at": _utc_now(written_dt),
+        "status": status,
+        "archived": status == "archived",
+        "stale": bool(hashes and _slug_hits(slug, hashes)),
+        "opens": counts.get(slug, 0),
+        "bytes": st.st_size,
+        "body": body,
+        "links": links,
+        "missing": missing,
+        "versions": versions,
+    }
+
+
+def shelf_version(slug: str, version: int, environ: dict | None = None) -> dict:
+    """Swing 2 read-only Hub version view. Never logs an open or restores archive."""
+    slug = _check_slug(slug)
+    if version < 1:
+        raise WikiError(f"not a version number: {version!r}")
+    if version > MAX_VERSIONS:
+        raise FileNotFoundError(f"{slug}.v{version}")
+    root = wiki_root(environ)
+    if not _require_readable_shelf(root):
+        raise FileNotFoundError(f"{slug}.v{version}")
+    vpath = root / f"{slug}.v{version}.md"
+    if vpath.is_symlink() or not vpath.is_file():
+        raise FileNotFoundError(f"{slug}.v{version}")
+    text = vpath.read_text(encoding="utf-8", errors="replace")
+    _s, n, turn, written, title, body = _parse_page_full(text)
+    st = vpath.stat()
+    written_dt = _parse_utc(written) or datetime.fromtimestamp(st.st_mtime, timezone.utc)
+    links = LINK_RE.findall(body)
+    missing = [name for name in links if (root / f"{name}.md").is_symlink() or not (root / f"{name}.md").is_file()]
+    hashes = _denylist(environ)
+    return {
+        "slug": slug,
+        "version": n,
+        "title": title,
+        "turn_id": turn,
+        "updated_at": _utc_now(written_dt),
+        "bytes": st.st_size,
+        "stale": bool(hashes and _slug_hits(slug, hashes)),
+        "body": body,
+        "links": links,
+        "missing": missing,
+    }
+
+
 def run(args: list[str], environ: dict | None = None) -> tuple[str, list[str], dict]:
+    if args in (["help"], ["--help"], ["-h"]):
+        return "wiki-help", USAGE.splitlines(), {"usage": USAGE}
     if not args:
         lines, payload = list_pages(environ)
+        return "wiki", lines, payload
+    if args == ["--include-archived"]:
+        lines, payload = list_pages(environ, include_archived=True)
         return "wiki", lines, payload
     if args[0] == "write":
         if len(args) < 4:

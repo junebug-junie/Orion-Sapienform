@@ -32,6 +32,7 @@ from scripts.people_routes import router as people_router
 from scripts.sitting_routes import router as sitting_router
 from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
+from scripts.wiki_routes import router as wiki_router
 from scripts.wants_routes import router as wants_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
@@ -2604,6 +2605,7 @@ app.include_router(people_router)
 app.include_router(sitting_router)
 app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
+app.include_router(wiki_router)
 app.include_router(wants_router)
 app.include_router(chore_router)
 app.include_router(projects_router)

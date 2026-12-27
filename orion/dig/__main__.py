@@ -118,10 +118,10 @@ path of a file with the full result; read only what you need from that file.
                          turns, with a trail. Then pursue note|next|pick-up|show; pursue: your open ones. `pursue help`: forms.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
-  wiki                   list scratch pages you wrote (slug, title, open count). Not a memory.
-  wiki <slug>            open one scratch page and log the open.
+  wiki [--include-archived]   list scratch pages you wrote (slug, title, open count). `wiki help`: forms.
+  wiki <slug>            open one scratch page, log the open, and restore if archived.
   wiki write <slug> "<title>" "<body>"   keep a new version of a scratch page.
-  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open.
+  wiki history <slug> [<n>]   list versions, or print version n. Does not log an open or restore.
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -2767,6 +2767,8 @@ def cmd_wiki(args: list[str], out: Out) -> str:
     """`wiki`: scratch pages Orion writes, versions, and reopens (orion/dig/wiki.py)."""
     from orion.dig import wiki
 
+    if args in (["help"], ["--help"], ["-h"]):
+        return wiki.USAGE
     try:
         slug, lines, full = wiki.run(args)
     except wiki.WikiError as exc:

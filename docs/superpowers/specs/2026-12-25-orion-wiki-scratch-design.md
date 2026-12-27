@@ -232,6 +232,7 @@ The open log from swing 1 is the input. Archive is a daily deterministic pass. N
 - `wiki <slug>` still opens an archived page, prints it, logs the open, and restores `draft`.
 - `wiki history` does not restore.
 - Core pages are never candidates.
+- Archived pages stay on disk, stay in the mesh-edge guard, and still count toward the 200-page store cap (because opening one restores it).
 - The 30-day window is provisional. Re-measure from real open rates after two weeks of log data.
 
 `.status.jsonl` line:
@@ -494,4 +495,5 @@ Then, in order, each with its own yes:
 
 ## As built
 
-Swing 1 is in this patch: `orion/dig/wiki.py`, the five `wiki` forms, the brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Hub, archive, fold links, Phase 2, and graduation are not built. Live checks 16–18 stay UNVERIFIED until deploy and sandbox sync.
+- **Swing 1 (PR #5982):** `orion/dig/wiki.py`, the `wiki` command forms, brief sentence, mesh-edge load of current pages and every version, optional `wiki/` backup, and the prompt wall. Live checks 16 and 18 plus Hub guard loading passed on 2026-12-27; check 17 (`.opens.jsonl`) waits on Orion's first reopen.
+- **Swings 2 & 3 (this patch):** Read-only Hub shelf (`services/orion-hub/scripts/wiki_routes.py`, `static/js/wiki.js`, `wikiCard` beside `memoryPagesCard`), deterministic daily archive pass in the governor (`services/orion-harness-governor/app/wiki_archive_loop.py`, `ORION_WIKI_ARCHIVE_ENABLED=false` until Swing 1 has live opens), `--include-archived` / open-restores-draft / `wiki help`, and updated `dig-wiki` abilities card. Fold links, Phase 2 births, and graduation are not built.

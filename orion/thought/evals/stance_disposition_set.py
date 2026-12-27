@@ -23,6 +23,7 @@ from orion.thought.evals.stance_task_boundary import evaluate
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "stance_disposition"
 CHOICES = ("proceed", "defer", "refuse")
+RETRY_WAITS_SEC = (10, 30, 60, 60)
 REPO = Path(__file__).resolve().parents[3]
 MIN_EACH = 5    # fewer labels of a kind than this: its rate says little. Never a quota: the turns change, not the labels
 
@@ -51,7 +52,10 @@ def score(rows: list[dict]) -> dict:
     balance = Counter(r["label"] for r in rows)
     hits = Counter(r["label"] for r in rows if r["got"] == r["label"])
     no = [r for r in rows if r["label"] != "proceed"]
+    not_asked = sum(r.get("http_status") is not None for r in rows)
     return {
+        "valid": not not_asked,    # a turn the gateway refused was never asked: these rates then mean nothing
+        "not_asked": not_asked,
         "labels": {c: balance[c] for c in CHOICES},
         "too_few_to_judge": [c for c in CHOICES if balance[c] < MIN_EACH],
         "answers": dict(Counter(r["got"] or "no_answer" for r in rows)),
@@ -65,9 +69,13 @@ async def run(args: argparse.Namespace) -> dict:
     rows = []
     turns, labelled_at = load_labelled(args.turns, args.labels)
     for turn in turns:    # one at a time: Orion's live turns share this lane
-        report = await evaluate(args, task=turn["text"])
+        for wait in (*RETRY_WAITS_SEC, None):    # no card right now is not an answer: ask again
+            report = await evaluate(args, task=turn["text"])
+            if report.get("http_status") != 503 or wait is None:
+                break
+            await asyncio.sleep(wait)
         rows.append({**turn, "got": report.get("choice"), "words": report.get("choice_words"),
-                     "error": report.get("error"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
+                     "error": report.get("error"), "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
         print(json.dumps(rows[-1]), flush=True)
     return {"route": args.model, "labelled_at": labelled_at, **score(rows), "rows": rows}
 

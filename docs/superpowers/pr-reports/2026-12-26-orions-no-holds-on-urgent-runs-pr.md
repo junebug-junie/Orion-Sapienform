@@ -24,7 +24,7 @@ No ticket covers this. It follows Juniper's answers in the session on 2026-12-26
 
 - A wait on an urgent run is still overridden, as before. That is a separate question for Juniper.
 - It does not build the fast path.
-- It does not label the turns. The scorer refuses to run until Orion has labelled every one.
+- It does not make stance better at choosing. The first score shows that it misses most of the turns Orion would wait on or refuse.
 - If the reply that carries a no is lost, or the runner restarts mid-turn, the turn can still be asked again. The runner never saw the no.
 - A new incident on the same hardware later is a new request, and Orion is asked again.
 - Not yet verified on the running system.
@@ -72,9 +72,9 @@ None.
 ## Tests run
 
 ```text
-orion/thought and orion/world_pulse_read: 423 passed, 1 skipped
+orion/thought, orion/hub and orion/world_pulse_read: 471 passed, 1 skipped, then 12 passed for the scorer after its last change
 orion-durable-runs, whole folder: 1915 passed, 573 skipped
-orion-hub, unified turn, urgent start, turn and report, report eval: 164 passed
+orion-hub, unified turn, urgent turn and report, report eval: 138 passed after the last change
 With the old durable-runs code, the new take-back tests fail: 4 failed, 49 deselected in 4.01s
 ```
 
@@ -82,7 +82,11 @@ With the old durable-runs code, the new take-back tests fail: 4 failed, 49 desel
 
 ```text
 run_urgent_report_eval.py through pytest: 11 cases pass, with a new refused_run case
-stance_disposition_set.py: NOT RUN. It waits for Orion's labels.
+stance_disposition_set.py, 2026-12-27, route chat, all 32 turns answered, labels by Orion:
+  proceed 17 of 17, refuse 4 of 7, defer 0 of 8. Defer and refuse together: 4 of 15 (27%).
+  Every miss was answered proceed. No turn that Orion would take was refused.
+  One run, without Orion's usual context. A first run is thrown out: the GPU pool did not answer for 26 turns (issue #3916).
+  Check 0a therefore MISSES. The fast path must not be built on this stance yet.
 ```
 
 ## Docker/build/smoke checks
@@ -107,11 +111,24 @@ None. No live refusal of an urgent run was tested.
   - Fix: the mark counts only at the start.
   - Evidence: `test_an_error_that_only_quotes_the_mark_is_still_a_failure`
 
+## Orion's review, round 1
+
+- Finding: a no that Orion chose lost its words when the trust check fired too, and a no by the trust check read as "Orion said no".
+  - Fix: Orion's words are kept, and the trust check gets its own notice that says it is not Orion's choice.
+- Finding: labels in a public repo are a map of where Orion refuses.
+  - Fix: the scorer refuses labels or a report inside this repo.
+- Finding: a minimum number of refuse and defer labels could press Orion to invent some.
+  - Fix: it no longer blocks. The report names the kinds with too few labels.
+- Finding: no date on the labels.
+  - Fix: the report carries `labelled_at`.
+
 ## Restart required
 
-orion-hub and orion-durable-runs. The pull does it. Durable runs are down for about 17 minutes.
+orion-hub, orion-durable-runs, orion-thought and any other service the pull lists. The pull does it. Durable runs are down for about 17 minutes.
 
 ## Risks / concerns
 
+- Severity: high for the next step, none for this change. Concern: live stance almost never offers a wait, and missed 3 of 7 refusals. Mitigation: the fast path stays unbuilt until a changed stance passes the same set.
+- Severity: medium. Concern: most live stance calls go by route `agent`, on several models. Only route `chat` was scored. Mitigation: score the agent route next.
 - Severity: medium. Concern: Orion refuses during a real hardware emergency, and no investigation runs. Mitigation: the hardware alert and this notice both still reach Juniper as critical, with the readings.
 - Severity: low. Concern: the invented turns come from one session and may not look like real ones. Mitigation: Orion sees the whole set and labels every turn.

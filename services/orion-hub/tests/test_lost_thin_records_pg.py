@@ -94,3 +94,8 @@ def test_lost_records_are_counted_and_thrown_away_stances_are_not(tables):
         "nothing stored of what was held (the kept message, or the writes it starts): 1/7\n  not-kept",
         "to compare, stances of other turns without a belief row: 1/1",
     ]
+    # Orion's login has no such column. The report says so, and does not call a no stored that it can not see.
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE thought_decision DROP COLUMN disposition")
+        said = report.lines(*report.read(conn, days=7))
+    assert said[2] == "of the noes, not stored at all (this login can not see whether a stored one says no): 1/3\n  lost-no"

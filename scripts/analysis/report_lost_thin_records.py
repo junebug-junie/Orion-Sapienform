@@ -47,10 +47,12 @@ WITH answered AS (
 )
 SELECT a.correlation_id, a.refused,
        EXISTS (SELECT 1 FROM thought_decision d WHERE d.correlation_id = a.correlation_id
-                AND (NOT a.refused OR d.disposition = 'refuse')) AS decided,
+                AND (NOT a.refused OR coalesce(to_jsonb(d)->>'disposition', 'refuse') = 'refuse')) AS decided,
        EXISTS (SELECT 1 FROM chat_stance_belief_log b WHERE b.correlation_id = a.correlation_id) AS kept
 FROM answered a ORDER BY a.correlation_id
 """
+# Orion's own login reads thought_decision through a view without this column.
+SEES_NO_SQL = "SELECT count(*) = 1 FROM pg_attribute WHERE attrelid = to_regclass('thought_decision') AND attname = 'disposition'"
 # The same second question about every other stance in those days: how often is a belief row missing with no thin turn at all?
 OTHERS_SQL = """
 SELECT count(*) AS stances, count(*) FILTER (WHERE NOT EXISTS (
@@ -66,7 +68,7 @@ def read(conn: Any, *, days: int) -> tuple[list[dict], dict]:
     window = {"days": days, "settle": SETTLE_MINUTES}
     turns = [dict(r) for r in conn.exec_driver_sql(SQL, window).mappings()]
     others = conn.exec_driver_sql(OTHERS_SQL, {**window, "thin": [t["correlation_id"] for t in turns]}).mappings().one()
-    return turns, dict(others)
+    return turns, {**others, "sees_no": bool(conn.exec_driver_sql(SEES_NO_SQL).scalar())}
 
 
 def lines(turns: list[dict], others: dict) -> list[str]:
@@ -77,7 +79,9 @@ def lines(turns: list[dict], others: dict) -> list[str]:
     return [
         f"answered thin turns: {len(turns)}, of them a no from Orion: {len(noes)}",
         count("no decision stored", [t for t in turns if not t["decided"]], len(turns)),
-        count("of the noes, not stored as a no", [t for t in noes if not t["decided"]], len(noes)),
+        count("of the noes, not stored as a no" if others["sees_no"] else
+              "of the noes, not stored at all (this login can not see whether a stored one says no)",
+              [t for t in noes if not t["decided"]], len(noes)),
         count("nothing stored of what was held (the kept message, or the writes it starts)", [t for t in turns if not t["kept"]], len(turns)),
         f"to compare, stances of other turns without a belief row: {others['without_beliefs']}/{others['stances']}",
     ]

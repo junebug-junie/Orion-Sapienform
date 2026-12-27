@@ -19,7 +19,7 @@ This builds the first patch of the design for chat that answers in seconds, at t
 
 On after the deploy:
 
-- When Juniper speaks to Orion from the desk, the embodiment page or the car, one short, soft chime plays, and her message is marked "Hub got your words". Nothing speaks in Orion's voice before Orion has read the message. It plays also when the speech service is down.
+- When Juniper speaks to Orion from the desk, the embodiment page or the car, one short, soft chime plays, and her message is marked "Hub got your words". Nothing speaks in Orion's voice before Orion has read the message. It plays also when the speech service can not make speech. It does not play when her words can not be written out, because then Hub did not hear her. One service does both, so when that is fully down there is no chime.
 - What Juniper says at the car goes to Orion's full turn, in her open thread, with the thread's history, saved once. Before, it went to an old direct lane without stance and without a way to refuse. A no from Orion is spoken at the car. This turn can not move the car.
 - Every spoken message leaves a record of how long she waited for the first sound, and whose clock measured it.
 - Turns from the embodiment page are marked as coming from there.
@@ -84,9 +84,9 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 
 ## Env/config changes
 
-- Added keys: `HUB_CONTINUER_ENABLED=true`, `HUB_CONTINUER_PLAY_WITHIN_SEC=3`, `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC=300`, `HUB_THIN_TURN_CAR_ENABLED=false`, `HUB_THIN_TURN_DESK_ENABLED=false`, `HUB_THIN_STANCE_ROUTE=quick_turn`
+- Added keys: `HUB_CONTINUER_ENABLED=true`, `HUB_CONTINUER_PLAY_WITHIN_SEC=3`, `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC=300`, `HUB_THIN_TURN_CAR_ENABLED=false`, `HUB_THIN_TURN_DESK_ENABLED=false`
 - `.env_example` updated: yes
-- local `.env` synced: yes, all six keys
+- local `.env` synced: yes, all five keys. It also still has `HUB_THIN_STANCE_ROUTE`, which an earlier version of this branch had and nothing reads now
 - skipped keys requiring operator action: none
 
 ## Tests run

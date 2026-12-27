@@ -19,9 +19,8 @@ THIN_REPLY = "thin_reply"
 THIN_THEN_DEEP = "thin_then_deep"
 ESCALATE = "escalate"
 
-# The verb and the gateway route of the short path. The route is named by the caller, never picked by the gateway.
+# The verb of the short path. Its route is orion.llm.routes.THIN_STANCE_ROUTE.
 THIN_REPLY_VERB = "thin_reply"
-THIN_STANCE_ROUTE = "quick_turn"
 # Two spoken sentences. A longer answer is not a thin reply: it is cut nowhere, it escalates.
 THIN_REPLY_MAX_CHARS = 600
 

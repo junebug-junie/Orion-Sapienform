@@ -120,7 +120,7 @@ def _association() -> Any:
 
 
 SETTINGS = SimpleNamespace(
-    HUB_THIN_STANCE_ROUTE="quick_turn", SERVICE_NAME="hub", SERVICE_VERSION="t", NODE_NAME="n")
+    SERVICE_NAME="hub", SERVICE_VERSION="t", NODE_NAME="n")
 
 
 def _turn(**over: Any) -> thin.ThinTurn:

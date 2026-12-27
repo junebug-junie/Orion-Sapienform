@@ -478,6 +478,12 @@ def turn_route_for_model_label(resolved_fcc_model_label: object) -> Optional[str
     return None
 
 
+# The thin turn (orion/hub/thin_turn.py) names this route for its stance and its reply. It is no setting: by this name
+# orion-thought and orion-cortex-exec know such a request, skip the slow context, and keep back what they would store as
+# Orion's until Hub has answered with it (orion/cognition/thin_turn_hold.py).
+THIN_STANCE_ROUTE = "quick_turn"
+
+
 def is_thin_turn_route(route: object) -> bool:
-    """The caller asked for the thin turn's route (orion/hub/thin_turn.py): a stance with a few seconds to answer in."""
-    return isinstance(route, str) and route.strip().lower() == "quick_turn"
+    """The caller asked for the thin turn's route: a stance with a few seconds to answer in."""
+    return isinstance(route, str) and route.strip().lower() == THIN_STANCE_ROUTE

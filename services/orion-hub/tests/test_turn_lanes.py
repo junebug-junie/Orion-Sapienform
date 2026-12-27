@@ -661,3 +661,22 @@ def test_a_stop_that_came_too_late_is_not_called_stopped(hub):
         await _until(lambda: page.closed() == ["late"])
         assert next(f for f in page.frames if f.get("kind") == "turn_closed")["stopped"] is False
     hub(scenario)
+
+
+def test_a_message_given_back_to_the_page_is_one_being_answered():
+    from scripts.turn_lanes import ConnectionLanes, STILL_ANSWERING_KEY
+
+    async def run(_lane):
+        await asyncio.sleep(99)
+
+    async def nothing(*_a):
+        return True
+
+    async def scenario():
+        lanes = ConnectionLanes(run_lane=run, send=nothing, on_crash=nothing, on_idle=lambda: None)
+        message = lanes.submit("chat", {"session_id": "s"}, resume=SimpleNamespace(chat_correlation_id="c"))
+        lanes.lanes["chat"].current = message    # what the lane does when it takes it up
+        message.history_item = {"role": "user", "content": "long question", STILL_ANSWERING_KEY: True}
+        assert [m["content"] for m in lanes.being_answered("s")] == ["long question"] and lanes.being_answered("other") == []
+        lanes.cancel()
+    asyncio.run(scenario())

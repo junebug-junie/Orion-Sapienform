@@ -371,7 +371,71 @@ def test_what_she_says_at_the_car_goes_to_orions_full_turn(talk, car, monkeypatc
         page.send({**CAR_CLIP, **extra, "client_turn_id": "car-2", "audio": "again"})
         await _until(lambda: model.started == ["words of car", "words of again"])
         said = [m["content"] for m in model.saw["words of again"] if m["role"] != "system"]
-        assert said == ["typed before", "answered before", "words of again"], "read again from the saved thread, not added to"
+        assert said == ["typed before", "answered before", "words of car", "The answer.", "words of again"], (
+            "the first turn has no row yet: its lines are this socket's own")
+    talk.run(scenario)
+
+
+def _line(role, content, minute, turn_id=None, **extra):
+    return {"role": role, "content": content, "ts": f"2026-12-27T10:{minute:02d}:00+00:00", **({"turn_id": turn_id} if turn_id else {}), **extra}
+
+
+@pytest.mark.parametrize("own,saved,open_elsewhere,seen", [
+    # a turn that just ended or failed, on this socket: no row
+    ([_line("user", "q", 1, "a"), _line("assistant", "r", 2, "a"), _line("user", "failed", 3, "b")],
+     [_line("user", "old", 0, "o"), _line("assistant", "old r", 0, "o")], [], ["old", "old r", "q", "r", "failed"]),
+    # the same, with its row
+    ([_line("user", "q", 1, "a"), _line("assistant", "r", 2, "a")],
+     [_line("user", "q", 1, "a"), _line("assistant", "r", 1, "a")], [], ["q", "r"]),
+    # she says the same words again, and that turn is still running
+    ([], [_line("user", "go on", 1, "a"), _line("assistant", "ra", 1, "a")], [_line("user", "go on", 3, "b")], ["go on", "ra", "go on"]),
+    # two turns whose rows are saved and that are not over yet
+    ([], [_line("user", "A", 1, "a"), _line("assistant", "ra", 1, "a"), _line("user", "B", 2, "b"), _line("assistant", "rb", 2, "b")],
+     [_line("user", "A", 1, "a"), _line("user", "B", 2, "b")], ["A", "ra", "B", "rb"]),
+])
+def test_the_thread_for_the_car_loses_and_doubles_nothing(monkeypatch, own, saved, open_elsewhere, seen):
+    async def rows(history, *, session_id):
+        history.extend(dict(row) for row in saved)
+        return len(saved)
+    monkeypatch.setattr(wh, "_rehydrate_connection_history", rows)
+    monkeypatch.setattr(wh, "_ACTIVE_TURNS_BY_CONNECTION", {
+        "car": SimpleNamespace(being_answered=lambda sid: pytest.fail("its own")),
+        "page": SimpleNamespace(being_answered=lambda sid: open_elsewhere if sid == "s" else [])})
+    history = [{"role": "system", "content": "p"}, *own]
+    asyncio.run(wh._thread_for_the_car(history, session_id="s", connection_id="car", turns=10))
+    assert [m["content"] for m in history[1:]] == seen
+    assert all(any(line is item for item in history) for line in own), "a running turn finds its own line again"
+
+
+def test_an_open_page_knows_what_was_said_at_the_car(talk, car, monkeypatch):
+    import scripts.pr_review_claim_chat as claims
+
+    async def claim(text, **_kw):
+        return {"text": "Taken.", "ok": True} if text == "words of claim" else None
+    monkeypatch.setattr(claims, "handle_pr_review_claim_chat", claim)
+
+    async def scenario(page, model):
+        page.send({"type": "session_hello", "session_id": "sid-lanes"})
+        await _until(lambda: wh.explore_talk.browser_connections("sid-lanes"))
+        pi = type(page)()
+        socket = asyncio.create_task(wh.websocket_endpoint(pi))
+        try:
+            pi.send(CAR_HELLO)
+            pi.send(CAR_CLIP)
+            await _until(lambda: model.started == ["words of car"])
+            model.finish("words of car", "The answer.")
+            await _until(lambda: "car-1" in pi.closed())
+            pi.send({**CAR_CLIP, "client_turn_id": "car-2", "audio": "claim"})
+            await _until(lambda: talk.voice.spoken == ["The answer.", "Taken."])
+            await _until(lambda: "car-2" in pi.closed())
+        finally:
+            pi.leave()
+            await asyncio.wait_for(socket, 5)
+        page.send(_msg("and then?", "chat"))
+        await _until(lambda: "and then?" in model.started)
+        said = [m for m in model.saw["and then?"] if m["role"] != "system"]
+        assert [m["content"] for m in said] == ["words of car", "The answer.", "words of claim", "Taken.", "and then?"]
+        assert not any(m.get("still_answering") for m in said[:-1])
     talk.run(scenario)
 
 

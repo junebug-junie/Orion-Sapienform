@@ -806,7 +806,8 @@ async def handle_trace(env: BaseEnvelope) -> None:
             )
         # The last few of these are read back to Orion as what they just thought. Every lane hears Hub's word.
         if (trace.metadata or {}).get("thin_turn"):
-            hold(trace.correlation_id, "trace_cache", lambda _kept, _bus: get_trace_cache().append(trace))
+            hold(trace.correlation_id, "trace_cache", lambda kept, _bus: get_trace_cache().append(
+                trace.model_copy(update={"correlation_id": kept.correlation_id})))
         else:
             get_trace_cache().append(trace)
     except Exception as e:

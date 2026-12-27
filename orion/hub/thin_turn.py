@@ -38,6 +38,7 @@ from orion.hub.chat_route import CHAT_ROUTE_THIN_TURN
 from orion.hub.chat_turn_idempotency import FACT_CONVERSATION_PHASE, FACT_FIRST_REPLY, keep_chat_turn_fact
 from orion.hub.cockpit_emit import begin_cockpit_timeline, emit_stance_hops, publish_cockpit_frames, timeline_complete_frame
 from orion.hub.turn_depth import depth_meta, turn_depth_hop
+from orion.llm.routes import THIN_STANCE_ROUTE
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
 from orion.schemas.thin_turn import (
     ESCALATE, THIN_REPLY, THIN_REPLY_VERB, THIN_THEN_DEEP, ThinReplyV1, ThinSurface, ThinTurnKeptV1, TurnDepthV1,
@@ -168,7 +169,7 @@ async def _ask_stance(turn: ThinTurn, state: _Thinking, *, bus: Any, settings: A
         correlation_id=rpc_id, session_id=turn.session_id, user_message=turn.user_message,
         association=build_hub_association_bundle(correlation_id=rpc_id, repair_bundle=state.bundle),
         repair_bundle=state.bundle, stance_inputs=stance_inputs,
-        llm_route=str(settings.HUB_THIN_STANCE_ROUTE),
+        llm_route=THIN_STANCE_ROUTE,
         turn_workflow=unified.turn_workflow_label(
             dict(turn.payload), reading_only=False, utterance_origin=turn.utterance_origin))
     result = await ThoughtClient(bus).react(state.stance_request, correlation_id=rpc_id, timeout_sec=THIN_STANCE_WAIT_SEC)
@@ -211,12 +212,11 @@ async def _ask_reply(turn: ThinTurn, thought: ThoughtEventV1, *, deeper: bool, b
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
     from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
 
-    route = str(settings.HUB_THIN_STANCE_ROUTE)
     rpc_id = _rpc_correlation_id(turn.message_id)
     request = PlanExecutionRequest(
         plan=build_plan_for_verb(THIN_REPLY_VERB, mode="quick"),
         args=PlanExecutionArgs(request_id=rpc_id, trigger_source=settings.SERVICE_NAME,
-                               extra={"lane": "quick", "llm_route": route}),
+                               extra={"lane": "quick", "llm_route": THIN_STANCE_ROUTE}),
         context={**_reply_context(turn, thought, deeper=deeper), "metadata": {"correlation_id": rpc_id, "surface": turn.surface}})
     reply_channel = f"{EXEC_RESULT_PREFIX}:{uuid.uuid4()}"
     message = await bus.rpc_request(
@@ -427,7 +427,7 @@ async def _save_row(turn: ThinTurn, text: str, *, bus: Any, settings: Any, meta:
     envelopes.append(build_chat_history_envelope(
         content=text, role="assistant", speaker=settings.SERVICE_NAME, message_id=f"{turn.message_id}:assistant", **common))
     spark_meta: dict[str, Any] = {
-        "mode": turn.mode, "unified_turn": False, "chat_route": CHAT_ROUTE_THIN_TURN, "llm_route": settings.HUB_THIN_STANCE_ROUTE}
+        "mode": turn.mode, "unified_turn": False, "chat_route": CHAT_ROUTE_THIN_TURN, "llm_route": THIN_STANCE_ROUTE}
     if refused:
         spark_meta["refused"] = True
     if isinstance(conversation_phase, dict) and conversation_phase.get("phase_change"):

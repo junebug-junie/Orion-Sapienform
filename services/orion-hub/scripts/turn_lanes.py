@@ -178,6 +178,8 @@ class ConnectionLanes:
         # Her lines in the history that are no new word: taken back before an answer.
         self._not_words: Deque[Dict[str, Any]] = deque(maxlen=64)
         self.lanes: Dict[str, Lane] = {}
+        # The connection's own conversation (websocket_handler sets it).
+        self.history: List[Dict[str, Any]] = []
         self.any_turn = _AnyTurn(self)
 
     @property
@@ -190,8 +192,9 @@ class ConnectionLanes:
         return max([self._heard_until, *(m.received_at for m in self._open if m.is_new_word)])
 
     def being_answered(self, session_id: Any) -> List[Dict[str, Any]]:
-        """Her messages in this thread that a turn is answering now, as other turns see them."""
-        return [dict(m.history_item) for m in self._open
+        """Her messages in this thread that a turn is answering now, as other turns see them. Also one given back to the page."""
+        resumed = [lane.current for lane in self.lanes.values() if lane.current is not None and lane.current.resume is not None]
+        return [dict(m.history_item) for m in [*self._open, *resumed]
                 if m.history_item is not None and m.history_item.get(STILL_ANSWERING_KEY) and m.data.get("session_id") == session_id]
 
     def took_back(self, item: Dict[str, Any]) -> bool:

@@ -1164,10 +1164,10 @@ def test_clock_line_registers_at_dispatch():
 
 
 def test_both_car_voice_lanes_pass_the_correlation_id():
-    """Static pin: both car-lane dispatch call sites pass correlation_id, so
-    her-voice lines get registered at send like clock lines."""
+    """Static pin: every car-lane dispatch call site (the full turn, a claimed PR, the classic lane) passes
+    correlation_id, so her-voice lines get registered at send like clock lines."""
     source = WS_PATH.read_text(encoding="utf-8")
-    assert source.count("note_car_turn_dispatch(") == 2
+    assert source.count("note_car_turn_dispatch(") == 3
     for site in ("_orion_will_tts", "will_tts, correlation_id=trace_id"):
         assert site in source
 

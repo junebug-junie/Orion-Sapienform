@@ -36,6 +36,7 @@ from scripts.chat_history import (
 from scripts.chat_history_rehydrate import (
     append_live_assistant_reply,
     blend_history_with_other_chats,
+    merge_live_lines,
     trim_history_window,
 )
 from scripts.social_room import (
@@ -676,18 +677,30 @@ async def _rehydrate_connection_history(
         return 0
 
 
-async def _thread_for_the_car(history: List[Dict[str, Any]], *, session_id: Any, connection_id: str) -> None:
+async def _thread_for_the_car(history: List[Dict[str, Any]], *, session_id: Any, connection_id: str, turns: int) -> None:
     """What was said before, for a turn from the car. The car speaks into her browser's thread, but each press of Talk has
     a new socket, and none of the car's sockets hears what the browser's says. So the thread is read back for every turn.
-    A message of hers that another socket is still answering has no row yet: it comes from that socket's own list."""
+    What has no row yet is added: this socket's own lines, and her messages that another socket is still answering."""
     thread = history[:1]
     if await _rehydrate_connection_history(thread, session_id=session_id):
+        merge_live_lines(thread, history[1:], own=True)
         history[:] = thread
     for other, lanes in list(_ACTIVE_TURNS_BY_CONNECTION.items()):
-        for item in lanes.being_answered(session_id) if other != connection_id else ():
-            hers = [line.get("content") for line in history if line.get("role") == "user"]
-            if not hers or hers[-1] != item.get("content"):    # its row can be saved a moment before its turn is over
-                history.append(item)
+        if other != connection_id:
+            merge_live_lines(history, lanes.being_answered(session_id))
+    trim_history_window(history, turns)
+
+
+def _tell_open_pages(history: List[Dict[str, Any]], her_item: Dict[str, Any], *, session_id: Any, turns: int) -> None:
+    """A turn from the car is over: the open pages of the thread know of it too. A page reads the thread only when it
+    connects, so her next typed message would otherwise go out without what was just said at the car."""
+    said = [{k: v for k, v in item.items() if k != STILL_ANSWERING_KEY}
+            for item in history if item is her_item or (item.get("role") == "assistant" and item.get("turn_id") == her_item["turn_id"])]
+    for other in explore_talk.browser_connections(session_id):
+        page = _ACTIVE_TURNS_BY_CONNECTION.get(other)
+        if page is not None:
+            merge_live_lines(page.history, said)
+            trim_history_window(page.history, turns)
 
 
 async def drain_queue(
@@ -1321,7 +1334,8 @@ async def websocket_endpoint(websocket: WebSocket):
         if deep and her_item is None:
             her_item, restored = {}, True    # its first reply's row is not in this list: nothing here to add to
         if her_item is None:
-            her_item = {"role": "user", "content": brief.message, "ts": brief.sent_at.isoformat(), STILL_ANSWERING_KEY: True}
+            her_item = {"role": "user", "content": brief.message, "ts": brief.sent_at.isoformat(), "turn_id": chat_id,
+                        STILL_ANSWERING_KEY: True}
             history.append(her_item)
             message.history_item = her_item
         page = TurnSocket(websocket, correlation_id=chat_id)
@@ -1341,7 +1355,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                    still_wanted=(lambda: not _she_spoke_after(brief.sent_at.isoformat(), her_item)) if deep else None)
         # Her message is restored with its first reply. The deeper one is there too when its row was already saved.
         if deep and her_item and not any(item.get("content") == (reply_text or "").strip() for item in history):
-            message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
+            message.answered = append_live_assistant_reply(history, reply_text, answering=her_item, turn_id=chat_id)
             trim_history_window(history, turns)
         if not restored:
             message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
@@ -1449,7 +1463,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 text=text, disable_tts=bool(deep.data.get("disable_tts")), tts_client=tts_client, tts_q=tts_q,
                 correlation_id=deep.correlation_id, session_id=deep.session_id, lane="fluid_deep", bus=bus if durable else None,
                 still_wanted=lambda: not _she_spoke_after(deep.sent_at, deep.her_item))
-        message.answered = append_live_assistant_reply(history, text, answering=deep.her_item)
+        message.answered = append_live_assistant_reply(history, text, answering=deep.her_item, turn_id=deep.correlation_id)
         trim_history_window(history, int(getattr(settings, "HUB_CONTEXT_TURNS", 10)))
 
     one_clip_at_a_time = asyncio.Lock()    # first come, first served
@@ -1723,8 +1737,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 "content": transcript,
                 "ts": datetime.now(timezone.utc).isoformat(),
             }
+            # A voice message was given its id when it was heard (_hear): its continuer already carries it.
+            trace_id = message.turn_id or str(uuid.uuid4())
+            her_item["turn_id"] = trace_id    # as its saved row (merge_live_lines)
             if explore_talk.is_car_socket(connection_id):
-                await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id)
+                await _thread_for_the_car(history, session_id=session_id, connection_id=connection_id, turns=turns)
             history.append(her_item)
             # What this turn sees, frozen now. Another lane's reply can land on
             # `history` during the awaits below. It would then sit after her
@@ -1737,8 +1754,6 @@ async def websocket_endpoint(websocket: WebSocket):
             her_item[STILL_ANSWERING_KEY] = True
             message.history_item = her_item
 
-            # A voice message was given its id when it was heard (_hear): its continuer already carries it.
-            trace_id = message.turn_id or str(uuid.uuid4())
             message.correlation_id = trace_id
 
             # Cross-chat blend (2026-12-13 design): her message is on the tab's
@@ -1817,6 +1832,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
                     if text:
                         append_live_assistant_reply(history, text, answering=her_item)
+                    if explore_talk.is_car_socket(connection_id):    # no screen there
+                        explore_talk.note_car_turn_dispatch(connection_id, dispatch_tts_reply(
+                            text=text, disable_tts=disable_tts, tts_client=tts_client, tts_q=tts_q, correlation_id=trace_id,
+                            session_id=session_id, lane="pr_claim"), correlation_id=trace_id)
+                        _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
                     trim_history_window(history, turns)
                     continue
             if client_mode in ("orion", "agent") and settings.ORION_UNIFIED_TURN_ENABLED:
@@ -2102,6 +2122,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Orion's reply joins history (see append_live_assistant_reply).
                 message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
                 trim_history_window(history, turns)
+                if explore_talk.is_car_socket(connection_id):
+                    _tell_open_pages(history, her_item, session_id=session_id, turns=turns)
                 continue
 
             # Build outbound chat request through shared builder to keep WS/HTTP identical
@@ -2924,6 +2946,7 @@ async def websocket_endpoint(websocket: WebSocket):
         on_idle=_note_connection_idle,
         on_drop=lambda message: _keep_unanswered_voice(message, connection_id=connection_id),
     )
+    lanes.history = history
     # The stop endpoint and the car's quiet clock find this connection's turns here.
     _ACTIVE_TURNS_BY_CONNECTION[connection_id] = lanes
 

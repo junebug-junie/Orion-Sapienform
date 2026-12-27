@@ -2240,9 +2240,6 @@ class Settings(BaseSettings):
     # switch goes on when that check and its own surface's attended check pass. Off: the turn runs as Orion mode.
     HUB_THIN_TURN_CAR_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_CAR_ENABLED")
     HUB_THIN_TURN_DESK_ENABLED: bool = Field(default=False, alias="HUB_THIN_TURN_DESK_ENABLED")
-    # Where the short path thinks and writes. orion-thought and orion-cortex-exec leave out their slow context only on
-    # this very route, so another name here makes the path slower, not different.
-    HUB_THIN_STANCE_ROUTE: str = Field(default="quick_turn", alias="HUB_THIN_STANCE_ROUTE")
     ORION_HARNESS_GOVERNOR_ENABLED: bool = Field(default=True, alias="ORION_HARNESS_GOVERNOR_ENABLED")
     # 8300, raised from 2960 on 2026-09-19 alongside the motor's own
     # HARNESS_FCC_TIMEOUT_SEC 2400 -> 7200. Finalize is now substrate 5 +

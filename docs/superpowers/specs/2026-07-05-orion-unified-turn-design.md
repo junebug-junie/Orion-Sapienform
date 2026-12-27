@@ -144,7 +144,7 @@ The quick-lane ban on `stance_react` holds everywhere except here.
 | | |
 |---|---|
 | **Caller** | The thin turn, `orion/hub/thin_turn.py`, and nothing else. Its doors are the car clock line and Hub's Fluid mode. |
-| **Route** | `llm_route=quick_turn` on the `StanceReactRequestV1`, from `HUB_THIN_STANCE_ROUTE`. The request carries no `gpu_lease`. |
+| **Route** | `llm_route=quick_turn` on the `StanceReactRequestV1`, from `THIN_STANCE_ROUTE` in `orion/llm/routes.py`. The request carries no `gpu_lease`. |
 | **Gate** | The same `apply_stance_react_pipeline`, so the same quality check and the same disposition rules. |
 | **On doubt** | A failed, late, deferred or sensitive stance goes to the unified turn of this spec, on its own lanes. |
 

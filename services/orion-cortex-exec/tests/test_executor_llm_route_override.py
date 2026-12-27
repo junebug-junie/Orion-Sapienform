@@ -100,7 +100,7 @@ def test_vision_perception_route_is_accepted_as_an_override():
 
 
 def test_other_system_routes_stay_refused_as_overrides():
-    assert _resolve_llm_route_override({"llm_route": "quick_turn"}) == (None, "quick_turn")
+    assert _resolve_llm_route_override({"llm_route": "metacog_turn"}) == (None, "metacog_turn")
 
 
 def test_finalize_judge_route_is_accepted_without_a_hold():

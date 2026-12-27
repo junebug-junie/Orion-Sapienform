@@ -78,6 +78,8 @@ def rows_to_history_messages(
         # halves of a turn share it. Absent -> no "ts" key, never invented.
         ts = _row_ts(row.get("created_at"))
         extra = {"ts": ts} if ts else {}
+        if row.get("correlation_id"):
+            extra["turn_id"] = str(row["correlation_id"])    # which turn the line is of (merge_live_lines)
         # A clock line stores its instruction in the prompt half only on rows
         # written before this skip. turn_origin=car_clock is Orion speaking,
         # not Juniper. Keep the reply. Drop the instruction.
@@ -99,6 +101,7 @@ def append_live_assistant_reply(
     *,
     ts: Optional[str] = None,
     answering: Optional[Dict[str, Any]] = None,
+    turn_id: Optional[str] = None,
 ) -> bool:
     """Append Orion's delivered reply to a live connection ``history``.
 
@@ -130,6 +133,7 @@ def append_live_assistant_reply(
     ``answering`` is her message this reply is for. Turns on different compute
     lanes run at once, so a reply can land after other messages. When it does not
     sit right under its own message, it carries ``answers``: how that message starts.
+    ``turn_id`` is given when the reply's saved row is not her message's own (a deeper reply).
     """
     content = str(text or "").strip()
     if not content or _is_error_shaped(content):
@@ -139,6 +143,8 @@ def append_live_assistant_reply(
         "content": content,
         "ts": ts or datetime.now(timezone.utc).isoformat(),
     }
+    if turn_id or (answering or {}).get("turn_id"):
+        entry["turn_id"] = str(turn_id or answering["turn_id"])
     if answering is not None and not (history and history[-1] is answering):
         asked = " ".join(str(answering.get("content") or "").split())
         if asked:
@@ -217,7 +223,7 @@ def fetch_recent_rows(
     # Before the migration the column is absent: retry without it, and every
     # prompt is still a user line (no clock rows exist yet).
     sql_with_origin = """
-                        SELECT prompt, response, created_at, turn_origin FROM chat_history_log
+                        SELECT prompt, response, created_at, turn_origin, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           AND created_at >= now() - make_interval(secs => :max_age_secs)
                           AND coalesce(client_meta->>'unsolicited', '') <> 'true'
@@ -228,7 +234,7 @@ def fetch_recent_rows(
                         LIMIT :lim
                         """
     sql_without_origin = """
-                        SELECT prompt, response, created_at FROM chat_history_log
+                        SELECT prompt, response, created_at, correlation_id FROM chat_history_log
                         WHERE session_id = :sid
                           -- secs, not hours: make_interval's hours arg is int,
                           -- so a float max_age_hours raises UndefinedFunction.
@@ -391,6 +397,34 @@ def insert_by_time(messages: List[Dict[str, Any]], block: Dict[str, Any]) -> Non
     if messages and at == 0:
         at = 1
     messages.insert(at, block)
+
+
+def _is_same_line(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    if a.get("role") != b.get("role"):
+        return False
+    if a.get("turn_id") and b.get("turn_id"):    # the same words can be said twice
+        return a["turn_id"] == b["turn_id"]
+    return str(a.get("content") or "").strip() == str(b.get("content") or "").strip()
+
+
+def merge_live_lines(history: List[Dict[str, Any]], lines: Iterable[Dict[str, Any]], *, own: bool = False) -> None:
+    """Add to ``history`` (in place, by time) the user and assistant ``lines`` that it does not have.
+
+    A turn's row is saved a moment after its reply, and one that failed is never saved: the lines that a connection
+    still holds are the only copy. ``own``: these are the connection's own objects, which its running turns hold on to,
+    so they also take the place of their saved copies."""
+    free = [i for i, item in enumerate(history) if item.get("role") in ("user", "assistant")]
+    missing: List[Dict[str, Any]] = []
+    for line in reversed([item for item in lines if item.get("role") in ("user", "assistant")]):
+        twin = next((i for i in reversed(free) if _is_same_line(history[i], line)), None)
+        if twin is None:
+            missing.append(line)
+            continue
+        free.remove(twin)
+        if own:
+            history[twin] = line
+    for line in reversed(missing):
+        insert_by_time(history, line)
 
 
 # -- Cross-chat blend (docs/superpowers/specs/2026-12-13-hub-cross-chat-blend-design.md) --

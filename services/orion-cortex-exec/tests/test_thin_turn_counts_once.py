@@ -119,7 +119,8 @@ async def test_the_run_is_recorded_and_its_words_are_not_orions_reasoning_yet(mo
     assert reasoning() == ([] if thin else [(THIN, THIN)])
     assert len(cache.get_recent(5)) == (0 if thin else 1), "read back to Orion as what they just thought"
     await _hub_keeps_it()
-    assert reasoning() == ([(CHAT, CHAT)] if thin else [(THIN, THIN)]) and len(cache.get_recent(5)) == 1
+    assert reasoning() == ([(CHAT, CHAT)] if thin else [(THIN, THIN)])
+    assert [t.correlation_id for t in cache.get_recent(5)] == [CHAT if thin else THIN]
 
 
 def test_every_lane_hears_hubs_word():

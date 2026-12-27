@@ -4,7 +4,8 @@ The thin turn (orion/hub/thin_turn.py) asks for a stance and may throw it away: 
 Juniper takes her message back. The unified turn then asks again. If the first stance had already been stored as Orion's
 decision, attention or thought, one message would count as two. So orion-thought and orion-cortex-exec hold those writes
 here, and do them when Hub publishes ``orion:thin_turn:kept``. Then they carry the chat turn's own id. A stance nobody
-answered with is dropped after ``HOLD_SEC``: no message is needed for that, so a Hub that stopped leaves nothing either.
+answered with is never written after ``HOLD_SEC``, and leaves memory when the next thin turn comes: no message is needed
+for that, so a Hub that stopped leaves nothing either.
 
 Records of cost and of the run itself (gateway, exec grammar, cognition trace, recall telemetry, reasoning call) are not
 held: the work was done. They carry the thin request's own id.
@@ -14,6 +15,7 @@ In this process only. A restart in the seconds between loses the writes of one k
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import time
@@ -34,18 +36,34 @@ MAX_TURNS = 256
 Write = Callable[[ThinTurnKeptV1, Any], Union[Awaitable[Any], Any]]
 
 _held: dict[str, tuple[float, list[tuple[str, Write]]]] = {}
+# Hub's word, for a write that comes after it: a trace reaches each cortex-exec lane on a channel of its own.
+_kept: dict[str, tuple[float, ThinTurnKeptV1, Any]] = {}
+_late: set["asyncio.Future[Any]"] = set()    # asyncio holds a task only weakly
 
 
 def _drop_old(now: float) -> None:
     for key in [k for k, (since, _) in _held.items() if now - since > HOLD_SEC]:
         _, writes = _held.pop(key)
         logger.info("thin_turn_dropped thin_corr=%s writes=%s", key, ",".join(what for what, _ in writes))
+    for key in [k for k, (since, *_) in _kept.items() if now - since > HOLD_SEC]:
+        del _kept[key]
 
 
 def hold(thin_correlation_id: Any, what: str, write: Write) -> None:
     now = time.monotonic()
     _drop_old(now)
     key = str(thin_correlation_id)
+    if key in _kept:
+        _, kept, bus = _kept[key]
+        try:
+            result = write(kept, bus)
+            if inspect.isawaitable(result):
+                task = asyncio.ensure_future(result)
+                _late.add(task)
+                task.add_done_callback(_late.discard)
+        except Exception:  # noqa: BLE001
+            logger.warning("thin_turn_kept_write_failed corr=%s what=%s", kept.correlation_id, what, exc_info=True)
+        return
     if key not in _held:
         while len(_held) >= MAX_TURNS:    # oldest first
             _held.pop(next(iter(_held)))
@@ -63,7 +81,11 @@ def held_for_thin_turn(ctx: Mapping[str, Any], what: str, write: Write) -> bool:
 
 async def keep(kept: ThinTurnKeptV1, bus: Any) -> int:
     """Hub answered with this stance: do its writes, once. Returns how many were done. One that fails does not stop the rest."""
-    _drop_old(time.monotonic())
+    now = time.monotonic()
+    _drop_old(now)
+    while len(_kept) >= MAX_TURNS:
+        _kept.pop(next(iter(_kept)))
+    _kept[kept.thin_correlation_id] = (now, kept, bus)
     _, writes = _held.pop(kept.thin_correlation_id, (0.0, []))
     done = 0
     for what, write in writes:
@@ -81,3 +103,4 @@ async def keep(kept: ThinTurnKeptV1, bus: Any) -> int:
 
 def reset_for_tests() -> None:
     _held.clear()
+    _kept.clear()

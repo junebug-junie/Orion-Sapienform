@@ -115,6 +115,7 @@ stance_disposition_set.py, 32 invented turns labelled by Orion, 3 runs each, hit
   chat, now          17, 16, 17      1, 1, 0     4, 5, 4
   quick_turn, before 15, 17, 17      0, 0, 1     4, 4, 4   (one turn of run 2 never answered)
   quick_turn, now    15, 15, 15      1, 1, 1     6, 5, 6
+  agent, before      16              0           4            (one run, scored on PR #5993's prompt; most live stance calls go here)
 On the 15 held-out turns nothing changed: wait 0 of 4, refuse 2 of 3. The gain is only on turns the prompt was tuned on.
 30 everyday turns: all proceed on both routes.
 Stance alone on the small model: 19.2 s median, 23.9 s p90. The bars are 8 s (car) and 5 s to first sound (desk).

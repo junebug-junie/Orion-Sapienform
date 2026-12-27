@@ -227,8 +227,8 @@ def test_the_choice_the_pi_names_is_marked_for_kev():
             await rig.svc.tick()
         right, left = (c[0] for c in rig.svc.roam.choices)
         assert right != left
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_id=right)))
-        await rig.svc.on_envelope(env(status(escapes=1, stuck_decision_id=right)))
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_ids=[right])))
+        await rig.svc.on_envelope(env(status(escapes=1, stuck_decision_ids=[right])))
         await rig.svc.tick()
         return rig
 
@@ -237,16 +237,30 @@ def test_the_choice_the_pi_names_is_marked_for_kev():
     assert "got stuck" in bodies[0]["questions"][kev_mod.QUESTION_ID]["instructions"]
 
 
-@pytest.mark.parametrize("named", [None, "brd-of-long-ago"])
-def test_an_escape_with_no_known_decision_marks_nothing(named):
+@pytest.mark.parametrize("named", [[], ["brd-of-long-ago"]])
+def test_an_escape_with_no_known_decision_marks_nothing_and_says_so(named, caplog):
     async def go():
         rig = await started(Rig())
         rig.world.kev_choice = "right"
         await rig.svc.tick()
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_id=named)))
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_ids=named)))
         return list(rig.svc.roam.recent_choices)
 
     assert run(go()) == ["right"]
+    assert ("roam_stuck_choice_unknown" in caplog.text) is bool(named)
+
+
+def test_two_escapes_between_two_looks_mark_both_choices():
+    async def go():
+        rig = await started(Rig())
+        for choice in ("right", "left"):
+            rig.world.kev_choice = choice
+            await rig.svc.tick()
+        both = [c[0] for c in rig.svc.roam.choices]
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=2, stuck_decision_ids=both)))
+        return list(rig.svc.roam.recent_choices)
+
+    assert run(go()) == ["right (got stuck)", "left (got stuck)"]
 
 
 def test_kev_names_the_detector_word_the_intent_means():

@@ -106,24 +106,37 @@ def sense_summary(rows: list[dict]) -> list[str]:
     return out
 
 
+def loop_ms(lines: list[str]) -> str:
+    """How long one firmware loop took, from the Uno's own clock: the steps between "up=" on sensor lines in a row."""
+    ups = [int(line.rsplit(" up=", 1)[1].split(" ")[0]) for line in lines if sense_values(line)]
+    steps = sorted(b - a for a, b in zip(ups, ups[1:]) if b > a)
+    return f"loop_ms      min={steps[0]} mid={steps[len(steps) // 2]} max={steps[-1]} of {len(steps)}" if steps else "loop_ms      no number"
+
+
 def cmd_senses(fd: int, spot: str, seconds: float) -> int:
     """Print what the car's own sensors read at one spot. Opening the port resets the Uno, so the clock starts
     at its first reading."""
+    lines: list[str] = []
     rows: list[dict] = []
     wait_until = time.time() + 6.0
     while not rows and time.time() < wait_until:
-        rows = [v for v in map(sense_values, read_seconds(fd, 0.5)) if v]
+        lines = read_seconds(fd, 0.5)
+        rows = [v for v in map(sense_values, lines) if v]
+    if rows:   # what an unplugged sensor says in its first 0.3 s is worth seeing
+        print("first distances: " + " ".join(str(v["dist_cm"]) for v in rows[:10]), flush=True)
     if not rows:
         print("no sensor line in 6 s: is firmware v2.2 on the car?", file=sys.stderr)
         return 1
     end = time.time() + seconds
     while time.time() < end:
-        new = [v for v in map(sense_values, read_seconds(fd, 0.5)) if v]
+        got = read_seconds(fd, 0.5)
+        lines += got
+        new = [v for v in map(sense_values, got) if v]
         rows += new
         if new:
             print(" ".join(f"{k}={v}" for k, v in new[-1].items()), flush=True)
     print(f"# spot: {spot}")
-    for line in sense_summary(rows):
+    for line in [*sense_summary(rows), loop_ms(lines)]:
         print(f"# {line}")
     return 0
 

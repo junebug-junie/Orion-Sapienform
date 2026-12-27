@@ -294,9 +294,10 @@ class PhysicalBodyRoamStatusV1(BaseModel):
     shift_px: Optional[float] = Field(default=None, ge=0)
     stuck_count: int = Field(default=0, ge=0)
     escapes: int = Field(default=0, ge=0)
-    # The decision that was in force when the trouble behind the newest escape began. Left out of the message while
-    # there is none, so a reader built before the field still takes the status.
-    stuck_decision_id: Optional[str] = None
+    # The decisions that got the car stuck in this roam, newest last, each once: the one in force when the trouble
+    # behind an escape began. Left out of the message while there is none, so a reader built before the field still
+    # takes the status. The segment's "stuck_choice" events are the stored record.
+    stuck_decision_ids: list[str] = Field(default_factory=list, max_length=10)
     segments_stored: int = Field(default=0, ge=0)
     steer: Optional[PhysicalBodyRoamSteerV1] = None
     # Set only on the status that answers a request.

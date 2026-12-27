@@ -459,13 +459,15 @@ def test_an_escape_names_the_decision_in_force_when_the_view_went_still(rig):
     rig.run(0.6)
     steered(rig, roam_id, "d-into-the-box")
     rig.run(1.0)
-    assert all("stuck_decision_id" not in s for s in rig.statuses()), "left out until there is one"
+    assert all("stuck_decision_ids" not in s for s in rig.statuses()), "left out until there is one"
     rig.fake.nav_shift = 0.0
     rig.run(0.8)
     steered(rig, roam_id, "d-too-late")               # chosen while the car already stood still
     rig.run(1.7)
     st = rig.statuses()[-1]
-    assert st["escapes"] == 1 and st["stuck_decision_id"] == "d-into-the-box"
+    assert st["escapes"] == 1 and st["stuck_decision_ids"] == ["d-into-the-box"]
+    rig.operator("stop")
+    assert [e[2] for seg in rig.segments() for e in seg["events"] if e[1] == "stuck_choice"] == ["d-into-the-box"]
 
 
 def test_an_escape_from_turning_in_place_names_the_decision_that_led_there(rig):
@@ -478,7 +480,7 @@ def test_an_escape_from_turning_in_place_names_the_decision_that_led_there(rig):
     assert rig.rt.roam.run.phase == "avoiding"
     steered(rig, roam_id, "d-too-late")
     rig.run(4.0)
-    assert rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+    assert rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
 
 
 def boxed_in(rig, decision_id="d-into-the-corner") -> str:
@@ -501,7 +503,7 @@ def test_a_hold_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
     assert rig.rt.roam.run.phase == "holding"
     steered(rig, roam_id, "d-after")
     rig.run(5.0)
-    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
 
 
 def test_a_dark_flicker_in_the_middle_of_the_trouble_does_not_move_the_blame(rig):
@@ -512,7 +514,7 @@ def test_a_dark_flicker_in_the_middle_of_the_trouble_does_not_move_the_blame(rig
     assert rig.rt.roam.run.phase == "holding"
     rig.fake.nav_floor_seen = True
     rig.run(5.0)
-    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
 
 
 def test_a_choice_that_came_during_an_escape_is_not_blamed_for_the_same_box(rig):
@@ -521,7 +523,7 @@ def test_a_choice_that_came_during_an_escape_is_not_blamed_for_the_same_box(rig)
         rig.run(0.1)
     steered(rig, roam_id, "d-in-the-escape")
     rig.run(6.0)
-    assert rig.rt.roam.run.escapes == 2 and rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+    assert rig.rt.roam.run.escapes == 2 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-into-the-corner"]
 
 
 def test_a_turn_that_opened_the_floor_ends_the_trouble(rig):
@@ -540,7 +542,7 @@ def test_a_turn_that_opened_the_floor_ends_the_trouble(rig):
     rig.run(0.6)
     rig.fake.nav_shift = 0.0
     rig.run(2.5)
-    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_id"] == "d-second"
+    assert rig.rt.roam.run.escapes == 1 and rig.statuses()[-1]["stuck_decision_ids"] == ["d-second"]
 
 
 def test_a_choice_that_expired_before_the_trouble_is_not_blamed(rig):
@@ -551,7 +553,7 @@ def test_a_choice_that_expired_before_the_trouble_is_not_blamed(rig):
     rig.run(8.0)
     rig.fake.nav_shift = 0.0
     rig.run(2.5)
-    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_id" not in rig.statuses()[-1]
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_ids" not in rig.statuses()[-1]
 
 
 def test_an_escape_with_no_steer_before_it_names_none(rig):
@@ -559,7 +561,7 @@ def test_an_escape_with_no_steer_before_it_names_none(rig):
     rig.fake.nav_shift = 0.0
     rig.start_roam(lease_id)
     rig.run(2.2)
-    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_id" not in rig.statuses()[-1]
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_ids" not in rig.statuses()[-1]
 
 
 def test_end_camera_blind_holds_first(rig):

@@ -530,7 +530,7 @@ class Run:
     in_trouble: bool = False
     turning: bool = False                      # the trouble is a turn in place
     trouble_decision_id: Optional[str] = None
-    stuck_decision_id: Optional[str] = None    # of the newest escape
+    stuck_decision_ids: list[str] = field(default_factory=list)   # newest last, each once
     lines_sent: int = 0
     # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
     # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
@@ -929,15 +929,18 @@ class RoamDriver:
         if self.run is not None:
             self.run.seg.senses_bad += 1
 
-    @staticmethod
-    def _note_trouble(r: Run, drive: Drive, shift_px: Optional[float]) -> None:
+    def _note_trouble(self, r: Run, now: float, drive: Drive, shift_px: Optional[float]) -> None:
         """Remember which decision was in force when the car's trouble (a still view, or turning in place) began, for
         the escape that may follow 1.5 to 5 s later: a new decision can fall in between. What this tick sees happened
         under the decision of the tick before. A hold or an escape does not end trouble: only a turn that opened the
         floor does, or the car seen moving. r.phase is still the phase of the tick before."""
         if any(word == "escape" for word, _ in drive.events):
-            r.stuck_decision_id = r.trouble_decision_id if r.in_trouble else r.tick_decision_id
-            r.in_trouble, r.trouble_decision_id, r.turning = True, r.stuck_decision_id, False
+            blamed = r.trouble_decision_id if r.in_trouble else r.tick_decision_id
+            # Stored for every escape, also with no decision to blame (null: the car was on its own reflex).
+            r.seg.events.append([self._t_ms(r, now), "stuck_choice", blamed])
+            if blamed is not None:
+                r.stuck_decision_ids = [d for d in r.stuck_decision_ids if d != blamed][-9:] + [blamed]
+            r.in_trouble, r.trouble_decision_id, r.turning = True, blamed, False
         elif drive.phase in ("cruising", "avoiding"):
             if r.reflex.still_since is not None or r.reflex.avoid_since is not None or drive.learned is not None:
                 if not r.in_trouble:
@@ -1057,7 +1060,7 @@ class RoamDriver:
         ceiling = int(ls.speed_ceiling or ROAM_DEFAULT_CEILING)
         self._prove_learning(r, peak)
         r.reflex, drive = reflex(r.reflex, seen, self.paces(ceiling))
-        self._note_trouble(r, drive, peak)
+        self._note_trouble(r, now, drive, peak)
         self._account(r, now)
         for word, detail in drive.events:
             r.seg.events.append([self._t_ms(r, now), word, detail])
@@ -1285,7 +1288,7 @@ class RoamDriver:
             data.update(roam_id=shown.roam_id, started_by=shown.started_by, intent=shown.intent,
                         started_at=_ts(shown.started_wall), ends_at=_ts(shown.ends_wall),
                         stuck_count=shown.stuck_count, escapes=shown.escapes,
-                        stuck_decision_id=shown.stuck_decision_id,
+                        stuck_decision_ids=list(shown.stuck_decision_ids),
                         segments_stored=shown.segments_stored)
         if r is not None:
             data.update(phase=r.phase, left=r.left, right=r.right)

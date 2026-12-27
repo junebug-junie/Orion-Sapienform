@@ -34,6 +34,22 @@ def test_the_firmware_tells_far_from_a_sensor_that_is_not_there(sim_exe):
     assert said == ["echo 10", "echo -2", "echo -1", "echo -1", "echo -1", "echo -2"]
 
 
+def test_the_bench_tool_measures_the_firmware_loop(sim_exe):
+    clock = Clock()
+    tr = SimTransport(sim_exe, clock)
+    try:
+        tr.open()
+        tr._send_raw("#sense 42 1 2 3 0 0 0 0 0 0 0 700")
+        lines = []
+        for step in (0.07, 0.07, 0.09, 0.07):
+            clock.advance(step)
+            lines += tr.read_lines(0)
+    finally:
+        tr.kill()
+    assert probe.loop_ms(lines) == "loop_ms      min=70 mid=70 max=90 of 3"
+    assert probe.loop_ms(lines[:2]).endswith("no number")
+
+
 def test_the_bench_tool_drops_a_damaged_line():
     body = "s dist=42 line=1,2,3 acc=nf gyr=nf volt=700 up=9"
     x = 0

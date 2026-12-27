@@ -9,7 +9,7 @@
 //   #tick                 run one control step and print telemetry
 //   #sense <dist> <l> <m> <r> <imu 0|1> <ax> <ay> <az> <gx> <gy> <gz> <volt>
 //                         what the kit's sensors read from now on; each #tick then
-//                         prints an "s" line before its telemetry
+//                         prints an "s" line after its telemetry, as the car does
 //   #echo <rose> <fell> <us>  print dist_from_echo
 //   #high <ms>            print dist_while_high
 //   #reboot <session_hex> simulate a Uno reset (new session, boot line)
@@ -49,13 +49,13 @@ int main(int argc, char **argv) {
       obp::on_estop_sense(st, line.substr(7) == "1", ++next_session);
     } else if (line == "#tick") {
       obp::step(st, steer, throttle, rc_lost, now);
+      // The order of loop() on the car: telemetry, then the sensor line.
+      obp::telemetry(st, now, out, sizeof(out));
+      std::printf("%s\n", out);
       if (sensing) {
-        // Printed before "t" so a reader that stops at the telemetry line has both.
         obp::senses_line(q, now, out, sizeof(out));
         std::printf("%s\n", out);
       }
-      obp::telemetry(st, now, out, sizeof(out));
-      std::printf("%s\n", out);
     } else if (line.rfind("#sense ", 0) == 0) {
       int imu = 0;
       sensing = std::sscanf(line.c_str() + 7, "%d %d %d %d %d %d %d %d %d %d %d %d", &q.dist_cm, &q.line[0],

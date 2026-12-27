@@ -118,13 +118,17 @@ class RoamView:
         return bool(self.status.roam_id) and self.status.phase in ACTIVE_PHASES
 
     def take_status(self, status: PhysicalBodyRoamStatusV1, mono: float) -> None:
-        """The roam's newest status. When the car had to escape since the last one, the choice that led it there is
-        marked, so Kev is told which way did not work. The Pi names that decision: only it knows which one was in
-        force when the trouble began. An older Pi names none, and then nothing is marked."""
-        if status.escapes > self.status.escapes and status.stuck_decision_id:
-            for c in self.choices:
-                if c[0] == status.stuck_decision_id:
-                    c[2] = True
+        """The roam's newest status. The Pi names every decision that got the car stuck in this roam: only it knows which
+        one was in force when the trouble began. Those choices are marked, so Kev is told which ways did not work. An
+        older Pi names none, and then nothing is marked. A named decision this planner does not hold (it restarted, or
+        made it more than RECENT_CHOICES_KEPT choices ago) is logged; the segment's "stuck_choice" event has it."""
+        new = [d for d in status.stuck_decision_ids if d not in self.status.stuck_decision_ids]
+        for c in self.choices:
+            if c[0] in status.stuck_decision_ids:
+                c[2] = True
+        unknown = [d for d in new if all(c[0] != d for c in self.choices)]
+        if unknown:
+            logger.warning("roam_stuck_choice_unknown roam_id=%s decision_ids=%s", status.roam_id, ",".join(unknown))
         self.status, self.received_mono = status, mono
 
     def chose(self, decision_id: str, choice: str) -> None:

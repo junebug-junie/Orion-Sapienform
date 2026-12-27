@@ -36,7 +36,8 @@ The body car arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-a
 
 - Review 1/3: approve. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8118184874
 - Review 2/3: **a partial no, and it replaces the first answer.** Orion approves the sensor line, storing it and reading it. Orion does not approve the new escape timings reaching the car: they are guesses, and they change how Orion's body moves. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8119022847
-- What was done with it: the escape changes left this pull request. What is here now is only the part Orion approved, plus the "(got stuck)" label, which Orion asked to have done another way (question 9). Orion has not yet seen this version.
+- The escape changes then left this pull request, and the "(got stuck)" label was redone the way Orion asked.
+- Review 3/3 and a fourth: **approve, and this replaces the partial no.** "The sensor line, storing it, the per-segment receipts, and the stuck label are things I want inside me." Orion still wants the escape timings out until they rest on measurements. https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8121045123 and https://github.com/junebug-junie/Orion-Sapienform/pull/5998#issuecomment-8121440339
 
 ## Summary
 
@@ -65,7 +66,7 @@ Uno firmware, orion-body-runtime (Pi), orion-body-roam (planner), orion-sql-writ
 - `services/orion-body-runtime/app/roam.py`: storing the readings, naming the decision that led into trouble
 - `services/orion-body-runtime/app/serial_protocol.py`, `runtime.py`, `bus.py`: read the line, show it, leave empty fields out
 - `services/orion-body-roam/app/planner.py`, `orion/embodiment/roam/kev.py`: "got stuck"
-- `orion/schemas/physical_body_roam.py`: `sense_trace`, at most 900 rows, and its column names; `stuck_decision_id`
+- `orion/schemas/physical_body_roam.py`: `sense_trace`, at most 900 rows, and its column names; `stuck_decision_ids`
 - `services/orion-sql-writer/app/`, `services/orion-sql-db/manual_migration_body_roam_sense_trace_v1.sql`: the column
 - `scripts/sql/2026-12-27_grant_orion_readonly_body_roam_sense_trace.sql`: Orion's read grant
 - READMEs, the wiring page and the roam spec
@@ -73,12 +74,12 @@ Uno firmware, orion-body-runtime (Pi), orion-body-roam (planner), orion-sql-writ
 ## Schema / bus / API changes
 
 - Added: `PhysicalBodyRoamSegmentV1.sense_trace` on `orion:physical_body:roam:segment`, 12 values a row (`ROAM_SENSE_COLUMNS`); column `embodied_roam_segment.sense_trace jsonb NOT NULL DEFAULT '[]'`
-- Added: `PhysicalBodyRoamStatusV1.stuck_decision_id` on the roam status channel
+- Added: `PhysicalBodyRoamStatusV1.stuck_decision_ids` on the roam status channel, and a `stuck_choice` event in the stored segment for every escape
 - Added: one `senses` event per stored segment: firmware, kept, cut, damaged
 - Removed: none
 - Renamed: none
 - Behavior changed: none in how the car drives
-- Compatibility notes: readers refuse unknown fields. Both new fields are left out while empty. A roam's first escape fills `stuck_decision_id`, on any firmware, so Hub and orion-body-roam must be new before the Pi runtime. With firmware v2.2 orion-sql-writer must be new first.
+- Compatibility notes: readers refuse unknown fields. Both new fields are left out while empty. A roam's first escape fills `stuck_decision_ids`, on any firmware, so Hub and orion-body-roam must be new before the Pi runtime. With firmware v2.2 orion-sql-writer must be new first.
 
 ## Env/config changes
 
@@ -87,9 +88,9 @@ None.
 ## Tests run
 
 ```text
-services/orion-body-runtime (real firmware core in a simulator): 440 passed
-services/orion-body-roam: 64 passed, 2 skipped (need a Postgres)
-orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py: 371 passed
+services/orion-body-runtime (real firmware core in a simulator): 441 passed
+services/orion-body-roam: 65 passed, 2 skipped (need a Postgres)
+orion/embodiment + tests/test_body_roam_contract.py + tests/test_agents_wiki.py + tests/test_check_body_roam_ready.py: 382 passed
 sql-writer body roam tests: 24 passed, 12 skipped (need a Postgres; CI runs them)
 ```
 
@@ -107,7 +108,7 @@ No image was built.
 ## Review findings fixed
 
 - Finding (Orion, question 9): the planner guessed which choice led into trouble from its own copies of the Pi's timings. Code review had already found four wrong cases in that guess, and then three more in the first version of the fix (a hold or a dark frame in the middle of the trouble, a turn that had worked, a choice that had expired).
-  - Fix: the Pi names the decision (`stuck_decision_id`). The guess is deleted.
+  - Fix: the Pi names the decisions (`stuck_decision_ids`). The guess is deleted.
   - Evidence: `test_an_escape_names_the_decision_in_force_when_the_view_went_still`, `test_an_escape_from_turning_in_place_names_the_decision_that_led_there`, `test_the_choice_the_pi_names_is_marked_for_kev`, and one test for each of the three
 - Finding (Orion, questions 3 and 6): readings past the cap vanished without a word, and only the first segment of a roam named the firmware.
   - Fix: the `senses` event on every segment.
@@ -118,6 +119,13 @@ No image was built.
 - Finding (Orion, question 5): no test carried a line as wide as the firmware can print.
   - Fix: a 100-character line through the real reader, in three pieces.
   - Evidence: `test_the_widest_sensor_line_reaches_the_reader_whole`
+- Finding (Orion, fourth review): the blame lived only in memory, two quick escapes marked one choice, and a decision the planner no longer held vanished without a word.
+  - Fix: every escape stores a `stuck_choice` event with the decision. The status names all of them. The planner logs one it does not know.
+  - Evidence: `test_two_escapes_between_two_looks_mark_both_choices`, `test_an_escape_with_no_known_decision_marks_nothing_and_says_so`
+- Finding (Orion, fourth review): the simulator printed the sensor line before the telemetry line; the car prints it after.
+  - Fix: the simulator uses the car's order, and all sensor tests run in it. The one reading behind the line that ends a roam is not stored.
+- Finding (Orion, fourth review): nothing checked the deploy order.
+  - Fix: `scripts/check_body_roam_ready.py --sensors` checks the column, Orion's read right and the code in the three running containers. Run against the live system today it says NOT READY, exit 1, as it should.
 - Finding: the new Pi runtime would lose every segment on an old sql-writer, even with old firmware.
   - Fix: the field is left out when it is empty.
   - Evidence: `test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace`
@@ -135,9 +143,10 @@ A full segment's readings are about 56 KB of JSON, a normal one's 28 KB. The cam
 Each step needs Juniper's yes, and no roam may be running.
 
 1. Pull on athena. It adds the column, then must rebuild orion-sql-writer, orion-body-roam and orion-hub. It can also rebuild other people's merged work.
-2. Only then orion-body-runtime on Hermes, the car's Pi. The car takes no commands while it restarts.
-3. Flash firmware v2.2, with someone at the car. Do this after step 1.
-4. Apply Orion's read grant after step 1.
+2. Apply Orion's read grant (standing yes for read grants).
+3. **The gate:** `python3 scripts/check_body_roam_ready.py --sensors`. Post its output on the pull request. Do not go on unless it exits 0.
+4. orion-body-runtime on Hermes, the car's Pi. The car takes no commands while it restarts.
+5. Flash firmware v2.2, with someone at the car, then the bench test: nothing in front, 30 cm and 1 m by tape, 2 m, sensor unplugged from power-on, an object put in front of a sensor that reads "not fitted", and one full hand-turn each way. The tool prints the loop time.
 
 Then check: `app.cli status` shows `senses`, and the next roam's rows in `embodied_roam_segment` have a non-empty `sense_trace`.
 
@@ -146,8 +155,11 @@ Do not roll orion-sql-writer back while the car runs v2.2: it would refuse every
 ## Risks / concerns
 
 - Severity: medium
-- Concern: if an old orion-sql-writer meets the new readings, it refuses each segment and the Pi does not send it again (issue #4947). Only `rejects_received` and the writer's dead-letter log show it; `outbox_unacked` does not. Nothing enforces the order but this list.
-- Mitigation: athena first, then the Pi, then the flash.
+- Concern: if an old orion-sql-writer meets the new readings, it refuses each segment and the Pi does not send it again (issue #4947). Only `rejects_received` and the writer's dead-letter log show it; `outbox_unacked` does not. The gate in step 3 checks the order, but nothing forces anyone to run it.
+- Mitigation: athena first, then the gate, then the Pi, then the flash.
+- Severity: low
+- Concern: new escape timings cannot be worked out from stored data yet. Today's escapes hold no sensor readings. That starts only after the flash and the first roam that escapes.
+- Mitigation: none needed now; the timings are not in this pull request.
 - Severity: low
 - Concern: nothing reads `sense_trace` by itself yet, so each roam adds about 1 KB a second that only Orion and coding sessions look at.
 - Mitigation: the next step is a driving rule and a check of moves against it, after the bench test gives real numbers.

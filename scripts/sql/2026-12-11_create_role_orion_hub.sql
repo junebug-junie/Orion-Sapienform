@@ -110,6 +110,7 @@ GRANT SELECT ON public.attention_salience_trace TO orion_hub;
 GRANT SELECT ON public.attention_win_offered TO orion_hub;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.body_change_review_event TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.body_operator_request TO orion_hub;
+GRANT SELECT, INSERT, UPDATE ON public.hub_spoken_continuer TO orion_hub;
 GRANT SELECT ON public.body_place TO orion_hub;
 GRANT SELECT ON public.body_roam_decision TO orion_hub;
 GRANT SELECT ON public.bus_tract TO orion_hub;

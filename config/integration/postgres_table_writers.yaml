@@ -1309,6 +1309,9 @@ services:
     - name: public.hub_attention_minute
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/hub_attention_routes.py
+    - name: public.hub_spoken_continuer
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/continuer.py
     - name: public.memory_concept_relation_decisions
       privileges: [INSERT, SELECT]
       ref: orion/memory/crystallization/repository.py

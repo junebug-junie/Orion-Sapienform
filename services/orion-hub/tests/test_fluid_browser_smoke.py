@@ -172,18 +172,22 @@ def test_a_page_that_comes_back_shows_what_the_deeper_reply_goes_on_from_once(br
     hub.page.close()
 
 
-def test_a_voice_message_hub_heard_and_lost_is_shown_unless_this_page_said_so_already(browser):
+def test_a_voice_message_hub_heard_and_lost_is_shown_once_and_hub_is_told(browser):
     hub = _Hub(browser, offers=True)
-    hub.tell(kind="voice_unanswered", messages=[{"client_turn_id": "from-another-page", "text": "[look left]", "heard_at": "x"}])
+    lost = {"id": "u1", "client_turn_id": "from-another-page", "text": "[look left]", "heard_at": "2026-12-27T10:32:00+00:00"}
+    hub.tell(kind="voice_unanswered", messages=[lost])
+    hub.tell(kind="voice_unanswered", messages=[lost])    # Hub had not heard yet that it was shown
     [hers, said] = hub.bubbles()
-    assert hers == ("You", "[look left]") and said[0] == "System" and "not answered" in said[1]
-    # This page saw its own socket go and has already said that about this message.
+    assert hers == ("You", "[look left]") and said[0] == "System"
+    assert '"[look left]" was heard (' in said[1] and "not answered" in said[1]
+    shown = [m["ids"] for m in hub.got if m.get("type") == "voice_unanswered_shown"]
+    assert shown == [["u1"], ["u1"]]
+    # Her words are on this page already: only the note is new, and it says plainly to send it again.
     sent = hub.say("[mine]")
     hub.ws.close()
     hub.page.wait_for_timeout(500)
-    before = hub.bubbles()
-    assert ("You", "[mine]") in before and hub.page.locator("text=connection lost").count()
     hub.page.evaluate("frame => socket.onmessage({data: JSON.stringify(frame)})",
-                      {"kind": "voice_unanswered", "messages": [{"client_turn_id": sent["client_turn_id"], "text": "[mine]"}]})
-    assert hub.bubbles() == before
+                      {"kind": "voice_unanswered", "messages": [{**lost, "id": "u2", "client_turn_id": sent["client_turn_id"], "text": "[mine]"}]})
+    after = hub.bubbles()
+    assert after.count(("You", "[mine]")) == 1 and after[-1][0] == "System" and '"[mine]" was heard' in after[-1][1]
     hub.page.close()

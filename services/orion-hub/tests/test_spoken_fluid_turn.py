@@ -67,11 +67,17 @@ def test_nothing_confirms_hearing_after_the_reply_is_on_its_way(both, monkeypatc
             await late.wait()
             return await say(*a, **kw)
         monkeypatch.setattr(wh.continuers, "acknowledge", held)
+        send = page.send_json
+
+        async def slow(payload):
+            await send(payload)
+            if payload.get("type") == "final":    # the reply is out and its turn is not over yet
+                late.set()
+                await _quiet()
+        page.send_json = slow
         page.send(_say("clip"))
-        await _until(lambda: _finals(page))
-        late.set()
-        await _quiet()
-        assert _continuers(page) == []
+        await _until(lambda: "clip" in page.closed())
+        assert _finals(page) and _continuers(page) == []
         assert [r["reason"] for r in both.talk.rows.rows.values()] == ["turn_over"]
     both.run(scenario)
 
@@ -124,7 +130,10 @@ def test_a_message_that_was_heard_and_lost_is_told_to_the_next_page_once(both, a
     async def scenario(page, model):
         other = _Page()
         socket = asyncio.create_task(wh.websocket_endpoint(other))
-        hello = {"type": "session_hello", "session_id": "sid-fluid"}
+        hello = {"type": "session_hello", "session_id": "sid-fluid", "shows_unanswered_voice": True}
+        game = _Page()    # in her thread too, and it can not show this
+        game_socket = asyncio.create_task(wh.websocket_endpoint(game))
+        game.send({"type": "session_hello", "session_id": "sid-fluid"})
         if already_open:
             other.send(hello)
             await _quiet()
@@ -143,15 +152,37 @@ def test_a_message_that_was_heard_and_lost_is_told_to_the_next_page_once(both, a
         await _until(lambda: told(other))
         [frame] = told(other)
         assert [(m["text"], m["client_turn_id"]) for m in frame["messages"]] == [("words of second", "second")]
-        assert model.started == ["words of first"] and wh._UNANSWERED_VOICE == {}
+        assert model.started == ["words of first"] and told(game) == []
+        # Kept until the page says it showed it: a send into a dead socket looks like a good one.
         other.send(hello)
+        await _until(lambda: len(told(other)) == 2)
+        assert told(other)[1] == frame
+        other.send({"type": "voice_unanswered_shown", "ids": [m["id"] for m in frame["messages"]]})
+        other.send(hello)
+        await _until(lambda: wh._UNANSWERED_VOICE == {})
         await _quiet()
-        assert len(told(other)) == 1
+        assert len(told(other)) == 2
         other.leave()
+        game.leave()
         model.finish("words of first", "")
         both.talk.voice.hold["third"].set()
-        await asyncio.wait_for(socket, 5)
+        await asyncio.wait_for(asyncio.gather(socket, game_socket), 5)
+        assert wh._SHOWS_UNANSWERED_VOICE <= {page.connection_id}
     both.run(scenario)
+
+
+def test_a_page_that_dies_while_it_is_told_leaves_the_notice_for_the_next_one(both):
+    from types import SimpleNamespace
+
+    wh._UNANSWERED_VOICE.clear()
+    wh._keep_unanswered_voice(SimpleNamespace(
+        data={"session_id": "s"}, words="w", client_turn_id="c", received_at="2026-12-27T00:00:00"), connection_id="gone")
+
+    async def dies(_frame):
+        raise wh.WebSocketDisconnect(1006)
+    asyncio.run(wh._tell_unanswered_voice("s", dies))
+    assert [m["text"] for m in wh._UNANSWERED_VOICE["s"]] == ["w"]
+    wh._UNANSWERED_VOICE.clear()
 
 
 def test_what_is_kept_has_an_end(both):

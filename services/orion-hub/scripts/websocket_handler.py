@@ -195,9 +195,12 @@ def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[s
 
 
 # Spoken messages that were heard and then lost, because the socket dropped while they waited behind another turn: thread
-# -> what to say about each. She was told "Heard you.", so the next page of the thread says that no answer comes.
+# -> what to say about each. She was told "Heard you.", so a page of the thread says that no answer comes. An entry stays
+# until a page says it showed it: a send into a socket that is already dead looks like a good one.
 _UNANSWERED_VOICE: Dict[str, List[Dict[str, Any]]] = {}
 _UNANSWERED_VOICE_MAX = 32
+# Connections that said in their hello that they can show one. The game page is in her thread too, and can not.
+_SHOWS_UNANSWERED_VOICE: set = set()
 
 
 def _keep_unanswered_voice(message: LaneMessage, *, connection_id: str) -> None:
@@ -205,23 +208,35 @@ def _keep_unanswered_voice(message: LaneMessage, *, connection_id: str) -> None:
     if not message.words or not session_id:
         return
     _UNANSWERED_VOICE.setdefault(session_id, []).append({
-        "client_turn_id": message.client_turn_id, "text": message.words, "heard_at": message.received_at})
+        "id": str(uuid.uuid4()), "client_turn_id": message.client_turn_id, "text": message.words,
+        "heard_at": message.received_at})
     while sum(map(len, _UNANSWERED_VOICE.values())) > _UNANSWERED_VOICE_MAX:
-        oldest = min(_UNANSWERED_VOICE, key=lambda sid: _UNANSWERED_VOICE[sid][0]["heard_at"])
-        _UNANSWERED_VOICE[oldest].pop(0)
-        if not _UNANSWERED_VOICE[oldest]:
-            del _UNANSWERED_VOICE[oldest]
+        _drop_unanswered_voice([min((m for kept in _UNANSWERED_VOICE.values() for m in kept), key=lambda m: m["heard_at"])["id"]])
     # A page of the thread that is open already (she spoke at the car, or the page came back before Hub saw it go).
-    for other in explore_talk.browser_connections(session_id):
-        lanes = _ACTIVE_TURNS_BY_CONNECTION.get(other)
-        if other != connection_id and lanes is not None:
-            _keep_task(asyncio.create_task(_tell_unanswered_voice(session_id, lanes.tell)))
+    others = [cid for cid in explore_talk.browser_connections(session_id)
+              if cid != connection_id and cid in _SHOWS_UNANSWERED_VOICE and cid in _ACTIVE_TURNS_BY_CONNECTION]
+    if others:
+        _keep_task(asyncio.create_task(_tell_unanswered_voice(session_id, _ACTIVE_TURNS_BY_CONNECTION[others[-1]].tell)))
+
+
+def _drop_unanswered_voice(ids: Any) -> None:
+    gone = {str(i) for i in ids} if isinstance(ids, list) else set()
+    for session_id, kept in list(_UNANSWERED_VOICE.items()):
+        left = [m for m in kept if m["id"] not in gone]
+        if left:
+            _UNANSWERED_VOICE[session_id] = left
+        else:
+            del _UNANSWERED_VOICE[session_id]
 
 
 async def _tell_unanswered_voice(session_id: Any, send: Callable[[Dict[str, Any]], Any]) -> None:
-    messages = _UNANSWERED_VOICE.pop(str(session_id or "").strip(), None)
-    if messages and await send({"kind": "voice_unanswered", "messages": messages}) is False:
-        _UNANSWERED_VOICE[str(session_id).strip()] = messages    # that page went too: the next one says it
+    kept = _UNANSWERED_VOICE.get(str(session_id or "").strip())
+    if not kept:
+        return
+    try:
+        await send({"kind": "voice_unanswered", "messages": list(kept)})
+    except Exception:  # noqa: BLE001 -- that page went too: the next one says it
+        logger.info("voice_unanswered_not_sent session_id=%s", session_id, exc_info=True)
 
 
 def _seconds_since(sent_at: str) -> float:
@@ -2880,6 +2895,9 @@ async def websocket_endpoint(websocket: WebSocket):
             if isinstance(data, dict) and data.get("type") == "continuer_report":
                 continuers.report(connection_id, data)
                 continue
+            if isinstance(data, dict) and data.get("type") == "voice_unanswered_shown":
+                _drop_unanswered_voice(data.get("ids"))
+                continue
 
             # Explore-talk car claim (issue #5035). `audio_origin=car` is a
             # client claim on a socket /ws accepts with no credential check;
@@ -3020,7 +3038,9 @@ async def websocket_endpoint(websocket: WebSocket):
                     data.get("session_id"),
                 )
                 await _resume_messages(data)
-                await _tell_unanswered_voice(data.get("session_id"), lanes.tell)
+                if data.get("shows_unanswered_voice") is True:
+                    _SHOWS_UNANSWERED_VOICE.add(connection_id)
+                    await _tell_unanswered_voice(data.get("session_id"), lanes.tell)
                 continue
 
             message = lanes.submit(
@@ -3048,6 +3068,7 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         lanes.cancel()
         _ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)
+        _SHOWS_UNANSWERED_VOICE.discard(connection_id)
         # Explore-talk: a dropped car socket clears the quiet clock (a wifi
         # blip must not keep the old quiet running), and her open-thread
         # bookkeeping drops this socket either way.

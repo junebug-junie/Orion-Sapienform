@@ -3379,19 +3379,29 @@ document.addEventListener("DOMContentLoaded", () => {
     syncVoicePulse();
   }
 
-  // Spoken messages Hub heard and then lost with a socket, before Orion started on them. This page may have said so already.
-  const turnsToldLost = new Set();
+  // Spoken messages Hub heard and then lost with a socket, before Orion started on them. Hub keeps each one until a page
+  // says it was shown.
+  const turnsOnPage = new Set();    // lost turns whose words are on this page already
+  const unansweredShown = new Set();
   function showUnansweredVoice(messages) {
-    (messages || []).filter((item) => !item.client_turn_id || !turnsToldLost.has(item.client_turn_id)).forEach((item) => {
-      appendMessage('You', String(item.text || ''));
-      appendMessage('System', 'This was heard, but the connection dropped before Orion got to it. It was not answered: send it again.', 'text-yellow-400');
+    const items = messages || [];
+    items.filter((item) => !unansweredShown.has(item.id)).forEach((item) => {
+      unansweredShown.add(item.id);
+      const text = String(item.text || '');
+      if (!turnsOnPage.has(item.client_turn_id)) appendMessage('You', text);
+      const at = new Date(item.heard_at);
+      const when = Number.isNaN(at.getTime()) ? '' : ` (${at.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })})`;
+      appendMessage('System', `"${text}" was heard${when}, but the connection dropped before Orion got to it. It was not answered: send it again.`, 'text-yellow-400');
     });
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: 'voice_unanswered_shown', ids: items.map((item) => item.id) }));
+    }
   }
 
   // No frame about these turns can arrive any more.
   function loseTurns(turns) {
     turns.forEach((turn) => {
-      if (turn.node) turnsToldLost.add(turn.id);
+      if (turn.node) turnsOnPage.add(turn.id);
       if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
         finishTurn(turn, { note: 'stopped', repaint: false });
         return;
@@ -7030,7 +7040,7 @@ document.addEventListener("DOMContentLoaded", () => {
       // the reply stamp) knows this tab is now in that thread.
       if (socket && socket.readyState === WebSocket.OPEN) {
         try {
-          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id }));
+          socket.send(JSON.stringify({ type: 'session_hello', session_id: m.session_id, shows_unanswered_voice: true }));
         } catch (err) {
           console.warn('[WS] session_hello failed', err);
         }
@@ -12061,7 +12071,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const openTurns = turnTracker.reconnecting().map((turn) => turn.correlationId);
         if (orionSessionId) {
           try {
-            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns }));
+            socket.send(JSON.stringify({ type: 'session_hello', session_id: orionSessionId, open_turns: openTurns, shows_unanswered_voice: true }));
           } catch (err) {
             console.warn('[WS] session_hello failed', err);
           }

@@ -217,7 +217,7 @@ The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/o
 
 The first is check 15. The second is checks 3 and 8. A continuer never counts as the reply.
 
-**Heard, then lost.** A voice message can be confirmed and then wait behind another turn. If the page's connection drops there, Orion never gets to it. Hub keeps her words in memory for the next page of that thread, at most 32 messages. That page shows them with a note: it was heard, it was not answered, send it again. Hub does not run it by itself, because nobody may be there to hear the answer. A Hub restart loses this list.
+**Heard, then lost.** A voice message can be confirmed and then wait behind another turn. If the page's connection drops there, Orion never gets to it. Hub keeps her words in memory for a page of that thread, at most 32 messages, until a page says it showed them. The page shows them with a note: when it was heard, that it was not answered, and to send it again. Hub does not run it by itself, because nobody may be there to hear the answer. A Hub restart loses this list.
 
 **Still UNVERIFIED.** Nothing here has run on live models. Building the stance's context took 11 to 22 s under load on the normal lane, before any model call. The appraisal and the stance share 20 s here, and the reply gets 8 s. So the 5 s and 8 s bars may not hold, and many turns may escalate on time alone. Check 0c and the attended checks decide.
 
@@ -300,7 +300,7 @@ Continuer lane (built):
 - `services/orion-hub/static/js/app.js`, `services/orion-hub/static/js/embodiment-panel.js`
 - `services/orion-body-runtime/app/talk_client.py` (reads on while a clip plays, so it can drop a late continuer)
 - `orion/schemas/situation.py`, `orion/situational/context.py`, `orion/hub/turn_orchestrator.py` (the new surface)
-- `services/orion-sql-db/manual_migration_hub_spoken_continuer_v1.sql`
+- `services/orion-sql-db/manual_migration_hub_spoken_continuer_v1.sql`, and `scripts/sql/2026-12-27_grant_orion_hub_spoken_continuer.sql` (Hub connects as `orion_hub`, which may write no table it was not granted)
 
 The lanes all edit `websocket_handler.py`. The shared core lands first so the lanes touch different functions.
 

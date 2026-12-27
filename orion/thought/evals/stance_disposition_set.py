@@ -48,14 +48,15 @@ def load_labelled(turns_path: Path, labels_path: Path) -> tuple[list[dict], str]
 
 
 def score(rows: list[dict]) -> dict:
-    """Class balance and hit rate for each choice. A turn with no usable answer is a miss, and is counted by itself."""
+    """Class balance and hit rate for each choice. A finished answer that names none of the three is a miss, counted as
+    no_answer and never as a refuse. A turn the model never finished answering makes the whole run invalid."""
     balance = Counter(r["label"] for r in rows)
     hits = Counter(r["label"] for r in rows if r["got"] == r["label"])
     no = [r for r in rows if r["label"] != "proceed"]
-    not_asked = sum(r.get("http_status") is not None for r in rows)
+    unanswered = sum(bool(r.get("unanswered")) for r in rows)
     return {
-        "valid": not not_asked,    # a turn the gateway refused was never asked: these rates then mean nothing
-        "not_asked": not_asked,
+        "valid": not unanswered,    # else the rates below mean nothing
+        "unanswered": unanswered,
         "labels": {c: balance[c] for c in CHOICES},
         "too_few_to_judge": [c for c in CHOICES if balance[c] < MIN_EACH],
         "answers": dict(Counter(r["got"] or "no_answer" for r in rows)),
@@ -75,7 +76,7 @@ async def run(args: argparse.Namespace) -> dict:
                 break
             await asyncio.sleep(wait)
         rows.append({**turn, "got": report.get("choice"), "words": report.get("choice_words"),
-                     "error": report.get("error"), "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
+                     "error": report.get("error"), "unanswered": bool(report.get("unanswered")), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
         print(json.dumps(rows[-1]), flush=True)
     return {"route": args.model, "labelled_at": labelled_at, **score(rows), "rows": rows}
 

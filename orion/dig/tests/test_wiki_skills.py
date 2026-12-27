@@ -1,0 +1,143 @@
+"""Skill pages in the scratch wiki: kept, found by words, named by version, and marked when the turn that wrote one took in outside content.
+
+Spec: docs/superpowers/specs/2026-12-25-orion-pursuit-design.md ("Skills"). Made-up page text, temp folder, no live disk and no database.
+"""
+from __future__ import annotations
+
+import pytest
+
+from orion.dig import pursuit, wiki
+from orion.dig.tests.test_wiki import run, wiki_dir, world  # noqa: F401 -- world is a fixture
+from orion.harness.working_notes import outside_content_reasons
+
+FOR, STEPS = "Making a picture smaller before sending it", "Run convert with -resize 50%, then look at the result."
+
+
+@pytest.fixture
+def marks(monkeypatch):
+    known: dict = {}
+    monkeypatch.setattr(wiki, "turn_marks", lambda turns: {t: known[t] for t in turns if t in known})
+    return known
+
+
+def as_turn(monkeypatch, turn):
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", turn)
+
+
+def result(text):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": text}]}}
+
+
+def test_a_skill_page_is_kept_found_and_says_when_it_last_worked(world, capsys, marks):
+    code, out, err = run(capsys, "wiki", "skill", "small-picture", FOR, STEPS, "--worked")
+    assert code == 0, err
+    assert "page:small-picture@1" in out and "last worked" in out
+    assert " kind:skill\n" in (wiki_dir(world) / "small-picture.v1.md").read_text()
+    run(capsys, "wiki", "write", "cats", "Cats and a picture", "The office cat sat on the sill.")
+
+    out = run(capsys, "wiki", "find", "how", "to", "resize", "pictures")[1]
+    assert "looked in 2 pages, 1 of them skill" in out
+    assert out.index("small-picture") < out.index("cats"), "a skill comes first"
+    assert not (wiki_dir(world) / ".opens.jsonl").exists(), "a search is not an open"
+
+    out = run(capsys, "wiki", "small-picture")[1]
+    assert STEPS in out and "last worked" in out and "--ref page:small-picture@1" in out and "MARKED" not in out
+
+
+def test_a_search_that_finds_none_says_what_it_looked_in(world, capsys, marks):
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    code, out, _ = run(capsys, "wiki", "find", "soldering")
+    assert code == 0 and "looked in 1 page, 1 of them skill" in out and "none shares a word with: soldering" in out
+    assert run(capsys, "wiki", "find", "how", "to")[0] != 0, "small words find everything, so they find nothing"
+
+
+def test_a_new_version_has_not_worked_until_orion_says_so(world, capsys, marks):
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS, "--worked")
+    assert "worked" not in run(capsys, "wiki", "skill", "small-picture", FOR, STEPS + " Keep the first file.")[1]
+    assert "(that was v1, not this version)" in run(capsys, "wiki", "small-picture")[1]
+    assert run(capsys, "wiki", "worked", "small-picture")[0] == 0
+    assert "not this version" not in run(capsys, "wiki", "small-picture")[1]
+
+
+def test_an_ordinary_write_never_turns_a_skill_page_into_a_page_with_no_mark(world, capsys, marks):
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    code, _, err = run(capsys, "wiki", "write", "small-picture", "Pictures", "Something else.")
+    assert code != 0 and "is a skill page" in err
+    run(capsys, "wiki", "write", "cats", "Cats", "The office cat.")
+    assert run(capsys, "wiki", "worked", "cats")[0] != 0
+
+
+@pytest.mark.parametrize("known,why", [({"writer": True}, "took in outside content"), ({}, "nobody knows")])
+def test_a_page_from_a_marked_turn_marks_whoever_opens_it_and_its_words_are_not_listed(world, capsys, marks, monkeypatch, known, why):
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    assert "MARKED" not in run(capsys, "wiki", "small-picture")[1], "the turn that wrote it is judged by its own record"
+    as_turn(monkeypatch, "reader")
+    marks.update(known)
+    for form in (["small-picture"], ["history", "small-picture", "1"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert why in out and outside_content_reasons([result(out)]) == ["page:small-picture@1"]
+        saved = open(out.strip().splitlines()[-1].removeprefix("full: ")).read()
+        assert outside_content_reasons([result(saved)]) == ["page:small-picture@1"], "the saved file marks a turn too"
+    for form in ([], ["find", "picture"]):
+        out = run(capsys, "wiki", *form)[1]
+        assert "small-picture" in out and FOR not in out and outside_content_reasons([result(out)]) == []
+
+
+def test_a_page_from_a_clean_turn_carries_no_mark(world, capsys, marks, monkeypatch):
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    as_turn(monkeypatch, "reader")
+    marks["writer"] = False
+    assert "MARKED" not in run(capsys, "wiki", "small-picture")[1] and FOR in run(capsys, "wiki")[1]
+
+
+def test_a_mark_that_cannot_be_read_counts_as_marked(world, capsys, monkeypatch):
+    def broken(_turns):
+        raise OSError("no database")
+    as_turn(monkeypatch, "writer")
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    as_turn(monkeypatch, "reader")
+    monkeypatch.setattr(wiki, "turn_marks", broken)
+    assert "nobody knows" in run(capsys, "wiki", "small-picture")[1]
+
+
+def test_the_mark_is_read_from_the_turn_record_and_only_for_plain_ids(monkeypatch):
+    asked = []
+
+    class Psql:
+        def __init__(self, **_kw):
+            pass
+
+        def run_csv(self, sql, flags):
+            asked.append(sql)
+            return "a1,2\nb2,0\n", "", 0
+
+    monkeypatch.setattr("orion.evals.model_replay.sandbox.ReadOnlyPsql", Psql)
+    assert wiki.turn_marks({"a1", "b2", "x'; DROP"}) == {"a1": True, "b2": False}
+    assert "DROP" not in asked[0]
+    assert wiki.turn_marks({"x'; DROP"}) == {} and len(asked) == 1
+
+
+def test_a_page_is_named_by_its_version_and_looked_for_there(world, capsys, marks):
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS)
+    run(capsys, "wiki", "skill", "small-picture", FOR, STEPS + " Twice.")
+    assert pursuit.look_in_sandbox("page:small-picture@1") == ("page:small-picture@1", "there")
+    assert pursuit.look_in_sandbox("page:small-picture") == ("page:small-picture@2", "there")
+    for gone in ("page:small-picture@3", "page:no-such@1", "page:../x@1", "page:small-picture@"):
+        assert pursuit.look_in_sandbox(gone)[1] == "gone", gone
+
+
+def test_wiki_help_has_the_skill_forms(world, capsys, marks):
+    code, out, _ = run(capsys, "wiki", "help")
+    assert code == 0 and all(form in out for form in ("wiki skill <slug>", "wiki worked <slug>", "wiki find <words>"))
+    assert run(capsys, "wiki", "write", "help", "Help", "x")[0] != 0
+
+
+def test_an_old_page_without_a_kind_still_opens(world, capsys, marks):
+    root = wiki_dir(world)
+    root.mkdir(parents=True)
+    for name in ("cats.md", "cats.v1.md"):
+        (root / name).write_text("wiki:cats v1 turn:old written:2026-12-26T00:00:00Z\nCats\nThe office cat.\n")
+    out = run(capsys, "wiki", "cats")[1]
+    assert "The office cat." in out and "MARKED" not in out and "worked" not in out

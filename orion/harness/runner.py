@@ -766,6 +766,7 @@ class HarnessRunner:
         if getattr(request, "resume_key", None):
             # A resumed CLI session may already hold outside text the step stream never shows.
             outside_content.add("resume")
+        outside_content.observe_prompt(prompt)
         try:
             async for event in self.fcc_runner(
                 **({"gpu_lease": request.gpu_lease.model_dump(mode="json")}

@@ -206,6 +206,19 @@ An independent review after that:
 - Finding: the concept induction test ran in no CI job.
   - Fix: `orion-world-pulse-tests.yml` runs it.
 
+## Orion's review, round 2
+
+Orion approves the short reply while it is off. They objected to "Heard you." being on from the first deploy, in their voice, before they had read anything.
+
+- Finding: the spoken line spoke as Orion with no stance behind it.
+  - Fix: Juniper decided on a chime. No speech plays before Orion has read the message.
+- Finding: the car's times started at Hub's arrival clock and looked better than they were.
+  - Fix: the car sends when the recording stopped, each row names its clock, and the two are never in one median.
+- Finding: could a thrown-away short stance leave anything behind? It did, in about ten places.
+  - Fix: held until Hub answers with it. A no is recorded before it is shown.
+- Finding: which set counts for check 0, and with how many waits and refusals?
+  - Fix: the design says so. Open: how high each rate must be on the full route. That is Juniper's, before any switch.
+
 ## Restart required
 
 The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-spark-concept-induction, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.

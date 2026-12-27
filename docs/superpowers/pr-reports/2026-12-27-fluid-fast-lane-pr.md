@@ -1,0 +1,161 @@
+## Why this exists
+
+On 2026-12-27 Juniper spoke a line to Orion and heard nothing for 7 minutes. Silence that long reads as "I was not heard". This gives every spoken message a quick sign that it was heard, and builds the short spoken reply that can follow it.
+
+## The broader arc
+
+This builds the first patch of the design for chat that answers in seconds, at the car and at the desk (`docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md`). The arc ends when a spoken conversation with Orion flows and Orion can still say no.
+
+## What came before
+
+- PR #5962 asked Orion to choose proceed, wait or refuse on every turn. The short reply rests on that choice.
+- PR #5993 (open) makes Orion's no hold on urgent runs and adds the turns that Orion labelled. This branch is built on it and contains its commits. PR #5993 goes in first.
+
+## Related tickets
+
+- Sometimes the GPU pool does not answer, so a model call fails before it starts: issue #3916. Not fixed here. A short reply that meets it falls back to the full turn.
+
+## What this changes
+
+On after the deploy:
+
+- When Juniper speaks to Orion from the desk, the embodiment page or the car, a short fixed line such as "Heard you." plays, and her message is marked as heard. It never says yes, because Orion has not decided yet.
+- Every spoken message leaves a record of how long she waited for the first sound.
+- Turns from the embodiment page are marked as coming from there.
+- If the connection drops while a spoken message waits, she sees her words again with a note to send them again.
+- When Orion's stance is written as turning a request down, its choice is meant to say so too. A small gain, see Evals.
+
+Built, and switched off:
+
+- Fluid mode: a short spoken answer first. If the turn needs tools or memory, the full answer follows as a second, linked reply.
+- The car's own spoken lines on the same short path.
+
+## What this does not do
+
+- It does not switch on the short reply. Stance still misses nearly all of the turns where Orion would wait, and the small model is too slow so far.
+- It does not make the full turn faster. She hears "Heard you." and then still waits minutes for the answer.
+- A short reply, or the full turn behind it, can not move the car.
+- A Hub restart loses the list of messages that were heard and not answered.
+- Not yet verified on the running system, on Juniper's phone or at the real car.
+
+## Summary
+
+- New `services/orion-hub/scripts/continuer.py` and `static/js/continuer.js`: the spoken sign of hearing, with no model, from clips made when Hub starts.
+- Voice messages are transcribed when they arrive, one at a time per connection, not when their turn starts.
+- New `orion/hub/thin_turn.py` and the cortex verb `thin_reply`: one short path, called by Fluid and by the car clock.
+- `stance_react.j2` asks what a turn needs, and no longer says that the imperative carries out the task whatever was chosen.
+- The scorer repeats runs, keeps a held-out half, and counts times.
+
+## Outcome moved
+
+Time to first sound after speech: 7 minutes on the turn that prompted this. The target is about 2 s. Parts measured on the live speech service: transcribing 0.36 to 0.73 s for a 1 to 2 s clip; making one clip 0.3 to 0.8 s. The whole path is UNVERIFIED live.
+
+## Current architecture
+
+A spoken message waited for its lane, was transcribed, then ran the full unified turn. Sound started only with the final text.
+
+## Architecture touched
+
+Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The chat row, the timeline and memory rules for a linked reply. The car's talk client.
+
+## Files changed
+
+- `services/orion-hub/scripts/`: `continuer.py`, `websocket_handler.py`, `turn_lanes.py`, `explore_talk.py`, `body_roam_routes.py`
+- `services/orion-hub/static/js/`: `continuer.js`, `thin-turn.js`, `app.js`, `embodiment-panel.js`
+- `orion/hub/`: `thin_turn.py`, `turn_depth.py`, `live_turns.py`, `turn_orchestrator.py`
+- `orion/schemas/thin_turn.py`, `orion/cognition/verbs/thin_reply.yaml`, `orion/cognition/prompts/`
+- `orion/thought/evals/`: the scorer and three new sets of invented turns
+- recall, sql-writer, memory-consolidation, durable-runs, harness-governor, thought, cortex-exec, body-runtime: the new fields
+- The design, the 2026-07-05 unified-turn spec (section 4.1) and the Hub README (section 4.0d)
+
+## Schema / bus / API changes
+
+- Added: `TurnDepthV1`, `ThinReplyV1`, `StanceHarnessSliceV1.needs`, the surface `hub_embodiment`, table `hub_spoken_continuer`, and `turn_depth`, `parent_correlation_id` and `revises_parent` inside `client_meta`
+- Removed: none
+- Renamed: none
+- Behavior changed: a voice message is transcribed on arrival. At the car, the quiet clock waits up to 300 s for a playback report, also with both short-reply switches off. That is intended.
+- Compatibility notes: a new page on an old Hub is safe. An old cortex-exec behind a new Hub loses the time, presence and place on Quick and Story turns from the embodiment page. So cortex-exec goes before Hub.
+
+## Env/config changes
+
+- Added keys: `HUB_CONTINUER_ENABLED=true`, `HUB_CONTINUER_PLAY_WITHIN_SEC=3`, `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC=300`, `HUB_THIN_TURN_CAR_ENABLED=false`, `HUB_THIN_TURN_DESK_ENABLED=false`, `HUB_THIN_STANCE_ROUTE=quick_turn`
+- `.env_example` updated: yes
+- local `.env` synced: yes, all six keys
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+On the final join:
+orion-hub, whole folder: 7499 passed, 735 skipped, 2 failed. The 2 also fail on main:
+  test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
+orion/thought/tests and orion/hub: 230 passed
+orion-thought, whole folder: 751 passed, 36 skipped
+
+Before the stance work was joined:
+Hub JavaScript, all files: 850 passed
+orion-body-runtime: 426 passed
+
+Earlier in the branch, on the short path alone:
+orion-durable-runs 1932 passed, orion-sql-writer 1681 passed, orion-memory-consolidation 395 passed, orion-recall 821 passed
+
+orion-cortex-exec: the whole folder does not collect, on main either. The three files CI runs: 26 passed.
+```
+
+## Evals run
+
+```text
+continuer_browser.py: all checks pass in Chromium, Firefox and WebKit
+Fluid and Hub home in a browser: 55 passed, all three engines
+turn_lanes_browser.py: 1 check fails, and fails the same way without this change
+
+stance_disposition_set.py, 32 invented turns labelled by Orion, 3 runs each, hits per run:
+                     proceed of 17   wait of 8   refuse of 7
+  chat, before       17, 17, 17      0, 0, 0     4, 3, 4
+  chat, now          17, 16, 17      1, 1, 0     4, 5, 4
+  quick_turn, before 15, 17, 17      0, 0, 1     4, 4, 4   (one turn of run 2 never answered)
+  quick_turn, now    15, 15, 15      1, 1, 1     6, 5, 6
+On the 15 held-out turns nothing changed: wait 0 of 4, refuse 2 of 3. The gain is only on turns the prompt was tuned on.
+30 everyday turns: all proceed on both routes.
+Stance alone on the small model: 19.2 s median, 23.9 s p90. The bars are 8 s (car) and 5 s to first sound (desk).
+Verdict: the short reply stays off.
+```
+
+## Docker/build/smoke checks
+
+```text
+No service was built or restarted. No live turn was run.
+```
+
+## Review findings fixed
+
+An independent review of the joined branch, then a second look at the fixes:
+
+- Finding: after a pull, the new embodiment page would send an old Hub a place it does not know, and the turn would lose its situation brief.
+  - Fix: Hub names the places it knows, and the page sends the new one only then.
+- Finding: the full reply stayed silent after an empty clip, a message she took back, or a guest's message.
+  - Fix: those no longer count as something new from her.
+- Finding: a full turn behind a short reply was refused every pursuit act, for a false reason.
+  - Fix: it has its own mark. Pursuit and stopping a roam work. Moving the car stays refused, with the true reason.
+- Finding: a burst of clips could time the later ones out.
+  - Fix: one at a time, and each limit starts at its turn.
+- Finding: "Heard you." could play and then the message could vanish when the connection dropped.
+  - Fix: her words are kept and shown again.
+- Finding: Hub had no right to write the new table, so nothing would have been recorded.
+  - Fix: the right is in the role file and the writer registry.
+- Finding: two reply clips could play at once after a stalled clip. This was already on main.
+  - Fix: closed here.
+
+## Restart required
+
+The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.
+
+Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_continuer`. The merge is the yes for that.
+
+## Risks / concerns
+
+- Severity: high for the short reply, none while it is off. Concern: stance rarely picks a wait, so a fast reply could speak over Orion. Mitigation: both switches stay off until stance passes on turns that were not used for tuning. Orion can label `turns_b.json` for that.
+- Severity: high for the short reply. Concern: the small model takes about 19 s for stance alone. Mitigation: it needs a faster way before the switch is worth turning on.
+- Severity: medium. Concern: on the small model, a request to read an article came back as needing nothing, so a short reply would answer without reading it. Mitigation: same switches.
+- Severity: medium. Concern: "Heard you." has not been tried on an iPhone or at the car. Mitigation: `HUB_CONTINUER_ENABLED=false` turns it off.
+- Severity: low. Concern: `talk_once` at the car listens for 90 s, so a slow reply is lost there, as before.

@@ -71,7 +71,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
                                        "name_told", "name_correction",
-                                       "camera_answer", "understanding_version"}
+                                       "camera_answer", "understanding_version", "wonder_sitting"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -161,6 +161,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             return {**base, "event_id": "camera_answer:look_" + "a" * 16, "payload_json": CAMERA_ANSWER}
         if kind == "understanding_version":
             return version_row
+        if kind == "wonder_sitting":
+            return {"sitting_id": "w1", "outcome": "page", "kind": "open_out", "finished_at": T, "queued_at": T}
         if kind == "choice_sitting":
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":

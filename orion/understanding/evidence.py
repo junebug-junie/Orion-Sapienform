@@ -111,6 +111,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
     "name_told", "name_correction",
     "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
+    "wonder_sitting",  # a sitting is not evidence for a later picture of what is going on
     "reverie_chain", "expectation_verdict",  # retired
 })
 

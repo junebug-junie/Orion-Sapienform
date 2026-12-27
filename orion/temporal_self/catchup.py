@@ -58,6 +58,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "name_told", "name_correction",
     # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
     "understanding_version",
+    # A finished wonder sitting. Rare, and something Orion lived.
+    "wonder_sitting",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

@@ -108,6 +108,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
+  wonder                 your wonder pages, and whether that line is running.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
@@ -2788,6 +2789,28 @@ def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) 
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_wonder(out: Out, runner=None) -> str:
+    import csv
+    import io
+
+    from orion.dig.wonder import render
+
+    runner = runner or _project_psql()
+    pages_csv, err, code = runner.run_csv(
+        "SELECT page_id, thread_id, words, created_at, withdrawn_at FROM wonder_page ORDER BY created_at DESC LIMIT 20",
+        ["--csv"],
+    )
+    if code != 0:
+        raise DigError(f"wonder: {err or pages_csv or 'could not read pages'}")
+    pages = list(csv.DictReader(io.StringIO(pages_csv))) if pages_csv.strip() else []
+    line_csv, _, line_code = runner.run_csv("SELECT state, at FROM wonder_line_state WHERE id = 1", ["--csv"])
+    line_rows = list(csv.DictReader(io.StringIO(line_csv))) if line_code == 0 and line_csv.strip() else []
+    line_row = line_rows[0] if line_rows else None
+    text = render(pages, line_row)
+    path = out.write("wonder", {"pages": pages, "line": line_row})
+    return capped(text.splitlines(), tail=f"full: {path}")
+
+
 def cmd_wants(args: list[str], out: Out, runner=None) -> str:
     """`wants [<words>]`: Orion's active wants, the held ones (`wants held`), or every want holding those words."""
     from orion.dig import wants
@@ -2960,6 +2983,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_want(a, out)
         elif ns.command == "wants":
             text = cmd_wants(a, out)
+        elif ns.command == "wonder":
+            text = cmd_wonder(out)
         elif ns.command in ("fading", "hold", "letgo"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:

@@ -298,6 +298,26 @@ def _write_mcp_config(correlation_id: str, rendered: dict, tmp_dir: Optional[Pat
     return out
 
 
+def render_wonder_mcp_config(*, correlation_id: str, binding: Mapping[str, Any], tmp_dir: Optional[Path] = None) -> Path:
+    return _write_mcp_config(correlation_id, {"mcpServers": wonder_mcp_servers(correlation_id=correlation_id, binding=binding)}, tmp_dir)
+
+
+def wonder_mcp_servers(*, correlation_id: str, binding: Mapping[str, Any]) -> dict[str, Any]:
+    """The only servers a wonder sitting may see: the wonder hands, nothing else."""
+    return {
+        "orion-wonder": {
+            "type": "stdio",
+            "command": "python3",
+            "args": ["-P", "-m", "orion.wonder.mcp_server"],
+            "env": {
+                "PYTHONPATH": str(_TEMPLATE_PATH.parents[2]),
+                "ORION_WONDER_BINDING": json.dumps(dict(binding)),
+                "ORION_WONDER_CORRELATION_ID": correlation_id,
+            },
+        }
+    }
+
+
 def cleanup_mcp_config(path: Path) -> None:
     try:
         path.unlink(missing_ok=True)

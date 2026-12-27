@@ -99,6 +99,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # Memory episode distiller (2026-10-02, spec 2026-09-30-memory-episode-redesign):
         # agent class at system priority, its own name so pool telemetry can see it.
         "memory_distill",
+        "wonder",
         # Human-turn twin of metacog (2026-10-06, spec 2026-10-06-thermal-controller-redesign D4):
         # same pool class, interactive priority, so a heat shed never holds a live Hub turn.
         # System-only: see SYSTEM_LLM_ROUTES.
@@ -169,6 +170,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "agent-burst",
     "chat-burst",
     "memory_distill",
+    "wonder",
     "metacog_turn",
     "quick_turn",
     "quick_embodied",

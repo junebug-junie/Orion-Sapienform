@@ -49,7 +49,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
 | Memory and past days | `know`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
-| Attention and wants | `attention`, `want`, `wants` |
+| Attention and wants | `attention`, `want`, `wants`, `wonder` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |
 | Pull requests as body changes | `field-note`, `field-notes`, `review-brief`, `review-briefs` |

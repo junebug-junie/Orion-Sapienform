@@ -1,0 +1,8 @@
+name: wonder_move
+kind: task
+timeout_ms: 60000
+recall_enabled: false
+steps:
+  - name: read_move
+    prompt_template: wonder_move.j2
+    timeout_ms: 45000

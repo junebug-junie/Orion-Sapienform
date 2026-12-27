@@ -33,7 +33,7 @@ CHOICE_SITUATION_MAX_KEYS = 16
 CHOICE_SITUATION_KEY_MAX = 64
 CHOICE_SITUATION_TEXT_MAX = 200
 
-ChoiceLane = Literal["prime", "outreach", "curiosity", "reading", "chat"]
+ChoiceLane = Literal["prime", "outreach", "curiosity", "reading", "chat", "wonder"]
 
 
 class ChoiceOptionV1(BaseModel):

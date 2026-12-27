@@ -277,6 +277,9 @@ TemporalSourceKind = Literal[
     # UNDERSTANDING_REACHES_PRIME_ENABLED is off or the attention winner test is open. ADDITIVE on TemporalNowItemV1 (forbid):
     # deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one.
     "understanding_version",
+    # One finished wonder sitting (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
+    # Experience only, no magnitude: salience NULL. The label never quotes the page or a position.
+    "wonder_sitting",
 ]
 
 ArcKind = Literal[

@@ -30,7 +30,7 @@ DIG_READS = {
     "act", "arc", "attention", "body-economy", "capacities", "close", "compare", "consult", "day-letter", "days", "digs",
     "field-notes", "gpt", "history", "inventory", "know", "library", "list", "mind-now", "name-organs", "open", "organs",
     "record", "review-brief", "review-briefs", "sky", "take-ons", "thread", "turn-steps",
-    "wants",
+    "wants", "wonder",
 }
 _LINK = re.compile(r"\]\(([^)#\s]+)(?:#[^)]*)?\)")
 

@@ -52,7 +52,13 @@ def _client(host: str = "127.0.0.1"):
     app.state.memory_pg_pool = _FakePool()
     app.state.ui_asset_version = "test1"
     app.include_router(wonder_router)
-    return TestClient(app, client=(host, 50000))
+
+    async def _asgi(scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "client": (host, 50000)}
+        await app(scope, receive, send)
+
+    return TestClient(_asgi)
 
 
 def test_wonder_page_and_api_show_pages_positions_disputes_and_sittings_to_juniper():

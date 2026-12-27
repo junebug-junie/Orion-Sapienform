@@ -170,4 +170,4 @@ Follow the W1 deploy order from Section 13 of `docs/superpowers/specs/2026-12-25
 
 ## PR link
 
-Pending creation (draft PR).
+https://github.com/junebug-junie/Orion-Sapienform/pull/5994

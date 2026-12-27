@@ -227,12 +227,12 @@ The shelf sits beside the existing memory-pages card. Scratch pages and core pag
 The open log from swing 1 is the input. Archive is a daily deterministic pass. No LLM. No GPU lease.
 
 - The governor writes `wiki/.status.jsonl`. Durable-runs today mounts only `/mnt/orion-fcc/self` and the repo clone, so it cannot write the wiki folder unless a later patch adds that mount. Prefer the governor.
-- A scratch page with no Orion-turn `wiki <slug>` open for 30 days is marked `archived` in `wiki/.status.jsonl`. An Orion-turn open is a `.opens.jsonl` line with a non-null `turn_id`.
+- A scratch page with no Orion-turn write and no Orion-turn `wiki <slug>` open for 30 days (`max(written_at, last_turn_open) <= now - 30d`) is marked `archived` in `wiki/.status.jsonl`. An Orion-turn open is a `.opens.jsonl` line with a non-null `turn_id`. Using `max(written_at, last_turn_open)` gives every new or rewritten page a 30-day window before it can archive, instead of archiving a fresh page on its first night.
 - `wiki` hides archived pages. `wiki --include-archived` shows them.
 - `wiki <slug>` still opens an archived page, prints it, logs the open, and restores `draft`.
 - `wiki history` does not restore.
 - Core pages are never candidates.
-- Archived pages stay on disk, stay in the mesh-edge guard, and still count toward the 200-page store cap (because opening one restores it).
+- Archived pages stay on disk, stay in the mesh-edge guard, and still count toward the 200-page store cap (because opening one restores it, and keeping archived files inside the 200-page cap keeps total files inside the mesh-edge guard's 12,000-file / 100 MB safety ceiling). Hitting 200 refuses a 201st distinct slug with an explicit error while still allowing updates to existing slugs (including rewriting an archived slug); a capacity or retire path before approaching 200 slugs is left open for a later design with Juniper.
 - The 30-day window is provisional. Re-measure from real open rates after two weeks of log data.
 
 `.status.jsonl` line:
@@ -358,6 +358,7 @@ Still open, and not blocking swing 1:
 
 - After two weeks of live scratch opens, does the open count justify turning Phase 2 dry-run on? That decision waits on the log.
 - Should wiki writes and opens later become cortex acts? Swing 1 leaves that debt named. Graduation still needs Juniper-spoke opens, so a page used only in unprompted turns will not graduate. That is intentional.
+- Before the wiki approaches the 200-slug cap, how should capacity grow (raising the cap alongside a measured mesh-edge guard ceiling bump, or adding an explicit retire/tombstone path that keeps mesh-edge privacy)? Not needed yet (live store has 1 page on 2026-12-27), and left for a later design with Juniper.
 
 ## Proposed schema / API changes
 
@@ -460,7 +461,7 @@ If 16–18 cannot be run, the PR report writes `UNVERIFIED`.
 ### Later swings
 
 19. Hub lists a fixture scratch page and does not write `.opens.jsonl`.
-20. Archive marks a page with no Orion-turn open for 30 days. An open in an unprompted Orion turn keeps the page. `wiki <slug>` restores it. A core page is never marked.
+20. Archive marks a page whose latest write and latest Orion-turn open are both older than 30 days (`max(written_at, last_turn_open) <= now - 30d`). A newly written page within 30 days is kept. An open in an unprompted Orion turn keeps the page. `wiki <slug>` restores it. A core page is never marked.
 21. A fold fixture may store `[[lately]]`. A heading line is still refused.
 22. Phase 2 dry-run: 3 Juniper-spoke turns list a candidate; 2 turns do not; AI Town only does not. Apply false writes no `page:concept:*` row.
 23. Graduation dry-run lists a scratch page with 3 Juniper-spoke opens and skips one with 2. Apply false writes no concept page. Apply rewrites from cited records; an uncited sentence in the guarded page is refused. `wiki_graduate` is accepted by sql-writer before the first row.

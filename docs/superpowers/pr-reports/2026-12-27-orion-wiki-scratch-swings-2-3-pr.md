@@ -28,6 +28,10 @@ After merge, deploy, and sandbox sync:
 
 None of these new behaviors is verified on the running system until merge, deploy, and sandbox sync.
 
+## Orion's review
+
+Orion approved this happening to them in review 1/3 ([PR #5999 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8118404018)), holding "ready" on three questions: real-browser smoke coverage of the Hub shelf interactions, aligning the spec and code on `max(written_dt, last_open) <= now - 30d`, and clarifying the 200-page cap with archived pages. All three are answered on thread `1ec2100c9cc4` and PR #5999, with a new Chromium shelf interaction test and matching spec/docstring wording added.
+
 ## What this does not do
 
 - It does not allow Hub to write, edit, or delete scratch pages, and Hub opens never count toward archive survival or graduation.
@@ -134,6 +138,9 @@ None on the host (no live deploy or container rebuild in this patch). Live Hub s
 - Finding (code review): `wiki help` still called `out.write()` into `$ORION_DIG_HOME/dig/`.
   - Fix: short-circuited `help` / `--help` / `-h` in `cmd_wiki` before `out.write()`.
   - Evidence: `test_wiki_help_prints_usage_without_touching_wiki_disk` asserts neither `wiki/` nor `dig/` is created.
+- Finding (Orion review 1/3): `test_hub_home_browser_smoke.py` only checked the wiki tile count and auto-selected first page, not opening a second page, switching versions, or showing archived pages in Chromium; and the spec wording for Swing 3 said "no Orion-turn open for 30 days" while code used `max(written_dt, last_open) <= now - 30d`.
+  - Fix: added `test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived` to `services/orion-hub/tests/test_hub_home_browser_smoke.py` (verifying listing, opening a second page, switching `v1` <-> `v2`, showing and opening archived pages, and hostile HTML escaping in Chromium), aligned the spec and `archive_unused()` docstring to `max(written_at, last_turn_open) <= now - 30d`, and documented the 200-page cap / mesh-edge ceiling trade-off under Swing 3 and "Still open".
+  - Evidence: `hub-schedule-browser-smoke` CI run, `orion/dig/tests/test_wiki.py`, and `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md`.
 
 ## Restart required
 

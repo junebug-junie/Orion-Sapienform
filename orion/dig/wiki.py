@@ -523,9 +523,12 @@ def archive_unused(
     now: datetime | None = None,
     days: int | None = None,
 ) -> dict:
-    """Swing 3 deterministic pass: archive scratch pages with no Orion-turn open for ``days`` days.
+    """Swing 3 deterministic pass: archive scratch pages inactive for ``days`` days.
 
-    No LLM, no GPU lease. Core pages never live in wiki/ and are never candidates.
+    Inactivity is measured from ``max(written_at, last_turn_open) <= now - days``, where
+    ``last_turn_open`` is the latest `.opens.jsonl` line with a non-null ``turn_id``.
+    A freshly written or rewritten page always gets a full ``days``-day window before it
+    can archive. No LLM, no GPU lease. Core pages never live in wiki/ and are never candidates.
     Does not create wiki/ if Orion has not written a page yet.
     """
     root = wiki_root(environ)

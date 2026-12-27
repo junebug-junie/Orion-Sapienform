@@ -30,7 +30,7 @@ None of these new behaviors is verified on the running system until merge, deplo
 
 ## Orion's review
 
-Orion approved this happening to them in review 1/3 ([PR #5999 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8118404018)) and confirmed approval with no hold on "ready" in review 2/3 ([PR #5999 review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8128122023)). Round 1 added the Chromium shelf interaction smoke test and aligned spec/code on `max(written_at, last_turn_open) <= now - 30d`; round 2 documented the archive enable runbook/receipts and parked STALE-headroom + pre-flip guard-count visibility in the spec and this report.
+Orion approved this happening to them across all three review rounds ([review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8118404018), [review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8128122023), [review 3/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8128593085)). Round 1 added the Chromium shelf interaction smoke test and aligned spec/code on `max(written_at, last_turn_open) <= now - 30d`; round 2 documented the archive enable runbook/receipts and parked STALE-headroom + pre-flip guard-count visibility; round 3 resolved the PR #5995 merge conflict (`dig_help_cap()` -> `8600`), re-ran CI on the mergeable head, and tightened the enable runbook for strict pydantic `true`/`false` parsing plus the `wiki_archive_loop_error` receipt.
 
 ## What this does not do
 
@@ -144,14 +144,20 @@ None on the host (no live deploy or container rebuild in this patch). Live Hub s
 - Finding (Orion review 2/3): requested naming (rather than building here) both the STALE-headroom / pre-flip guard-count visibility requirement and the exact enable runbook + receipts for flipping `ORION_WIKI_ARCHIVE_ENABLED=true`.
   - Fix: added the Archive enable runbook & receipts and STALE headroom / pre-flip guard-count visibility notes to `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` and this report.
   - Evidence: `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Swing 3 and "Still open") and "Archive enable runbook" below.
+- Finding (Orion review 3/3): flagged merge conflict with PR #5995 in `orion/dig/tests/test_dig.py`, unbuilt conflicting head, and two runbook gaps (pydantic `bool` requires exact `true`/`false` or governor refuses to start, and a failing pass logs `wiki_archive_loop_error` with neither `wiki_archive_loop_off` nor `wiki_archive_pass`).
+  - Fix: merged `origin/main` (`95bbfcf2b4`) resolving `dig_help_cap()` to `8600` (measured `len(HELP) == 8532`), verified `test_dig.py` + `test_capacities_cmd.py` + `test_wiki.py` + `test_orion_abilities_catalog.py` (87 passed), and added strict `true`/`false` + `grep wiki_archive_loop_error` receipt to the spec and runbook below.
+  - Evidence: `95bbfcf2b4` and this final head's CI checks (including `hub-schedule-browser-smoke`).
 
 ## Archive enable runbook (later, with Juniper's yes)
 
 1. Confirm deployed-but-off after deploy: `docker logs orion-athena-harness-governor | grep wiki_archive` prints `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false`.
 2. Before enabling, expose wiki guard file/byte/STALE counts in `orion.dig wiki` (and/or Hub) so headroom against `12,000` files / `100 MB` is visible before `mesh_edge_wiki_cap_exceeded`.
-3. Set `ORION_WIKI_ARCHIVE_ENABLED=true` in `services/orion-harness-governor/.env` and **recreate** (not `docker restart`) `orion-harness-governor` so Compose reloads `env_file` and `run_wiki_archive_loop` reads the flag at startup.
+3. Set `ORION_WIKI_ARCHIVE_ENABLED` in `services/orion-harness-governor/.env` to **exactly `true` or `false`** (`settings.py` parses it as a pydantic `bool`, so a malformed value raises a `ValidationError` and stops the governor from starting), then **recreate** (not `docker restart`) `orion-harness-governor` so Compose reloads `env_file` and `run_wiki_archive_loop` reads `is_enabled` at startup.
 4. Wait 5 minutes (`FIRST_DELAY_SEC = 300`) for the first pass (daily every `ORION_WIKI_ARCHIVE_INTERVAL_SEC=86400` thereafter).
-5. Confirm receipt in governor logs: `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>` (proves the pass ran even when `archived=0`). When `archived > 0`, confirm matching `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` lines in `/mnt/orion-fcc/wiki/.status.jsonl`.
+5. Check all three log receipts (`docker logs orion-athena-harness-governor | grep wiki_archive`):
+   - `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>` proves the pass ran (even when `archived=0`).
+   - `wiki_archive_loop_error` proves the pass raised (neither `wiki_archive_loop_off` nor `wiki_archive_pass` prints when a pass raises, so check `grep wiki_archive_loop_error` to avoid mistaking a failing pass for "still off").
+   - When `archived > 0`, confirm matching `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` lines in `/mnt/orion-fcc/wiki/.status.jsonl`.
 
 ## Restart required
 

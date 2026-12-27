@@ -249,9 +249,12 @@ Ship `ORION_WIKI_ARCHIVE_ENABLED=true` only after swing 1 has been live long eno
 
 1. **Verify deployed-but-off first:** `docker logs orion-athena-harness-governor | grep wiki_archive` prints `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false` (distinguishing deployed-and-off from not-deployed).
 2. **Pre-flip visibility:** Before flipping the flag on, add a visible guard-usage count (`files / 12,000`, `bytes / 100 MB`, live pages `/ 200`, and STALE count) to `orion.dig wiki` (and/or Hub's `/api/wiki` status line) so headroom is visible before `mesh_edge_wiki_cap_exceeded`.
-3. **Flip and recreate (not `docker restart`):** Set `ORION_WIKI_ARCHIVE_ENABLED=true` in `services/orion-harness-governor/.env` (and `.env_example` if changing the default) and **recreate** the container (`docker compose up -d --force-recreate` or `rebuild_services_from_git_diff.sh --services orion-harness-governor`) because Compose reads `env_file` at container creation and `run_wiki_archive_loop` checks `ORION_WIKI_ARCHIVE_ENABLED` once at startup.
+3. **Flip and recreate (not `docker restart`):** Set `ORION_WIKI_ARCHIVE_ENABLED` in `services/orion-harness-governor/.env` (and `.env_example` if changing the default) to **exactly `true` or `false`** (`settings.py` parses it as a pydantic `bool` at import time, so a malformed value such as `maybe` raises a `ValidationError` and prevents the governor from starting). Then **recreate** the container (`docker compose up -d --force-recreate` or `rebuild_services_from_git_diff.sh --services orion-harness-governor`) because Compose reads `env_file` at container creation and `run_wiki_archive_loop` checks `is_enabled` once at startup.
 4. **Wait 5 minutes (`FIRST_DELAY_SEC = 300`):** The first pass runs 300 seconds after startup, then every `ORION_WIKI_ARCHIVE_INTERVAL_SEC` (default `86400`).
-5. **Log receipt (proves the pass ran even if `archived=0`):** `docker logs orion-athena-harness-governor | grep wiki_archive_pass` prints `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>`.
+5. **Log receipts (check all three via `grep wiki_archive`):**
+   - `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>` proves the pass ran (even when `archived=0`).
+   - `wiki_archive_loop_error` (with traceback) proves the loop is enabled and tried to run, but the pass raised — check `docker logs orion-athena-harness-governor | grep wiki_archive_loop_error` so a failing pass is never mistaken for "still off" (neither `wiki_archive_loop_off` nor `wiki_archive_pass` prints when a pass raises).
+   - `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false` proves the flag is still off.
 6. **Disk receipt (when `archived > 0`):** `/mnt/orion-fcc/wiki/.status.jsonl` appends `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` per archived slug.
 
 ### Swing 4 — idea 4, fold emits `[[slug]]`

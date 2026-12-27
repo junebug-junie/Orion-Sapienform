@@ -39,7 +39,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 - Paced real-worker FPS on operator save states inside `orion-retro-retro` (`--cpus 20`):
   - `goldeneye-007`: 42.1 fps -> 59.7 fps
   - `majoras-mask`: 43.5 fps -> 59.2 fps
-- **Stutter and overrun counts cannot be compared across this change.** The old pacer counted any frame past its deadline and wrote `stutter` after three in a row. The new pacer counts a frame only when the loop is more than ~50 ms behind, and clears the count only when it has caught up. Part of "zero stutters" is that new definition. Compare `paced_fps` instead.
+- **Stutter and overrun counts cannot be compared across this change.** The old pacer counted any frame past its deadline and wrote `stutter` after three in a row. The new pacer counts a frame only when the loop is more than ~50 ms behind, and clears the count only when it has caught up. Part of "zero stutters" is that new definition. The hard pause changed too: it now needs 2 s behind and more than 25% of that time lost (below 45 fps). Compare `paced_fps` instead.
 - Live fps before this change, for the after-deploy comparison. Source: the retained evidence journals from 2026-12-01 on, frames divided by seconds between `applied` rows 5 to 8 s apart, pauses excluded:
 
   | Game | Windows | p10 | p50 | p90 |
@@ -72,7 +72,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 - `services/orion-retro/app/worker.py`: add `DEADLINE_SLIP_FRAMES = 3` bounded slip window, track stall episodes across cheap frames until catch-up (`now <= deadline`), reset stall state on `load` and `deadline_overrun`, call `refresh_frame_hash()` on 10 Hz status ticks.
 - `services/orion-retro/settings.py`: add `'mupen64plus-angrylion-vioverlay': 'Unfiltered'` to N64 options and document benchmark rationale.
 - `services/orion-retro/README.md`: document `Unfiltered`, `DEADLINE_SLIP_FRAMES`, lazy 10 Hz hashing, and update stale 3-frame pause line.
-- `services/orion-retro/tests/test_worker.py`: add 4 pacing/streaming regression tests.
+- `services/orion-retro/tests/test_worker.py`: add pacing, streaming, input-age and stall-window regression tests.
 - `services/orion-retro/tests/test_media.py`: add 4 hashing, restore, padded, odd-width, and 16-bit decimation tests.
 - `services/orion-retro/tests/test_n64.py`: pin `mupen64plus-angrylion-vioverlay == 'Unfiltered'`.
 
@@ -98,7 +98,7 @@ GoldenEye 007 and Majora's Mask run near full 60 fps instead of ~42–47 fps in 
 
 ```text
 PYTHONPATH=<wt>:<wt>/services/orion-retro .venv/bin/python -m pytest tests/retro services/orion-retro/tests -q
--> 300 passed in 6.95s (2026-12-27, with the two input-age tests)
+-> 305 passed in 7.06s (2026-12-27, with the input-age and stall-window tests)
 
 PYTHONPATH=<wt>:<wt>/services/orion-hub .venv/bin/python -m pytest services/orion-hub/tests/test_retro_frames.py services/orion-hub/tests/retro -q
 -> 291 passed in 6.00s
@@ -139,6 +139,9 @@ Verified inside the existing `orion-retro-retro` image with `--network none --re
 
 ## Review findings fixed
 
+- Finding (High, 2026-12-27): The stall count cleared only when the loop fully caught up. A scene at 50 to 58 fps never does, so it hard-paused about every 2 s. On `main` the same scene keeps playing. Two hitches 6 s apart could also pause a healthy game.
+  - Fix: A stall window hard-pauses only if more than `DEADLINE_LOST_SHARE` (25%) of its time was lost. Otherwise the next window starts afresh. A game that runs steadily at 45 to 59 fps now also keeps playing; `main` paused it.
+  - Evidence: `test_slow_but_playable_scene_never_hard_pauses` (58, 55.6, 52.6 fps), `test_two_separate_hitches_do_not_pause_a_healthy_game`, `test_heavy_stall_after_long_mild_slowness_still_pauses`. All five cases fail with the share check removed. The real-core benchmark was not rerun after this fix.
 - Finding (Material): Flat 1D `mv.cast(code)[::sx]` fast path in `services/orion-retro/app/media.py` corrupted odd rows and shortened `video_bytes` for odd `width > 512` with `sy == 1`.
   - Fix: Added `and width % sx == 0` guard so odd widths use per-row slicing.
   - Evidence: `services/orion-retro/tests/test_media.py::test_media_probe_handles_padded_and_odd_width_and_16bit_decimation`.

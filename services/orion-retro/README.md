@@ -88,8 +88,9 @@ it; this render path never calls it. Titles in the heaviest microcode class (Gol
 007) cannot hold 60 fps on fewer render threads; the frame loop carries up to
 `DEADLINE_SLIP_FRAMES` (3 frames, ~50 ms) of slip so uneven 20/30 Hz internal render
 bursts (one heavy 3D frame followed by 1–2 cheap frames) hold 60 fps average without
-sleeping away the cheap frames, while capping catch-up after a real stall. When the loop stays late continuously
-for `DEADLINE_STALL_SECONDS` (2 s) the worker pauses the session with `deadline_overrun`
+sleeping away the cheap frames, while capping catch-up after a real stall. When the loop stays behind
+for `DEADLINE_STALL_SECONDS` (2 s) and loses more than `DEADLINE_LOST_SHARE` (25%) of that time,
+so play runs below 45 fps, the worker pauses the session with `deadline_overrun`
 rather than burst-catching-up — a transient hitch only logs one `stutter` evidence row
 and keeps the controller live, because on 2026-11-22 the old 3-frame gate turned GoldenEye's
 heavy areas into freeze-then-jerk cycles at ~59 fps. Live `MediaProbe` sessions hash
@@ -197,7 +198,7 @@ request fields cannot select identities. No Hub authentication is claimed.
   UTC time and `compatible` (ROM and core SHA-256 both match).
 - POST `/sessions` with optional `save_id`: start a fresh session from a save.
 - GET `/sessions/{id}/evidence`: last 256 applied inputs and local artifact ID (the journal's
-  controller rows also carry `input_age_ms`: receipt by this service to the end of the frame that used it);
+  non-script `applied` rows also carry `input_age_ms`: receipt by this service to the end of the frame that used it);
   full journal remains operator-local. Tokens are never journaled.
 
 Only NES button bits are accepted, including A=256, B=1, Start=8, Right=128.
@@ -209,8 +210,8 @@ after 2 s without input (browsers can throttle the repeat to about 1 Hz); expiry
 the last lease or last controller disconnect pauses. UI blur handlers belong to
 P2; this server requires no browser message to expire a lease.
 
-Native worker queues and HTTP/WS ingress are bounded. Sustained frame-loop stalls past
-`DEADLINE_STALL_SECONDS` (2 s) pause, a silent/hung/crashed worker fails the session, and stop escalates
+Native worker queues and HTTP/WS ingress are bounded. Frame-loop stalls past
+`DEADLINE_STALL_SECONDS` (2 s) that lose over 25% of wall time pause, a silent/hung/crashed worker fails the session, and stop escalates
 from cooperative shutdown to termination/kill of only its child. Restart marks
 active persisted state failed (`service_restart`), never resumes play by itself;
 start a new session from a save instead. This service records no raw A/V, invokes no model and exports no memory.

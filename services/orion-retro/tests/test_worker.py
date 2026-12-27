@@ -1,6 +1,7 @@
 """Deterministic worker command ordering without loading a native core."""
 import queue
 from types import SimpleNamespace
+import pytest
 from app import worker
 from settings import Settings
 
@@ -445,6 +446,43 @@ def test_input_age_counts_from_the_oldest_waiting_input():
     assert authority.leases[0]['received'] == 1.0
     authority.frame(1.02); submit(3, 1.03)
     assert authority.leases[0]['received'] == 1.03
+
+
+def play_cadence(monkeypatch, tmp_path, frame_seconds, loops):
+    """Run the worker with a held controller; frame_seconds(n) is the cost of frame n (from 1)."""
+    held = {}; seq = [0]; ticks = [0]
+    def scenario(row, send):
+        if row.get('id') == 'grant2': held.update(row['result'])
+    def tick(send):
+        ticks[0] += 1
+        if held and ticks[0] % 15 == 0:
+            seq[0] += 1
+            send('input', f'i{seq[0]}', 'two', dict(port=1, lease=held['lease'], epoch=held['epoch'], seq=seq[0], mask=0))
+    exercise(monkeypatch, tmp_path, scenario, loops=loops, slow=frame_seconds, tick=tick)
+    log = evidence_rows(tmp_path)
+    return log, [r for r in log if r['kind'] == 'transition' and r.get('reason') == 'deadline_overrun']
+
+
+@pytest.mark.parametrize('cadence', [(.030, .0045), (.038, .008, .008), (.030, .008)])
+def test_slow_but_playable_scene_never_hard_pauses(monkeypatch, tmp_path, cadence):
+    # Review regression: 58, 55.6 and 52.6 fps scenes never catch up to wall time. Treating
+    # that as a stall paused them about 2 s in; the pacer before the slip window did not.
+    log, pauses = play_cadence(monkeypatch, tmp_path, lambda n: cadence[(n-1) % len(cadence)], 900)
+    assert not pauses
+    assert any(r['kind'] == 'stutter' for r in log)  # still visible as slowness
+
+
+def test_two_separate_hitches_do_not_pause_a_healthy_game(monkeypatch, tmp_path):
+    # 16.66 ms frames leave no spare time to catch up, so the first hitch's window stayed open.
+    log, pauses = play_cadence(monkeypatch, tmp_path, lambda n: .12 if n in (30, 400) else .01666, 900)
+    assert not pauses
+
+
+def test_heavy_stall_after_long_mild_slowness_still_pauses(monkeypatch, tmp_path):
+    # Minutes of mild slowness must not average away a later real stall: 20 fps from frame 600.
+    log, pauses = play_cadence(monkeypatch, tmp_path,
+                               lambda n: .05 if n >= 600 else (.030, .008)[n % 2], 800)
+    assert pauses and 600 < pauses[0]['frame'] <= 600+4/.05
 
 
 def test_streaming_worker_calls_refresh_frame_hash_on_status_ticks(monkeypatch, tmp_path):

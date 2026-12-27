@@ -45,6 +45,15 @@ HELLO_RE = re.compile(
     r"^hello proto=(?P<proto>\d+) fw=(?P<fw>\S+) session=(?P<session>[0-9a-f]{8}) "
     r"last_seq=(?P<last_seq>\d+) fault=(?P<fault>\d+) estop=(?P<estop>nf|ok|latched)\s*$"
 )
+# v2.2: the kit's own sensors, a line of its own beside the "t" line.
+DIST_FAR = -1
+_XYZ = r"-?\d+,-?\d+,-?\d+"
+SENSES_RE = re.compile(
+    r"^s dist=(?P<dist>nf|far|\d+) line=(?P<line>" + _XYZ + r") acc=(?P<acc>nf|" + _XYZ + r") "
+    r"gyr=(?P<gyr>nf|" + _XYZ + r") volt=(?P<volt>\d+) up=(?P<up>\d+) x=(?P<x>[0-9a-f]{2})\s*$"
+)
+DIST_MAX_CM = 210       # the firmware stops listening for the echo at about 206 cm
+ANALOG_MAX = 1023
 ACK_RE = re.compile(
     r"^ack m (?P<seq>\d+) (?P<cmd_id>\S+) (?P<left>-?\d+) (?P<right>-?\d+) (?P<ttl>\d+)\s*$"
 )
@@ -87,6 +96,18 @@ class HelloReply:
 
 
 @dataclass(frozen=True)
+class Senses:
+    """One "s" line (firmware v2.2 and newer): what the kit's own sensors read. None = not read."""
+
+    dist_cm: Optional[int]                      # front distance, whole cm. DIST_FAR = nothing within 2 m
+    line: tuple[Optional[int], ...]             # under the nose, left, middle, right: raw 0..1023
+    acc_mg: Optional[tuple[int, ...]]           # x, y, z in the motion chip's own axes
+    gyr_dps: Optional[tuple[int, ...]]
+    volt_raw: int                               # the battery divider's raw reading. Not volts
+    up_ms: int
+
+
+@dataclass(frozen=True)
 class MotorAck:
     left: int
     right: int
@@ -102,7 +123,7 @@ class MotorNak:
     reason: str
 
 
-Parsed = Union[Telemetry, BootBanner, HelloReply, MotorAck, MotorNak, str, None]
+Parsed = Union[Telemetry, Senses, BootBanner, HelloReply, MotorAck, MotorNak, str, None]
 
 
 def parse_line(line: str) -> Parsed:
@@ -115,6 +136,27 @@ def parse_line(line: str) -> Parsed:
             mode=m["mode"], steer=int(m["steer"]), throttle=int(m["throttle"]),
             left=int(m["left"]), right=int(m["right"]), proto=2, seq=int(m["seq"]),
             session=m["session"], fault=int(m["fault"]), estop=m["estop"], up_ms=int(m["up"]),
+        )
+    m = SENSES_RE.match(text)
+    if m:
+        # A digit lost on the wire leaves a line that still reads as numbers. The firmware's xor of the line says so.
+        x = 0
+        for byte in text[:m.start("x") - 3].encode():
+            x ^= byte
+        if x != int(m["x"], 16):
+            return None
+
+        def xyz(word: str) -> Optional[tuple[int, ...]]:
+            return None if m[word] == "nf" else tuple(int(v) for v in m[word].split(","))
+
+        if any(v > ANALOG_MAX for v in (*xyz("line"), int(m["volt"]))) or (
+                m["dist"] not in ("nf", "far") and int(m["dist"]) > DIST_MAX_CM):
+            return None
+        return Senses(
+            dist_cm={"nf": None, "far": DIST_FAR}[m["dist"]] if m["dist"] in ("nf", "far") else int(m["dist"]),
+            # -1: that pin belongs to the E_STOP sense, so it was not read.
+            line=tuple(None if v < 0 else v for v in xyz("line")),
+            acc_mg=xyz("acc"), gyr_dps=xyz("gyr"), volt_raw=int(m["volt"]), up_ms=int(m["up"]),
         )
     m = TELEMETRY_V1_RE.match(text)
     if m:

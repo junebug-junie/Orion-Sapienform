@@ -201,7 +201,7 @@ def test_stale_telemetry_refuses_motion(rig):
 def test_out_of_range_refused_not_clamped(rig):
     clock, tr, pub, rt = rig
     boot(clock, rt)
-    # The sim runs firmware v2.1: the cap is 255, and the runtime read it from the hello reply.
+    # The sim runs firmware v2.2: the cap is 255, and the runtime read it from the hello reply.
     assert rt.speed_cap() == 255
     assert rt.request_motion(req(left=256)).reason == "range"
     assert rt.request_motion(req(action_id="a-0", right=-300)).reason == "range"
@@ -259,7 +259,7 @@ def test_state_published_with_honest_leaves(rig):
     assert "2026-12-11" in s["battery"]["reason"]
     assert s["e_stop"]["availability"] == "not_fitted"
     assert s["uno"]["availability"] == "observed"
-    assert s["uno"]["value"]["firmware"] == "v2.1"
+    assert s["uno"]["value"]["firmware"] == "v2.2"
     assert s["serial"]["value"]["ready"] is True
     assert (s["control_mode"], s["command_owner"]) == ("SAFE_IDLE", "none")
 

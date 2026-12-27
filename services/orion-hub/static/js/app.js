@@ -3414,7 +3414,14 @@ document.addEventListener("DOMContentLoaded", () => {
     loseTurns(lost);
     stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
-      if (item.parent_correlation_id) {    // her message and the first reply are on the page or in its history
+      if (item.parent_correlation_id) {
+        if (!window.OrionThinTurn.replyNode(conversationDiv, item.parent_correlation_id)) {    // the page was reloaded
+          appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
+          if (item.first_reply) {
+            window.OrionThinTurn.settle(conversationDiv, appendMessage('Orion', String(item.first_reply), 'text-white',
+              { correlationId: item.parent_correlation_id }), { correlation_id: item.parent_correlation_id });
+          }
+        }
         startDeeperTurn(item, Date.parse(item.sent_at));
         return;
       }

@@ -148,13 +148,24 @@ def test_the_embodiment_page_sends_fluid_too(browser):
     hub.page.close()
 
 
-def test_a_page_that_comes_back_does_not_say_her_message_twice(browser):
+@pytest.mark.parametrize("reloaded,kept", [(True, True), (True, False), (False, True)])
+def test_a_page_that_comes_back_shows_what_the_deeper_reply_goes_on_from_once(browser, reloaded, kept):
     hub = _Hub(browser, offers=True)
+    if not reloaded:    # only the socket went away
+        hub.page.select_option("#hubModeSelect", "fluid")
+        sent = hub.say("[which bench?]")
+        hub.tell(type="final", correlation_id=FIRST, llm_response="[Bench two.]", mode="fluid", turn_depth="thin_then_deep")
+        hub.tell(kind="turn_closed", client_turn_id=sent["client_turn_id"], correlation_id=FIRST, stopped=False)
     hub.tell(kind="turns_resumed", turns=[{"correlation_id": DEEP, "message": "[which bench?]", "mode": "orion",
                                            "sent_at": "2026-12-27T00:00:00+00:00", "attachments": [],
-                                           "parent_correlation_id": FIRST}])
-    assert hub.bubbles() == []
-    hub.tell(type="final", correlation_id=DEEP, llm_response="[Bench one.]", mode="orion", parent_correlation_id=FIRST)
+                                           "parent_correlation_id": FIRST, "first_reply": "[Bench two.]" if kept else None}])
+    before = [("You", "[which bench?]")] + ([("Orion", "[Bench two.]")] if kept else [])
+    assert hub.bubbles() == before and hub.live_clocks(FIRST) == int(kept)
+    hub.tell(type="final", correlation_id=DEEP, llm_response="[Bench one.]", mode="orion", parent_correlation_id=FIRST,
+             revises_parent=True)
     hub.tell(kind="turn_closed", correlation_id=DEEP, stopped=False)
-    assert hub.bubbles() == [("Orion", "[Bench one.]")] and hub.note(DEEP) == "after thinking further"
+    assert hub.bubbles() == [*before, ("Orion", "[Bench one.]")]
+    # A correction is always said, on the first reply when it is there and on the deeper one when it is not.
+    assert hub.note(FIRST) == ("Orion revised this" if kept else None)
+    assert hub.note(DEEP) == ("after thinking further" if kept else "after thinking further: this corrects the first answer")
     hub.page.close()

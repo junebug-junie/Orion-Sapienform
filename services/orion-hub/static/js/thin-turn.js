@@ -5,6 +5,7 @@
   // docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md
   const REVISED = 'Orion revised this';
   const DEEPER = 'after thinking further';
+  const CORRECTS = 'after thinking further: this corrects the first answer';    // the first bubble is not on this page
 
   // Hub says on connection_ready whether it answers Fluid. Not offered: the entry is not in the picker at all.
   function offerFluid(select, offered) {
@@ -49,11 +50,13 @@
     if (!node || !frame || !frame.correlation_id) return;
     node.dataset.replyTo = String(frame.correlation_id);
     if (!frame.parent_correlation_id) return;
-    note(node, DEEPER);
-    if (frame.revises_parent === true) note(replyNode(container, frame.parent_correlation_id), REVISED);
+    const first = replyNode(container, frame.parent_correlation_id);
+    const revised = frame.revises_parent === true;
+    note(node, revised && !first ? CORRECTS : DEEPER);
+    if (revised) note(first, REVISED);
   }
 
-  const api = { offerFluid, sendMode, replyNode, settle, REVISED, DEEPER };
+  const api = { offerFluid, sendMode, replyNode, settle, REVISED, DEEPER, CORRECTS };
   global.OrionThinTurn = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

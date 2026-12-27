@@ -185,7 +185,8 @@ class ConnectionLanes:
             lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane.name}")
 
     def start_deep(self, deep: Any, *, correlation_id: str, data: Dict[str, Any]) -> bool:
-        """Run a deeper turn beside everything else on this connection. False when the page is gone: it would never start."""
+        """Run a deeper turn beside her other messages on this connection. False when the page is gone: it would never start.
+        The motor still takes chat turns without a GPU lease one at a time, so a full turn she sends next waits for it there."""
         if self._closed:
             return False
         lane = self.lanes[f"deep:{correlation_id}"] = Lane(f"deep:{correlation_id}", once=True)

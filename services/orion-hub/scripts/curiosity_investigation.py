@@ -397,6 +397,7 @@ from orion.curiosity.journal import (  # moved 2026-09-06; names unchanged for c
     format_footprint,
 )
 from orion.hub.chat_turn_idempotency import EFFECT_CHAT_TURN, FACT_SAVED_TURN, chat_turn_effect_done, chat_turn_fact, release_chat_turn_effect
+from orion.hub.turn_depth import deep_parent_of
 from scripts import durable_chat_delivery
 from orion.hub.chat_turn_path import CHAT_PATH_UNREADABLE, REFUSED_CLOSED, begin_durable_turn, shown_reply
 from orion.hub.durable_chat_reply import SavedReply, attempt_run, run_with_text, saved_reply
@@ -7228,6 +7229,7 @@ class CuriosityInvestigation:
         session_id: str,
         user_message: str,
         correlation_id: str,
+        first_reply_id: str | None = None,
     ) -> list[dict[str, Any]] | None:
         """Rehydrate session history + cross-chat blend for a durable chat turn.
 
@@ -7248,6 +7250,8 @@ class CuriosityInvestigation:
                 session_id=session_id,
                 # A re-sent turn must not read its own saved reply as an earlier turn.
                 exclude_correlation_id=correlation_id,
+                # A deeper reply is told its first reply by itself (first_reply), and its message is the one asked now.
+                exclude_parent_id=first_reply_id or "",
                 max_turns=turns,
                 max_age_hours=max_age_hours,
                 enabled=bool(getattr(hub_settings, "HUB_HISTORY_REHYDRATE_ENABLED", True)),
@@ -8433,6 +8437,7 @@ class CuriosityInvestigation:
                         session_id=request.session_id,
                         user_message=request.chat_user_message or request.prompt,
                         correlation_id=request.chat_correlation_id or request.correlation_id,
+                        first_reply_id=deep_parent_of(request.chat_client_meta),
                     )
                 generate_kwargs: dict[str, Any] = {
                     "source": request.source_tag,

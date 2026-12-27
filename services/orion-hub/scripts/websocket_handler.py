@@ -81,6 +81,7 @@ from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
 from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
 from orion.schemas.metacognitive_trace import MetacognitiveTraceV1
+from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, chat_turn_fact
 from orion.hub.turn_depth import deep_link_fields, deep_parent_of, depth_meta
 from orion.schemas.thought import refusal_words
 from orion.schemas.tts import TTSRequestPayload, TTSResultPayload, STTRequestPayload, STTResultPayload
@@ -148,7 +149,8 @@ async def cancel_turns_for_connection(
     if lanes is None:
         return []
     # What waits for its lane now: a resumed one has a run to end although its turn never started here.
-    unjoined = [m for lane in lanes.lanes.values() for m in lane.waiting if m.resume is not None]
+    unjoined = [m for lane in lanes.lanes.values() for m in lane.waiting
+                if m.resume is not None or (m.deep is not None and not isinstance(m.deep, DeepTurn))]
 
     async def _cancel(corr: str, kind: str) -> None:
         if await durable_chat_delivery.stop_message(corr, bus=bus, **_durable_chat_stores()):
@@ -158,7 +160,7 @@ async def cancel_turns_for_connection(
     stopped = await lanes.stop(_cancel, correlation_id=correlation_id, client_turn_id=client_turn_id)
     for message in unjoined:
         if message in stopped:
-            await durable_chat_delivery.stop_unjoined(message.resume, bus=bus, **_durable_chat_stores())
+            await durable_chat_delivery.stop_unjoined(message.resume or message.deep, bus=bus, **_durable_chat_stores())
     return stopped
 
 
@@ -176,12 +178,17 @@ class _BrowserPage:
         return await self._socket.send_json(await _with_biometrics(frame, cache=self._cache))
 
 
+# A short reply's row is written when the reply is: after its stance (20 s at most) and its words (8 s), and the queue to it.
+_FIRST_REPLY_SAVED_WITHIN_SEC = 90
+
+
 def _restored_line(history: List[Dict[str, Any]], brief: Any) -> Optional[Dict[str, Any]]:
     """Her message as _rehydrate_connection_history put it back: its row is saved, so its reply is in the list too."""
+    saved_within = _FIRST_REPLY_SAVED_WITHIN_SEC if deep_parent_of(brief.client_meta) else 2
     for item in history:
         if item.get("role") == "user" and str(item.get("content") or "").strip() == brief.message.strip():
             with contextlib.suppress(ValueError):
-                if abs((datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds()) < 2:
+                if -2 < (datetime.fromisoformat(str(item.get("ts"))) - brief.sent_at).total_seconds() < saved_within:
                     return item
     return None
 
@@ -1197,12 +1204,16 @@ async def websocket_endpoint(websocket: WebSocket):
         session_id = str(hello.get("session_id") or "").strip()
         briefs = await durable_chat_delivery.messages_to_resume(
             _durable_chat_stores()["pool"], session_id=session_id, open_turns=hello.get("open_turns")) if session_id else []
+        parents = {b.chat_correlation_id: deep_parent_of(b.client_meta) for b in briefs}
+        first_replies = {cid: await chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=parent)
+                         for cid, parent in parents.items() if parent}
         await _safe_ws_send_json(websocket, {
             "kind": "turns_resumed",
             "turns": [{"correlation_id": b.chat_correlation_id, "message": b.message, "sent_at": b.sent_at.isoformat(),
                        "mode": b.mode, "attachments": [a.model_dump(mode="json") for a in b.attachments],
-                       # A deeper reply goes on from a turn whose message and first reply this page restores itself.
-                       **deep_link_fields(b.client_meta)} for b in briefs]})
+                       # A deeper reply goes on from a first reply, which a page that was reloaded no longer shows.
+                       **({**deep_link_fields(b.client_meta), "first_reply": first_replies[b.chat_correlation_id]}
+                          if parents[b.chat_correlation_id] else {})} for b in briefs]})
         for brief in briefs:
             if lanes.holds(brief.chat_correlation_id):
                 continue

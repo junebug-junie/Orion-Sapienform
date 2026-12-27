@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,7 +16,7 @@ import pytest
 
 import orion.hub.thin_turn as thin
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, chat_turn_fact
+from orion.hub.chat_turn_idempotency import FACT_FIRST_REPLY, chat_turn_fact, keep_chat_turn_fact
 from orion.hub.turn_depth import deep_parent_of, depth_meta, depth_of
 from orion.schemas.thin_turn import ESCALATE, THIN_REPLY, THIN_THEN_DEEP, ThinReplyV1, TurnDepthV1
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
@@ -337,6 +337,20 @@ async def test_a_message_she_took_back_gets_no_answer(stance):
 
 
 @pytest.mark.asyncio
+async def test_a_stop_while_the_deep_turn_is_being_set_up_starts_nothing(stance, monkeypatch):
+    """The deeper turn has its own id, so her Stop would not reach it any more."""
+    stance.thought, pressed = _thought(needs=["tool"]), []
+
+    async def keep(_bus, **_kw):
+        pressed.append(True)
+
+    monkeypatch.setattr(thin, "keep_chat_turn_fact", keep)
+    bus, door = _Bus(), _Door()
+    out = await door.run(_turn(), bus, stopped=lambda: bool(pressed))
+    assert pressed and out.stopped and door.deep == [] and door.shown == [] and bus.rows() == []
+
+
+@pytest.mark.asyncio
 async def test_a_clock_line_is_orions_and_stores_no_words_of_hers(stance):
     """Check 5: the instruction of a clock line is nobody's message."""
     bus, door = _Bus(), _Door()
@@ -587,7 +601,8 @@ def test_the_short_reply_is_live_and_the_deep_turn_is_a_durable_run_of_its_own(d
     durable(scenario)
 
 
-def test_a_page_that_comes_back_gets_the_deep_turn_as_a_linked_one(durable, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("newer", [False, True])
+def test_a_page_that_comes_back_gets_the_deep_turn_as_a_linked_one(durable, monkeypatch, newer):  # noqa: F811
     from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 
     async def scenario(page, world):
@@ -599,6 +614,26 @@ def test_a_page_that_comes_back_gets_the_deep_turn_as_a_linked_one(durable, monk
             outside_docker=False, attempt_sec=60.0)
         assert isinstance(brief, ChatOrionTurnBriefV1)
         world.waiting, world.briefs = [brief], [brief]
+        # The database has her message on the first reply's row, written when that reply was: well after she sent it.
+        saved_at = (brief.sent_at + timedelta(seconds=12)).isoformat()
+
+        async def restored(history, **_kw):
+            history.extend([{"role": "user", "content": "which bench?", "ts": saved_at},
+                            {"role": "assistant", "content": "The short answer.", "ts": saved_at}])
+            if newer:
+                history.append({"role": "user", "content": "never mind", "ts": (brief.sent_at + timedelta(seconds=30)).isoformat()})
+            histories.append(history)
+            return len(history)
+
+        histories: list[list] = []
+        reread: list[dict] = []
+
+        async def continuity(**kw):
+            reread.append(kw)
+
+        monkeypatch.setattr(wh, "_rehydrate_connection_history", restored)
+        monkeypatch.setattr(world.ci, "_build_chat_continuity_messages", continuity)
+        await keep_chat_turn_fact(world.ci._bus, fact=FACT_FIRST_REPLY, chat_correlation_id=MESSAGE_ID, value="The short answer.")
         page.send({"type": "session_hello", "session_id": "sid-lanes"})
         await _until(lambda: any(f.get("kind") == "turns_resumed" for f in page.frames))
         [turn] = next(f for f in page.frames if f.get("kind") == "turns_resumed")["turns"]
@@ -607,4 +642,10 @@ def test_a_page_that_comes_back_gets_the_deep_turn_as_a_linked_one(durable, monk
         await world.attempt(1, {"type": "final", "llm_response": "Bench two."})
         await _until(lambda: _finals(page))
         assert _finals(page)[0]["llm_response"] == "Bench two."
+        assert turn["first_reply"] == "The short answer."
+        assert [r["first_reply_id"] for r in reread] == [MESSAGE_ID], "her message must not be read again as an earlier one"
+        # It is Orion's next line in this conversation, and it is spoken unless she has moved on.
+        await _until(lambda: "Bench two." in [m["content"] for m in histories[0]])
+        await _until(lambda: world.spoken)
+        assert world.spoken[-1]["still_wanted"]() is not newer
     durable(scenario)

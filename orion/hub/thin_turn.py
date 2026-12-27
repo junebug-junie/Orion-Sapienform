@@ -321,6 +321,8 @@ async def run_thin_turn(
         # Hub restart.
         assert start_deep is not None
         await keep_chat_turn_fact(bus, fact=FACT_FIRST_REPLY, chat_correlation_id=turn.message_id, value=text)
+        if stopped():    # her Stop can land during that write, and it does not reach the deeper turn's own id
+            return ThinOutcome(decided(ESCALATE, "stopped"), stopped=True)
         try:
             running = await start_deep(deep_correlation_id(turn.message_id), text)
         except Exception:  # noqa: BLE001

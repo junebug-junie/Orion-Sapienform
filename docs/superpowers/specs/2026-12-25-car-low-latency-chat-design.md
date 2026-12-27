@@ -175,7 +175,7 @@ A first turn that needs memory or tools takes thin now, deep behind. A clock lin
 
 The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/orion-hub/scripts/websocket_handler.py`.
 
-**Beside durable chat.** A thin reply takes seconds, so a run that can be retried for an hour adds nothing to it. If Hub stops during one, the message is unanswered, as for any live turn, and nothing was saved. The deep turn carries `turn_depth` and `parent_correlation_id` in `client_meta`, which already travels inside a durable run's brief. Only Hub writes `client_meta`. The words she already heard are kept for 7 days in Redis under the deep turn's id, so an attempt after a Hub restart still has them.
+**Beside durable chat.** A thin reply takes seconds, so a run that can be retried for an hour adds nothing to it. If Hub stops during one, the message is unanswered, as for any live turn, and nothing was saved. The deep turn carries `turn_depth` and `parent_correlation_id` in `client_meta`, which already travels inside a durable run's brief. Only Hub writes `client_meta`. The words she already heard are kept for 7 days in Redis under the first reply's id, so an attempt after a Hub restart still has them.
 
 **Changed from the text above:**
 
@@ -187,7 +187,11 @@ The shared path is `orion/hub/thin_turn.py`. Both doors call it from `services/o
 - **A refuse with no words** shows the same declined frame Orion mode shows. It is not spoken and not saved, because there are no words of Orion's to save.
 - **No judgment is not "false".** When the deep turn's finalize step did not say whether its answer differs, `revises_parent` is absent, and the page draws no mark.
 - **Fluid is a page mode.** A request over HTTP with `mode: fluid` runs as Orion mode.
+- **A deep turn uses the motor.** On live chat the motor takes one full turn at a time. So an Orion mode message sent while a deep turn runs waits for it, as it waits for any full turn today. Short replies never use the motor, so talk in Fluid goes on.
+- **After a reload** the page draws her message and the first reply again, then the deeper reply's clock. So a correction always has something to mark.
 - **The deep reply waits for the speaker.** It takes the same turn-taking lock as other speech on that connection. Then it checks again that she has sent nothing newer on any connection.
+
+**It needs the stance prompt.** The path reads `needs` from the stance: a list of `tool`, `memory`, `look`, `move`, or `[]` for none. The prompt that asks Orion for it is a separate change. Without it the field is missing, missing means doubt, and every turn except a refuse escalates.
 
 **Still UNVERIFIED.** Nothing here has run on live models. Building the stance's context took 11 to 22 s under load on the normal lane, before any model call. The appraisal and the stance share 20 s here, and the reply gets 8 s. So the 5 s and 8 s bars may not hold, and many turns may escalate on time alone. Check 0c and the attended checks decide.
 

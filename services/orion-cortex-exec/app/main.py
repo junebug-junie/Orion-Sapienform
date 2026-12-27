@@ -204,14 +204,15 @@ async def _publish_cognition_trace_for_plan_result(
     if isinstance(packs_used, str):
         packs_used = [packs_used]
 
+    redact_wonder = res.verb_name == "wonder_move"
     trace_payload = CognitionTracePayload(
         correlation_id=corr_id,
         mode=res.mode or "brain",
         verb=res.verb_name,
         packs=packs_used if isinstance(packs_used, list) else [],
         options=extra.get("options", {}) if isinstance(extra, dict) else {},
-        final_text=res.final_text,
-        steps=without_words(res.steps),  # what a camera showed Prime stays out of the trace
+        final_text="wonder_move:redacted" if redact_wonder else res.final_text,
+        steps=[] if redact_wonder else without_words(res.steps),  # wonder and camera words stay out of traces
         timestamp=time.time(),
         source_service=settings.service_name,
         source_node=settings.node_name,
@@ -253,7 +254,11 @@ async def _publish_cognition_trace_for_plan_result(
         message_id=str(message_id) if message_id is not None else None,
         trace_role="reasoning",
         trace_stage="pre_answer",
-        content=(reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip(),
+        content=(
+            "wonder_move:redacted"
+            if redact_wonder
+            else (reasoning_trace.content if reasoning_trace is not None else (res.final_text or "")).strip()
+        ),
         model=(reasoning_trace.model if reasoning_trace is not None else "unknown"),
         token_count=reasoning_trace.token_count if reasoning_trace is not None else None,
         confidence=reasoning_trace.confidence if reasoning_trace is not None else None,

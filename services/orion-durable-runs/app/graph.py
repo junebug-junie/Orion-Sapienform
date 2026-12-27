@@ -298,6 +298,18 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         return {"text": result.text, "debug": debug, "attempt": attempt, "harness_turn_meta": meta}
 
     async def read_turn_result(state: CuriosityRunState) -> dict[str, Any]:
+        brief = _brief(state)
+        if brief.line == "wonder":
+            # Wonder sittings store turns/pages/stands in Postgres wonder_* tables, never FalkorDB (section 7).
+            return {
+                "outcome": None,
+                "footprint": None,
+                "hops": [],
+                "evidence_summary": None,
+                "graph_readable": False,
+                "self_definition": None,
+                "lived_answer": None,
+            }
         urgent = is_urgent(state)
         if urgent:
             found = await deps.read_turn_result(state["run_id"], urgent=True)
@@ -335,6 +347,9 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         if debug.get("draft_salvaged"):
             # An unfinalized draft (never through response repair) is not journaled as a
             # finished investigation; the urgent report carries it, marked UNFINISHED.
+            return {"journal_entry_id": None}
+        if brief.line == "wonder":
+            # Wonder sittings keep pages in wonder_page, never in journal_entries (design sections 7 & 9).
             return {"journal_entry_id": None}
         if brief.self_question_id == SELF_NOW_QUESTION_ID:
             # Orion's answer about who they are is kept on self_now_sitting, and a draft is not theirs yet. The turn's
@@ -428,8 +443,8 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         "reach_out": bool(outcome.get("reach_out")),
         "reach_out_why": str(outcome.get("reach_out_why") or "")[:1000],
         "continue_line": bool(outcome.get("continue_line")),
-        # A "Who am I now?" run's text is Hub's status line, not something Orion found.
-        "finding_text": "" if self_question_id == SELF_NOW_QUESTION_ID else text[:FINDING_TEXT_CAP],
+        # A "Who am I now?" or wonder sitting's text is Hub's status line, never a finding or sitting words.
+        "finding_text": "" if (self_question_id == SELF_NOW_QUESTION_ID or str(brief.get("line") or "") == "wonder") else text[:FINDING_TEXT_CAP],
         "journal_entry_id": state.get("journal_entry_id"),
         "attempts": int(state.get("attempt") or 0),
         # Door-A: when finish kept the run's pool hold, Hub composes under it (GpuLeaseRefV1).

@@ -2373,6 +2373,38 @@ def exploration_finding(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEven
 # --------------------------------------------------------------------------- the standing picture (Understanding Step 1b)
 
 
+def wonder_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One finished wonder sitting. Names when, which thread, outcome, and whether asked/wanted — never sitting words."""
+    sitting_id = str(row.get("sitting_id") or "")
+    outcome = str(row.get("outcome") or "")
+    if not sitting_id or not outcome:
+        return None
+    thread_id = str(row.get("thread_id") or "").strip() or None
+    asked = bool(row.get("asked_juniper"))
+    wanted = bool(row.get("made_want"))
+    concerned = bool(row.get("made_concern"))
+    suffix_bits = [b for b, flag in (("asked Juniper", asked), ("made a want", wanted), ("handed a concern", concerned)) if flag]
+    on_thread = f" on {thread_id}" if thread_id else ""
+    extra = f" ({', '.join(suffix_bits)})" if suffix_bits else ""
+    return _event(
+        kind="wonder_sitting",
+        table="wonder_sitting",
+        ref=sitting_id,
+        at=row.get("finished_at") or row.get("queued_at"),
+        tz_name=tz_name,
+        subject_ref=None,
+        label=f"a wonder sitting{on_thread} ended as {outcome}{extra}",
+        payload={
+            "outcome": outcome,
+            "kind": row.get("kind"),
+            "thread_id": thread_id,
+            "asked_juniper": asked,
+            "made_want": wanted,
+            "made_concern": concerned,
+        },
+    )
+
+
 def understanding_version(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One new version of Orion's standing picture, as counts. Never a claim's words: every reader of events sees this one,
     also a Prime thought the picture was held back from. Time: when the run read the events. Available when it was stored
@@ -2890,6 +2922,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "name_told": name_told,
     "name_correction": name_correction,
     "understanding_version": understanding_version,
+    "wonder_sitting": wonder_sitting,
 }
 
 
@@ -2908,7 +2941,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                    "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
                                    "name_told", "name_correction",
-                                   "camera_answer", "understanding_version", "pursuit_moment"})
+                                   "camera_answer", "understanding_version", "pursuit_moment", "wonder_sitting"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
@@ -2916,7 +2949,7 @@ EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "pr
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
                                     "integration_measure", "personality_choice", "mind_expectation_result",
                                     "cockpit_turn_sighting", "vision_name_correction",
-                                    "prime_look", "understanding_version", "orion_pursuit_moment"})
+                                    "prime_look", "understanding_version", "orion_pursuit_moment", "wonder_sitting"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

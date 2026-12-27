@@ -139,6 +139,8 @@ from .curiosity_finding_bets import (
     load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
 )
 from .self_now_sitting_run import REREAD_PROMPT, SITTING_PROMPT, SelfNowSittings, is_sitting_prompt
+from orion.curiosity.wonder import LINE_WONDER, SITTING_PROMPT as WONDER_SITTING_PROMPT, SOURCE_TAG as WONDER_TAG
+from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -619,10 +621,17 @@ PREVIOUS_LIVED_SQL = (
 )
 
 
+_WONDER_COOLDOWN_KEY = "orion:curiosity:wonder:cooldown"
+_WONDER_DAILY_COUNT_KEY_PREFIX = "orion:curiosity:wonder:daily:"
+_WONDER_LAST_RUN_KEY = "orion:curiosity:wonder:last"
+
+
 def _line_keys(line: str) -> tuple[str, str, str]:
     """(cooldown key, daily-count key prefix, last-run key) for a line."""
     if line == LINE_SELF_INQUIRY:
         return _SELF_COOLDOWN_KEY, _SELF_DAILY_COUNT_KEY_PREFIX, _SELF_LAST_RUN_KEY
+    if line == LINE_WONDER:
+        return _WONDER_COOLDOWN_KEY, _WONDER_DAILY_COUNT_KEY_PREFIX, _WONDER_LAST_RUN_KEY
     if line == LINE_SELF_SENSE_EVAL:
         return (
             _SENSE_EVAL_COOLDOWN_KEY,
@@ -1290,6 +1299,9 @@ class CuriosityInvestigation:
         # Evolving self Patch 1 (self.now). Off for bare constructions (tests); settings ship it on
         # (HUB_CURIOSITY_SELF_NOW_ENABLED). Off parks self.now: it is never picked.
         self_now_enabled: bool = False,
+        wonder_enabled: bool = False,
+        wonder_daily_cap: int = 3,
+        wonder_min_cooldown_sec: float = 14400.0,
         # Evolving self Patch 2 (showing.chat, showing.prime). Off for bare constructions (tests);
         # settings ship it on (HUB_CURIOSITY_SELF_SHOWING_ENABLED). Off parks both questions.
         self_showing_enabled: bool = False,
@@ -1529,6 +1541,12 @@ class CuriosityInvestigation:
         self.self_pinned_floor_days = float(self_pinned_floor_days)
         self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.self_now_enabled = bool(self_now_enabled)
+        self.wonder_enabled = bool(wonder_enabled)
+        self.wonder_daily_cap = int(wonder_daily_cap)
+        self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
+        self._wonder_last_monotonic: Optional[float] = None
+        self._wonder_done_today = 0
+        self._wonder_done_today_date: Optional[str] = None
         # A pick that cannot start (self.now, showing.*) leaves its ask unrecorded, so it would sort
         # first again on every tick and block its family. Step that question aside instead:
         # SELF_QUESTION_START_BACKOFF_SEC after a raised gather, SELF_QUESTION_BLIND_BACKOFF_SEC
@@ -2193,6 +2211,8 @@ class CuriosityInvestigation:
     async def _offer_consult(self, *, run_id: str, line: str, finding_text: str) -> Optional[str]:
         """A plumbing finding Orion wanted to tell Juniper goes to a consult with Claude first.
         One consult per run, ever. Never raises into the investigation."""
+        if line == LINE_WONDER:
+            return None
         loop = self._consult_loop()
         if loop is None or not run_id or not (finding_text or "").strip():
             return None
@@ -2745,10 +2765,15 @@ class CuriosityInvestigation:
         if self._sense_eval_done_today_date != today:
             self._sense_eval_done_today_date = today
             self._sense_eval_done_today = 0
+        if self._wonder_done_today_date != today:
+            self._wonder_done_today_date = today
+            self._wonder_done_today = 0
 
     def _seconds_since_last_in_process(self, line: str = LINE_INVESTIGATE) -> Optional[float]:
         if line == LINE_SELF_INQUIRY:
             last = self._self_last_monotonic
+        elif line == LINE_WONDER:
+            last = self._wonder_last_monotonic
         elif line == LINE_SELF_SENSE_EVAL:
             last = self._sense_eval_last_monotonic
         else:
@@ -2760,6 +2785,8 @@ class CuriosityInvestigation:
     def _done_today_in_process(self, line: str = LINE_INVESTIGATE) -> int:
         if line == LINE_SELF_INQUIRY:
             return self._self_done_today
+        if line == LINE_WONDER:
+            return self._wonder_done_today
         if line == LINE_SELF_SENSE_EVAL:
             return self._sense_eval_done_today
         return self._done_today
@@ -3226,6 +3253,11 @@ class CuriosityInvestigation:
         # a block there falls through to the investigation line as before.
         if self.self_inquiry_enabled and not asked_for:
             took = await self.tick_self_inquiry(now=now)
+            if took is None or took == "dispatched":
+                return took
+
+        if not asked_for:
+            took = await self.tick_wonder(now=now)
             if took is None or took == "dispatched":
                 return took
 
@@ -5012,6 +5044,231 @@ class CuriosityInvestigation:
                 return
             await asyncio.sleep(0.5)
         raise RuntimeError("self_now_answer_did_not_reach_the_table")
+
+    async def _wonder_is_idle(self, now: Optional[datetime] = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
+        if level in ("strained", "engaged"):
+            return False
+        # Also verify Juniper is not actively chatting right now.
+        idle_sec = self._idle_seconds(now) if hasattr(self, "_idle_seconds") else None
+        if idle_sec is not None and idle_sec < min(float(self.min_idle_sec), 300.0):
+            return False
+        return True
+
+    async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
+        """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""
+        from scripts.curiosity_ask_juniper import WONDER_ASK_KIND
+        from scripts.wonder_run import (
+            gather_live_tensions,
+            governor_supports_wonder_binding,
+            one_want_went_the_whole_way,
+        )
+
+        now = now or datetime.now(timezone.utc)
+        pool = self._pool_provider()
+        store = PostgresWonderStore(pool) if pool is not None else None
+
+        async def _mark(state: str) -> str:
+            if store is not None:
+                try:
+                    await store.set_line_state(state, now)
+                except Exception:  # noqa: BLE001
+                    pass
+            return state
+
+        if not self.wonder_enabled:
+            return await _mark("off")
+        if self._run_lock.locked():
+            return "already_running"
+        if pool is None or store is None:
+            return "stores_not_ready"
+
+        # Section 13 deploy safety: check governor capability BEFORE touching wonder_* tables so Hub
+        # landing before the migration or governor upgrade skips cleanly without damaging the curiosity tick.
+        gov_url = str(
+            getattr(self, "governor_health_url", "")
+            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:7156")
+        )
+        if not await governor_supports_wonder_binding(gov_url):
+            logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
+            return "governor_lacks_wonder_binding"
+
+        def _is_missing_relation(exc: Exception) -> bool:
+            cls = type(exc).__name__
+            msg = str(exc).lower()
+            return cls == "UndefinedTableError" or ("does not exist" in msg and "wonder_" in msg)
+
+        try:
+            # Recover an orphaned mid-sitting row left open by a Hub restart (no active sitting token in this Hub
+            # process and started > 30 min ago), instead of holding the line queued for 6 hours.
+            from scripts.wonder_hands_backend import has_active_sitting_token
+
+            stale_rows = await pool.fetch(
+                "SELECT sitting_id FROM wonder_sitting WHERE started_at IS NOT NULL "
+                "AND finished_at IS NULL AND outcome IS NULL "
+                "AND started_at < now() - interval '30 minutes'"
+            )
+            for sr in stale_rows or []:
+                stale_id = str(sr["sitting_id"])
+                if not has_active_sitting_token(stale_id):
+                    await pool.execute(
+                        "UPDATE wonder_sitting SET finished_at = $2, outcome = 'failed', "
+                        "outcome_reason = 'hub_restarted_mid_sitting' "
+                        "WHERE sitting_id = $1 AND finished_at IS NULL AND outcome IS NULL",
+                        stale_id,
+                        now,
+                    )
+                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=hub_restarted_mid_sitting", stale_id)
+
+            # One sitting open/queued at a time.
+            active = await pool.fetchval(
+                "SELECT sitting_id FROM wonder_sitting WHERE finished_at IS NULL AND outcome IS NULL "
+                "AND queued_at > now() - interval '6 hours' LIMIT 1"
+            )
+            if active:
+                return await _mark("queued")
+
+            if not await self._wonder_is_idle(now):
+                return await _mark("not_idle")
+
+            # Section 7: only sittings that actually got the card (started_at IS NOT NULL) count toward the 3.
+            started_today = await store.count_started_today(now)
+            if started_today >= self.wonder_daily_cap:
+                return await _mark("daily_cap")
+
+            last_started = await store.last_started_at()
+            if last_started is not None and (now - last_started).total_seconds() < self.wonder_min_cooldown_sec:
+                return await _mark("cooldown")
+
+            # Section 4 gate: W1 waits until PR #5908 is live and one want has gone the whole way.
+            if not await one_want_went_the_whole_way(pool):
+                return await _mark("off")
+
+            await store.seed_threads()
+            due_close = await store.find_thread_due_for_closing()
+            if due_close is None:
+                has_answered_card = bool(
+                    await pool.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+                        "AND status = 'answered' AND coalesce(answer, '') <> '')",
+                        WONDER_ASK_KIND,
+                    )
+                )
+                quiet_due = await store.find_quiet_due_threads(now)
+                if not has_answered_card and not quiet_due:
+                    tensions = await gather_live_tensions(pool, now=now)
+                    if not tensions:
+                        return await _mark("no_tension")
+        except Exception as exc:  # noqa: BLE001
+            if _is_missing_relation(exc):
+                logger.warning("wonder_skipped reason=tables_missing err=%s", exc)
+                return "tables_missing"
+            raise
+
+        run_id = f"wonder-{now.strftime('%Y%m%dT%H%M%S')}"
+        correlation_id = run_id
+        await store.save_sitting(
+            {
+                "sitting_id": run_id,
+                "kind": "take_a_stand" if due_close is not None else "open_out",
+                "offered": [],
+                "queued_at": now,
+                "started_at": None,
+                "outcome": None,
+            }
+        )
+        if self.kickoff_via_cortex:
+            dispatched = await self._dispatch_durable_run(
+                run_id=run_id,
+                correlation_id=correlation_id,
+                prompt=WONDER_SITTING_PROMPT,
+                material=None,
+                line=LINE_WONDER,
+                deadline_sec=21600.0,
+            )
+            if dispatched:
+                await _mark("queued")
+                return "dispatched"
+            # Never fall through to an unleased in-process sitting (Section 7 GPU isolation).
+            await store.save_sitting(
+                {
+                    "sitting_id": run_id,
+                    "kind": "take_a_stand" if due_close is not None else "open_out",
+                    "offered": [],
+                    "finished_at": datetime.now(timezone.utc),
+                    "outcome": "gave_up_waiting",
+                    "outcome_reason": "durable_dispatch_refused",
+                }
+            )
+            return "dispatch_failed"
+        request = CuriosityTurnRequestV1(
+            run_id=run_id,
+            correlation_id=correlation_id,
+            prompt=WONDER_SITTING_PROMPT,
+            timeout_sec=1800.0,
+            source_tag=WONDER_TAG,
+        )
+        await self._wonder_turn(request, received=time.monotonic())
+        return None
+
+    async def _wonder_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
+        from scripts.wonder_run import execute_wonder_sitting_run
+
+        pool = self._pool_provider()
+        if pool is None:
+            raise RuntimeError("no postgres pool")
+        left = max(60.0, request.timeout_sec - (time.monotonic() - received))
+        hub_url = str(os.environ.get("ORION_WONDER_HUB_URL") or "http://orion-athena-hub:8080")
+        durable_url = str(getattr(self, "durable_runs_url", "") or os.environ.get("HUB_CURIOSITY_DURABLE_RUNS_URL", ""))
+        status = await execute_wonder_sitting_run(
+            pool=pool,
+            bus=self._bus,
+            source_ref=self._source_ref,
+            cortex_request_channel=self.cortex_request_channel,
+            cortex_result_prefix=self.cortex_result_prefix,
+            durable_runs_url=durable_url,
+            hub_url=hub_url,
+            run_id=request.run_id,
+            timeout_sec=left,
+            gpu_lease=request.gpu_lease,
+            is_idle=self._wonder_is_idle,
+        )
+        self._wonder_last_monotonic = time.monotonic()
+        if status not in ("no_tension", "gave_up_waiting"):
+            self._wonder_done_today += 1
+        return status
+
+    async def _wonder_run_ended(self, run_id: str, *, status: str, reason: str) -> None:
+        """Close a queued/failed wonder sitting cleanly. If it never got the GPU card (started_at IS NULL),
+        mark it gave_up_waiting so it uses none of the 3 and holds no thread."""
+        from scripts.curiosity_ask_juniper import release_wonder_answers
+
+        pool = self._pool_provider()
+        if pool is None:
+            return
+        now = datetime.now(timezone.utc)
+        try:
+            await release_wonder_answers(pool, sitting_id=run_id)
+            row = await pool.fetchrow(
+                "SELECT started_at, outcome FROM wonder_sitting WHERE sitting_id = $1", run_id
+            )
+            if row is None or row["outcome"] is not None:
+                return
+            never_started = row["started_at"] is None
+            outcome = "gave_up_waiting" if never_started else "failed"
+            await pool.execute(
+                "UPDATE wonder_sitting SET finished_at = $2, outcome = $3, outcome_reason = $4 "
+                "WHERE sitting_id = $1 AND outcome IS NULL",
+                run_id,
+                now,
+                outcome,
+                reason[:300],
+            )
+            if never_started:
+                await PostgresWonderStore(pool).set_line_state("gave_up_waiting", now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("wonder_run_end_failed run=%s err=%s", run_id, exc)
 
     async def _self_now_turn(self, request: CuriosityTurnRequestV1, *, received: float) -> str:
         """The run's one turn. What is saved is never asked again, so a retry carries on where the last attempt stopped."""
@@ -7663,6 +7920,8 @@ class CuriosityInvestigation:
         A self-inquiry run needs no lookup. Otherwise the run's taken focus decides; when it cannot
         be read the run is treated as unasked (``focus_unreadable``): a system finding is the
         default for a non-self-inquiry line, and the run's records keep the result. Never raises."""
+        if line == LINE_WONDER:
+            return False, "line:wonder"
         ok, why = curiosity_reaches_juniper(line)
         if ok:
             return ok, why
@@ -7954,7 +8213,7 @@ class CuriosityInvestigation:
             timeout_sec=float(self.timeout_sec if timeout_sec is None else timeout_sec),
             graph_configured=self._reader is not None,
             material=material_brief,
-            source_tag=SELF_INQUIRY_TAG if line == LINE_SELF_INQUIRY else INVESTIGATION_TAG,
+            source_tag=(WONDER_TAG if line == LINE_WONDER else SELF_INQUIRY_TAG if line == LINE_SELF_INQUIRY else INVESTIGATION_TAG),
             line=line,
             urgent=urgent,
             retrieval_query=cap_retrieval_query(retrieval_query),
@@ -8070,8 +8329,8 @@ class CuriosityInvestigation:
                 self_question_id=self_question_id,
             ),
             admission=(ResourceRequirementV1(
-                preferred_lane=self.llm_route or "agent",
-                resource=f"llm.route.{self.llm_route or 'agent'}",
+                preferred_lane="wonder" if line == LINE_WONDER else (self.llm_route or "agent"),
+                resource=f"llm.route.{'wonder' if line == LINE_WONDER else (self.llm_route or 'agent')}",
                 priority=priority,
                 # Urgent runs end by the overall urgent deadline: durable-runs fails
                 # the run (queued or running) with `workflow_deadline` and its
@@ -8420,8 +8679,12 @@ class CuriosityInvestigation:
             try:
                 if measured:
                     await self._spend_turn_started(request.run_id)
-                if is_sitting_prompt(request.prompt):
-                    status = await self._self_now_turn(request, received=received)
+                if request.prompt == WONDER_SITTING_PROMPT or is_sitting_prompt(request.prompt):
+                    status = (
+                        await self._wonder_turn(request, received=received)
+                        if request.prompt == WONDER_SITTING_PROMPT
+                        else await self._self_now_turn(request, received=received)
+                    )
                     if measured:
                         await self._spend_turn_ended(request.run_id, turn_ok=True)
                     return CuriosityTurnResultV1(
@@ -8625,6 +8888,14 @@ class CuriosityInvestigation:
             await self._handle_urgent_run_state(state)
             return
         if state.workflow == "curiosity.investigate" and state.status in {"failed", "abandoned", "cancelled"}:
+            if str((state.detail or {}).get("line") or "") == LINE_WONDER or str(state.run_id or "").startswith("wonder-"):
+                if not (state.status == "failed" and state.next_node):
+                    await self._wonder_run_ended(
+                        state.run_id,
+                        status=state.status,
+                        reason=f"run_{state.status}: {(state.detail or {}).get('error') or 'no reason given'}",
+                    )
+                return
             await self._release_offers_after_failed_run(state.run_id)
             await self._settle_focus_after_run_end(state.run_id)
             if not (state.status == "failed" and state.next_node):  # one with a next node is resumed, and so is its sitting
@@ -8639,6 +8910,11 @@ class CuriosityInvestigation:
                     packet=failed_packet, read_graph=False,
                 )
         if state.workflow != "curiosity.investigate" or state.status != "completed":
+            return
+        detail = state.detail or {}
+        if str(detail.get("line") or "") == LINE_WONDER or str(state.run_id or "").startswith("wonder-"):
+            # Wonder sittings own their own persistence, wonder_question cards, and never trigger
+            # finding register/bets/lived gists/consults/outreach (design section 7).
             return
         # Normally the turn end already stamped it; this only catches a stamp that failed.
         await self._settle_focus_after_run_end(state.run_id, completed=True)

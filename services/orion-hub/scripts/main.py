@@ -34,6 +34,7 @@ from scripts.saved_pictures_routes import router as saved_pictures_router
 from scripts.memory_page_routes import router as memory_page_router
 from scripts.wiki_routes import router as wiki_router
 from scripts.wants_routes import router as wants_router
+from scripts.wonder_routes import router as wonder_router
 from scripts.chore_routes import router as chore_router
 from scripts.projects_routes import router as projects_router
 from scripts.arcs_routes import router as arcs_router
@@ -864,6 +865,9 @@ async def startup_event():
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
                 voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_now_enabled=settings.HUB_CURIOSITY_SELF_NOW_ENABLED,
+                wonder_enabled=settings.HUB_CURIOSITY_WONDER_ENABLED,
+                wonder_daily_cap=settings.HUB_CURIOSITY_WONDER_DAILY_CAP,
+                wonder_min_cooldown_sec=settings.HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC,
                 self_showing_enabled=settings.HUB_CURIOSITY_SELF_SHOWING_ENABLED,
                 self_naming_enabled=settings.HUB_CURIOSITY_SELF_NAMING_ENABLED,
                 self_naming_daily_cap=settings.HUB_CURIOSITY_SELF_NAMING_DAILY_CAP,
@@ -2615,6 +2619,7 @@ app.include_router(saved_pictures_router)
 app.include_router(memory_page_router)
 app.include_router(wiki_router)
 app.include_router(wants_router)
+app.include_router(wonder_router)
 app.include_router(chore_router)
 app.include_router(projects_router)
 app.include_router(arcs_router)

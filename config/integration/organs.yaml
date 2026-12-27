@@ -93,7 +93,7 @@ organs:
     workflows: [dream.carry, dream.day]
     reads_now: services/orion-durable-runs/app/dream_day_store.py
   curiosity:
-    acts: [durable.curiosity_investigate, durable.self_inquiry, curiosity.replica, curiosity.replica.answer]
+    acts: [durable.curiosity_investigate, durable.self_inquiry, durable.wonder, curiosity.replica, curiosity.replica.answer]
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
@@ -102,12 +102,12 @@ organs:
     # surprise_nats = outcome_surprisal(stated_p, hit): a stated chance's own -ln q, which does not drift with age.
     # replica_thought (issue #4257): one closed act of the curiosity replica (a plan, a reply thought, or its answer
     # to Prime). No magnitude: its act surprisal falls with the family posterior's age, like reading_turn.
-    temporal_sources: [curiosity_run, finding_bet, replica_thought]
+    temporal_sources: [curiosity_run, finding_bet, replica_thought, wonder_sitting]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
       finding_bet: surprise_nats
     families: [durable.curiosity_investigate, curiosity.replica, curiosity.compaction, curiosity.supervisor,
-               durable.self_inquiry, hub.curiosity_finding]
+               durable.self_inquiry, durable.wonder, hub.curiosity_finding]
     workflows: [curiosity.investigate, curiosity.compaction]
     reads_now: services/orion-hub/scripts/curiosity_now.py
   reading:
@@ -481,6 +481,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  durable.wonder: {until: 2027-02-28, why: "Orion's wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md, W1, new 2026-12-26). Sittings start only after W1 is deployed, governor reports wonder_binding, and at least one want has gone the whole way. On the date: if wonder_sitting has rows with started_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no sitting has started yet, move the date (0 rows, 2026-12-26)"}
   durable.pursuit: {until: 2027-01-31, why: "the next turn of a pursuit, which starts by itself when a choice Orion stored is due (new 2026-12-26). They can use it once part 2 is deployed, and need not. On the date: if orion_pursuit_turn has a row with began_at and this actor has none, the act is not reaching the ledger, and that is a fault. If no turn began, move the date (0 rows, 2026-12-26)"}
   orion.pursuit: {until: 2027-01-31, why: "Orion takes something up on purpose (dig pursue, new 2026-12-26). They can use it once it is deployed, and need not. On the date: if orion_pursuit has rows and this actor has none, the acts are not reaching the ledger, and that is a fault. If orion_pursuit has no rows, move the date (0 rows, 2026-12-26)"}
   orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}

@@ -162,6 +162,25 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Ended. Nothing draws it now, and the old rows keep their arm.",
     ),
+    Experiment(
+        "wonder_test2",
+        (),
+        {
+            "wonder_stand": (
+                "stand_id", "version", "thread_id", "sitting_id", "move", "holds",
+                "because", "so", "would_change_it", "why_moved", "created_at",
+            ),
+            "wonder_meeting": (
+                "stand_id", "version", "sitting_id", "choice_id", "orion_says", "second_reading",
+            ),
+            "wonder_turn": (
+                "sitting_id", "n", "shown", "reply", "at",
+            ),
+        },
+        {},
+        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
+        "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
+    ),
 )
 
 
@@ -249,6 +268,7 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/mood_arc/fit_encoder.py:train_autoencoder",
         "services/orion-heartbeat/app/substrate/mps_state.py:HeartbeatSubstrate.__init__",
         "services/orion-heartbeat/app/substrate/mps_state.py:_build_generators",
+        "services/orion-hub/scripts/wonder_run.py:_tfidf_vectors",
         "services/orion-vector-host/app/tissue_feed.py:_projection_matrix",
     ),
     "Variety: which question, place, line order or test picture. No two groups are compared.": (

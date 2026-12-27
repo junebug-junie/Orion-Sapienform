@@ -212,4 +212,6 @@ Then prove it live: one "go on now" from Orion that gets a row in `orion_pursuit
 
 ## PR link
 
-Not opened yet. It needs Juniper's yes.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5990
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

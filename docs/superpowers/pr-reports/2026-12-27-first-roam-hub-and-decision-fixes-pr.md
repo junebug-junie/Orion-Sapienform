@@ -23,10 +23,11 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 
 ## What this does not do
 
-- It does not bring back the 12 choices of the first roam. The writer sends a refused row to its dead-letter log; replaying them is a separate step.
+- It does not bring back the 12 choices of the first roam. They are not in the table, and nothing here puts them there. The writer's code keeps the whole refused message in its dead-letter log, with the original time of each choice, so a replay is possible. A replay writes to the live database, so it waits for Juniper's yes. None is planned until then.
 - It does not change how the car drives or when it calls itself stuck. The first roam ended because a phone wire caught the car, so that check was right.
 - It does not test STOP or the remote during a roam. Nobody has done that on the car yet.
-- It does not check the rest of the Hub for the same time format problem.
+- It does not change the Hub's other time readers. A look at each bare `fromisoformat` found that they read times the Hub or the database wrote (`+00:00`), not bus text with a `Z`.
+- It does not run the whole Hub test folder on Python 3.10 in CI. Only the car's tests run there.
 
 ## Summary
 
@@ -34,6 +35,9 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 - Give `orion_sql_writer` SELECT on `body_roam_decision`, beside the INSERT it had.
 - Make the readiness check ask for that right too.
 - Add a test for each fault. Both fail on the old code.
+- A choice whose time cannot be read now says `time_unreadable`, not `ok` (Orion's question 3).
+- Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
+- A CI job that runs the car's Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
 
 ## Outcome moved
 
@@ -53,12 +57,14 @@ One line in the Hub's panel routes, and one database right. New right: **orion_s
 - `services/orion-hub/scripts/embodiment_panel_routes.py`: the time reader
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the right
 - `scripts/check_body_roam_ready.py`: asks for the right
+- `.github/workflows/orion-hub-full-suite.yml`: the car tests on Python 3.10
+- `services/orion-hub/static/js/embodiment-panel.test.js`: STOP while the overview answers 500
 - `services/orion-hub/tests/test_embodiment_panel_routes.py`: the overview and a roam start after a choice, under the 3.10 rule
 - `services/orion-sql-writer/tests/test_body_roam_act_integration.py`: stores a choice with only the rights in the role file
 
 ## Schema / bus / API changes
 
-None.
+`/api/embodiment/overview`: `decision.state` can now also be `time_unreadable`. The page does not read that field.
 
 ## Env/config changes
 
@@ -73,6 +79,9 @@ The panel's overview data on the live Hub image, Python 3.10.12, in a throwaway 
 sql-writer body roam tests on a throwaway Postgres 15: 12 passed
   with the old right: 1 failed (permission denied for table body_roam_decision), 11 passed
 Static repo gates, run locally: 69 of 69 steps passed
+After Orion's first review, in the Hub's own image on Python 3.10.12, no network:
+  the four car test files: 114 passed
+Panel page tests with jsdom: 32 passed, 0 skipped
 ```
 
 ## Evals run
@@ -93,13 +102,15 @@ A subagent reviewed the diff and the code around it by hand. No findings. It ran
 
 After the merge, with Juniper's yes. A pull on athena rebuilds orion-hub (away for about half a minute) and adds the missing database right. It can also rebuild other people's merged work. Not while the car is roaming: the Hub's STOP is away during the restart, and the remote still works.
 
+The pull runs `scripts/apply_service_grants.py`, which grants the missing right from the registry. Before the next roam, the session that deploys runs `scripts/check_body_roam_ready.py`; it names the right if it is still missing.
+
 Then check: the next roam's choices are in `body_roam_decision`, `/api/embodiment/overview` answers 200 during it, and `scripts/check_body_roam_ready.py` says READY.
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: other Hub code calls `fromisoformat` directly, and CI does not run Python 3.10. The same fault can hide elsewhere.
-- Mitigation: none here. Running the Hub tests on 3.10 would find it.
+- Concern: outside the car's code, CI still tests the Hub on 3.12 while the image runs 3.10. The same kind of fault can hide there.
+- Mitigation: the car's tests now run on 3.10. The rest of the folder does not pass there yet: `test_hub_listeners_resubscribe` hangs when it cancels a listener.
 
 ## PR link
 

@@ -240,6 +240,28 @@ def test_the_overview_and_a_new_roam_still_work_after_a_planner_choice_on_python
     assert start.status_code == 200 and start.json()["sent"] is True
 
 
+def test_a_choice_whose_time_cannot_be_read_does_not_say_ok(panel, monkeypatch):
+    panel.cache.ingest_decision(decision())
+    assert panel.cache.snapshot()["decision"]["state"] == "ok"
+    monkeypatch.setattr(mod, "_ts", lambda value: None)
+    got = panel.cache.snapshot()["decision"]
+    assert (got["state"], got["age_s"]) == ("time_unreadable", None) and got["heard_age_s"] < 5
+
+
+def test_stop_still_reaches_the_car_while_the_overview_is_broken(panel, monkeypatch):
+    """Live 2026-12-27 the overview and every roam start answered 500. STOP must not share that path."""
+    def broken(**_):
+        raise ValueError("Invalid isoformat string")
+
+    monkeypatch.setattr(panel.cache, "snapshot", broken)
+    with pytest.raises(ValueError):
+        panel.client.get("/api/embodiment/overview")
+    panel.bus.answer = reply_ok()
+    out = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()
+    assert out["sent"] is True and out["answered"] is True and out["ok"] is True
+    assert [envelope.payload["op"] for _, envelope in panel.bus.sent] == ["stop"]
+
+
 def test_a_roam_status_that_stopped_coming_reads_quiet_not_live(panel):
     panel.cache.ingest_status(status("cruising", roam_id="roam-1"), received_at=datetime.now(timezone.utc) - timedelta(seconds=30))
     out = panel.client.get("/api/embodiment/overview").json()

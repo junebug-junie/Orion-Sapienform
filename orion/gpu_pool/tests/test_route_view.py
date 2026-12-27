@@ -75,6 +75,7 @@ ROUTES_ADDED_AFTER_GOLDEN = {"deep.thinker.v1", "agent-deep",          # hecate,
                              "retro_watch",         # Orion's look at a game screen, 2026-11-18 (pinned below)
                              "understanding_judge",  # the check of Orion's standing picture, 2026-12-23
                              "commission",           # work Prime commissions, 2026-12-25
+                             "wonder",               # Orion wonder sittings, 2026-12-26
                              # operator work (evals), 2026-11-12 (pinned below)
                              "operator", "operator_chat", "operator_agent", "operator_agent_gpu2",
                              "operator_agent_deep", "operator_metacog", "operator_fast"}

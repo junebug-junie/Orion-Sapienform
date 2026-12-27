@@ -820,7 +820,7 @@ class HarnessRunner:
                             tool_failure_streak = 1
                             _last_tool_failure_kind = kind
                         tool_failure_streak_max = max(tool_failure_streak_max, tool_failure_streak)
-                    summary = summarize_harness_step(step, index=step_count)
+                    summary = wonder_pointer if wonder_pointer else summarize_harness_step(step, index=step_count)
                     if not progress_frame:
                         last_recorded_step_order = step_count + 1
                         collector.record_step_started(order=step_count + 1, summary=summary)

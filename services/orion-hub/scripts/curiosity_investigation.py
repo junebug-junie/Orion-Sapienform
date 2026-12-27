@@ -1540,6 +1540,7 @@ class CuriosityInvestigation:
         self.wonder_min_cooldown_sec = float(wonder_min_cooldown_sec)
         self._wonder_last_monotonic: Optional[float] = None
         self._wonder_done_today = 0
+        self._wonder_done_today_date: Optional[str] = None
         # A pick that cannot start (self.now, showing.*) leaves its ask unrecorded, so it would sort
         # first again on every tick and block its family. Step that question aside instead:
         # SELF_QUESTION_START_BACKOFF_SEC after a raised gather, SELF_QUESTION_BLIND_BACKOFF_SEC
@@ -2758,6 +2759,9 @@ class CuriosityInvestigation:
         if self._sense_eval_done_today_date != today:
             self._sense_eval_done_today_date = today
             self._sense_eval_done_today = 0
+        if self._wonder_done_today_date != today:
+            self._wonder_done_today_date = today
+            self._wonder_done_today = 0
 
     def _seconds_since_last_in_process(self, line: str = LINE_INVESTIGATE) -> Optional[float]:
         if line == LINE_SELF_INQUIRY:
@@ -3246,7 +3250,7 @@ class CuriosityInvestigation:
             if took is None or took == "dispatched":
                 return took
 
-        if self.wonder_enabled and not asked_for:
+        if not asked_for:
             took = await self.tick_wonder(now=now)
             if took is None or took == "dispatched":
                 return took
@@ -5040,10 +5044,15 @@ class CuriosityInvestigation:
         level = self._arousal_level(self.arousal_self_inquiry_enabled, now)
         if level in ("strained", "engaged"):
             return False
+        # Also verify Juniper is not actively chatting right now.
+        idle_sec = self._idle_seconds(now) if hasattr(self, "_idle_seconds") else None
+        if idle_sec is not None and idle_sec < min(float(self.min_idle_sec), 300.0):
+            return False
         return True
 
     async def tick_wonder(self, *, now: Optional[datetime] = None) -> Optional[str]:
         """One wonder decision. Returns a block reason, None if it ran, or 'dispatched'."""
+        from scripts.curiosity_ask_juniper import WONDER_ASK_KIND
         from scripts.wonder_run import (
             gather_live_tensions,
             governor_supports_wonder_binding,
@@ -5089,9 +5098,12 @@ class CuriosityInvestigation:
         if last_started is not None and (now - last_started).total_seconds() < self.wonder_min_cooldown_sec:
             return await _mark("cooldown")
 
-        # Section 13 deploy safety: refuse until the running governor reports wonder_binding=true.
-        gov_url = str(getattr(self, "governor_health_url", "") or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:8092"))
-        if self.kickoff_via_cortex and not await governor_supports_wonder_binding(gov_url):
+        # Section 13 deploy safety: ALWAYS refuse until the running governor reports wonder_binding=true.
+        gov_url = str(
+            getattr(self, "governor_health_url", "")
+            or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:7156")
+        )
+        if not await governor_supports_wonder_binding(gov_url):
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
             return "governor_lacks_wonder_binding"
 
@@ -5102,9 +5114,18 @@ class CuriosityInvestigation:
         await store.seed_threads()
         due_close = await store.find_thread_due_for_closing()
         if due_close is None:
-            tensions = await gather_live_tensions(pool, now=now)
-            if not tensions:
-                return await _mark("no_tension")
+            has_answered_card = bool(
+                await pool.fetchval(
+                    "SELECT EXISTS (SELECT 1 FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+                    "AND status = 'answered' AND coalesce(answer, '') <> '')",
+                    WONDER_ASK_KIND,
+                )
+            )
+            quiet_due = await store.find_quiet_due_threads(now)
+            if not has_answered_card and not quiet_due:
+                tensions = await gather_live_tensions(pool, now=now)
+                if not tensions:
+                    return await _mark("no_tension")
 
         run_id = f"wonder-{now.strftime('%Y%m%dT%H%M%S')}"
         correlation_id = run_id
@@ -5130,6 +5151,18 @@ class CuriosityInvestigation:
             if dispatched:
                 await _mark("queued")
                 return "dispatched"
+            # Never fall through to an unleased in-process sitting (Section 7 GPU isolation).
+            await store.save_sitting(
+                {
+                    "sitting_id": run_id,
+                    "kind": "take_a_stand" if due_close is not None else "open_out",
+                    "offered": [],
+                    "finished_at": datetime.now(timezone.utc),
+                    "outcome": "gave_up_waiting",
+                    "outcome_reason": "durable_dispatch_refused",
+                }
+            )
+            return "dispatch_failed"
         request = CuriosityTurnRequestV1(
             run_id=run_id,
             correlation_id=correlation_id,

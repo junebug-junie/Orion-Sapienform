@@ -28,8 +28,27 @@ THREADS_PATH = Path(__file__).resolve().parents[2] / "config" / "curiosity" / "w
 DENVER = ZoneInfo("America/Denver")
 
 
+def _denver_day(value: Any, fallback: Optional[datetime] = None) -> str:
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.astimezone(DENVER).date().isoformat()
+    raw = str(value or "").strip()
+    if len(raw) >= 10 and raw[4:5] == "-" and raw[7:8] == "-":
+        try:
+            dt = datetime.fromisoformat(raw)
+            if dt.tzinfo is not None:
+                return dt.astimezone(DENVER).date().isoformat()
+        except ValueError:
+            pass
+        return raw[:10]
+    if fallback is not None:
+        return fallback.astimezone(DENVER).date().isoformat()
+    return datetime.now(DENVER).date().isoformat()
+
+
 def _ended_card_notices(cards: Sequence[Mapping[str, Any]]) -> tuple[Optional[Mapping[str, Any]], list[str]]:
-    """Split ended wonder_question cards into the newest answered card and notices for passes/expiries.
+    """Split ended wonder_question cards into the primary answered card and notices for passes/expiries
+    plus any additional answered cards (so no answer is silently dropped).
 
     Section 3 rule 4: a pass reads "she passed on this one", an expiry reads "no answer came".
     Neither is ever shown as "no".
@@ -39,8 +58,12 @@ def _ended_card_notices(cards: Sequence[Mapping[str, Any]]) -> tuple[Optional[Ma
     for c in cards:
         status = str(c.get("status") or "").lower()
         q = str(c.get("question") or "").strip()
-        if status == "answered" and str(c.get("answer") or "").strip():
-            answered = c
+        ans = str(c.get("answer") or "").strip()
+        if status == "answered" and ans:
+            if answered is None:
+                answered = c
+            else:
+                notices.append(f'Juniper also answered an earlier question ("{q}"): {ans}')
         elif status == "dismissed":
             notices.append(f'About your earlier question ("{q}"): she passed on this one.')
         elif status == "expired":
@@ -85,8 +108,16 @@ class MemoryWonderStore:
             return
         self.pages.append(dict(row))
 
-    async def recent_pages(self, thread_id: str, limit: int = 3) -> list[dict[str, Any]]:
-        rows = [p for p in self.pages if p["thread_id"] == thread_id and not p.get("withdrawn_at")]
+    async def recent_pages(
+        self, thread_id: str, limit: int = 3, *, exclude_sitting_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        rows = [
+            p
+            for p in self.pages
+            if p["thread_id"] == thread_id
+            and not p.get("withdrawn_at")
+            and (exclude_sitting_id is None or p.get("sitting_id") != exclude_sitting_id)
+        ]
         return list(reversed(rows))[:limit]
 
     async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
@@ -105,11 +136,21 @@ class MemoryWonderStore:
         ]
         return rows
 
-    async def latest_stand(self, thread_id: str) -> Optional[dict[str, Any]]:
-        rows = [s for s in self.stands if s["thread_id"] == thread_id]
+    async def latest_stand(
+        self, thread_id: str, *, exclude_sitting_id: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
+        rows = [
+            s
+            for s in self.stands
+            if s["thread_id"] == thread_id
+            and (exclude_sitting_id is None or s.get("sitting_id") != exclude_sitting_id)
+        ]
         if not rows:
             return None
         return max(rows, key=lambda s: (int(s["version"]), str(s.get("created_at") or "")))
+
+    async def stand_for_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
+        return next((dict(s) for s in self.stands if s.get("sitting_id") == sitting_id), None)
 
     async def save_stand(self, row: Mapping[str, Any]) -> None:
         key = (row["stand_id"], int(row["version"]))
@@ -232,8 +273,9 @@ class MemoryWonderStore:
 
 
 class PostgresWonderStore:
-    def __init__(self, pool: Any):
+    def __init__(self, pool: Any, *, publish_choice: Optional[Callable[[Mapping[str, Any]], Awaitable[None]]] = None):
         self.pool = pool
+        self._publish_choice = publish_choice
 
     async def get_turn(self, sitting_id: str, n: int) -> Optional[dict[str, str]]:
         row = await self.pool.fetchrow(
@@ -300,13 +342,25 @@ class PostgresWonderStore:
             row["words"],
         )
 
-    async def recent_pages(self, thread_id: str, limit: int = 3) -> list[dict[str, Any]]:
-        rows = await self.pool.fetch(
-            "SELECT page_id, thread_id, sitting_id, words, created_at FROM wonder_page "
-            "WHERE thread_id = $1 AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT $2",
-            thread_id,
-            limit,
-        )
+    async def recent_pages(
+        self, thread_id: str, limit: int = 3, *, exclude_sitting_id: Optional[str] = None
+    ) -> list[dict[str, Any]]:
+        if exclude_sitting_id:
+            rows = await self.pool.fetch(
+                "SELECT page_id, thread_id, sitting_id, words, created_at FROM wonder_page "
+                "WHERE thread_id = $1 AND withdrawn_at IS NULL AND sitting_id <> $3 "
+                "ORDER BY created_at DESC LIMIT $2",
+                thread_id,
+                limit,
+                exclude_sitting_id,
+            )
+        else:
+            rows = await self.pool.fetch(
+                "SELECT page_id, thread_id, sitting_id, words, created_at FROM wonder_page "
+                "WHERE thread_id = $1 AND withdrawn_at IS NULL ORDER BY created_at DESC LIMIT $2",
+                thread_id,
+                limit,
+            )
         return [dict(r) for r in rows]
 
     async def pages_since_last_closing(self, thread_id: str) -> list[dict[str, Any]]:
@@ -332,11 +386,25 @@ class PostgresWonderStore:
             )
         return [dict(r) for r in rows]
 
-    async def latest_stand(self, thread_id: str) -> Optional[dict[str, Any]]:
-        row = await self.pool.fetchrow(
-            "SELECT * FROM wonder_stand WHERE thread_id = $1 ORDER BY version DESC, created_at DESC LIMIT 1",
-            thread_id,
-        )
+    async def latest_stand(
+        self, thread_id: str, *, exclude_sitting_id: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
+        if exclude_sitting_id:
+            row = await self.pool.fetchrow(
+                "SELECT * FROM wonder_stand WHERE thread_id = $1 AND sitting_id <> $2 "
+                "ORDER BY version DESC, created_at DESC LIMIT 1",
+                thread_id,
+                exclude_sitting_id,
+            )
+        else:
+            row = await self.pool.fetchrow(
+                "SELECT * FROM wonder_stand WHERE thread_id = $1 ORDER BY version DESC, created_at DESC LIMIT 1",
+                thread_id,
+            )
+        return dict(row) if row else None
+
+    async def stand_for_sitting(self, sitting_id: str) -> Optional[dict[str, Any]]:
+        row = await self.pool.fetchrow("SELECT * FROM wonder_stand WHERE sitting_id = $1 LIMIT 1", sitting_id)
         return dict(row) if row else None
 
     async def save_stand(self, row: Mapping[str, Any]) -> None:
@@ -373,13 +441,20 @@ class PostgresWonderStore:
 
     async def pending_second_readings(self, thread_id: str) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
-            """SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, m.orion_says, s.holds, s.so
+            """SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, m.orion_says, s.holds, s.so,
+                      c.chosen, c.alternatives, c.declined_all
                FROM wonder_meeting m
                JOIN wonder_stand s ON s.stand_id = m.stand_id AND s.version = m.version
+               LEFT JOIN personality_choice c ON c.choice_id::text = m.choice_id
                WHERE s.thread_id = $1 AND m.second_reading IS NULL""",
             thread_id,
         )
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["words"] = wt.format_readable_choice(d) or ""
+            out.append(d)
+        return out
 
     async def disputed_meetings_unshown(self, thread_id: str) -> list[dict[str, Any]]:
         stand = await self.latest_stand(thread_id)
@@ -461,23 +536,26 @@ class PostgresWonderStore:
         picked_thread_id: Optional[str],
         occurred_at: datetime,
     ) -> None:
-        options = [{"key": str(o["thread_id"]), "text": str(o["words"])[:200]} for o in offered]
-        chosen = next((o for o in options if o["key"] == picked_thread_id), None)
-        alternatives = [o for o in options if o["key"] != picked_thread_id]
-        try:
-            await self.pool.execute(
-                """INSERT INTO personality_choice
-                     (choice_id, lane, occurred_at, chosen, alternatives, declined_all, picks_in_decision, written_by)
-                   VALUES ($1, 'wonder', $2, $3::jsonb, $4::jsonb, $5, 1, 'orion-hub')
-                   ON CONFLICT (choice_id) DO NOTHING""",
-                f"wonder:{sitting_id}",
-                occurred_at,
-                json.dumps(chosen) if chosen is not None else None,
-                json.dumps(alternatives),
-                chosen is None,
-            )
-        except Exception:  # noqa: BLE001 -- choice write is best-effort if table columns differ in minimal DB
-            pass
+        if self._publish_choice is None or len(offered) < 1:
+            return
+        from orion.schemas.personality import ChoiceOptionV1, PersonalityChoiceV1
+
+        options = [ChoiceOptionV1(key=str(o["thread_id"]), text=str(o["words"])[:200]) for o in offered]
+        chosen = next((o for o in options if o.key == picked_thread_id), None)
+        alternatives = [o for o in options if o.key != picked_thread_id]
+        if not alternatives:
+            return  # PersonalityChoiceV1 requires at least one alternative
+        event = PersonalityChoiceV1(
+            choice_id=f"wonder:{sitting_id}",
+            lane="wonder",
+            occurred_at=occurred_at,
+            chosen=chosen,
+            alternatives=alternatives,
+            declined_all=chosen is None,
+            picks_in_decision=1,
+            correlation_id=sitting_id,
+        )
+        await self._publish_choice(event.model_dump(mode="json"))
 
     async def read_voice_text(self, table: str, row_id: str, column: str) -> Optional[str]:
         if table != "chat_history_log" or column not in ("prompt", "response"):
@@ -552,6 +630,60 @@ class PostgresWonderStore:
             state,
             at,
         )
+
+    async def find_quiet_due_threads(self, now: datetime) -> dict[str, str]:
+        """Open threads with a position trying >= 60 days without becoming mine and not yet offered quiet."""
+        stands = await self.pool.fetch(
+            "SELECT stand_id, version, thread_id, move, holds, so, created_at FROM wonder_stand "
+            "ORDER BY thread_id, stand_id, version ASC"
+        )
+        meetings = await self.pool.fetch(
+            "SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, m.orion_says, m.second_reading, "
+            "c.occurred_at FROM wonder_meeting m LEFT JOIN personality_choice c ON c.choice_id::text = m.choice_id"
+        )
+        offered_rows = await self.pool.fetch(
+            "SELECT offered, queued_at FROM wonder_sitting WHERE jsonb_typeof(offered) = 'array'"
+        )
+        already_offered: set[tuple[str, str]] = set()
+        for r in offered_rows:
+            raw_off = r["offered"]
+            if isinstance(raw_off, str):
+                try:
+                    raw_off = json.loads(raw_off)
+                except ValueError:
+                    raw_off = []
+            for item in raw_off or []:
+                if isinstance(item, dict) and item.get("tension_kind") == "quiet_due":
+                    already_offered.add((str(item.get("thread_id") or ""), str(item.get("day") or "")))
+        by_stand: dict[str, list[dict[str, Any]]] = {}
+        for s in stands:
+            by_stand.setdefault(str(s["stand_id"]), []).append(dict(s))
+        by_stand_m: dict[str, list[dict[str, Any]]] = {}
+        for m in meetings:
+            d = dict(m)
+            d["day"] = _denver_day(d.get("occurred_at"))
+            by_stand_m.setdefault(str(d["stand_id"]), []).append(d)
+        due: dict[str, str] = {}
+        for sid, vers in by_stand.items():
+            latest = vers[-1]
+            if latest.get("move") == "let_go":
+                continue
+            anchor = next((v for v in reversed(vers) if v.get("move") in ("first", "change")), vers[0])
+            started = anchor.get("created_at")
+            if not isinstance(started, datetime):
+                continue
+            if started.tzinfo is None:
+                started = started.replace(tzinfo=timezone.utc)
+            if (now - started) < timedelta(days=w.QUIET_TRYING_DAYS):
+                continue
+            stage = w.stand_stage_from_history(vers, by_stand_m.get(sid, []), now=now, offered_quiet=False)
+            if stage != "trying":
+                continue
+            since_day = _denver_day(started)
+            tid = str(latest["thread_id"])
+            if (tid, since_day) not in already_offered:
+                due[tid] = since_day
+        return due
 
     async def find_thread_due_for_closing(self) -> Optional[dict[str, Any]]:
         """Return the oldest open thread with READY on its newest page or >= 4 pages since last closing."""
@@ -637,6 +769,7 @@ class WonderSittings:
         closed_answer: Optional[Mapping[str, str]] = None,
         surprise: Optional[Mapping[str, str]] = None,
         served_model: Optional[str] = None,
+        get_served_model: Optional[Callable[[], Optional[str]]] = None,
     ) -> str:
         """Run one opening sitting (`open_out`)."""
         if not offered:
@@ -690,8 +823,15 @@ class WonderSittings:
         )
 
         # If Orion took up a 60-day trying offer, switch straight into a closing sitting on that thread (Section 4).
+        # Start at turn 2 so we never collide with Turn 1's saved PICK reply.
         if thread.get("tension_kind") == "quiet_due":
-            return await self.sit_close(sitting_id, thread=thread, served_model=served_model)
+            return await self.sit_close(
+                sitting_id,
+                thread=thread,
+                served_model=served_model,
+                get_served_model=get_served_model,
+                start_turn_n=2,
+            )
 
         # Pick and persist ONE challenge per sitting (Rule 8: same challenge after any retry).
         existing = await self.store.get_sitting(sitting_id) or {}
@@ -729,13 +869,13 @@ class WonderSittings:
             }
         )
 
-        prev_pages = await self.store.recent_pages(tid, limit=3)
+        prev_pages = await self.store.recent_pages(tid, limit=3, exclude_sitting_id=sitting_id)
         if prev_pages:
             last_page = str(prev_pages[0]["words"])
-            last_day = str(prev_pages[0].get("created_at") or now.date().isoformat())[:10]
+            last_day = _denver_day(prev_pages[0].get("created_at"), fallback=now)
         else:
             last_page = "(This is your first sitting with this thread.)"
-            last_day = now.astimezone(DENVER).date().isoformat()
+            last_day = _denver_day(now)
 
         voice_quote = await self._resolve_voice(challenge)
         prompt2 = w.turn2_prompt(
@@ -767,6 +907,7 @@ class WonderSittings:
         if new_q:
             await self.store.create_orion_thread(new_q, from_sitting=sitting_id, now=self.clock())
 
+        final_model = (get_served_model() if get_served_model else None) or served_model
         await self.store.save_sitting(
             {
                 "sitting_id": sitting_id,
@@ -780,6 +921,7 @@ class WonderSittings:
                 "ready": ready,
                 "challenge_id": challenge_id,
                 "surprise_ref": surprise_ref,
+                "served_model": final_model,
             }
         )
         return "page"
@@ -790,6 +932,8 @@ class WonderSittings:
         *,
         thread: Mapping[str, Any],
         served_model: Optional[str] = None,
+        get_served_model: Optional[Callable[[], Optional[str]]] = None,
+        start_turn_n: int = 1,
     ) -> str:
         """Run one closing sitting (`take_a_stand`), including meeting a prior position and second reading."""
         now = self.clock()
@@ -810,12 +954,15 @@ class WonderSittings:
         # Retry any earlier failed second readings for this thread first (Section 4).
         if self.second_reading is not None:
             for pending in await self.store.pending_second_readings(tid):
+                choice_prose = str(pending.get("words") or "").strip()
+                if not choice_prose:
+                    continue
                 try:
                     verdict = wa.parse_second_reading(
                         await self.second_reading(
                             str(pending.get("holds") or ""),
                             str(pending.get("so") or ""),
-                            str(pending.get("words") or pending.get("choice_id") or ""),
+                            choice_prose,
                         )
                     )
                 except Exception:  # noqa: BLE001
@@ -823,8 +970,24 @@ class WonderSittings:
                 if verdict is not None:
                     await self.store.save_meeting({**pending, "second_reading": verdict})
 
-        prior = await self.store.latest_stand(tid)
-        turn_n = 1
+        # Retry safety: if this sitting already saved its stand (e.g., living_it failed), skip straight to finish.
+        already_saved = await self.store.stand_for_sitting(sitting_id)
+        if already_saved is not None:
+            final_model = (get_served_model() if get_served_model else None) or served_model
+            await self.store.save_sitting(
+                {
+                    "sitting_id": sitting_id,
+                    "kind": "take_a_stand",
+                    "thread_id": tid,
+                    "finished_at": self.clock(),
+                    "outcome": "stand",
+                    "served_model": final_model,
+                }
+            )
+            return "stand"
+
+        prior = await self.store.latest_stand(tid, exclude_sitting_id=sitting_id)
+        turn_n = int(start_turn_n)
 
         # Meeting a prior position happens only in a closing sitting (Section 2 & 4).
         if prior and prior.get("move") != "let_go":
@@ -832,7 +995,7 @@ class WonderSittings:
             choices = await self.store.choices_since(since, limit=6)
             disputed = await self.store.disputed_meetings_unshown(tid)
             if choices or disputed:
-                p_day = str(prior.get("created_at") or now.date().isoformat())[:10]
+                p_day = _denver_day(prior.get("created_at"), fallback=now)
                 m_prompt = w.meet_prompt(
                     holds=str(prior["holds"]),
                     so=str(prior.get("so") or ""),
@@ -863,7 +1026,7 @@ class WonderSittings:
                                 "choice_id": ch["choice_id"],
                                 "orion_says": ans,
                                 "second_reading": sr,
-                                "day": str(ch.get("occurred_at") or now.date().isoformat())[:10],
+                                "day": _denver_day(ch.get("occurred_at"), fallback=now),
                             }
                         )
 
@@ -958,6 +1121,7 @@ class WonderSittings:
                 allow_living_it=True,
             )
 
+        final_model = (get_served_model() if get_served_model else None) or served_model
         await self.store.save_sitting(
             {
                 "sitting_id": sitting_id,
@@ -965,6 +1129,7 @@ class WonderSittings:
                 "thread_id": tid,
                 "finished_at": self.clock(),
                 "outcome": "stand",
+                "served_model": final_model,
             }
         )
         return "stand"

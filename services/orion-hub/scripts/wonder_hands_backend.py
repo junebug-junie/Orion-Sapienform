@@ -7,6 +7,7 @@ every hand call onto `wonder_sitting.hands` while enforcing the sitting caps (6 
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hmac
 import json
@@ -120,28 +121,21 @@ def _extract_feel_words(arousal_row: Optional[Mapping[str, Any]], feeling_row: O
     return scrub(". ".join(parts) + ".", strip_feeling_names=True), day
 
 
-async def _append_hand_log(pool: Any, sitting_id: str, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
-    raw = await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
-    if isinstance(raw, str):
-        try:
-            current = json.loads(raw)
-        except ValueError:
-            current = []
-    elif isinstance(raw, list):
-        current = list(raw)
-    else:
-        current = []
-    current.append(dict(entry))
-    await pool.execute(
-        "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
-        sitting_id,
-        json.dumps(current),
-    )
-    return current
+def _read_camera_frame_bytes(
+    where: str, *, base_dir: Optional[Path] = None, now: Optional[datetime] = None
+) -> tuple[Optional[bytes], Optional[str], str, Optional[float]]:
+    frame_path, stream, age = _newest_camera_frame(where, base_dir=base_dir, now=now)
+    if frame_path is None:
+        return None, None, stream, None
+    return frame_path.read_bytes(), frame_path.name, stream, age
 
 
-async def _current_hand_log(pool: Any, sitting_id: str) -> list[dict[str, Any]]:
-    raw = await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
+def _tokenize_pattern(raw: str) -> str:
+    tokens = [t for t in (raw or "").split() if len(t) >= 3][:4]
+    return ("%" + "%".join(tokens) + "%") if tokens else "%"
+
+
+def _parse_hand_log(raw: Any) -> list[dict[str, Any]]:
     if isinstance(raw, str):
         try:
             parsed = json.loads(raw)
@@ -149,6 +143,43 @@ async def _current_hand_log(pool: Any, sitting_id: str) -> list[dict[str, Any]]:
         except ValueError:
             return []
     return list(raw) if isinstance(raw, list) else []
+
+
+async def _reserve_hand_slot(
+    pool: Any, sitting_id: str, hand: str, entry: Mapping[str, Any]
+) -> tuple[bool, Optional[str]]:
+    """Atomically check caps (6 hands / 1 ask_juniper) and append entry under row lock when supported."""
+    acquire = getattr(pool, "acquire", None)
+    if callable(acquire):
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                raw = await conn.fetchval(
+                    "SELECT hands FROM wonder_sitting WHERE sitting_id = $1 FOR UPDATE", sitting_id
+                )
+                current = _parse_hand_log(raw)
+                if len(current) >= HANDS_PER_SITTING:
+                    return False, "You have reached six times this sitting. That is enough for now."
+                if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
+                    return False, "You already asked Juniper once this sitting."
+                current.append(dict(entry))
+                await conn.execute(
+                    "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
+                    sitting_id,
+                    json.dumps(current),
+                )
+                return True, None
+    current = _parse_hand_log(await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", sitting_id))
+    if len(current) >= HANDS_PER_SITTING:
+        return False, "You have reached six times this sitting. That is enough for now."
+    if hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in current):
+        return False, "You already asked Juniper once this sitting."
+    current.append(dict(entry))
+    await pool.execute(
+        "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
+        sitting_id,
+        json.dumps(current),
+    )
+    return True, None
 
 
 async def execute_wonder_hand(
@@ -163,7 +194,6 @@ async def execute_wonder_hand(
     """Execute one wonder hand request with cap enforcement, scrubbing, and sitting hand-log recording."""
     now = now or datetime.now(timezone.utc)
     today = now.astimezone(DENVER).date().isoformat()
-    log = await _current_hand_log(pool, req.sitting_id)
 
     # Optional closing-sitting actions (Section 4 "Living it") do not consume the 6-hand contemplation cap.
     if req.hand == "make_want":
@@ -171,21 +201,12 @@ async def execute_wonder_hand(
     if req.hand == "hand_concern":
         return await _handle_hand_concern(req, pool=pool, bus=bus, source_ref=source_ref, now=now)
 
-    if len(log) >= HANDS_PER_SITTING:
-        return WonderHandResponseV1(
-            words="You have reached six times this sitting. That is enough for now.",
-            day=today,
-            source="",
-            refused=True,
-        )
-
-    if req.hand == "ask_juniper" and any(e.get("hand") == "ask_juniper" for e in log):
-        return WonderHandResponseV1(
-            words="You already asked Juniper once this sitting.",
-            day=today,
-            source="",
-            refused=True,
-        )
+    # Atomically reserve the hand slot under row lock BEFORE executing any side-effecting hand.
+    ok, cap_msg = await _reserve_hand_slot(
+        pool, req.sitting_id, req.hand, {"hand": req.hand, "day": today, "source": "pending"}
+    )
+    if not ok:
+        return WonderHandResponseV1(words=cap_msg or "Hand cap reached.", day=today, source="", refused=True)
 
     words = "Nothing came back."
     day = today
@@ -219,8 +240,8 @@ async def execute_wonder_hand(
 
     elif req.hand == "reread":
         what = str(req.args.get("what") or "").strip()
-        like = f"%{what[:60]}%" if what else "%"
-        # Search day letters, dreams, wonder_page (never wonder_stand/wonder_meeting/wonder_turn!), journal entries.
+        like = _tokenize_pattern(what)
+        # Search wonder_page (never wonder_stand/wonder_meeting/wonder_turn!), day letters, dreams, journal entries.
         row = await pool.fetchrow(
             "SELECT 'wonder_page:' || page_id AS src, created_at AS at, words AS body FROM wonder_page "
             "WHERE withdrawn_at IS NULL AND words ILIKE $1 ORDER BY created_at DESC LIMIT 1",
@@ -235,8 +256,17 @@ async def execute_wonder_hand(
         if row is None:
             try:
                 row = await pool.fetchrow(
-                    "SELECT 'dream_day:' || dream_date::text AS src, created_at AS at, summary AS body "
-                    "FROM dream_day WHERE summary ILIKE $1 ORDER BY created_at DESC LIMIT 1",
+                    "SELECT 'dream_day:' || day::text AS src, created_at AS at, coalesce(nullif(note, ''), day_text) AS body "
+                    "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) ILIKE $1 ORDER BY day DESC LIMIT 1",
+                    like,
+                )
+            except Exception:  # noqa: BLE001
+                row = None
+        if row is None:
+            try:
+                row = await pool.fetchrow(
+                    "SELECT 'journal:' || entry_id::text AS src, created_at AS at, body AS body "
+                    "FROM journal_entries WHERE body ILIKE $1 ORDER BY created_at DESC LIMIT 1",
                     like,
                 )
             except Exception:  # noqa: BLE001
@@ -248,17 +278,18 @@ async def execute_wonder_hand(
 
     elif req.hand == "see":
         where = str(req.args.get("where") or "office").strip()
-        frame_path, stream, age = _newest_camera_frame(where, base_dir=frames_path, now=now)
-        if frame_path is None:
+        raw_bytes, frame_name, stream, age = await asyncio.to_thread(
+            _read_camera_frame_bytes, where, base_dir=frames_path, now=now
+        )
+        if raw_bytes is None or frame_name is None:
             words = f"No live frame is available from the {where or stream} camera right now."
             source = f"camera:{stream}:none"
         else:
-            raw_bytes = frame_path.read_bytes()
             image_b64 = base64.b64encode(raw_bytes).decode("ascii")
             mime_type = "image/jpeg"
             freshness = "live now" if (age is not None and age <= LIVE_MAX_AGE_SEC) else "an older saved frame, not live"
             words = scrub(f"From the {where or stream} camera ({freshness}).")
-            source = f"camera:{stream}:{frame_path.name}"
+            source = f"camera:{stream}:{frame_name}"
 
     elif req.hand == "feel":
         arousal = await pool.fetchrow(
@@ -296,7 +327,8 @@ async def execute_wonder_hand(
                 break
         if lines:
             words = scrub(" ".join(lines))
-            day = _day(rows[0].get("occurred_at") or now)
+            # Each choice line already carries its own Denver date, so avoid duplicating a prefix day.
+            day = ""
             source = "choices:" + ",".join(picked_ids[:5])
         else:
             words = "No readable choice came back."
@@ -326,7 +358,23 @@ async def execute_wonder_hand(
                 words = scrub(f"Juniper was not asked ({why}).")
                 source = f"orion_ask_refused:{ask_id or 'none'}"
 
-    await _append_hand_log(pool, req.sitting_id, {"hand": req.hand, "day": day, "source": source})
+    # Stamp the real source onto the reserved hand-log entry.
+    try:
+        current = _parse_hand_log(
+            await pool.fetchval("SELECT hands FROM wonder_sitting WHERE sitting_id = $1", req.sitting_id)
+        )
+        for item in reversed(current):
+            if item.get("hand") == req.hand and item.get("source") == "pending":
+                item["day"] = day or today
+                item["source"] = source
+                break
+        await pool.execute(
+            "UPDATE wonder_sitting SET hands = $2::jsonb WHERE sitting_id = $1",
+            req.sitting_id,
+            json.dumps(current),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     return WonderHandResponseV1(
         words=words,
         day=day,
@@ -345,6 +393,14 @@ async def _handle_make_want(
     source_ref: Any,
     now: datetime,
 ) -> WonderHandResponseV1:
+    already = await pool.fetchval("SELECT made_want_id FROM wonder_sitting WHERE sitting_id = $1", req.sitting_id)
+    if already:
+        return WonderHandResponseV1(
+            words="You already made a want from this sitting.",
+            day=_day(now),
+            source=f"want:{already}",
+            refused=True,
+        )
     words = " ".join(str(req.args.get("words") or "").split())[:280]
     because = " ".join(str(req.args.get("because") or "").split())[:500]
     if not words or not because:
@@ -392,44 +448,71 @@ async def _handle_hand_concern(
     source_ref: Any,
     now: datetime,
 ) -> WonderHandResponseV1:
+    already = await pool.fetchval("SELECT made_concern_id FROM wonder_sitting WHERE sitting_id = $1", req.sitting_id)
+    if already:
+        return WonderHandResponseV1(
+            words="You already handed a concern to Prime from this sitting.",
+            day=_day(now),
+            source=f"concern:{already}",
+            refused=True,
+        )
     words = " ".join(str(req.args.get("words") or "").split())[:280]
     if not words:
         return WonderHandResponseV1(words="No concern was written.", day=_day(now), refused=True)
-    import hashlib
+    from uuid import uuid4
+    from orion.prime.handback import CURIOSITY_SESSION_ID, HANDBACK_CHANNEL, turn_concern_id
+    from orion.schemas.cockpit_sighting import CockpitHopV1
 
-    concern_id = "wonder-" + hashlib.sha256(f"{req.sitting_id}|{words}".encode("utf-8")).hexdigest()[:12]
-    # Hand back through the existing Prime handback channel (orion:cockpit:hop) with a structured promise_made,
-    # never copying the sitting's turns or positions (only the one line Orion chose to hand Prime).
+    corr = req.turn_id or str(uuid4())
+    concern_id = turn_concern_id(corr)
+    # Hand back through the existing Prime handback channel (orion:cockpit:hop) with schema-valid CockpitHopV1
+    # payloads carrying promises_made=[{"quote": words, "offer": False}] so handback.py opens the exact concern id.
     if bus is not None and source_ref is not None:
-        from uuid import uuid4
         from orion.core.bus.bus_schemas import BaseEnvelope
-        from orion.prime.handback import CURIOSITY_SESSION_ID, HANDBACK_CHANNEL
 
-        corr = req.turn_id or str(uuid4())
-        for stage, raw in (
-            (
-                "ingress",
-                {"session_id": CURIOSITY_SESSION_ID, "user_message": f"Concern from wonder: {words}", "source": "curiosity_wonder"},
+        hops = (
+            CockpitHopV1(
+                correlation_id=corr,
+                seq=0,
+                ts=now,
+                stage="ingress",
+                visor_line="wonder concern handed to Prime",
+                status="ok",
+                summary={"source": "curiosity_wonder"},
+                raw={
+                    "session_id": CURIOSITY_SESSION_ID,
+                    "user_message": f"Concern from wonder: {words}",
+                    "source": "curiosity_wonder",
+                },
+                producer="orion-hub",
             ),
-            (
-                "finalize",
-                {
+            CockpitHopV1(
+                correlation_id=corr,
+                seq=1,
+                ts=now,
+                stage="finalize",
+                visor_line="wonder concern finalized",
+                status="ok",
+                summary={"source": "curiosity_wonder"},
+                raw={
                     "final_text": words,
                     "compliance_verdict": "completed",
                     "reflection": {
-                        "promises_made": [{"text": words, "offer": False, "settles_in": "later"}],
+                        "promises_made": [{"quote": words, "offer": False, "settles_in": "later"}],
                         "promises_kept": [],
                     },
                 },
+                producer="orion-hub",
             ),
-        ):
+        )
+        for hop in hops:
             await bus.publish(
                 HANDBACK_CHANNEL,
                 BaseEnvelope(
                     kind="cockpit.hop.v1",
                     source=source_ref,
                     correlation_id=uuid4(),
-                    payload={"correlation_id": corr, "stage": stage, "raw": raw},
+                    payload=hop.model_dump(mode="json"),
                 ),
             )
     await pool.execute(

@@ -213,7 +213,7 @@ if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
 # ORION_REVERIE_METACOG_BACKGROUND_ENABLED is flipped on, so the unmitigated failure/timeout rate
 # under real load can be observed first.
 # `prime` left this set 2026-11-03 (pool priority system, now in SYSTEM_LLM_ROUTES).
-BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission"})
+BACKGROUND_LLM_ROUTES: FrozenSet[str] = frozenset({"quick_background", "metacog_background", "commission", "wonder"})
 
 if not BACKGROUND_LLM_ROUTES <= ACCEPTED_LLM_ROUTES:
     raise RuntimeError(
@@ -304,7 +304,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1", "wonder"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw

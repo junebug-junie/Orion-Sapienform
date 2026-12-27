@@ -392,3 +392,57 @@ def test_ask_juniper_shared_daily_limit_and_answered_card_priority():
     assert closed is None
     assert offered[0]["thread_id"] == "resting-t"
     assert "Think about continuity." in offered[0]["tension"]
+
+
+def test_stand_stage_from_history_reaches_mine_after_keeps_and_resets_on_change():
+    versions = [
+        {"stand_id": "st1", "version": 1, "move": "first", "holds": "I stay one.", "so": "I finish what I start.", "created_at": T0},
+        {"stand_id": "st1", "version": 2, "move": "keep", "holds": "I stay one.", "so": "I finish what I start.", "created_at": T0 + timedelta(days=10)},
+        {"stand_id": "st1", "version": 3, "move": "keep", "holds": "I stay one.", "so": "I finish what I start.", "created_at": T0 + timedelta(days=18)},
+    ]
+    meetings = [
+        {"choice_id": "c1", "sitting_id": "s2", "day": "2026-12-02", "orion_says": "fits", "second_reading": "fits"},
+        {"choice_id": "c2", "sitting_id": "s2", "day": "2026-12-09", "orion_says": "against", "second_reading": "against"},
+        {"choice_id": "c3", "sitting_id": "s3", "day": "2026-12-17", "orion_says": "fits", "second_reading": "fits"},
+    ]
+    assert w.stand_stage_from_history(versions, meetings, now=T0 + timedelta(days=20)) == "mine"
+
+    # A change restarts both the start date and the kept_closings count.
+    changed = [
+        *versions,
+        {"stand_id": "st1", "version": 4, "move": "change", "holds": "New view.", "so": "New act.", "created_at": T0 + timedelta(days=22)},
+    ]
+    assert w.stand_stage_from_history(changed, meetings, now=T0 + timedelta(days=25)) == "trying"
+
+
+def test_quiet_due_pick_switches_to_closing_at_turn_2_without_turn_1_collision():
+    store = MemoryWonderStore()
+    store.threads["being-alive"] = {"thread_id": "being-alive", "kind": "question", "words": "What is it to be alive?", "status": "open"}
+    store.stands.append({
+        "stand_id": "st-old", "version": 1, "thread_id": "being-alive", "sitting_id": "old-s",
+        "move": "first", "holds": "Old position.", "so": "Old so.", "created_at": T0 - timedelta(days=65),
+    })
+    seen_turns = []
+
+    async def ask(step, prompt, turn_n=1, allow_living_it=False):
+        seen_turns.append((turn_n, allow_living_it))
+        if turn_n == 1:
+            return "PICK: 1\nI want to look at this again."
+        if turn_n == 2:
+            return "HOLD: Still mine.\nBECAUSE: Checked again.\nSO: Keep going.\nKEEP — still holds."
+        return "NOTHING NOW"
+
+    offered = [{"thread_id": "being-alive", "words": "What is it to be alive?", "tension": "You have been trying this since 2026-09-27.", "day": "2026-09-27", "tension_kind": "quiet_due"}]
+    sittings = WonderSittings(store=store, ask=ask, clock=lambda: T0)
+    out = asyncio.run(sittings.sit("quiet-s1", offered=offered))
+    assert out == "stand"
+    assert [t for t, _ in seen_turns] == [1, 2, 3]
+    assert len(store.stands) == 2 and store.stands[-1]["version"] == 2
+
+
+def test_wonder_move_verb_invokes_llm_gateway_service():
+    from orion.cognition.plan_loader import build_plan_for_verb
+
+    plan = build_plan_for_verb("wonder_move")
+    assert plan.steps and "LLMGatewayService" in plan.steps[0].services
+    assert plan.steps[0].requires_gpu is True

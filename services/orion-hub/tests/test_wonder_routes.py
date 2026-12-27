@@ -95,3 +95,93 @@ def test_internal_hand_requires_valid_token_and_withdraw_close_require_turn_id()
     assert c.post("/api/wonder/pages/p1/withdraw", json={}).status_code == 400
     assert c.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "t-1"}).status_code == 200
     assert c.post("/api/wonder/threads/being-alive/close", json={"turn_id": "t-1"}).status_code == 200
+
+
+def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch):
+    import asyncio
+    from orion.core.bus.bus_schemas import ServiceRef
+    from orion.prime.handback import signal_from_hop, turn_concern_id
+    from orion.schemas.harness_finalize import HarnessRunV1
+    from orion.schemas.wonder import WonderHandRequestV1
+    from scripts import wonder_run
+    from scripts.wonder_hands_backend import execute_wonder_hand
+
+    captured = {}
+
+    class _FakeGov:
+        def __init__(self, bus):
+            captured["bus"] = bus
+
+        async def run(self, req, *, timeout_sec=None):
+            captured["req"] = req
+            captured["timeout_sec"] = timeout_sec
+            return HarnessRunV1(
+                correlation_id=req.correlation_id,
+                final_text="PICK: 1\nThinking.",
+                finalize_ran=False,
+                step_count=1,
+                compliance_verdict="completed",
+                grounding_status="grounded",
+                fcc_served_model="qwen-wonder",
+            )
+
+    monkeypatch.setattr(wonder_run, "HarnessGovernorClient", _FakeGov)
+    text, model = asyncio.run(
+        wonder_run.run_wonder_grounded_turn(
+            object(),
+            sitting_id="s1",
+            turn_n=1,
+            prompt="Prompt 1",
+            token="tok",
+            hub_url="http://hub:8080",
+            holding="finishing a town",
+            kind="open_out",
+            allow_living_it=False,
+            gpu_lease=None,
+            timeout_sec=120.0,
+            now=T0,
+        )
+    )
+    assert text == "PICK: 1\nThinking." and model == "qwen-wonder"
+    assert captured["timeout_sec"] == 120.0
+    assert captured["req"].wonder_binding["sitting_id"] == "s1"
+
+    # hand_concern emits valid CockpitHopV1 payloads that handback.signal_from_hop actually reads!
+    published = []
+
+    class _FakeBus:
+        async def publish(self, channel, env):
+            published.append((channel, env.payload))
+
+    class _ConcernPool(_FakePool):
+        def __init__(self):
+            self.made = None
+
+        async def fetchval(self, sql, *args):
+            if "made_concern_id" in sql:
+                return self.made
+            return await super().fetchval(sql, *args)
+
+        async def execute(self, sql, *args):
+            if "SET made_concern_id" in sql:
+                self.made = args[1]
+            return "OK"
+
+    pool = _ConcernPool()
+    req = WonderHandRequestV1(sitting_id="s1", turn_id="turn-42", token="tok", hand="hand_concern", args={"words": "Finish the town before painting."})
+    res = asyncio.run(
+        execute_wonder_hand(
+            req,
+            pool=pool,
+            bus=_FakeBus(),
+            source_ref=ServiceRef(name="orion-hub", version="1", node="athena"),
+            now=T0,
+        )
+    )
+    assert not res.refused
+    assert pool.made == turn_concern_id("turn-42")
+    assert len(published) == 2
+    assert all(signal_from_hop(p) is not None for _, p in published)
+    # Second hand_concern in the same sitting is refused (once only).
+    res2 = asyncio.run(execute_wonder_hand(req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0))
+    assert res2.refused is True

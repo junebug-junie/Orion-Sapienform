@@ -146,15 +146,18 @@ def meet_prompt(
     lines = [
         f"On {day} you said you hold this: {holds}",
         f"You said it would show as: {so or 'nothing named'}",
-        "",
-        "Since then, these were real choices of yours:",
     ]
-    for i, c in enumerate(choices, 1):
-        lines.append(f"{i}. {c}")
-    lines += [
-        "",
-        "For each number write one of: fits, against, nothing to do with it. Then a line on why, if there is a why.",
-    ]
+    if choices:
+        lines += [
+            "",
+            "Since then, these were real choices of yours:",
+        ]
+        for i, c in enumerate(choices, 1):
+            lines.append(f"{i}. {c}")
+        lines += [
+            "",
+            "For each number write one of: fits, against, nothing to do with it. Then a line on why, if there is a why.",
+        ]
     if disputed:
         lines.append("")
         for item in disputed:
@@ -245,19 +248,36 @@ def read_page(reply: str) -> tuple[str, bool, Optional[str]]:
     return page, ready, new_q
 
 
+_FIELD_BOUNDARY = r"(?:HOLD|BECAUSE|SO|WOULD CHANGE IT)\s*:|(?:KEEP|CHANGE|LET GO)(?:\s*[:\-—]|\s*$)|NOT YET\b"
+
+
 def _field(reply: str, name: str) -> Optional[str]:
     m = re.search(rf"(?im)^{name}:[ \t]*(.*)$", reply or "")
     if not m:
         return None
-    return m.group(1).strip() or None
+    parts = [m.group(1).strip()] if m.group(1).strip() else []
+    for ln in (reply or "")[m.end():].splitlines():
+        s = ln.strip()
+        if not s:
+            if parts:
+                break
+            continue
+        if re.match(rf"^(?:{_FIELD_BOUNDARY})", s):
+            break
+        parts.append(s)
+    val = " ".join(parts).strip()
+    return val or None
 
 
-def _move_and_reason(text: str) -> tuple[str, Optional[str]]:
-    for word, code in (("KEEP", "keep"), ("CHANGE", "change"), ("LET GO", "let_go")):
-        m = re.search(rf"(?im)^{word}(?:\s*[:\-—]\s*|\s+)?(.*)$", text)
+def _move_and_reason(text: str, *, has_prior: bool = False) -> tuple[str, Optional[str]]:
+    # Check LET GO and CHANGE before KEEP, requiring uppercase directive words so prose starting
+    # with "Keep ..." never hijacks a CHANGE/LET GO or turns a first stand into keep.
+    for word, code in (("LET GO", "let_go"), ("CHANGE", "change"), ("KEEP", "keep")):
+        if not has_prior and code == "keep":
+            continue
+        m = re.search(rf"(?m)^{word}(?:\s*[:\-—]\s*|\s*$|\s+)(.*)$", text)
         if m:
             reason = (m.group(1) or "").strip()
-            # Also check a following non-field line as the reason when the move word stands alone on its line.
             if not reason:
                 tail = text[m.end():].splitlines()
                 extra: list[str] = []
@@ -267,7 +287,7 @@ def _move_and_reason(text: str) -> tuple[str, Optional[str]]:
                         if extra:
                             break
                         continue
-                    if re.match(r"(?i)^(HOLD|BECAUSE|SO|WOULD CHANGE IT|KEEP|CHANGE|LET GO|NOT YET)\b", s):
+                    if re.match(rf"^(?:{_FIELD_BOUNDARY})", s):
                         break
                     extra.append(s)
                 reason = " ".join(extra).strip()
@@ -279,7 +299,7 @@ def read_stand(reply: str, *, has_prior: bool = False) -> dict[str, Any]:
     text = (reply or "").strip()
     if re.match(r"(?is)^NOT YET\b", text):
         return {"move": "not_yet", "why": text}
-    move, why_moved = _move_and_reason(text)
+    move, why_moved = _move_and_reason(text, has_prior=has_prior)
     if move == "let_go":
         if not why_moved:
             raise MissingWhyMoved("let_go requires a reason")
@@ -377,13 +397,15 @@ def stand_stage(
     now: datetime,
     kept_closings: int,
     offered_quiet: bool = False,
+    started_at: Optional[datetime] = None,
 ) -> str:
     """Compute a position's stage from stored rows (never stored, so it cannot drift).
 
     Section 4 rules:
     - ``let_go`` stays ``let_go`` (only ever written from Orion's own reply).
     - Without ``so``, a position stays a thought (``trying``, never ``mine``).
-    - A ``change`` restarts the count from that version's ``created_at``.
+    - A ``change`` restarts the count from that version's ``created_at`` (pass ``started_at``
+      when ``stand`` is a later ``keep`` row, or use ``stand_stage_from_history``).
     - Each ``choice_id`` counts once across repeated showings.
     - ``nothing_to_do_with_it`` never counts.
     - A ``fits`` that ``second_reading`` called ``against``, or has not read yet (``None``),
@@ -396,7 +418,7 @@ def stand_stage(
     """
     if stand.get("move") == "let_go":
         return "let_go"
-    created = stand.get("created_at") or now
+    created = started_at or stand.get("created_at") or now
     if isinstance(created, str):
         created = datetime.fromisoformat(created)
     if created.tzinfo is None:
@@ -447,6 +469,43 @@ def stand_stage(
     if offered_quiet and (now - created) >= timedelta(days=QUIET_TRYING_DAYS):
         return "quiet"
     return "trying"
+
+
+def stand_stage_from_history(
+    versions: Sequence[Mapping[str, Any]],
+    meetings: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+    offered_quiet: bool = False,
+) -> str:
+    """Compute stage across a stand's version history (oldest first).
+
+    A ``change`` restarts both the start date and the kept-closing count; a ``keep`` keeps the
+    start date of the newest ``first``/``change`` version and increments ``kept_closings``.
+    """
+    if not versions:
+        return "trying"
+    ordered = sorted(versions, key=lambda v: int(v.get("version") or 0))
+    latest = ordered[-1]
+    if latest.get("move") == "let_go":
+        return "let_go"
+    anchor_idx = 0
+    for idx, v in enumerate(ordered):
+        if v.get("move") in ("first", "change"):
+            anchor_idx = idx
+    anchor = ordered[anchor_idx]
+    started_at = anchor.get("created_at")
+    if isinstance(started_at, str):
+        started_at = datetime.fromisoformat(started_at)
+    kept_closings = sum(1 for v in ordered[anchor_idx + 1 :] if v.get("move") == "keep")
+    return stand_stage(
+        latest,
+        meetings,
+        now=now,
+        kept_closings=kept_closings,
+        offered_quiet=offered_quiet,
+        started_at=started_at,
+    )
 
 
 def prompt_digest(text: str) -> str:

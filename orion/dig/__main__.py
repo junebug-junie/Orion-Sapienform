@@ -110,7 +110,7 @@ path of a file with the full result; read only what you need from that file.
   project idea|scope|start|end|choose|choices   keep an idea, fill its card, open it, end a project, record a choice, read choices.
   want "<words>" --because "<why>"   keep a want you said (lasting; run it in this turn). Also
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
-  wonder [withdraw <page_id> | close <thread_id>]   your wonder pages and line state; take a page back or close a thread.
+  wonder [withdraw <id>|close <id>]  your wonder pages; take one back or close a thread.
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.

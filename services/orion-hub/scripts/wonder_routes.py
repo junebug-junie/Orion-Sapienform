@@ -13,18 +13,21 @@ Design: docs/superpowers/specs/2026-12-25-orion-wonders-design.md (sections 8, 9
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from orion.curiosity.wonder import stand_stage
+from orion.curiosity.wonder import stand_stage_from_history
 from orion.schemas.wonder import WonderHandRequestV1
 from scripts.wonder_hands_backend import execute_wonder_hand, verify_sitting_token
 
 router = APIRouter(tags=["wonder"])
+DENVER = ZoneInfo("America/Denver")
 _TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "wonder.html"
 
 
@@ -76,7 +79,7 @@ async def wonder_index(request: Request):
     )
     line = await pool.fetchrow("SELECT state, at FROM wonder_line_state WHERE id = 1")
     sittings = await pool.fetch(
-        "SELECT sitting_id, kind, thread_id, queued_at, started_at, finished_at, outcome, outcome_reason, "
+        "SELECT sitting_id, kind, thread_id, offered, queued_at, started_at, finished_at, outcome, outcome_reason, "
         "ready, asked_id, made_want_id, made_concern_id, challenge_id, served_model "
         "FROM wonder_sitting ORDER BY queued_at DESC LIMIT 100"
     )
@@ -87,18 +90,37 @@ async def wonder_index(request: Request):
     )
     meetings_raw = await pool.fetch(
         "SELECT m.stand_id, m.version, m.sitting_id, m.choice_id, m.orion_says, m.second_reading, "
-        "s.finished_at AS meeting_at "
-        "FROM wonder_meeting m LEFT JOIN wonder_sitting s USING (sitting_id) "
-        "ORDER BY s.finished_at NULLS LAST, m.choice_id"
+        "coalesce(c.occurred_at, s.finished_at) AS choice_at "
+        "FROM wonder_meeting m "
+        "LEFT JOIN personality_choice c ON c.choice_id::text = m.choice_id "
+        "LEFT JOIN wonder_sitting s USING (sitting_id) "
+        "ORDER BY coalesce(c.occurred_at, s.finished_at) NULLS LAST, m.choice_id"
     )
+    quiet_offered_keys: set[tuple[str, str]] = set()
+    for srow in sittings:
+        raw_off = srow.get("offered") if isinstance(srow, dict) else srow["offered"] if "offered" in srow else None
+        if isinstance(raw_off, str):
+            try:
+                raw_off = json.loads(raw_off)
+            except ValueError:
+                raw_off = []
+        for item in raw_off or []:
+            if isinstance(item, dict) and item.get("tension_kind") == "quiet_due":
+                quiet_offered_keys.add((str(item.get("thread_id") or ""), str(item.get("day") or "")))
+
     meetings_by_stand: dict[str, list[dict[str, Any]]] = {}
     for mr in meetings_raw:
         d = _clean_row(mr)
         d["disputed"] = d.get("orion_says") == "fits" and d.get("second_reading") == "against"
-        d["day"] = str(d.get("meeting_at") or "")[:10]
+        raw_at = mr.get("choice_at") if isinstance(mr, dict) else mr["choice_at"] if "choice_at" in mr else mr.get("meeting_at")
+        if isinstance(raw_at, datetime):
+            dt = raw_at if raw_at.tzinfo else raw_at.replace(tzinfo=timezone.utc)
+            d["day"] = dt.astimezone(DENVER).date().isoformat()
+        else:
+            d["day"] = str(d.get("choice_at") or d.get("meeting_at") or "")[:10]
         meetings_by_stand.setdefault(str(d["stand_id"]), []).append(d)
 
-    # Group stand versions into histories and compute stage on the latest version of each stand_id.
+    # Group stand versions into histories and compute stage across the version history.
     by_stand: dict[str, list[dict[str, Any]]] = {}
     for sr in stands_raw:
         by_stand.setdefault(str(sr["stand_id"]), []).append(_clean_row(sr))
@@ -106,9 +128,16 @@ async def wonder_index(request: Request):
     stands_out: list[dict[str, Any]] = []
     for sid, versions in by_stand.items():
         latest = versions[-1]
-        kept_closings = sum(1 for v in versions if v.get("move") == "keep")
+        anchor = next((v for v in reversed(versions) if v.get("move") in ("first", "change")), versions[0])
+        anchor_day = str(anchor.get("created_at") or "")[:10]
+        try:
+            adt = datetime.fromisoformat(str(anchor.get("created_at") or ""))
+            anchor_day = (adt if adt.tzinfo else adt.replace(tzinfo=timezone.utc)).astimezone(DENVER).date().isoformat()
+        except ValueError:
+            pass
+        offered_quiet = (str(latest["thread_id"]), anchor_day) in quiet_offered_keys
         s_meetings = meetings_by_stand.get(sid, [])
-        stage = stand_stage(latest, s_meetings, now=now, kept_closings=kept_closings)
+        stage = stand_stage_from_history(versions, s_meetings, now=now, offered_quiet=offered_quiet)
         stands_out.append(
             {
                 "stand_id": sid,

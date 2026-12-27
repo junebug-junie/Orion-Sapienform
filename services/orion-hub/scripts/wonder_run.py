@@ -20,16 +20,18 @@ from orion.curiosity import wonder as w
 from orion.curiosity import wonder_anchors as wa
 from orion.curiosity import wonder_tension as wt
 from orion.curiosity.wonder_sitting import PostgresWonderStore, WonderSittings
-from orion.harness.governor_client import HarnessGovernorClient
 from orion.llm.routes import WONDER_ROUTE, WONDER_ROUTE_FCC_MODEL_LABEL
 from orion.reverie.seed_selection import LivedDoc, REHEARSE_LAST_TURN_SQL
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, LLMMessage, RecallDirective
 from orion.schemas.gpu_pool import GpuLeaseRefV1
-from orion.schemas.harness_finalize import HarnessRunRequestV1
+from orion.schemas.harness_finalize import ContextExecPermissionV1, HarnessRunRequestV1
+from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.thought import StanceHarnessSliceV1, ThoughtEventV1
 from orion.schemas.wonder import WonderBindingV1
+from orion.wonder.hands import scrub
 from scripts.curiosity_ask_juniper import confirm_wonder_answers, release_wonder_answers, take_wonder_answers
+from scripts.harness_governor_client import HarnessGovernorClient
 from scripts.wonder_hands_backend import register_sitting_token, revoke_sitting_token, set_sitting_living_it
 
 logger = logging.getLogger("orion-hub.wonder-run")
@@ -118,17 +120,20 @@ async def fetch_prime_holding_words(bus: Any) -> str:
     if bus is None:
         return ""
     try:
-        from orion.prime.state import STATE_KEY, PrimeStateV1
+        from orion.prime.block import PRIME_STATE_KEY
+        from orion.prime.state import PrimeStateV1
 
-        raw = await bus.redis.get(STATE_KEY)
+        raw = await bus.redis.get(PRIME_STATE_KEY)
         if not raw:
             return ""
         state = PrimeStateV1.model_validate_json(raw)
-        concerns = [
-            " ".join(str(getattr(c, "summary", "") or getattr(c, "promise_text", "") or "").split())[:120]
-            for c in (state.concerns or [])[:3]
-        ]
-        concerns = [c for c in concerns if c]
+        concerns = []
+        for c in (state.concerns or [])[:3]:
+            text = str(getattr(c, "text", "") or "").strip()
+            if text and "the words stay in my own thinking" not in text:
+                cleaned = scrub(text)[:120]
+                if cleaned:
+                    concerns.append(cleaned)
         return "; ".join(concerns)
     except Exception:  # noqa: BLE001
         return ""
@@ -150,13 +155,21 @@ async def call_wonder_move(
     """Call the cortex verb ``wonder_move`` on route ``wonder`` carrying the sitting's lease/run_id."""
     corr = uuid4()
     reply_channel = f"{cortex_result_prefix}:{corr}"
-    user_text = prompt if prompt else writing
+    if prompt:
+        user_text = prompt
+    else:
+        user_text = (
+            "Read the writing. Name one move: parts, borrowed, agreeing, settled, vague, or open.\n"
+            "Answer with that one word only.\n\n"
+            f"{writing}"
+        )
     req = CortexClientRequest(
         mode="brain",
         route_intent="none",
         verb=WONDER_MOVE_VERB,
         packs=[],
         options={
+            "caller_messages_verbatim": True,
             "llm_route": WONDER_ROUTE,
             "llm_lane": "agent",
             "execution_lane": "background",
@@ -177,7 +190,7 @@ async def call_wonder_move(
             messages=[LLMMessage(role="user", content=user_text)],
             raw_user_text=user_text,
             trace_id=str(corr),
-            metadata={"purpose": WONDER_MOVE_VERB, "task": task, "writing": writing, "prompt": prompt, "run_id": run_id},
+            metadata={"purpose": WONDER_MOVE_VERB, "task": task, "run_id": run_id},
         ),
     )
     raw = await bus.rpc_request(
@@ -241,6 +254,7 @@ async def run_wonder_grounded_turn(
         disposition="proceed",
         imperative="wonder",
         tone="reflective",
+        strain_refs=[],
         stance_harness_slice=StanceHarnessSliceV1(
             task_mode="wonder",
             conversation_frame="wonder_sitting",
@@ -255,14 +269,24 @@ async def run_wonder_grounded_turn(
         correlation_id=corr,
         thought_event=thought,
         user_message=prompt,
+        permissions=ContextExecPermissionV1(
+            read_memory=False,
+            read_graph=False,
+            read_recall=False,
+            read_repo=False,
+            read_runtime_logs=False,
+            read_redis_traces=False,
+        ),
         answer_contract=AnswerContract(),
         fcc_model_label=WONDER_ROUTE_FCC_MODEL_LABEL,
         mode="orion",
         utterance_origin="orion",
         workflow=w.SOURCE_TAG,
     )
-    client = HarnessGovernorClient(bus, rpc_timeout_sec=float(timeout_sec))
-    run = await client.run(req)
+    client = HarnessGovernorClient(bus)
+    run = await client.run(req, timeout_sec=float(timeout_sec))
+    if run is None:
+        raise RuntimeError("wonder_turn_no_governor_reply")
     text = str(run.final_text or "").strip()
     if not text:
         raise RuntimeError(f"wonder_turn_empty:{run.grounding_status or run.compliance_verdict}")
@@ -331,8 +355,22 @@ async def gather_live_tensions(pool: Any, *, now: datetime) -> list[wt.TensionIt
     )
 
 
+def _tfidf_vectors(docs: Sequence[LivedDoc]) -> dict[str, list[float]]:
+    """Lightweight hashed term-frequency vectors so centered-cosine ranks 5..25 work even without Chroma."""
+    dim = 64
+    out: dict[str, list[float]] = {}
+    for d in docs:
+        vec = [0.0] * dim
+        for tok in (d.text or "").lower().split():
+            if len(tok) >= 3:
+                vec[hash(tok) % dim] += 1.0
+        if any(vec):
+            out[d.doc_id] = vec
+    return out
+
+
 async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Optional[dict[str, str]]:
-    """Gather candidate old letters, dreams, and memories for Turn 2 surprise."""
+    """Gather candidate old letters, dreams, and memories for Turn 2 surprise (centered cosine ranks 5..25)."""
     docs: list[LivedDoc] = []
     try:
         rows = await pool.fetch(
@@ -346,15 +384,27 @@ async def gather_live_surprises(pool: Any, *, recent_refs: Sequence[str]) -> Opt
         pass
     try:
         rows = await pool.fetch(
+            "SELECT 'dream_day:' || day::text AS doc_id, coalesce(nullif(note, ''), day_text) AS text, created_at "
+            "FROM dream_day WHERE coalesce(nullif(note, ''), day_text) IS NOT NULL "
+            "ORDER BY day ASC LIMIT 20"
+        )
+        for r in rows:
+            if r["text"]:
+                docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["created_at"], r["created_at"]))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rows = await pool.fetch(
             "SELECT 'episode_memory:' || id::text AS doc_id, statement AS text, occurred_at, created_at "
             "FROM episode_memory WHERE status = 'active' AND statement IS NOT NULL AND statement <> '' "
-            "ORDER BY occurred_at ASC NULLS LAST LIMIT 30"
+            "ORDER BY occurred_at ASC NULLS LAST LIMIT 40"
         )
         for r in rows:
             docs.append(LivedDoc(str(r["doc_id"]), str(r["text"]), r["occurred_at"], r["created_at"]))
     except Exception:  # noqa: BLE001
         pass
-    return wt.select_surprise(docs, vectors={}, recent_surprise_refs=recent_refs)
+    vectors = _tfidf_vectors(docs)
+    return wt.select_surprise(docs, vectors=vectors, recent_surprise_refs=recent_refs)
 
 
 async def execute_wonder_sitting_run(
@@ -374,7 +424,20 @@ async def execute_wonder_sitting_run(
 ) -> str:
     """Run one complete opening OR closing wonder sitting from Hub under the durable run's lease."""
     now = now or datetime.now(timezone.utc)
-    store = PostgresWonderStore(pool)
+    async def publish_choice(payload: Mapping[str, Any]) -> None:
+        if bus is None or source_ref is None:
+            return
+        await bus.publish(
+            PERSONALITY_CHOICE_CHANNEL,
+            BaseEnvelope(
+                kind=PERSONALITY_CHOICE_KIND,
+                source=source_ref,
+                correlation_id=uuid4(),
+                payload=dict(payload),
+            ),
+        )
+
+    store = PostgresWonderStore(pool, publish_choice=publish_choice)
     await store.seed_threads()
 
     # Integration gate (section 10): read GET /temporal-self/now as reader "wonder" and record use.
@@ -446,14 +509,19 @@ async def execute_wonder_sitting_run(
 
     try:
         if due_thread is not None:
-            return await sittings.sit_close(run_id, thread=due_thread, served_model=served_model_holder["model"])
+            return await sittings.sit_close(
+                run_id,
+                thread=due_thread,
+                get_served_model=lambda: served_model_holder["model"],
+            )
 
         ended_cards = await take_wonder_answers(pool, sitting_id=run_id)
-        answered_card, _ = (
-            next((c for c in ended_cards if str(c.get("status") or "").lower() == "answered" and c.get("answer")), None),
-            [],
+        answered_card = next(
+            (c for c in ended_cards if str(c.get("status") or "").lower() == "answered" and c.get("answer")),
+            None,
         )
         threads = await store.list_threads()
+        quiet_due = await store.find_quiet_due_threads(now)
         tensions = await gather_live_tensions(pool, now=now)
         matched: dict[str, wt.TensionItem] = {}
         # Priority 1 tensions already know their thread; pair the rest via wonder_move (task=match).
@@ -484,9 +552,20 @@ async def execute_wonder_sitting_run(
             last_sitting_thread_id=last_tid,
             recent_thread_times=recent_times,
             answered_card=answered_card,
+            quiet_due_threads=quiet_due,
         )
         if not offered:
             await release_wonder_answers(pool, sitting_id=run_id)
+            await store.save_sitting(
+                {
+                    "sitting_id": run_id,
+                    "kind": "open_out",
+                    "offered": [],
+                    "finished_at": datetime.now(timezone.utc),
+                    "outcome": "gave_up_waiting",
+                    "outcome_reason": "no_tension",
+                }
+            )
             await store.set_line_state("no_tension", now)
             return "no_tension"
 
@@ -498,7 +577,7 @@ async def execute_wonder_sitting_run(
             ended_cards=ended_cards,
             closed_answer=closed_answer,
             surprise=surprise,
-            served_model=served_model_holder["model"],
+            get_served_model=lambda: served_model_holder["model"],
         )
     finally:
         revoke_sitting_token(run_id)

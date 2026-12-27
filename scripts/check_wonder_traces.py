@@ -68,7 +68,10 @@ def scan_postgres(dsn: str, needles: Sequence[str]) -> dict[str, dict[str, int]]
     queries = {
         "harness_turn_trace": "SELECT run_artifact::text FROM harness_turn_trace WHERE created_at > now() - interval '7 days'",
         "cockpit_turn_sighting": "SELECT raw::text FROM cockpit_turn_sighting WHERE ts > now() - interval '7 days'",
-        "durable_runs": "SELECT state::text FROM durable_runs WHERE updated_at > now() - interval '7 days'",
+        "substrate_durable_run_state": "SELECT detail::text FROM substrate_durable_run_state WHERE generated_at > now() - interval '7 days'",
+        "grammar_events": "SELECT payload_json::text FROM grammar_events WHERE created_at > now() - interval '7 days'",
+        "orion_turn_step": "SELECT step_json::text FROM orion_turn_step WHERE created_at > now() - interval '7 days'",
+        "cognition_traces": "SELECT final_text || ' ' || coalesce(steps::text, '') FROM cognition_traces WHERE created_at > now() - interval '7 days'",
     }
     with psycopg.connect(dsn) as conn:
         for name, sql in queries.items():
@@ -111,6 +114,7 @@ def main(argv=None) -> int:
             "rows": len(lines),
             "rows_with_a_word": count_hits(lines, needles),
         }
+    errors = sum(1 for v in surfaces.values() if v["rows_with_a_word"] < 0)
     total_hits = sum(v["rows_with_a_word"] for v in surfaces.values() if v["rows_with_a_word"] > 0)
     print(
         json.dumps(
@@ -118,12 +122,13 @@ def main(argv=None) -> int:
                 "sitting_id": args.sitting_id,
                 "needles_checked": len(needles),
                 "surfaces": surfaces,
+                "surface_errors": errors,
                 "total_rows_with_a_word": total_hits,
             },
             indent=2,
         )
     )
-    return 0 if total_hits == 0 else 1
+    return 0 if (total_hits == 0 and errors == 0) else 1
 
 
 if __name__ == "__main__":

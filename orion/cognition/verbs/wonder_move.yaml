@@ -1,12 +1,40 @@
 name: wonder_move
-kind: task
-timeout_ms: 60000
+label: Wonder move, tension match, and second reading
+description: >
+  Short local-model call for Orion's wonder sittings (docs/superpowers/specs/2026-12-25-orion-wonders-design.md).
+  Used for (1) naming the move after turn 1, (2) matching life tensions to threads, and (3) independent second
+  reading of one position beside one choice. Messages come verbatim from the caller (options.caller_messages_verbatim).
+  Runs on the wonder GPU class (agent card only, never chat's card).
+
+category: ExecutiveControl
+priority: low
+
+interruptible: true
+can_interrupt_others: false
+
+requires_gpu: true
+requires_memory: false
 recall_enabled: false
-steps:
-  - name: read_move
+
+timeout_ms: 60000
+max_recursion_depth: 0
+
+services:
+  - LLMGatewayService
+
+prompt_template: wonder_move.j2
+
+plan:
+  - name: llm_wonder_move
+    description: Single short completion for wonder sittings. Messages come from the caller.
+    order: 0
     prompt_template: wonder_move.j2
-    timeout_ms: 45000
-    llm_route: wonder
+    services:
+      - LLMGatewayService
+    requires_gpu: true
+    requires_memory: false
+
+safety_rules: []
 
 physiology:
   tier: 2

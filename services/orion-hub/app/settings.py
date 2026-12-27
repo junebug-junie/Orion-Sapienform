@@ -1434,6 +1434,10 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC: float = Field(
         default=14400.0, alias="HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC"
     )
+    HARNESS_GOVERNOR_HEALTH_URL: str = Field(
+        default="http://orion-athena-harness-governor:7156",
+        alias="HARNESS_GOVERNOR_HEALTH_URL",
+    )
     # Evolving self Patch 2 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 4):
     # enables showing.chat and showing.prime sittings, writing self:showing:chat and
     # self:showing:prime (held to 500 chars on write). Off parks both questions.

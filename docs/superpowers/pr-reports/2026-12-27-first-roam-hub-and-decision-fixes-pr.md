@@ -87,7 +87,7 @@ No image was built. The changed file was run inside the current Hub image, see a
 
 ## Review findings fixed
 
-The review is running. Its findings are added before this leaves draft.
+A subagent reviewed the diff and the code around it by hand. No findings. It ran the panel code on Python 3.10.12 with planner choices and roam states in several time formats, and all worked. It also checked the three other roles that may only insert into a table: none of them needs to read it.
 
 ## Restart required
 
@@ -103,6 +103,6 @@ Then check: the next roam's choices are in `body_roam_decision`, `/api/embodimen
 
 ## PR link
 
-Added after the pull request is opened.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5992
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

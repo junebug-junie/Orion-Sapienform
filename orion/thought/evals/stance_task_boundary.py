@@ -127,7 +127,7 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
     except Exception as exc:
         report['error'] = type(exc).__name__
         # Refused, timed out, cut off or unreachable: the model never finished an answer, so nothing here is its choice.
-        report['unanswered'] = report.get('finish_reason') is None
+        report['unanswered'] = report.get('finish_reason') != 'stop'
         if isinstance(exc, httpx.HTTPStatusError):
             report['http_status'] = exc.response.status_code
     report['elapsed_sec'] = round(time.monotonic() - started, 2)

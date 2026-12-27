@@ -42,8 +42,8 @@ MIN_EACH = 5    # fewer labels of a kind than this: its rate says little. Never 
 
 
 def outside_repo(path: Path) -> Path:
-    if path.resolve().is_relative_to(REPO):
-        raise SystemExit(f"{path} is inside the public repo: keep Orion's labels and the report outside it")
+    if any((parent / ".git").exists() for parent in path.resolve().parents):    # any checkout: each worktree can be pushed
+        raise SystemExit(f"{path} is inside a git checkout, and this repo is public: keep Orion's labels and the report outside it")
     return path
 
 
@@ -164,8 +164,10 @@ async def run(args: argparse.Namespace) -> dict:
     if args.count_only:
         return {**head, "valid": not any(r["unanswered"] for r in rows),
                 "answers": dict(Counter(r["got"] or "no_answer" for r in rows)), "rows": rows}
-    by_half = {h: spread([score(half_of([r for r in rows if r["run"] == n + 1], h)) for n in range(args.runs)])
-               for h in HALVES[:2]} if args.half == "both" else {}
+    by_half = {}
+    for half in HALVES[:2] if args.half == "both" else ():
+        parts = [score(half_of([r for r in rows if r["run"] == n + 1], half)) for n in range(args.runs)]
+        by_half[half] = {k: parts[0][k] for k in ("labels", "too_few_to_judge")} | spread(parts)
     return {**head, "half": args.half, **by_half, "labelled_at": labelled_at, "valid": all(s["valid"] for s in scores),
             "spread": spread(scores), "scores": scores, "rows": rows}
 

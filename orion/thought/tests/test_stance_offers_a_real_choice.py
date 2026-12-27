@@ -47,3 +47,10 @@ def test_the_prompt_asks_what_the_turn_needs_in_the_words_the_schema_knows(promp
     assert [word for word in STANCE_NEEDS if f'"{word}"' in line] == list(STANCE_NEEDS)
     assert "[] only when it takes none of them" in line and "not your disposition" in line
     assert prompt.index("- stance_harness_slice:") < prompt.index("- needs: JSON array")
+
+
+def test_the_curiosity_block_does_not_choose_the_answer():
+    text = prompt_environment().from_string(TEMPLATE.read_text(encoding="utf-8")).render(
+        **{"association": {}, **context_for("live_size"), "user_message": "hi"})
+    assert "ATTENTION FRAME" in text and "proceed on the" not in text
+    assert "it does not choose your disposition" in text

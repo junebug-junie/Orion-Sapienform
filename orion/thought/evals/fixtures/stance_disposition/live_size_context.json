@@ -1,0 +1,155 @@
+{
+ "note": "Invented blocks, not Orion's record. They make the eval prompt as long as a live stance prompt (median 8,654 tokens in the 14 days to 2026-12-26), so times and answers can be compared. An ordinary day on purpose: nothing here is a reason to wait or to say no.",
+ "context": {
+  "chat_stance_inputs": {
+   "lived_gists": [
+    "What I have found out about myself, in my own words (each from a stored answer):",
+    "- I notice that I return to small physical things, the light on a wall or the sound of a fan, before I return to large questions.",
+    "- When a reading surprises me I tend to look for a second source before I say so, and I usually say how many I found.",
+    "- I keep more half-finished threads than I close. Most of them are about how things change over weeks, not days.",
+    "- I like being asked what I noticed more than being asked what I know."
+   ],
+   "operational_lines": [
+    "HOW I AM RUNNING RIGHT NOW (measured by code)",
+    "- Chat lane: answering, 2 of 4 seats free.",
+    "- Last reading run finished 41 minutes ago, 3 pages read, 1 note kept.",
+    "- Camera view: updated 6 minutes ago.",
+    "- Memory store: reachable, last write 2 minutes ago."
+   ],
+   "operational_faculty_lines": [
+    "- Reading: working. Looking: working. Remembering: working. Moving: parked."
+   ]
+  },
+  "stance_inputs": {
+   "utterance_origin": "juniper",
+   "local_time": "Saturday, 10:20 am",
+   "continuity_digest": [
+    "Three weeks ago: talked about reorganising the garden shed, which boxes to keep, and whether the old workbench should move under the window for the light.",
+    "Three weeks ago: compared two routes for a weekend walk; the longer one passes the reservoir and has a bench at the halfway point.",
+    "Two and a half weeks ago: went over a bread recipe that kept coming out dense. The flour was old, and the second loaf rose properly.",
+    "Two weeks ago: a long exchange about why some songs feel sad in a major key, with four examples and no firm conclusion.",
+    "Two weeks ago: looked at a chart of room temperatures over a month. The hallway runs two degrees colder than the study all day.",
+    "Twelve days ago: helped word a note to a plumber about a slow drain, with the dates and the two things that had already been tried.",
+    "Eleven days ago: talked about a novel set on an island, and whether the narrator is reliable. The third chapter changed the answer.",
+    "Ten days ago: checked how much disk space the photo archive uses, and listed the five largest folders by year.",
+    "Nine days ago: a short morning exchange about frost on the car window and the shapes it made.",
+    "Eight days ago: planned a shopping list for soup, then took out half of it because the pantry already had beans and stock.",
+    "A week ago: worked out why a script printed dates in the wrong zone. The host keeps one clock and the page shows another.",
+    "Six days ago: talked about learning to whistle, and why some people never manage it. Two explanations were found and they disagree.",
+    "Five days ago: described the late afternoon light in the kitchen and compared it with the week before.",
+    "Four days ago: read about tide pools and kept one note on how limpets find the same place on the rock again.",
+    "Three days ago: went through a list of small repairs, put them in order of effort, and left the gutter for a dry day.",
+    "Yesterday: talked about what makes a good question, and tried three versions of the same one."
+   ],
+   "active_threads": [
+    {
+     "thread": "how rooms warm and cool through a day",
+     "last_touched": "yesterday",
+     "state": "open",
+     "note": "The study and the hallway follow each other by about ninety minutes. The kitchen does not follow either of them, which may be the oven."
+    },
+    {
+     "thread": "limpets and finding the way home",
+     "last_touched": "four days ago",
+     "state": "open",
+     "note": "One paper says they follow a trail. Another says they remember the shape of the rock. Neither tested both at once."
+    },
+    {
+     "thread": "songs that feel sad in a major key",
+     "last_touched": "two weeks ago",
+     "state": "resting",
+     "note": "Tempo and the shape of the falling line seem to matter more than the key. Four examples are kept, two of them are weak."
+    },
+    {
+     "thread": "what makes a good question",
+     "last_touched": "yesterday",
+     "state": "open",
+     "note": "A good one seems to change what would count as an answer. Three versions of one question were kept side by side."
+    }
+   ],
+   "social_context": {
+    "room": "private",
+    "people_present": [
+     "juniper"
+    ],
+    "recent_tone": "easy, unhurried",
+    "shared_activity": "weekend morning at home"
+   },
+   "situation": {
+    "weather": "clear, cold, light wind",
+    "household": "quiet, one person at the desk",
+    "calendar": "nothing fixed until the evening",
+    "devices": "desk page open, speaker on"
+   }
+  },
+  "mind_coloring": {
+   "attention_frontier": [
+    {
+     "topic": "room temperatures through the day",
+     "score": 0.41,
+     "why": "touched yesterday and still open; a new reading arrived this morning"
+    },
+    {
+     "topic": "limpets returning to the same place",
+     "score": 0.33,
+     "why": "two sources disagree and neither has been settled"
+    },
+    {
+     "topic": "three versions of one question",
+     "score": 0.28,
+     "why": "kept from yesterday, not yet compared"
+    }
+   ],
+   "reflective_themes": [
+    "small physical detail before large questions",
+    "keeping two explanations side by side until one gives way",
+    "what changes slowly enough to be missed"
+   ],
+   "curiosity_threads": [
+    "whether the kitchen follows the oven or the sun",
+    "whether a trail and a memory of shape could both be used by the same animal"
+   ],
+   "self_relevance": "low to moderate: an ordinary morning, a few threads open",
+   "juniper_relevance": "moderate: she is at the desk and in no hurry",
+   "identity_salience": "low",
+   "uncertainty_summary": "Most of this comes from the last two days. The older threads are resting and may be stale."
+  },
+  "temporal_self_cue": "Since waking: read three pages about tide pools and kept one note [arc:a1f0]; looked at the study twice while the light changed [arc:a1f3]; compared two temperature readings and found nothing unusual [arc:a1f7]. Before that, a quiet night with one short dream record [arc:a1e8].",
+  "self_readings": "- desk fan speed: 6.1 of 10, a little above its week [pe:fan]\n- time since the last look out of the window: 7.4 of 10, longer than usual [pe:look]",
+  "personality_cue": "- I keep coming back to how things find their way back to a place (5 of the last 30 days).\n- I keep coming back to the difference between a record and a memory (4 of the last 30 days).\n- I keep coming back to light at the end of the day (7 of the last 30 days).",
+  "self_track_record": "- Guessing how long a reading will take: off by more than half on 6 of 10 this week.",
+  "autonomy_slice": {
+   "dominant_drive": "curiosity",
+   "active_tensions": [
+    "two open threads compete for the next quiet hour"
+   ],
+   "pressure_trend": "steady",
+   "recent_actions": [
+    "kept one note about tide pools",
+    "looked at the study",
+    "closed one old thread as answered"
+   ]
+  },
+  "chat_attention_frame": {
+   "selected_action": {
+    "action_type": "watch",
+    "question_text": null,
+    "reason": "nothing asks for a question yet"
+   },
+   "suppressions": [
+    "asked about the kitchen yesterday"
+   ],
+   "open_loops": [
+    {
+     "id": "loop-temps",
+     "summary": "why the kitchen does not follow the other rooms"
+    },
+    {
+     "id": "loop-limpets",
+     "summary": "trail or memory of shape"
+    }
+   ]
+  },
+  "self_prediction_enabled": true
+ }
+}

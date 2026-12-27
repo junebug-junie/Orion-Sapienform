@@ -58,14 +58,20 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
     task = args.task_file.read_text(encoding='utf-8') if task is None else task
     correlation = str(uuid.uuid4())
     anchor = f'hub:turn:{correlation}'
-    prompt = prompt_environment().from_string(args.template.read_text(encoding='utf-8')).render(
-        user_message=task, stance_inputs={'user_message': task},
-        association={'correlation_id': correlation, 'attended_node_ids': [anchor]},
-        coalition_projection={'attended_node_ids': [anchor], 'open_loop_ids': [], 'broadcast_stale': False},
+    values = {
+        'user_message': task, 'stance_inputs': {'user_message': task},
+        'association': {'correlation_id': correlation, 'attended_node_ids': [anchor]},
+        'coalition_projection': {'attended_node_ids': [anchor], 'open_loop_ids': [], 'broadcast_stale': False},
         # Temporal Self patch 4: with --temporal-self-cue the "my day" block is present, and a task
         # stance must still cite only this turn's anchor (the day must not leak into task evidence).
-        temporal_self_cue=args.temporal_self_cue,
-    )
+        'temporal_self_cue': args.temporal_self_cue,
+    }
+    context = getattr(args, 'context', None)
+    if context:    # the blocks live stance also carries; live never shows the model this turn's id (slim_association_for_prompt)
+        seen = {'attended_node_ids': ['hub:turn'], 'open_loop_ids': [], 'broadcast_stale': False}
+        values.update({**context, 'association': seen, 'coalition_projection': seen,
+                       'stance_inputs': {**context.get('stance_inputs', {}), 'user_message': task}})
+    prompt = prompt_environment().from_string(args.template.read_text(encoding='utf-8')).render(**values)
     body = {
         'model': args.model, 'messages': [{'role': 'system', 'content': prompt}],
         'temperature': 0.7, 'max_tokens': 8000,
@@ -102,6 +108,8 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
                         delta = choice.get('delta', {})
                         report['reasoning_chars'] += len(delta.get('reasoning_content') or delta.get('reasoning') or '')
                         text = delta.get('content') or ''
+                        if text and 'first_text_sec' not in report:
+                            report['first_text_sec'] = round(time.monotonic() - started, 2)
                         content.append(text)
                         report['content_chars'] += len(text)
                         if choice.get('finish_reason'):

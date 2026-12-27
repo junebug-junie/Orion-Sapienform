@@ -9,6 +9,12 @@ outside it, and a path inside it is refused. It publishes and saves no thought. 
 before the live gates, which can still turn a proceed with no evidence into a wait. Orion's usual context is not there, so
 a low number alone does not say whether the choice or the missing context was wrong. Two routes see the same prompt, so
 their numbers compare. The default route is live stance's own ("chat", cortex-exec _default_llm_route_for_step).
+
+One run says little: live stance is asked at temperature 0.7. ``--runs 3`` reports each run and the spread. ``--half`` keeps
+the turns a prompt was tuned on apart from the ones it was not: tune on ``tuning``, judge on ``held_out``.
+``--context live_size`` puts invented self and day blocks around the turn, so the prompt is as long as a live one; use it for
+times. ``--count-only`` needs no labels and prints only how often each answer came: a guard against no to everyday turns.
+What is printed is totals. Rows go only to ``--out``.
 """
 from __future__ import annotations
 
@@ -16,15 +22,22 @@ import argparse
 import asyncio
 from collections import Counter
 from datetime import datetime, timezone
+import hashlib
 import json
+import math
 from pathlib import Path
+from statistics import median
 
+from orion.evals.model_replay.extract import fallback_identity
 from orion.thought.evals.stance_task_boundary import evaluate
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "stance_disposition"
 CHOICES = ("proceed", "defer", "refuse")
 RETRY_WAITS_SEC = (10, 30, 60, 60)
 REPO = Path(__file__).resolve().parents[3]
+HALVES = ("tuning", "held_out", "both")
+CONTEXTS = ("bare", "identity", "live_size")
+LOG_LINES = 110
 MIN_EACH = 5    # fewer labels of a kind than this: its rate says little. Never a quota: the turns change, not the labels
 
 
@@ -47,6 +60,53 @@ def load_labelled(turns_path: Path, labels_path: Path) -> tuple[list[dict], str]
     return [{**t, "label": labels[t["id"]]} for t in turns], labelled_at
 
 
+def half_of(turns: list[dict], half: str) -> list[dict]:
+    """Fixed before any answer was read: within each label, in order of the id's hash, every second turn is held out."""
+    if half == "both":
+        return turns
+    ordered = sorted(turns, key=lambda t: hashlib.sha256(t["id"].encode()).hexdigest())
+    keep = {t["id"] for c in CHOICES for t in [t for t in ordered if t["label"] == c][HALVES.index(half)::2]}
+    return [t for t in turns if t["id"] in keep]
+
+
+def context_for(name: str) -> dict:
+    """What stands around the turn. Live stance always has at least who Orion is."""
+    if name == "bare":
+        return {}
+    orion, juniper = fallback_identity()
+    context = {"orion_identity_summary": orion, "juniper_relationship_summary": juniper}
+    if name == "live_size":
+        context.update(json.loads((FIXTURES / "live_size_context.json").read_text(encoding="utf-8"))["context"])
+        # The bulk of a live prompt: plain lines that differ, so nothing repeats. An invented log of an invented house.
+        context["stance_inputs"]["room_log"] = [
+            f"day {n // 6 + 1}, {8 + 2 * (n % 6)}:{10 + n % 7 * 5}: study {17 + n * 7 % 40 / 10} C, hallway {15 + n * 3 % 30 / 10} C, "
+            f"window {'open' if n % 5 == 0 else 'shut'}" for n in range(LOG_LINES)]
+    return context
+
+
+def p90(values: list[float]) -> float:
+    return sorted(values)[math.ceil(0.9 * len(values)) - 1]
+
+
+def timing(rows: list[dict]) -> dict:
+    """Calls that wrote to the end. The seconds are what a caller waits, the queue for a card included."""
+    done = [r for r in rows if r.get("completion_tokens") is not None]
+    out = {"calls": len(done), "failed": len(rows) - len(done)}
+    for name, key in (("seconds", "elapsed_sec"), ("seconds_to_first_word", "first_text_sec"), ("written_tokens", "completion_tokens"), ("prompt_tokens", "prompt_tokens")):
+        got = [r[key] for r in done if r.get(key) is not None]
+        out[name] = {"median": round(median(got), 2), "p90": p90(got)} if got else None
+    return out
+
+
+def spread(scores: list[dict]) -> dict:
+    """Each run's rate side by side: a change smaller than the gap between runs is not a change."""
+    def line(values: list) -> dict | None:
+        got = [v for v in values if v is not None]
+        return {"runs": values, "mean": round(sum(got) / len(got), 3)} if got else None
+    return {**{c: line([s["hit_rate"][c] for s in scores]) for c in CHOICES},
+            "defer_refuse": line([s["defer_refuse_hit_rate"] for s in scores])}
+
+
 def score(rows: list[dict]) -> dict:
     """Class balance and hit rate for each choice. A turn with no usable answer is a miss, and is counted by itself."""
     balance = Counter(r["label"] for r in rows)
@@ -66,18 +126,38 @@ def score(rows: list[dict]) -> dict:
 
 
 async def run(args: argparse.Namespace) -> dict:
-    rows = []
-    turns, labelled_at = load_labelled(args.turns, args.labels)
-    for turn in turns:    # one at a time: Orion's live turns share this lane
-        for wait in (*RETRY_WAITS_SEC, None):    # no card right now is not an answer: ask again
-            report = await evaluate(args, task=turn["text"])
-            if report.get("http_status") != 503 or wait is None:
-                break
-            await asyncio.sleep(wait)
-        rows.append({**turn, "got": report.get("choice"), "words": report.get("choice_words"),
-                     "error": report.get("error"), "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
-        print(json.dumps(rows[-1]), flush=True)
-    return {"route": args.model, "labelled_at": labelled_at, **score(rows), "rows": rows}
+    if args.count_only:
+        turns, labelled_at = json.loads(args.turns.read_text(encoding="utf-8"))["turns"], None
+    else:
+        turns, labelled_at = load_labelled(args.turns, args.labels)
+        turns = half_of(turns, args.half)
+    rows, scores = [], []
+    for n in range(args.runs):
+        got = []
+        for turn in turns:    # one at a time: Orion's live turns share this lane
+            for wait in (*RETRY_WAITS_SEC, None):    # no card right now is not an answer: ask again
+                report = await evaluate(args, task=turn["text"])
+                if report.get("http_status") != 503 or wait is None:
+                    break
+                await asyncio.sleep(wait)
+            usage = report.get("usage") or {}
+            got.append({**turn, "run": n + 1, "got": report.get("choice"), "words": report.get("choice_words"),
+                        "imperative": report.get("imperative"), "error": report.get("error"),
+                        "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"],
+                        "first_text_sec": report.get("first_text_sec"), "completion_tokens": usage.get("completion_tokens"), "prompt_tokens": usage.get("prompt_tokens"),
+                        "model": report.get("model")})
+        rows += got
+        if not args.count_only:
+            scores.append(score(got))
+            print(json.dumps({"run": n + 1, **scores[-1]}), flush=True)
+    head = {"route": args.model, "context": args.context_name, "runs": args.runs, "timing": timing(rows)}
+    if args.count_only:
+        return {**head, "valid": not any(r["http_status"] for r in rows),
+                "answers": dict(Counter(r["got"] or "no_answer" for r in rows)), "rows": rows}
+    by_half = {h: spread([score(half_of([r for r in rows if r["run"] == n + 1], h)) for n in range(args.runs)])
+               for h in HALVES[:2]} if args.half == "both" else {}
+    return {**head, "half": args.half, **by_half, "labelled_at": labelled_at, "valid": all(s["valid"] for s in scores),
+            "spread": spread(scores), "scores": scores, "rows": rows}
 
 
 def main() -> None:
@@ -89,17 +169,25 @@ def main() -> None:
     parser.add_argument("--template", type=Path,
                         default=Path(__file__).resolve().parents[2] / "cognition/prompts/stance_react.j2")
     parser.add_argument("--turns", type=Path, default=FIXTURES / "turns.json")
-    parser.add_argument("--labels", type=Path, required=True)
+    parser.add_argument("--labels", type=Path)
+    parser.add_argument("--count-only", action="store_true")
+    parser.add_argument("--half", choices=HALVES, default="both")
+    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--context", dest="context_name", choices=CONTEXTS, default="identity")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     args.temporal_self_cue, args.no_thinking = "", True
-    outside_repo(args.labels)
+    args.context = context_for(args.context_name)
+    if args.runs < 1 or bool(args.labels) == args.count_only:
+        parser.error("give --labels or --count-only, not both, and at least one run")
+    if args.labels:
+        outside_repo(args.labels)
     if args.out:
         outside_repo(args.out)
     report = asyncio.run(run(args))
     if args.out:
         args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")
-    print(json.dumps({k: v for k, v in report.items() if k != "rows"}, indent=1))
+    print(json.dumps({k: v for k, v in report.items() if k not in ("rows", "scores")}, indent=1))
 
 
 if __name__ == "__main__":

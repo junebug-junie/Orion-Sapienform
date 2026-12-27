@@ -400,7 +400,7 @@ def test_the_budget_tiles_read_every_line_the_loop_keys(monkeypatch) -> None:
         HUB_CURIOSITY_SELF_INQUIRY_MIN_COOLDOWN_SEC=7200.0,
         HUB_CURIOSITY_SELF_SENSE_EVAL_ENABLED=True, HUB_CURIOSITY_SELF_SENSE_EVAL_DAILY_CAP=7,
         HUB_CURIOSITY_SELF_SENSE_EVAL_MIN_COOLDOWN_SEC=10800.0,
-        HUB_CURIOSITY_WONDER_ENABLED=True, HUB_CURIOSITY_WONDER_DAILY_CAP=2,
+        HUB_CURIOSITY_WONDER_ENABLED=True, HUB_CURIOSITY_WONDER_DAILY_CAP=3,
         HUB_CURIOSITY_WONDER_MIN_COOLDOWN_SEC=14400.0,
         HUB_ENDOGENOUS_OUTREACH_TZ="UTC",
     )
@@ -411,7 +411,7 @@ def test_the_budget_tiles_read_every_line_the_loop_keys(monkeypatch) -> None:
     assert out["available"] is True
     lines = out["lines"]
     assert lines["investigate"]["daily_cap"] == 3 and lines["self_sense_eval"]["daily_cap"] == 7
-    assert lines["wonder"]["daily_cap"] == 2
+    assert lines["wonder"]["daily_cap"] == 3
     assert lines["investigate"]["runs_today"] == 2
     assert lines["investigate"]["next_eligible_at"] == "2026-09-22T14:00:00+00:00"
     assert lines["self_inquiry"]["next_eligible_at"] == "2026-09-22T12:00:00+00:00"

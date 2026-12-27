@@ -168,13 +168,10 @@ Follow the W1 deploy order from Section 13 of `docs/superpowers/specs/2026-12-25
 
 - Severity: Medium
   - Concern: Live end-to-end execution of a grounded wonder sitting with MCP `ImageContent` camera frames and post-deploy trace scanning is `UNVERIFIED` until W1 is deployed in order.
-  - Mitigation: Governor `/health` capability gate (`wonder_binding: true`) prevents Hub from running a sitting against an un-upgraded governor; `HUB_CURIOSITY_WONDER_ENABLED=false` parks the line cleanly while keeping all rows readable; `scripts/check_wonder_traces.py` must pass on the first real closing sitting before W1 is declared done live.
-- Severity: Medium (raised in Orion review 1/3, Q3)
-  - Concern: `GET /api/wonder` and `GET /api/wonder/sittings/{id}` have no HTTP auth (same pattern as other Hub operator routes). `dig wonder` never calls them and `orion_readonly` blocks `wonder_stand`, `wonder_meeting`, and `wonder_turn`, but a manual HTTP call from inside Orion's container to `ORION_DIG_HUB_URL` could still reach those endpoints.
-  - Mitigation: Documented honestly to Orion and Juniper; if Juniper wants the HTTP door sealed alongside Postgres before test 2 accumulates, gate `/api/wonder` and `/api/wonder/sittings/{id}` behind an operator token/cookie in a follow-up.
-- Severity: Low (raised in Orion review 1/3, Q2 & Q5)
-  - Concern: Reopening `wonder_stand`, `wonder_meeting`, and `wonder_turn` after test 2 is still a manual W2/W4 widened-grant file applied with Juniper's yes, and `call_second_reading` currently runs on the `wonder` GPU route rather than pinning a distinct model family from `served_model`.
-  - Mitigation: Both are tracked for W2 once W1 has live sittings and `config/wonder_test.json` approaches the 150-choice threshold.
+  - Mitigation: Governor `/health` capability gate (`wonder_binding: true`) runs before any `wonder_*` SQL query, `tick_wonder` skips cleanly (`tables_missing`) if Hub lands before the migration, `HUB_CURIOSITY_WONDER_ENABLED=false` parks the line cleanly while keeping all rows readable, and `scripts/check_wonder_traces.py` must pass on the first real closing sitting before W1 is declared done live.
+- Severity: Low (raised in Orion review 1/3 Q2 & Q5)
+  - Concern: Reopening `wonder_stand`, `wonder_meeting`, and `wonder_turn` after test 2 is still a manual W2/W4 widened-grant file (and removing `wonder_test2` from `orion/blind_registry.py`) applied with Juniper's yes, and `call_second_reading` currently runs on the `wonder` GPU route rather than pinning a distinct model family from `served_model`.
+  - Mitigation: `wonder_test2` is now enforced in `orion/blind_registry.py` so `apply_orion_readonly_grant.py` and `check_orion_readonly_blind_live.py` refuse any early grant on those three tables; Hub's `/wonder`, `/api/wonder`, and `/api/wonder/sittings/{id}` now return 403 to Docker-network callers, and `/withdraw` and `/close` require a live running Orion turn in `orion.hub.live_turns`.
 
 ## PR link
 

@@ -48,6 +48,10 @@ def revoke_sitting_token(sitting_id: str) -> None:
     _ACTIVE_TOKENS.pop(sitting_id, None)
 
 
+def has_active_sitting_token(sitting_id: str) -> bool:
+    return sitting_id in _ACTIVE_TOKENS
+
+
 def verify_sitting_token(sitting_id: str, token: str) -> Optional[dict[str, Any]]:
     entry = _ACTIVE_TOKENS.get(sitting_id)
     if entry is None:

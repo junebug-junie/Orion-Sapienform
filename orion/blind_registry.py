@@ -162,6 +162,25 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Ended. Nothing draws it now, and the old rows keep their arm.",
     ),
+    Experiment(
+        "wonder_test2",
+        (),
+        {
+            "wonder_stand": (
+                "stand_id", "version", "thread_id", "sitting_id", "move", "holds",
+                "because", "so", "would_change_it", "why_moved", "created_at",
+            ),
+            "wonder_meeting": (
+                "stand_id", "version", "sitting_id", "choice_id", "orion_says", "second_reading",
+            ),
+            "wonder_turn": (
+                "sitting_id", "n", "shown", "reply", "at",
+            ),
+        },
+        {},
+        "Wonder test 2 isolation (PR #5926 / PR #5994): positions, meetings, and turn words stay closed to "
+        "orion_readonly until test 2 reaches its threshold and config/wonder_test.json sets scores_opened true.",
+    ),
 )
 
 

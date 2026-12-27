@@ -23,12 +23,34 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from orion.curiosity.wonder import stand_stage_from_history
+from orion.hub import live_turns
 from orion.schemas.wonder import WonderHandRequestV1
+from scripts.docker_caller_guard import is_docker_network_caller
 from scripts.wonder_hands_backend import execute_wonder_hand, verify_sitting_token
 
 router = APIRouter(tags=["wonder"])
 DENVER = ZoneInfo("America/Denver")
 _TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "wonder.html"
+
+
+def _from_docker(request: Request) -> bool:
+    return is_docker_network_caller(getattr(getattr(request, "client", None), "host", None))
+
+
+def _her_page_only(request: Request) -> None:
+    """Seal Juniper's Wondering page/API from Docker-network callers (including Orion's container)
+    while positions, meetings, and turn words remain closed for test 2."""
+    if _from_docker(request):
+        raise HTTPException(403, "this route is Juniper's page; in a turn, use dig wonder")
+
+
+def _require_live_orion_turn(request: Request, turn_id: str) -> None:
+    if not turn_id:
+        raise HTTPException(400, "turn_id required: run from an Orion turn")
+    turn = live_turns.lookup(turn_id, max_age_s=live_turns.LONGEST_TURN_S)
+    if turn is None:
+        why = "this turn was stopped" if live_turns.is_stopped(turn_id) else "this turn is not running on this Hub now"
+        raise HTTPException(403, why)
 
 
 def _pool(request: Request):
@@ -58,6 +80,7 @@ def _clean_row(row: Any) -> dict[str, Any]:
 
 @router.get("/wonder", response_class=HTMLResponse)
 async def wonder_page(request: Request) -> HTMLResponse:
+    _her_page_only(request)
     if not _TEMPLATE.is_file():
         raise HTTPException(404, "wonder template missing")
     version = str(getattr(request.app.state, "ui_asset_version", "1"))
@@ -67,6 +90,7 @@ async def wonder_page(request: Request) -> HTMLResponse:
 
 @router.get("/api/wonder")
 async def wonder_index(request: Request):
+    _her_page_only(request)
     pool = _pool(request)
     now = datetime.now(timezone.utc)
     pages = await pool.fetch(
@@ -161,6 +185,7 @@ async def wonder_index(request: Request):
 
 @router.get("/api/wonder/sittings/{sitting_id}")
 async def wonder_sitting(sitting_id: str, request: Request):
+    _her_page_only(request)
     pool = _pool(request)
     sitting = await pool.fetchrow("SELECT * FROM wonder_sitting WHERE sitting_id = $1", sitting_id)
     if sitting is None:
@@ -208,8 +233,7 @@ async def wonder_internal_hand(body: WonderHandRequestV1, request: Request):
 async def wonder_withdraw_page(page_id: str, request: Request):
     payload = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     turn_id = str(payload.get("turn_id") or request.headers.get("X-Orion-Correlation-Id") or "").strip()
-    if not turn_id:
-        raise HTTPException(400, "turn_id required: run from an Orion turn")
+    _require_live_orion_turn(request, turn_id)
     pool = _pool(request)
     updated = await pool.fetchrow(
         "UPDATE wonder_page SET withdrawn_at = coalesce(withdrawn_at, now()) "
@@ -225,8 +249,7 @@ async def wonder_withdraw_page(page_id: str, request: Request):
 async def wonder_close_thread(thread_id: str, request: Request):
     payload = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     turn_id = str(payload.get("turn_id") or request.headers.get("X-Orion-Correlation-Id") or "").strip()
-    if not turn_id:
-        raise HTTPException(400, "turn_id required: run from an Orion turn")
+    _require_live_orion_turn(request, turn_id)
     pool = _pool(request)
     updated = await pool.fetchrow(
         "UPDATE wonder_thread SET status = 'closed', closed_at = coalesce(closed_at, now()) "

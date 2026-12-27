@@ -351,6 +351,7 @@ def select_surprise(
                 "ref": partner.doc_id,
                 "words": _plain(partner.text, limit=500),
                 "day": _day_str(partner.occurred_at or partner.created_at),
+                "mode": "vector_band",
             }
         # If the 5..25 band was smaller than 5 items (small corpus), take the oldest unused ranked item.
         live_vectors = {k: v for k, v in vectors.items() if k in docs}
@@ -363,6 +364,7 @@ def select_surprise(
                         "ref": d.doc_id,
                         "words": _plain(d.text, limit=500),
                         "day": _day_str(d.occurred_at or d.created_at),
+                        "mode": "vector_rank",
                     }
     # Deterministic fallback when no vectors exist: oldest unused item.
     unused = [d for d in docs.values() if d.doc_id not in spent and d.doc_id != anchor_id]
@@ -374,4 +376,5 @@ def select_surprise(
         "ref": oldest.doc_id,
         "words": _plain(oldest.text, limit=500),
         "day": _day_str(oldest.occurred_at or oldest.created_at),
+        "mode": "oldest_fallback",
     }

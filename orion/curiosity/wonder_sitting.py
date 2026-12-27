@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
@@ -26,6 +27,7 @@ IsIdle = Callable[[], Awaitable[bool]]
 
 THREADS_PATH = Path(__file__).resolve().parents[2] / "config" / "curiosity" / "wonder_threads.yaml"
 DENVER = ZoneInfo("America/Denver")
+logger = logging.getLogger("orion.curiosity.wonder_sitting")
 
 
 def _denver_day(value: Any, fallback: Optional[datetime] = None) -> str:
@@ -101,6 +103,8 @@ class MemoryWonderStore:
     async def save_sitting(self, row: Mapping[str, Any]) -> None:
         existing = self.sittings.get(row["sitting_id"], {})
         merged = {**existing, **{k: v for k, v in row.items() if v is not None or k not in existing}}
+        if isinstance(existing.get("unreadable"), Mapping) or isinstance(row.get("unreadable"), Mapping):
+            merged["unreadable"] = {**(existing.get("unreadable") or {}), **(row.get("unreadable") or {})}
         self.sittings[row["sitting_id"]] = merged
 
     async def save_page(self, row: Mapping[str, Any]) -> None:
@@ -426,12 +430,13 @@ class PostgresWonderStore:
         )
 
     async def save_meeting(self, row: Mapping[str, Any]) -> None:
-        await self.pool.execute(
+        inserted = await self.pool.fetchval(
             """INSERT INTO wonder_meeting (stand_id, version, sitting_id, choice_id, orion_says, second_reading)
                SELECT $1, $2, $3, $4, $5, $6
                WHERE EXISTS (SELECT 1 FROM personality_choice WHERE choice_id::text = $4)
                ON CONFLICT (sitting_id, stand_id, version, choice_id) DO UPDATE SET
-                 second_reading = coalesce(EXCLUDED.second_reading, wonder_meeting.second_reading)""",
+                 second_reading = coalesce(EXCLUDED.second_reading, wonder_meeting.second_reading)
+               RETURNING choice_id""",
             row["stand_id"],
             int(row["version"]),
             row["sitting_id"],
@@ -439,6 +444,8 @@ class PostgresWonderStore:
             row["orion_says"],
             row.get("second_reading"),
         )
+        if inserted is None:
+            raise ValueError(f"wonder_meeting references missing personality_choice: {row['choice_id']!r}")
 
     async def pending_second_readings(self, thread_id: str) -> list[dict[str, Any]]:
         rows = await self.pool.fetch(
@@ -743,14 +750,20 @@ class WonderSittings:
         await self.store.save_turn(sitting_id, n, prompt, reply)
         return reply
 
-    async def _resolve_voice(self, challenge: Mapping[str, Any]) -> Optional[str]:
+    async def _resolve_voice(self, challenge: Mapping[str, Any]) -> tuple[Optional[str], Optional[dict[str, Any]]]:
         voice_id = challenge.get("voice")
         if not voice_id:
-            return None
+            return None, None
         spec = (self.anchors.get("voices") or {}).get(str(voice_id))
         if not spec:
-            return None
-        full = await self.store.read_voice_text(str(spec["table"]), str(spec["row"]), str(spec["column"]))
+            logger.warning("wonder_anchor_voice_dropped voice_id=%s status=spec_missing", voice_id)
+            return None, {"voice_id": str(voice_id), "status": "spec_missing"}
+        table = str(spec["table"])
+        row_id = str(spec["row"])
+        full = await self.store.read_voice_text(table, row_id, str(spec["column"]))
+        if not full:
+            logger.warning("wonder_anchor_voice_dropped voice_id=%s status=row_missing table=%s row=%s", voice_id, table, row_id)
+            return None, {"voice_id": str(voice_id), "status": "row_missing", "table": table, "row": row_id}
         sliced = wa.verify_voice_slice(
             full,
             start=int(spec["start"]),
@@ -758,8 +771,12 @@ class WonderSittings:
             expected_sha256=str(spec["sha256"]),
         )
         if not sliced:
-            return None
-        return wa.format_voice_quote(str(spec.get("who") or "juniper"), sliced)
+            logger.warning("wonder_anchor_voice_dropped voice_id=%s status=sha256_mismatch table=%s row=%s", voice_id, table, row_id)
+            return None, {"voice_id": str(voice_id), "status": "sha256_mismatch", "table": table, "row": row_id}
+        return (
+            wa.format_voice_quote(str(spec.get("who") or "juniper"), sliced),
+            {"voice_id": str(voice_id), "status": "verified", "table": table, "row": row_id},
+        )
 
     async def sit(
         self,
@@ -878,7 +895,28 @@ class WonderSittings:
             last_page = "(This is your first sitting with this thread.)"
             last_day = _denver_day(now)
 
-        voice_quote = await self._resolve_voice(challenge)
+        voice_quote, voice_receipt = await self._resolve_voice(challenge)
+        unreadable: dict[str, Any] = {}
+        if voice_receipt is not None:
+            unreadable["anchor_voice"] = voice_receipt
+        if surprise is None:
+            unreadable["surprise"] = "empty"
+        elif surprise.get("mode") and surprise.get("mode") != "vector_band":
+            unreadable["surprise_mode"] = str(surprise["mode"])
+        if unreadable:
+            await self.store.save_sitting(
+                {
+                    "sitting_id": sitting_id,
+                    "kind": "open_out",
+                    "offered": list(offered),
+                    "thread_id": tid,
+                    "queued_at": existing.get("queued_at") or now,
+                    "started_at": existing.get("started_at") or now,
+                    "challenge_id": challenge_id,
+                    "surprise_ref": surprise_ref,
+                    "unreadable": unreadable,
+                }
+            )
         prompt2 = w.turn2_prompt(
             last_page=last_page,
             last_day=last_day,

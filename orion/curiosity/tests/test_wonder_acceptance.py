@@ -443,3 +443,57 @@ def test_wonder_move_verb_invokes_llm_gateway_service():
     plan = build_plan_for_verb("wonder_move")
     assert plan.steps and "LLMGatewayService" in plan.steps[0].services
     assert plan.steps[0].requires_gpu is True
+
+
+def test_blind_registry_enforces_wonder_test2_isolation():
+    from orion import blind_registry as reg
+
+    hidden = reg.hidden_names()
+    for table in ("wonder_stand", "wonder_meeting", "wonder_turn"):
+        assert table in hidden and len(hidden[table]) >= 5
+
+
+def test_dropped_anchor_voice_records_unreadable_receipt_and_save_meeting_rejects_missing_choice():
+    from orion.curiosity.wonder_sitting import PostgresWonderStore
+
+    store = MemoryWonderStore()
+    store.voice_texts[("chat_history_log", "row-1", "prompt")] = "Changed text that no longer matches sha256."
+    anchors = {
+        "voices": {
+            "v1": {"id": "v1", "who": "juniper", "table": "chat_history_log", "row": "row-1", "column": "prompt", "start": 1, "length": 10, "sha256": "0" * 64}
+        },
+        "challenges": [{"id": "c1", "for": "open", "voice": "v1", "words": "Push harder."}],
+    }
+
+    async def ask(step, prompt, turn_n=1, allow_living_it=False):
+        if turn_n == 1:
+            return "PICK: 1\nThinking."
+        if turn_n == 2:
+            return "Second turn."
+        return "My page.\nREADY: no"
+
+    sittings = WonderSittings(store=store, ask=ask, anchors=anchors, clock=lambda: T0)
+    out = asyncio.run(
+        sittings.sit(
+            "s-anchor-drop",
+            offered=[{"thread_id": "being-alive", "words": "What is it to be alive?", "tension": "T", "day": "2026-12-20"}],
+            surprise=None,
+        )
+    )
+    assert out == "page"
+    saved = store.sittings["s-anchor-drop"]
+    assert saved["unreadable"]["anchor_voice"]["status"] == "sha256_mismatch"
+    assert saved["unreadable"]["surprise"] == "empty"
+
+    class _MissingChoicePool:
+        async def fetchval(self, sql, *args):
+            assert "RETURNING choice_id" in sql
+            return None
+
+    pg_store = PostgresWonderStore(_MissingChoicePool())
+    with pytest.raises(ValueError, match="missing personality_choice"):
+        asyncio.run(
+            pg_store.save_meeting(
+                {"stand_id": "st1", "version": 1, "sitting_id": "s1", "choice_id": "gone-choice", "orion_says": "fits"}
+            )
+        )

@@ -5083,27 +5083,8 @@ class CuriosityInvestigation:
         if pool is None or store is None:
             return "stores_not_ready"
 
-        # One sitting open/queued at a time.
-        active = await pool.fetchval(
-            "SELECT sitting_id FROM wonder_sitting WHERE finished_at IS NULL AND outcome IS NULL "
-            "AND queued_at > now() - interval '6 hours' LIMIT 1"
-        )
-        if active:
-            return await _mark("queued")
-
-        if not await self._wonder_is_idle(now):
-            return await _mark("not_idle")
-
-        # Section 7: only sittings that actually got the card (started_at IS NOT NULL) count toward the 3.
-        started_today = await store.count_started_today(now)
-        if started_today >= self.wonder_daily_cap:
-            return await _mark("daily_cap")
-
-        last_started = await store.last_started_at()
-        if last_started is not None and (now - last_started).total_seconds() < self.wonder_min_cooldown_sec:
-            return await _mark("cooldown")
-
-        # Section 13 deploy safety: ALWAYS refuse until the running governor reports wonder_binding=true.
+        # Section 13 deploy safety: check governor capability BEFORE touching wonder_* tables so Hub
+        # landing before the migration or governor upgrade skips cleanly without damaging the curiosity tick.
         gov_url = str(
             getattr(self, "governor_health_url", "")
             or os.environ.get("HARNESS_GOVERNOR_HEALTH_URL", "http://orion-athena-harness-governor:7156")
@@ -5112,25 +5093,77 @@ class CuriosityInvestigation:
             logger.info("wonder_skipped reason=governor_lacks_wonder_binding url=%s", gov_url)
             return "governor_lacks_wonder_binding"
 
-        # Section 4 gate: W1 waits until PR #5908 is live and one want has gone the whole way.
-        if not await one_want_went_the_whole_way(pool):
-            return await _mark("off")
+        def _is_missing_relation(exc: Exception) -> bool:
+            cls = type(exc).__name__
+            msg = str(exc).lower()
+            return cls == "UndefinedTableError" or ("does not exist" in msg and "wonder_" in msg)
 
-        await store.seed_threads()
-        due_close = await store.find_thread_due_for_closing()
-        if due_close is None:
-            has_answered_card = bool(
-                await pool.fetchval(
-                    "SELECT EXISTS (SELECT 1 FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
-                    "AND status = 'answered' AND coalesce(answer, '') <> '')",
-                    WONDER_ASK_KIND,
-                )
+        try:
+            # Recover an orphaned mid-sitting row left open by a Hub restart (no active sitting token in this Hub
+            # process and started > 30 min ago), instead of holding the line queued for 6 hours.
+            from scripts.wonder_hands_backend import has_active_sitting_token
+
+            stale_rows = await pool.fetch(
+                "SELECT sitting_id FROM wonder_sitting WHERE started_at IS NOT NULL "
+                "AND finished_at IS NULL AND outcome IS NULL "
+                "AND started_at < now() - interval '30 minutes'"
             )
-            quiet_due = await store.find_quiet_due_threads(now)
-            if not has_answered_card and not quiet_due:
-                tensions = await gather_live_tensions(pool, now=now)
-                if not tensions:
-                    return await _mark("no_tension")
+            for sr in stale_rows or []:
+                stale_id = str(sr["sitting_id"])
+                if not has_active_sitting_token(stale_id):
+                    await pool.execute(
+                        "UPDATE wonder_sitting SET finished_at = $2, outcome = 'failed', "
+                        "outcome_reason = 'hub_restarted_mid_sitting' "
+                        "WHERE sitting_id = $1 AND finished_at IS NULL AND outcome IS NULL",
+                        stale_id,
+                        now,
+                    )
+                    logger.warning("wonder_stale_sitting_recovered sitting_id=%s reason=hub_restarted_mid_sitting", stale_id)
+
+            # One sitting open/queued at a time.
+            active = await pool.fetchval(
+                "SELECT sitting_id FROM wonder_sitting WHERE finished_at IS NULL AND outcome IS NULL "
+                "AND queued_at > now() - interval '6 hours' LIMIT 1"
+            )
+            if active:
+                return await _mark("queued")
+
+            if not await self._wonder_is_idle(now):
+                return await _mark("not_idle")
+
+            # Section 7: only sittings that actually got the card (started_at IS NOT NULL) count toward the 3.
+            started_today = await store.count_started_today(now)
+            if started_today >= self.wonder_daily_cap:
+                return await _mark("daily_cap")
+
+            last_started = await store.last_started_at()
+            if last_started is not None and (now - last_started).total_seconds() < self.wonder_min_cooldown_sec:
+                return await _mark("cooldown")
+
+            # Section 4 gate: W1 waits until PR #5908 is live and one want has gone the whole way.
+            if not await one_want_went_the_whole_way(pool):
+                return await _mark("off")
+
+            await store.seed_threads()
+            due_close = await store.find_thread_due_for_closing()
+            if due_close is None:
+                has_answered_card = bool(
+                    await pool.fetchval(
+                        "SELECT EXISTS (SELECT 1 FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
+                        "AND status = 'answered' AND coalesce(answer, '') <> '')",
+                        WONDER_ASK_KIND,
+                    )
+                )
+                quiet_due = await store.find_quiet_due_threads(now)
+                if not has_answered_card and not quiet_due:
+                    tensions = await gather_live_tensions(pool, now=now)
+                    if not tensions:
+                        return await _mark("no_tension")
+        except Exception as exc:  # noqa: BLE001
+            if _is_missing_relation(exc):
+                logger.warning("wonder_skipped reason=tables_missing err=%s", exc)
+                return "tables_missing"
+            raise
 
         run_id = f"wonder-{now.strftime('%Y%m%dT%H%M%S')}"
         correlation_id = run_id

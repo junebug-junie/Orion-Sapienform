@@ -47,12 +47,12 @@ class _FakePool:
         return "OK"
 
 
-def _client():
+def _client(host: str = "127.0.0.1"):
     app = FastAPI()
     app.state.memory_pg_pool = _FakePool()
     app.state.ui_asset_version = "test1"
     app.include_router(wonder_router)
-    return TestClient(app)
+    return TestClient(app, client=(host, 50000))
 
 
 def test_wonder_page_and_api_show_pages_positions_disputes_and_sittings_to_juniper():
@@ -76,7 +76,9 @@ def test_wonder_page_and_api_show_pages_positions_disputes_and_sittings_to_junip
     assert full.json()["turns"][0]["reply"] == "Reply 1"
 
 
-def test_internal_hand_requires_valid_token_and_withdraw_close_require_turn_id():
+def test_internal_hand_requires_valid_token_and_withdraw_close_require_turn_id(monkeypatch):
+    from orion.hub import live_turns
+
     c = _client()
     bad = c.post("/api/wonder/internal/hand", json={"sitting_id": "s1", "turn_id": "t1", "token": "wrong", "hand": "feel", "args": {}})
     assert bad.status_code == 403
@@ -93,6 +95,8 @@ def test_internal_hand_requires_valid_token_and_withdraw_close_require_turn_id()
         revoke_sitting_token("s1")
 
     assert c.post("/api/wonder/pages/p1/withdraw", json={}).status_code == 400
+    assert c.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "t-1"}).status_code == 403
+    monkeypatch.setattr(live_turns, "lookup", lambda tid, max_age_s=None: object() if tid == "t-1" else None)
     assert c.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "t-1"}).status_code == 200
     assert c.post("/api/wonder/threads/being-alive/close", json={"turn_id": "t-1"}).status_code == 200
 
@@ -185,3 +189,82 @@ def test_run_wonder_grounded_turn_and_hand_concern_schema_contracts(monkeypatch)
     # Second hand_concern in the same sitting is refused (once only).
     res2 = asyncio.run(execute_wonder_hand(req, pool=pool, bus=_FakeBus(), source_ref=ServiceRef(name="orion-hub", version="1", node="athena"), now=T0))
     assert res2.refused is True
+
+
+def test_docker_caller_cannot_read_wonder_routes_and_withdraw_requires_live_turn(monkeypatch):
+    from orion.hub import live_turns
+
+    # Real Docker bridge address (no mock on _from_docker): Orion's container cannot read Juniper's wonder page/API.
+    docker_client = _client(host="172.18.0.5")
+    assert docker_client.get("/wonder").status_code == 403
+    assert docker_client.get("/api/wonder").status_code == 403
+    assert docker_client.get("/api/wonder/sittings/s1").status_code == 403
+
+    # From Docker, withdraw/close with a non-running turn_id is refused (403).
+    assert docker_client.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "not-running"}).status_code == 403
+    assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "not-running"}).status_code == 403
+
+    # With a live running turn registered in live_turns, withdraw/close succeeds.
+    monkeypatch.setattr(live_turns, "lookup", lambda tid, max_age_s=None: object() if tid == "live-t1" else None)
+    assert docker_client.post("/api/wonder/pages/p1/withdraw", json={"turn_id": "live-t1"}).status_code == 200
+    assert docker_client.post("/api/wonder/threads/being-alive/close", json={"turn_id": "live-t1"}).status_code == 200
+
+
+def test_tick_wonder_skips_cleanly_before_migration_and_recovers_stale_sitting(monkeypatch, caplog):
+    import asyncio
+    import logging
+    from scripts.curiosity_investigation import CuriosityInvestigation
+    from scripts import wonder_run
+
+    class UndefinedTableError(Exception):
+        pass
+
+    class _NoTablePool:
+        async def fetch(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_sitting" does not exist')
+
+        async def fetchval(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_sitting" does not exist')
+
+        async def execute(self, sql, *args):
+            raise UndefinedTableError('relation "wonder_line_state" does not exist')
+
+    async def _gov_ok(url):
+        return True
+
+    monkeypatch.setattr(wonder_run, "governor_supports_wonder_binding", _gov_ok)
+    loop = object.__new__(CuriosityInvestigation)
+    loop.wonder_enabled = True
+    loop.wonder_daily_cap = 3
+    loop.wonder_min_cooldown_sec = 14400.0
+    loop.governor_health_url = "http://orion-athena-harness-governor:7156"
+    loop._run_lock = asyncio.Lock()
+    loop._pool_provider = lambda: _NoTablePool()
+
+    with caplog.at_level(logging.WARNING, logger="orion-hub.curiosity_investigation"):
+        res = asyncio.run(loop.tick_wonder(now=T0))
+    assert res == "tables_missing"
+    assert any("wonder_skipped reason=tables_missing" in r.getMessage() for r in caplog.records)
+
+    # Also verify stale mid-sitting recovery when Hub restarted without an active sitting token.
+    updated = []
+
+    class _StalePool:
+        async def fetch(self, sql, *args):
+            if "started_at IS NOT NULL" in sql and "30 minutes" in sql:
+                return [{"sitting_id": "stale-s1"}]
+            return []
+
+        async def fetchval(self, sql, *args):
+            return None
+
+        async def execute(self, sql, *args):
+            if "hub_restarted_mid_sitting" in sql:
+                updated.append(args[0])
+            return "OK"
+
+    loop._pool_provider = lambda: _StalePool()
+    loop._wonder_is_idle = lambda now: asyncio.sleep(0, result=False)
+    res2 = asyncio.run(loop.tick_wonder(now=T0))
+    assert res2 == "not_idle"
+    assert updated == ["stale-s1"]

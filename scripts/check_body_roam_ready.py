@@ -27,11 +27,11 @@ from orion_sql_read import argv as sql_argv  # noqa: E402
 TABLES = ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model")
 # role -> table -> privileges. A test keeps the service rows equal to config/integration/postgres_table_writers.yaml.
 NEEDS = {
-    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT",)},
+    "orion_sql_writer": {"embodied_roam_segment": ("INSERT", "SELECT"), "body_roam_decision": ("INSERT", "SELECT")},
     "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
                         "body_roam_motion_model": ("INSERT",)},
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
-    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
+    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",), "body_place": ("SELECT",)},
 }
 # Every service this change touches that a pull must have rebuilt. orion-cortex-orch: a verb it was not rebuilt with
 # is inactive to it (2026-09-04, scripts/rebuild_services_from_git_diff.sh).
@@ -42,6 +42,7 @@ SERVICES = ("orion-thought", "orion-hub", "orion-mind", "orion-prediction", "ori
 # channel -> how many must listen: orion-sql-writer and the planner on segments, one of them on each other channel.
 LISTENERS = {"orion:physical_body:roam:segment": 2, "orion:body_roam:decision": 1, "orion:physical_body:roam:status": 1}
 HEALTH_URL = os.environ.get("BODY_ROAM_HEALTH_URL", "http://localhost:8134/health")
+STOP_MAX_AGE_DAYS = 7  # an older answer says nothing about today's car, Hub or network
 DEPLOYED_HEAD = Path.home() / ".orion" / "post_pull_deployed_head"
 Line = tuple[Optional[bool], str]  # True there, False missing, None could not be read
 
@@ -83,6 +84,31 @@ def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
         (not got["missing"], "service grants" + (f" missing: {'; '.join(got['missing'])}. Re-apply the role files" if got["missing"] else "")),
         (not closed, "Orion's read grant" + (f" missing on {', '.join(closed)}" if closed else "")),
     ]
+
+
+def stop(run: Callable[[list[str]], str] = _run) -> Line:
+    """Did the car take the newest STOP from the Hub, and was that lately? Taken means the car said yes. It does not
+    prove how fast the wheels stood still, and not that it was moving."""
+    sql = ("SELECT coalesce(json_agg(s), '[]'::json) FROM (SELECT asked_at, taken_at, state, "
+           "taken_at IS NOT NULL AS taken, "
+           "round(extract(epoch FROM taken_at - asked_at) * 1000) AS ms, "
+           "extract(epoch FROM now() - asked_at) / 86400 AS days FROM body_operator_request "
+           "WHERE route = 'operator' AND op = 'stop' ORDER BY asked_at DESC LIMIT 1) s")
+    try:
+        got = json.loads(run(sql_argv(sql)))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return None, f"STOP not read: {exc}"
+    press = "Press it once while the car stands still"
+    if not got:
+        return False, f"STOP: none was ever sent from the Hub. {press}"
+    last = got[0]
+    if not last["taken"]:
+        return False, f"STOP: the car did not take the newest one, sent at {last['asked_at']} ({last['state']}). {press}"
+    if last["state"] != "answered":  # the car's yes came after the Hub had stopped waiting
+        return False, f"STOP: the car took the newest one late, {last['ms']:.0f} ms after the press. {press}"
+    if last["days"] > STOP_MAX_AGE_DAYS:
+        return False, f"STOP: the car last took one {last['days']:.0f} days ago, {STOP_MAX_AGE_DAYS} is the limit. {press}"
+    return True, f"STOP from the Hub: the car took the newest one at {last['taken_at']}, {last['ms']:.0f} ms after the press"
 
 
 def readers(path: Path = DEPLOYED_HEAD, run: Callable[[list[str]], str] = _run) -> Line:
@@ -136,4 +162,4 @@ def verdict(lines: list[Line]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(verdict([*database(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))
+    raise SystemExit(verdict([*database(), stop(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

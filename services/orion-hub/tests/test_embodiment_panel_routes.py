@@ -216,6 +216,44 @@ def test_window_roam_and_decision_show_with_their_ages(panel):
     assert out["decision"]["decision"]["chosen"] == "left" and out["decision"]["age_s"] < 2
 
 
+def test_the_overview_and_a_new_roam_still_work_after_a_planner_choice_on_python_3_10(panel, monkeypatch):
+    """Live 2026-12-27: Hub runs Python 3.10, whose fromisoformat refuses "...Z". One planner choice then broke the
+    overview and every roam start. CI runs 3.12, which takes the Z, so the 3.10 rule is put in here."""
+    class Like310(type(datetime)):
+        def __instancecheck__(cls, value):
+            return isinstance(value, datetime)
+
+    class Strict(datetime, metaclass=Like310):
+        @classmethod
+        def fromisoformat(cls, text):
+            if text.endswith("Z"):
+                raise ValueError(f"Invalid isoformat string: {text!r}")
+            return datetime.fromisoformat(text)
+
+    at = datetime.now(timezone.utc)
+    panel.presence.ingest_state(car_state(at, session=window(at)))
+    panel.cache.ingest_decision(decision(decided_at=at.isoformat()))
+    monkeypatch.setattr(mod, "datetime", Strict)
+    assert panel.cache.snapshot()["decision"]["decision"]["decided_at"].endswith("Z")
+    assert panel.client.get("/api/embodiment/overview").json()["decision"]["age_s"] < 5
+    start = panel.client.post("/api/embodiment/roam", json={"op": "start", "confirm_orion_stopped": True}, headers=PAGE)
+    assert start.status_code == 200 and start.json()["sent"] is True
+
+
+def test_stop_still_reaches_the_car_while_the_overview_is_broken(panel, monkeypatch):
+    """Live 2026-12-27 the overview and every roam start answered 500. STOP must not share that path."""
+    def broken(**_):
+        raise ValueError("Invalid isoformat string")
+
+    monkeypatch.setattr(panel.cache, "snapshot", broken)
+    with pytest.raises(ValueError):
+        panel.client.get("/api/embodiment/overview")
+    panel.bus.answer = reply_ok()
+    out = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()
+    assert out["sent"] is True and out["answered"] is True and out["ok"] is True
+    assert [envelope.payload["op"] for _, envelope in panel.bus.sent] == ["stop"]
+
+
 def test_a_roam_status_that_stopped_coming_reads_quiet_not_live(panel):
     panel.cache.ingest_status(status("cruising", roam_id="roam-1"), received_at=datetime.now(timezone.utc) - timedelta(seconds=30))
     out = panel.client.get("/api/embodiment/overview").json()
@@ -391,6 +429,7 @@ def test_a_table_created_later_is_seen_without_a_restart(panel):
     panel.cache.ingest_decision(decision("d-live"))
     decisions = panel.client.get("/api/embodiment/decisions").json()["decisions"]
     assert [d["decision_id"] for d in decisions] == ["d-live", "d-stored"]
+    assert all(d["decided_at"].endswith("+00:00") for d in decisions), "stored and live times have one form"
     assert decisions[1]["chosen_by"] == "reflex_only" and decisions[1]["options"][0]["option_id"] == "hold"
 
 

@@ -201,7 +201,7 @@ The `-u postgres` matters: since 2026-12-12 the database accepts a local login a
 
 One `orion-files.tar.gz` per night from `/mnt/orion-fcc`, the disk Orion writes to.
 It holds `projects/`, `attachments/`, `dig/`, `docs/`, `look/`, `notes/`,
-`reference-library/`, `self/` and `state/`, plus `body/` once it exists. The target
+`reference-library/`, `self/` and `state/`, plus `body/` and `wiki/` once they exist. The target
 fails if any of the first nine is missing or the disk is not mounted, so a lost
 folder is never stored as a good backup. A folder that is
 still there but was emptied gives a warning (see "Warnings"). Repo clones, worktrees, `past/` (repo exports that expire),

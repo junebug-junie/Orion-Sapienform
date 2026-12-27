@@ -421,6 +421,7 @@ from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
 from orion.schemas.thought import TURN_REFUSED_PREFIX, refusal_words
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG
+from orion.schemas.orion_pursuit import unmarked_tag
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
@@ -4269,6 +4270,43 @@ class CuriosityInvestigation:
         ))
         return rows[:LIVED_OPEN_QUESTIONS_CAP]
 
+    async def _top_surprise_action_outcome(self, now: datetime) -> Optional[dict]:
+        """The day's top-surprise action_outcome. Called only while ACT_CONSEQUENCE_READERS_LIVE is on."""
+        from orion.act_consequence import TOP_SURPRISE_ACTION_OUTCOME_SQL, denver_day_bounds
+
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        lo, hi = denver_day_bounds(now)
+        sql = TOP_SURPRISE_ACTION_OUTCOME_SQL.replace("%(lo)s", "$1").replace("%(hi)s", "$2")
+        try:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow(sql, lo, hi)
+        except Exception as exc:  # noqa: BLE001 -- a failed seed read leaves the pool as it was
+            logger.warning("curiosity_act_consequence_seed_unread err=%s", exc)
+            return None
+        if not row:
+            return None
+        out = dict(row)
+        payload = out.get("payload_json") or {}
+        if isinstance(payload, str):
+            import json
+            try:
+                payload = json.loads(payload)
+            except (TypeError, ValueError):
+                payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        out["payload"] = payload
+        upheld = None
+        verdict = str(out.get("verdict") or "")
+        if "claim_upheld=false" in verdict:
+            upheld = False
+        elif "claim_upheld=true" in verdict:
+            upheld = True
+        out["claim_upheld"] = upheld
+        return out
+
     async def _fetch_self_questions(self) -> list[dict]:
         pool = self._pool_provider()
         if pool is None:
@@ -5270,6 +5308,11 @@ class CuriosityInvestigation:
             )
         recent = await self._read_recent_self_families()
         pool = await self._self_now_pool(pool, now=now)
+        from orion.act_consequence import action_outcome_seed, readers_live
+        if readers_live():
+            seed = action_outcome_seed(await self._top_surprise_action_outcome(now))
+            if seed is not None:
+                pool = [*pool, seed]
         picked = pick_question(
             pool=pool,
             recent_families=recent,
@@ -8492,7 +8535,8 @@ class CuriosityInvestigation:
                     "session_id": request.session_id,
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
-                    "resume_key": f"{request.run_id}:{request.source_tag}",
+                    # A second try of a pursuit's turn can carry the outside mark in its tag. It is the same turn.
+                    "resume_key": f"{request.run_id}:{unmarked_tag(request.source_tag)}",
                 }
                 if request.gpu_lease is not None:
                     # A hold's role (e.g. agent-gpu2) is not a route: FCC names the hold's

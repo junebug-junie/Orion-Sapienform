@@ -81,3 +81,9 @@ def test_gateway_compose_service_is_loopback_and_skips_the_bus_wait():
     assert gw['entrypoint']==[] and gw['command'][:2]==['uvicorn','scripts.retro_gateway:app']
     assert gw['command'][gw['command'].index('--host')+1]=='127.0.0.1'
     assert gw['volumes']==compose['services']['hub-app']['volumes'][:2]  # socket + auth only
+    env = gw.get("environment") or []
+    assert "SERVICE_NAME=hub-retro-gateway" in env
+    # retro-gateway has no FCC mount and must not send outbound mesh text; if it ever calls load_guard,
+    # hub-retro-gateway is in _WIKI_HOLD_SERVICES so it holds closed rather than skipping the wiki check.
+    gw_src = (Path(__file__).resolve().parents[2] / "scripts/retro_gateway.py").read_text()
+    assert "mesh_edge" not in gw_src and "load_guard" not in gw_src

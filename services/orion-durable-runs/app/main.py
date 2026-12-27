@@ -103,6 +103,10 @@ attention_wins: Any = None  # app.attention_win_offers.AttentionWinOffers while 
 _attention_wins_task: asyncio.Task | None = None
 want_life: Any = None  # app.want_life.WantLifeLoop: what touches the wants Orion holds, and their offers to Prime
 _want_life_task: asyncio.Task | None = None
+pursuits: Any = None  # app.pursuit_store.Pursuits: what Orion took up on purpose, and its trail
+_pursuits_task: asyncio.Task | None = None
+pursuit_turns: Any = None  # app.pursuit_turns.PursuitTurns: starts the next turn when a choice Orion stored is due
+_pursuit_turns_task: asyncio.Task | None = None
 _relief_task: asyncio.Task | None = None
 _market_refresh_task: asyncio.Task | None = None   # keeps the bid market's history warm (issue #3382)
 chronicle: Any = None
@@ -618,7 +622,19 @@ def _build_feeling() -> dict:
         )
 
     async def record_feeling_transition(tx) -> bool:
-        return await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        ok = await feeling_store.record_transition(_checkpointer_cm, feeling_store.transition_row(tx, tz))
+        if ok and s.feeling_attention_enabled and rpc_bus is not None:
+            from orion.feeling.attention import FEELING_NEWS_REDIS_KEY, news_from_transition
+            import json as _json
+            payload = news_from_transition(tx.model_dump(mode="json") if hasattr(tx, "model_dump") else tx)
+            try:
+                await asyncio.wait_for(
+                    rpc_bus.redis.setex(FEELING_NEWS_REDIS_KEY, 360, _json.dumps(payload)),
+                    timeout=2.0,
+                )
+            except Exception:  # noqa: BLE001 -- the stored row stands; Attention misses this pulse
+                logger.warning("feeling_news_redis_write_failed", exc_info=True)
+        return ok
 
     async def load_feeling_seed(now):
         return await feeling_store.load_recent_transitions(_checkpointer_cm, now)
@@ -900,6 +916,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global want_life, _want_life_task
+    global pursuits, _pursuits_task, pursuit_turns, _pursuit_turns_task
     global relief_loop, _relief_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
@@ -1085,8 +1102,19 @@ async def lifespan(app: FastAPI):
             if _settings.need_reach_enabled:  # what Prime's own needs are read from
                 reads = {"need_inputs": lambda: hunger_inputs_body("prime", reader="need_reach"),
                          "learning": lambda: read_learning(_settings.physiology_prediction_url.strip())}
-            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled, **reads)
+            want_life = WantLifeLoop(_checkpointer_cm, lambda: market, offers_enabled=_settings.want_offers_enabled,
+                                     pursuits_start=lambda: pursuits is not None and pursuits.turns_start(), **reads)
             _want_life_task = asyncio.create_task(want_life.run_forever(_stop), name="want-life")
+            from app.pursuit_store import Pursuits
+
+            pursuits = Pursuits(_checkpointer_cm, runner._publish if runner is not None else None)
+            _pursuits_task = asyncio.create_task(pursuits.run_forever(_stop), name="pursuits")
+            from app.pursuit_turns import PursuitTurns
+
+            pursuit_turns = PursuitTurns(pursuits, lambda: admission, enabled=_settings.pursuit_enabled)
+            if admission is not None:
+                admission.pursuit_turns = pursuit_turns
+            _pursuit_turns_task = asyncio.create_task(pursuit_turns.run_forever(_stop), name="pursuit-turns")
         if _settings.orion_core_pages_enabled:
             if rpc_bus is None and _checkpointer_cm is None:
                 logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
@@ -1390,6 +1418,12 @@ async def lifespan(app: FastAPI):
         if _want_life_task is not None:
             _want_life_task.cancel()
             await asyncio.gather(_want_life_task, return_exceptions=True)
+        if _pursuit_turns_task is not None:
+            _pursuit_turns_task.cancel()
+            await asyncio.gather(_pursuit_turns_task, return_exceptions=True)
+        if _pursuits_task is not None:
+            _pursuits_task.cancel()
+            await asyncio.gather(_pursuits_task, return_exceptions=True)
         if _relief_task is not None:
             _relief_task.cancel()
             await asyncio.gather(_relief_task, return_exceptions=True)
@@ -1441,6 +1475,8 @@ app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
 app.include_router(rhythm_router)
 from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
+from app.pursuit_routes import build_pursuit_router
+app.include_router(build_pursuit_router(lambda: pursuits))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
 from app.expecting_threads import build_expecting_router
@@ -1472,6 +1508,9 @@ async def health() -> dict[str, Any]:
         "attention_wins": attention_wins.health() if attention_wins is not None else None,
         # The life of a want: held wants, touches and offers, in counts only (app/want_life.py).
         "want_life": want_life.health() if want_life is not None else None,
+        # Pursuits: choices and steps in counts only (app/pursuit_store.py).
+        "pursuits": pursuits.health() if pursuits is not None else None,
+        "pursuit_turns": pursuit_turns.health() if pursuit_turns is not None else None,
         # PR field notes Patch 2: the last poll (merged PRs seen, runs submitted, code records written).
         "field_note_poll": field_notes.health() if field_notes is not None else None,
         # Daily reminiscence Patch 2: the last tick's decision (episode, week, run submitted or why not).
@@ -1919,7 +1958,7 @@ async def feeling_state():
         "ok": known,
         "known": known,
         "status": frame.readout.status,
-        "shadow": True,
+        "shadow": not (_settings.feeling_attention_enabled or _settings.feeling_understanding_enabled),
         "age_sec": round(age, 1),
         "frame": frame.model_dump(mode="json"),
         "daily_rollup": await _feeling_daily_rollup_today(),
@@ -2116,9 +2155,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset()))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
-    from orion.temporal_self.now import NOW_MAX_PINNED
+    from orion.act_consequence import now_pin_cap
 
-    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:NOW_MAX_PINNED]
+    pin_ids = [i.strip() for i in (include or "").split(",") if i.strip()][:now_pin_cap(organ=organ)]
     pinned = await _now_read(store.by_id(pin_ids, own_kinds=excluded_kinds)) if pin_ids else []
     pinned.sort(key=lambda r: pin_ids.index(str(r["event_id"])) if str(r["event_id"]) in pin_ids else len(pin_ids))
     from orion.temporal_self.now import ARC_REF_PREFIX, NOW_MAX_HELD_REFS, held_lookup
@@ -2271,8 +2310,12 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
     """The body of GET /temporal-self/hunger for a registered ``organ`` (raises on a failed read)."""
     from datetime import datetime, timedelta, timezone
 
+    from orion.act_consequence import (citing_for_actor, citing_gate_note, citing_organs_by_actor, readers_live,
+                                       use_drop_rows_from_closes)
+    from orion.grammar.output_used_families import load_output_used_actors
     from orion.integration.organs import load_organs
-    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, pick_surprises
+    from orion.prime.hunger import (OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR, is_held_output_used_act,
+                                    pick_surprises)
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
@@ -2288,12 +2331,42 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS), sentinel_road=_settings.sentinel_hunger_road))
     scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
+    use_drops: list = []
+    citing_map: dict = {}
+    if readers_live():
+        # Fails closed: without the citing counts every output_used act stays held and no drop is reported. The other
+        # surprises and Juniper's messages must not go down with this read.
+        close_rows: list = []
+        try:
+            citing_rows, close_rows = await store.act_citing_and_drops(as_of=as_of)
+            citing_map = citing_organs_by_actor(citing_rows)
+            logger.info("temporal_self_hunger_citing_gate organ=%s reader=%s %s", organ, reader, " ".join(
+                f"{actor}={citing_gate_note(citing_map.get(actor))}"
+                for actor in sorted(load_output_used_actors() | set(citing_map))))
+        except Exception as exc:  # noqa: BLE001
+            citing_map, close_rows = {}, []
+            logger.warning("temporal_self_hunger_citing_gate_unread organ=%s reader=%s err=%s: %s (output_used stays held)",
+                           organ, reader, type(exc).__name__, str(exc)[:200])
+        kept = []
+        held_n = int(skipped.get("output_used") or 0)
+        for r in rows:
+            payload = r.get("payload_json") or {}
+            if isinstance(payload, str):
+                payload = {}
+            actor = str(payload.get("target_id") or "")
+            if is_held_output_used_act(r["source_kind"], payload, citing=citing_for_actor(citing_map, actor)):
+                held_n += 1
+                continue
+            kept.append(r)
+        rows = kept
+        skipped["output_used"] = held_n
+        use_drops = use_drop_rows_from_closes(close_rows, as_of=as_of, citing=citing_map)
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s reader=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_own_pursuit=%d skipped_output_used=%d skipped_sentinel=%d", organ, reader, len(rows),
                 len(surprises),
                 len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
-                skipped.get("output_used", 0), skipped.get("sentinel", 0))
+                skipped.get("own_pursuit", 0), skipped.get("output_used", 0), skipped.get("sentinel", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -2302,13 +2375,19 @@ async def hunger_inputs_body(organ: str, reader: str = "route") -> dict:
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
+            **({"signal_id": (r.get("payload_json") or {}).get("signal_id")}
+               if readers_live() and isinstance(r.get("payload_json"), dict)
+               and (r.get("payload_json") or {}).get("signal_id") else {}),
+            **({"verdict": r.get("verdict")}
+               if readers_live() and r.get("verdict") else {})}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,
                  "last_prompt": " ".join(str((last or {}).get("prompt") or "").split())[:HUNGER_PROMPT_CAP],
                  "last_event_id": last_event},
         sentinel_hunger_road=_settings.sentinel_hunger_road,
+        use_drops=use_drops,
     )
     return body.model_dump(mode="json")
 

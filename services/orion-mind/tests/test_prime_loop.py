@@ -119,6 +119,7 @@ def runtime(*, answer, bus=None, outcome="funded", runs=(), pending=None, holdba
     GET, in order."""
     clock = {"now": now}
     pages = {"http://dr:8121/physiology/state": BODY, "http://dr:8121/temporal-self/frame": TEMPORAL,
+             "http://dr:8121/pursuits?ended=0": {"live": [], "resting": [], "ended": [], "turns_start_by_themselves": True, "marked": []},
              **(extra_pages or {})}
     urls = []
 

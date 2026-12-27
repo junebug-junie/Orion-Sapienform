@@ -66,6 +66,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.orion_pursuit import PURSUIT_TURN_MARKED_TAG
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
@@ -102,6 +103,8 @@ class HarnessMotorResult:
     # Why the motor stopped (orion/harness/stop_reason.py): ``cancel:<reason>`` when a
     # harness cancel killed it, else the motor's error code, else None.
     stop_reason: str | None = None
+    # What outside content this turn took in (OutsideContent.reasons()); [] none, None unknown.
+    outside_content: list[str] | None = None
     draft_molecule: HarnessDraftMoleculeV1 | None = None
     grammar_collector: HarnessGrammarCollector | None = None
     # Wall time for the FCC leg ALONE -- the motor loop, not the turn. This is
@@ -207,6 +210,12 @@ def _served_model_from_metadata(meta: object) -> str | None:
     return raw or None
 
 
+def _started_fresh(meta: object) -> bool:
+    """True when the motor says this drive neither reloaded an earlier attempt's session nor was handed a digest of one."""
+    plan = meta.get("session_resume") if isinstance(meta, dict) else None
+    return isinstance(plan, dict) and plan.get("resumed") is False and not plan.get("carry_chars")
+
+
 def _session_continuation_from_metadata(meta: object) -> dict[str, Any] | None:
     """The motor's requested-vs-reported session record, or None when this turn named no session."""
     if not isinstance(meta, dict):
@@ -251,7 +260,7 @@ def is_chat_reply_request(request: Any) -> bool:
 
 
 def is_gh_read_only_request(request: Any) -> bool:
-    """True for a session round-up turn.
+    """True for a session round-up turn, and for a pursuit turn that starts from a marked trail.
 
     The harness workflow is Hub's source tag ``session_roundup:<roundup_id>``
     (``_session_roundup_step``). A durable re-send (#4127) uses that same tag.
@@ -264,6 +273,9 @@ def is_gh_read_only_request(request: Any) -> bool:
     workflow = str(getattr(request, "workflow", None) or "").strip()
     if not workflow:
         return False
+    # A pursuit turn whose trail was written after outside content (services/orion-durable-runs/app/pursuit_turns.py): GitHub is public.
+    if workflow.startswith(PURSUIT_TURN_MARKED_TAG + ":"):
+        return True
     if workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":"):
         return True
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
@@ -728,6 +740,9 @@ class HarnessRunner:
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None
 
+        # Every durable run has a resume key, also on its first attempt. The motor's last frame says whether a session was
+        # really resumed; a chat reply never resumes one.
+        started_fresh = is_chat_reply_request(request)
         if getattr(request, "resume_key", None):
             # A resumed CLI session may already hold outside text the step stream never shows.
             outside_content.add("resume")
@@ -766,8 +781,7 @@ class HarnessRunner:
                     if not isinstance(step, dict):
                         continue
                     reading_tracker.observe(step)
-                    if notes_file is not None:
-                        outside_content.observe(step)
+                    outside_content.observe(step)  # every turn, not only one with a notes file: the turn record says what was seen
                     # Heartbeat frames stay in the live stream, receipts and step_count (unchanged)
                     # but are not grammar-recorded work: kept out of the collector atoms AND out
                     # of step_char_sum/max so avg_step_chars (= sum / completed atoms) keeps a
@@ -844,6 +858,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(meta)
                     seen_continuation = _session_continuation_from_metadata(meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -894,6 +909,7 @@ class HarnessRunner:
                     seen_served_model = _served_model_from_metadata(err_meta)
                     if seen_served_model:
                         fcc_served_model = seen_served_model
+                    started_fresh = started_fresh or _started_fresh(err_meta)
                     seen_continuation = _session_continuation_from_metadata(err_meta)
                     if seen_continuation is not None:
                         session_continuation = seen_continuation
@@ -967,6 +983,7 @@ class HarnessRunner:
                     )
                     break
         finally:
+            outside_seen = [r for r in outside_content.reasons() if not (r == "resume" and started_fresh)]
             if notes_on:
                 # Success, error event, or an exception/cancel out of the loop: always harvest.
                 await asyncio.shield(self._settle_working_notes(
@@ -974,7 +991,7 @@ class HarnessRunner:
                     session_id=notes_session,
                     notes_file=notes_file,
                     carried_in=working_notes_block or "",
-                    outside_content=outside_content.reasons(),
+                    outside_content=outside_seen,
                 ))
 
         reading_receipts = reading_tracker.outcomes()
@@ -1069,6 +1086,7 @@ class HarnessRunner:
                 step_count=step_count,
                 exit_code=exit_code,
                 stop_reason=stop_reason,
+                outside_content=outside_seen,
                 compliance_verdict=compliance_verdict if compliance_verdict != "completed" else "failed",
                 grounding_status=grounding_status if grounding_status != "grounded" else "empty_draft",
                 grammar_collector=collector,
@@ -1140,6 +1158,7 @@ class HarnessRunner:
             step_count=step_count,
             exit_code=exit_code,
             stop_reason=stop_reason,
+            outside_content=outside_seen,
             compliance_verdict=compliance_verdict,
             grounding_status=grounding_status,
             cut_short_reason=cut_short_reason,

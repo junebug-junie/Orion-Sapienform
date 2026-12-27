@@ -349,6 +349,10 @@ class Settings(BaseSettings):
             "reads its /sessions.json server-side and opens its pages in a new tab. Empty hides the data."
         ),
     )
+    # Daily work-in-play page (scripts/arcs_roundup_loop.py). Rollback flag, not a rollout flag.
+    HUB_ARCS_ROUNDUP_ENABLED: bool = Field(default=True, alias="HUB_ARCS_ROUNDUP_ENABLED")
+    HUB_ARCS_ROUNDUP_TZ: str = Field(default="America/Denver", alias="HUB_ARCS_ROUNDUP_TZ")
+    HUB_ARCS_ROUNDUP_HOUR: int = Field(default=6, alias="HUB_ARCS_ROUNDUP_HOUR")
 
     # --- Self-observability (hub presence) ---
     HUB_PRESENCE_WRITER_ENABLED: bool = Field(

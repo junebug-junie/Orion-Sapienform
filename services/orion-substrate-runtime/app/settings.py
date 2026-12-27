@@ -259,6 +259,11 @@ class Settings(BaseSettings):
     # reminder; <= 8 per local day, >= 30 min apart), held for attention's 300 s orienting window,
     # else a calm 0.0. An unknown or stale regulation reading writes nothing. ON (ship flags on).
     enable_strain_attention: bool = Field(True, alias="SUBSTRATE_STRAIN_ATTENTION_ENABLED")
+    # Feeling Patch 2: read Redis orion:feeling:news and write node:substrate.feeling. Ship on.
+    feeling_attention_enabled: bool = Field(True, alias="FEELING_ATTENTION_ENABLED")
+    feeling_attention_tick_interval_sec: float = Field(
+        30.0, ge=5.0, alias="FEELING_ATTENTION_TICK_INTERVAL_SEC"
+    )
     strain_attention_tick_interval_sec: float = Field(
         30.0, ge=5.0, alias="SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC"
     )

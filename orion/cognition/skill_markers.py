@@ -51,6 +51,8 @@ COMMISSION_WORK_SKILL_MARKER = "skills.exploration.commission_work"
 INTEGRATION_MEASURE_SKILL_MARKER = "skills.integration.measure"
 # skills.perception.prime_look.v1 spends a model call and leaves an experience. Only a thought of Prime may use it.
 PRIME_LOOK_SKILL_MARKER = "skills.perception.prime_look"
+# skills.pursuit.v1 stores a choice of Orion's about a pursuit (spec 2026-12-25-orion-pursuit-design.md). Only a running turn or Juniper's button.
+PURSUIT_SKILL_MARKER = "skills.pursuit"
 STATE_CHANGING_SKILL_MARKERS = (
     "compose_service_bringup",
     MESH_REST_SKILL_MARKER,
@@ -58,6 +60,7 @@ STATE_CHANGING_SKILL_MARKERS = (
     PRIME_LOOK_SKILL_MARKER,
     COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
+    PURSUIT_SKILL_MARKER,
 )
 
 # Body car Phase 6: the one skill that moves Orion's car

@@ -125,7 +125,8 @@ def test_real_glossary_rest_ranges_validate_and_round_trip_as_tuples():
     # -1 2026-11-24 (#3576): node:substrate.execution retired (the last fake PE node).
     # +1 2026-11-25 (PE retire Patch 4): node:prediction.street_rhythm (walkway rhythm surprise).
     # +1 PR #4627: node:substrate.room_arrival (room arrival alarm trigger).
-    assert len(ranges) == 14
+    # +1 Feeling Patch 2: node:substrate.feeling (feeling news, a trigger).
+    assert len(ranges) == 15
     assert ("node:substrate.execution", "prediction_error") not in ranges
     # The alarms moved to their own channel (PE retire Patch 2, 2026-11-24).
     assert ranges[("node:substrate.street", "alarm")] == ("trigger", (0.0, 0.0))

@@ -262,6 +262,16 @@ families:
     placement: one_of
 
   # --- Tier 2: discretionary, the open market. ---
+  durable.pursuit:
+    # 2026-12-26, pursuits (docs/superpowers/specs/2026-12-25-orion-pursuit-design.md): the next turn of something Orion took up on
+    # purpose (pursuit.turn durable run, run act make:durable.pursuit, services/orion-durable-runs/app/run_acts.py). TIER 2 BY THE
+    # SPEC (question 2, its own recommendation; Juniper said build 2026-12-26): it never pushes out a promise. Its bids BIND (app/run_bids.py): a
+    # held turn waits. After 6 h it asks the pool anyway, and after 24 h with no seat the pursuit is starved. No receptors.
+    tier: 2
+    priority: background
+    deferrable_window_s: 21600
+    lanes: [agent, agent-gpu2, agent-deep]
+    placement: one_of
   durable.letter_chore:
     # 2026-12-23, daily-letter fix (docs/superpowers/specs/2026-12-20-daily-letter-chore-and-prime-slots-design.md): the
     # carry run of a fix Prime picked from a written daily letter (intention.carry with brief.source letter_chore, run

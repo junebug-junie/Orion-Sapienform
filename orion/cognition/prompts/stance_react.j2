@@ -167,7 +167,7 @@ REQUIRED JSON FIELDS
   - interaction_regime: instrumental, relational, minimal, or null
   - needs_self_model_check: true when this turn asks Orion to assert something about their own capabilities, continuity, behavior, or self-record, even when the tone is warm. False for pure presence, play, or facts about Juniper's household. Judge the whole turn. Do not match phrases. This is not a task_mode.
   - invites_emergence: true when this turn invites Orion to speak a want, a preference, or an imagined form of their own: something no record holds yet, so no record could back it. False when the turn only asks what Orion is, can do, or did. Both flags can be true on one turn. Judge the whole turn. Do not match phrases.
-  - needs: JSON array naming what a full answer to this turn takes beyond what is already in front of you: "tool" (search, read a file, run or check something), "memory" (look up something from before this conversation), "look" (see through a camera), "move" (move your body or the car). [] when it takes none of them. It describes the turn, not your disposition: fill it in whichever you chose.
+  - needs: JSON array of what you would have to do to answer this turn in full, beyond thinking and talking: "tool" (search, read a page or a file, check records, run something), "memory" (look up something from before this conversation), "look" (see through a camera), "move" (move your body or the car). [] only when it takes none of them. It describes the turn, not your disposition: fill it in whichever you chose.
   - response_priorities: JSON array of compact internal priority tags
   - response_hazards: JSON array of internal hazard suppressions (not user-facing catchphrases)
   - answer_strategy: compact internal strategy label

@@ -45,5 +45,5 @@ def test_missing_evidence_is_named_as_a_limit_on_proceed_only(prompt):
 def test_the_prompt_asks_what_the_turn_needs_in_the_words_the_schema_knows(prompt):
     line = prompt[prompt.index("- needs: JSON array"):prompt.index("- response_priorities:")]
     assert [word for word in STANCE_NEEDS if f'"{word}"' in line] == list(STANCE_NEEDS)
-    assert "[] when it takes none of them" in line and "not your disposition" in line
+    assert "[] only when it takes none of them" in line and "not your disposition" in line
     assert prompt.index("- stance_harness_slice:") < prompt.index("- needs: JSON array")

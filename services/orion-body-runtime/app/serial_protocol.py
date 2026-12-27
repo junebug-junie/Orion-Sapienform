@@ -50,8 +50,10 @@ DIST_FAR = -1
 _XYZ = r"-?\d+,-?\d+,-?\d+"
 SENSES_RE = re.compile(
     r"^s dist=(?P<dist>nf|far|\d+) line=(?P<line>" + _XYZ + r") acc=(?P<acc>nf|" + _XYZ + r") "
-    r"gyr=(?P<gyr>nf|" + _XYZ + r") volt=(?P<volt>\d+) up=(?P<up>\d+)\s*$"
+    r"gyr=(?P<gyr>nf|" + _XYZ + r") volt=(?P<volt>\d+) up=(?P<up>\d+) x=(?P<x>[0-9a-f]{2})\s*$"
 )
+DIST_MAX_CM = 210       # the firmware stops listening for the echo at about 206 cm
+ANALOG_MAX = 1023
 ACK_RE = re.compile(
     r"^ack m (?P<seq>\d+) (?P<cmd_id>\S+) (?P<left>-?\d+) (?P<right>-?\d+) (?P<ttl>\d+)\s*$"
 )
@@ -137,9 +139,19 @@ def parse_line(line: str) -> Parsed:
         )
     m = SENSES_RE.match(text)
     if m:
+        # A digit lost on the wire leaves a line that still reads as numbers. The firmware's xor of the line says so.
+        x = 0
+        for byte in text[:m.start("x") - 3].encode():
+            x ^= byte
+        if x != int(m["x"], 16):
+            return None
+
         def xyz(word: str) -> Optional[tuple[int, ...]]:
             return None if m[word] == "nf" else tuple(int(v) for v in m[word].split(","))
 
+        if any(v > ANALOG_MAX for v in (*xyz("line"), int(m["volt"]))) or (
+                m["dist"] not in ("nf", "far") and int(m["dist"]) > DIST_MAX_CM):
+            return None
         return Senses(
             dist_cm={"nf": None, "far": DIST_FAR}[m["dist"]] if m["dist"] in ("nf", "far") else int(m["dist"]),
             # -1: that pin belongs to the E_STOP sense, so it was not read.

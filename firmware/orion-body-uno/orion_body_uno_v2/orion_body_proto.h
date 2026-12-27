@@ -17,7 +17,7 @@
 //     ack m <seq> <cmd_id> <left> <right> <ttl_ms>
 //     nak m <seq> <cmd_id> <parse|no_session|session|estop|replay|range>
 //     t mode=<stop|rc|pi|estop> steer=.. throttle=.. left=.. right=.. seq=<last> session=<hex8> fault=<n> estop=<nf|ok|latched> up=<ms>
-//     s dist=<cm|far|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>|nf gyr=<x>,<y>,<z>|nf volt=<n> up=<ms>
+//     s dist=<cm|far|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>|nf gyr=<x>,<y>,<z>|nf volt=<n> up=<ms> x=<hex2>
 //     err unknown | err overflow
 //
 // The "s" line (v2.2) is what the kit's own sensors read, one per loop, after the
@@ -29,6 +29,8 @@
 //         -1: that pin belongs to the E_STOP sense, so it was not read.
 //   acc   milli-g, gyr degrees per second, in the motion chip's own axes.
 //   volt  the raw reading of the kit's battery divider, 0..1023. Not volts.
+//   x     every byte before " x=" xor-ed together. A line that lost a digit on the
+//         wire still looks like a reading; this is how the reader knows.
 //
 // Safety rules enforced here:
 //   * A command must name the current boot session. A reboot (USB reopen
@@ -299,6 +301,7 @@ static const int DIST_NOT_FITTED = -2;
 static const int DIST_FAR = -1;
 static const int LINE_NOT_READ = -1;
 static const uint32_t ECHO_MAX_US = 12000;  // about 2 m there and back
+static const uint32_t ECHO_HIGH_MAX_MS = 300;  // a sensor lets go of the line well before this
 
 struct Senses {
   int dist_cm;     // 0.., DIST_FAR or DIST_NOT_FITTED
@@ -316,6 +319,13 @@ inline int dist_from_echo(bool rose, bool fell, uint32_t high_us) {
   if (!rose) return DIST_NOT_FITTED;
   if (!fell || high_us > ECHO_MAX_US) return DIST_FAR;
   return (int)(high_us / 58u);
+}
+
+// The echo line is already high when a ping is due, and has been for high_for_ms. A
+// sensor that saw nothing holds it a while: far. With no sensor on it the pin's
+// pull-up holds it for good: not fitted.
+inline int dist_while_high(uint32_t high_for_ms) {
+  return high_for_ms > ECHO_HIGH_MAX_MS ? DIST_NOT_FITTED : DIST_FAR;
 }
 
 // Raw 16-bit motion chip readings at +-2 g and +-500 degrees per second.
@@ -336,6 +346,10 @@ inline void senses_line(const Senses &q, uint32_t now_ms, char *out, size_t out_
   }
   snprintf(out, out_len, "s dist=%s line=%d,%d,%d %s volt=%d up=%lu", dist, q.line[0], q.line[1], q.line[2], imu,
            q.volt_raw, (unsigned long)now_ms);
+  uint8_t x = 0;
+  size_t n = 0;
+  while (out[n]) x ^= (uint8_t)out[n++];
+  snprintf(out + n, out_len - n, " x=%02x", (unsigned)x);
 }
 
 // Serial byte assembler. Returns true when line holds a complete line.

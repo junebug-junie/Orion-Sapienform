@@ -396,15 +396,31 @@ def test_a_thing_at_the_nose_is_backed_out_of_and_the_roam_goes_on(rig):
     assert run.escapes == 1 and run.stuck_count == 0
 
 
-def test_a_nose_that_never_clears_ends_stuck_and_not_camera_blind(rig):
-    """The blind clock (5 s) and the no-shift clock (3 s) do not run during an escape, so all three get their turn."""
+def test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind(rig):
+    """A dark room looks like a thing at the nose. The car tries one escape, sees no floor in it, and holds: it does
+    not drive on blind, and the roam is not stored as stuck."""
     rig.start_roam()
     rig.run(1.0)
     rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
     rig.run(20.0)
-    segs = assert_ended(rig, "stuck")
+    segs = assert_ended(rig, "camera_blind")
     words = [e[1] for seg in segs for e in seg["events"]]
-    assert words.count("escape") == 3 and words.count("nose") == 4
+    assert words.count("escape") == 1 and words.count("nose") == 1 and words.count("stuck") == 0
+    dark = [row for seg in segs for row in seg["trace"] if row[3] == -1]
+    driven = [row for row in dark if row[1] or row[2]]
+    assert 0 < len(driven) <= 8, "one escape is 1.7 s, about 7 samples of motors on with no floor in view"
+
+
+def test_a_nose_that_clears_between_escapes_still_ends_stuck_after_three(rig):
+    rig.start_roam()
+    rig.run(1.0)
+    for _ in range(4):
+        rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
+        rig.run(1.1)                                    # the nose again: an escape starts
+        rig.fake.nav_floor_seen, rig.fake.nav_shift = True, 3.0
+        rig.run(4.0)                                    # floor in view: the next one may be tried
+    segs = assert_ended(rig, "stuck")
+    assert [e[1] for seg in segs for e in seg["events"]].count("escape") == 3
 
 
 def test_a_frame_that_goes_stale_in_an_escape_stops_the_motors(rig):
@@ -446,7 +462,8 @@ def test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace(rig):
     rig.start_roam()
     rig.run(1.0)
     rig.operator("stop")
-    assert assert_ended(rig, "stopped_by_juniper")[0]["sense_trace"] == []
+    assert "sense_trace" not in assert_ended(rig, "stopped_by_juniper")[0], (
+        "left out, so a sql-writer that does not know the field yet still stores the row")
 
 
 def test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stored(rig, monkeypatch):

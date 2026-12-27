@@ -57,6 +57,8 @@ logger = logging.getLogger("orion-body-roam.planner")
 
 SOURCE_CONTROLLER = "orion-body-roam"
 ACTIVE_PHASES = frozenset({"cruising", "avoiding", "escaping", "holding"})
+# The Pi calls a cruising car stuck after this long with a still view (STUCK_AFTER_S in its app/roam.py).
+STUCK_AFTER_S = 1.5
 TARGET_QUESTION_ID = "intent_target"
 TARGET_NONE = "none_of_these"
 TARGET_INSTRUCTIONS = (
@@ -101,7 +103,10 @@ class RoamView:
     status: PhysicalBodyRoamStatusV1
     received_mono: float
     correlation_id: Optional[str] = None
-    recent_choices: deque = field(default_factory=lambda: deque(maxlen=kev_mod.RECENT_CHOICES_KEPT))
+    # [when it was made (monotonic), the choice, did the car get stuck under it], oldest first.
+    choices: deque = field(default_factory=lambda: deque(maxlen=kev_mod.RECENT_CHOICES_KEPT))
+    # The car stopped driving freely (avoiding or holding) at this time and has not cruised or escaped since.
+    trouble_since: Optional[float] = None
     # The detector word Kev says the intent names, per intent wording. None value: Kev said none, or did not answer.
     target_terms: dict[str, Optional[str]] = field(default_factory=dict)
 
@@ -117,13 +122,27 @@ class RoamView:
         return bool(self.status.roam_id) and self.status.phase in ACTIVE_PHASES
 
     def take_status(self, status: PhysicalBodyRoamStatusV1, mono: float) -> None:
-        """The roam's newest status. When the car had to escape since the last one, the choice in force is
-        marked, so Kev is told which way did not work."""
-        if status.escapes > self.status.escapes and self.recent_choices:
-            last = self.recent_choices[-1]
-            if not last.endswith(kev_mod.GOT_STUCK):
-                self.recent_choices[-1] = last + kev_mod.GOT_STUCK
+        """The roam's newest status. When the car had to escape since the last one, the choice that led it there
+        is marked, so Kev is told which way did not work. That is the one in force when the trouble began, not
+        the newest: an escape starts up to 4 s after that, and a new choice can fall in between."""
+        if status.escapes > self.status.escapes:
+            began = self.trouble_since if self.trouble_since is not None else mono - STUCK_AFTER_S
+            led_there = [c for c in self.choices if c[0] <= began]
+            if led_there:
+                led_there[-1][2] = True
+        if status.phase not in ("avoiding", "holding"):
+            self.trouble_since = None
+        elif self.trouble_since is None:
+            self.trouble_since = mono
         self.status, self.received_mono = status, mono
+
+    def chose(self, choice: str, mono: float) -> None:
+        self.choices.append([mono, choice, False])
+
+    @property
+    def recent_choices(self) -> list[str]:
+        """What Kev reads: the last choices, each marked when the car got stuck under it."""
+        return [c + (kev_mod.GOT_STUCK if stuck else "") for _, c, stuck in self.choices]
 
     def age_s(self, mono: float) -> float:
         return mono - self.received_mono
@@ -325,7 +344,7 @@ class Planner:
         started = roam.status.started_at
         body = kev_mod.build_kev_request(
             model=self.cfg.kev_model, intent=intent, options=options, caption=caption, place_is_new=seen.is_new,
-            place_visits=seen.place.visits, recent_choices=list(roam.recent_choices),
+            place_visits=seen.place.visits, recent_choices=roam.recent_choices,
             seconds_roaming=(self._now() - started).total_seconds() if started is not None else None)
         try:
             t0 = self._mono()
@@ -365,5 +384,5 @@ class Planner:
             chooser="planner", source_controller=SOURCE_CONTROLLER, roam_id=roam.roam_id, bias=steer.bias,
             pace=steer.pace, steer_ttl_s=self.cfg.steer_ttl_s, decision_id=decision.decision_id,
             requested_at=self._now())
-        roam.recent_choices.append(choice.choice)
+        roam.chose(choice.choice, self._mono())
         return StepResult(decision, request)

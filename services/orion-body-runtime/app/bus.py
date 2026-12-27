@@ -44,6 +44,10 @@ def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id:
         # The outcome readers forbid unknown fields. A null here would make every outcome unreadable to a
         # reader built before the field existed, so only a row that carries a label time names it.
         del payload["labelled_at"]
+    if payload.get("sense_trace", "") == []:
+        # The same rule for a roam segment: with no readings (firmware before v2.2) the field is left out, so a
+        # reader built before it existed still takes the row.
+        del payload["sense_trace"]
     env = BaseEnvelope(
         id=uuid.uuid5(_NS, event_id),
         correlation_id=corr,

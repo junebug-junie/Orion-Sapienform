@@ -11,6 +11,7 @@
 //                         what the kit's sensors read from now on; each #tick then
 //                         prints an "s" line before its telemetry
 //   #echo <rose> <fell> <us>  print dist_from_echo
+//   #high <ms>            print dist_while_high
 //   #reboot <session_hex> simulate a Uno reset (new session, boot line)
 //   anything else         a serial command line, handled as the Uno would
 #include "../orion_body_uno_v2/orion_body_proto.h"
@@ -66,6 +67,8 @@ int main(int argc, char **argv) {
       unsigned long us = 0;
       std::sscanf(line.c_str() + 6, "%d %d %lu", &rose, &fell, &us);
       std::printf("echo %d\n", obp::dist_from_echo(rose != 0, fell != 0, (uint32_t)us));
+    } else if (line.rfind("#high ", 0) == 0) {
+      std::printf("echo %d\n", obp::dist_while_high((uint32_t)std::stoul(line.substr(6))));
     } else if (line.rfind("#reboot ", 0) == 0) {
       uint32_t s = (uint32_t)std::stoul(line.substr(8), nullptr, 16);
       obp::init(st, s, fitted, 0);

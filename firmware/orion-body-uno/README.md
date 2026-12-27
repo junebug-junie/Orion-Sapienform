@@ -23,9 +23,9 @@ Baud **115200 8N1**. Lines end with `\n`.
 | Pi → Uno | `stop` → `ok stop` |
 | Pi → Uno | `m <session_hex8> <seq> <cmd_id> <left> <right> <ttl_ms>` → `ack m <seq> <cmd_id> <l> <r> <ttl>` or `nak m <seq> <cmd_id> <parse\|session\|no_session\|estop\|replay\|range>` |
 | Uno telemetry (~14–21 Hz) | `t mode=<stop\|rc\|pi\|estop> steer=.. throttle=.. left=.. right=.. seq=<last> session=<hex8> fault=<n> estop=<nf\|ok\|latched> up=<ms>` |
-| Uno sensors (v2.2, one per loop) | `s dist=<cm\|far\|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>\|nf gyr=<x>,<y>,<z>\|nf volt=<n> up=<ms>` |
+| Uno sensors (v2.2, one per loop) | `s dist=<cm\|far\|nf> line=<l>,<m>,<r> acc=<x>,<y>,<z>\|nf gyr=<x>,<y>,<z>\|nf volt=<n> up=<ms> x=<hex2>` |
 
-The `s` line only reports. A runtime that does not know it skips it, so v2.2 can be flashed before the new runtime. `dist` is whole cm from the front sensor (`far`: nothing within 2 m, `nf`: it did not answer). `line` is the three sensors under the nose, raw 0 to 1023 (`-1`: not read). `acc` is milli-g and `gyr` degrees per second, in the motion chip's own axes. `volt` is the battery divider's raw reading, not volts.
+The `s` line only reports. A runtime that does not know it skips it, so v2.2 can be flashed before the new runtime. `dist` is whole cm from the front sensor (`far`: nothing within 2 m, `nf`: it did not answer, or its echo line stayed high for over 0.3 s, which is what an unplugged sensor does). `line` is the three sensors under the nose, raw 0 to 1023 (`-1`: not read). `acc` is milli-g and `gyr` degrees per second, in the motion chip's own axes. `volt` is the battery divider's raw reading, not volts. `x` is every byte before ` x=` xor-ed together: the reader drops a line that does not match.
 
 Rules, in the order the firmware applies them:
 

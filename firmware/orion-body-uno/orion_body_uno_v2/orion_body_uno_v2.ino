@@ -59,6 +59,8 @@ obp::Senses senses = {obp::DIST_NOT_FITTED, {obp::LINE_NOT_READ, obp::LINE_NOT_R
 bool imuReady = false;
 unsigned long imuNextTry = 0;
 unsigned long lastPing = 0;
+bool echoHigh = false;            // the echo line was still high at the last ping
+unsigned long echoHighFrom = 0;
 
 // Reset cause. Optiboot clears MCUSR and passes its old value in r2, so
 // read both. Runs in .init3, before main(), and disables the watchdog so a
@@ -176,8 +178,13 @@ void readImu(unsigned long now) {
 }
 
 // At most about 15 ms: 3 ms for the echo to start, 12 ms for it to end.
-int readDistance() {
-  if (digitalRead(DIST_ECHO_PIN) == HIGH) return obp::DIST_FAR;  // still waiting for the last ping
+int readDistance(unsigned long now) {
+  if (digitalRead(DIST_ECHO_PIN) == HIGH) {  // still waiting for the last ping, or no sensor there
+    if (!echoHigh) echoHighFrom = now;
+    echoHigh = true;
+    return obp::dist_while_high(now - echoHighFrom);
+  }
+  echoHigh = false;
   digitalWrite(DIST_TRIG_PIN, LOW);
   delayMicroseconds(2);
   digitalWrite(DIST_TRIG_PIN, HIGH);
@@ -198,7 +205,7 @@ void readSenses() {
   unsigned long now = millis();
   if (now - lastPing >= PING_EVERY_MS) {
     lastPing = now;
-    senses.dist_cm = readDistance();
+    senses.dist_cm = readDistance(now);
   }
   senses.line[0] = analogRead(LINE_LEFT_PIN);
   senses.line[1] = analogRead(LINE_MIDDLE_PIN);
@@ -221,7 +228,7 @@ void setup() {
   pinMode(PIN_Motor_BIN_1, OUTPUT);
   pinMode(PIN_Motor_STBY, OUTPUT);
   pinMode(DIST_TRIG_PIN, OUTPUT);
-  pinMode(DIST_ECHO_PIN, INPUT);
+  pinMode(DIST_ECHO_PIN, INPUT_PULLUP);  // unplugged reads high, not noise
 #if ESTOP_SENSE_FITTED
   pinMode(ESTOP_SENSE_PIN, INPUT_PULLUP);
 #endif

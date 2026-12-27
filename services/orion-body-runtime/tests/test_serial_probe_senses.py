@@ -19,6 +19,31 @@ def sim_exe(tmp_path_factory):
     return build_sim(tmp_path_factory.mktemp("sim_probe"))
 
 
+def test_the_firmware_tells_far_from_a_sensor_that_is_not_there(sim_exe):
+    tr = SimTransport(sim_exe, Clock())
+    try:
+        tr.open()
+        tr.read_lines(0)
+        said = []
+        # An echo after 580 us is 10 cm; never rose: no sensor; never fell: far. Then a line that stays high.
+        for ask in ("#echo 1 1 580", "#echo 0 0 0", "#echo 1 0 0", "#high 60", "#high 300", "#high 301"):
+            tr._send_raw(ask)
+            said += [x for x in tr.read_lines(0) if x.startswith("echo ")]
+    finally:
+        tr.kill()
+    assert said == ["echo 10", "echo -2", "echo -1", "echo -1", "echo -1", "echo -2"]
+
+
+def test_the_bench_tool_drops_a_damaged_line():
+    body = "s dist=42 line=1,2,3 acc=nf gyr=nf volt=700 up=9"
+    x = 0
+    for byte in body.encode():
+        x ^= byte
+    line = f"{body} x={x:02x}"
+    assert probe.sense_values(line)["dist_cm"] == 42
+    assert probe.sense_values(line.replace("dist=42", "dist=4")) is None
+
+
 def test_the_bench_tool_reads_the_firmware_line_and_sums_it_up(sim_exe):
     tr = SimTransport(sim_exe, Clock())
     try:

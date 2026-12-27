@@ -226,6 +226,7 @@ def test_a_choice_the_car_had_to_escape_from_is_marked_for_kev():
         await rig.svc.tick()
         await rig.svc.on_envelope(env(status(escapes=1)))     # no new escape
         await rig.svc.tick()
+        rig.clock.t += 2.0                                    # it drove on that choice, then stood still
         await rig.svc.on_envelope(env(status(phase="escaping", escapes=2)))
         await rig.svc.on_envelope(env(status(phase="escaping", escapes=3)))   # marked once, not twice
         await rig.svc.tick()
@@ -234,6 +235,35 @@ def test_a_choice_the_car_had_to_escape_from_is_marked_for_kev():
     bodies = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]]
     assert [b["state"]["recent_choices"] for b in bodies] == [[], ["right"], ["right", "right (got stuck)"]]
     assert "got stuck" in bodies[0]["questions"][kev_mod.QUESTION_ID]["instructions"]
+
+
+def test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one():
+    """"right" drives into a box; the car turns in place for some seconds, and Kev has already said "left" when the
+    escape starts. "left" is the way out: it must not be the one called stuck."""
+    async def go():
+        rig = await started(Rig())
+        rig.world.kev_choice = "right"
+        await rig.svc.tick()
+        rig.clock.t += 1.0
+        await rig.svc.on_envelope(env(status(phase="avoiding")))
+        rig.world.kev_choice = "left"
+        await rig.svc.tick()
+        rig.clock.t += 2.0
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
+        first = list(rig.svc.roam.recent_choices)
+        # Cruising again under "left", then a still view: the Pi says stuck 1.5 s after it began.
+        await rig.svc.on_envelope(env(status(phase="cruising", escapes=1)))
+        rig.clock.t += 5.0
+        rig.world.kev_choice = "ahead"
+        await rig.svc.on_envelope(env(status(phase="cruising", escapes=1)))
+        await rig.svc.tick()
+        rig.clock.t += 0.5
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=2)))
+        return first, list(rig.svc.roam.recent_choices)
+
+    first, second = run(go())
+    assert first == ["right (got stuck)", "left"]
+    assert second == ["right (got stuck)", "left (got stuck)", "ahead"]
 
 
 def test_kev_names_the_detector_word_the_intent_means():

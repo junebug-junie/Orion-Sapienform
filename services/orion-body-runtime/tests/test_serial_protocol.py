@@ -30,14 +30,33 @@ def test_parse_v2_lines():
     assert parse_line("ok stop") == "ok_stop"
 
 
+def _s(body: str) -> str:
+    """A sensor line with the xor the firmware puts at its end."""
+    x = 0
+    for byte in body.encode():
+        x ^= byte
+    return f"{body} x={x:02x}"
+
+
 def test_parse_the_sensor_line():
-    assert parse_line("s dist=42 line=610,598,-1 acc=12,-30,1004 gyr=1,-2,35 volt=700 up=99") == Senses(
+    assert parse_line(_s("s dist=42 line=610,598,-1 acc=12,-30,1004 gyr=1,-2,35 volt=700 up=99")) == Senses(
         dist_cm=42, line=(610, 598, None), acc_mg=(12, -30, 1004), gyr_dps=(1, -2, 35), volt_raw=700, up_ms=99)
-    far = parse_line("s dist=far line=0,0,0 acc=nf gyr=nf volt=0 up=1")
+    far = parse_line(_s("s dist=far line=0,0,0 acc=nf gyr=nf volt=0 up=1"))
     assert (far.dist_cm, far.acc_mg, far.gyr_dps) == (-1, None, None), "far is -1, never 0"
-    assert parse_line("s dist=nf line=0,0,0 acc=nf gyr=nf volt=0 up=1").dist_cm is None
+    assert parse_line(_s("s dist=nf line=0,0,0 acc=nf gyr=nf volt=0 up=1")).dist_cm is None
     # Two lines run together on the wire is not a reading.
     assert parse_line("s dist=4 line=0,0,0 acc=nf gyr=nf volt=0 up=1t mode=pi") is None
+
+
+def test_a_sensor_line_damaged_on_the_wire_is_not_a_reading():
+    whole = _s("s dist=142 line=610,598,601 acc=12,-30,1004 gyr=1,-2,35 volt=700 up=99")
+    assert parse_line(whole).dist_cm == 142
+    for i in range(len(whole)):
+        assert parse_line(whole[:i] + whole[i + 1:]) is None, f"lost byte {i}: {whole[i]!r}"
+    # Whole on the wire, but no sensor can read it.
+    for bad in ("s dist=211 line=0,0,0 acc=nf gyr=nf volt=0 up=1", "s dist=4 line=0,1024,0 acc=nf gyr=nf volt=0 up=1",
+                "s dist=4 line=0,0,0 acc=nf gyr=nf volt=1024 up=1"):
+        assert parse_line(_s(bad)) is None, bad
 
 
 def test_format_motor_v2_ok_and_rejects():

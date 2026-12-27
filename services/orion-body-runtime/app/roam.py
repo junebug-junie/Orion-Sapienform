@@ -199,6 +199,7 @@ class Reflex:
     last_freer: int = 1                    # the freer side in the last frame that showed floor
     drove_at: Optional[float] = None       # when the motors were last on
     nose_since: Optional[float] = None     # fresh frames with no floor in them since then
+    nose_tried: bool = False               # an escape was tried from a view with no floor, and no floor was seen since
 
 
 @dataclass(frozen=True)
@@ -273,7 +274,9 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
        last escape was a moment ago. Each escape inside a minute goes further, and from the second on
        faster. When a fourth would start inside a minute the roam ends "stuck" instead.
        Then, a fresh frame that shows no floor (a thing at the nose hides it, or a flat wall fills the
-       view): hold. After 0.5 s of it, if the car was driving just before, escape.
+       view): hold. After 0.5 s of it, if the car was driving just before, escape. Once: when no floor
+       came into view during that escape it may as well be a dark room, so hold, and the driver ends the
+       roam camera_blind.
     4. Motors on and the camera view still: after 1 s on open floor (or while turning in place) the
        speed is too slow to move the car, so that pace's floor rises a step. After 1.5 s: escape.
     5. Free floor ahead below the stop line -> avoid: no forward motion, turn in place toward the
@@ -286,6 +289,8 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     ev: list[tuple[str, Any]] = []
     if seen.last_left or seen.last_right:
         state = replace(state, drove_at=now)
+    if seen.free is not None:
+        state = replace(state, nose_tried=False)
     if seen.free is None and not seen.floor_hidden:
         if not (state.phase == "holding" and state.hold_why == "blind"):
             ev.append(("blind", None))
@@ -315,9 +320,9 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         # The frame is fresh and shows no floor.
         since = now if state.nose_since is None else state.nose_since
         drove = state.drove_at is not None and now - state.drove_at <= NOSE_DROVE_S
-        if drove and now - since >= NOSE_AFTER_S:
+        if drove and not state.nose_tried and now - since >= NOSE_AFTER_S:
             ev.append(("nose", round(now - since, 2)))
-            return _start_escape(state, now, state.last_freer, paces, ev)
+            return _start_escape(replace(state, nose_tried=True), now, state.last_freer, paces, ev)
         if not (state.phase == "holding" and state.hold_why == "blind"):
             ev.append(("blind", None))
         return (replace(state, phase="holding", hold_why="blind", still_since=None, avoid_dir=0, avoid_since=None,

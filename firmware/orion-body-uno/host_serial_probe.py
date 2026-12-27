@@ -72,7 +72,7 @@ def cmd_listen(fd: int, seconds: float) -> int:
     return 0
 
 
-SENSES = re.compile(r"^s dist=(\S+) line=(\S+) acc=(\S+) gyr=(\S+) volt=(\d+) up=\d+$")
+SENSES = re.compile(r"^s dist=(\S+) line=(\S+) acc=(\S+) gyr=(\S+) volt=(\d+) up=\d+ x=([0-9a-f]{2})$")
 SENSE_NAMES = ("dist_cm", "line_left", "line_middle", "line_right", "acc_x", "acc_y", "acc_z", "turn_x", "turn_y",
                "turn_z", "volt_raw")
 
@@ -82,7 +82,12 @@ def sense_values(line: str) -> dict | None:
     m = SENSES.match(line)
     if not m:
         return None
-    dist, floor, acc, gyr, volt = m.groups()
+    dist, floor, acc, gyr, volt, told = m.groups()
+    xor = 0
+    for byte in line[:m.start(6) - 3].encode():
+        xor ^= byte
+    if xor != int(told, 16):
+        return None   # damaged on the wire
     out: list = [None if dist == "nf" else dist if dist == "far" else int(dist)]
     out += [None if v == "-1" else int(v) for v in floor.split(",")]
     for word in (acc, gyr):

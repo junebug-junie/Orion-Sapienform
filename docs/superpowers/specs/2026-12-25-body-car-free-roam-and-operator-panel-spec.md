@@ -86,7 +86,7 @@ The runtime adds a roam driver beside the single-command path:
 - It sends a motor line 4 times a second with a 600 ms life. A crash, a hang or a lost serial line stops the car within 0.6 s.
 - Speeds: pace words map to speeds in the Pi table (slow, cruise, fast), scaled down as the free floor ahead shrinks, never above the window ceiling. The turn comes from where the free floor is widest, leaned by the steer in force.
 - Stuck: motors on and camera shift near zero for 1.5 s. Then escape: back up, turn toward the freer side. Three escapes in 60 s are tried; a fourth ends the roam (`stuck`). Each goes further than the last, and one soon after another turns the other way (changed 2026-12-27, numbers in the runtime README).
-- Nose: a fresh frame that shows no floor, right after driving, means a thing at the bumper hides it. Hold 0.5 s, then escape. A stale frame always holds.
+- Nose: a fresh frame that shows no floor, right after driving, means a thing at the bumper hides it. Hold 0.5 s, then escape, once. If no floor came into view during it, hold: a dark room looks the same, and the roam ends `camera_blind`. A stale frame always holds.
 - Learning on the Pi: when a pace speed gives no camera shift on open floor, the Pi raises that pace's floor speed a step and keeps the number in its store. This is how the car finds the speed that moves it.
 - One `PhysicalBodyRoamSegmentV1` per stretch of at most 30 s.
 

@@ -281,15 +281,22 @@ def test_a_hold_from_the_planner_wins_over_the_nose():
         assert (d.left, d.right, d.phase) == (0, 0, "holding")
 
 
-def test_a_nose_that_stays_hidden_ends_stuck_after_three_tries():
+def test_a_nose_that_stays_hidden_gets_one_escape_and_then_holds():
     state, kw = cruising()
     state, d = step(state, now=0.0, **kw)
-    t = 0.0
-    while d.end is None:
+    t, phases = 0.0, []
+    while t < 12.0:
         t += 0.25
         state, d = _nose(state, t, last_left=d.left, last_right=d.right)
-        assert t < 30.0
-    assert d.end == "stuck" and len(state.escape_times) == 3
+        assert d.end is None
+        phases.append(d.phase)
+    assert len(state.escape_times) == 1 and phases[-1] == "holding"
+    # Floor seen again, then hidden again after driving: that is a new thing at the nose.
+    state, d = step(state, now=12.25)
+    assert d.phase == "cruising" and not state.nose_tried
+    for i in range(1, 4):
+        state, d = _nose(state, 12.25 + 0.25 * i, last_left=d.left, last_right=d.right)
+    assert d.phase == "escaping" and len(state.escape_times) == 2
 
 
 def test_escapes_more_than_a_minute_apart_do_not_end_the_roam():

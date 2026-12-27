@@ -5,7 +5,7 @@ from typing import Any
 
 from orion.body_atlas.capacities import read_capacities
 from orion.body_atlas.model import BodyAtlasV1
-from orion.body_atlas.voyage import build_voyage, latest_snapshot_ids
+from orion.body_atlas.voyage import build_voyage, recent_snapshot_ids
 from orion.dig.body_map import _cached_live_atlas
 
 
@@ -41,7 +41,8 @@ def live_voyage() -> dict[str, Any]:
     if atlas is None:
         return unread_voyage("live atlas unavailable")
     reading = read_capacities(atlas)
-    snapshot = latest_snapshot_ids()
-    payload = build_voyage(atlas, reading=reading, snapshot=snapshot)
+    snapshots = recent_snapshot_ids(limit=7)
+    snapshot = snapshots[-1] if snapshots else None
+    payload = build_voyage(atlas, reading=reading, snapshot=snapshot, snapshots=snapshots)
     payload["source"] = "live_atlas"
     return payload

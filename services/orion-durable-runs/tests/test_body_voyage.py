@@ -28,7 +28,7 @@ def _atlas() -> BodyAtlasV1:
 
 def test_live_voyage_uses_cached_atlas_ids(monkeypatch):
     monkeypatch.setattr(bv, "_cached_live_atlas", lambda: _atlas())
-    monkeypatch.setattr(bv, "latest_snapshot_ids", lambda: None)
+    monkeypatch.setattr(bv, "recent_snapshot_ids", lambda limit=7: [])
     payload = bv.live_voyage()
     assert payload["source"] == "live_atlas"
     blob = str(payload)

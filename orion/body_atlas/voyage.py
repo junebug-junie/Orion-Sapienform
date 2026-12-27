@@ -170,22 +170,40 @@ def _holders_by_cap(reading: CapacityReadingV1) -> dict[str, list[str]]:
     return held
 
 
+def _host_counts(atlas: BodyAtlasV1, parts: dict[str, PartV1]) -> dict[str, tuple[int, int]]:
+    """Return ``host_part_id -> (placed_total, live_placed)`` from ``runs_on`` flows."""
+    totals: dict[str, set[str]] = {}
+    live: dict[str, set[str]] = {}
+    for flow in atlas.flows:
+        if flow.relation != "runs_on":
+            continue
+        totals.setdefault(flow.target, set()).add(flow.source)
+        src = parts.get(flow.source)
+        if src and src.status == "live":
+            live.setdefault(flow.target, set()).add(flow.source)
+    return {hid: (len(s), len(live.get(hid, ()))) for hid, s in totals.items()}
+
+
 def build_voyage(
     atlas: BodyAtlasV1 | dict[str, Any],
     *,
     reading: CapacityReadingV1 | None = None,
     snapshot: dict[str, Any] | None = None,
+    snapshots: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Project one live atlas into the eight voyage frames.
 
     ``snapshot`` is an optional earlier body snapshot: ``taken_at``, ``parts``,
-    ``organs`` (id + members). Names on that snapshot are ignored.
+    ``organs`` (id + members). ``snapshots`` is an optional chronological list
+    of recent daily snapshots (newest last) used for the time scrubber. Names
+    on snapshots are ignored.
     """
     atlas = _strip_names(_as_atlas(atlas))
     reading = reading or read_capacities(atlas)
     parts = _part_map(atlas)
     unread = _unread(atlas)
     hosts = _hosts(atlas)
+    host_counts = _host_counts(atlas, parts)
     holder = _s2_holder(reading, atlas)
     organ = _organ_of(atlas, holder)
     host_part = _runs_on(atlas, holder)
@@ -195,10 +213,16 @@ def build_voyage(
     portrait_nodes = [_node("whole", kind="whole", rung="portrait",
                             cites=[portrait_id(h) for h in hosts])]
     for host in hosts:
+        placed_total, placed_live = host_counts.get(host.part_id, (0, 0))
         portrait_nodes.append(_node(
             portrait_id(host), kind="host", status=host.status, rung="portrait",
             cites=[host.part_id],
-            facts={"part_id": host.part_id, "live_members": host.facts.get("running", "")},
+            facts={
+                "part_id": host.part_id,
+                "live_members": host.facts.get("running", "") or str(placed_live),
+                "placed_parts": placed_total,
+                "live_parts": placed_live,
+            },
         ))
     frames = [_frame(
         1, "Portrait", "portrait", "placement", focus_id="whole",
@@ -241,8 +265,10 @@ def build_voyage(
                                 facts={"kind": p.kind, "status": p.status}))
         if host_part:
             hp = parts.get(host_part)
+            hp_facts = {"host_id": portrait_id(hp)} if hp else {}
             hold_nodes.append(_node(host_part, kind="host",
-                                    status=hp.status if hp else None, rung="parts"))
+                                    status=hp.status if hp else None, rung="parts",
+                                    facts=hp_facts))
             hold_edges.append(_edge(holder, host_part, "runs_on"))
     frames.append(_frame(
         3, "Holder", "parts", "placement", focus_id=holder,
@@ -255,13 +281,23 @@ def build_voyage(
     mem_nodes = []
     mem_edges = []
     if organ:
-        shown = [m for m in organ.members if m in parts and parts[m].kind != "host"][:6]
+        non_hosts = [m for m in organ.members if m in parts and parts[m].kind != "host"]
+        ordered = []
+        if organ.hub in non_hosts:
+            ordered.append(organ.hub)
+        if holder and holder in non_hosts and holder not in ordered:
+            ordered.append(holder)
+        for m in non_hosts:
+            if m not in ordered:
+                ordered.append(m)
+        shown = ordered[:6]
         mem_nodes.append(_node(organ.organ_id, kind="organ", rung="organs", cites=list(organ.members),
                                facts={"member_count": len(organ.members), "hub": organ.hub,
                                       "member_hash": organ.member_hash}))
         for mid in shown:
             p = parts[mid]
-            mem_nodes.append(_node(mid, kind=p.kind, status=p.status, rung="organs"))
+            mem_nodes.append(_node(mid, kind=p.kind, status=p.status, rung="organs",
+                                   facts={"is_hub": mid == organ.hub}))
             mem_edges.append(_edge(organ.organ_id, mid, "member"))
         for host in hosts:
             if host.status == "live":
@@ -276,6 +312,7 @@ def build_voyage(
 
     # 5. Organ members as parts. Transient parts stay off the default lens.
     member_nodes = []
+    member_edges = []
     if organ:
         visible = []
         for mid in organ.members:
@@ -283,11 +320,27 @@ def build_voyage(
             if p is None or p.kind == "host" or p.status == "transient":
                 continue
             visible.append(p)
-        for p in visible[:MEMBER_DRAW_CAP]:
-            member_nodes.append(_node(p.part_id, kind=p.kind, status=p.status, rung="parts"))
+        live_v = [p for p in visible if p.status == "live"]
+        dim_v = [p for p in visible if p.status != "live"]
+        live_v.sort(key=lambda p: (
+            0 if p.part_id == organ.hub else (1 if p.part_id == holder else 2),
+            p.part_id,
+        ))
+        dim_v.sort(key=lambda p: p.part_id)
+        dim_quota = min(len(dim_v), 6)
+        live_quota = MEMBER_DRAW_CAP - dim_quota
+        drawn_parts = live_v[:live_quota] + dim_v[:dim_quota]
+        drawn_ids = {p.part_id for p in drawn_parts}
+        for p in drawn_parts:
+            member_nodes.append(_node(p.part_id, kind=p.kind, status=p.status, rung="parts",
+                                      facts={"is_hub": p.part_id == organ.hub}))
+        intra = [f for f in atlas.flows if f.source in drawn_ids and f.target in drawn_ids and f.source != f.target]
+        intra.sort(key=lambda f: (-f.weight, f.source, f.target, f.relation))
+        for f in intra[:32]:
+            member_edges.append(_edge(f.source, f.target, f.relation, f.weight))
     frames.append(_frame(
         5, "Members", "parts", "status", focus_id=organ.organ_id if organ else None,
-        nodes=member_nodes, edges=[],
+        nodes=member_nodes, edges=member_edges,
         note="Default parts lens hides transient parts. Live is brighter; dormant and declared_only are dimmer.",
         unread=unread,
         extra={"member_total": len(organ.members) if organ else 0,
@@ -311,7 +364,7 @@ def build_voyage(
                 "relation": flow.relation,
                 "weight": flow.weight,
             })
-        for ident in ids_needed:
+        for ident in sorted(ids_needed):
             p = parts.get(ident)
             flow_nodes.append(_node(ident, kind=p.kind if p else "part",
                                     status=p.status if p else None, rung="flows"))
@@ -336,7 +389,9 @@ def build_voyage(
         if flow.source in {n["id"] for n in place_nodes} and flow.target in {n["id"] for n in place_nodes}:
             place_edges.append(_edge(flow.source, flow.target, "organ_flow", flow.weight))
     for host in hosts:
-        place_nodes.append(_node(portrait_id(host), kind="host", status=host.status, rung="organs"))
+        placed_total, placed_live = host_counts.get(host.part_id, (0, 0))
+        place_nodes.append(_node(portrait_id(host), kind="host", status=host.status, rung="organs",
+                                 facts={"placed_parts": placed_total, "live_parts": placed_live}))
     frames.append(_frame(
         7, "Placement", "organs", "placement", focus_id=None,
         nodes=place_nodes, edges=place_edges,
@@ -346,19 +401,80 @@ def build_voyage(
     ))
 
     # 8. Time: join by carried id. Snapshot names stay stripped.
+    snap_list: list[dict[str, Any]] = []
+    if snapshots:
+        snap_list = [s for s in snapshots if isinstance(s, dict)]
+    elif snapshot:
+        snap_list = [snapshot]
+    active_snap = snap_list[-1] if snap_list else None
+
+    timeline: list[dict[str, Any]] = []
+    now_members = set(organ.members) if organ else set()
+    for s in snap_list:
+        s_at = s.get("taken_at") or s.get("atlas_as_of") or ""
+        s_organs = {o.get("organ_id"): o for o in s.get("organs") or [] if o.get("organ_id")}
+        s_match = s_organs.get(organ.organ_id) if organ else None
+        if s_match is not None:
+            s_members = set(s_match.get("members") or [])
+            timeline.append({
+                "taken_at": s_at,
+                "date": str(s_at)[:10],
+                "has_organ": True,
+                "then_members": len(s_members),
+                "now_members": len(now_members),
+                "born": sorted(now_members - s_members),
+                "gone": sorted(s_members - now_members),
+            })
+        else:
+            timeline.append({
+                "taken_at": s_at,
+                "date": str(s_at)[:10],
+                "has_organ": False,
+                "then_members": 0,
+                "now_members": len(now_members),
+                "born": [],
+                "gone": [],
+            })
+
     time_nodes = []
     born: list[str] = []
     gone: list[str] = []
     time_note = "4D here is the body across days, joined by id."
     then_at = None
-    if snapshot and organ:
-        then_at = snapshot.get("taken_at") or snapshot.get("atlas_as_of")
-        then_organs = {o.get("organ_id"): o for o in snapshot.get("organs") or [] if o.get("organ_id")}
+    if not active_snap:
+        time_note = "No earlier body snapshot on this read. Time is UNREAD, not an empty history."
+        time_extra = {
+            "join_at": None,
+            "born": [],
+            "gone": [],
+            "timeline": [],
+            "flows_history": False,
+            "snapshot_unread": True,
+        }
+        if organ:
+            time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
+                                    facts={"now_members": len(organ.members), "id_space": "carried"}))
+    elif not organ:
+        then_at = active_snap.get("taken_at") or active_snap.get("atlas_as_of")
+        time_note = "No focus organ on this read."
+        time_extra = {
+            "join_at": then_at,
+            "born": [],
+            "gone": [],
+            "timeline": timeline,
+            "flows_history": False,
+            "snapshot_unread": False,
+        }
+    else:
+        then_at = active_snap.get("taken_at") or active_snap.get("atlas_as_of")
+        then_organs = {o.get("organ_id"): o for o in active_snap.get("organs") or [] if o.get("organ_id")}
         then = then_organs.get(organ.organ_id)
-        now_members = set(organ.members)
         if then is None:
             time_note = (f"{organ.organ_id} is not on the earlier snapshot as that carried id. "
                          "A missing snapshot id is not drawn as gone.")
+            time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
+                                    facts={"then_members": 0, "now_members": len(now_members),
+                                           "id_space": "carried"}))
         else:
             then_members = set(then.get("members") or [])
             born = sorted(now_members - then_members)
@@ -376,21 +492,10 @@ def build_voyage(
             "join_at": then_at,
             "born": born,
             "gone": gone,
+            "timeline": timeline,
             "flows_history": False,
             "snapshot_unread": False,
         }
-    else:
-        time_note = "No earlier body snapshot on this read. Time is UNREAD, not an empty history."
-        time_extra = {
-            "join_at": None,
-            "born": [],
-            "gone": [],
-            "flows_history": False,
-            "snapshot_unread": True,
-        }
-        if organ:
-            time_nodes.append(_node(organ.organ_id, kind="organ", rung="organs",
-                                    facts={"now_members": len(organ.members), "id_space": "carried"}))
     frames.append(_frame(
         8, "Time", "organs", "time", focus_id=organ.organ_id if organ else None,
         nodes=time_nodes, edges=[],
@@ -435,15 +540,26 @@ def _self_dir() -> Path:
     return Path(os.environ.get("ORION_DIG_HOME") or "/mnt/orion-fcc") / "self"
 
 
+def recent_snapshot_ids(limit: int = 7) -> list[dict[str, Any]]:
+    """Recent daily body snapshots as ids and members. Names stay out."""
+    try:
+        snaps, _skipped = load_bodies(_self_dir() / "reminiscence_body.jsonl")
+    except OSError:
+        return []
+    if not snaps:
+        return []
+    return [
+        {
+            "taken_at": snap.taken_at,
+            "atlas_as_of": snap.atlas_as_of,
+            "parts": dict(snap.parts),
+            "organs": [{"organ_id": o.organ_id, "members": list(o.members)} for o in snap.organs],
+        }
+        for snap in snaps[-max(1, limit):]
+    ]
+
+
 def latest_snapshot_ids() -> dict[str, Any] | None:
     """Newest daily body snapshot as ids and members. Names stay out. Missing is None."""
-    snaps, _skipped = load_bodies(_self_dir() / "reminiscence_body.jsonl")
-    if not snaps:
-        return None
-    snap = snaps[-1]
-    return {
-        "taken_at": snap.taken_at,
-        "atlas_as_of": snap.atlas_as_of,
-        "parts": dict(snap.parts),
-        "organs": [{"organ_id": o.organ_id, "members": list(o.members)} for o in snap.organs],
-    }
+    recent = recent_snapshot_ids(limit=1)
+    return recent[-1] if recent else None

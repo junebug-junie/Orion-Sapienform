@@ -164,3 +164,32 @@ def test_capacity_cites_parts_never_an_organ():
     for node in voyage["frames"][1]["nodes"]:
         if node["kind"] == "capacity":
             assert all(not c.startswith("organ:") for c in node["cites"])
+
+
+def test_frame5_carries_intra_organ_edges_and_frame8_carries_multi_day_timeline():
+    atlas = _atlas()
+    snaps = [
+        {
+            "taken_at": "2026-12-24T12:00:32Z",
+            "organs": [{"organ_id": "organ:aaaaaaaaaa", "name": "secret-day1",
+                        "members": ["part:orion-gpu-pool", "part:orion-bus"]}],
+            "parts": {"part:orion-gpu-pool": "live"},
+        },
+        {
+            "taken_at": "2026-12-25T12:00:32Z",
+            "organs": [{"organ_id": "organ:aaaaaaaaaa", "name": "secret-day2",
+                        "members": ["part:orion-gpu-pool", "part:orion-bus", "part:orion-hub"]}],
+            "parts": {"part:orion-gpu-pool": "live"},
+        },
+    ]
+    voyage = build_voyage(atlas, snapshots=snaps)
+    # Frame 5 carries real intra-organ flow edges (e.g. orion-hub -> orion-gpu-pool)
+    f5_edges = voyage["frames"][4]["edges"]
+    assert any(e["source"] == "part:orion-hub" and e["target"] == "part:orion-gpu-pool" for e in f5_edges)
+    # Frame 8 carries multi-day timeline with names stripped
+    f8 = voyage["frames"][7]
+    assert "secret-day1" not in str(f8)
+    assert "secret-day2" not in str(f8)
+    assert [t["date"] for t in f8["timeline"]] == ["2026-12-24", "2026-12-25"]
+    assert "part:orion-hub" in f8["timeline"][0]["born"]
+    assert "part:orion-hub" not in f8["timeline"][1]["born"]

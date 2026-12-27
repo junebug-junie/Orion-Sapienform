@@ -92,20 +92,19 @@ Hub's socket, turn lanes and pages. Stance and its prompt. Cortex verbs. The cha
 ## Tests run
 
 ```text
-On the final join:
-orion-hub, whole folder: 7499 passed, 735 skipped, 2 failed. The 2 also fail on main:
+On the final code, 2026-12-27:
+orion-hub, whole folder: 7526 passed, 737 skipped, 2 failed. The 2 also fail on main:
   test_the_real_repo_is_clean, test_pdf_fills_fields_and_saves_nothing
-orion/thought/tests and orion/hub: 230 passed
-orion-thought, whole folder: 751 passed, 36 skipped
-
-Before the stance work was joined:
-Hub JavaScript, all files: 850 passed
-orion-body-runtime: 426 passed
+Hub JavaScript, all files: 850 passed, 0 skipped
+orion-body-runtime, whole folder: 458 passed
+orion-thought, one file at a time: 758 passed
+orion-cortex-exec, one file at a time (the whole folder does not collect, on main either): 11 files fail, the same 11 as on main
+hub_spoken_continuer on a real Postgres, also as Hub's own login: 3 passed. The read grant applies on it.
+Each new rule was taken out once, in a copy: its test failed (moves, aims, stops and pursuits from the car, the
+thread, the open page, the held stance, the clock of the car's clients)
 
 Earlier in the branch, on the short path alone:
 orion-durable-runs 1932 passed, orion-sql-writer 1681 passed, orion-memory-consolidation 395 passed, orion-recall 821 passed
-
-orion-cortex-exec: the whole folder does not collect, on main either. The three files CI runs: 26 passed.
 ```
 
 ## Evals run
@@ -180,9 +179,22 @@ Orion approves the short reply while it is off, and the stance clarification. Th
 - Finding: check 0 did not say what makes a set count, or which file is which.
   - Fix: at least 5 labelled waits and 5 labelled refusals, each rate alone, and more turns when there are too few. Never new labels.
 
+A review of this round found more, all fixed:
+
+- Finding: a second clip on the same car connection could lose the first one and Orion's answer, and the same words said twice could be dropped.
+  - Fix: lines are matched by their turn, and what has no row yet is kept.
+- Finding: her open desk page did not know what had just been said at the car.
+  - Fix: Hub adds it when the turn is over.
+- Finding: with another route name in `HUB_THIN_STANCE_ROUTE`, a thrown-away stance would have counted again.
+  - Fix: the setting is gone. The route is a constant.
+- Finding: the run record of a short stance made concept induction publish an identity snapshot of Orion.
+  - Fix: it skips that record.
+- Finding: "Review PR ..." said at the car was taken, and answered with silence.
+  - Fix: the answer is spoken there.
+
 ## Restart required
 
-The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.
+The pull does it. Order: orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer, orion-durable-runs, orion-spark-concept-induction, orion-body-runtime (on the Pi), then orion-hub. The migration `manual_migration_hub_spoken_continuer_v1.sql` must be in before Hub starts. Durable runs are down for about 17 minutes. Rollback: Hub first, then the others in reverse.
 
 Hub's login `orion_hub` gets the right to read, insert and update `hub_spoken_continuer`. The merge is the yes for that.
 

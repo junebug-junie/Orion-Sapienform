@@ -245,6 +245,15 @@ A later restore appends `{"slug":"...","status":"draft","at":"...","reason":"ope
 
 Ship `ORION_WIKI_ARCHIVE_ENABLED=true` only after swing 1 has been live long enough to have opens. Until then the pass stays off, so a new wiki is not archived before Orion has learned the command.
 
+**Archive enable runbook and receipt (when flipping `ORION_WIKI_ARCHIVE_ENABLED=true` later, with Juniper's yes):**
+
+1. **Verify deployed-but-off first:** `docker logs orion-athena-harness-governor | grep wiki_archive` prints `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false` (distinguishing deployed-and-off from not-deployed).
+2. **Pre-flip visibility:** Before flipping the flag on, add a visible guard-usage count (`files / 12,000`, `bytes / 100 MB`, live pages `/ 200`, and STALE count) to `orion.dig wiki` (and/or Hub's `/api/wiki` status line) so headroom is visible before `mesh_edge_wiki_cap_exceeded`.
+3. **Flip and recreate (not `docker restart`):** Set `ORION_WIKI_ARCHIVE_ENABLED=true` in `services/orion-harness-governor/.env` (and `.env_example` if changing the default) and **recreate** the container (`docker compose up -d --force-recreate` or `rebuild_services_from_git_diff.sh --services orion-harness-governor`) because Compose reads `env_file` at container creation and `run_wiki_archive_loop` checks `ORION_WIKI_ARCHIVE_ENABLED` once at startup.
+4. **Wait 5 minutes (`FIRST_DELAY_SEC = 300`):** The first pass runs 300 seconds after startup, then every `ORION_WIKI_ARCHIVE_INTERVAL_SEC` (default `86400`).
+5. **Log receipt (proves the pass ran even if `archived=0`):** `docker logs orion-athena-harness-governor | grep wiki_archive_pass` prints `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>`.
+6. **Disk receipt (when `archived > 0`):** `/mnt/orion-fcc/wiki/.status.jsonl` appends `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` per archived slug.
+
 ### Swing 4 — idea 4, fold emits `[[slug]]`
 
 The nightly fold of `page:juniper`, `page:origin` and `page:lately` may write `[[slug]]` links to related pages or referents. `page:anchor` is hand-written and is not folded.
@@ -358,7 +367,7 @@ Still open, and not blocking swing 1:
 
 - After two weeks of live scratch opens, does the open count justify turning Phase 2 dry-run on? That decision waits on the log.
 - Should wiki writes and opens later become cortex acts? Swing 1 leaves that debt named. Graduation still needs Juniper-spoke opens, so a page used only in unprompted turns will not graduate. That is intentional.
-- Before the wiki approaches the 200-slug cap, how should capacity grow (raising the cap alongside a measured mesh-edge guard ceiling bump, or adding an explicit retire/tombstone path that keeps mesh-edge privacy)? Not needed yet (live store has 1 page on 2026-12-27), and left for a later design with Juniper.
+- Before the wiki approaches the 200-slug cap, how should capacity grow (raising the cap alongside a measured mesh-edge guard ceiling bump, or adding an explicit retire/tombstone path that keeps mesh-edge privacy)? Not needed yet (live store has 1 page on 2026-12-27), and left for a later design with Juniper. That design must also bound STALE file growth explicitly (today STALE slugs are exempt from the 200-page `live` count while staying in the 12,000-file / 100 MB mesh-edge guard ceiling) and raise `MAX_WIKI_GUARD_FILES` / `MAX_WIKI_GUARD_BYTES` in the same change if `MAX_PAGES` ever rises. Before flipping `ORION_WIKI_ARCHIVE_ENABLED=true`, expose current wiki file/byte/STALE counts in `orion.dig wiki` (and/or Hub) so headroom is visible before `mesh_edge_wiki_cap_exceeded`.
 
 ## Proposed schema / API changes
 

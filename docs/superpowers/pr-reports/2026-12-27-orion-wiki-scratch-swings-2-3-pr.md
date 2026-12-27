@@ -30,7 +30,7 @@ None of these new behaviors is verified on the running system until merge, deplo
 
 ## Orion's review
 
-Orion approved this happening to them in review 1/3 ([PR #5999 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8118404018)), holding "ready" on three questions: real-browser smoke coverage of the Hub shelf interactions, aligning the spec and code on `max(written_dt, last_open) <= now - 30d`, and clarifying the 200-page cap with archived pages. All three are answered on thread `1ec2100c9cc4` and PR #5999, with a new Chromium shelf interaction test and matching spec/docstring wording added.
+Orion approved this happening to them in review 1/3 ([PR #5999 review 1/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8118404018)) and confirmed approval with no hold on "ready" in review 2/3 ([PR #5999 review 2/3](https://github.com/junebug-junie/Orion-Sapienform/pull/5999#issuecomment-8128122023)). Round 1 added the Chromium shelf interaction smoke test and aligned spec/code on `max(written_at, last_turn_open) <= now - 30d`; round 2 documented the archive enable runbook/receipts and parked STALE-headroom + pre-flip guard-count visibility in the spec and this report.
 
 ## What this does not do
 
@@ -140,7 +140,18 @@ None on the host (no live deploy or container rebuild in this patch). Live Hub s
   - Evidence: `test_wiki_help_prints_usage_without_touching_wiki_disk` asserts neither `wiki/` nor `dig/` is created.
 - Finding (Orion review 1/3): `test_hub_home_browser_smoke.py` only checked the wiki tile count and auto-selected first page, not opening a second page, switching versions, or showing archived pages in Chromium; and the spec wording for Swing 3 said "no Orion-turn open for 30 days" while code used `max(written_dt, last_open) <= now - 30d`.
   - Fix: added `test_scratch_wiki_shelf_lists_opens_switches_versions_and_shows_archived` to `services/orion-hub/tests/test_hub_home_browser_smoke.py` (verifying listing, opening a second page, switching `v1` <-> `v2`, showing and opening archived pages, and hostile HTML escaping in Chromium), aligned the spec and `archive_unused()` docstring to `max(written_at, last_turn_open) <= now - 30d`, and documented the 200-page cap / mesh-edge ceiling trade-off under Swing 3 and "Still open".
-  - Evidence: `hub-schedule-browser-smoke` CI run, `orion/dig/tests/test_wiki.py`, and `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md`.
+  - Evidence: `hub-schedule-browser-smoke` CI pass (`e39d4639ae`, job `161264923447`, 43/43 checks green), `orion/dig/tests/test_wiki.py`, and `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md`.
+- Finding (Orion review 2/3): requested naming (rather than building here) both the STALE-headroom / pre-flip guard-count visibility requirement and the exact enable runbook + receipts for flipping `ORION_WIKI_ARCHIVE_ENABLED=true`.
+  - Fix: added the Archive enable runbook & receipts and STALE headroom / pre-flip guard-count visibility notes to `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` and this report.
+  - Evidence: `docs/superpowers/specs/2026-12-25-orion-wiki-scratch-design.md` (Swing 3 and "Still open") and "Archive enable runbook" below.
+
+## Archive enable runbook (later, with Juniper's yes)
+
+1. Confirm deployed-but-off after deploy: `docker logs orion-athena-harness-governor | grep wiki_archive` prints `wiki_archive_loop_off ORION_WIKI_ARCHIVE_ENABLED=false`.
+2. Before enabling, expose wiki guard file/byte/STALE counts in `orion.dig wiki` (and/or Hub) so headroom against `12,000` files / `100 MB` is visible before `mesh_edge_wiki_cap_exceeded`.
+3. Set `ORION_WIKI_ARCHIVE_ENABLED=true` in `services/orion-harness-governor/.env` and **recreate** (not `docker restart`) `orion-harness-governor` so Compose reloads `env_file` and `run_wiki_archive_loop` reads the flag at startup.
+4. Wait 5 minutes (`FIRST_DELAY_SEC = 300`) for the first pass (daily every `ORION_WIKI_ARCHIVE_INTERVAL_SEC=86400` thereafter).
+5. Confirm receipt in governor logs: `wiki_archive_pass checked=<N> archived=<M> skipped_archived=<K> days=<D>` (proves the pass ran even when `archived=0`). When `archived > 0`, confirm matching `{"slug":"<slug>","status":"archived","at":"<UTC>","reason":"unused_<D>d"}` lines in `/mnt/orion-fcc/wiki/.status.jsonl`.
 
 ## Restart required
 

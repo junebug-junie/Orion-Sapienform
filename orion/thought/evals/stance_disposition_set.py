@@ -91,7 +91,8 @@ def p90(values: list[float]) -> float:
 def timing(rows: list[dict]) -> dict:
     """Calls that wrote to the end. The seconds are what a caller waits, the queue for a card included."""
     done = [r for r in rows if r.get("completion_tokens") is not None]
-    out = {"calls": len(done), "failed": len(rows) - len(done)}
+    # A live caller does not wait and ask again: each extra try here is a turn it would have lost.
+    out = {"calls": len(done), "failed": len(rows) - len(done), "asked_again": sum(r.get("tries", 1) - 1 for r in rows)}
     for name, key in (("seconds", "elapsed_sec"), ("seconds_to_first_word", "first_text_sec"), ("written_tokens", "completion_tokens"), ("prompt_tokens", "prompt_tokens")):
         got = [r[key] for r in done if r.get(key) is not None]
         out[name] = {"median": round(median(got), 2), "p90": p90(got)} if got else None
@@ -135,14 +136,14 @@ async def run(args: argparse.Namespace) -> dict:
     for n in range(args.runs):
         got = []
         for turn in turns:    # one at a time: Orion's live turns share this lane
-            for wait in (*RETRY_WAITS_SEC, None):    # no card right now is not an answer: ask again
+            for tries, wait in enumerate((*RETRY_WAITS_SEC, None), 1):    # no card right now is not an answer: ask again
                 report = await evaluate(args, task=turn["text"])
                 if report.get("http_status") != 503 or wait is None:
                     break
                 await asyncio.sleep(wait)
             usage = report.get("usage") or {}
             got.append({**turn, "run": n + 1, "got": report.get("choice"), "words": report.get("choice_words"),
-                        "imperative": report.get("imperative"), "error": report.get("error"),
+                        "imperative": report.get("imperative"), "error": report.get("error"), "tries": tries,
                         "http_status": report.get("http_status"), "elapsed_sec": report["elapsed_sec"],
                         "first_text_sec": report.get("first_text_sec"), "completion_tokens": usage.get("completion_tokens"), "prompt_tokens": usage.get("prompt_tokens"),
                         "model": report.get("model")})

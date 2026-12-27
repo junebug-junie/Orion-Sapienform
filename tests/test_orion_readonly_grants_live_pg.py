@@ -170,6 +170,21 @@ def test_a_column_grant_is_asserted_as_a_column_grant(db, capsys):
     assert "grant_columns_missing public.roam_signal" in out, out
 
 
+def test_a_grant_on_a_column_the_database_lacks_names_the_migration(db, capsys):
+    """A column the live table does not have is not a shut privilege. Live 2026-12-27 the census
+    called embodied_roam_segment.sense_trace "1 column(s) shut" when the column does not exist yet:
+    the grant file merged before the manual migration ran, and "shut" sends the operator to
+    apply_orion_readonly_grant.py for a column Postgres has never seen."""
+    adm, sql_dir, writers = db
+    capsys.readouterr()
+    _exec(adm, "ALTER TABLE public.roam_signal DROP COLUMN id")
+    rc = _run(adm, sql_dir, writers)
+    out = capsys.readouterr().out
+    assert rc == 1, out
+    assert "grant_column_absent public.roam_signal" in out, out
+    assert "grant_columns_missing public.roam_signal" not in out, out
+
+
 def test_a_missing_view_is_reported(db, capsys):
     """A dropped-and-recreated database loses orion_scope views with it; the file still promises one."""
     adm, sql_dir, writers = db

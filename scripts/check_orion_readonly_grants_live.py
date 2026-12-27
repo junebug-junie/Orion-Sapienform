@@ -11,14 +11,20 @@ WHAT THIS IS
     scripts/apply_service_grants.py (merged by PR #5969), which already handles
     comma-separated targets, column lists, ALL PRIVILEGES, ALL TABLES IN SCHEMA,
     dollar-quoted bodies and nested comments. Juniper's review of the first version of
-    this file (PR #6000, 2026-12-27) caught that my own regexes silently dropped 17
-    grant/revoke statements and every ``WITH (security_barrier = true)`` view; a second
+    this file (PR #6000, 2026-12-27) caught that my own regexes silently dropped
+    grant/revoke statements -- Juniper counted 17, and replaying the old target regex over
+    scripts/sql on 2026-12-27 misses 105 GRANT statements that name orion_readonly (comma
+    lists, column lists, USAGE/EXECUTE) against the 156 it matched -- and every
+    ``WITH (security_barrier = true)`` view; a second
     parser next to a good one is how those gaps were made. What is added here is the
     live grading, in both directions:
 
       forward    every (relation, column) a file opens is open live
                  (a public relation also counts through its orion_scope view of the
-                 same name -- that is what the role's search_path reads first)
+                 same name -- that is what the role's search_path reads first; a column
+                 the live table does not have at all is ``grant_column_absent`` -- the
+                 grant cannot have run, the migration is what is missing -- and is never
+                 reported as a shut privilege)
       reverse-1  every REVOKE a file made and no later file took back is closed live
       reverse-2  every privilege held live by orion_readonly in public/orion_scope
                  that NO file opened is a finding (a hand-run grant; this is what
@@ -593,6 +599,7 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
     # ---- forward: every (relation, column) a file opened is open live ----------
     missing_rel: dict[str, str] = {}
     missing_cols: dict[str, dict[str, str]] = {}
+    absent_cols: dict[str, dict[str, str]] = {}
     for (rel, col), src in sorted(want.items()):
         view = view_of(rel)
         if col == "":
@@ -615,6 +622,11 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
             continue
         if col == "":
             missing_rel.setdefault(rel, src)
+        elif col not in (rels[rel].get("cols") or []):
+            # The column is not in the live table at all, so no GRANT on it could have run.
+            # Calling this "shut" sends Juniper to the wrong lever (a REVOKE to re-apply);
+            # the lever here is the migration that adds the column.
+            absent_cols.setdefault(rel, {})[col] = src
         else:
             missing_cols.setdefault(rel, {})[col] = src
     for rel, src in sorted(missing_rel.items()):
@@ -639,6 +651,19 @@ def census(want: dict[tuple[str, str], str], parsed: dict, revokes: dict[str, di
         srcs = sorted(set(cols.values()))
         fails.append(f"grant_columns_missing {rel} ({len(cols)} column(s) shut: "
                      f"{','.join(head)}{more}; opened by {','.join(srcs)}, {role} cannot read them; "
+                     f"{_receipt(receipts, srcs[0])})")
+    for rel, cols in sorted(absent_cols.items()):
+        if rel in said:
+            continue
+        head = sorted(cols)[:8]
+        more = f" (+{len(cols) - len(head)} more)" if len(cols) > len(head) else ""
+        srcs = sorted(set(cols.values()))
+        # A named column the live table does not have: the GRANT could not have run, so the
+        # lever is the migration, not a grant. Naming it "shut" would send the operator back
+        # to apply_orion_readonly_grant.py for a column Postgres has never seen.
+        fails.append(f"grant_column_absent {rel} ({len(cols)} column(s) absent from the live table: "
+                     f"{','.join(head)}{more}; opened by {','.join(srcs)}, but no such column exists "
+                     f"live -- the migration that adds it has not been applied; "
                      f"{_receipt(receipts, srcs[0])})")
 
     # ---- reverse-1: every REVOKE that stayed revoked is closed live ------------

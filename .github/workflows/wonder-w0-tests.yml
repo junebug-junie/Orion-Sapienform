@@ -44,7 +44,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/wonder-w0-tests.yml
-      - run: pip install pytest fastapi httpx pydantic==2.10.3 PyYAML requests redis numpy==2.2.6 pandas==2.3.3 scipy==1.18.1
+      - run: pip install pytest fastapi httpx pydantic==2.10.3 pydantic-settings PyYAML requests redis numpy==2.2.6 pandas==2.3.3 scipy==1.18.1
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

@@ -1460,6 +1460,14 @@ async def startup_event():
                 _pursuit_ends.settle_lost(datetime.now(timezone.utc))
             except Exception:
                 logger.warning("pursuit_turn_end_not_wired", exc_info=True)
+            # The continuer's clips are made now, in the background, so a spoken message never waits for one.
+            try:
+                if settings.HUB_CONTINUER_ENABLED:
+                    from scripts.continuer import continuers as _continuers
+
+                    _continuers.clips.start_warming(tts_client)
+            except Exception as exc:
+                logger.warning("continuer_warm_not_started error=%s", exc)
             # Explore-talk bridge (spec 2026-12-11, issues #5034/#5035): wire
             # the quiet clock's getters and runner. The switch itself stays
             # off; wiring it here changes no behavior while off -- every entry

@@ -30,7 +30,7 @@ def browser(request):
 
 
 class _Hub:
-    def __init__(self, browser, *, offers: bool) -> None:
+    def __init__(self, browser, *, offers: bool, names_surfaces: bool = True) -> None:
         self.page, sockets = _open(browser, 1440, 1000)
         for _ in range(50):
             if sockets:
@@ -38,6 +38,7 @@ class _Hub:
             self.page.wait_for_timeout(100)
         self.ws, self.got = sockets[-1], []
         self.ws.on_message(lambda raw: self.got.append(json.loads(raw)))
+        self.names_surfaces = names_surfaces
         self.offer(offers)
 
     def tell(self, **frame) -> None:
@@ -45,7 +46,8 @@ class _Hub:
         self.page.wait_for_timeout(60)
 
     def offer(self, on: bool) -> None:
-        self.tell(type="connection_ready", connection_id="c1", turn_closed_frames=True, turns_resumed_frames=True, fluid_enabled=on)
+        self.tell(type="connection_ready", connection_id="c1", turn_closed_frames=True, turns_resumed_frames=True, fluid_enabled=on,
+                  **({"surfaces": ["hub_desktop", "hub_embodiment"]} if self.names_surfaces else {}))
 
     def modes(self) -> list[str]:
         return self.page.eval_on_selector_all("#hubModeSelect option", "all => all.map(o => o.value)")
@@ -127,8 +129,10 @@ def test_the_deeper_reply_is_a_second_bubble_linked_to_the_first(browser, deep_n
     hub.page.close()
 
 
-def test_the_embodiment_page_sends_fluid_too(browser):
-    hub = _Hub(browser, offers=False)
+@pytest.mark.parametrize("names_surfaces", [True, False])
+def test_the_embodiment_page_sends_fluid_too(browser, names_surfaces):
+    """A page can be newer than its Hub. A Hub that does not name the panel would lose the turn's time and place."""
+    hub = _Hub(browser, offers=False, names_surfaces=names_surfaces)
     hub.page.click("#embodimentOpenBtn")
     fluid = hub.page.locator('[data-emb="fluid"]')
     assert not fluid.is_visible()
@@ -145,6 +149,7 @@ def test_the_embodiment_page_sends_fluid_too(browser):
         hub.page.wait_for_timeout(100)
     [sent] = [m for m in hub.got if m.get("text_input")]
     assert (sent["text_input"], sent["mode"]) == ("[what do you see?]", "fluid")
+    assert sent["surface_context"] == {"surface": "hub_embodiment" if names_surfaces else "hub_desktop", "input_modality": "typed"}
     hub.page.close()
 
 
@@ -168,4 +173,39 @@ def test_a_page_that_comes_back_shows_what_the_deeper_reply_goes_on_from_once(br
     # A correction is always said, on the first reply when it is there and on the deeper one when it is not.
     assert hub.note(FIRST) == ("Orion revised this" if kept else None)
     assert hub.note(DEEP) == ("after thinking further" if kept else "after thinking further: this corrects the first answer")
+    hub.page.close()
+
+
+def test_a_voice_message_hub_heard_and_lost_is_shown_once_and_hub_is_told(browser):
+    hub = _Hub(browser, offers=True)
+    lost = {"id": "u1", "client_turn_id": "from-another-page", "text": "[look left]", "heard_at": "2026-12-27T10:32:00+00:00"}
+    hub.tell(kind="voice_unanswered", messages=[lost])
+    hub.tell(kind="voice_unanswered", messages=[lost])    # Hub had not heard yet that it was shown
+    [hers, said] = hub.bubbles()
+    assert hers == ("You", "[look left]") and said[0] == "System"
+    assert '"[look left]" was heard (' in said[1] and "not answered" in said[1]
+    shown = [m["ids"] for m in hub.got if m.get("type") == "voice_unanswered_shown"]
+    assert shown == [["u1"], ["u1"]]
+    # Her words are on this page already: only the note is new, and it says plainly to send it again.
+    sent = hub.say("[mine]")
+    hub.ws.close()
+    hub.page.wait_for_timeout(500)
+    hub.page.evaluate("frame => socket.onmessage({data: JSON.stringify(frame)})",
+                      {"kind": "voice_unanswered", "messages": [{**lost, "id": "u2", "client_turn_id": sent["client_turn_id"], "text": "[mine]"}]})
+    after = hub.bubbles()
+    assert after.count(("You", "[mine]")) == 1 and after[-1][0] == "System" and '"[mine]" was heard' in after[-1][1]
+    hub.page.close()
+
+
+def test_a_message_that_waited_for_the_next_socket_names_only_what_that_hub_knows(browser):
+    """Hub was rolled back while she typed in the panel."""
+    hub = _Hub(browser, offers=False)
+    hub.page.click("#embodimentOpenBtn")
+    assert hub.page.evaluate("() => forThisHub({surface_context: {surface: 'hub_embodiment'}}).surface_context.surface") == "hub_embodiment"
+    hub.ws.close()
+    for _ in range(80):    # the page's own reconnect; this Hub has not said yet what it knows
+        if hub.page.evaluate("() => hubSurfaces.length") == 0:
+            break
+        hub.page.wait_for_timeout(100)
+    assert hub.page.evaluate("() => forThisHub({surface_context: {surface: 'hub_embodiment'}}).surface_context.surface") == "hub_desktop"
     hub.page.close()

@@ -883,6 +883,20 @@ GUEST_PREFIX = ("(Typed in the game page's chat box by the person playing, who h
                 "Use no name. Say only what is fine for a child to read.)\n\n")
 
 
+async def who_plays(bus: Any) -> tuple[str, Optional[dict]]:
+    """Who the game page was told is playing now, and the open sitting. Unknown reads as a guest."""
+    from scripts.retro_sitting import read_sitting
+
+    sitting = None
+    try:
+        sitting = await read_sitting(bus.redis)
+    except Exception:  # noqa: BLE001 -- no bus: unknown reads as a guest
+        sitting = None
+    if sitting is not None and sitting.get("ended_at") is not None:
+        sitting = None
+    return "juniper" if (sitting or {}).get("player_stated") == "juniper" else "guest", sitting
+
+
 async def prepare_retro_turn(data: dict, transcript: str, *, bus: Any, commentary: Optional[CommentaryService]
                              ) -> tuple[dict, Optional[str], str, str]:
     """A chat-box message from the game page (surface ``retro``), before its turn runs (spec section 5).
@@ -892,18 +906,9 @@ async def prepare_retro_turn(data: dict, transcript: str, *, bus: Any, commentar
     nobody stated): utterance origin None, chat history source ``retro_guest`` (the three "Juniper spoke" readers
     never match it), and the message says who typed it. Both get the game's newest frames as percepts, when there
     is a ring. Returns (payload, utterance_origin, user message, player)."""
-    from scripts.retro_sitting import read_sitting
-
     data = dict(data or {})
     ctx = dict(data.get("surface_context") or {})
-    sitting = None
-    try:
-        sitting = await read_sitting(bus.redis)
-    except Exception:  # noqa: BLE001 -- no bus: unknown reads as a guest
-        sitting = None
-    if sitting is not None and sitting.get("ended_at") is not None:
-        sitting = None
-    player = "juniper" if (sitting or {}).get("player_stated") == "juniper" else "guest"
+    player, sitting = await who_plays(bus)
     ctx.update(surface="retro", player=player)
     if sitting is not None:
         ctx["retro_sitting_id"] = str(sitting.get("sitting_id"))

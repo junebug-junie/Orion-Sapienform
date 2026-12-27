@@ -519,7 +519,7 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   const mic = [];
   let ready = true;
   globalThis.OrionHubChat = {ready: () => ready, say: async (...args) => { said.push(args); bubble('You', args[0]); },
-    startTalking: () => mic.push('start'), stopTalking: () => mic.push('stop')};
+    startTalking: (surface) => mic.push('start ' + surface), stopTalking: () => mic.push('stop')};
   t.after(() => { delete globalThis.OrionHubChat; });
   const panel = P.mount();
   await panel.open();
@@ -530,7 +530,7 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   page.q('chat-input').value = 'go find the door';
   page.q('send').click();
   await page.tick();
-  assert.deepEqual(said, [['go find the door']], 'her own words: no history source');
+  assert.deepEqual(said, [['go find the door', undefined, undefined, 'hub_embodiment']], 'her own words, no history source, sent from this panel');
   assert.equal(page.q('chat-input').value, '');
   assert.match(chat.textContent, /You: go find the door/);
   ready = false;
@@ -544,7 +544,15 @@ test('the talk column mirrors the Hub chat, sends through the same chat, and bin
   button.dispatchEvent(new page.dom.window.Event('pointerdown', {cancelable: true}));
   button.dispatchEvent(new page.dom.window.Event('pointerup'));
   button.dispatchEvent(new page.dom.window.Event('pointerup'));
-  assert.deepEqual(mic, ['start', 'stop'], 'hold starts, letting go stops, once');
+  assert.deepEqual(mic, ['start hub_embodiment', 'stop'], 'hold starts, letting go stops, once');
+  const heard = (surface) => page.doc.dispatchEvent(new page.dom.window.CustomEvent('orion-hub-heard', {detail: {surface}}));
+  const atOnce = globalThis.setTimeout; // the harness runs timers at once, and this one takes the note away
+  globalThis.setTimeout = () => 0;
+  heard('hub_embodiment');
+  assert.equal(page.q('chat-note').textContent, 'Heard you.');
+  heard('car');
+  assert.equal(page.q('chat-note').textContent, 'The car heard you.');
+  globalThis.setTimeout = atOnce;
   const main = page.doc.getElementById('textToSpeechToggle');
   let changed = 0;
   main.addEventListener('change', () => { changed += 1; });

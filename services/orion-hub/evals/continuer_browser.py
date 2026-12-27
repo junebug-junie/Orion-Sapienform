@@ -1,0 +1,374 @@
+"""Real-browser check of "Heard you.", in Chromium, Firefox and WebKit (Safari's engine).
+
+Loads the real index.html and app.js. Every /api/* call is answered here and the chat websocket is a mock, so no Hub,
+bus or database is touched. The press on the mic is a real mouse press, because that is what the browsers' sound
+rules look at. The microphone itself is a tone made in the page: only Chromium has a fake one.
+
+  1. She holds the button, speaks, lets go. When Hub's continuer arrives, a sound starts at once: no chime, no queue.
+     Her message shows "heard you", and the page reports "played".
+  2. The reply arrives while the clip still plays: the clip stops before the reply's first sound.
+  3. The reply is there first: the continuer stays silent.
+  4. She presses the mic again: an unplayed continuer stays silent.
+  5. Read aloud off, and a page that may not make sound yet: silent, and the page says why.
+  6. The Embodiment panel's own mic and box mark their messages hub_embodiment, and the panel says she was heard.
+  7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
+     neither the short reply nor the deeper one behind it.
+  8. A second continuer replaces one that still sounds.
+  10. A reply's clip stalls and ends only after the next one started: the one after that still waits.
+  9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
+
+    python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
+
+Exit 0 on pass, 1 on any failed check, 2 when an engine is not installed.
+"""
+from __future__ import annotations
+
+import base64
+import io
+import json
+import mimetypes
+import sys
+import time
+import wave
+from pathlib import Path
+
+HUB = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+ORIGIN = "http://localhost:59999"
+
+PAGE_SETUP = """() => {
+  window.__voice = [];
+  const start = AudioBufferSourceNode.prototype.start, stop = AudioBufferSourceNode.prototype.stop;
+  AudioBufferSourceNode.prototype.start = function (at) {
+    if (this.context instanceof OfflineAudioContext) return start.call(this, at);  // the mic clip being resampled
+    if (window.__stall) { window.__stall = false; window.__stalled = this; return; }  // a clip that never sounds, and says so late
+    const row = {len: Math.round(this.buffer.duration * 10) / 10, at: performance.now(), end: null};
+    this.addEventListener('ended', () => { row.end = row.end || performance.now(); });
+    this.__row = row; window.__voice.push(row);
+    return start.call(this, at);
+  };
+  AudioBufferSourceNode.prototype.stop = function (at) {
+    if (this.__row) this.__row.end = this.__row.end || performance.now();
+    return stop.call(this, at);
+  };
+  window.__notes = 0;
+  const note = OscillatorNode.prototype.start;
+  OscillatorNode.prototype.start = function (at) { if (!this.__mic) window.__notes += 1; return note.call(this, at); };
+  // On the prototype: WebKit can collect navigator.mediaDevices, and what was set on it goes too.
+  MediaDevices.prototype.getUserMedia = async () => {
+    const ctx = new AudioContext(), osc = ctx.createOscillator(), out = ctx.createMediaStreamDestination();
+    osc.__mic = true; osc.connect(out); osc.start();
+    return out.stream;
+  };
+}"""
+
+
+def _wav(seconds: float) -> str:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1), w.setsampwidth(2), w.setframerate(8000), w.writeframes(b"\0\0" * int(8000 * seconds))
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def run(p, engine: str) -> list:
+    from claude_address_browser import render_index
+
+    failures: list = []
+    index_html = render_index()
+    sockets, sent, reports = [], [], []
+
+    def check(cond: bool, label: str) -> None:
+        print(("PASS " if cond else "FAIL ") + f"[{engine}] {label}")
+        if not cond:
+            failures.append(label)
+
+    def handle(route, request):
+        url = request.url
+        if url.startswith("https://cdn.tailwindcss.com"):  # without it a hidden panel covers the chat
+            return route.continue_()
+        if not url.startswith(ORIGIN):
+            return route.abort()
+        path = url[len(ORIGIN):].split("?", 1)[0] or "/"
+        if path == "/":
+            return route.fulfill(status=200, body=index_html, content_type="text/html")
+        if path.startswith("/static/"):
+            file = HUB / path.lstrip("/")
+            if file.is_file():
+                return route.fulfill(status=200, body=file.read_bytes(),
+                                     content_type=mimetypes.guess_type(str(file))[0] or "application/octet-stream")
+            return route.fulfill(status=404, body="")
+        if path == "/api/llm-routes":
+            body = {"default_route": "chat", "routes": [{"id": "chat", "status": "up", "served_by": "s", "backend": "s"}]}
+            return route.fulfill(status=200, body=json.dumps(body), content_type="application/json")
+        if path == "/api/session":
+            return route.fulfill(status=200, body='{"session_id": "sess-smoke"}', content_type="application/json")
+        if path.startswith("/api/embodiment"):
+            return route.fulfill(status=200, body='{"moves": [], "decisions": []}', content_type="application/json")
+        if path.startswith("/api/"):
+            return route.fulfill(status=200, body="[]" if request.method == "GET" else "{}", content_type="application/json")
+        return route.fulfill(status=404, body="")
+
+    def on_socket(ws) -> None:
+        sockets.append(ws)
+
+        def on_message(raw) -> None:
+            data = json.loads(raw)
+            if data.get("type") == "continuer_report":
+                reports.append((data["continuer_id"], data["status"], data["reason"]))
+            elif data.get("type") == "session_hello":
+                ws.send(json.dumps({"kind": "turns_resumed", "turns": []}))
+            else:
+                sent.append(data)
+        ws.on_message(on_message)
+        ws.send(json.dumps({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True,
+                            "turns_resumed_frames": True, "fluid_enabled": True,
+                            "surfaces": ["hub_desktop", "hub_embodiment"]}))
+
+    def frame(obj: dict) -> None:
+        sockets[-1].send(json.dumps(obj))
+
+    browser = getattr(p, engine).launch()
+    page = browser.new_context(viewport={"width": 1440, "height": 1000}).new_page()
+    errors: list = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.add_init_script(f"({PAGE_SETUP})()")
+    page.route_web_socket("**/ws", on_socket)
+    page.route("**/*", handle)
+    page.goto(ORIGIN + "/")
+    page.wait_for_selector("#conversation", state="visible", timeout=30000)
+    page.wait_for_timeout(1000)
+
+    def voice() -> list:
+        return page.evaluate("() => window.__voice")
+
+    def until(what, timeout: float = 4.0) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if what():
+                return True
+            page.wait_for_timeout(20)
+        return bool(what())
+
+    def press(selector: str) -> None:
+        page.locator(selector).scroll_into_view_if_needed()
+        box = page.locator(selector).bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+
+    def speak(selector: str = "#recordButton") -> dict:
+        before = len(sent)
+        press(selector)
+        if not until(lambda: page.inner_text("#status") == "Recording...", 8):  # the first sound of a page can take seconds
+            print(f"NOTE [{engine}] the mic did not open: {page.inner_text('#status')!r}")
+        page.wait_for_timeout(700)
+        page.mouse.up()
+        until(lambda: len(sent) > before)
+        return sent[-1] if len(sent) > before else {}
+
+    def heard(cid: str, turn: dict, *, clip: bool = True, seconds: float = 0.8, surface: str = "hub_desktop") -> None:
+        extra = {"audio_response": _wav(seconds), "play_within_sec": 3, "tts_meta": {"duration_sec": seconds}} if clip else {}
+        frame({"kind": "continuer", "continuer_id": cid, "correlation_id": cid, "turn_correlation_id": f"corr-{cid}",
+               "client_turn_id": turn.get("client_turn_id"), "surface": surface, **extra})
+
+    def written(turn: dict, text: str) -> None:
+        frame({"transcript": text, "is_text_input": False, "client_turn_id": turn.get("client_turn_id")})
+
+    def reply(corr: str, seconds: float = 0.5) -> None:
+        frame({"state": "speaking", "correlation_id": corr, "audio_response": _wav(seconds),
+               "tts_meta": {"duration_sec": seconds, "metadata": {"synthesis_ms": 50}}})
+
+    def close(turn: dict, corr: str) -> None:
+        frame({"kind": "turn_closed", "client_turn_id": turn.get("client_turn_id"), "correlation_id": corr, "stopped": False})
+        page.wait_for_timeout(100)
+
+    def read_aloud(on: bool) -> None:
+        page.evaluate("""on => { const box = document.getElementById('textToSpeechToggle');
+            if (box.checked !== on) { box.checked = on; box.dispatchEvent(new Event('change', {bubbles: true})); } }""", on)
+
+    # 5, first half: nothing was clicked yet, so Firefox and Safari allow no sound.
+    read_aloud(True)
+    heard("continuer-early", {})
+    until(lambda: reports)
+    if page.evaluate("() => audioContext.state") != "running":
+        check(reports == [("continuer-early", "skipped", "autoplay_blocked")] and not voice(),
+              f"a page that may not make sound yet says so and stays silent {reports}")
+    else:
+        print(f"NOTE [{engine}] this engine lets a page make sound before any click, so that half is not checked")
+        page.wait_for_timeout(1200)
+    reports.clear()
+
+    # 1
+    one = speak()
+    check(bool(one.get("audio")) and one["surface_context"] == {"surface": "hub_desktop", "input_modality": "spoken"},
+          "the spoken message says where she was")
+    check(0 <= one.get("speech_ended_ms_ago", -1) < 2000, f"and when she stopped ({one.get('speech_ended_ms_ago')} ms ago)")
+    written(one, "Spoken one")
+    page.wait_for_timeout(100)
+    before, began = len(voice()), page.evaluate("() => performance.now()")
+    notes = page.evaluate("() => window.__notes")
+    heard("continuer-1", one)
+    check(until(lambda: len(voice()) == before + 1), "a sound starts")
+    if len(voice()) > before:
+        waited = voice()[-1]["at"] - began
+        check(waited < 700, f"at once ({waited:.0f} ms after the frame)")
+    check(page.evaluate("() => window.__notes") == notes, "with no chime in front of it")
+    check(until(lambda: ("continuer-1", "played", None) in reports), f"the page reports it {reports}")
+    mark = page.locator('#conversation [data-role="user"]', has_text="Spoken one").locator(".om-turn-heard")
+    check(mark.count() == 1 and mark.inner_text() == "heard you", "her message shows the mark")
+    check("Heard you." not in page.inner_text("#conversation"), "the spoken line is not written into the chat")
+    page.wait_for_timeout(1200)
+    close(one, "corr-continuer-1")
+
+    # 2
+    two = speak()
+    written(two, "Spoken two")
+    before = len(voice())
+    heard("continuer-2", two, seconds=2.5)
+    until(lambda: len(voice()) == before + 1)
+    reply("corr-two")
+    until(lambda: len(voice()) == before + 2, 6)
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"] and pair[0]["end"] - pair[0]["at"] < 2000,
+          f"the reply cuts it and never sounds over it {pair}")
+    page.wait_for_timeout(1000)
+
+    # 3
+    before = len(voice())
+    reply("corr-two", 1.0)
+    heard("continuer-3", two)
+    until(lambda: len(voice()) > before, 4)
+    page.wait_for_timeout(1500)
+    check([v["len"] for v in voice()[before:]] == [1.0] and ("continuer-3", "skipped", "voice_busy") in reports,
+          f"a reply that is first keeps the continuer silent {reports[-1:]}")
+    close(two, "corr-two")
+    page.wait_for_timeout(500)
+
+    # 4
+    before = len(voice())
+    press("#recordButton")
+    until(lambda: page.inner_text("#status") == "Recording...", 8)
+    heard("continuer-4", {})
+    page.wait_for_timeout(500)
+    page.mouse.up()
+    page.wait_for_timeout(900)
+    check(len(voice()) == before and ("continuer-4", "skipped", "mic_open") in reports, f"silent while the mic is open {reports[-1:]}")
+    close(sent[-1], "corr-four")
+
+    # 5, second half
+    read_aloud(False)
+    heard("continuer-5", {})
+    until(lambda: ("continuer-5", "skipped", "voice_off") in reports)
+    check(len(voice()) == before and ("continuer-5", "skipped", "voice_off") in reports, "silent with read aloud off")
+    read_aloud(True)
+
+    # 6
+    page.click("#embodimentOpenBtn")
+    page.wait_for_selector('[data-emb="mic"]', state="visible")
+    panel = speak('[data-emb="mic"]')
+    check(panel.get("surface_context") == {"surface": "hub_embodiment", "input_modality": "spoken"},
+          f"the panel's mic marks its messages {panel.get('surface_context')}")
+    written(panel, "From the panel")
+    before = len(voice())
+    heard("continuer-6", panel, surface="hub_embodiment")
+    check(until(lambda: len(voice()) == before + 1), "and it is heard with the panel open")
+    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "Heard you."), "the panel says so too")
+    heard("continuer-7", {}, clip=False, surface="car")
+    check(until(lambda: page.inner_text('[data-emb="chat-note"]') == "The car heard you.") and
+          page.inner_text("#status") == "The car heard you.", "a car message shows on the panel and in the chat's status line")
+    close(panel, "corr-continuer-6")
+    page.fill('[data-emb="chat-input"]', "Typed in the panel")
+    page.press('[data-emb="chat-input"]', "Enter")
+    until(lambda: sent[-1].get("text_input") == "Typed in the panel")
+    check(sent[-1].get("surface_context") == {"surface": "hub_embodiment", "input_modality": "typed"},
+          f"the panel's text box marks its messages {sent[-1].get('surface_context')}")
+    close(sent[-1], "corr-typed")
+
+    # 8
+    eight = speak('[data-emb="mic"]')
+    written(eight, "Two in a row")
+    before = len(voice())
+    heard("continuer-a", eight, seconds=2.5, surface="hub_embodiment")
+    until(lambda: len(voice()) == before + 1)
+    heard("continuer-b", eight, surface="hub_embodiment")
+    until(lambda: len(voice()) == before + 2)
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"] and ("continuer-b", "played", None) in reports,
+          f"a second one replaces the first and is heard {pair} {reports[-1:]}")
+    page.wait_for_timeout(1200)
+    close(eight, "corr-eight")
+
+    # 9
+    frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True})
+    old = speak('[data-emb="mic"]')
+    check(old.get("surface_context") == {"surface": "hub_desktop", "input_modality": "spoken"},
+          f"a Hub that does not name the panel gets the place it knows {old.get('surface_context')}")
+    close(old, "corr-old")
+    frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True,
+           "fluid_enabled": True, "surfaces": ["hub_desktop", "hub_embodiment"]})
+
+    # 10
+    page.evaluate("() => { window.__stall = true; }")
+    before = len(voice())
+    reply("corr-stall", 0.5)
+    reply("corr-stall", 1.5)
+    reply("corr-stall", 0.6)
+    until(lambda: len(voice()) == before + 1, 8)
+    page.evaluate("() => window.__stalled.dispatchEvent(new Event('ended'))")
+    until(lambda: len(voice()) == before + 2 and voice()[-1]["end"] is not None, 8)
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"a stalled clip that ends late lets no two sound at once {pair}")
+
+    # 7
+    page.check('[data-emb="fluid"]')
+    fluid = speak('[data-emb="mic"]')
+    check((fluid.get("mode"), fluid.get("surface_context")) == ("fluid", {"surface": "hub_embodiment", "input_modality": "spoken"}),
+          f"the panel's mic sends Fluid, marked as the panel's {fluid.get('mode')} {fluid.get('surface_context')}")
+    written(fluid, "Fluid one")
+    before = len(voice())
+    heard("continuer-8", fluid, seconds=2.5, surface="hub_embodiment")
+    until(lambda: len(voice()) == before + 1)
+    frame({"type": "final", "correlation_id": "corr-continuer-8", "llm_response": "Short.", "mode": "fluid",
+           "turn_depth": "thin_then_deep"})
+    reply("corr-continuer-8", 1.0)
+    until(lambda: len(voice()) == before + 2, 6)
+    heard("continuer-9", fluid, surface="hub_embodiment")
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"the short reply cuts it {pair}")
+    close(fluid, "corr-continuer-8")
+    frame({"kind": "turn_started", "correlation_id": "corr-deep", "mode": "orion", "parent_correlation_id": "corr-continuer-8"})
+    until(lambda: voice()[-1]["end"] is not None)
+    frame({"type": "final", "correlation_id": "corr-deep", "llm_response": "Deep.", "mode": "orion",
+           "parent_correlation_id": "corr-continuer-8", "revises_parent": False})
+    reply("corr-deep", 1.5)
+    until(lambda: len(voice()) == before + 3, 6)
+    heard("continuer-10", fluid, surface="hub_embodiment")
+    until(lambda: voice()[-1]["end"] is not None, 4)
+    page.wait_for_timeout(300)
+    three = voice()[before:]
+    check([v["len"] for v in three] == [2.5, 1.0, 1.5] and three[2]["end"] - three[2]["at"] > 1300 and three[1]["end"] - three[1]["at"] > 850,
+          f"a late continuer cuts neither reply {three}")
+    check({("continuer-9", "skipped", "voice_busy"), ("continuer-10", "skipped", "voice_busy")} <= set(reports), f"and says why {reports[-2:]}")
+    check(not errors, f"no page errors {errors}")
+    browser.close()
+    return failures
+
+
+def main(engines: list) -> int:
+    from playwright.sync_api import Error, sync_playwright
+
+    code = 0
+    for engine in engines:
+        with sync_playwright() as p:
+            try:
+                getattr(p, engine).launch().close()
+            except Error as exc:
+                print(f"MISSING [{engine}] {str(exc).splitlines()[0]}")
+                code = code or 2
+                continue
+            if run(p, engine):
+                code = 1
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:] or ["chromium", "firefox", "webkit"]))

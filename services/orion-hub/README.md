@@ -719,7 +719,18 @@ labelled, the live stance caught 0 of 8 waits and 4 of 7 refusals.
 With the switch off a turn sent as `fluid` runs as Orion mode. The deeper reply is spoken only if she has sent nothing newer
 and the speaker is free. If Orion's longer answer changes the first, the first bubble says "Orion revised this".
 
-**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused a move too.
+**It can not move the car.** The path has no motor and is not in `live_turns`. The deep turn behind a reply is refused
+a move, a roam start and a new aim for a roam too, with that reason. It can stop a roam, and it has every other right of her chat
+turn, such as `dig pursue` (`LiveTurn.deeper_turn`).
+
+**What keeps the deeper reply quiet:** a newer word from her, on any connection, from the moment it arrives. A clip with no words, a
+message she took back before an answer, a guest who is stated as the player at the game page, and a car that reconnects do not count.
+
+**Deploy order:** orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer,
+orion-durable-runs and orion-body-runtime (on the Pi: its new talk client also works with an old Hub), then Hub. **Rollback order:**
+Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
+know the surface `hub_embodiment`, and a Quick or Story turn from that page then loses its time, presence and place. A new page with
+an old Hub is safe: the page sends that surface only when Hub names it in `connection_ready`.
 
 **Stored.** Her message is on the first row only. The deep row has an empty prompt and, in `client_meta`, `turn_depth`,
 `parent_correlation_id` and `revises_parent`. The path and its reason are in the cockpit stage `turn_depth`, with the time to
@@ -2824,6 +2835,26 @@ Empty-transcript WebSocket errors include `audio_debug` with client and STT meta
 
 Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
 every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
+
+**"Heard you."** (the continuer: `scripts/continuer.py`, `static/js/continuer.js`, switch `HUB_CONTINUER_ENABLED`):
+
+- As soon as Hub has the words of a spoken message, it sends one short fixed line to the surface that heard her: the
+  Hub chat, the Embodiment panel, or the car. Her message also gets a small "heard you" mark. It is not a reply, not
+  Orion's words, and not in chat history or in any prompt.
+- The clips are made when Hub starts and kept in memory. Until they exist, only the mark appears.
+- It plays at once or not at all. A reply that arrives cuts it, and it never waits in the queue. A newer one replaces an older one.
+- Clips are written out one at a time on a connection, in the order she spoke. `HUB_STT_TIMEOUT_SEC` counts from a clip's turn.
+- At the car, the quiet clock waits up to `HUB_EXPLORE_TALK_PLAYBACK_REPORT_TIMEOUT_SEC` (300 s) for a playback report after a spoken
+  line, then starts anyway. This holds with every thin switch off too, and is intended: a lost report used to leave it closed.
+- Each spoken message leaves one row in `hub_spoken_continuer`. To see how long she waits for a first sound, and why
+  a line stayed silent:
+
+  ```bash
+  POSTGRES_URI=... python3 scripts/analysis/report_time_to_first_sound.py --days 7
+  ```
+
+- Browser check, in Chromium, Firefox and WebKit: `python services/orion-hub/evals/continuer_browser.py`. Firefox needs
+  a sound device; on a server, start PulseAudio with a null sink first.
 
 ### Runtime activity marquee ("Running right now")
 

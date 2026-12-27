@@ -11,12 +11,14 @@ recorded, and the command says so.
 from __future__ import annotations
 
 import json
+import subprocess
 import re
 import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence, Union
 
+from orion.living_memory import steering
 from orion.living_memory.sql import TEXTS_SQL
 from orion.living_memory.fold import Hold, Mark, kept, nearness, touched_by
 from orion.schemas.living_memory import (
@@ -57,8 +59,9 @@ SELECT row_to_json(x) FROM (
 ALL_MARKS_SQL = """
 SELECT row_to_json(x) FROM (
   SELECT m.memory_ref, m.output_ref, m.output_at AS at, m.quote, l.action AS last, l.because, l.event_id AS said_id, l.at AS said_at,
+    EXISTS (SELECT 1 FROM orion_turn_step s WHERE s.correlation_id = l.turn_corr) AS known_turn,
     l.at < (SELECT u.read_at FROM memory_use_reading u WHERE u.reading_id = m.reading_id) AS older_reader FROM memory_mark m
-  LEFT JOIN LATERAL (SELECT v.action, v.because, v.event_id, v.at FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref
+  LEFT JOIN LATERAL (SELECT v.action, v.because, v.event_id, v.at, v.turn_corr FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref
                      ORDER BY v.at DESC, v.event_id DESC LIMIT 1) l ON true
   WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
 ) x
@@ -176,7 +179,7 @@ def hold_act_events(event: Event, *, session_id: Optional[str], stored: bool = T
                     object_ref=event.memory_ref, test_before=ACTS[event.action][0])
     common = dict(source_service=ACT_SOURCE_SERVICE, source_component="dig.hold", session_id=session_id)
     said = ACTS[event.action][1]
-    note = (f"{said}: {event.because}" if stored else f"sent, and not seen in the table ({said}): {event.because}")[:500]
+    note = (f"{said}: {event.because}" if stored else f"sent, and not seen in the table, or the look failed ({said}): {event.because}")[:500]
     return act.act_id, [act_opened_event(act, at=event.at, **common), act_closed_event(act, produced=stored, note=note, at=event.at, **common)]
 
 
@@ -197,15 +200,22 @@ def _send(event: Event, turn: str, runner: Any, publish: Optional[Callable[[Any]
     (publish or _publish)(event)
     table = "memory_hold_event" if isinstance(event, MemoryHoldV1) else "memory_mark_void"
     check = f"SELECT row_to_json(x) FROM (SELECT event_id FROM {table} WHERE event_id = '{event.event_id}') x"
-    stored, waited = False, 0.0
+    stored, waited, unread = False, 0.0, ""
     for at in CONFIRM_AT_SEC:
         sleep(at - waited)
         waited = at
-        if _rows(runner, check):
+        try:
+            found, unread = _rows(runner, check), ""
+        except (HoldError, OSError, subprocess.SubprocessError) as exc:  # it is sent: a failed look must still close the act
+            found, unread = [], str(exc)[:200]
+        if found:
             stored = True
             break
     act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn, stored=stored), publish_act or lk._publish_bus)
     look = "fading" if isinstance(event, MemoryHoldV1) else "marks"
+    if unread:
+        return (f"sent, and it could NOT be checked whether it was stored: the look failed ({unread}). It may well count. "
+                f"Check with: python -P -m orion.dig {look}"), act_line
     return None if stored else f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig {look}", act_line
 
 
@@ -251,6 +261,8 @@ def _mark_line(m: dict[str, Any]) -> str:
     out = f" You said this one is false: {m['because']}" if m["voided"] else ""
     if m["voided"] and m.get("older_reader"):
         out += " (Said before a newer reading made the same mark. It still stands; --undo takes it back.)"
+    if m["voided"] and m.get("known_turn") is False:
+        out += " (No turn of yours with this id is on record. If these are not your words, --undo.)"
     return f"- {str(m['at'])[:10]} reply {m['output_ref'].split(':', 1)[1]} used [{m['memory_ref']}] {text} It said: \"{m['quote']}\"{out}"
 
 
@@ -261,7 +273,8 @@ def cmd_marks(args: Sequence[str], runner: Any) -> tuple[list[str], str]:
     rows = [m for m in rows if all(w in f"{m['memory_ref']} {m['output_ref']} {m['text']} {m['quote']}".casefold() for w in words)]
     out = sum(m["voided"] for m in rows)
     lines = [f"marks: {len(rows)}, of which you said {out} are false" + (f", with the words {' '.join(args)!r}" if words else "") + ".",
-             "A small model read the reply afterwards and says it used the memory. It can be wrong."]
+             "A small model read the reply afterwards and says it used the memory. It can be wrong."
+             + (f" Marks can not change what you are given yet. Missing: {', '.join(lacking)}." if (lacking := steering.missing()) else "")]
     lines += [_mark_line(m) for m in rows[:SHOWN]]
     if rows:
         lines.append('one is false: python -P -m orion.dig unmark <memory id> --reply <reply id> --because "<why>"')

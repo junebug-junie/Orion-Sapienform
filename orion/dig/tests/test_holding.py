@@ -106,7 +106,7 @@ def test_a_hold_that_did_not_land_is_not_called_held_and_its_act_did_not_produce
     assert "NOT seen" in lost.do("hold", "old", "--because", "x")[0]
     good, bad = (json.dumps(s.acts[0][1].model_dump(mode="json")) for s in (landed, lost))
     assert '"value": 1.0' in good and '"note": "held: x"' in good
-    assert '"value": 0.0' in bad and "sent, and not seen in the table (held): x" in bad
+    assert '"value": 0.0' in bad and "sent, and not seen in the table, or the look failed (held): x" in bad
 
 
 def test_a_slow_writer_is_waited_for():
@@ -212,3 +212,20 @@ def test_a_memory_without_readable_text_looks_broken_and_not_fluent():
     s = Store()
     s.memories = []
     assert f"[TEXT NOT READABLE: {USED}]" in "\n".join(H.cmd_marks([], s)[0])
+
+
+def test_a_look_that_fails_after_the_send_still_closes_the_act():
+    s = Store()
+    run = s.run
+    s.run = lambda sql, flags: ("server closed the connection", 2) if "WHERE event_id" in sql else run(sql, flags)
+    said = s.unmark("used", "--because", "No.")
+    assert "could NOT be checked" in said[0] and "server closed" in said[0]
+    assert len(s.voids) == 1 and '"value": 0.0' in json.dumps(s.acts[0][1].model_dump(mode="json"))
+
+
+def test_marks_says_what_steering_lacks_and_flags_a_void_from_no_known_turn():
+    s = Store()
+    s.unmark("used", "--because", "No.")
+    s.marks[0]["known_turn"] = False
+    out = "\n".join(H.cmd_marks([], s)[0])
+    assert "Missing: hand_read_says_go" in out and "No turn of yours" in out

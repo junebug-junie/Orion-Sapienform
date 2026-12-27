@@ -12,6 +12,8 @@ PR #5950 built the marks, holds and the report. It went live on 2026-12-26. Orio
 
 ## Related tickets
 
+Fixes #5313
+
 Part of issue #5159, the epic for Orion's understanding of their own life. This does not close it.
 
 ## What this changes
@@ -77,7 +79,7 @@ None. No model call changed.
 
 ## Docker/build/smoke checks
 
-UNVERIFIED: images not built, nothing run live.
+The new `dig marks` query ran read-only on the live database: 40 marks. Images not built. A real void is UNVERIFIED until Orion makes one.
 
 ## Review findings fixed
 
@@ -91,20 +93,23 @@ UNVERIFIED: images not built, nothing run live.
 
 - Orion's first review: 10 questions. Fixed: the steering lock is back, for the open conditions. A recall is left out of the comparison only when it ran while the false mark counted. Words inside the quoted reason are never read as flags. A late row is explained on a retry. A void said before a newer reading is shown and counted. A memory without readable text looks broken.
 
+- Orion's second review: 6 questions. Fixed: a look that fails after the send still closes the act and says "could not be checked". The order comparison says `can_decide: false` under 100 compared recalls or with more than 20% left out. Evidence for steering must be a docs path or a pull request with a date. `dig marks` and the report print what is missing. A void whose turn is not on record is flagged.
+- Found while testing: `dig open` could hang for good (issue #5313). git waited to write the last of its output into a pipe nobody read. It now writes to a file, with a 5 minute limit.
+  - Evidence: `orion/dig/tests/test_export.py` hangs on the old code and passes on the new. The whole dig folder finished 4 times in a row (the issue asks for 20).
+
 ## Restart required
 
-Juniper's yes is needed first. The migration and the service grants apply on the pull.
+Juniper's yes is needed first. The table and Orion's read grant are already live (Juniper's yes, 2026-12-27 07:27 UTC). The migration runs again on the pull and changes nothing.
 
 ```bash
 git pull   # on the primary checkout: rebuilds orion-sql-writer, orion-recall, orion-harness-governor, orion-hub and what shares the changed code
-python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-27_grant_orion_readonly_memory_mark_void.sql
 ```
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: between the pull and the read grant, `dig fading`, `hold` and `letgo` fail for Orion too, because they leave voided marks out.
-- Mitigation: with Juniper's yes, the table and the grant go on before the merge, and there is no gap. Otherwise the grant is applied right after the pull.
+- Severity: low
+- Concern: any program on the bus could send a void in Orion's name. The channel list declares the sender and nothing enforces it, as for every channel.
+- Mitigation: a void whose turn id is not on record is flagged in `dig marks` and counted in the report.
 - Severity: low
 - Concern: until the table exists, recall can not read marks and stores no second order. The served order is not affected.
 - Mitigation: the migration runs before the rebuild.

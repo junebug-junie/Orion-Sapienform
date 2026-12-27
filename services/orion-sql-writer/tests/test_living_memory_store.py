@@ -109,6 +109,7 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
         with engine.begin() as c:
             c.exec_driver_sql(WORLD.TABLES)
             c.exec_driver_sql(WORLD.rows())
+            c.exec_driver_sql("CREATE TABLE orion_turn_step (correlation_id text, step_index int, recorded_at timestamptz, step jsonb)")
             for _ in range(2):  # twice: changes nothing
                 c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
                 c.exec_driver_sql(VOID_MIGRATION.read_text(encoding="utf-8"))
@@ -164,7 +165,8 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
             [v4] = c.exec_driver_sql(R.ROWS_SQL, {"since": NOW - timedelta(days=1), "version": "memory_use.v4"}).mappings()
             assert (v4["used"], v4["named"]) == ([], 1)
             [gone] = c.exec_driver_sql(R.VOIDED_SQL).mappings()
-            assert gone["ref"] == WORLD.CANAL and gone["said_before_newest_reading"] is True and gone["counted_from"] is not None
+            assert gone["ref"] == WORLD.CANAL and gone["said_before_newest_reading"] is True and gone["counted_from"] is not None and gone["known_turn"] is False and mark["known_turn"] is False
+            assert c.exec_driver_sql(R.LOOKED_SQL, {"since": NOW}).scalar() == 0
         assert void(3, "restore") is True and one(current) == (WORLD.CANAL,)
         assert one("SELECT count(*) FROM memory_mark") == (3,)  # nothing was deleted
     finally:

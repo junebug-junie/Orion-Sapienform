@@ -69,3 +69,13 @@ def test_a_memory_marked_again_and_again_is_named_and_both_error_rates_stand_tog
     got = report(rows, {}, since=SINCE, now=NOW, hand=hand)
     assert got["most_marked"] == [(A, 2), (B, 1)] and got["decoy_rate"] == 0.333 and got["hand_read"]["wrong_rate"] == 0.1
     assert "no go" in report(rows, {}, since=SINCE, now=NOW)["hand_read"]
+
+
+def test_too_few_or_too_many_left_out_recalls_decide_nothing():
+    why = {"today": [A], "with_marks": [A], "rows": [{"id": A, "age": 0.1, "near": 0.9}], "at": NOW.isoformat()}
+    void = {"ref": A, "counted_from": NOW - timedelta(days=9), "counted_until": NOW}
+    clean = {**why, "rows": []}
+    def of(clean_n, left_n):
+        return order_change([row(1, [A], [A], why=clean)] * clean_n + [row(1, [A], [A], why=why)] * left_n, [void])
+    assert of(100, 25)["can_decide"] is True and of(100, 25)["left_out_share"] == 0.2
+    assert of(99, 0)["can_decide"] is False and of(100, 26)["can_decide"] is False

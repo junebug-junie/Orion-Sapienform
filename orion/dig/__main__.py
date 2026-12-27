@@ -305,19 +305,26 @@ def snapshot_root(day: date) -> Path:
     return path
 
 
+EXPORT_TIMEOUT_SEC = 300.0
+
+
 def _export(sha: str, target: Path, meta: dict) -> None:
     """Extract into a private temp folder, mark it, then rename into place; never half a target."""
     partial = Path(tempfile.mkdtemp(prefix=PARTIAL_PREFIX, dir=past_dir()))
     try:
-        proc = subprocess.Popen(["git", "-C", str(repo()), "archive", "--format=tar", sha],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-            tar.extractall(partial, filter="data")
-        if proc.wait() != 0:
-            raise DigError(f"git archive {sha[:10]} failed: {proc.stderr.read().decode()[:300]}")
+        # To a file, not a pipe: tarfile stops at the end mark, and git then waited for good to write the padding after it
+        # whenever the pipe was small (issue #5313).
+        with tempfile.TemporaryFile(dir=past_dir()) as tar_file:
+            done = subprocess.run(["git", "-C", str(repo()), "archive", "--format=tar", sha],
+                                  stdout=tar_file, stderr=subprocess.PIPE, timeout=EXPORT_TIMEOUT_SEC)
+            if done.returncode != 0:
+                raise DigError(f"git archive {sha[:10]} failed: {done.stderr.decode()[:300]}")
+            tar_file.seek(0)
+            with tarfile.open(fileobj=tar_file, mode="r:") as tar:
+                tar.extractall(partial, filter="data")
         (partial / MARKER).write_text(json.dumps(meta), encoding="utf-8")
         partial.rename(target)
-    except (OSError, tarfile.TarError) as exc:
+    except (OSError, tarfile.TarError, subprocess.TimeoutExpired) as exc:
         raise DigError(f"export of {sha[:10]} failed: {exc}") from exc
     finally:
         if partial.exists():

@@ -18,6 +18,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any, Collection, Iterable, Optional, Sequence
 
+from orion.living_memory import steering
 from orion.living_memory.evals.run_memory_use_trial import interval
 from orion.living_memory.reading import PROMPT_VERSION
 
@@ -26,6 +27,8 @@ OLDER_DAYS = 30.0     # printed beside it
 MIN_OLD_MARKS = 100   # of OLD_DAYS. Under this after 8 weeks, paths do not steer (design, "what build 1 can show")
 LOOKBACK_DAYS = 28.0   # LIVING_MEMORY_LOOKBACK_DAYS: a reply older than this is not read any more
 MOST_MARKED = 10       # a memory named again and again is loved, or is one the reader keeps misnaming: look at it
+MIN_COMPARED = 100     # recalls with both orders. Under this, or with more than MAX_LEFT_OUT of them left out, the order decides nothing
+MAX_LEFT_OUT = 0.2
 MARKS_REFRESH = timedelta(minutes=15)  # recall's copy of the marks can be a little old, so a void reaches its order late
 TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
 
@@ -50,9 +53,10 @@ ORDER BY c.correlation_id, c.created_at DESC
 """
 # Marks Orion voided, and while each counted: an order recall stored in that time may have been lifted by it.
 VOIDED_SQL = """
-SELECT m.memory_ref AS ref, min(u.stored_at) AS counted_from, max(v.at) AS counted_until, bool_or(v.at < now_read.read_at) AS said_before_newest_reading
+SELECT m.memory_ref AS ref, min(u.stored_at) AS counted_from, max(v.at) AS counted_until, bool_or(v.at < now_read.read_at) AS said_before_newest_reading,
+       bool_and(EXISTS (SELECT 1 FROM orion_turn_step s WHERE s.correlation_id = v.turn_corr)) AS known_turn
 FROM memory_mark m JOIN memory_use_reading u ON u.reading_id = m.reading_id
-JOIN LATERAL (SELECT x.action, x.at FROM memory_mark_void x WHERE x.output_ref = m.output_ref AND x.memory_ref = m.memory_ref
+JOIN LATERAL (SELECT x.action, x.at, x.turn_corr FROM memory_mark_void x WHERE x.output_ref = m.output_ref AND x.memory_ref = m.memory_ref
               ORDER BY x.at DESC, x.event_id DESC LIMIT 1) v ON v.action = 'void'
 LEFT JOIN LATERAL (SELECT n.read_at FROM memory_use_reading n WHERE n.output_ref = m.output_ref AND n.status = 'read' ORDER BY n.read_at DESC LIMIT 1) now_read ON true
 GROUP BY m.output_ref, m.memory_ref
@@ -96,7 +100,9 @@ def order_change(rows: Iterable[dict[str, Any]], voided: Collection[dict[str, An
                 today_sum, marks_sum = today_sum + a, marks_sum + b
                 up, down, same = up + (b < a), down + (b > a), same + (b == a)
     n = up + down + same
-    return {"used_and_ranked": n + lost, "higher_with_marks": up, "lower_with_marks": down + lost, "same": same, "lost_with_marks": lost,
+    share = moved_by_false / (compared + moved_by_false) if compared + moved_by_false else 0.0
+    return {"can_decide": compared >= MIN_COMPARED and share <= MAX_LEFT_OUT, "left_out_share": round(share, 3),
+            "used_and_ranked": n + lost, "higher_with_marks": up, "lower_with_marks": down + lost, "same": same, "lost_with_marks": lost,
             "used_without_both_orders": no_order, "recalls_compared": compared, "recalls_left_out_voided_mark": moved_by_false,
             "mean_place_today": round(today_sum / n, 2) if n else None, "mean_place_with_marks": round(marks_sum / n, 2) if n else None}
 
@@ -145,6 +151,8 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
         "voided": sum(r["named"] - len(r["used"]) for r in read),  # Orion said these marks are false (dig unmark); in no figure here
         "voided_before_the_newest_reading": sum(bool(v["said_before_newest_reading"]) for v in voided),  # Orion judged an older reader: look again
+        "voided_with_no_such_turn": sum(not v["known_turn"] for v in voided),  # nothing on the bus proves who sent a void: look at these
+        "steering_lacks": steering.missing(),
         "turns_orion_looked_at_marks": looked,  # not how many marks they weighed: that is not recorded
         "decoys": decoys, "decoys_claimed": claimed,
         "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor. The hand read's rates are the ones that decide

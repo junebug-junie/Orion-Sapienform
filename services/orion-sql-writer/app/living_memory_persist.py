@@ -121,7 +121,11 @@ def write_hold(payload: dict) -> bool:
 
 
 def write_void(payload: dict) -> bool:
-    """The mark itself stays: a void is a second fact beside it, so what the reader said can still be counted."""
+    """The mark itself stays: a void is a second fact beside it, so what the reader said can still be counted.
+
+    A mark of any reading will do, the newest or an older one: a void is about the reply and the memory, and a newer reading may land
+    between Orion's look and this row. ``turn_corr`` is stored as sent. Nothing on the bus enforces who sends (channels.yaml only
+    declares it), and refusing here could lose Orion's words, so ``dig marks`` and the report flag a void whose turn is not on record."""
     v = MemoryMarkVoidV1.model_validate(payload)
     sess = get_session()
     try:

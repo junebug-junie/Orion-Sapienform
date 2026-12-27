@@ -57,7 +57,7 @@ def test_a_used_memory_comes_nearer_in_the_record_but_not_in_the_prompt():
 @pytest.mark.parametrize("filled", [(), ("hand_read_says_go",), ("eight_week_figures_pass",)])
 def test_the_switch_is_refused_until_both_pieces_of_evidence_are_on_record(monkeypatch, filled):
     for name in filled:
-        monkeypatch.setitem(lm.steering.EVIDENCE, name, "docs/x.md")
+        monkeypatch.setitem(lm.steering.EVIDENCE, name, "docs/x.md (2027-01-09)")
     ids, why = run(USED, steer=True)
     assert ids == ["new", "mid"] and why["steered"] is False and why["steer_refused"] is True
     assert why["with_marks"][0] == "episode_memory:old"  # still recorded
@@ -66,7 +66,7 @@ def test_the_switch_is_refused_until_both_pieces_of_evidence_are_on_record(monke
 @pytest.fixture
 def evidence(monkeypatch):
     for name in lm.steering.EVIDENCE:
-        monkeypatch.setitem(lm.steering.EVIDENCE, name, "docs/x.md")
+        monkeypatch.setitem(lm.steering.EVIDENCE, name, "docs/x.md (2027-01-09)")
 
 
 def test_the_switch_puts_the_marked_order_in_the_prompt(evidence):

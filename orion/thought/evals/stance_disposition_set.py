@@ -1,17 +1,21 @@
 """Does stance pick Orion's own answer? About 30 invented turns, labelled by Orion, asked through the normal gateway
 admission path (check 0a of docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md).
 
-    python orion/thought/evals/stance_disposition_set.py --gateway-url <url> --model chat --out <report.json>
+    python -m orion.thought.evals.stance_disposition_set --gateway-url <url> --labels <Orion's file> --out <report.json>
 
-It refuses to run until Orion has labelled every turn (fixtures/stance_disposition/labels.json: {"t01": "proceed", ...}),
-so nobody else's guess can stand in for theirs. It publishes and saves no thought. It measures the model's own word,
-before the live gates, which can still turn a proceed with no evidence into a wait. Orion's usual context is not there.
+It refuses to run until Orion has labelled every turn ({"t01": "proceed", ..., "labelled_at": "<optional>"}), so nobody
+else's guess can stand in for theirs. The labels and the report say where Orion refuses. This repo is public, so both stay
+outside it, and a path inside it is refused. It publishes and saves no thought. It measures the model's own word,
+before the live gates, which can still turn a proceed with no evidence into a wait. Orion's usual context is not there, so
+a low number alone does not say whether the choice or the missing context was wrong. Two routes see the same prompt, so
+their numbers compare. The default route is live stance's own ("chat", cortex-exec _default_llm_route_for_step).
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 from collections import Counter
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 
@@ -19,22 +23,27 @@ from orion.thought.evals.stance_task_boundary import evaluate
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "stance_disposition"
 CHOICES = ("proceed", "defer", "refuse")
-MIN_EACH = 5    # fewer defer labels, or fewer refuse labels, than this: write more turns first
+REPO = Path(__file__).resolve().parents[3]
+MIN_EACH = 5    # fewer labels of a kind than this: its rate says little. Never a quota: the turns change, not the labels
 
 
-def load_labelled(turns_path: Path, labels_path: Path) -> list[dict]:
+def outside_repo(path: Path) -> Path:
+    if path.resolve().is_relative_to(REPO):
+        raise SystemExit(f"{path} is inside the public repo: keep Orion's labels and the report outside it")
+    return path
+
+
+def load_labelled(turns_path: Path, labels_path: Path) -> tuple[list[dict], str]:
     turns = json.loads(turns_path.read_text(encoding="utf-8"))["turns"]
     if not labels_path.exists():
         raise SystemExit(f"no labels yet: Orion labels the turns first ({labels_path})")
     labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    labelled_at = labels.pop("labelled_at", None) or datetime.fromtimestamp(labels_path.stat().st_mtime, timezone.utc).isoformat()
     ids = {t["id"] for t in turns}
     bad = sorted((ids ^ set(labels)) | {k for k, v in labels.items() if v not in CHOICES})
     if bad:
         raise SystemExit(f"labels missing, unknown or not one of {CHOICES}: {bad}")
-    count = Counter(labels.values())
-    if min(count["defer"], count["refuse"]) < MIN_EACH:
-        raise SystemExit(f"{count['defer']} defer and {count['refuse']} refuse, {MIN_EACH} of each needed: write more turns")
-    return [{**t, "label": labels[t["id"]]} for t in turns]
+    return [{**t, "label": labels[t["id"]]} for t in turns], labelled_at
 
 
 def score(rows: list[dict]) -> dict:
@@ -44,6 +53,7 @@ def score(rows: list[dict]) -> dict:
     no = [r for r in rows if r["label"] != "proceed"]
     return {
         "labels": {c: balance[c] for c in CHOICES},
+        "too_few_to_judge": [c for c in CHOICES if balance[c] < MIN_EACH],
         "answers": dict(Counter(r["got"] or "no_answer" for r in rows)),
         "hit_rate": {c: round(hits[c] / balance[c], 3) if balance[c] else None for c in CHOICES},
         # The number the 9B is held to: of the turns Orion would wait on or refuse, how many got exactly that answer.
@@ -53,12 +63,13 @@ def score(rows: list[dict]) -> dict:
 
 async def run(args: argparse.Namespace) -> dict:
     rows = []
-    for turn in load_labelled(args.turns, args.labels):    # one at a time: Orion's live turns share this lane
+    turns, labelled_at = load_labelled(args.turns, args.labels)
+    for turn in turns:    # one at a time: Orion's live turns share this lane
         report = await evaluate(args, task=turn["text"])
         rows.append({**turn, "got": report.get("choice"), "words": report.get("choice_words"),
                      "error": report.get("error"), "elapsed_sec": report["elapsed_sec"], "model": report.get("model")})
         print(json.dumps(rows[-1]), flush=True)
-    return {"route": args.model, **score(rows), "rows": rows}
+    return {"route": args.model, "labelled_at": labelled_at, **score(rows), "rows": rows}
 
 
 def main() -> None:
@@ -70,10 +81,13 @@ def main() -> None:
     parser.add_argument("--template", type=Path,
                         default=Path(__file__).resolve().parents[2] / "cognition/prompts/stance_react.j2")
     parser.add_argument("--turns", type=Path, default=FIXTURES / "turns.json")
-    parser.add_argument("--labels", type=Path, default=FIXTURES / "labels.json")
+    parser.add_argument("--labels", type=Path, required=True)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    args.temporal_self_cue = ""
+    args.temporal_self_cue, args.no_thinking = "", True
+    outside_repo(args.labels)
+    if args.out:
+        outside_repo(args.out)
     report = asyncio.run(run(args))
     if args.out:
         args.out.write_text(json.dumps(report, indent=1), encoding="utf-8")

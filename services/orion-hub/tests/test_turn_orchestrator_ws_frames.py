@@ -958,7 +958,8 @@ def _ok_harness_run() -> HarnessRunV1:
 @pytest.mark.asyncio
 async def test_urgent_turn_never_overrides_orions_no() -> None:
     harness_client_run = AsyncMock(return_value=_ok_harness_run())
-    patches = _hub_client_patches(thought=_thought(disposition="refuse"), harness_run=harness_client_run)
+    no = _thought(disposition="refuse").model_copy(update={"disposition_reasons": ["I do not want to look at this.", "missing_evidence_refs"]})
+    patches = _hub_client_patches(thought=no, harness_run=harness_client_run)
     with patches[0], patches[1], patches[2]:
         frames = await execute_unified_turn(
             bus=MagicMock(),
@@ -970,7 +971,7 @@ async def test_urgent_turn_never_overrides_orions_no() -> None:
         )
 
     assert frames == [
-        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "stale_broadcast_no_evidence"}
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "I do not want to look at this."}
     ]
     harness_client_run.assert_not_awaited()
 

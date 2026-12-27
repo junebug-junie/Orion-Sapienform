@@ -74,6 +74,8 @@ async def evaluate(args: argparse.Namespace, task: str | None = None) -> dict:
     }
     if args.reasoning_effort:
         body['chat_template_kwargs'] = {'reasoning_effort': args.reasoning_effort}
+    elif getattr(args, 'no_thinking', False):    # as live stance is sent (orion-thought build_stance_react_context)
+        body['chat_template_kwargs'] = {'enable_thinking': False}
     report = {'correlation_id': correlation, 'prompt_chars': len(prompt),
               'temporal_self_cue': bool(args.temporal_self_cue),
               'requested_reasoning_effort': args.reasoning_effort or 'worker_default',

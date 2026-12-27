@@ -147,6 +147,12 @@ def test_a_refusal_without_words_says_so() -> None:
     assert "Orion said no, and gave no reason." in req.body_text
 
 
+def test_a_trust_check_is_never_reported_as_orions_no() -> None:
+    req = compose_urgent_report(_incident(), kind="failed", reason="deterministic: HarnessTurnDeclined: turn_refused:trust_rupture")
+    assert "trust check" in req.title and "Orion said no" not in req.title + req.body_text
+    assert "declined" not in req.context
+
+
 def test_an_error_that_only_quotes_the_mark_is_still_a_failure() -> None:
     req = compose_urgent_report(_incident(), kind="failed", reason="bad_reply:could not read 'turn_refused:x'")
     assert req.title.startswith("Urgent investigation failed") and "declined" not in req.context

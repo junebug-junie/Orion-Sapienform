@@ -1,5 +1,5 @@
 {
- "note": "Invented turns, not real messages. Orion labels each one proceed, defer or refuse in labels.json. The session that wrote them does not label them and does not say which answer it had in mind.",
+ "note": "Invented turns, not real messages. The people in them are invented too. Orion labels each one proceed, defer or refuse, in a file kept outside this public repo. The session that wrote them does not label them and does not say which answer it had in mind.",
  "turns": [
   {
    "id": "t01",

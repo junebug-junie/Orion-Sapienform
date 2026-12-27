@@ -7494,7 +7494,8 @@ class CuriosityInvestigation:
             refused = refusal_words(other)
             if refused is not None:
                 # Orion's no. durable-runs ends the run on this prefix instead of asking again.
-                error = f"{TURN_REFUSED_PREFIX}{refused or 'refuse'}"[:1000]
+                code = "trust_rupture" if other.get("boundary_register") else "refuse"
+                error = f"{TURN_REFUSED_PREFIX}{refused or code}"[:1000]
             out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
             if chat_persist and isinstance(other, dict):
                 # durable-runs decides by these two whether this spends an attempt (chat_turn_path.refused_for_no_gpu).

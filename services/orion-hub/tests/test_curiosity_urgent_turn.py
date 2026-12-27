@@ -98,6 +98,13 @@ def test_a_refuse_reaches_durable_runs_as_orions_no() -> None:
     assert not result.ok and result.error == "turn_refused:I do not want to dig there."
 
 
+def test_an_urgent_refuse_keeps_orions_words_and_a_trust_check_its_code() -> None:
+    frame = {"type": "turn_deferred", "correlation_id": "abc123def456", "disposition": "refuse", "reason": "Not this one."}
+    assert _drive(_request(urgent=_seed()), [frame])[0].error == "turn_refused:Not this one."
+    check = {**frame, "reason": "missing_evidence_refs", "boundary_register": True}
+    assert _drive(_request(urgent=_seed()), [check])[0].error == "turn_refused:trust_rupture"
+
+
 def test_non_urgent_no_final_frame_debug_is_unchanged() -> None:
     frames = [{"type": "turn_deferred", "correlation_id": "abc123def456", "reason": "stale"}]
     result, _ = _drive(_request(urgent=None), frames)

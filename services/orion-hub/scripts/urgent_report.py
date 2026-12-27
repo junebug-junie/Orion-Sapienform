@@ -117,10 +117,14 @@ def compose_urgent_report(
             flags.append(
                 f"FLAG: {report_flag} — Orion did not leave a usable IncidentReport; their own words are below."
             )
+    elif kind == "failed" and declined == "trust_rupture":
+        title = f"URGENT: stopped by a trust check — {label}"
+        flags.append("A trust check in the code stopped this turn. Orion did not choose it, and these are not their words.")
+        flags.append("No investigation was finished, and this run is not tried again. The readings are below for you.")
     elif kind == "failed" and declined is not None:
         title = f"URGENT: Orion said no — {label}"
         flags.append(f"Orion said no: {declined}" if declined else "Orion said no, and gave no reason.")
-        flags.append("No investigation was finished, and this request is not tried again. The readings are below for you.")
+        flags.append("No investigation was finished, and this run is not tried again. The readings are below for you.")
     elif kind == "failed":
         title = f"Urgent investigation failed — {label}"
         flags.append(f"investigation failed: {reason or 'unknown'}")
@@ -170,7 +174,7 @@ def compose_urgent_report(
         "trigger": incident.get("trigger"),
         "subject": incident.get("subject"),
         "report_flag": report_flag or None,
-        "declined": True if declined is not None else None,
+        "declined": True if declined is not None and declined != "trust_rupture" else None,
         "draft_salvaged": True if kind == "final" and detail.get("draft_salvaged") else None,
         "is_real": report.get("is_real") if report else None,
         "severity": report.get("severity") if report else None,

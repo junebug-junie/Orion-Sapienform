@@ -62,7 +62,7 @@ Swing 1 (`orion/dig/wiki.py`) writes `<slug>.md`, `<slug>.vN.md`, and `.opens.js
 - `orion/dig/__main__.py`: short-circuit `wiki help`/`--help`/`-h` without touching disk; updated help lines.
 - `orion/dig/README.md`: documented `--include-archived`, `wiki help`, and archive restore.
 - `services/orion-harness-governor/app/wiki_archive_loop.py`: daily deterministic archive loop.
-- `services/orion-harness-governor/app/main.py`, `settings.py`, `.env_example`, `docker-compose.yml`: wired archive loop and env keys.
+- `services/orion-harness-governor/app/main.py`, `settings.py`, `.env_example`, `docker-compose.yml`, `config/rhythm/clocks.yaml`: wired archive loop, env keys, and rhythm clock exemption.
 - `services/orion-hub/scripts/wiki_routes.py`, `main.py`: read-only `/api/wiki*` routes.
 - `services/orion-hub/templates/index.html`, `static/js/wiki.js`, `static/js/hub-home.js`, `static/css/hub-home.css`: visually distinct scratch wiki tile and read-only viewer beside memory pages.
 - `services/orion-hub/static/catalog/orion-abilities.json`: updated `dig-wiki` card description and hint.
@@ -98,6 +98,7 @@ pytest services/orion-hub/tests/test_wiki_routes.py tests/test_hub_home_layout.p
 pytest services/orion-hub/tests/test_hub_home_browser_smoke.py: skipped on host (no playwright in host venv; covered in CI schedule-browser-smoke)
 python3 scripts/check_personal_terms.py: no personal terms in tracked files
 python3 scripts/check_env_template_parity.py: PASS (93 service(s) compared)
+python3 scripts/check_rhythm_registry.py + tests/test_check_rhythm_registry.py: PASS (9 passed)
 python3 scripts/sync_local_env_from_example.py --check: exit 0
 ```
 

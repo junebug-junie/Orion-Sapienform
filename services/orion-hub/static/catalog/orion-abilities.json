@@ -258,6 +258,26 @@
           "source": "orion/dig/holding.py; orion/dig/__main__.py"
         },
         {
+          "id": "memory-marks",
+          "title": "Did you really use that memory?",
+          "description": "After a reply, a small model says which memories Orion used in it. Orion can read those claims, and take out one that is false, or put it back, with their reason in their own words.",
+          "message": "Which memories does the reader say you used lately? Please check one, and tell me if it is wrong.",
+          "hint": "(dig: `python -P -m orion.dig marks`, or `unmark <memory id> --reply <reply id> --because \"<why>\"`)",
+          "keywords": [
+            "memory",
+            "used",
+            "mark",
+            "wrong"
+          ],
+          "covers": {
+            "dig": [
+              "marks",
+              "unmark"
+            ]
+          },
+          "source": "orion/dig/holding.py; orion/dig/__main__.py"
+        },
+        {
           "id": "play-ledger",
           "title": "How did your play go?",
           "description": "Orion reads their own play ledger: how often each skill worked, the last misses, and how the world-model shadow is graded against the chance each bet was served. Row ids included. Read-only.",

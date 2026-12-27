@@ -24,6 +24,7 @@ from orion.living_memory.reading import PROMPT_VERSION
 from orion.living_memory.sql import TEXTS_SQL
 
 # The same replies each time it is run on the same rows: ordered by a hash of the id, which knows nothing of the reading.
+# A mark Orion voided stays in: this grades what the reader said, and a false mark is one of its mistakes.
 PICK_SQL = """
 SELECT u.output_ref, u.offered, u.decoys, u.decoys_claimed, c.prompt, c.response,
        coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id), '[]'::jsonb) AS used

@@ -1,10 +1,11 @@
 """Records of what a stored memory did after it was made (living memory, build 1).
 
-Design: docs/superpowers/specs/2026-12-24-living-memory-design.md. Two events, both stored by orion-sql-writer:
+Design: docs/superpowers/specs/2026-12-24-living-memory-design.md. Three events, all stored by orion-sql-writer:
 
 * ``MemoryUseReadingV1``: one finished chat turn, read once. Which offered memories the reply used, and the check on the
   reader itself (the decoys). A turn that used nothing is stored too: "read, used nothing" is not "not read".
 * ``MemoryHoldV1``: Orion keeps a memory from fading, or lets it go again. In their words. Insert-only; the newest counts.
+* ``MemoryMarkVoidV1``: one mark is false: that reply did not use that memory. Orion says so, and can take it back. Insert-only.
 """
 from __future__ import annotations
 
@@ -17,9 +18,12 @@ MEMORY_USE_KIND = "memory.use_reading.v1"
 MEMORY_USE_CHANNEL = "orion:memory:use_reading"
 MEMORY_HOLD_KIND = "memory.hold.v1"
 MEMORY_HOLD_CHANNEL = "orion:dig:memory_hold"
+MEMORY_MARK_VOID_KIND = "memory.mark_void.v1"
+MEMORY_MARK_VOID_CHANNEL = "orion:dig:memory_mark_void"
 
 MEMORY_REF_RE = re.compile(r"(episode_memory|stance|person_fact):[A-Za-z0-9_.\-]{1,160}")
 HOLD_ID_RE = re.compile(r"memhold_[0-9a-f]{12}")
+VOID_ID_RE = re.compile(r"memvoid_[0-9a-f]{12}")
 
 UseReadingStatus = Literal["read", "unreadable"]
 
@@ -108,4 +112,33 @@ class MemoryHoldV1(_Forbid):
     def _said_something(cls, v: str) -> str:
         if not v.strip():
             raise ValueError("a hold needs a reason in words")
+        return v
+
+
+class MemoryMarkVoidV1(_Forbid):
+    """Names the reply and the memory, not the reading: a mark known to be false stays out when a newer reader makes it again."""
+
+    schema_version: Literal["memory.mark_void.v1"] = "memory.mark_void.v1"
+    event_id: str
+    output_ref: str = Field(pattern=r"^chat_history_log:\S+$", max_length=200)
+    memory_ref: str
+    action: Literal["void", "restore"]
+    because: str = Field(min_length=1, max_length=1000)
+    at: AwareDatetime
+    turn_corr: str = Field(default="", max_length=128)
+
+    _check_ref = field_validator("memory_ref")(_ref)
+
+    @field_validator("event_id")
+    @classmethod
+    def _event_id(cls, v: str) -> str:
+        if not VOID_ID_RE.fullmatch(v or ""):
+            raise ValueError(f"event_id must match memvoid_<12 hex>, got {v!r}")
+        return v
+
+    @field_validator("because")
+    @classmethod
+    def _said_something(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("a void needs a reason in words")
         return v

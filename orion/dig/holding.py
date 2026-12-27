@@ -1,4 +1,4 @@
-"""`dig fading`, `dig hold`, `dig letgo`: Orion sees what is getting hard to reach, and keeps what they choose.
+"""`dig fading`, `dig hold`, `dig letgo`, `dig marks`, `dig unmark`: what is getting hard to reach, what Orion keeps, and which marks are false.
 
 Design: docs/superpowers/specs/2026-12-24-living-memory-design.md (build 1). A memory gets harder to bring to mind with age
 (orion/living_memory/fold.py). Nothing is ever deleted by that. A hold stops the fading at the value the memory has now; a
@@ -15,22 +15,27 @@ import re
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence, Union
 
+from orion.living_memory.sql import TEXTS_SQL
 from orion.living_memory.fold import Hold, Mark, kept, nearness, touched_by
-from orion.schemas.living_memory import MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, MEMORY_REF_RE, MemoryHoldV1
+from orion.schemas.living_memory import (
+    MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, MEMORY_MARK_VOID_CHANNEL, MEMORY_MARK_VOID_KIND, MEMORY_REF_RE, MemoryHoldV1, MemoryMarkVoidV1,
+)
 
 ACTOR = "orion.memory_hold"
 ACT_HORIZON_SEC = 60.0
-ACT_BASIS = ("Orion chose to keep a memory from fading, or to let it go. The result is the stored event: not seen in the table, the act "
+ACT_BASIS = ("Orion chose to keep a memory from fading, to let it go, or said a mark on it is false. The result is the stored event: not seen in the table, the act "
              "did not produce. It says nothing about recall, whose order holds change only while marks steer.")
-GRANT_HINT = "scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql"
+GRANT_HINT = ("scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql, "
+              "scripts/sql/2026-12-27_grant_orion_readonly_memory_mark_void.sql")
 SHOWN = 12
 TEXT_CHARS = 160
 # The act's first close is final, so a row that lands after the last look stays "did not produce". 171 want events through the same
 # writer (2026-12-25): half stored within 2.3 s, 20 after 3.2 s, the slowest after 10.0 s.
 CONFIRM_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2, 6.4, 12.8)
 USAGE = ('usage: fading [<words>] | hold <memory id> --because "<why>" | letgo <memory id> --because "<why>"')
+UNMARK_USAGE = 'usage: unmark [--undo] <memory id> [--reply <reply id>] --because "<why>"; marks [<memory id> or <words>] lists them'
 
 MEMORIES_SQL = """
 SELECT row_to_json(x) FROM (
@@ -44,6 +49,16 @@ SELECT row_to_json(x) FROM (
 MARKS_SQL = """
 SELECT row_to_json(x) FROM (
   SELECT m.memory_ref, m.output_ref, m.organ, m.output_at AS at, m.quote FROM memory_mark m
+  WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
+    AND coalesce((SELECT v.action FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void'
+) x
+"""
+# Every mark of the newest readings, the voided ones too, with the last word on each.
+ALL_MARKS_SQL = """
+SELECT row_to_json(x) FROM (
+  SELECT m.memory_ref, m.output_ref, m.output_at AS at, m.quote, l.action AS last, l.because FROM memory_mark m
+  LEFT JOIN LATERAL (SELECT v.action, v.because FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref
+                     ORDER BY v.at DESC, v.event_id DESC LIMIT 1) l ON true
   WHERE m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.output_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)
 ) x
 """
@@ -125,42 +140,79 @@ def parse(args: Sequence[str]) -> tuple[str, str]:
     because, head = " ".join(args[at + 1:]).strip(), args[:at]
     if len(head) != 1 or not because:
         raise HoldError(USAGE)
-    ref = head[0].strip("[]")
+    return _memory_ref(head[0]), because
+
+
+def _memory_ref(word: str) -> str:
+    ref = word.strip("[]")
     ref = ref if ":" in ref else f"episode_memory:{ref}"
     if not MEMORY_REF_RE.fullmatch(ref):
         raise HoldError(f"{ref!r} is not a memory id; fading and know print them")
-    return ref, because
+    return ref
 
 
-def _publish_hold(event: MemoryHoldV1) -> None:
+Event = Union[MemoryHoldV1, MemoryMarkVoidV1]
+# event action -> (what the act tested, the words of its note)
+ACTS = {"hold": ("memory_hold:hold", "held"), "release": ("memory_hold:release", "let go"),
+        "void": ("memory_mark_void:void", "said a mark is false"), "restore": ("memory_mark_void:restore", "put a mark back")}
+
+
+def _publish(event: Event) -> None:
     from orion.dig.project import _publish_bus_payload
 
-    _publish_bus_payload(MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, event.model_dump(mode="json"))
+    channel, kind = ((MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND) if isinstance(event, MemoryHoldV1)
+                     else (MEMORY_MARK_VOID_CHANNEL, MEMORY_MARK_VOID_KIND))
+    _publish_bus_payload(channel, kind, event.model_dump(mode="json"))
 
 
-def hold_act_events(event: MemoryHoldV1, *, session_id: Optional[str], stored: bool = True) -> tuple[str, list[Any]]:
+def hold_act_events(event: Event, *, session_id: Optional[str], stored: bool = True) -> tuple[str, list[Any]]:
     from orion.dig.look import ACT_SOURCE_SERVICE
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
     from orion.grammar.output_used_families import act_signal_for
 
     act = build_act(actor="orion.memory_hold", verb="regulate", key=event.event_id,
                     **act_signal_for("regulate", ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
-                    object_ref=event.memory_ref, test_before=f"memory_hold:{event.action}")
+                    object_ref=event.memory_ref, test_before=ACTS[event.action][0])
     common = dict(source_service=ACT_SOURCE_SERVICE, source_component="dig.hold", session_id=session_id)
-    said = "held" if event.action == "hold" else "let go"
+    said = ACTS[event.action][1]
     note = (f"{said}: {event.because}" if stored else f"sent, and not seen in the table ({said}): {event.because}")[:500]
     return act.act_id, [act_opened_event(act, at=event.at, **common), act_closed_event(act, produced=stored, note=note, at=event.at, **common)]
+
+
+def _my_turn(what: str) -> str:
+    from orion.dig import look as lk
+
+    turn = lk.turn_id()
+    if not turn:  # a coding session, or a script: not Orion
+        raise HoldError(f"{what} is Orion's own choice, so it is taken only inside one of Orion's turns. Nothing was sent")
+    return turn
+
+
+def _send(event: Event, turn: str, runner: Any, publish: Optional[Callable[[Any], None]],
+          publish_act: Optional[Callable[[Sequence[Any]], None]], sleep: Callable[[float], None]) -> tuple[Optional[str], str]:
+    """(what to say when the row was not seen in time, else None; the act's line)"""
+    from orion.dig import look as lk
+
+    (publish or _publish)(event)
+    table = "memory_hold_event" if isinstance(event, MemoryHoldV1) else "memory_mark_void"
+    check = f"SELECT row_to_json(x) FROM (SELECT event_id FROM {table} WHERE event_id = '{event.event_id}') x"
+    stored, waited = False, 0.0
+    for at in CONFIRM_AT_SEC:
+        sleep(at - waited)
+        waited = at
+        if _rows(runner, check):
+            stored = True
+            break
+    act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn, stored=stored), publish_act or lk._publish_bus)
+    look = "fading" if isinstance(event, MemoryHoldV1) else "marks"
+    return None if stored else f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig {look}", act_line
 
 
 def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional[Callable[[MemoryHoldV1], None]] = None,
              publish_act: Optional[Callable[[Sequence[Any]], None]] = None, now: Optional[datetime] = None,
              sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], str]:
-    from orion.dig import look as lk
-
     ref, because = parse(args)
-    turn = lk.turn_id()
-    if not turn:  # a coding session, or a script: not Orion
-        raise HoldError("a hold is Orion's own choice, so it is taken only inside one of Orion's turns. Nothing was sent")
+    turn = _my_turn("a hold")
     now = now or datetime.now(timezone.utc)
     mine = [m for m in _memories(runner, now) if m["ref"] == ref]
     if not mine and ref.startswith("episode_memory:"):
@@ -174,21 +226,88 @@ def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional
         raise HoldError(f"{ref} is already held at {round(100 * m['kept'])} of 100, because: {m['because']}")
     event = MemoryHoldV1(event_id=f"memhold_{uuid.uuid4().hex[:12]}", memory_ref=ref, action=action, because=because, at=now,
                          turn_corr=turn[:128])
-    (publish or _publish_hold)(event)
-    check = f"SELECT row_to_json(x) FROM (SELECT event_id FROM memory_hold_event WHERE event_id = '{event.event_id}') x"
-    stored, waited = False, 0.0
-    for at in CONFIRM_AT_SEC:
-        sleep(at - waited)
-        waited = at
-        if _rows(runner, check):
-            stored = True
-            break
-    act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn, stored=stored), publish_act or lk._publish_bus)
-    if not stored:
-        return [f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig fading", act_line], event.model_dump_json()
+    missing, act_line = _send(event, turn, runner, publish, publish_act, sleep)
+    if missing:
+        return [missing, act_line], event.model_dump_json()
     return [("held" if action == "hold" else "let go") + f": {_line(mine[0])[2:]}", f"because: {because}",
             "Recall records what this does to the order. It changes the order in your prompt once marks are switched on "
             "(RECALL_LIVED_MEMORY_MARKS_STEER).", act_line], event.model_dump_json()
 
 
-__all__ = ["ACTOR", "HoldError", "cmd_fading", "hold_act_events", "parse", "run_hold"]
+def _marks(runner: Any) -> list[dict[str, Any]]:
+    """Newest reply first, each with the memory's own words. ``voided``: Orion said it is false."""
+    rows = sorted(_rows(runner, ALL_MARKS_SQL), key=lambda r: (_when(r["at"]), r["memory_ref"]), reverse=True)
+    refs = sorted({r["memory_ref"] for r in rows if MEMORY_REF_RE.fullmatch(r["memory_ref"])})
+    texts = {}
+    if refs:
+        sql = TEXTS_SQL.replace("%(refs)s", "ARRAY[" + ", ".join(f"'{r}'" for r in refs) + "]::text[]")
+        texts = {r["ref"]: r["text"] for r in _rows(runner, f"SELECT row_to_json(x) FROM ({sql}) x")}
+    return [{**r, "voided": r["last"] == "void", "text": " ".join(str(texts.get(r["memory_ref"]) or "(its words are gone)").split())} for r in rows]
+
+
+def _mark_line(m: dict[str, Any]) -> str:
+    text = m["text"] if len(m["text"]) <= TEXT_CHARS else m["text"][: TEXT_CHARS - 1].rstrip() + "…"
+    out = f" You said this one is false: {m['because']}" if m["voided"] else ""
+    return f"- {str(m['at'])[:10]} reply {m['output_ref'].split(':', 1)[1]} used [{m['memory_ref']}] {text} It said: \"{m['quote']}\"{out}"
+
+
+def cmd_marks(args: Sequence[str], runner: Any) -> tuple[list[str], str]:
+    """Which replies a reader says used which memory."""
+    rows = _marks(runner)
+    words = [w.casefold().strip("[]") for w in " ".join(args).split()]
+    rows = [m for m in rows if all(w in f"{m['memory_ref']} {m['output_ref']} {m['text']} {m['quote']}".casefold() for w in words)]
+    out = sum(m["voided"] for m in rows)
+    lines = [f"marks: {len(rows)}, of which you said {out} are false" + (f", with the words {' '.join(args)!r}" if words else "") + ".",
+             "A small model read the reply afterwards and says it used the memory. It can be wrong."]
+    lines += [_mark_line(m) for m in rows[:SHOWN]]
+    if rows:
+        lines.append('one is false: python -P -m orion.dig unmark <memory id> --reply <reply id> --because "<why>"')
+    return lines, "\n".join([*lines[:2], *(_mark_line(m) for m in rows)])
+
+
+def parse_unmark(args: Sequence[str]) -> tuple[str, str, Optional[str], str]:
+    """(action, memory ref, output ref or None, because)."""
+    args = list(args)
+    if "--because" not in args:
+        raise HoldError(f"say why, in your words. {UNMARK_USAGE}")
+    at = args.index("--because")
+    because, head = " ".join(args[at + 1:]).strip(), args[:at]
+    action = "restore" if "--undo" in head else "void"
+    head = [x for x in head if x != "--undo"]
+    reply: Optional[str] = None
+    if "--reply" in head:
+        i = head.index("--reply")
+        if len(head) < i + 2:
+            raise HoldError(UNMARK_USAGE)
+        reply = "chat_history_log:" + head[i + 1].removeprefix("chat_history_log:")
+        head = head[:i] + head[i + 2:]
+    if len(head) != 1 or not because:
+        raise HoldError(UNMARK_USAGE)
+    return action, _memory_ref(head[0]), reply, because
+
+
+def run_unmark(args: Sequence[str], runner: Any, *, publish: Optional[Callable[[MemoryMarkVoidV1], None]] = None,
+               publish_act: Optional[Callable[[Sequence[Any]], None]] = None, now: Optional[datetime] = None,
+               sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], str]:
+    """One mark, never all of a memory's: each reply is its own claim."""
+    action, ref, reply, because = parse_unmark(args)
+    turn = _my_turn("saying a mark is false")
+    of_memory = [m for m in _marks(runner) if m["memory_ref"] == ref and reply in (None, m["output_ref"])]
+    if not of_memory:
+        raise HoldError(f"no mark of {ref}" + (f" by reply {reply.split(':', 1)[1]}" if reply else ""))
+    can = [m for m in of_memory if m["voided"] == (action == "restore")]
+    if not can:
+        raise HoldError(f"{ref}: " + ("no mark of it was voided, so there is nothing to undo" if action == "restore" else "you already said this is false"))
+    if len(can) > 1:
+        raise HoldError(f"{len(can)} replies are marked as using {ref}; name one with --reply: " + ", ".join(m["output_ref"].split(":", 1)[1] for m in can[:SHOWN]))
+    event = MemoryMarkVoidV1(event_id=f"memvoid_{uuid.uuid4().hex[:12]}", output_ref=can[0]["output_ref"], memory_ref=ref, action=action,
+                             because=because, at=now or datetime.now(timezone.utc), turn_corr=turn[:128])
+    missing, act_line = _send(event, turn, runner, publish, publish_act, sleep)
+    if missing:
+        return [missing, act_line], event.model_dump_json()
+    return [("taken out" if action == "void" else "put back") + f": {_mark_line({**can[0], 'voided': False})[2:]}", f"because: {because}",
+            "It no longer counts for how near the memory is." if action == "void" else "It counts again for how near the memory is.",
+            act_line], event.model_dump_json()
+
+
+__all__ = ["ACTOR", "HoldError", "cmd_fading", "cmd_marks", "hold_act_events", "parse", "parse_unmark", "run_hold", "run_unmark"]

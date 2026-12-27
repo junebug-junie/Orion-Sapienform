@@ -112,6 +112,7 @@ path of a file with the full result; read only what you need from that file.
                          want change <id> "<words>"|drop <id> --because "<why>"; want <id>; wants [<words>].
   fading [<words>]       memories getting hard to reach, and the ones you hold.
   hold <memory id> --because "<why>"   keep a memory from fading; letgo <memory id> --because "<why>" undoes it.
+  marks [<words>]       replies said to have used a memory; unmark <memory id> --because "<why>": that is false.
   want hold|rest|try|met|wait <id>  carry a want (at most 5), and what comes of it; want refs <words>; wants held.
                          `want help` has the forms; wants --for <need>: those for one need of yours.
   pursue "<what>" --about thing|question|make --because "<why>"   take something up over later
@@ -2837,13 +2838,17 @@ def cmd_pursue(args: list[str], out: Out, **kwargs) -> str:
 
 
 def cmd_holding(command: str, args: list[str], out: Out, runner=None, **kwargs) -> str:
-    """`fading`, `hold`, `letgo`: what is getting hard to reach, and what Orion keeps (orion/dig/holding.py)."""
+    """`fading`, `hold`, `letgo`, `marks`, `unmark`: what is getting hard to reach, what Orion keeps, which marks are false."""
     from orion.dig import holding
 
     runner = runner or _project_psql()
     try:
         if command == "fading":
             lines, full = holding.cmd_fading(args, runner)
+        elif command == "marks":
+            lines, full = holding.cmd_marks(args, runner)
+        elif command == "unmark":
+            lines, full = holding.run_unmark(args, runner, **kwargs)
         else:
             lines, full = holding.run_hold("hold" if command == "hold" else "release", args, runner, **kwargs)
     except holding.HoldError as exc:
@@ -3042,7 +3047,7 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_wants(a, out)
         elif ns.command == "pursue":
             text = cmd_pursue(a, out)
-        elif ns.command in ("fading", "hold", "letgo"):
+        elif ns.command in ("fading", "hold", "letgo", "marks", "unmark"):
             text = cmd_holding(ns.command, a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)

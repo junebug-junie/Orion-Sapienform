@@ -30,7 +30,9 @@ TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test t
 
 ROWS_SQL = """
 SELECT u.output_ref, u.output_at, u.status, u.offered, u.decoys, u.decoys_claimed, u.list_degraded,
-       coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id), '[]'::jsonb) AS used,
+       coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id
+         AND coalesce((SELECT v.action FROM memory_mark_void v WHERE v.output_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void'), '[]'::jsonb) AS used,
+       (SELECT count(*) FROM memory_mark m WHERE m.reading_id = u.reading_id) AS named,
        (SELECT jsonb_agg(r.lived_trace->'why') FROM recall_telemetry r
          WHERE r.corr_id = u.correlation_id AND r.lived_trace ? 'why') AS whys
 FROM memory_use_reading u WHERE u.output_at > %(since)s AND u.prompt_version = %(version)s ORDER BY u.output_at
@@ -116,6 +118,7 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
         "since": since.isoformat(), "reader": PROMPT_VERSION, **never_read(turns, rows, now), "replies_read": len(read), "unreadable": unreadable,
         "not_asked_memories_gone": len(rows) - len(read) - unreadable,
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
+        "voided": sum(r["named"] - len(r["used"]) for r in read),  # Orion said these marks are false (dig unmark); in no figure here
         "decoys": decoys, "decoys_claimed": claimed,
         "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor. The hand read's rates are the ones that decide
         "hand_read": {k: hand[k] for k in ("replies_read_by_hand", "missed_rate", "wrong_rate", "decoy_rate_same_replies", "verdict")}

@@ -42,10 +42,13 @@ SELECT t.*,
 FROM picked t ORDER BY t.replied_at
 """
 
-# The marks that count: those of the newest reading that could be read, so a repaired reader's reading replaces the older one.
+# The marks that count: those of the newest reading that could be read, so a repaired reader's reading replaces the older one,
+# without the ones Orion voided (``dig unmark``: the newest void or restore of that reply and memory counts).
 # Every query over memory_mark says this (written out there, for the grant scan; a test keeps them equal).
 CURRENT_MARK = ("m.reading_id = (SELECT u.reading_id FROM memory_use_reading u WHERE u.outpu"
-                "t_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)")
+                "t_ref = m.output_ref AND u.status = 'read' ORDER BY u.read_at DESC LIMIT 1)"
+                " AND coalesce((SELECT v.action FROM memory_mark_void v WHERE v.outpu"
+                "t_ref = m.output_ref AND v.memory_ref = m.memory_ref ORDER BY v.at DESC, v.event_id DESC LIMIT 1), '') <> 'void'")
 
 # The words of a memory by its ref, whatever its status is now: a memory corrected since was still what the reply saw.
 TEXTS_SQL = """

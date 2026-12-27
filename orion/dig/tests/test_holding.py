@@ -24,20 +24,33 @@ class Store:
                          {"ref": NEW, "text": "The bakery had closed.", "strength": 0.5, "occurred_at": ago(1)},
                          {"ref": USED, "text": "The kiln cooled overnight.", "strength": 0.4, "occurred_at": ago(120)}]
         self.marks = [{"memory_ref": USED, "output_ref": "chat_history_log:1", "organ": "chat", "at": ago(2), "quote": "the kiln cooled"}]
-        self.holds, self.acts, self.mirror = [], [], mirror
+        self.holds, self.voids, self.acts, self.mirror = [], [], [], mirror
+
+    def last(self, m):
+        said = [v for v in self.voids if (v["output_ref"], v["memory_ref"]) == (m["output_ref"], m["memory_ref"])]
+        return said[-1] if said else {"action": None, "because": None}
 
     def run(self, sql, flags):
         assert "\\" not in sql  # ReadOnlyPsql refuses any backslash
-        rows = (self.memories if "FROM episode_memory m" in sql else self.marks if "FROM memory_mark" in sql
+        if "'episode_memory:' || m.memory_id = ANY(ARRAY[" in sql:
+            return "\n".join(json.dumps({"ref": m["ref"], "text": m["text"]}) for m in self.memories if f"'{m['ref']}'" in sql), 0
+        if "LEFT JOIN LATERAL" in sql:
+            return "\n".join(json.dumps({**m, "last": self.last(m)["action"], "because": self.last(m)["because"]}) for m in self.marks), 0
+        if "FROM memory_mark_void WHERE event_id" in sql:
+            return "\n".join(json.dumps(v) for v in self.voids if v["event_id"] in sql), 0
+        rows = (self.memories if "FROM episode_memory m" in sql else [m for m in self.marks if self.last(m)["action"] != "void"] if "FROM memory_mark" in sql
                 else [h for h in self.holds if "WHERE event_id" not in sql or h["event_id"] in sql])
         return "\n".join(json.dumps(r) for r in rows), 0
 
     def publish(self, event):
         if self.mirror:
-            self.holds.append(event.model_dump(mode="json"))
+            (self.voids if event.event_id.startswith("memvoid_") else self.holds).append(event.model_dump(mode="json"))
 
     def do(self, action, *args, at=NOW):
         return H.run_hold(action, args, self, publish=self.publish, publish_act=self.acts.append, now=at, sleep=lambda s: None)[0]
+
+    def unmark(self, *args, at=NOW):
+        return H.run_unmark(args, self, publish=self.publish, publish_act=self.acts.append, now=at, sleep=lambda s: None)[0]
 
 
 def test_fading_lists_the_old_unused_memory_and_not_the_used_or_new_one():
@@ -122,3 +135,57 @@ def test_a_missing_grant_is_named():
             return "ERROR: permission denied for table memory_mark", 1
     with pytest.raises(H.HoldError, match="grant_orion_readonly_living_memory"):
         H.cmd_fading([], Denied(), now=NOW)
+
+
+def near_of(s, ref):
+    return {m["ref"]: m["near"] for m in H._memories(s, NOW)}[ref]
+
+
+def test_a_false_mark_no_longer_makes_a_memory_near_and_undo_puts_it_back():
+    s = Store()
+    marked = near_of(s, USED)
+    assert "taken out" in s.unmark("used", "--because", "I never thought of it.")[0]
+    assert near_of(s, USED) == pytest.approx(near_of(s, OLD)) and near_of(s, USED) < marked
+    assert (s.voids[0]["output_ref"], s.voids[0]["memory_ref"], s.voids[0]["turn_corr"]) == ("chat_history_log:1", USED, "turn-1")
+    assert "1 are false" in H.cmd_marks([], s)[0][0] and "You said this one is false: I never thought of it." in H.cmd_marks([], s)[0][2]
+    with pytest.raises(H.HoldError, match="already said"):
+        s.unmark("used", "--because", "x")
+    s.unmark("--undo", "used", "--because", "I did, after all.")
+    assert near_of(s, USED) == pytest.approx(marked)
+    assert [json.loads(a[0].model_dump_json())["act"]["expect"] is not None for a in s.acts] == [True, True]
+    assert '"note": "said a mark is false: I never thought of it."' in json.dumps(s.acts[0][1].model_dump(mode="json"))
+
+
+def test_one_reply_is_unmarked_and_the_other_still_counts():
+    s = Store()
+    s.marks.append({**s.marks[0], "output_ref": "chat_history_log:2", "at": (NOW - timedelta(days=20)).isoformat()})
+    with pytest.raises(H.HoldError, match="2 replies .*name one with --reply: 1, 2"):
+        s.unmark("used", "--because", "x")
+    assert s.voids == []
+    s.unmark("used", "--reply", "1", "--because", "x")
+    assert near_of(s, USED) == pytest.approx(0.5 ** (20 / 30))
+
+
+@pytest.mark.parametrize("args, why", [
+    (["used"], "say why"), (["used", "--because"], "usage"), (["old", "--because", "x"], "no mark of"), (["used", "--reply", "--because", "x"], "usage"),
+    (["used", "--reply", "9", "--because", "x"], "by reply 9"), (["--undo", "used", "--because", "x"], "nothing to undo"),
+])
+def test_what_cannot_be_unmarked_is_said_and_nothing_is_sent(args, why):
+    s = Store()
+    with pytest.raises(H.HoldError, match=why):
+        s.unmark(*args)
+    assert s.voids == [] and s.acts == []
+
+
+def test_a_void_that_did_not_land_or_was_not_orions_is_not_claimed(monkeypatch):
+    s = Store(mirror=False)
+    assert "NOT seen" in s.unmark("used", "--because", "x")[0] and '"value": 0.0' in json.dumps(s.acts[0][1].model_dump(mode="json"))
+    monkeypatch.setattr("orion.dig.look.turn_id", lambda: None)
+    with pytest.raises(H.HoldError, match="only inside one of Orion's turns"):
+        s.unmark("used", "--because", "x")
+
+
+def test_marks_shows_the_memory_and_the_replys_words_and_finds_by_word():
+    line = H.cmd_marks(["kiln"], Store())[0][2]
+    assert "The kiln cooled overnight." in line and 'It said: "the kiln cooled"' in line and "reply 1 " in line
+    assert H.cmd_marks(["bakery"], Store())[0][0].startswith("marks: 0")

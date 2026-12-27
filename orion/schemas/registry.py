@@ -184,7 +184,14 @@ from orion.schemas.orion_project_shelf import (
     OrionProjectChoiceV1,
     OrionProjectIdeaV1,
 )
-from orion.schemas.living_memory import MEMORY_HOLD_KIND, MEMORY_USE_KIND, MemoryHoldV1, MemoryUseReadingV1
+from orion.schemas.living_memory import (
+    MEMORY_HOLD_KIND,
+    MEMORY_MARK_VOID_KIND,
+    MEMORY_USE_KIND,
+    MemoryHoldV1,
+    MemoryMarkVoidV1,
+    MemoryUseReadingV1,
+)
 from orion.schemas.orion_pursuit import (
     OrionPursuitMomentV1,
     OrionPursuitStepV1,
@@ -1957,6 +1964,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Living memory, build 1: what a reply used from memory; what Orion holds.
     "MemoryUseReadingV1": MemoryUseReadingV1,
     "MemoryHoldV1": MemoryHoldV1,
+    "MemoryMarkVoidV1": MemoryMarkVoidV1,
     # Life of a want (2026-12-24): dig want about|not-about publishes, sql-writer appends orion_want_touch_mark.
     "OrionWantTouchMarkV1": OrionWantTouchMarkV1,
     # Orion's pursuits (2026-12-26): HTTP to and from orion-durable-runs, which owns every row. No bus channel.
@@ -2809,6 +2817,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "OrionWantEventV1": SchemaRegistration(model=OrionWantEventV1, kind=ORION_WANT_KIND),
     "MemoryUseReadingV1": SchemaRegistration(model=MemoryUseReadingV1, kind=MEMORY_USE_KIND),
     "MemoryHoldV1": SchemaRegistration(model=MemoryHoldV1, kind=MEMORY_HOLD_KIND),
+    "MemoryMarkVoidV1": SchemaRegistration(model=MemoryMarkVoidV1, kind=MEMORY_MARK_VOID_KIND),
     "OrionWantTouchMarkV1": SchemaRegistration(model=OrionWantTouchMarkV1, kind=ORION_WANT_TOUCH_MARK_KIND),
     # Orion's pursuits (2026-12-26). HTTP only, no bus channel.
     "PursuitActRequestV1": SchemaRegistration(model=PursuitActRequestV1, kind="orion.pursuit.act.request.v1"),

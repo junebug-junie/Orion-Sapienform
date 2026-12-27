@@ -9,9 +9,9 @@ SINCE = NOW - timedelta(days=56)
 A, B, C, D = (f"episode_memory:{x}" for x in "abcd")
 
 
-def row(days_ago, offered, used, *, why=None, status="read", claimed=()):
+def row(days_ago, offered, used, *, why=None, status="read", claimed=(), voided=0):
     return {"output_ref": f"chat_history_log:{days_ago}", "output_at": NOW - timedelta(days=days_ago), "status": status, "offered": offered,
-            "used": used, "decoys": [D], "decoys_claimed": list(claimed), "whys": [why] if why else None}
+            "used": used, "named": len(used) + voided, "decoys": [D], "decoys_claimed": list(claimed), "whys": [why] if why else None}
 
 
 def test_order_counts_only_used_memories_that_both_orders_ranked():
@@ -41,6 +41,11 @@ def test_report_keeps_unreadable_apart_and_counts_old_uses():
 def test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing():
     turns = [{"output_ref": f"chat_history_log:{d}", "replied_at": NOW - timedelta(days=d)} for d in (1, 2, 40)]
     assert never_read(turns, [row(1, [A], [])], NOW) == {"replies_offered_a_memory": 3, "never_read": 2, "never_read_and_now_too_old": 1}
+
+
+def test_a_voided_mark_is_in_no_figure_and_is_counted_apart():
+    got = report([row(1, [A, B], [A], voided=1)], {}, since=SINCE, now=NOW)
+    assert (got["used"], got["voided"]) == (1, 1)
 
 
 def test_a_memory_marked_again_and_again_is_named_and_both_error_rates_stand_together():

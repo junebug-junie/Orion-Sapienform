@@ -109,7 +109,7 @@ How that read is done (`python -m orion.living_memory.hand_read`): the person se
 
 The 8-week report also names the ten most-marked memories, so one the reader keeps misnaming can be seen before anything steers.
 
-**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. The last is not built: today only a new reader version replaces marks. Recall enforces this one itself (Orion asked for it on 2026-12-25): with the switch on and no void, it serves today's order and logs that it refused. The change that builds the void lifts it.
+**Before steering may be switched on, three things must be there:** the hand read said go, the 8-week figures pass, and there is a way to void one single mark that is known to be false. The last is built (2026-12-27): `dig unmark` lets Orion say that one reply did not use one memory, in their words, and `--undo` takes that back. It is a second fact beside the mark (`memory_mark_void`). The mark stays stored and counts nowhere: not in nearness, paths, recall's second order or the 8-week figures, which print how many were voided. It names the reply and the memory, so it still holds when a repaired reader makes the same mark again. The hand read keeps voided marks, because it grades what the reader said. The other two conditions are still open.
 
 ### Whose marks
 
@@ -172,6 +172,7 @@ Names are proposals. All writes go over the bus to `orion-sql-writer`.
 | `memory_use_reading` | one row per reply read: its list, what was offered, the decoys, how many were wrongly named | 1 |
 | `memory_mark` | ref, used by, the output it points to, the reply's words | 1 |
 | `memory_hold_event` | ref, held or let go, why, when, in which turn | 1 |
+| `memory_mark_void` | reply, ref, void or restore, why, when, in which turn | 1 |
 | `rhythm_reading` | window, how unusual, model version, usual for that hour | 2 |
 | `archive_dweller` | where it lives, compute given, what was used, stopped when | 3 |
 | `imagined_day` | the real day, the one change, the text, model | 3 |

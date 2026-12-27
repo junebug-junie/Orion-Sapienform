@@ -74,6 +74,7 @@ from scripts.presence_session import inject_session_presence
 from scripts import chat_turn_affect
 from scripts import durable_chat_delivery
 from scripts import explore_talk
+from scripts.continuer import continuers, speech_end_of, spoken_surface
 from scripts.substrate_effect_pipeline import run_substrate_effect_pipeline
 from scripts.repair_pressure_wiring import attach_repair_pressure_contract
 from scripts.warm_start import mini_personality_summary
@@ -655,6 +656,11 @@ def extract_unified_turn_final_text(frames: list[dict]) -> Optional[str]:
 _TTS_DISPATCH_INFLIGHT: set[asyncio.Task] = set()
 
 
+def _keep_task(task: asyncio.Task) -> None:
+    _TTS_DISPATCH_INFLIGHT.add(task)
+    task.add_done_callback(_TTS_DISPATCH_INFLIGHT.discard)
+
+
 def dispatch_tts_reply(
     *,
     text: Optional[str],
@@ -747,9 +753,7 @@ def dispatch_tts_reply(
         finally:
             tts_q.put_nowait({"kind": "tts_finished", "correlation_id": correlation_id})
 
-    task = asyncio.create_task(_speak_then_say_done())
-    _TTS_DISPATCH_INFLIGHT.add(task)
-    task.add_done_callback(_TTS_DISPATCH_INFLIGHT.discard)
+    _keep_task(asyncio.create_task(_speak_then_say_done()))
     return True
 
 
@@ -833,6 +837,7 @@ async def synthesize_tts_reply(
             result.duration_sec,
             result.metadata,
         )
+        continuers.clips.note_voice(result.metadata)
         return {
             "audio_response": result.audio_b64,
             "correlation_id": correlation_id,
@@ -1194,6 +1199,105 @@ async def websocket_endpoint(websocket: WebSocket):
             message.answered = append_live_assistant_reply(history, reply_text, answering=her_item)
             trim_history_window(history, turns)
 
+    async def _hear(message: LaneMessage) -> tuple[Optional[str], Optional[Dict[str, Any]]]:
+        """Write out one voice message, show her the words, and start the continuer. Returns (transcript, None), or
+        (None, the error frame). It runs beside the lanes, from the moment the message arrives: a message that waits
+        behind a long turn is heard now, and answered when its lane is free."""
+        data = message.data
+        session_id = data.get("session_id")
+        page = TurnSocket(websocket, correlation_id=message.client_turn_id or "unnamed")
+        is_car = explore_talk.is_car_socket(connection_id)
+        received_at = datetime.now(timezone.utc)
+        ticket = continuers.spoken_message(connection_id)
+        client_audio_meta = sanitize_client_audio_meta(data.get("client_audio_meta"))
+
+        def failed(error: str, **debug: Any) -> tuple[None, Dict[str, Any]]:
+            frame: Dict[str, Any] = {"error": error, "state": "idle"}
+            audio_debug = build_audio_debug(client_audio_meta=client_audio_meta, **debug)
+            if audio_debug:
+                frame["audio_debug"] = audio_debug
+            return None, frame
+
+        try:
+            audio_byte_len = len(base64.b64decode(data.get("audio") or "", validate=False))
+        except Exception:
+            audio_byte_len = 0
+        if is_car and client_audio_meta and client_audio_meta.get("capture_device"):
+            # Review round 3 (Q4): which card captured this clip must outlive whoever ran app.cli talk -- one
+            # durable row per car clip, next to the playback rows that name speakers.
+            explore_talk.note_capture_device(connection_id, device=str(client_audio_meta["capture_device"]))
+        logger.info(
+            "voice.ws.audio_received session_id=%s audio_bytes=%d client_meta=%s",
+            session_id, audio_byte_len, client_audio_meta,
+        )
+        if not tts_client:
+            return None, {"error": "STT service unavailable", "state": "idle"}
+        audio_format = data.get("audio_format") or data.get("format") or "wav"
+        logger.info("voice.stt.start session_id=%s format=%s", session_id, audio_format)
+        try:
+            stt_result = await asyncio.wait_for(
+                tts_client.transcribe(STTRequestPayload(
+                    audio_b64=data.get("audio"),
+                    language=data.get("language") or "en",
+                    format=audio_format,
+                    options={"client_audio_meta": client_audio_meta} if client_audio_meta else None,
+                )),
+                timeout=float(settings.HUB_STT_TIMEOUT_SEC),
+            )
+            transcript = (stt_result.text or "").strip()
+            logger.info("voice.stt.done session_id=%s transcript_len=%d", session_id, len(transcript))
+            if not transcript:
+                meta = stt_result.metadata or {}
+                logger.info("voice.stt.empty session_id=%s meta=%s client_meta=%s", session_id, meta, client_audio_meta)
+                return failed(
+                    empty_transcript_error_message(
+                        client_audio_meta=client_audio_meta, stt_meta=meta, audio_byte_len=audio_byte_len),
+                    stt_meta=meta,
+                )
+        except asyncio.TimeoutError:
+            logger.error(
+                "voice.stt.error session_id=%s err=STT timed out after %ss", session_id, settings.HUB_STT_TIMEOUT_SEC)
+            return failed("Transcription timed out")
+        except Exception as e:  # noqa: BLE001
+            logger.error("voice.stt.error session_id=%s err=%s", session_id, e)
+            return failed(str(e).strip().removeprefix("STT error:").strip() or "Transcription failed")
+
+        heard_at = datetime.now(timezone.utc)
+        message.turn_id = str(uuid.uuid4())
+        if message.closed:
+            return transcript, None  # taken back while it was being written out: nothing to show or to answer
+        await page.send_json(await _with_biometrics(
+            {"transcript": transcript, "is_text_input": False, "client_turn_id": message.client_turn_id},
+            cache=biometrics_cache,
+        ))
+        if settings.HUB_CONTINUER_ENABLED:
+            _keep_task(asyncio.create_task(_acknowledge(
+                message, page=page, ticket=ticket, is_car=is_car, received_at=received_at, heard_at=heard_at)))
+        return transcript, None
+
+    async def _acknowledge(message: LaneMessage, *, page: TurnSocket, ticket: int, is_car: bool, received_at: datetime,
+                           heard_at: datetime) -> None:
+        """The continuer (scripts/continuer.py): beside the turn, never in front of it."""
+        data = message.data
+        frame = await continuers.acknowledge(
+            connection_id=connection_id, ticket=ticket, send=page.send_json,
+            surface=spoken_surface(data, is_car=is_car), correlation_id=str(message.turn_id),
+            client_turn_id=message.client_turn_id, session_id=data.get("session_id"),
+            speech_ended_at=speech_end_of(data, received_at), heard_at=heard_at,
+            voice_on=not data.get("disable_tts", False), speaker_busy=is_car and explore_talk.car_is_speaking(),
+            over=lambda: message.closed or message.stopped,
+            play_within_sec=float(settings.HUB_CONTINUER_PLAY_WITHIN_SEC),
+            save=not bool(data.get("no_write", settings.HUB_DEFAULT_NO_WRITE)),
+        )
+        if not is_car or frame is None:
+            return
+        # The car has no screen. The open page of the same thread shows the mark, without the sound.
+        mark = {k: frame[k] for k in ("kind", "continuer_id", "turn_correlation_id", "surface")}
+        for other in explore_talk.browser_connections(data.get("session_id")):
+            lanes_there = _ACTIVE_TURNS_BY_CONNECTION.get(other)
+            if lanes_there is not None:
+                await lanes_there.tell(mark)
+
     async def _run_lane(lane: Lane) -> None:
         """One compute lane's turns, in order. Different lanes run at the same time (scripts/turn_lanes.py).
         Every `continue` below ends this turn: the page is told and the lane takes its next message."""
@@ -1266,147 +1370,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 transcript = possible_text
                 is_text_input = True
             elif data.get("audio"):
-                audio_b64 = data.get("audio") or ""
-                try:
-                    audio_byte_len = len(base64.b64decode(audio_b64, validate=False))
-                except Exception:
-                    audio_byte_len = 0
-                client_audio_meta = sanitize_client_audio_meta(data.get("client_audio_meta"))
-                if (
-                    client_audio_meta
-                    and client_audio_meta.get("capture_device")
-                    and explore_talk.is_car_socket(connection_id)
-                ):
-                    # Review round 3 (Q4): which card captured this clip must
-                    # outlive whoever ran app.cli talk -- one durable row per
-                    # car clip, next to the playback rows that name speakers.
-                    explore_talk.note_capture_device(
-                        connection_id,
-                        device=str(client_audio_meta["capture_device"]),
-                    )
-                if client_audio_meta:
-                    logger.info(
-                        "voice.ws.audio_received session_id=%s audio_bytes=%d client_meta=%s",
-                        session_id,
-                        audio_byte_len,
-                        client_audio_meta,
-                    )
-                else:
-                    logger.info(
-                        "voice.ws.audio_received session_id=%s audio_bytes=%d",
-                        session_id,
-                        audio_byte_len,
-                    )
                 if tts_client:
-                    try:
-                        await page.send_json(
-                            await _with_biometrics({"state": "processing"}, cache=biometrics_cache)
-                        )
-                        audio_format = (
-                            data.get("audio_format")
-                            or data.get("format")
-                            or "wav"
-                        )
-                        stt_options: Dict[str, Any] = {}
-                        if client_audio_meta:
-                            stt_options["client_audio_meta"] = client_audio_meta
-                        stt_req = STTRequestPayload(
-                            audio_b64=data.get("audio"),
-                            language=data.get("language") or "en",
-                            format=audio_format,
-                            options=stt_options or None,
-                        )
-                        logger.info(
-                            "voice.stt.start session_id=%s format=%s",
-                            session_id,
-                            audio_format,
-                        )
-                        stt_result = await asyncio.wait_for(
-                            tts_client.transcribe(stt_req),
-                            timeout=float(settings.HUB_STT_TIMEOUT_SEC),
-                        )
-                        transcript = (stt_result.text or "").strip()
-                        logger.info(
-                            "voice.stt.done session_id=%s transcript_len=%d",
-                            session_id,
-                            len(transcript),
-                        )
-                        if not transcript:
-                            meta = stt_result.metadata or {}
-                            logger.info(
-                                "voice.stt.empty session_id=%s meta=%s client_meta=%s",
-                                session_id,
-                                meta,
-                                client_audio_meta,
-                            )
-                            err_msg = empty_transcript_error_message(
-                                client_audio_meta=client_audio_meta,
-                                stt_meta=meta,
-                                audio_byte_len=audio_byte_len,
-                            )
-                            audio_debug = build_audio_debug(
-                                stt_meta=meta,
-                                client_audio_meta=client_audio_meta,
-                            )
-                            err_payload: Dict[str, Any] = {
-                                "error": err_msg,
-                                "state": "idle",
-                            }
-                            if audio_debug:
-                                err_payload["audio_debug"] = audio_debug
-                            await page.send_json(
-                                await _with_biometrics(
-                                    err_payload,
-                                    cache=biometrics_cache,
-                                )
-                            )
-                            continue
-                    except asyncio.TimeoutError:
-                        logger.error(
-                            "voice.stt.error session_id=%s err=STT timed out after %ss",
-                            session_id,
-                            settings.HUB_STT_TIMEOUT_SEC,
-                        )
-                        timeout_payload: Dict[str, Any] = {
-                            "error": "Transcription timed out",
-                            "state": "idle",
-                        }
-                        audio_debug = build_audio_debug(client_audio_meta=client_audio_meta)
-                        if audio_debug:
-                            timeout_payload["audio_debug"] = audio_debug
-                        await page.send_json(
-                            await _with_biometrics(
-                                timeout_payload,
-                                cache=biometrics_cache,
-                            )
-                        )
-                        continue
-                    except Exception as e:
-                        logger.error("voice.stt.error session_id=%s err=%s", session_id, e)
-                        err_text = str(e).strip()
-                        if err_text.startswith("STT error:"):
-                            err_text = err_text[len("STT error:") :].strip()
-                        fail_payload: Dict[str, Any] = {
-                            "error": err_text or "Transcription failed",
-                            "state": "idle",
-                        }
-                        audio_debug = build_audio_debug(client_audio_meta=client_audio_meta)
-                        if audio_debug:
-                            fail_payload["audio_debug"] = audio_debug
-                        await page.send_json(
-                            await _with_biometrics(
-                                fail_payload,
-                                cache=biometrics_cache,
-                            )
-                        )
-                        continue
-                else:
                     await page.send_json(
-                        await _with_biometrics(
-                            {"error": "STT service unavailable", "state": "idle"},
-                            cache=biometrics_cache,
-                        )
+                        await _with_biometrics({"state": "processing"}, cache=biometrics_cache)
                     )
+                # Started when the message came in (_hear), so the wait here is what is left of it.
+                if message.hearing is None:
+                    message.hearing = asyncio.create_task(_hear(message))
+                transcript, hear_error = await message.hearing
+                if hear_error is not None:
+                    await page.send_json(await _with_biometrics(hear_error, cache=biometrics_cache))
                     continue
 
             if not transcript:
@@ -1440,15 +1413,6 @@ async def websocket_endpoint(websocket: WebSocket):
             if _retro_commentary is not None:
                 _retro_commentary.note_human_message(surface=_surface_ctx.get("surface"), player=_retro_player,
                                                      text=data.get("text_input") or data.get("text") or transcript)
-
-            if not is_text_input:
-                await page.send_json(
-                    await _with_biometrics(
-                        {"transcript": transcript, "is_text_input": False,
-                         "client_turn_id": message.client_turn_id},
-                        cache=biometrics_cache,
-                    )
-                )
 
             # 2. Chat Execution
             if not cortex_client:
@@ -1490,7 +1454,8 @@ async def websocket_endpoint(websocket: WebSocket):
             her_item[STILL_ANSWERING_KEY] = True
             message.history_item = her_item
 
-            trace_id = str(uuid.uuid4())
+            # A voice message was given its id when it was heard (_hear): its continuer already carries it.
+            trace_id = message.turn_id or str(uuid.uuid4())
             message.correlation_id = trace_id
 
             # Cross-chat blend (2026-12-13 design): her message is on the tab's
@@ -2654,6 +2619,7 @@ async def websocket_endpoint(websocket: WebSocket):
         if car_playback_during_turn:
             car_playback_during_turn = False
             explore_talk.note_playback_done(connection_id)
+        explore_talk.note_turns_over(connection_id)
 
     lanes = ConnectionLanes(
         run_lane=_run_lane,
@@ -2683,6 +2649,11 @@ async def websocket_endpoint(websocket: WebSocket):
             except json.JSONDecodeError:
                 continue
 
+            # What the page did with a continuer. Not a message of hers: it starts no turn and marks nothing busy.
+            if isinstance(data, dict) and data.get("type") == "continuer_report":
+                continuers.report(connection_id, data)
+                continue
+
             # Explore-talk car claim (issue #5035). `audio_origin=car` is a
             # client claim on a socket /ws accepts with no credential check;
             # it is never authority by itself. The host check is the peer IP
@@ -2695,7 +2666,10 @@ async def websocket_endpoint(websocket: WebSocket):
             if (str(data.get("audio_origin") or "").strip() == "car"
                     or explore_talk.is_car_socket(connection_id)):
                 if str(data.get("type") or "").strip() == "playback_done":
-                    if explore_talk.is_car_socket(connection_id):
+                    if continuers.is_id(data.get("correlation_id")):
+                        # Not a part of a reply: it starts no quiet and closes no line.
+                        continuers.report(connection_id, data, from_car=True)
+                    elif explore_talk.is_car_socket(connection_id):
                         def _chunk_int(key: str) -> Optional[int]:
                             v = data.get(key)
                             return v if isinstance(v, int) and not isinstance(v, bool) else None
@@ -2764,7 +2738,11 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
                 # Her held-talk turn during the quiet: her turn wins, the
                 # clock waits for this reply's playback (note_playback_done).
-                explore_talk.note_user_turn(connection_id)
+                explore_talk.note_user_turn(
+                    connection_id,
+                    # car_hello comes through here too, and is not a turn of hers.
+                    opens_turn=any(data.get(k) for k in ("audio", "text_input", "text", "content")),
+                )
                 if data.get("audio"):
                     data["turn_origin"] = explore_talk.TURN_ORIGIN_CAR_VOICE
                 elif data.get("text_input") or data.get("text") or data.get("content"):
@@ -2817,7 +2795,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 await _resume_messages(data)
                 continue
 
-            lanes.submit(
+            message = lanes.submit(
                 lane_for_message(
                     data,
                     unified_enabled=bool(settings.ORION_UNIFIED_TURN_ENABLED),
@@ -2827,6 +2805,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 can_stop=bool(settings.ORION_UNIFIED_TURN_ENABLED)
                 and str(data.get("mode") or "").strip().lower() in ("orion", "agent"),
             )
+            if data.get("audio") and not (data.get("text_input") or data.get("text") or data.get("content")):
+                message.hearing = asyncio.create_task(_hear(message))
 
     except WebSocketDisconnect:
         logger.info("Client disconnected.")
@@ -2847,6 +2827,7 @@ async def websocket_endpoint(websocket: WebSocket):
         explore_talk.drop_car_claim(connection_id)
         _CAR_SOCKETS.pop(connection_id, None)
         explore_talk.drop_browser_session(connection_id)
+        continuers.forget_connection(connection_id)
         if endogenous_outreach is not None:
             endogenous_outreach.unregister_connection(connection_id)
         _room_relay = getattr(scripts.main, "room_claude_relay", None)
@@ -2967,6 +2948,7 @@ async def run_car_clock_line(
         # line nobody sent must not count in anyone's denominator.
         if _clock_will_tts:
             explore_talk.register_line_at_send(correlation_id, lease_id=lease_id)
+            explore_talk.expect_playback_report(connection_id, correlation_id)
     return final_text
 
 

@@ -88,6 +88,12 @@ class LaneMessage:
     # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
     # already, so the lane waits for its end and starts no turn.
     resume: Optional[Any] = None
+    # A voice message only: her words being written out, started when it came off the socket and not when its lane is
+    # free. Behind a long turn she would otherwise not learn for minutes that she was heard.
+    hearing: Optional["asyncio.Task[Any]"] = None
+    # The chat id a voice message gets when it is heard. It becomes ``correlation_id`` when its lane starts it: Stop
+    # and the cockpit look for turns that run by that one.
+    turn_id: Optional[str] = None
 
 
 @dataclass(eq=False)
@@ -140,18 +146,24 @@ class ConnectionLanes:
         return any(message is not None and message.correlation_id == correlation_id
                    for lane in self.lanes.values() for message in [lane.current, *lane.waiting])
 
-    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> None:
+    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> LaneMessage:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
         self._unfinished += 1
-        lane.waiting.append(LaneMessage(
+        message = LaneMessage(
             data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop, resume=resume,
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
-            correlation_id=resume.chat_correlation_id if resume is not None else None))
+            correlation_id=resume.chat_correlation_id if resume is not None else None)
+        lane.waiting.append(message)
         lane.wake.set()
         if lane.task is None:
             lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
+        return message
+
+    async def tell(self, frame: Dict[str, Any]) -> Any:
+        """Send this page one frame that belongs to no turn of its own."""
+        return await self._send(frame)
 
     async def messages(self, lane: Lane) -> AsyncIterator[LaneMessage]:
         """The lane's messages in order. Asking for the next one finishes the last one, so every way out

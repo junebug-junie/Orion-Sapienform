@@ -92,6 +92,8 @@ let audioWatchdogId = null;
 const voicePulse = window.OrionVoiceCues.createWaitingPulse({ getContext: () => audioContext });
 const speechGate = window.OrionVoiceCues.createSpeechGate();
 let speechHoldTimer = null;
+// "Heard you." before any reply (continuer.js). It plays through playAudio, so it can never sound over a reply.
+let continuer = null;
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
 // runs one turn per compute lane at once. A socket turn ends on the server's
@@ -10725,6 +10727,7 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.wantsVoice = false;
       turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
     });
+    if (continuer) continuer.drop('voice_off');
     speechGate.hushAll([
       ...turnTracker.running().map((turn) => turn.correlationId),
       ...audioQueue.map((clip) => clip.corr),
@@ -12060,6 +12063,11 @@ document.addEventListener("DOMContentLoaded", () => {
             if (turnRepliesShown.has(d.correlation_id)) return;
             turnRepliesShown.add(d.correlation_id);
           }
+          if (d.kind === 'continuer') {
+            showHeard(d);
+            continuer.receive(d).catch((err) => console.warn('[voice] continuer failed', err));
+            return;
+          }
           if (d.kind === 'consult_turn' || d.kind === 'consult_brief') {
             // A consult between Orion and Claude (static/js/consult.js). Not an
             // Orion turn: returns before the generic branch so it cannot
@@ -12602,7 +12610,7 @@ document.addEventListener("DOMContentLoaded", () => {
        skill_runner_origin: Boolean(opts && opts.skillRunnerOrigin),
        skill_runner_lane: opts && opts.skillRunnerLane ? String(opts.skillRunnerLane) : null,
        presence_context: presenceContext,
-       surface_context: { surface: 'hub_desktop', input_modality: 'typed' },
+       surface_context: { surface: (opts && opts.surface) || 'hub_desktop', input_modality: 'typed' },
        llm_route: effectiveRoute,
        social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
        social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -12780,17 +12788,18 @@ document.addEventListener("DOMContentLoaded", () => {
   // historySource keeps words she did not type out of her own chat history (chat_history_log.source). Her half-typed draft and attachments stay in the composer.
   window.OrionHubChat = {
     ready: () => !turnTracker.running().length && Boolean(socket) && socket.readyState === WebSocket.OPEN,
-    say: async (text, historySource, noteId) => {
+    // surface: the panel she typed in, when it is not the Hub chat itself (a SurfaceContextV1.surface value).
+    say: async (text, historySource, noteId, surface) => {
       if (!window.OrionHubChat.ready()) throw new Error('chat_not_ready');
       const draft = chatInput ? chatInput.value : '';
       const sent = submitExplicitChatText(text, {
-        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId,
+        mode: 'orion', verbs: [], attachments: [], skipRouteDownCheck: true, defaultRecall: true, historySource, noteId, surface,
       });
       if (chatInput) chatInput.value = draft;
       await sent;
     },
     // Hold-to-talk from another panel (embodiment-panel.js): the same mic path as the Hub's own button.
-    startTalking: () => startRecording(),
+    startTalking: (surface) => startRecording(surface),
     stopTalking: () => stopRecording(),
   };
 
@@ -12929,7 +12938,7 @@ document.addEventListener("DOMContentLoaded", () => {
     pcmCapture = null;
   }
 
-  async function _finalizePcmCapture() {
+  async function _finalizePcmCapture(speechEndedAt, spokenOn) {
     const capture = pcmCapture;
     _teardownPcmCapture();
     recordButton.classList.remove('pulse');
@@ -13019,7 +13028,7 @@ document.addEventListener("DOMContentLoaded", () => {
             recallProfileSelect && recallProfileSelect.value !== 'auto',
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
-          surface_context: { surface: 'hub_desktop', input_modality: 'spoken' },
+          surface_context: { surface: spokenOn, input_modality: 'spoken' },
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
           social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -13043,7 +13052,9 @@ document.addEventListener("DOMContentLoaded", () => {
           audioPayload.verbs = ['chat_kids_story'];
         }
         const turn = startTurn('ws');
-        socket.send(JSON.stringify({ ...audioPayload, client_turn_id: turn.id }));
+        socket.send(JSON.stringify({
+          ...audioPayload, client_turn_id: turn.id, speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
+        }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
@@ -13063,20 +13074,25 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     pcmCapture.flushing = true;
+    // Kept here: a new recording can start while this one is still being sent.
+    const speechEndedAt = Date.now();
+    const spokenOn = voiceCapture.surface || 'hub_desktop';
     // Keep capturing=true so ScriptProcessor keeps delivering buffers during flush.
     setTimeout(() => {
       if (pcmCapture) {
         pcmCapture.capturing = false;
       }
       syncVoicePulse();
-      _finalizePcmCapture();
+      _finalizePcmCapture(speechEndedAt, spokenOn);
     }, VOICE_PCM_FLUSH_MS);
   }
 
-  async function startRecording() {
+  async function startRecording(surface = 'hub_desktop') {
     if (pcmCapture && pcmCapture.capturing) {
       return;
     }
+    voiceCapture.surface = surface;
+    continuer.drop('newer_message'); // she speaks again: an older "Heard you." must not sound into the mic
     const captureGen = ++voiceCapture.generation;
     voiceCapture.stopRequested = false;
     voiceCapture.starting = true;
@@ -13150,6 +13166,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function stopRecording() {
     voiceCapture.stopRequested = true;
+    // Letting go is a click to the browser. Safari takes sound permission from this one, not from the press.
+    if (audioContext && audioContext.state !== 'running') audioContext.resume().catch(() => {});
     if (!pcmCapture || !pcmCapture.capturing) {
       recordButton.classList.remove('pulse');
       if (voiceCapture.starting) {
@@ -13188,6 +13206,7 @@ document.addEventListener("DOMContentLoaded", () => {
         renderSec: (Number(meta.metadata && meta.metadata.synthesis_ms) || 0) / 1000,
       };
       speechGate.received(clip);
+      continuer.drop('reply_first');
       audioQueue.push(clip);
       processAudioQueue();
     }
@@ -13214,10 +13233,44 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
+      continuer.drop('playback_stuck');
       speechGate.ended(audioQueue);
       noteSpeechOver();
       processAudioQueue();
     }, waitMs);
+  }
+
+  continuer = window.OrionContinuer.createContinuer({
+    blockedBy: () => {
+      if (!textToSpeechToggle || !textToSpeechToggle.checked) return 'voice_off';
+      if (voiceCapture.starting || (pcmCapture && pcmCapture.capturing)) return 'mic_open';
+      return isPlayingAudio || audioQueue.length || speechGate.isPending() ? 'voice_busy' : null;
+    },
+    soundReady: () => window.OrionContinuer.contextReady(audioContext),
+    play: (clip) => {
+      isPlayingAudio = true;
+      syncVoicePulse();
+      playingCorr = clip.corr;
+      playAudio(clip, false); // no chime: it would cost a second of the two
+    },
+    cut: () => { try { if (currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ } },
+    report: (message) => {
+      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+  });
+
+  // The small mark on her message. The car has no message on this page, so it is only told to whoever listens.
+  function showHeard(frame) {
+    const turn = turnTracker.find({ clientTurnId: frame.client_turn_id });
+    if (turn && turn.controls && !turn.heard) {
+      turn.heard = document.createElement('span');
+      turn.heard.className = 'om-turn-heard';
+      turn.heard.setAttribute('role', 'status');
+      turn.heard.textContent = 'heard you';
+      turn.heard.title = 'Your words arrived. This is not Orion\'s answer.';
+      turn.controls.insertBefore(turn.heard, turn.controls.firstChild);
+    }
+    document.dispatchEvent(new CustomEvent('orion-hub-heard', { detail: { surface: frame.surface || 'unknown' } }));
   }
 
   // Hub says when a reply starts to be spoken, never when it has been heard.
@@ -13272,7 +13325,9 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
-        if (speechGate.isHushed(item.corr)) { // turned off while this clip was being decoded
+        // Turned off while this clip was being decoded, or a continuer that something newer has replaced.
+        if (speechGate.isHushed(item.corr) || (item.continuer && !continuer.wanted(item.continuer))) {
+          if (item.continuer) continuer.ended(item.continuer);
           isPlayingAudio = false;
           speechGate.ended(audioQueue);
           noteSpeechOver();
@@ -13295,6 +13350,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         src.start(leadSec ? audioContext.currentTime + leadSec : 0);
         console.info('[tts] playback started', { contextState: audioContext.state });
+        if (item.continuer) continuer.started(item.continuer);
         if (audioContext.state !== 'running') {
           // start(0) on a non-running context is silent and fires no onended.
           // Say so loudly -- this is the one failure mode that otherwise looks
@@ -13310,6 +13366,7 @@ document.addEventListener("DOMContentLoaded", () => {
         armAudioWatchdog(src, buf.duration + leadSec);
         src.onended = () => {
           console.info('[tts] playback ended');
+          if (item.continuer) continuer.ended(item.continuer);
           clearAudioWatchdog();
           isPlayingAudio = false;
           speechGate.ended(audioQueue);
@@ -13325,8 +13382,12 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (e) {
         clearAudioWatchdog();
         console.error('[tts] playback failed', e);
-        appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
-        updateStatus('TTS playback failed.');
+        if (item.continuer) {
+          continuer.ended(item.continuer, true); // Hub notes it. The reply is still coming, so no warning here.
+        } else {
+          appendMessage('System', `TTS playback failed: ${e.message || e}`, 'text-yellow-400');
+          updateStatus('TTS playback failed.');
+        }
         isPlayingAudio = false;
         speechGate.ended(audioQueue);
         processAudioQueue();

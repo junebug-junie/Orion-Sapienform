@@ -355,7 +355,8 @@ class RuntimeContextV1(BaseModel):
 class SurfaceContextV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    surface: Literal["hub_desktop", "hub_mobile", "voice", "social_room", "operator_review", "scheduled", "unknown"] = "unknown"
+    # hub_embodiment: the Embodiment panel in the Hub page (its own text box and hold-to-talk button).
+    surface: Literal["hub_desktop", "hub_embodiment", "hub_mobile", "voice", "social_room", "operator_review", "scheduled", "unknown"] = "unknown"
     input_modality: Literal["typed", "spoken", "external_room", "scheduled", "unknown"] = "unknown"
     output_constraints: list[Literal["prefer_short", "hands_free", "high_interruptibility"]] = Field(default_factory=list)
 

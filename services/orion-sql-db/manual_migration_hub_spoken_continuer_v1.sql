@@ -1,0 +1,35 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-hub
+-- One row per spoken message to Orion: the short "heard you" clip that plays before any reply exists.
+-- Design: docs/superpowers/specs/2026-12-25-car-low-latency-chat-design.md ("Continuer").
+--
+-- Why a table of its own: a continuer is not a reply and not Orion's words. It must not be in chat_history_log, in
+-- memory, or in a prompt. No words of hers are here either, only times, the surface and which fixed line played.
+--
+-- Single writer: services/orion-hub/scripts/continuer.py. Without this table the clip still plays and each write is
+-- one warning line in the Hub log. orion-hub is named so the table exists before the first spoken message.
+-- Reader: scripts/analysis/report_time_to_first_sound.py.
+--
+-- Time to first sound = played_at - speech_ended_at.
+-- played_at is null when the surface never reported. That means unknown, not silent.
+
+create table if not exists hub_spoken_continuer (
+    continuer_id text primary key,
+    kind text not null default 'continuer' check (kind = 'continuer'),
+    -- The chat turn that her words started. Joins chat_history_log.correlation_id.
+    correlation_id text not null,
+    session_id text,
+    surface text not null check (surface in ('hub_desktop', 'hub_embodiment', 'car', 'unknown')),
+    speech_ended_at timestamptz not null,
+    heard_at timestamptz not null,
+    sent_at timestamptz,
+    played_at timestamptz,
+    status text not null check (status in ('sent', 'played', 'skipped', 'failed')),
+    -- Why it was not sent or did not play, for example voice_off, voice_busy, newer_message, reply_first, autoplay_blocked.
+    reason text,
+    line_key text,
+    audio_ms integer,
+    created_at timestamptz not null default now()
+);
+
+create index if not exists idx_hub_spoken_continuer_heard_at on hub_spoken_continuer (heard_at desc);
+create index if not exists idx_hub_spoken_continuer_correlation_id on hub_spoken_continuer (correlation_id);

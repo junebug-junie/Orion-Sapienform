@@ -57,11 +57,6 @@ logger = logging.getLogger("orion-body-roam.planner")
 
 SOURCE_CONTROLLER = "orion-body-roam"
 ACTIVE_PHASES = frozenset({"cruising", "avoiding", "escaping", "holding"})
-# The Pi calls a cruising car stuck after this long with a still view (STUCK_AFTER_S in its app/roam.py).
-STUCK_AFTER_S = 1.5
-# A camera shift under this is a view that does not move (STALL_SHIFT_PX there). The Pi may first try faster speeds for
-# some seconds, so an escape can come 5 s after the car stopped moving.
-STILL_VIEW_PX = 0.5
 TARGET_QUESTION_ID = "intent_target"
 TARGET_NONE = "none_of_these"
 TARGET_INSTRUCTIONS = (
@@ -106,10 +101,8 @@ class RoamView:
     status: PhysicalBodyRoamStatusV1
     received_mono: float
     correlation_id: Optional[str] = None
-    # [when it was made (monotonic), the choice, did the car get stuck under it], oldest first.
+    # [decision id, the choice, did the car get stuck under it], oldest first.
     choices: deque = field(default_factory=lambda: deque(maxlen=kev_mod.RECENT_CHOICES_KEPT))
-    # When the trouble the car is in now began, by its status. None: it drives freely, or holds because it was told to.
-    trouble_since: Optional[float] = None
     # The detector word Kev says the intent names, per intent wording. None value: Kev said none, or did not answer.
     target_terms: dict[str, Optional[str]] = field(default_factory=dict)
 
@@ -125,35 +118,17 @@ class RoamView:
         return bool(self.status.roam_id) and self.status.phase in ACTIVE_PHASES
 
     def take_status(self, status: PhysicalBodyRoamStatusV1, mono: float) -> None:
-        """The roam's newest status. When the car had to escape since the last one, the choice that led it there
-        is marked, so Kev is told which way did not work. That is the one in force when the trouble began, not
-        the newest: an escape starts up to 4 s after that, and a new choice can fall in between."""
-        if status.escapes > self.status.escapes:
-            began = self.trouble_since if self.trouble_since is not None else mono - STUCK_AFTER_S
-            if self.status.phase == "cruising":   # the view was still this long before; a status can tell it later
-                began = min(began, mono - STUCK_AFTER_S)
-            led_there = [c for c in self.choices if c[0] <= began]
-            if led_there:
-                led_there[-1][2] = True
-        if not self._in_trouble(status):
-            self.trouble_since = None
-        elif self.trouble_since is None:
-            self.trouble_since = mono
+        """The roam's newest status. When the car had to escape since the last one, the choice that led it there is
+        marked, so Kev is told which way did not work. The Pi names that decision: only it knows which one was in
+        force when the trouble began. An older Pi names none, and then nothing is marked."""
+        if status.escapes > self.status.escapes and status.stuck_decision_id:
+            for c in self.choices:
+                if c[0] == status.stuck_decision_id:
+                    c[2] = True
         self.status, self.received_mono = status, mono
 
-    def _in_trouble(self, status: PhysicalBodyRoamStatusV1) -> bool:
-        if status.phase == "avoiding":
-            return True
-        if status.phase == "holding":
-            return not (status.steer is not None and status.steer.pace == "hold")
-        if status.phase != "cruising" or not (status.left or status.right):
-            return False
-        if status.shift_px is None:      # not measured: a car that stood still a second ago still counts as still
-            return self.status.phase == "cruising" and self.trouble_since is not None
-        return status.shift_px < STILL_VIEW_PX   # told to drive, and the view does not move
-
-    def chose(self, choice: str, mono: float) -> None:
-        self.choices.append([mono, choice, False])
+    def chose(self, decision_id: str, choice: str) -> None:
+        self.choices.append([decision_id, choice, False])
 
     @property
     def recent_choices(self) -> list[str]:
@@ -400,5 +375,5 @@ class Planner:
             chooser="planner", source_controller=SOURCE_CONTROLLER, roam_id=roam.roam_id, bias=steer.bias,
             pace=steer.pace, steer_ttl_s=self.cfg.steer_ttl_s, decision_id=decision.decision_id,
             requested_at=self._now())
-        roam.chose(choice.choice, self._mono())
+        roam.chose(decision.decision_id, choice.choice)
         return StepResult(decision, request)

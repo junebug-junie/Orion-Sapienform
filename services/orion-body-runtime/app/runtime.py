@@ -273,6 +273,8 @@ class Runtime:
         elif isinstance(p, Senses):
             self.senses, self._senses_mono = p, now_m
             self.roam.on_senses(p)
+        elif p is None and line.startswith("s dist="):
+            self.roam.on_damaged_senses()
         elif isinstance(p, BootBanner):
             log(f"uno boot {p.version} proto={p.proto} session={p.session} reset={p.reset}")
             self.tracker.on_boot(p, now_w)

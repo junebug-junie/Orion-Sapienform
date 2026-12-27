@@ -363,105 +363,31 @@ def test_end_time_up(rig):
 
 
 def test_end_stuck_after_three_escapes(rig):
-    """Acceptance check 4: the car against a wall. escaping shows within 2 s; three escapes are tried, and when
-    a fourth would start the roam ends stuck. The window ceiling is the slow speed here, so there is no faster speed to try first."""
+    """Acceptance check 4: the car against a wall. escaping shows within 2 s; after three escapes the roam
+    ends stuck. The window ceiling is the slow speed here, so there is no faster speed to try first."""
     lease_id = rig.open_window(speed_ceiling=110)
     rig.fake.nav_shift = 0.0
     rig.start_roam(lease_id)
     rig.run(2.2)
     assert rig.rt.roam.run.phase == "escaping" and speeds(rig)[-1] == (-110, -110), "back up first"
     assert any(s["phase"] == "escaping" for s in rig.statuses())
-    rig.run(16.0)
+    rig.run(12.0)
     segs = assert_ended(rig, "stuck")
     words = [e[1] for seg in segs for e in seg["events"]]
-    assert words.count("stuck") == 4 and words.count("escape") == 3
-    assert sum(s["stuck_count"] for s in segs) == 4 and sum(s["escapes"] for s in segs) == 3
+    assert words.count("stuck") == 3 and words.count("escape") == 3
+    assert sum(s["stuck_count"] for s in segs) == 3 and sum(s["escapes"] for s in segs) == 3
     assert (1, -1) in {(l // 110, r // 110) for l, r in speeds(rig)} or (-1, 1) in {
         (l // 110, r // 110) for l, r in speeds(rig)}, "each escape spins after backing up"
 
 
-def test_a_thing_at_the_nose_is_backed_out_of_and_the_roam_goes_on(rig):
-    """The first roams of 2026-12-27: the bumper against a thing, the view nearly black, floor_seen false. The
-    car held for 5 s and the roam ended camera_blind. Now it backs out."""
-    rig.start_roam()
-    rig.run(1.0)
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
-    rig.run(1.1)
-    assert rig.rt.roam.run.phase == "escaping" and speeds(rig)[-1] == (-110, -110)
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = True, 3.0
-    rig.run(2.5)
-    run = rig.rt.roam.run
-    assert run is not None and run.phase == "cruising"
-    assert [e[1] for e in run.seg.events if e[1] in ("nose", "escape", "stuck")] == ["nose", "escape"]
-    assert run.escapes == 1 and run.stuck_count == 0
-
-
-def test_a_light_that_goes_off_costs_one_escape_and_ends_camera_blind(rig):
-    """A dark room looks like a thing at the nose. The car tries one escape, sees no floor in it, and holds: it does
-    not drive on blind, and the roam is not stored as stuck."""
-    rig.start_roam()
-    rig.run(1.0)
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
-    rig.run(20.0)
-    segs = assert_ended(rig, "camera_blind")
-    words = [e[1] for seg in segs for e in seg["events"]]
-    assert words.count("escape") == 1 and words.count("nose") == 1 and words.count("stuck") == 0
-    dark = [row for seg in segs for row in seg["trace"] if row[3] == -1]
-    driven = [row for row in dark if row[1] or row[2]]
-    assert 0 < len(driven) <= 8, "one escape is 1.7 s, about 7 samples of motors on with no floor in view"
-
-
-def test_a_flicker_of_floor_in_the_dark_does_not_buy_more_blind_escapes(rig):
-    rig.start_roam()
-    rig.run(1.0)
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
-    for _ in range(6):
-        rig.run(2.4)
-        rig.fake.nav_floor_seen = True
-        rig.run(0.25)
-        rig.fake.nav_floor_seen = False
-    # The roam ends: each flicker is one more nudge forward into whatever hides the floor.
-    words = [e[1] for seg in assert_ended(rig, "camera_blind") for e in seg["events"]]
-    assert words.count("escape") == 1
-
-
-def test_floor_that_comes_back_after_a_blind_escape_keeps_the_roam_going(rig):
-    rig.start_roam()
-    rig.run(1.0)
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
-    rig.run(1.1)
-    assert rig.rt.roam.run.phase == "escaping"
-    rig.fake.nav_floor_seen, rig.fake.nav_shift = True, 3.0
-    rig.run(10.0)
-    assert rig.rt.roam.run is not None and rig.rt.roam.run.phase == "cruising"
-
-
-def test_a_nose_that_clears_between_escapes_still_ends_stuck_after_three(rig):
-    rig.start_roam()
-    rig.run(1.0)
-    for _ in range(4):
-        rig.fake.nav_floor_seen, rig.fake.nav_shift = False, None
-        rig.run(1.1)                                    # the nose again: an escape starts
-        rig.fake.nav_floor_seen, rig.fake.nav_shift = True, 3.0
-        rig.run(4.0)                                    # floor in view: the next one may be tried
-    segs = assert_ended(rig, "stuck")
-    assert [e[1] for seg in segs for e in seg["events"]].count("escape") == 3
-
-
-def test_a_frame_that_goes_stale_in_an_escape_stops_the_motors(rig):
-    rig.start_roam()
-    rig.run(1.0)
-    rig.fake.nav_floor_seen = False
-    rig.run(1.1)
-    assert rig.rt.roam.run.phase == "escaping"
-    rig.fake.nav_down = True
-    rig.run(1.0)
-    assert rig.rt.roam.run.phase == "holding" and rig.tr.raw_written[-1] == "stop"
-    rig.run(6.0)
-    assert_ended(rig, "camera_blind")
-
-
 # ------------------------------------------------------------------ the car's own sensors
+
+def about_senses(seg: dict) -> dict:
+    found = [e[2] for e in seg["events"] if e[1] == "senses"]
+    assert len(found) == 1
+    return found[0]
+
+
 def test_every_sensor_reading_of_a_roam_is_stored_with_its_segment(rig):
     """Through the real firmware core: the "s" line it prints is what the segment holds."""
     rig.boot()
@@ -477,9 +403,10 @@ def test_every_sensor_reading_of_a_roam_is_stored_with_its_segment(rig):
     rig.operator("stop")
     seg = assert_ended(rig, "stopped_by_juniper")[0]
     rows = seg["sense_trace"]
+    assert about_senses(seg) == {"firmware": "v2.2", "kept": len(rows), "cut": 0, "damaged": 0}
     assert 55 <= len(rows) <= 62, "every reading, one per firmware step"
-    assert rows[0][1:] == [42, 610, 598, None, 12, -30, 1004, 35, 700]
-    assert rows[-1][1:] == [-1, 610, 598, 604, None, None, None, None, 698]
+    assert rows[0][1:] == [42, 610, 598, None, 12, -30, 1004, 1, -2, 35, 700]
+    assert rows[-1][1:] == [-1, 610, 598, 604, None, None, None, None, None, None, 698]
     assert [r[0] for r in rows] == sorted(r[0] for r in rows) and 0 <= rows[0][0] <= 100
 
 
@@ -487,8 +414,9 @@ def test_a_car_without_the_sensor_firmware_stores_an_empty_sense_trace(rig):
     rig.start_roam()
     rig.run(1.0)
     rig.operator("stop")
-    assert "sense_trace" not in assert_ended(rig, "stopped_by_juniper")[0], (
-        "left out, so a sql-writer that does not know the field yet still stores the row")
+    seg = assert_ended(rig, "stopped_by_juniper")[0]
+    assert "sense_trace" not in seg, "left out, so a sql-writer that does not know the field yet still stores the row"
+    assert about_senses(seg)["kept"] == 0 and about_senses(seg)["firmware"], "an empty one says which firmware ran"
 
 
 def test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stored(rig, monkeypatch):
@@ -498,7 +426,67 @@ def test_sensor_readings_past_the_cap_are_left_out_and_the_segment_is_still_stor
     rig.start_roam()
     rig.run(1.0)
     rig.operator("stop")
-    assert len(assert_ended(rig, "stopped_by_juniper")[0]["sense_trace"]) == 5
+    seg = assert_ended(rig, "stopped_by_juniper")[0]
+    assert len(seg["sense_trace"]) == 5
+    assert about_senses(seg)["kept"] == 5 and about_senses(seg)["cut"] >= 10, "a cut segment says so"
+
+
+def test_every_segment_says_which_firmware_sent_its_readings_and_how_many_were_damaged(rig):
+    rig.boot()
+    rig.tr._send_raw("#sense 206 1023 1023 1023 1 -2000 -2000 -2000 -500 -500 -500 1023")   # the widest numbers
+    rig.start_roam()
+    rig.run(1.0)
+    rig.rt._on_line("s dist=42 line=1,2,3 acc=nf gyr=nf volt=7")     # cut on the wire
+    rig.run(31.0)
+    rig.operator("stop")
+    first, second = assert_ended(rig, "stopped_by_juniper")
+    assert (about_senses(first)["damaged"], about_senses(second)["damaged"]) == (1, 0)
+    assert about_senses(first)["firmware"] == about_senses(second)["firmware"] == "v2.2"
+    assert about_senses(second)["kept"] == len(second["sense_trace"]) > 0
+    assert first["sense_trace"][0][1:] == [206, 1023, 1023, 1023, -2000, -2000, -2000, -500, -500, -500, 1023]
+
+
+# ------------------------------------------------------------------ which decision led into trouble
+def steered(rig, roam_id, decision_id):
+    st = rig.roam_req("steer", chooser="planner", roam_id=roam_id, bias=0.0, pace="cruise", steer_ttl_s=6.0,
+                      decision_id=decision_id)
+    assert st["accepted"], st
+
+
+def test_an_escape_names_the_decision_in_force_when_the_view_went_still(rig):
+    lease_id = rig.open_window(speed_ceiling=110)     # no faster speed to try first
+    roam_id = rig.start_roam(lease_id)
+    rig.run(0.6)
+    steered(rig, roam_id, "d-into-the-box")
+    rig.run(1.0)
+    assert all("stuck_decision_id" not in s for s in rig.statuses()), "left out until there is one"
+    rig.fake.nav_shift = 0.0
+    rig.run(0.8)
+    steered(rig, roam_id, "d-too-late")               # chosen while the car already stood still
+    rig.run(1.7)
+    st = rig.statuses()[-1]
+    assert st["escapes"] == 1 and st["stuck_decision_id"] == "d-into-the-box"
+
+
+def test_an_escape_from_turning_in_place_names_the_decision_that_led_there(rig):
+    roam_id = rig.start_roam()
+    rig.run(0.6)
+    steered(rig, roam_id, "d-into-the-corner")
+    rig.run(0.6)
+    rig.fake.nav_free = [0.1] * 9                     # boxed in: the turn opens nothing
+    rig.run(1.0)
+    assert rig.rt.roam.run.phase == "avoiding"
+    steered(rig, roam_id, "d-too-late")
+    rig.run(4.0)
+    assert rig.statuses()[-1]["stuck_decision_id"] == "d-into-the-corner"
+
+
+def test_an_escape_with_no_steer_before_it_names_none(rig):
+    lease_id = rig.open_window(speed_ceiling=110)
+    rig.fake.nav_shift = 0.0
+    rig.start_roam(lease_id)
+    rig.run(2.2)
+    assert rig.rt.roam.run.escapes == 1 and "stuck_decision_id" not in rig.statuses()[-1]
 
 
 def test_end_camera_blind_holds_first(rig):

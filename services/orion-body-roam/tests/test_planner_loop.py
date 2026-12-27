@@ -21,7 +21,6 @@ from orion.schemas.physical_body_roam import (
     PhysicalBodyRoamRequestV1,
     PhysicalBodyRoamSegmentV1,
     PhysicalBodyRoamStatusV1,
-    PhysicalBodyRoamSteerV1,
 )
 
 T0 = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
@@ -218,93 +217,36 @@ def test_the_second_look_at_the_same_view_is_a_known_place_and_kev_sees_the_last
     assert rig.places.places()[0].visits == 2
 
 
-def test_a_choice_the_car_had_to_escape_from_is_marked_for_kev():
-    """On 2026-12-27 Kev chose "right" four times into the same box: nothing told it the car got stuck."""
+def test_the_choice_the_pi_names_is_marked_for_kev():
+    """On 2026-12-27 Kev chose "right" four times into the same box: nothing told it the car got stuck. "left" was
+    chosen while the car was already in trouble: it is not the one that led there."""
     async def go():
         rig = await started(Rig())
-        rig.world.kev_choice = "right"
-        await rig.svc.on_envelope(env(status(escapes=1)))     # before any choice: nothing to mark
-        await rig.svc.tick()
-        await rig.svc.on_envelope(env(status(escapes=1)))     # no new escape
-        await rig.svc.tick()
-        rig.clock.t += 2.0                                    # it drove on that choice, then stood still
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=2)))
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=3)))   # marked once, not twice
+        for choice in ("right", "left"):
+            rig.world.kev_choice = choice
+            await rig.svc.tick()
+        right, left = (c[0] for c in rig.svc.roam.choices)
+        assert right != left
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_id=right)))
+        await rig.svc.on_envelope(env(status(escapes=1, stuck_decision_id=right)))
         await rig.svc.tick()
         return rig
 
     bodies = [b for b in run(go()).world.kev_bodies if kev_mod.QUESTION_ID in b["questions"]]
-    assert [b["state"]["recent_choices"] for b in bodies] == [[], ["right"], ["right", "right (got stuck)"]]
+    assert [b["state"]["recent_choices"] for b in bodies] == [[], ["right"], ["right (got stuck)", "left"]]
     assert "got stuck" in bodies[0]["questions"][kev_mod.QUESTION_ID]["instructions"]
 
 
-def test_the_choice_that_led_into_the_trouble_is_marked_not_the_newest_one():
-    """"right" drives into a box; the car turns in place for some seconds, and Kev has already said "left" when the
-    escape starts. "left" is the way out: it must not be the one called stuck."""
+@pytest.mark.parametrize("named", [None, "brd-of-long-ago"])
+def test_an_escape_with_no_known_decision_marks_nothing(named):
     async def go():
         rig = await started(Rig())
         rig.world.kev_choice = "right"
         await rig.svc.tick()
-        rig.clock.t += 1.0
-        await rig.svc.on_envelope(env(status(phase="avoiding")))
-        rig.world.kev_choice = "left"
-        await rig.svc.tick()
-        rig.clock.t += 2.0
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
-        first = list(rig.svc.roam.recent_choices)
-        # Cruising again under "left", then a still view: the Pi says stuck 1.5 s after it began.
-        await rig.svc.on_envelope(env(status(phase="cruising", escapes=1)))
-        rig.clock.t += 5.0
-        rig.world.kev_choice = "ahead"
-        await rig.svc.on_envelope(env(status(phase="cruising", escapes=1)))
-        await rig.svc.tick()
-        rig.clock.t += 0.5
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=2)))
-        return first, list(rig.svc.roam.recent_choices)
-
-    first, second = run(go())
-    assert first == ["right (got stuck)", "left"]
-    assert second == ["right (got stuck)", "left (got stuck)", "ahead"]
-
-
-def test_a_slow_stall_marks_the_choice_it_began_under():
-    """The Pi tries two faster speeds before it says stuck: 5 s in which Kev chooses again."""
-    async def go():
-        rig = await started(Rig())
-        rig.world.kev_choice = "right"
-        await rig.svc.tick()
-        rig.clock.t += 1.0
-        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=3.0)))     # it drives
-        rig.clock.t += 1.0
-        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=0.1)))     # it pushes and stands still
-        rig.world.kev_choice = "left"
-        await rig.svc.tick()
-        for shift in (0.2, None, 0.0):
-            rig.clock.t += 1.0
-            await rig.svc.on_envelope(env(status(left=165, right=165, shift_px=shift)))
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
+        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, stuck_decision_id=named)))
         return list(rig.svc.roam.recent_choices)
 
-    assert run(go()) == ["right (got stuck)", "left"]
-
-
-def test_a_hold_kev_asked_for_is_not_trouble():
-    async def go():
-        rig = await started(Rig())
-        held = PhysicalBodyRoamSteerV1(bias=0.0, pace="hold", received_at=T0, expires_at=T0 + timedelta(seconds=6))
-        rig.world.kev_choice = "hold"
-        await rig.svc.tick()
-        rig.clock.t += 1.0
-        await rig.svc.on_envelope(env(status(phase="holding", steer=held)))
-        rig.world.kev_choice = "left"
-        await rig.svc.tick()
-        rig.clock.t += 1.0
-        await rig.svc.on_envelope(env(status(phase="avoiding")))
-        rig.clock.t += 4.0
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1)))
-        return list(rig.svc.roam.recent_choices)
-
-    assert run(go()) == ["hold", "left (got stuck)"]
+    assert run(go()) == ["right"]
 
 
 def test_kev_names_the_detector_word_the_intent_means():
@@ -720,24 +662,3 @@ def test_a_place_that_was_not_stored_leaves_no_save_time_in_the_row():
     assert "save_place" not in d.timings_ms and d.place_is_new is True
     assert (rig.svc.planner.place_saves_ok, rig.svc.planner.place_saves_failed) == (0, 1)  # /health shows it
     assert len(rig.steers()) == 1  # it still steers
-
-
-@pytest.mark.parametrize("told_after", [0.02, 0.62])
-def test_a_stall_the_status_tells_late_blames_the_choice_that_led_there(told_after):
-    """The car stops on "right", Kev chooses "left" 0.4 s later, and only then does a status show the still view."""
-    async def go():
-        rig = await started(Rig())
-        rig.world.kev_choice = "right"
-        await rig.svc.tick()
-        rig.clock.t += 2.0
-        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=3.0)))
-        rig.clock.t += 0.5
-        rig.world.kev_choice = "left"
-        await rig.svc.tick()
-        rig.clock.t += told_after
-        await rig.svc.on_envelope(env(status(left=150, right=60, shift_px=0.1)))
-        rig.clock.t += 1.12 - told_after
-        await rig.svc.on_envelope(env(status(phase="escaping", escapes=1, left=-120, right=-120)))
-        return list(rig.svc.roam.recent_choices)
-
-    assert run(go()) == ["right (got stuck)", "left"]

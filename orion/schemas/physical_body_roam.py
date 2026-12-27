@@ -46,7 +46,9 @@ ROAM_FREE_SECTORS = 9
 ROAM_TRACE_MAX_SAMPLES = 240
 # The Uno prints its sensors about 15 times a second, so a 30 s segment has about 450 readings.
 ROAM_SENSE_TRACE_MAX_ROWS = 900
-ROAM_SENSE_TRACE_WIDTH = 10
+# What each place in a sense_trace row holds. The one definition: the Pi builds its rows from it.
+ROAM_SENSE_COLUMNS = ("t_ms", "dist_cm", "line_left", "line_middle", "line_right", "acc_x_mg", "acc_y_mg", "acc_z_mg",
+                      "turn_x_dps", "turn_y_dps", "turn_z_dps", "volt_raw")
 ROAM_STEER_MAX_TTL_S = 20.0
 
 OperatorOp = Literal[
@@ -292,6 +294,9 @@ class PhysicalBodyRoamStatusV1(BaseModel):
     shift_px: Optional[float] = Field(default=None, ge=0)
     stuck_count: int = Field(default=0, ge=0)
     escapes: int = Field(default=0, ge=0)
+    # The decision that was in force when the trouble behind the newest escape began. Left out of the message while
+    # there is none, so a reader built before the field still takes the status.
+    stuck_decision_id: Optional[str] = None
     segments_stored: int = Field(default=0, ge=0)
     steer: Optional[PhysicalBodyRoamSteerV1] = None
     # Set only on the status that answers a request.
@@ -347,7 +352,8 @@ class PhysicalBodyRoamSegmentV1(BaseModel):
     speed_ceiling: int = Field(ge=1, le=ROAM_SPEED_HARD_MAX)
     trace: list[list[int]] = Field(max_length=ROAM_TRACE_MAX_SAMPLES)
     # What the car's own sensors read (firmware v2.2 and newer), every reading, about 15 a second:
-    # [t_ms, dist_cm, line_left, line_middle, line_right, acc_x_mg, acc_y_mg, acc_z_mg, turn_z_dps, volt_raw].
+    # one value per ROAM_SENSE_COLUMNS, in that order. The segment's "senses" event says which firmware sent them, how
+    # many were kept, cut at the row cap, and dropped as damaged.
     # null: not read. dist_cm -1: nothing within 2 m. The line values are raw 0..1023. volt_raw is the battery
     # divider's raw reading, not volts. Empty: the firmware is older than v2.2, or nothing arrived.
     sense_trace: list[list[Optional[int]]] = Field(default_factory=list, max_length=ROAM_SENSE_TRACE_MAX_ROWS)
@@ -376,8 +382,8 @@ class PhysicalBodyRoamSegmentV1(BaseModel):
     @field_validator("sense_trace")
     @classmethod
     def _sense_rows(cls, v: list[list[Optional[int]]]) -> list[list[Optional[int]]]:
-        if any(len(row) != ROAM_SENSE_TRACE_WIDTH or row[0] is None for row in v):
-            raise ValueError("sense_trace rows are [t_ms, dist_cm, 3 line, 3 acc, turn_z, volt]")
+        if any(len(row) != len(ROAM_SENSE_COLUMNS) or row[0] is None for row in v):
+            raise ValueError(f"sense_trace rows are {list(ROAM_SENSE_COLUMNS)}")
         return v
 
     @field_validator("events")

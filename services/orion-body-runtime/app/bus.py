@@ -48,6 +48,8 @@ def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id:
         # The same rule for a roam segment: with no readings (firmware before v2.2) the field is left out, so a
         # reader built before it existed still takes the row.
         del payload["sense_trace"]
+    if payload.get("stuck_decision_id", "") is None:
+        del payload["stuck_decision_id"]   # and for a roam status before the first escape
     env = BaseEnvelope(
         id=uuid.uuid5(_NS, event_id),
         correlation_id=corr,

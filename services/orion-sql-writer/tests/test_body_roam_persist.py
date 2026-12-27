@@ -271,7 +271,8 @@ def test_the_sensor_column_has_an_auto_applied_migration_and_orion_can_read_it()
 
 
 def test_sensor_readings_reach_the_row_as_the_car_sent_them():
-    rows = [[0, 42, 610, 598, None, 12, -30, 1004, 35, 700], [66, -1, 610, 598, 604, None, None, None, None, 698]]
+    rows = [[0, 42, 610, 598, None, 12, -30, 1004, 1, -2, 35, 700],
+            [66, -1, 610, 598, 604, None, None, None, None, None, None, 698]]
     row = brp.segment_row(segment(sense_trace=rows), node="hermes", received_at=T0, now=T0)
     assert row["sense_trace"] == rows
     old = brp.segment_row(segment(), node="hermes", received_at=T0, now=T0)

@@ -140,7 +140,8 @@ def test_segment_rows_have_a_fixed_shape_and_a_cap() -> None:
 
 
 def test_sensor_rows_have_a_fixed_shape_and_a_cap() -> None:
-    row = [0, 42, 610, 598, None, 12, -30, 1004, 35, 700]
+    row = [0, 42, 610, 598, None, 12, -30, 1004, 1, -2, 35, 700]
+    assert len(row) == len(m.ROAM_SENSE_COLUMNS)
     assert m.PhysicalBodyRoamSegmentV1(**_segment()).sense_trace == [], "older firmware sends none"
     m.PhysicalBodyRoamSegmentV1(**_segment(sense_trace=[row] * m.ROAM_SENSE_TRACE_MAX_ROWS))
     for bad in ([row] * (m.ROAM_SENSE_TRACE_MAX_ROWS + 1), [row[:-1]], [[None, *row[1:]]]):

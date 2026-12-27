@@ -59,6 +59,31 @@ def test_a_sensor_line_damaged_on_the_wire_is_not_a_reading():
         assert parse_line(_s(bad)) is None, bad
 
 
+def test_the_widest_sensor_line_reaches_the_reader_whole():
+    """The firmware's buffer is 160 bytes (OUT_MAX) and the Pi's reader gives a line up only past 4096. The port hands
+    lines over in pieces."""
+    import os
+
+    from app.transport import SerialTransport
+
+    line = _s("s dist=206 line=1023,1023,1023 acc=-2000,-2000,-2000 gyr=-500,-500,-500 volt=1023 up=4294967295")
+    assert len(line) == 100
+    r, w = os.pipe()
+    port = SerialTransport("unused", 115200)
+    port.fd = r
+    try:
+        got = []
+        for piece in (line[:7], line[7:64], line[64:] + "\n"):
+            os.write(w, piece.encode())
+            got += port.read_lines(0.5)
+    finally:
+        os.close(w)
+        port.close()
+    assert got == [line]
+    assert parse_line(got[0]) == Senses(dist_cm=206, line=(1023,) * 3, acc_mg=(-2000,) * 3, gyr_dps=(-500,) * 3,
+                                        volt_raw=1023, up_ms=4294967295)
+
+
 def test_format_motor_v2_ok_and_rejects():
     assert format_motor_v2("1a2b3c4d", 1, "abc", 10, -10, 200) == b"m 1a2b3c4d 1 abc 10 -10 200\n"
     assert format_stop() == b"stop\n"

@@ -45,7 +45,7 @@ from app.session import (
 from orion.embodiment.body_motion_table import ROAM_DEFAULT_CEILING, ROAM_PACE_ORDER, ROAM_PACE_SPEEDS
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1
 from orion.schemas.physical_body_roam import (
-    ROAM_FREE_SECTORS, ROAM_MAX_SECONDS, ROAM_SENSE_TRACE_MAX_ROWS, ROAM_TRACE_MAX_SAMPLES, ROAM_WINDOW_MAX_MIN, OperatorOp,
+    ROAM_FREE_SECTORS, ROAM_MAX_SECONDS, ROAM_SENSE_COLUMNS, ROAM_SENSE_TRACE_MAX_ROWS, ROAM_TRACE_MAX_SAMPLES, ROAM_WINDOW_MAX_MIN, OperatorOp,
     PhysicalBodyOperatorReplyV1, PhysicalBodyOperatorRequestV1, PhysicalBodyRoamRequestV1,
     PhysicalBodyRoamSegmentV1, PhysicalBodyRoamStatusV1, PhysicalBodyRoamSteerV1,
 )
@@ -84,17 +84,10 @@ TURN_CUT = 0.8              # at full turn the inner wheel runs this much slower
 BIAS_PICKS_SIDE = 0.3       # a lean at least this strong picks the side of a turn in place
 STALL_SHIFT_PX = 0.5        # camera shift below this (pixels at 160x120) reads as "the view did not move"
 STUCK_AFTER_S = 1.5         # motors on and the view still this long: escape
-# The escape numbers are guesses from the first roams of 2026-12-27, not measured on the car.
-ESCAPE_BACK_S = 1.0         # back up this long ...
-ESCAPE_BACK_MORE_S = 0.4    # ... plus this for every earlier escape inside ESCAPE_WINDOW_S
-ESCAPE_SPIN_S = 0.7         # then spin this long ...
-ESCAPE_SPIN_MORE_S = 0.3    # ... plus this for every earlier escape
-ESCAPE_OTHER_SIDE_S = 20.0  # an escape this soon after the last one spins the other way
-ESCAPES_MAX = 3             # after this many escapes ...
-ESCAPE_WINDOW_S = 60.0      # ... inside this long, the next one is not tried: the roam ends "stuck"
-NOSE_AFTER_S = 0.5          # fresh frames that show no floor this long ...
-NOSE_DROVE_S = 3.0          # ... and the motors were on this recently: something is at the nose, so escape
-FLOOR_BACK_S = 1.0          # floor in every frame this long before another such escape may be tried: a flicker is not floor
+ESCAPE_BACK_S = 0.6         # back up this long ...
+ESCAPE_SPIN_S = 0.6         # ... then spin toward the freer side this long
+ESCAPES_MAX = 3             # this many escapes ...
+ESCAPE_WINDOW_S = 60.0      # ... inside this long ends the roam "stuck"
 LEARN_AFTER_S = 1.0         # a speed that shows no shift this long is too slow to move the car
 LEARN_STEP = 15             # ... so its pace floor rises by this much, up to the window's ceiling
 LEARN_MAX_STEPS = 2         # inside one roam a floor rises at most this many steps above its stored value
@@ -196,12 +189,6 @@ class Reflex:
     escape_times: tuple[float, ...] = ()   # when each recent escape started
     avoid_since: Optional[float] = None    # turning in place since then with no rise in the free floor ahead
     avoid_best: float = 0.0                # the most free floor ahead seen in that turn
-    last_dir: int = 0                      # the side the last escape spun toward
-    last_freer: int = 1                    # the freer side in the last frame that showed floor
-    drove_at: Optional[float] = None       # when the motors were last on
-    nose_since: Optional[float] = None     # fresh frames with no floor in them since then
-    nose_tried: bool = False               # an escape was tried from a view with no floor; see FLOOR_BACK_S
-    floor_since: Optional[float] = None    # every frame since then showed floor
 
 
 @dataclass(frozen=True)
@@ -215,7 +202,6 @@ class Seen:
     pace: str = "cruise"                       # the steer's pace word, "cruise" with no steer
     last_left: int = 0                         # what the motors were told on the last tick
     last_right: int = 0
-    floor_hidden: bool = False                 # free is None, but the frame is fresh: it shows no floor
 
 
 @dataclass(frozen=True)
@@ -240,45 +226,14 @@ def _side(d: int) -> str:
     return "left" if d < 0 else "right"
 
 
-def _escape_s(tries: int) -> tuple[float, float]:
-    """(back, spin) seconds of the tries-th escape inside the window. Each one goes further than the last."""
-    more = max(0, tries - 1)
-    return ESCAPE_BACK_S + ESCAPE_BACK_MORE_S * more, ESCAPE_SPIN_S + ESCAPE_SPIN_MORE_S * more
-
-
-def _start_escape(state: Reflex, now: float, freer: int, paces: Paces, ev: list[tuple[str, Any]]) -> tuple[Reflex, Drive]:
-    """Begin an escape, or end the roam "stuck" when ESCAPES_MAX were already tried inside the window."""
-    recent = tuple(x for x in state.escape_times if now - x <= ESCAPE_WINDOW_S)
-    if len(recent) >= ESCAPES_MAX:
-        return replace(state, escape_times=recent), Drive(0, 0, "escaping", tuple(ev), end="stuck")
-    d = freer
-    if state.last_dir and recent and now - recent[-1] < ESCAPE_OTHER_SIDE_S:
-        d = -state.last_dir      # that side did not free the car a moment ago
-    recent += (now,)
-    ev.append(("escape", _side(d)))
-    v = _escape_speed(len(recent), paces)
-    return (replace(state, phase="escaping", hold_why=None, escape_started=now, escape_dir=d, last_dir=d,
-                    escape_times=recent, still_since=None, avoid_dir=0, avoid_since=None, nose_since=None),
-            Drive(-v, -v, "escaping", tuple(ev)))
-
-
-def _escape_speed(tries: int, paces: Paces) -> int:
-    return paces.speed("slow" if tries <= 1 else "cruise")
-
-
 def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     """Decide the phase and the two motor speeds for one tick. Pure.
 
     Rules, in the order they are applied:
-    1. No fresh frame -> hold (motors off), always. The driver ends the roam after 5 s of this.
+    1. No fresh frame -> hold (motors off). The driver ends the roam after 5 s of this.
     2. Pace "hold" -> hold.
-    3. An escape runs to its end: back up, then spin toward the freer side, or the other way when the
-       last escape was a moment ago. Each escape inside a minute goes further, and from the second on
-       faster. When a fourth would start inside a minute the roam ends "stuck" instead.
-       Then, a fresh frame that shows no floor (a thing at the nose hides it, or a flat wall fills the
-       view): hold. After 0.5 s of it, if the car was driving just before, escape. Once: when no floor
-       came into view during that escape it may as well be a dark room, so hold, and the driver ends the
-       roam camera_blind. Another one may be tried after 1 s of floor in every frame.
+    3. An escape runs to its end: back up, then spin toward the freer side. After the third escape
+       inside a minute the roam ends "stuck".
     4. Motors on and the camera view still: after 1 s on open floor (or while turning in place) the
        speed is too slow to move the car, so that pace's floor rises a step. After 1.5 s: escape.
     5. Free floor ahead below the stop line -> avoid: no forward motion, turn in place toward the
@@ -289,50 +244,17 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
     """
     now = seen.now
     ev: list[tuple[str, Any]] = []
-    if seen.last_left or seen.last_right:
-        state = replace(state, drove_at=now)
     if seen.free is None:
-        state = replace(state, floor_since=None)
-    else:
-        floor_since = now if state.floor_since is None else state.floor_since
-        state = replace(state, floor_since=floor_since,
-                        nose_tried=state.nose_tried and now - floor_since < FLOOR_BACK_S)
-    if seen.free is None and not seen.floor_hidden:
         if not (state.phase == "holding" and state.hold_why == "blind"):
             ev.append(("blind", None))
         return (replace(state, phase="holding", hold_why="blind", still_since=None, escape_started=None,
-                        avoid_dir=0, avoid_since=None, nose_since=None),
+                        avoid_dir=0, avoid_since=None),
                 Drive(0, 0, "holding", tuple(ev)))
     if seen.pace == "hold":
         if not (state.phase == "holding" and state.hold_why == "pace"):
             ev.append(("hold", "pace"))
         return (replace(state, phase="holding", hold_why="pace", still_since=None, escape_started=None,
-                        avoid_dir=0, avoid_since=None, nose_since=None),
-                Drive(0, 0, "holding", tuple(ev)))
-
-    slow = paces.speed("slow")
-    if state.phase == "escaping" and state.escape_started is not None:
-        t, tries = now - state.escape_started, len(state.escape_times)
-        back_s, spin_s = _escape_s(tries)
-        v = _escape_speed(tries, paces)
-        if t < back_s:
-            return state, Drive(-v, -v, "escaping", tuple(ev))
-        if t < back_s + spin_s:
-            d = state.escape_dir or state.last_freer
-            return state, Drive(d * v, -d * v, "escaping", tuple(ev))
-        state = replace(state, phase="cruising", escape_started=None, escape_dir=0, still_since=None)
-
-    if seen.free is None:
-        # The frame is fresh and shows no floor.
-        since = now if state.nose_since is None else state.nose_since
-        drove = state.drove_at is not None and now - state.drove_at <= NOSE_DROVE_S
-        if drove and not state.nose_tried and now - since >= NOSE_AFTER_S:
-            ev.append(("nose", round(now - since, 2)))
-            return _start_escape(replace(state, nose_tried=True), now, state.last_freer, paces, ev)
-        if not (state.phase == "holding" and state.hold_why == "blind"):
-            ev.append(("blind", None))
-        return (replace(state, phase="holding", hold_why="blind", still_since=None, avoid_dir=0, avoid_since=None,
-                        nose_since=since),
+                        avoid_dir=0, avoid_since=None),
                 Drive(0, 0, "holding", tuple(ev)))
     if state.phase == "holding":
         if state.hold_why != "start":
@@ -340,10 +262,23 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
         state = replace(state, phase="cruising", hold_why=None)
 
     free = tuple(seen.free)
+    slow = paces.speed("slow")
     ahead = min(free[3:6])
     left_free, right_free = _mean(free[:4]), _mean(free[5:])
     freer = -1 if left_free > right_free else 1
-    state = replace(state, last_freer=freer, nose_since=None)
+
+    if state.phase == "escaping" and state.escape_started is not None:
+        t = now - state.escape_started
+        if t < ESCAPE_BACK_S:
+            return state, Drive(-slow, -slow, "escaping", tuple(ev))
+        if t < ESCAPE_BACK_S + ESCAPE_SPIN_S:
+            d = state.escape_dir or freer
+            return state, Drive(d * slow, -d * slow, "escaping", tuple(ev))
+        recent = tuple(x for x in state.escape_times if now - x <= ESCAPE_WINDOW_S)
+        if len(recent) >= ESCAPES_MAX:
+            return replace(state, escape_times=recent), Drive(0, 0, "escaping", tuple(ev), end="stuck")
+        state = replace(state, phase="cruising", escape_started=None, escape_dir=0, still_since=None,
+                        escape_times=recent)
 
     # Is the car moving? Judged from what the motors were told on the last tick and the camera shift
     # since then. A shift that was not measured (None) is no evidence either way.
@@ -371,8 +306,12 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
             ev.append(("learned", [pace, learned[1]]))
             still_since = None
         elif still_for >= STUCK_AFTER_S:
+            recent = tuple(x for x in state.escape_times if now - x <= ESCAPE_WINDOW_S) + (now,)
             ev.append(("stuck", round(still_for, 2)))
-            return _start_escape(state, now, freer, paces, ev)
+            ev.append(("escape", _side(freer)))
+            return (replace(state, phase="escaping", escape_started=now, escape_dir=freer, escape_times=recent,
+                            still_since=None, avoid_dir=0, avoid_since=None),
+                    Drive(-slow, -slow, "escaping", tuple(ev)))
 
     if ahead < STOP_LINE or (state.phase == "avoiding" and ahead < CLEAR_LINE):
         d = state.avoid_dir if state.phase == "avoiding" and state.avoid_dir else (
@@ -385,8 +324,12 @@ def reflex(state: Reflex, seen: Seen, paces: Paces) -> tuple[Reflex, Drive]:
             avoid_since, avoid_best = now, max(ahead, avoid_best)   # the turn is opening the floor: keep going
         elif now - avoid_since >= AVOID_MAX_S:
             # Boxed in: the turn shows nothing new. One escape, counted with the others.
+            recent = tuple(x for x in state.escape_times if now - x <= ESCAPE_WINDOW_S) + (now,)
             ev.append(("stuck", round(now - avoid_since, 2)))
-            return _start_escape(state, now, freer, paces, ev)
+            ev.append(("escape", _side(freer)))
+            return (replace(state, phase="escaping", escape_started=now, escape_dir=freer, escape_times=recent,
+                            still_since=None, avoid_dir=0, avoid_since=None),
+                    Drive(-slow, -slow, "escaping", tuple(ev)))
         return (replace(state, phase="avoiding", avoid_dir=d, still_since=still_since, avoid_since=avoid_since,
                         avoid_best=avoid_best),
                 Drive(d * slow, -d * slow, "avoiding", tuple(ev), learned=learned))
@@ -545,6 +488,8 @@ class Segment:
     last_mono: float
     trace: list[list[int]] = field(default_factory=list)
     senses: list[list[Optional[int]]] = field(default_factory=list)
+    senses_cut: int = 0      # readings past the row cap, left out
+    senses_bad: int = 0      # sensor lines that arrived damaged, dropped
     events: list[list[Any]] = field(default_factory=list)
     on_s: float = 0.0
     shift_total: float = 0.0
@@ -567,6 +512,7 @@ class Run:
     ends_mono: float
     uno_session: str
     seg: Segment
+    firmware: Optional[str] = None
     reflex: Reflex = field(default_factory=Reflex)
     phase: str = "holding"
     left: int = 0
@@ -579,6 +525,12 @@ class Run:
     stuck_count: int = 0
     escapes: int = 0
     segments_stored: int = 0
+    # Which decision led the car into trouble (still view, or turning in place): the one in force when it began.
+    last_decision_id: Optional[str] = None     # of the newest steer, also after it expired
+    tick_decision_id: Optional[str] = None     # last_decision_id at the end of the last tick
+    in_trouble: bool = False
+    trouble_decision_id: Optional[str] = None
+    stuck_decision_id: Optional[str] = None    # of the newest escape
     lines_sent: int = 0
     # Pace floors raised in this roam and not yet proven: used while it runs, stored only once the
     # camera saw the car move at them. A car held off the floor proves nothing, so nothing is stored.
@@ -649,16 +601,13 @@ class RoamDriver:
     def _fresh_nav(self) -> Optional[dict]:
         """The cached camera reflex, or None when the car is blind: no answer yet, the frame is older
         than FRAME_FRESH_S, or the frame is too dark to tell floor from not floor."""
-        n = self._fresh_frame()
-        return n if n is not None and n.get("floor_seen") is True else None
-
-    def _fresh_frame(self) -> Optional[dict]:
-        """The cached camera answer when its frame is fresh, whether or not it shows floor."""
         n = self._nav_raw()
-        if n is None:
+        if n is None or n.get("floor_seen") is not True:
             return None
         age = self.rt.wall() - float(n["ts"])
-        return None if age > FRAME_FRESH_S or age < -FRAME_FRESH_S else n
+        if age > FRAME_FRESH_S or age < -FRAME_FRESH_S:
+            return None
+        return n
 
     def _want_nav(self, on: bool) -> None:
         if self.rt.retina is not None:
@@ -893,7 +842,7 @@ class RoamDriver:
         self.run = Run(roam_id=roam_id, lease_id=ls.lease_id, started_by=started_by, intent=intent.strip()[:280],
                        why=(why or "").strip()[:280] or None, correlation_id=correlation_id,
                        started_wall=wall, started_mono=now, ends_wall=wall + length, ends_mono=now + length,
-                       uno_session=tr.hello.session,
+                       uno_session=tr.hello.session, firmware=tr.hello.fw,
                        seg=Segment(seq_no=0, start_wall=wall, start_mono=now, last_mono=now))
         self.ended = None
         # The first stored event: what each pace word means in this roam, and which of them the car learned.
@@ -962,13 +911,39 @@ class RoamDriver:
 
     def on_senses(self, s: Senses) -> None:
         """One reading of the car's own sensors. Kept with the running segment, and only that: no driving rule
-        reads it. Readings past the row cap are left out (at 15 a second a segment fills half of it)."""
+        reads it. Readings past the row cap are left out and counted (at 15 a second a segment fills half of it)."""
         r = self.run
-        if r is None or len(r.seg.senses) >= ROAM_SENSE_TRACE_MAX_ROWS:
+        if r is None:
             return
-        acc = s.acc_mg or (None, None, None)
-        r.seg.senses.append([self._t_ms(r, self.rt.mono()), s.dist_cm, *s.line, *acc,
-                             None if s.gyr_dps is None else s.gyr_dps[2], s.volt_raw])
+        if len(r.seg.senses) >= ROAM_SENSE_TRACE_MAX_ROWS:
+            r.seg.senses_cut += 1
+            return
+        acc, gyr = s.acc_mg or (None,) * 3, s.gyr_dps or (None,) * 3
+        row = dict(t_ms=self._t_ms(r, self.rt.mono()), dist_cm=s.dist_cm,
+                   line_left=s.line[0], line_middle=s.line[1], line_right=s.line[2],
+                   acc_x_mg=acc[0], acc_y_mg=acc[1], acc_z_mg=acc[2],
+                   turn_x_dps=gyr[0], turn_y_dps=gyr[1], turn_z_dps=gyr[2], volt_raw=s.volt_raw)
+        r.seg.senses.append([row[name] for name in ROAM_SENSE_COLUMNS])
+
+    def on_damaged_senses(self) -> None:
+        if self.run is not None:
+            self.run.seg.senses_bad += 1
+
+    @staticmethod
+    def _note_trouble(r: Run, drive: Drive, shift_px: Optional[float]) -> None:
+        """Remember which decision was in force when the car's trouble began, for the escape that may follow. The
+        escape comes 1.5 to 5 s later, and a new decision can fall in between. What this tick sees happened under
+        the decision of the tick before."""
+        if any(word == "escape" for word, _ in drive.events):
+            r.stuck_decision_id = r.trouble_decision_id if r.in_trouble else r.tick_decision_id
+            r.in_trouble = False
+        else:
+            trouble = (r.reflex.still_since is not None or r.reflex.avoid_since is not None or drive.learned is not None
+                       or (r.in_trouble and shift_px is None and drive.phase == "cruising"))   # not measured: no news
+            if trouble and not r.in_trouble:
+                r.trouble_decision_id = r.tick_decision_id
+            r.in_trouble = trouble
+        r.tick_decision_id = r.last_decision_id
 
     def on_ack(self, p: MotorAck) -> bool:
         r = self.run
@@ -1061,9 +1036,7 @@ class RoamDriver:
         r.last_tick = now
         changed = False
         nav = self._fresh_nav()
-        # An escape may drive blind: it is short, and at most three run in a minute. After one without floor in view
-        # this clock runs until the floor is back for FLOOR_BACK_S: a flicker of floor must not restart it.
-        if (nav is None or r.reflex.nose_tried) and r.phase != "escaping":
+        if nav is None:
             if r.blind_since is None:
                 r.blind_since = now
             if now - r.blind_since >= BLIND_END_S:
@@ -1078,11 +1051,11 @@ class RoamDriver:
         peak, total = rt.retina.take_shift() if rt.retina is not None else (None, 0.0)
         seen = Seen(now=now, free=None if nav is None else tuple(nav["free"]), shift_px=peak,
                     bias=r.steer.bias if r.steer else 0.0, pace=r.steer.pace if r.steer else "cruise",
-                    last_left=r.left, last_right=r.right,
-                    floor_hidden=nav is None and self._fresh_frame() is not None)
+                    last_left=r.left, last_right=r.right)
         ceiling = int(ls.speed_ceiling or ROAM_DEFAULT_CEILING)
         self._prove_learning(r, peak)
         r.reflex, drive = reflex(r.reflex, seen, self.paces(ceiling))
+        self._note_trouble(r, drive, peak)
         self._account(r, now)
         for word, detail in drive.events:
             r.seg.events.append([self._t_ms(r, now), word, detail])
@@ -1101,8 +1074,7 @@ class RoamDriver:
             return
         # The stuck rule needs a measured camera shift. Motors on and none measured (blur, a weak
         # match) for UNMEASURED_END_S: nothing can tell a moving car from one pushing a wall.
-        # An escape is on its own clock, so it does not count.
-        if peak is not None or not (r.left or r.right) or r.phase == "escaping":
+        if peak is not None or not (r.left or r.right):
             r.unmeasured_since = None
         elif r.unmeasured_since is None:
             r.unmeasured_since = now
@@ -1211,13 +1183,19 @@ class RoamDriver:
         seg, rt = r.seg, self.rt
         dur = max(0.0, now - seg.start_mono)
         segment_id = f"{r.roam_id}-{seg.seq_no:04d}"
+        # On every segment, so an empty sense_trace explains itself: old firmware, or a line that never came.
+        about_senses = [self._t_ms(r, now), "senses", {"firmware": r.firmware, "kept": len(seg.senses),
+                                                       "cut": seg.senses_cut, "damaged": seg.senses_bad}]
+        events = seg.events[:199]
+        events.insert(len(events) - (1 if events and events[-1][1] == "ended" else 0), about_senses)   # "ended" stays last
         try:
             row = PhysicalBodyRoamSegmentV1(
                 segment_id=segment_id, roam_id=r.roam_id, lease_id=r.lease_id, seq_no=seg.seq_no,
                 started_by=r.started_by, intent=r.intent, why=r.why, correlation_id=r.correlation_id,
                 started_at=_ts(seg.start_wall), ended_at=_ts(seg.start_wall + dur), uno_session=r.uno_session,
                 speed_ceiling=self._ceiling(),
-                trace=seg.trace[:ROAM_TRACE_MAX_SAMPLES], sense_trace=seg.senses, events=seg.events[:200],
+                trace=seg.trace[:ROAM_TRACE_MAX_SAMPLES], sense_trace=seg.senses,
+                events=events,
                 driven_share=round(min(1.0, seg.on_s / dur), 3) if dur > 0 else 0.0,
                 shift_px_total=round(seg.shift_total, 2), stuck_count=seg.stuck_count, escapes=seg.escapes,
                 decision_ids=list(seg.decision_ids), roam_ended_reason=ended_reason)
@@ -1305,6 +1283,7 @@ class RoamDriver:
             data.update(roam_id=shown.roam_id, started_by=shown.started_by, intent=shown.intent,
                         started_at=_ts(shown.started_wall), ends_at=_ts(shown.ends_wall),
                         stuck_count=shown.stuck_count, escapes=shown.escapes,
+                        stuck_decision_id=shown.stuck_decision_id,
                         segments_stored=shown.segments_stored)
         if r is not None:
             data.update(phase=r.phase, left=r.left, right=r.right)
@@ -1449,6 +1428,7 @@ class RoamDriver:
                 r.steer = Steer(bias=float(req.bias), pace=str(req.pace), received_wall=wall,
                                 expires_wall=wall + float(req.steer_ttl_s),
                                 expires_mono=now + float(req.steer_ttl_s), decision_id=req.decision_id)
+                r.last_decision_id = req.decision_id
                 r.seg.events.append([self._t_ms(r, now), "steer_applied", [round(r.steer.bias, 3), r.steer.pace]])
                 if req.decision_id and req.decision_id not in r.seg.decision_ids:
                     r.seg.decision_ids.append(req.decision_id)

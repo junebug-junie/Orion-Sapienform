@@ -1,8 +1,8 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer
 -- What the body car's own sensors read during a roam: one new column on embodied_roam_segment.
 --
--- sense_trace rows are [t_ms, dist_cm, line_left, line_middle, line_right, acc_x_mg, acc_y_mg, acc_z_mg, turn_z_dps,
--- volt_raw], every reading, about 15 a second. null: not read. dist_cm -1: nothing within 2 m. volt_raw is the
+-- sense_trace rows are [t_ms, dist_cm, line_left, line_middle, line_right, acc_x_mg, acc_y_mg, acc_z_mg, turn_x_dps,
+-- turn_y_dps, turn_z_dps, volt_raw], every reading, about 15 a second. null: not read. dist_cm -1: nothing within 2 m. volt_raw is the
 -- battery divider's raw reading, not volts. '[]': the car's firmware is older than v2.2, or the row is older than
 -- this column. Writer: orion-sql-writer (app/body_roam_persist.py) from orion:physical_body:roam:segment.
 -- No driving rule reads it yet.

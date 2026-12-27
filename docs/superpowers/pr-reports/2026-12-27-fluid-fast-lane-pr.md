@@ -179,6 +179,7 @@ Orion approves the short reply while it is off, and the stance clarification. Th
   - Fix: it is held until Hub has answered with it. Records of cost stay.
 - Finding: check 0 did not say what makes a set count, or which file is which.
   - Fix: at least 5 labelled waits and 5 labelled refusals, each rate alone, and more turns when there are too few. Never new labels.
+  - Open: how high each rate must be on the full route. That is Juniper's, before any switch.
 
 A review of this round found more, all fixed:
 
@@ -205,19 +206,6 @@ An independent review after that:
   - Fix: it is allowed. It sets nothing moving.
 - Finding: the concept induction test ran in no CI job.
   - Fix: `orion-world-pulse-tests.yml` runs it.
-
-## Orion's review, round 2
-
-Orion approves the short reply while it is off. They objected to "Heard you." being on from the first deploy, in their voice, before they had read anything.
-
-- Finding: the spoken line spoke as Orion with no stance behind it.
-  - Fix: Juniper decided on a chime. No speech plays before Orion has read the message.
-- Finding: the car's times started at Hub's arrival clock and looked better than they were.
-  - Fix: the car sends when the recording stopped, each row names its clock, and the two are never in one median.
-- Finding: could a thrown-away short stance leave anything behind? It did, in about ten places.
-  - Fix: held until Hub answers with it. A no is recorded before it is shown.
-- Finding: which set counts for check 0, and with how many waits and refusals?
-  - Fix: the design says so. Open: how high each rate must be on the full route. That is Juniper's, before any switch.
 
 ## Restart required
 

@@ -23,19 +23,20 @@ No ticket exists for either fault. Both were found in the logs minutes after the
 
 ## What this does not do
 
-- It does not bring back the 12 choices of the first roam. They are not in the table, and nothing here puts them there. The writer's code keeps the whole refused message in its dead-letter log, with the original time of each choice, so a replay is possible. A replay writes to the live database, so it waits for Juniper's yes. None is planned until then.
+- It does not put the 12 choices of the first roam into the table. They were still in the Hub's memory, which a restart clears, so all 12 were saved to a file on athena on 2026-12-27 at 05:40 UTC, whole and with their original times. Putting them back is a write to the live database, so it waits for Juniper's yes.
 - It does not change how the car drives or when it calls itself stuck. The first roam ended because a phone wire caught the car, so that check was right.
-- It does not test STOP or the remote during a roam. Nobody has done that on the car yet.
+- It does not test STOP or the remote while the car is roaming. The car did take STOP from the Hub twice on 2026-12-27, at 04:34 UTC, 48 ms and 116 ms after the press. No roam was running then, and nobody measured how fast the wheels stood still.
 - It does not change the Hub's other time readers. A look at each bare `fromisoformat` found that they read times the Hub or the database wrote (`+00:00`), not bus text with a `Z`.
 - It does not run the whole Hub test folder on Python 3.10 in CI. Only the car's tests and the reading turns' tests run there.
 
 ## Summary
 
-- Read the time of a planner choice with the panel's own reader (`_ts`), which accepts a trailing `Z` on Python 3.10.
+- The overview takes the time of a planner choice from the checked message itself, not from its text, so the text form no longer matters.
+- Stored and live choices now carry one time form in `/api/embodiment/decisions` (Orion's second review, question 1).
 - Give `orion_sql_writer` SELECT on `body_roam_decision`, beside the INSERT it had.
 - Make the readiness check ask for that right too.
 - Add a test for each fault. Both fail on the old code.
-- A choice whose time cannot be read now says `time_unreadable`, not `ok` (Orion's question 3).
+- The readiness check has a line for STOP: when the car last took one from the Hub, or that it never did (Orion's second review, question 5). It also knows that the Hub reads the place table, and its tests now run in CI. Before, no CI job ran them, and one was failing on main.
 - Two tests that STOP still goes out while the overview answers 500: one on the route, one on the page (Orion's question 6).
 - A CI job that runs the car's and the reading turns' Hub tests on Python 3.10, the version in the Hub image (Orion's question 5).
 - A reading turn that runs out of time is now recorded as `stage1_turn_timeout` or `stage2_turn_timeout`. On Python 3.10 it was recorded as `turn_exception`, because `asyncio.TimeoutError` is not `TimeoutError` there. Found by running the whole Hub test folder on 3.10. Only the label changes.
@@ -51,13 +52,14 @@ A roam can be started after a planner choice was heard. Shown in tests and on th
 
 ## Architecture touched
 
-One place in the Hub's panel routes (how it reads and labels the time of a choice), and one database right. New right: **orion_sql_writer may SELECT from `public.body_roam_decision`**.
+Two places in the Hub's panel routes (both about the time of a choice), one in the Hub's reading turns, and one database right. New right: **orion_sql_writer may SELECT from `public.body_roam_decision`**.
 
 ## Files changed
 
 - `services/orion-hub/scripts/embodiment_panel_routes.py`: the time reader
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_sql_writer.sql`: the right
-- `scripts/check_body_roam_ready.py`: asks for the right
+- `scripts/check_body_roam_ready.py`: asks for the right, and shows the last STOP the car took
+- `.github/workflows/orion-body-roam-tests.yml`: runs the readiness check's tests
 - `.github/workflows/orion-hub-full-suite.yml`: the car and reading tests on Python 3.10
 - `services/orion-hub/scripts/reading_turn_listener.py`: catches both kinds of timeout
 - `services/orion-hub/tests/test_world_pulse_read_pipeline.py`: two time reads in the test itself, for 3.10
@@ -67,7 +69,7 @@ One place in the Hub's panel routes (how it reads and labels the time of a choic
 
 ## Schema / bus / API changes
 
-`/api/embodiment/overview`: `decision.state` can now also be `time_unreadable`. The page does not read that field.
+`/api/embodiment/decisions`: times of choices heard live now end in `+00:00`, as the stored ones do. The page reads both forms.
 
 ## Env/config changes
 
@@ -77,13 +79,16 @@ None.
 
 ```text
 Hub panel tests: 61 passed. With the old code: 1 failed (Invalid isoformat string: '...Z'), 60 passed
+scripts/check_body_roam_ready.py against the live system, 2026-12-27 05:41 UTC: NOT READY.
+  Its one missing line: orion_sql_writer SELECT body_roam_decision. STOP line: ok, 116 ms.
+Its unit tests: 10 passed
 The panel's overview data on the live Hub image, Python 3.10.12, in a throwaway container:
   old code: ValueError Invalid isoformat string     new code: ok
 sql-writer body roam tests on a throwaway Postgres 15: 12 passed
   with the old right: 1 failed (permission denied for table body_roam_decision), 11 passed
 Static repo gates, run locally: 69 of 69 steps passed
 After Orion's first review, in the Hub's own image on Python 3.10.12, no network:
-  the four car test files and the two reading test files: 237 passed
+  the four car test files and the two reading test files: 236 passed
   the whole Hub test folder, before the reading fix: 19 failed, 7329 passed, 736 skipped
   the same six files are 5 of those 19 and pass now
 Panel page tests with jsdom: 32 passed, 0 skipped

@@ -31,7 +31,7 @@ NEEDS = {
     "orion_body_roam": {"embodied_roam_segment": ("SELECT",), "body_place": ("INSERT", "UPDATE", "SELECT"),
                         "body_roam_motion_model": ("INSERT",)},
     "orion_durable_runs": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
-    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",)},
+    "orion_hub": {"embodied_roam_segment": ("SELECT",), "body_roam_decision": ("SELECT",), "body_place": ("SELECT",)},
 }
 # Every service this change touches that a pull must have rebuilt. orion-cortex-orch: a verb it was not rebuilt with
 # is inactive to it (2026-09-04, scripts/rebuild_services_from_git_diff.sh).
@@ -85,6 +85,21 @@ def database(run: Callable[[list[str]], str] = _run) -> list[Line]:
     ]
 
 
+def stop(run: Callable[[list[str]], str] = _run) -> Line:
+    """Has the car ever answered a STOP from the Hub? Taken means the car said yes. It does not prove how fast the
+    wheels stood still, and not that it was moving."""
+    sql = ("SELECT coalesce(json_agg(s), '[]'::json) FROM (SELECT taken_at, "
+           "round(extract(epoch FROM taken_at - asked_at) * 1000) AS ms FROM body_operator_request "
+           "WHERE op = 'stop' AND ok AND taken_at IS NOT NULL ORDER BY taken_at DESC LIMIT 1) s")
+    try:
+        got = json.loads(run(sql_argv(sql)))
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        return None, f"STOP not read: {exc}"
+    if not got:
+        return False, "STOP: the car has never answered one from the Hub. Press it once while the car stands still"
+    return True, f"STOP from the Hub: the car last took one at {got[0]['taken_at']}, {got[0]['ms']:.0f} ms after the press"
+
+
 def readers(path: Path = DEPLOYED_HEAD, run: Callable[[list[str]], str] = _run) -> Line:
     """The last finished deploy run holds this change, and it left none of the services behind."""
     try:
@@ -136,4 +151,4 @@ def verdict(lines: list[Line]) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(verdict([*database(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))
+    raise SystemExit(verdict([*database(), stop(), readers(), *bus(os.environ.get("ORION_BUS_URL", "")), *planner()]))

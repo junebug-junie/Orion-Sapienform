@@ -332,6 +332,8 @@ class RoamPanelCache:
             paces, paces_at = self._paces, self._paces_at
             decision_rx = self._decision_received_at
             received, invalid = self.received_count, self.invalid_count
+            # The time itself, not its text: Hub runs Python 3.10, whose fromisoformat refuses "...Z".
+            newest_at = max((_utc(d.decided_at) for d in self._decisions), default=None)
         newest = self.decisions()[:1]
         if status is None:
             roam: Dict[str, Any] = {"state": "never_heard", "age_s": None, "status": None,
@@ -341,8 +343,7 @@ class RoamPanelCache:
             roam = {"state": "live" if age is not None and age <= ROAM_STATUS_LIVE_S else "quiet",
                     "age_s": age, "status": status.model_dump(mode="json")}
         if newest:
-            decided_at = _ts(newest[0]["decided_at"])
-            decision: Dict[str, Any] = {"state": "ok" if decided_at else "time_unreadable", "age_s": _age_s(decided_at, now),
+            decision: Dict[str, Any] = {"state": "ok", "age_s": _age_s(newest_at, now),
                                         "heard_age_s": _age_s(decision_rx, now), "decision": newest[0]}
         else:
             decision = {"state": "never_heard", "age_s": None, "decision": None,
@@ -706,7 +707,9 @@ def read_decisions(*, limit: int) -> Dict[str, Any]:
     stored = _read("body_roam_decision", DECISION_SQL, {"limit": int(limit)})
     rows = [decision_row_view(r) for r in stored["rows"]]
     seen = {r["decision_id"] for r in rows}
-    live = [d for d in roam_panel_cache.decisions() if d["decision_id"] not in seen]
+    # One time form for both kinds: a stored time ends in +00:00, a live one in Z.
+    live = [{**d, "decided_at": _iso(d["decided_at"]), "look_taken_at": _iso(d["look_taken_at"])}
+            for d in roam_panel_cache.decisions() if d["decision_id"] not in seen]
     merged = sorted(rows + live, key=lambda d: str(d.get("decided_at") or ""), reverse=True)[: int(limit)]
     return {"decisions": merged, "parts": {"stored": _part(stored), "live": {"state": "ok", "count": len(live)}}}
 

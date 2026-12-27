@@ -50,6 +50,20 @@ def test_one_missing_part_is_named_and_not_ready(over, word, capsys):
     assert any(line.startswith("MISSING") and word in line for line in capsys.readouterr().out.splitlines())
 
 
+def test_a_stop_the_car_never_took_is_not_ready():
+    assert ready.stop(lambda _cmd: "[]")[0] is False
+    ok, text = ready.stop(lambda _cmd: '[{"taken_at": "2026-12-27T04:34:53+00:00", "ms": 116}]')
+    assert ok is True and "116 ms" in text
+    seen = []
+    ready.stop(lambda cmd: seen.append(cmd) or "[]")  # sql_argv refuses a query that is not one plain read
+    assert "taken_at IS NOT NULL" in " ".join(seen[0])
+
+    def down(_cmd):
+        raise RuntimeError("no database")
+
+    assert ready.stop(down)[0] is None
+
+
 def test_no_answer_is_not_ready_and_the_bus_url_is_not_printed(capsys):
     def boom(_cmd):
         raise RuntimeError("redis://user:secret@host refused")

@@ -240,14 +240,6 @@ def test_the_overview_and_a_new_roam_still_work_after_a_planner_choice_on_python
     assert start.status_code == 200 and start.json()["sent"] is True
 
 
-def test_a_choice_whose_time_cannot_be_read_does_not_say_ok(panel, monkeypatch):
-    panel.cache.ingest_decision(decision())
-    assert panel.cache.snapshot()["decision"]["state"] == "ok"
-    monkeypatch.setattr(mod, "_ts", lambda value: None)
-    got = panel.cache.snapshot()["decision"]
-    assert (got["state"], got["age_s"]) == ("time_unreadable", None) and got["heard_age_s"] < 5
-
-
 def test_stop_still_reaches_the_car_while_the_overview_is_broken(panel, monkeypatch):
     """Live 2026-12-27 the overview and every roam start answered 500. STOP must not share that path."""
     def broken(**_):
@@ -437,6 +429,7 @@ def test_a_table_created_later_is_seen_without_a_restart(panel):
     panel.cache.ingest_decision(decision("d-live"))
     decisions = panel.client.get("/api/embodiment/decisions").json()["decisions"]
     assert [d["decision_id"] for d in decisions] == ["d-live", "d-stored"]
+    assert all(d["decided_at"].endswith("+00:00") for d in decisions), "stored and live times have one form"
     assert decisions[1]["chosen_by"] == "reflex_only" and decisions[1]["options"][0]["option_id"] == "hold"
 
 

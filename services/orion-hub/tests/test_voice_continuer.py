@@ -427,6 +427,20 @@ def test_each_clip_waits_for_its_turn_in_order_and_its_time_starts_then(talk, mo
     talk.run(scenario)
 
 
+def test_a_clip_she_took_back_does_not_hold_up_the_next_one(talk):
+    async def scenario(page, model):
+        page.send(_spoken("first"))
+        await _until(lambda: model.started == ["words of first"])
+        talk.voice.hold["hangs"] = asyncio.Event()
+        page.send(_spoken("hangs"))
+        await _until(lambda: "hangs" in talk.voice.asked)
+        page.send(_spoken("next"))
+        await wh._ACTIVE_TURNS_BY_CONNECTION[page.connection_id].stop(None, client_turn_id="hangs")
+        await _until(lambda: any(f.get("transcript") == "words of next" for f in page.frames))
+        assert model.started == ["words of first"]
+    talk.run(scenario)
+
+
 def test_hub_names_the_places_it_knows_when_a_page_connects(talk):
     """The page sends "hub_embodiment" only to a Hub that says it knows it (static/js/app.js)."""
     async def scenario(page, _model):

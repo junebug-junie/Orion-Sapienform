@@ -103,7 +103,8 @@ def test_a_voice_message_that_only_waits_already_keeps_the_deeper_reply_quiet(bo
 
 
 @pytest.mark.parametrize("what,spoken", [("no_words", True), ("stt_breaks", False), ("stopped_waiting", True), ("stopped_running", True),
-                                         ("guest", True), ("juniper_at_the_game", False)])
+                                         ("guest", True), ("juniper_at_the_game", False), ("somebody_at_the_game", False),
+                                         ("car_hello", True), ("another_page_that_left", False)])
 def test_only_a_new_word_from_her_keeps_the_deeper_reply_quiet(both, monkeypatch, what, spoken):
     from types import SimpleNamespace
 
@@ -140,11 +141,22 @@ def test_only_a_new_word_from_her_keeps_the_deeper_reply_quiet(both, monkeypatch
             import scripts.retro_commentary as retro
 
             async def who(_bus):
-                return ("juniper" if what == "juniper_at_the_game" else "guest"), None
+                stated = {"juniper_at_the_game": "juniper", "guest": "guest"}.get(what)
+                return stated or "guest", {"player_stated": stated} if stated else None
             monkeypatch.setattr(retro, "who_plays", who)
             game = _Page()
             extra.append((game, asyncio.create_task(wh.websocket_endpoint(game))))
-            game.send(_fluid("hey", mode="orion", surface_context={"surface": "retro"}))
+            if what == "car_hello":    # the car's wifi came back
+                game.send({"type": "car_hello"})
+            elif what == "another_page_that_left":
+                game.send(_fluid("hey", mode="orion"))
+                await _until(lambda: "hey" in model.started)
+                model.finish("hey", "")
+                await _until(lambda: "hey" in game.closed())
+                game.leave()
+                await _until(lambda: len(wh._ACTIVE_TURNS_BY_CONNECTION) == 1)
+            else:
+                game.send(_fluid("hey", mode="orion", surface_context={"surface": "retro"}))
             await _quiet()
         model.finish("words of clip", "The deeper answer.")
         await _until(lambda: any(s["text"] == "The deeper answer." for s in both.spoken))

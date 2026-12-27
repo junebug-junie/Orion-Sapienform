@@ -220,6 +220,10 @@ def _keep_unanswered_voice(message: LaneMessage, *, connection_id: str) -> None:
         _keep_task(asyncio.create_task(_tell_unanswered_voice(session_id, _ACTIVE_TURNS_BY_CONNECTION[others[-1]].tell)))
 
 
+# When she last spoke on a connection that is gone: she can speak at the car, and the car can drop.
+_last_word_on_a_closed_connection = ""
+
+
 def _drop_unanswered_voice(ids: Any) -> None:
     gone = {str(i) for i in ids} if isinstance(ids, list) else set()
     for session_id, kept in list(_UNANSWERED_VOICE.items()):
@@ -1325,7 +1329,8 @@ async def websocket_endpoint(websocket: WebSocket):
     def _she_spoke_after(sent_at: str, her_item: Dict[str, Any]) -> bool:
         """She has said something since the message a deeper reply answers, on this page or on another one."""
         her_text_at = str(her_item.get("ts") or sent_at)
-        return (any(other.last_heard_at > sent_at for other in _ACTIVE_TURNS_BY_CONNECTION.values())
+        return (_last_word_on_a_closed_connection > sent_at
+                or any(other.last_heard_at > sent_at for other in _ACTIVE_TURNS_BY_CONNECTION.values())
                 or any(item.get("role") == "user" and item is not her_item and str(item.get("ts") or "") > max(sent_at, her_text_at)
                        and not lanes.took_back(item) for item in history))
 
@@ -1370,10 +1375,12 @@ async def websocket_endpoint(websocket: WebSocket):
             bus=bus, settings=settings, show=show, start_deep=start_deep, stopped=lambda: message.stopped, send_hops=send_hops)
 
     async def _note_a_guest(message: LaneMessage) -> None:
-        """Someone else types at the game page: that is no new word of Juniper's (scripts/retro_commentary.py)."""
+        """Someone else types at the game page: that is no new word of Juniper's (scripts/retro_commentary.py). Not known
+        who plays: it may be her, so it counts."""
         from scripts.retro_commentary import who_plays
 
-        message.not_her_words = (await who_plays(bus))[0] != "juniper"
+        player, sitting = await who_plays(bus)
+        message.not_her_words = player != "juniper" and bool((sitting or {}).get("player_stated"))
 
     async def _run_deep_turn(lane: Lane, message: LaneMessage) -> None:
         """The unified turn behind a short reply, as its own linked reply. It keeps the path her turns have, durable or
@@ -3095,6 +3102,8 @@ async def websocket_endpoint(websocket: WebSocket):
         await lanes.close()
     finally:
         lanes.cancel()
+        global _last_word_on_a_closed_connection
+        _last_word_on_a_closed_connection = max(_last_word_on_a_closed_connection, lanes.last_heard_at)
         _ACTIVE_TURNS_BY_CONNECTION.pop(connection_id, None)
         _SHOWS_UNANSWERED_VOICE.discard(connection_id)
         # Explore-talk: a dropped car socket clears the quiet clock (a wifi

@@ -724,10 +724,11 @@ a move, a roam start and a new aim for a roam too, with that reason. It can stop
 turn, such as `dig pursue` (`LiveTurn.deeper_turn`).
 
 **What keeps the deeper reply quiet:** a newer word from her, on any connection, from the moment it arrives. A clip with no words, a
-message she took back before an answer, and a guest at the game page do not count.
+message she took back before an answer, a guest who is stated as the player at the game page, and a car that reconnects do not count.
 
 **Deploy order:** orion-recall, orion-cortex-exec, orion-thought, orion-harness-governor, orion-memory-consolidation, orion-sql-writer,
-orion-durable-runs, then Hub. **Rollback order:** Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
+orion-durable-runs and orion-body-runtime (on the Pi: its new talk client also works with an old Hub), then Hub. **Rollback order:**
+Hub first, then the others in reverse. An old cortex-exec behind a new Hub does not
 know the surface `hub_embodiment`, and a Quick or Story turn from that page then loses its time, presence and place. A new page with
 an old Hub is safe: the page sends that surface only when Hub names it in `connection_ready`.
 

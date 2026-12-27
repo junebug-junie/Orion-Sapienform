@@ -195,3 +195,17 @@ def test_a_voice_message_hub_heard_and_lost_is_shown_once_and_hub_is_told(browse
     after = hub.bubbles()
     assert after.count(("You", "[mine]")) == 1 and after[-1][0] == "System" and '"[mine]" was heard' in after[-1][1]
     hub.page.close()
+
+
+def test_a_message_that_waited_for_the_next_socket_names_only_what_that_hub_knows(browser):
+    """Hub was rolled back while she typed in the panel."""
+    hub = _Hub(browser, offers=False)
+    hub.page.click("#embodimentOpenBtn")
+    assert hub.page.evaluate("() => forThisHub({surface_context: {surface: 'hub_embodiment'}}).surface_context.surface") == "hub_embodiment"
+    hub.ws.close()
+    for _ in range(80):    # the page's own reconnect; this Hub has not said yet what it knows
+        if hub.page.evaluate("() => hubSurfaces.length") == 0:
+            break
+        hub.page.wait_for_timeout(100)
+    assert hub.page.evaluate("() => forThisHub({surface_context: {surface: 'hub_embodiment'}}).surface_context.surface") == "hub_desktop"
+    hub.page.close()

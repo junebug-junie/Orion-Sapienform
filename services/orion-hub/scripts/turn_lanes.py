@@ -194,6 +194,12 @@ class ConnectionLanes:
         return (any(item is line for line in self._not_words)
                 or any(m.history_item is item and not m.is_new_word for m in self._open))
 
+    @staticmethod
+    def _stop_writing_out(message: LaneMessage) -> None:
+        """Nobody will read these words, and her next clip waits for this one to be written out."""
+        if message.hearing is not None and not message.hearing.done():
+            message.hearing.cancel()
+
     def _settle(self, message: LaneMessage) -> None:
         """The message is over: keep only what it says about when she last spoke."""
         if message not in self._open:
@@ -218,7 +224,9 @@ class ConnectionLanes:
             # A resumed message has its id already, so Stop finds it while it waits for its lane.
             correlation_id=resume.chat_correlation_id if resume is not None else None)
         if resume is None:
-            self._open.append(message)
+            # A car says hello through here too, on every reconnect. That is no word of hers.
+            if any(data.get(k) for k in ("audio", "text_input", "text", "content")):
+                self._open.append(message)
         self._add(lane, message)
         return message
 
@@ -321,6 +329,7 @@ class ConnectionLanes:
         for message in stopped:
             running = next((lane for lane in self.lanes.values() if lane.current is message), None)
             if running is None:
+                self._stop_writing_out(message)
                 await self._finish(None, message)
             elif running.active_turn.get("correlation_id"):
                 await cancel(str(running.active_turn["correlation_id"]), str(running.active_turn.get("kind") or "orion"))
@@ -355,6 +364,7 @@ class ConnectionLanes:
                 continue    # its run goes on without this page, or the short reply is already saved
             message.closed = True  # its words may still be on their way: nothing is to be confirmed now
             self._settle(message)
+            self._stop_writing_out(message)
             if self._on_drop is not None:
                 self._on_drop(message)
             # A dropped message gets no chat row, so this line is the only trace of it.

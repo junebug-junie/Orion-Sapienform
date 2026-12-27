@@ -108,7 +108,11 @@ let hubSendsTurnClosed = false;
 // The places this Hub knows a message can come from. A page can be newer than its Hub: static files change with a pull,
 // Hub only when it is rebuilt.
 let hubSurfaces = [];
-const surfaceHubKnows = (surface) => (hubSurfaces.includes(surface) ? surface : 'hub_desktop');
+// Asked when the message goes out: a message can wait for the next socket, and an older Hub may be behind that one.
+const forThisHub = (payload) => {
+  const where = payload.surface_context;
+  return hubSurfaces.includes(where.surface) ? payload : { ...payload, surface_context: { ...where, surface: 'hub_desktop' } };
+};
 // Orion's replies that are on the page already, by message id: a reply is drawn once, also when Hub sends it again
 // after a reconnect.
 const turnRepliesShown = new Set();
@@ -12056,6 +12060,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     beginWsReadyWait();
     socket = new WebSocket(wsUrl);
+    hubSurfaces = [];    // until this Hub says it (connection_ready)
 
     socket.onopen = () => {
         console.log("[WS] Connected");
@@ -12672,7 +12677,7 @@ document.addEventListener("DOMContentLoaded", () => {
        skill_runner_origin: Boolean(opts && opts.skillRunnerOrigin),
        skill_runner_lane: opts && opts.skillRunnerLane ? String(opts.skillRunnerLane) : null,
        presence_context: presenceContext,
-       surface_context: { surface: surfaceHubKnows(opts && opts.surface), input_modality: 'typed' },
+       surface_context: { surface: (opts && opts.surface) || 'hub_desktop', input_modality: 'typed' },
        llm_route: effectiveRoute,
        social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
        social_redaction_posture: (socialRoomToggle && socialRoomToggle.checked && socialRedactionPostureSelect)
@@ -12728,7 +12733,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (wsOpen && socket && socket.readyState === WebSocket.OPEN) {
         const turn = startTurn('ws', messageNode);
-        socket.send(JSON.stringify({ ...payload, client_turn_id: turn.id }));
+        socket.send(JSON.stringify({ ...forThisHub(payload), client_turn_id: turn.id }));
         updateStatus('Sent...');
     } else {
         if (!window.__orionWsFallbackWarned) {
@@ -12752,7 +12757,7 @@ document.addEventListener("DOMContentLoaded", () => {
         fetch(`${API_BASE_URL}/api/chat`, {
             method: 'POST',
             headers: headers,
-            body: JSON.stringify({messages:[{role:'user', content:value}], ...payload})
+            body: JSON.stringify({messages:[{role:'user', content:value}], ...forThisHub(payload)})
         })
         .then(async (r) => {
           const body = await r.json().catch(() => ({}));
@@ -13094,7 +13099,7 @@ document.addEventListener("DOMContentLoaded", () => {
             recallProfileSelect && recallProfileSelect.value !== 'auto',
           recall_required: recallRequiredToggle ? recallRequiredToggle.checked : false,
           presence_context: presenceContext,
-          surface_context: { surface: surfaceHubKnows(spokenOn), input_modality: 'spoken' },
+          surface_context: { surface: spokenOn, input_modality: 'spoken' },
           speech_ended_ms_ago: Math.max(0, Date.now() - speechEndedAt),
           llm_route: voiceRoute,
           social_room_mode: (socialRoomToggle && socialRoomToggle.checked) ? 'hub_direct' : null,
@@ -13119,7 +13124,7 @@ document.addEventListener("DOMContentLoaded", () => {
           audioPayload.verbs = ['chat_kids_story'];
         }
         const turn = startTurn('ws');
-        socket.send(JSON.stringify({ ...audioPayload, client_turn_id: turn.id }));
+        socket.send(JSON.stringify({ ...forThisHub(audioPayload), client_turn_id: turn.id }));
         console.info('[voice] sent audio payload bytes=%d', audioB64.length);
         updateStatus(
           `Processing audio... peak=${audioMeta.peak.toFixed(5)} duration=${audioMeta.duration_sec.toFixed(2)}s`,
@@ -13298,6 +13303,7 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       try { if (src) src.stop(); } catch (_) { /* already stopped */ }
       isPlayingAudio = false;
+      currentAudioSource = null;
       continuer.drop('playback_stuck');
       continuer.ended(playingCorr);    // onended may never come; a reply's id is no continuer's
       speechGate.ended(audioQueue);
@@ -13432,6 +13438,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // us every subsequent clip.
         armAudioWatchdog(src, buf.duration + leadSec);
         src.onended = () => {
+          if (currentAudioSource !== src) return;    // it stalled, the watchdog let the next clip start, and it ends only now
           console.info('[tts] playback ended');
           if (item.continuer) continuer.ended(item.continuer);
           clearAudioWatchdog();

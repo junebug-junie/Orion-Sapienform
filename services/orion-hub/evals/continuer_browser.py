@@ -14,6 +14,7 @@ rules look at. The microphone itself is a tone made in the page: only Chromium h
   7. A spoken Fluid message from that panel: the short reply cuts the continuer, and a continuer that comes late cuts
      neither the short reply nor the deeper one behind it.
   8. A second continuer replaces one that still sounds.
+  10. A reply's clip stalls and ends only after the next one started: the one after that still waits.
   9. An older Hub, which does not say that it knows the panel, gets hub_desktop.
 
     python services/orion-hub/evals/continuer_browser.py [chromium firefox webkit]
@@ -40,6 +41,7 @@ PAGE_SETUP = """() => {
   const start = AudioBufferSourceNode.prototype.start, stop = AudioBufferSourceNode.prototype.stop;
   AudioBufferSourceNode.prototype.start = function (at) {
     if (this.context instanceof OfflineAudioContext) return start.call(this, at);  // the mic clip being resampled
+    if (window.__stall) { window.__stall = false; window.__stalled = this; return; }  // a clip that never sounds, and says so late
     const row = {len: Math.round(this.buffer.duration * 10) / 10, at: performance.now(), end: null};
     this.addEventListener('ended', () => { row.end = row.end || performance.now(); });
     this.__row = row; window.__voice.push(row);
@@ -303,6 +305,18 @@ def run(p, engine: str) -> list:
     close(old, "corr-old")
     frame({"type": "connection_ready", "connection_id": "conn-1", "turn_closed_frames": True, "turns_resumed_frames": True,
            "fluid_enabled": True, "surfaces": ["hub_desktop", "hub_embodiment"]})
+
+    # 10
+    page.evaluate("() => { window.__stall = true; }")
+    before = len(voice())
+    reply("corr-stall", 0.5)
+    reply("corr-stall", 1.5)
+    reply("corr-stall", 0.6)
+    until(lambda: len(voice()) == before + 1, 8)
+    page.evaluate("() => window.__stalled.dispatchEvent(new Event('ended'))")
+    until(lambda: len(voice()) == before + 2 and voice()[-1]["end"] is not None, 8)
+    pair = voice()[before:]
+    check(len(pair) == 2 and pair[0]["end"] is not None and pair[0]["end"] <= pair[1]["at"], f"a stalled clip that ends late lets no two sound at once {pair}")
 
     # 7
     page.check('[data-emb="fluid"]')
